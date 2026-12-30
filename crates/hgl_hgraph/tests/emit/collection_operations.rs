@@ -48,8 +48,55 @@ fn saved(w: rolling_window<i64, 3, 1>) -> list<i64> => keep(w)
 ",
     );
     has(&unit, "score_hgl(::hglrt::borrow_window(", 1);
-    has(&unit, "const ::hglrt::window_samples<::hgraph::Int>&", 2);
-    has(&unit, "keep_hgl(::hglrt::checked_whole(", 1);
+    has(&unit, "const ::hglrt::window_samples<::hgraph::Int>&", 3);
+    has(&unit, "keep_hgl(::hglrt::borrow_window(", 1);
+    has(&unit, "return xs_hgl;", 2);
+}
+
+/// FN-12, FN-14, CTRL-6, CTRL-10: borrow through a callback and through
+/// branch selection. Only a branch giving the source list owns it.
+#[test]
+fn window_captures_and_selected_results_borrow_on_entry() {
+    let unit = written(
+        "module m
+const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+const fn captured(xs: list<i64>) -> i64 => apply(fn(x) => x + xs[0] + len(xs), 0)
+const fn selected(xs: list<i64>) -> list<i64> {
+    switch len(xs) {
+        case 1: return xs
+        default: return if xs[0] == 2 { xs } else { [10] }
+    }
+}
+fn capture_reads(w: rolling_window<i64, 2, 1>) -> i64 => captured(w)
+fn branch(w: rolling_window<i64, 2, 1>) -> list<i64> => selected(w)
+",
+    );
+    has(&unit, "captured_hgl(::hglrt::borrow_window(", 1);
+    has(&unit, "selected_hgl(::hglrt::borrow_window(", 1);
+    assert!(
+        unit.lines()
+            .any(|line| { line.contains("anonymous_") && line.contains("const auto&") })
+    );
+    has(&unit, "return xs_hgl;", 2);
+    has(&unit, "::hglrt::checked_whole(", 0);
+}
+
+/// CTRL-17: an entry that changes its source visits the original values.
+#[test]
+fn list_comprehension_snapshots_a_mutated_source() {
+    let unit = written(
+        "module m
+const fn changed() -> list<i64> {
+    var xs: list<i64> = [1, 2]
+    return [for x in xs: {
+        append(xs, 3)
+        x
+    }]
+}
+",
+    );
+    has(&unit, "const auto comprehension_source_", 1);
+    has(&unit, "= xs_hgl;", 1);
 }
 
 /// FN-12, FN-18, EXPR-3, EXPR-17: a scalar beside the list, a forwarded
@@ -79,7 +126,8 @@ fn squared(w: rolling_window<i64, 3, 1>) -> list<i64> => squares(w)
         .split_once("squares_hgl([[maybe_unused]] const ::hglrt::window_samples")
         .expect("borrowed comprehension");
     let body = overload.split("}()").next().unwrap();
-    has(body, "const auto comprehension_source_", 1);
+    has(body, "comprehension_source_", 0);
+    has(body, "const auto& x_hgl : xs_hgl", 1);
     has(body, "::hglrt::list<::hgraph::Int> comprehension_items_", 1);
 }
 

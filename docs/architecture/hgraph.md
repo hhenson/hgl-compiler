@@ -406,6 +406,31 @@ A run that reaches a service composes in this order (SVC-11, SVC-22):
    it stands: in the root graph, a called graph or a child.
 5. The close of each instance, which ranks its nodes against its clients.
 
+When lowering leaves timing to construction, `begin_adaptor` records
+the instances of one graph. At `end_adaptor`, the runtime walks from
+the assigned outputs to their producers (SVC-23). For this walk alone
+it follows a request result to its argument. Keys and requests select
+delivery in their books. A published dictionary follows a reference to
+the selected side of the feedback (SVC-53).
+
+When a run checks timing or cycles at construction, `SelectionReads`
+records which captures ordinary choices use in eager branches in both
+adaptors and the entry (CTRL-1, SVC-23, SVC-39). A deferred sibling
+keeps inputs it can read before replacement or forward unchanged. A
+write alone requires a boundary slot but leaves its incoming connection
+available for filtering (CTRL-4, CTRL-7, CTRL-14, FN-9). Each eager branch
+tracks assignment to the binding after evaluating its right side. This
+distinguishes replacements even when two boundary ports have no producer
+node (CTRL-14). An unused slot gets a silent port after composition,
+including where `GivenBranches` needs the original shapes and concrete
+struct information to compose the arms (TIME-9a.1). Each actual input still
+leads to every output of the host (TIME-2).
+
+After composing the entry, `check_cycles` rejects a cycle of adaptor
+calls containing any non-request service, even an unused call. It also
+checks the graph with each client joined to its instance, omitting
+feedbacks and channel arrivals (SVC-39, RUN-4).
+
 A client in a temporal child reads and writes the run's object, and gives
 the child no input or result. hgraph must still rank that child's node
 against the adaptor, so the outermost child that holds a client is named to
@@ -417,7 +442,9 @@ instances through `deferred_composer`.
 leave some out of it (CTRL-15), so it ranks and counts only those that the
 child composed; an `if` or a `switch` says where its children begin
 (`Children`). What a child composed later has is not known before, so it is
-ranked by all of them (#2733).
+ranked by all of them (#2733). These possible clients supply ranks only.
+The deferred composer restores its owning adaptor. Each new call it
+composes is checked against the calls already made (SVC-39 item 4).
 
 A client of a `subscribe` follows its entry with the node that
 `dictionary[key]` has in a graph (SVC-37, TIME-10), so sampling, a missing
@@ -1199,7 +1226,7 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `keyed.h` | The temporal form of a set and of a dictionary, hgraph's `TSS` and `TSD`: `keyed_form`, an HGL value of a form to and from hgraph's; `endpoint_read` of each, its delta as `set_delta` or `dict_delta` and a dictionary's `all_valid`; `whole`, a whole read checked when it runs; `keyed_child`, `keyed_entry_valid` and the like, an entry of a dictionary as an endpoint whether or not it is held; `publisher`, of a whole value through hgraph's `apply_current_value` and of a delta through its `apply_delta`, or of each entry through its form's `publisher` where the entry is a struct, a tuple or a list (`published_by_parts`), as hgraph's delta of a list does not hold all that HGL's says (TYPE-16); `fn_invalidate` of each; a trace's whole cell of each published as its change (`testing::detail::Publisher`) | TYPE-9, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, END-1 to END-4, END-6, TST-9 |
 | `endpoints.h` | Core's nine operations on an endpoint, each a template over the hgraph view it is given; `delta_value` plain and where a `result` is taken (`fn_delta_value_checked`); `endpoint_read`, through which a temporal form says how its delta is read, a scalar's and a nullable scalar's written; and `checked_whole` and `publish`, using each schema's `schema_value`, `whole` and `publisher` specializations; `invalidate_part`, of a part of a result; `Invalidation`, an evaluation's marks of what it invalidated of its result, which fails a later write that gives that a value, by `gives_value`, true but where a form's header says when its delta gives none | TIME-9, END-1 to END-11, ERR-14, TYPE-9, TIME-1, TIME-7 |
 | `capabilities.h` | `Logger`, `Clock`, `Scheduler`, `Alarm`, `GlobalState`, each made from its hook's hgraph view, a member function for each property; `log_message`, `schedule` four ways, `un_schedule`, `reset`, the store's `get`, `has`, `put` of every ordinary value; core's `LogLevel` | CAP-1 to CAP-6, TIME-8 |
-| `windows.h` | `borrow_window` gives each eligible list parameter an immutable `window_samples<V>` view for the call (FN-12). Iteration, comprehensions and indexing use logical positions in the live window. Length reads only its size. Value lowering tracks immutable aliases and records forwarded arguments by call and parameter in the body and guards (`Function::list_calls`). The emitter checks the chain and plans overloads for the combinations of borrowed parameters used. If a call would require more than 64 overloads across the chain, it uses owned lists and requests no overloads. This bounds code growth when recursive calls rotate and replace arguments. A parameter that keeps or returns the list gets an owned value. A window, hgraph's `TSW` and `TSWDuration`: `endpoint_read` of one (its delta the value that arrived, none at an exit alone; `all_valid` at its minimum); `WindowArrival`, what an evaluation writes of its window result, held and pushed once (END-5, TYPE-11), or discarded with the samples and their times on `invalidate(out)`, after which no arrival is held (END-4); `publisher`; `whole`, which requires the minimum before reading the values held (`tests/hgraph_window_read.cpp` shows it on hgraph alone); `fn_removed_value_checked`, none for a reader that samples the window in the cycle | TYPE-11, END-3, END-9, ERR-14 |
+| `windows.h` | `borrow_window` gives each eligible list parameter an immutable `window_samples<V>` view for the call (FN-12). Iteration, comprehensions and indexing use logical positions in the live window. Length reads only its size. Value lowering tracks immutable aliases and records forwarded arguments by call and parameter in the body and guards (`Function::list_calls`). The emitter checks the chain and plans overloads for the combinations of borrowed parameters used. If a call would require more than 64 overloads across the chain, it uses owned lists and requests no overloads. This bounds code growth when recursive calls rotate and replace arguments. A helper can borrow the samples on entry and return an owned list. The conversion copies the samples when the selected result needs them (FN-7, TYPE-11). A window, hgraph's `TSW` and `TSWDuration`: `endpoint_read` of one (its delta the value that arrived, none at an exit alone; `all_valid` at its minimum); `WindowArrival`, what an evaluation writes of its window result, held and pushed once (END-5, TYPE-11), or discarded with the samples and their times on `invalidate(out)`, after which no arrival is held (END-4); `publisher`; `whole`, which requires the minimum before reading the values held (`tests/hgraph_window_read.cpp` shows it on hgraph alone); `fn_removed_value_checked`, none for a reader that samples the window in the cycle | TYPE-11, END-3, END-9, ERR-14 |
 | `admitted.h` | `fn_admitted`, whether an input holds what a lifted call reads, as a node's `expect` line reads it: valid, `all_valid` where it is a struct, a tuple, a fixed list or a window, and no child, however deep, one of those that is valid and not all valid. A position of an unsized list that holds no value does not hold it back; the line reads it as TIME-1's table has it, NaN for an `f64`, null for a `T?`, and a failed read, `value.unset_read`, for any other | FN-11, FN-12, FN-20, LIFT-11 |
 | `control.h` | What a branch of an `if` or a `switch` over a connection wires where the language gives it nothing: `never`, a connection that never ticks, the branch of no `else`; `unmatched`, the branch of no `default`, which fails with `switch.unmatched` and the selector's value as it is selected; `selected_child_result`, a forwarding node that gives a deferred child's pass-through or forwarding result a child-owned terminal; `selected_result`, `selected_results` and `branch_result`, the held result a reader outside gets once as a branch is selected, and a part of an inner one a branch gives (`src/control.cpp`) | CTRL-3, CTRL-6, CTRL-13, EXPR-7, FN-9 |
 | `service_ids.h` | `requestor_id` and `request_id`, with their name, hash, text and `convert<str>`: types that any declaration may name, so `hglrt.h` includes this header | CSVC-6, CSVC-14, CSVC-23 |

@@ -589,6 +589,25 @@ bool fn_all_valid(const E& endpoint) {
     return endpoint_read<schema_of<E>>::all_valid(endpoint);
 }
 
+namespace detail {
+
+/// Only a growing list can report a resize without a publication (TIME-7).
+/// Follow the schemas that propagate that write to their enclosing endpoint.
+template <class S>
+inline constexpr bool can_resize = false;
+template <class C, auto N>
+inline constexpr bool can_resize<hgraph::TSL<C, N>> = N == hgraph::unbounded_tsl_size || can_resize<C>;
+template <class T, class... F>
+inline constexpr bool can_resize<hgraph::NominalTSB<T, F...>> = (can_resize<typename F::schema> || ...);
+template <class... F>
+inline constexpr bool can_resize<hgraph::UnNamedTSB<F...>> = (can_resize<typename F::schema> || ...);
+
+/// Whether a write to a valid composite published a change (TIME-7, END-5).
+bool published_change(const hgraph::TSInputView& view);
+bool published_change(const hgraph::TSOutputView& view);
+
+} // namespace detail
+
 /// `modified<T>(input: endpoint<T>) -> bool` (END-2): whether the endpoint
 /// published in the current cycle, an equal value included. END-2: "An
 /// input is not modified without being valid", and END-4: "An explicit
@@ -597,7 +616,18 @@ bool fn_all_valid(const E& endpoint) {
 /// hgraph's own is for a scalar.
 template <class E>
 bool fn_modified(const E& endpoint) {
-    return fn_valid(endpoint) && endpoint.modified();
+    if (!endpoint.modified() || !fn_valid(endpoint)) {
+        return false;
+    }
+    if constexpr (detail::can_resize<schema_of<E>>) {
+        const auto& view = detail::viewed(endpoint);
+        if constexpr (requires { view.base(); }) {
+            return detail::published_change(view.base());
+        } else {
+            return detail::published_change(view);
+        }
+    }
+    return true;
 }
 
 /// `modified` of an endpoint a reader was given the list of this cycle
@@ -800,6 +830,9 @@ enum class WindowReset { All, Withdrawn, Handover };
 
 /// Discard retained samples without publishing a change to the parent.
 void clear_windows(const hgraph::TSOutputView& target, WindowReset reset);
+
+/// TIME-3, END-4, END-5: save a growing list's validity before its first write.
+void remember_list_value(const hgraph::TSOutputView& list);
 
 /// TIME-3, TIME-7, END-7: keep the validity of any list whose storage
 /// survives this clear and may be resized later in the same cycle.

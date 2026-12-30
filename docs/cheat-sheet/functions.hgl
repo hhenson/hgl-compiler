@@ -134,11 +134,19 @@ const fn relayed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}
 
 test a_stated_law_goes_on_with_the_pack { assert relayed(add_<i64>, 2, 3) == 5 }
 
-const fn forward_named<...Us>(rest: tuple<...Us>, named: ...{Us}) -> i64
+const fn forward_named<...Us{1}>(rest: tuple<...Us>, named: ...{Us}) -> i64
     requires "a" in arg_keys(Us) => read_named_pack(rest, ...named)
+
+operator has_a<...Ts{1}>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
+impl const fn has_a<...Ts{1}>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
+    requires "a" in arg_keys(Ts) => true
+
+const fn forward_to_operator<...Us{1}>(rest: tuple<...Us>, named: ...{Us}) -> bool
+    requires "a" in arg_keys(Us) => has_a(rest, ...named)
 
 test forwarding_keys {
     assert forward_named((10,), a: 20) == 1
+    assert forward_to_operator((10,), a: 20)
 }
 
 # GEN-7c, GEN-10, GEN-17: both branches guarantee an integer at every key.
@@ -152,7 +160,8 @@ const fn increment_entry<U, const key: str, ...Ps>(
     => increment<Ps[key]>(value)
 
 # GEN-32: the tuple supplies the types, and the unnamed argument supplies key 0.
-const fn tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
+operator tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
+impl const fn tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
     requires 0 in arg_keys(Ts) => true
 
 test positional_key_from_argument {

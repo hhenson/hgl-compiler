@@ -1,4 +1,4 @@
-# eval-run: compiler, 17 tests: which candidate or definition this compiler emits for what a call writes
+# eval-run: compiler, 19 tests: which candidate or definition this compiler emits for what a call writes
 module demo.written_selection
 
 # GEN-7e, FN-17: each instance selects the candidate of an operator given by
@@ -220,4 +220,31 @@ test a_generic_value_has_its_declared_type {
     assert maybe(true) == 1
     assert maybe(true, m: 2.0) == 3
     assert maybe<2.0>(true) == 3
+}
+
+# GEN-5k, GEN-7e, GEN-8: only the parameter is nullable.
+operator pick_dict<U>(xs: dict<str, U>?) -> i64
+impl const fn pick_dict(xs: dict<str, f64>) -> i64 => 1
+impl const fn pick_dict<V>(xs: dict<str, V>?) -> i64 => 2
+const fn direct_dict() -> i64 => pick_dict<f64>({"a": 7.0})
+const fn via_generic<T>(x: T) -> i64 => pick_dict<T>({"a": x})
+
+test non_null_dictionary_in_an_instance {
+    assert direct_dict() == 1
+    assert via_generic<f64>(7.0) == 1
+    assert via_generic<i64>(7) == 2
+}
+
+# GEN-7e, GEN-8, EXPR-5: the public pack types each dictionary before boxing.
+operator store<U>(xs: ...dict<str, U>) -> any
+impl const fn store(xs: ...any) -> any => xs[0]
+const fn direct_box() -> any => store<f64>({"a": 7})
+const fn boxed<T>() -> any requires T in {f64, i64} => store<T>({"a": 7})
+
+test boxed_dictionary_in_an_instance {
+    let real: dict<str, f64> = {"a": 7.0}
+    let integer: dict<str, i64> = {"a": 7}
+    assert direct_box() == real
+    assert boxed<f64>() == real
+    assert boxed<i64>() == integer
 }

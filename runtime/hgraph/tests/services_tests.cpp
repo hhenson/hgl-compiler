@@ -236,6 +236,31 @@ TEST_CASE("a request and its response each cross a feedback (CSVC-5, CSVC-7, CSV
               5});
 }
 
+TEST_CASE("construction picks the feedbacks from the chosen request output (SVC-23, SVC-24)") {
+    delays = {{1, 3}};
+    const auto selected = [](bool depends) {
+        owed.clear();
+        arrivals = {};
+        return ran([=](Wiring& wiring) {
+            const auto requests = services::open_wired_request<i64, i64>(wiring, doubled, {});
+            services::begin_adaptor({doubled});
+            hgraph::wire<hglrt_test::ReadRequests>(wiring, requests);
+            if (depends) {
+                services::serve_request<i64, i64>(wiring, doubled, hgraph::wire<Desk>(wiring, requests));
+            } else {
+                hgraph::wire<Outward>(wiring, requests);
+                services::serve_request<i64, i64>(wiring, doubled, hgraph::wire<Inward>(wiring));
+            }
+            services::end_adaptor(wiring);
+            call(wiring, replayed(wiring, Dense<i64>{1}));
+            services::check_cycles();
+            services::close(wiring, doubled);
+        });
+    };
+    CHECK(selected(true) == run_request(Row::first, in_root({1})));
+    CHECK(selected(false) == run_request(Row::third, in_root({1})));
+}
+
 TEST_CASE("a time-out counts from the request, and its entry leaves as its cycle begins (CSVC-16, CSVC-25)") {
     // Core's "A time-out".
     delays = {{1, -1}};

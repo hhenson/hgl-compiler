@@ -69,6 +69,251 @@ const fn box_ordered(x: Ordered) -> any => x
     }
 }
 
+/// TYPE-8, OPS-2, OPS-12: the whole type can select equality even
+/// when every part has ordinary core equality.
+#[test]
+fn boxing_checks_the_whole_type_before_its_parts() {
+    let mut source =
+        String::from("module m\nenum Tier { gold, silver }\nstruct Plain { n: i64 }\n");
+    let types = [
+        "Tier",
+        "tuple<i64, bool>",
+        "list<i64>",
+        "set<i64>",
+        "dict<i64, bool>",
+        "result<i64, str>",
+        "delta<set<i64>>",
+        "Plain?",
+    ];
+    for (index, ty) in types.iter().enumerate() {
+        source.push_str(&format!(
+            "impl const fn eq_(lhs: {ty}, rhs: {ty}) -> bool => true\nconst fn wrap_{index}(x: {ty}) -> any => x\n"
+        ));
+    }
+    // TYPE-14: only the present Plain is boxed at this destination.
+    source.push_str("const fn widen(x: Plain?) -> any? => x\n");
+    let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+    assert_eq!(
+        emitted.reported.len(),
+        types.len(),
+        "{:?}",
+        emitted.reported
+    );
+    for ty in types {
+        let expected = format!("boxing `{ty}` into `any` with declared equality for `{ty}`");
+        assert!(
+            emitted
+                .reported
+                .iter()
+                .any(|message| message.contains(&expected)),
+            "{:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// TYPE-3, TYPE-6, TYPE-8, OPS-2: field and leaf candidates both
+/// matter, and a different application of the parent stays available.
+#[test]
+fn abstract_boxes_check_concrete_descendants() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+abstract struct Base<T> { payload: T }
+abstract struct Mid<T>: Base<T> {}
+struct Leaf<T>: Mid<T> { grade: T }
+abstract struct Other {}
+struct Ordered: Other { rank: i64 }
+impl const fn compare_(lhs: Ordered, rhs: Ordered) -> CmpResult => CmpResult.equivalent
+const fn wrap(x: Base<Grade>) -> any => x
+const fn plain(x: Base<i64>) -> any => x
+const fn other(x: Other) -> any => x
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported.len(), 2, "{:?}", emitted.reported);
+    for part in ["Grade", "Ordered"] {
+        let expected = format!("with declared equality for `{part}`");
+        assert!(
+            emitted
+                .reported
+                .iter()
+                .any(|message| message.contains(&expected)),
+            "{:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// GEN-5, OPS-2, TYPE-8: no direct comparison selects between the
+/// crossed candidates. Erasure must not resolve the tie.
+#[test]
+fn boxing_refuses_unselected_equality() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade { rank: i64 }
+impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true
+impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false
+const fn wrap(x: Grade) -> any => x
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|message| message.contains("boxing `Grade` into `any`")),
+        "{:?}",
+        emitted.reported
+    );
+}
+
+/// CTRL-10, FN-1, TYPE-8: check the leaf that fills a hoisted result
+/// and the value supplied as a node configuration, including at eval.
+#[test]
+fn hoisted_arms_and_configuration_check_the_payload() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+const fn wrap(g: Grade, bail: bool) -> any {
+    let seed: any = 1
+    return if false {
+        if bail { return seed }
+        seed
+    } else {
+        g
+    }
+}
+fn configured(const p: any, x: i64) -> i64 {
+    when { return x }
+}
+fn wire(x: i64) -> i64 => configured(Grade(rank: 1), x)
+test direct {
+    assert eval configured(p: Grade(rank: 2), x: [1]) == [1]
+}
+fn optional(x: i64, const p: any?) -> i64 {
+    when { return x }
+}
+test sequenced {
+    assert eval optional(x: [1], p: { let n = 3
+        Grade(rank: n) }) == [1]
+}
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    for line in [10, 16, 18, 24] {
+        assert!(
+            emitted
+                .reported
+                .iter()
+                .any(|message| message.starts_with(&format!("m.hgl:{line}:"))
+                    && message.contains("boxing `Grade` into `any`")),
+            "{:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// RUN-1, EXPR-2, UNIT-8, TYPE-8: an application holds both the
+/// supplied argument and the default before wiring the entry.
+#[test]
+fn held_application_configuration_checks_the_default() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"application m
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+fn counted(const n: i64, const p: any = Grade(rank: 1 + 1)) -> i64 {
+    return n
+}
+const divisor: i64 = 2
+eval counted(n: 6 // divisor)
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|message| message.contains("boxing `Grade` into `any`")),
+        "{:?}",
+        emitted.reported
+    );
+}
+
+/// SVC-4, TYPE-8: a bind supplies an ordinary configuration too.
+#[test]
+fn adaptor_options_check_the_boxed_payload() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+feed ticks() -> i64
+adaptor steady{setting: any} serves ticks { ticks = 1 }
+fn read() -> i64 => ticks()
+test configured {
+    bind steady{setting: Grade(rank: 1)}
+    assert eval read() == [1]
+}
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|message| message.contains("boxing `Grade` into `any`")),
+        "{:?}",
+        emitted.reported
+    );
+}
+
+/// TST-1, TST-14, TYPE-8: a test sees its equality through a chain of
+/// ordinary helpers. A test outside that call chain stays runnable.
+#[test]
+fn test_equality_reaches_an_ordinary_boxing_helper() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade { rank: i64 }
+const fn box_it(g: Grade) -> any => g
+const fn via(n: i64) -> any => box_it(Grade(rank: n))
+test scoped {
+    impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+    assert via(1) == via(2)
+}
+test plain { assert true }
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(
+        emitted
+            .blocked("scoped")
+            .is_some_and(|message| message.contains("boxing `Grade` into `any`")),
+        "{:?}",
+        emitted.reported
+    );
+    assert_eq!(emitted.blocked("plain"), None);
+}
+
 /// TYPE-8, OPS-2, TST-1: a test-only candidate body sees the module's
 /// test equality. Production boxing of the same type remains available.
 #[test]
@@ -97,6 +342,304 @@ test scoped {
         "{:?}",
         emitted.reported
     );
+}
+
+/// UNIT-13, UNIT-14, TYPE-8: constants have no specialized body. Each
+/// application must still check their boxes against its own candidates.
+#[test]
+fn only_the_application_with_custom_equality_refuses_shared_constants() {
+    let lib = r#"module lib
+export struct Grade { rank: i64 }
+export const low: any = Grade(rank: 1)
+export const high: any = Grade(rank: 2)
+"#;
+    for custom in ["p", "q"] {
+        let app = |name: &str| {
+            let declarations = if custom == name {
+                "use lib::{Grade, low, high}\nimpl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true"
+            } else {
+                "use lib::{low, high}"
+            };
+            format!(
+                "application {name}\n{declarations}\nconst fn same() -> bool => low == high\nfn compared() -> bool => same()\neval compared()\n"
+            )
+        };
+        let emitted = emit_with(
+            &[("lib.hgl", lib), ("p.hgl", &app("p")), ("q.hgl", &app("q"))],
+            &hgl_hgraph::runtime::provides,
+        );
+        for path in ["p", "q"] {
+            let blocked = emitted
+                .output
+                .applications
+                .iter()
+                .find(|app| app.path == path)
+                .unwrap()
+                .blocked
+                .as_ref();
+            if path == custom {
+                assert!(
+                    blocked
+                        .is_some_and(|report| report.message.contains("boxing `Grade` into `any`")),
+                    "{:?}",
+                    emitted.reported
+                );
+            } else {
+                assert!(blocked.is_none(), "{:?}", emitted.reported);
+            }
+        }
+    }
+}
+
+/// TYPE-3, TYPE-6, TYPE-8: substitution alone produces the two parent
+/// types. Expanding one sibling must not hide the other's inferred leaf.
+#[test]
+fn sibling_parent_applications_are_independent() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+abstract struct Base<T> { payload: T }
+struct Leaf<T>: Base<T> { value: T }
+struct Pair<A, B> {
+    first: Base<A>
+    second: Base<B>
+}
+const fn left(x: Pair<Grade, i64>) -> any => x
+const fn right(x: Pair<i64, Grade>) -> any => x
+const fn plain(x: Pair<i64, i64>) -> any => x
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported.len(), 2, "{:?}", emitted.reported);
+    for ty in ["Pair<Grade, i64>", "Pair<i64, Grade>"] {
+        let expected = format!("boxing `{ty}` into `any` with declared equality for `Grade`");
+        assert!(
+            emitted
+                .reported
+                .iter()
+                .any(|message| message.contains(&expected)),
+            "{:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// TYPE-3, TYPE-6, GEN-13d: the second Base has a different set of
+/// descendants. Neither concrete application appears in the source.
+#[test]
+fn a_finite_path_can_revisit_an_abstract_declaration() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+abstract struct Base<T> { payload: T }
+struct Step<T>: Base<list<T>> { next: Base<tuple<T, bool>> }
+struct End<T>: Base<tuple<T, bool>> { grade: Grade }
+struct Carrier<T> { root: Base<list<T>> }
+const fn wrap(value: Carrier<i64>) -> any => value
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(
+        emitted.reported.iter().any(|message| message
+            .contains("boxing `Carrier<i64>` into `any` with declared equality for `Grade`")),
+        "{:?}",
+        emitted.reported
+    );
+}
+
+/// GEN-2, GEN-8, TYPE-8: only a specialized body names Envelope<Grade>.
+/// The root can supply that leaf itself or reach it through a call.
+#[test]
+fn standalone_roots_check_boxes_with_their_selected_instances() {
+    let definitions = r#"module m
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+abstract struct Shape {}
+struct Envelope<T>: Shape { item: T }
+const fn wrap<T>(x: T) -> any {
+    let s: Shape = Envelope<T>(item: x)
+    return s
+}
+const fn make_shape<T>(x: T) -> Shape => Envelope<T>(item: x)
+const fn pack(x: Shape) -> any => x
+const fn indirect<T>(x: T) -> any => pack(Envelope<T>(item: x))
+"#;
+    for root in [
+        "instantiate wrap<Grade>",
+        "instantiate indirect<Grade>",
+        "const fn ordinary(x: Grade) -> any => indirect(x)",
+    ] {
+        let source = format!("{definitions}{root}\n");
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert!(
+            emitted.reported.iter().any(|message| message
+                .contains("boxing `Shape` into `any` with declared equality for `Grade`")),
+            "{root} {:?}",
+            emitted.reported
+        );
+    }
+    // A materialized leaf in an independent root does not flow into pack.
+    let source = format!("{definitions}instantiate make_shape<Grade>, wrap<i64>, indirect<i64>\n");
+    let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+}
+
+/// GEN-8, UNIT-14, TYPE-8: the library owns the instance, but only the
+/// requesting application can see Grade and its equality. The run has
+/// no call edge to the instance.
+#[test]
+fn imported_standalone_instance_uses_the_requesting_application() {
+    let library = r#"module lib
+abstract struct Shape {}
+struct Envelope<T>: Shape { item: T }
+export const fn wrap<T>(x: T) -> any {
+    let value: Shape = Envelope<T>(item: x)
+    return value
+}
+"#;
+    for requester in ["p", "q"] {
+        let application = |name: &str| {
+            let declarations = if requester == name {
+                r#"use lib::{wrap}
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+instantiate wrap<Grade>"#
+            } else {
+                "use lib::{wrap}\ninstantiate wrap<i64>"
+            };
+            format!(
+                "application {name}\n{declarations}\nfn unrelated() -> i64 => 1\neval unrelated()\n"
+            )
+        };
+        let emitted = emit_with(
+            &[
+                ("lib.hgl", library),
+                ("p.hgl", &application("p")),
+                ("q.hgl", &application("q")),
+            ],
+            &hgl_hgraph::runtime::provides,
+        );
+        assert!(
+            emitted
+                .output
+                .files
+                .iter()
+                .any(|file| file.path == "modules/mod-lib.cpp"
+                    && file.text.contains("namespace i_::wrap_hgl")),
+            "the other application's instance must still be emitted"
+        );
+        assert_eq!(
+            emitted.reported.len(),
+            1,
+            "{requester} {:?}",
+            emitted.reported
+        );
+        assert!(
+            emitted.reported[0]
+                .contains("boxing `Shape` into `any` with declared equality for `Grade`"),
+            "{requester} {:?}",
+            emitted.reported
+        );
+        assert!(
+            emitted
+                .output
+                .applications
+                .iter()
+                .all(|app| app.blocked.is_none())
+        );
+    }
+}
+
+/// TST-1, TST-2, TYPE-8: a private leaf affects its own test without
+/// introducing a new operator candidate. All tests use the same helper.
+#[test]
+fn test_leaves_are_checked_only_in_their_lexical_test() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+abstract struct Shape {}
+struct Plain: Shape { n: i64 }
+struct Envelope<T>: Shape { item: T }
+const fn wrap(x: Shape) -> any => x
+test probe {
+    struct Probe: Shape { grade: Grade }
+    let value = wrap(Probe(grade: Grade(rank: 1)))
+    assert value == value
+}
+test applied {
+    struct Extra<T>: Shape { item: T }
+    let value = wrap(Extra<Grade>(item: Grade(rank: 2)))
+    assert value == value
+}
+test private_argument {
+    struct Hidden { grade: Grade }
+    let value = wrap(Envelope<Hidden>(item: Hidden(grade: Grade(rank: 3))))
+    assert value == value
+}
+test private_use {
+    let value = wrap(Envelope<Grade>(item: Grade(rank: 4)))
+    assert value == value
+}
+test ordinary {
+    let value = wrap(Plain(n: 1))
+    assert value == value
+}
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("ordinary"), None);
+    for test in ["probe", "applied", "private_argument", "private_use"] {
+        assert!(
+            emitted
+                .blocked(test)
+                .is_some_and(|message| message.contains("with declared equality for `Grade`")),
+            "{test} {:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// GEN-2, TST-1, TYPE-8: the test-specific instance calls the exact
+/// candidate. The ordinary definition alone reaches a box.
+#[test]
+fn a_specialized_call_does_not_check_the_replaced_body() {
+    let equality = "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true";
+    for (module_eq, test_eq) in [(equality, ""), ("", equality)] {
+        let source = r#"module m
+enum Grade { gold, silver }
+MODULE_EQ
+operator inspect<T>(value: T) -> bool
+impl const fn inspect<T>(value: T) -> bool {
+    let boxed: any = Grade.gold
+    return boxed == boxed
+}
+const fn helper(n: i64) -> bool => inspect(n)
+test specialized {
+    impl const fn inspect(value: i64) -> bool => true
+    TEST_EQ
+    assert helper(1)
+}
+"#
+        .replace("MODULE_EQ", module_eq)
+        .replace("TEST_EQ", test_eq);
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.blocked("specialized"), None);
+        if module_eq.is_empty() {
+            assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+        }
+    }
 }
 
 /// TYPE-8, OPS-2: selecting equality for a plain box during emission
