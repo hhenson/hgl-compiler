@@ -483,6 +483,15 @@ impl Emitter<'_> {
         payload: &Type,
         (scope, at): (Option<TestCandidateScope>, Location),
     ) -> Written {
+        // TYPE-8, GEN-8: a comparison that a compile-time argument makes of
+        // two boxes has no selection recorded. Where core's `==` is the one
+        // selected for `any`, it is the box's own, which C++'s is.
+        if *payload == Type::Scalar(hgl_analyser::Scalar::Any)
+            && self.program.equality(payload, scope).is_none()
+            && !self.equality.lookup.needs_equality_check(payload, scope)
+        {
+            return Written::Same;
+        }
         let nullable = |ty: &Type| matches!(ty, Type::Nullable(_));
         let compared = Type::Nullable(Box::new(payload.clone()));
         let mut comparison = Comparison::new(scope, at);

@@ -1347,3 +1347,52 @@ fn a_null_only_block_or_if_is_refused_as_an_any() {
     let emitted = emit_with(&[("m.hgl", &accepted)], &hgl_hgraph::runtime::provides);
     assert_eq!(emitted.reported, Vec::<String>::new());
 }
+
+/// GEN-8, TYPE-8, TYPE-14, EXPR-6 (#4510): a generic call leaves both boxes
+/// to the run, so the instance compares them, by the box's own `==`.
+#[test]
+fn a_compile_time_argument_compares_two_nullable_boxes() {
+    let unit = module(concat!(
+        "module m\n",
+        "const fn missing<T>() -> T? => null\n",
+        "const NUMBER: i64? = missing<i64>()\n",
+        "const TEXT: str? = missing<str>()\n",
+        "const LEFT: any? = NUMBER\n",
+        "const RIGHT: any? = TEXT\n",
+        "const fn flag<const enabled: bool>() -> bool => enabled\n",
+        "test compared {\n",
+        "    assert flag<(LEFT == RIGHT)>()\n",
+        "    assert !flag<(!(LEFT == RIGHT))>()\n",
+        "}\n",
+    ));
+    assert!(unit.contains(" == "), "{unit}");
+}
+
+/// OPS-2, TYPE-8 (#4510): the lift in such an argument boxes its payload,
+/// and is refused where the box would lose an `==` the program declares.
+#[test]
+fn a_compile_time_argument_boxes_no_struct_with_declared_equality() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Grade { rank: i64 }\n",
+                "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true\n",
+                "const fn missing<T>() -> T? => null\n",
+                "const GRADE: Grade? = missing<Grade>()\n",
+                "const TEXT: str? = missing<str>()\n",
+                "const LEFT: any? = GRADE\n",
+                "const RIGHT: any? = TEXT\n",
+                "const fn flag<const enabled: bool>() -> bool => enabled\n",
+                "test compared { assert flag<(LEFT == RIGHT)>() }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    let reason = emitted.blocked("compared").expect("the box is refused");
+    assert!(
+        reason.contains("boxing `Grade` into `any` with declared equality for `Grade`"),
+        "{reason}"
+    );
+}

@@ -371,6 +371,10 @@ impl Emitter<'_> {
             let Some(ty) = self.written_type(&value.ty, value.at) else {
                 return "0".to_string();
             };
+            // TYPE-8, OPS-2: a `T?` lifted to an `any?` boxes its payload.
+            if !self.check_any_conversion(&value.ty, inner) {
+                return "0".to_string();
+            }
             let inner = self.expression(scope, inner);
             return format!("{ty}({inner})");
         }
