@@ -18,13 +18,13 @@ analyser: partial
 
 analyser: partial
 
-- Reports `native.signature`, `native.missing_declaration` and `name.duplicate` where the rule does.
-- Known parameter and result types, parameter forms and order, `var` and `ref` marks, and generic kinds match.
-- Agreed readings (#517). Public parameter names match. Generic parameters match by position (GEN-8). Defaults belong to the declaration and are not compared. The complete written result type, including the error type of `result<T, E>`, carries the admitted failures.
-- A single equality or inequality between generic parameters matches in either operand order, including inside parentheses. A finite type membership compares the admitted types without regard to order (GEN-3, GEN-8). Omitting a restriction on either side or changing it reports `native.signature` where no other declaration matches.
-- Equality can bind an unresolved type, so `T == i64` and `T in {i64}` are distinct (GEN-3c). Self-equality adds no restriction for types or values of `i64`, `bool`, `str` and `duration`. For `const N: f64`, `N == N` excludes NaN (GEN-3c.4, UNIT-13). Other value domains await comparison.
-- Repeated candidate signatures with known equivalent constraints report `name.duplicate`. Once a body is confirmed to complete a unique candidate, a second completing it in the same part does too.
-- Left: compound conditions, constant expressions, dependent type constructions, unresolved type arguments and reflected pack types (#4314). Provider selection remains open (NATIVE-4).
+- Compares what the rule names, where it is known, and reports the rule's codes.
+- Agreed readings (#517). Public parameter names match, and generic parameters by position (GEN-8). Defaults are not compared. The complete written result type, including the error type of `result<T, E>`, carries the admitted failures.
+- Order and grouping of plain conjuncts, operand order of an equality or inequality between generic parameters, and type order in a finite membership do not matter (GEN-3, GEN-8). Omitting or changing a restriction on either side is a mismatch.
+- An equality that can bind a value must also offer the same value: positive and negative zero differ (UNIT-13). Self-equality adds no restriction for types, `i64`, `bool`, `str` and `duration`; for `f64` it excludes NaN (GEN-3c.4). Other value domains await comparison.
+- Repeated candidate signatures with known equivalent constraints report `name.duplicate`. So does a second body completing a candidate that one in the same part is confirmed to complete.
+- Closed equalities use the requirement’s constant comparison, on evaluated operands. Dependent type operands compare by generic position where type identity is known. Repeated deferred conditions can match by written form and resolved references.
+- Left: equivalence of differently written deferred conditions and types, including unresolved reflected packs. Provider selection remains open (NATIVE-4).
 
 ## NATIVE-3
 

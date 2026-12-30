@@ -212,6 +212,9 @@ impl Names<'_> {
             })
             .collect();
         let _ = writeln!(out, "  order {}", order.join(" "));
+        if plan.check_wiring {
+            let _ = writeln!(out, "  check cycles at wiring");
+        }
         for (instance, serving) in &plan.serving {
             let called = if serving.called { "" } else { ", not called" };
             let _ = writeln!(out, "  #{instance} by graph {}{called}", serving.graph);
@@ -251,6 +254,7 @@ impl Names<'_> {
                 let displaced = if served.displaced { " displaced" } else { "" };
                 let crosses = |name: &str, delivery: Option<Delivery>| match delivery {
                     Some(Delivery::FedBack) => format!(" {name} fed back"),
+                    Some(Delivery::Wiring) => format!(" {name} at wiring"),
                     Some(Delivery::Direct) => format!(" {name} direct"),
                     None => String::new(),
                 };

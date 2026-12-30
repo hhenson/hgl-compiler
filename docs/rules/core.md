@@ -308,8 +308,13 @@ hgraph: partial
   result compares its tags, then the active value or error. Each compared type is one
   helper, written once, and whether its parts declare one is found in one walk; a fixed-size list part is given to an unsized list parameter as a
   list (TYPE-10). Example: `examples/generic-stats` (`Quote`).
-- Boxing into `any` refuses a struct whose selected program equality would
-  be bypassed by the erased box's comparison (TYPE-8, #2083).
+- Boxing into `any` refuses a declared or ambiguous equality on the whole
+  value or any part, including concrete descendants of an abstract struct.
+  Shared definitions are checked with module candidates alone. Each
+  application and test checks the constants and helper instances it uses
+  with its own candidates and visible descendants. A replaced body cannot
+  block a call to the selected instance
+  (TYPE-8, TST-1, UNIT-14, #2083, #4393).
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 
@@ -923,6 +928,13 @@ hgraph: partial
   A shrink still reports the loss if the writer first invalidated the
   position or its last value (END-11).
   Tests: `list_endpoints_tests.cpp`.
+- The wake check of TIME-3 and `modified` follow nested parts for a
+  publication or loss, including inside a growing list of structs, tuples or
+  lists. A resize of a vacant list alone supplies neither (TIME-7, #4407).
+  A list that drops a position and restores its empty value in one
+  evaluation wakes its readers even when the position itself stays quiet.
+  A write followed by a clear in one evaluation loses a value only if
+  the list held one before the first write (END-4).
 - Left: one net change across all writes, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
 
 hgl-rust: partial
