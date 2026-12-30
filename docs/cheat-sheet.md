@@ -126,6 +126,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `quote.bid = price`, `bump(quote.bid)` | With an ordinary `var quote: Quote?`, writes the bid of the quote it holds. A null raises `value.null` after evaluating the right side or the call's arguments | [GEN-20g][gen], [FN-15][fn] |
 | `next[1] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. Not at a live index, nor in a `list<T>` or a `dict<K, V>` | [EXPR-15][expr] |
 | `count(prices)`, `delta_value(prices).updated` | Of the whole value held; what this cycle changed | [TIME-1][time], [END-3][end] |
+| `struct Slot<T> { value: delta<T> }` | `Slot<i64>` holds an integer. `Slot<set<str>>` holds the added and removed names | [TYPE-16a][types], [TYPE-3][types] |
 | `delta<Quote>(ask: 3)`<br>`const fn empty_change<T>() -> delta<T> => delta<T>()`<br>`empty_change<set<str>>()` | Write a change explicitly or construct it in a generic function. The type argument determines whether the delta has a constructor and which properties it takes. A window given as `T` in a generic `delta<T>` publishes its arriving value. | [TYPE-16][types], [GEN-1][gen] |
 | `fn membership_change(members: set<str>) -> delta<set<str>>` | Pass each change whole between nodes and read its properties downstream | [TYPE-16][types] |
 | `delta<Quote>(bid: 1, removed: ["ask"])`<br>`delta<tuple<i64, i64>>(updated: (1, null), removed: [1])` | A change that also takes a field's or a position's value.<br>`delta_value(q).removed` is what lost its value | [TYPE-16][types], [END-3][end] |
@@ -183,6 +184,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `let z = { if cond { return y }`<br>`x }`<br>`return z + 1` | The graph returns `y` while `cond` is true. Only the other branch binds `z` to `x` and adds one. | [CTRL-5][ctrl], [CTRL-10][ctrl] |
 | `if q != null { q.bid } else { 0 }` | Of a `q: Quote?`, in a graph too: where it is not `null`, `q` is a `Quote` | [ERR-12][err], [TYPE-14][types] |
 | `fn has_quote(q: Quote?) -> bool => q != null` | A graph publishes whether each nullable quote is present | [ERR-12][err], [TYPE-14][types] |
+| `x != null && x > 3`<br><code>x == null &#124;&#124; x > 3</code> | In a graph, each null test selects whether to compare the payload or publish the short-circuit value | [EXPR-6][expr], [ERR-12][err] |
 | `(if gate { null } else { null }) == null` | In value code, evaluates the condition and tests the selected null. No payload type is needed | [ERR-12][err], [TYPE-14][types], [CTRL-10][ctrl] |
 | `let leg = what.leg`<br>`if leg != null { return worth(leg, spot) }` | The guard narrows `atomic<Leg?>` to `atomic<Leg>` in the call. The graph takes the fallback on a null publication | [ERR-12][err], [TYPE-9][types] |
 | `not_null(what.leg)` | Keeps the `atomic<Leg>` connection and skips null publications | [FILT-5][filt], [TYPE-9][types] |
@@ -440,6 +442,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `6.0 /{zero: ZeroPolicy.fail} 2.0` | An option's enum in full: `ZeroPolicy`, `Rounding`, `InvalidPolicy`, `InvalidInputPolicy`, `Join`; for `write`, `Stream` | `DivideByZero`, for `ZeroPolicy` | [NUM-3][num], [TYPE-7][types] |
 | `Marked<i64>(value: 5, ticked: true)` | In value code, what `{*}` writes as `*5` | none | [FMT-9][fmt] |
 | `status: channel_status`, `events: dict<requestor_id, Event>` | `.not_connected`, `.connecting`, `.connected` or `.failed`; the client that published. A `request_id` is one request | none | [CSVC-4][csvc], [CSVC-6][csvc] |
+| `struct Asked { key: tuple<requestor_id, request_id> }`, `one: Asked?` | The request may be null. A present request carries both IDs | none | [CSVC-6][csvc], [TYPE-14][types] |
 | `# expect-error(type, "for.sequence")` | The next line must be refused with this code, and the module still tests | none | [TST-12][tst] |
 | `null_sink(charge(x))` | Pass a result to a sink to keep the node. A bare `charge(x)` with no effect warns in a graph | none | [ERR-10][err], [FN-3][fn] |
 | `@suppress_warning("name.hides_declaration")` | No such warning for this function | none | [ERR-10][err] |

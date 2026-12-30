@@ -467,13 +467,23 @@ impl fn send(what: atomic<Note>) -> i64 {
     let plain = template.replace("BODY", "return ask(1).request");
     check_client(client, &plain, false);
 
-    // GEN-39g.4: the inner result is gated too. Discarding that result
-    // leaves the concrete call entering the round plain (GEN-39e.5).
+    // GEN-39g.4: the inner result is gated too.
     let result = candidate("return send(inner)");
     let client = "    return ask(send(note(echo_sent()))).request";
     check_client(client, &result, true);
-    let ignored = candidate("send(inner)\n    return 1");
-    check_client(client, &ignored, false);
+
+    // GEN-39e.5: the concrete call entering the round stays plain.
+    // Dropping the inner result leaves only the ERR-10 warning because
+    // the request receives a constant independent of the selector.
+    let ignored = spied(client) + &candidate("send(inner)\n    return 1");
+    let files = [("m.hgl", ignored.as_str())];
+    assert!(failures(&files).is_empty());
+    assert_eq!(
+        reports(&files),
+        [
+            "statement.no_effect ERR-10 `send(inner)`: this call has no effect, and its result is dropped"
+        ]
+    );
 }
 
 /// GEN-39g.6, SVC-39: the callback changes the request input to 1, so
