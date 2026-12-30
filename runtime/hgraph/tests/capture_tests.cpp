@@ -207,6 +207,39 @@ struct KeepErrors {
     }
 };
 
+// FN-3, ERR-8: a failure stops the whole child, so count evaluations
+// without failing and inspect the counts only after the run.
+struct CountSink {
+    static constexpr auto name = "test::count_sink";
+    inline static std::array<int, 2> visits{};
+
+    static void eval(hgraph::In<"value", hgraph::TS<i64>>, hgraph::Scalar<"tag", i64> tag) {
+        ++visits.at(static_cast<std::size_t>(tag.value()));
+    }
+};
+
+struct CapturedSinks {
+    static void compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> a,
+                        hgraph::Port<hgraph::TS<i64>> b) {
+        hglrt::shared_node<CountSink>(wiring, a, i64{0});
+        hglrt::shared_node<CountSink>(wiring, b, i64{0});
+        hglrt::shared_node<CountSink>(wiring, b, i64{1});
+    }
+};
+
+TEST_CASE("aliased capture inputs share a sink only for equal configurations (FN-3)") {
+    CountSink::visits = {};
+    errors.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto input = replayed(wiring, Dense<i64>{7, -1, 8, 9});
+        const auto boundary = hglrt::capture<CapturedSinks>(wiring, input, input);
+        hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
+    });
+    CHECK(errors.empty());
+    CHECK(CountSink::visits[0] == 4);
+    CHECK(CountSink::visits[1] == 4);
+}
+
 /// `fn check(value: i64) { when { if value == 0 { fail } } }`, a sink.
 struct Check {
     static constexpr auto name = "test::check";

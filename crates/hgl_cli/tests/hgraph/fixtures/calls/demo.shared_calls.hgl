@@ -77,27 +77,32 @@ test rebound_once {
     assert eval rebound([false, true, _], [9, _, 7], [2, _, 3], true) == [16, _, 11]
 }
 
-# ERR-7, ERR-8. Aliased inputs must share the failing sink inside a capture.
-fn on_second(x: i64, const tag: i64 = 2) {
+# FN-3, ERR-7, ERR-8. The first failure ends the entire pair. Each new
+# attempt starts with zero visits, including for the sink that did not fail.
+fn fail_after(x: i64, const limit: i64 = 3) {
     state visits: i64 = 0
     when modified(x) {
         visits += 1
-        if visits == 2 {
-            let failure: result<i64, error> = err(error(message: "second"))
+        if visits == limit {
+            let failure: result<i64, error> = err(error(message: "limit"))
             visits = failure
         }
     }
 }
-fn pair(a: i64, b: i64, const tag: i64) {
-    on_second(a)
-    on_second(b, tag)
+fn pair(a: i64, b: i64, const limit: i64) {
+    fail_after(a)
+    fail_after(b, limit)
 }
-fn observe(x: i64, const tag: i64) -> str {
-    let seen = capture(pair, tag: tag, b: x, a: x)
+fn observe(x: i64, const limit: i64) -> str {
+    let seen = capture(pair, limit: limit, b: x, a: x)
     return seen.error.message
 }
-test shared_sink { assert eval observe([7, -1, 8, 9], 2) == [_, "second", _, _] }
-test distinct_sinks { assert eval observe([7, -1, 8, 9], 3) == [_, "second", "second", _] }
+test shared_sink {
+    assert eval observe([7, -1, 8, 9, 4, 5], 3) == [_, _, "limit", _, _, "limit"]
+}
+test distinct_sinks {
+    assert eval observe([7, -1, 8, 9, 4, 5], 2) == [_, "limit", _, "limit", _, "limit"]
+}
 
 # FN-3, FN-9. Evaluate the tag in the child, after resolving the inputs.
 fn tagged(x: i64, const tag: i64) -> i64 { when modified(x) { return x } }
