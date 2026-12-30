@@ -1,5 +1,5 @@
-//! The plain SDK gate in a relocated test pack (#3791). Core, its
-//! documentation and the SDK harness share one compiler and runtime cache.
+//! The SDK gate in a relocated test pack (#3791). Groups in each
+//! selection share one compiler and runtime cache.
 //! Each command has its own working directory and its own result group.
 
 use std::env;
@@ -46,10 +46,15 @@ pub(crate) mod children {
     }
 }
 
-/// Which ignored SDK cases to run from the test pack.
+/// Which groups to run from the test pack.
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum Suite {
+    /// Run both halves of the gate together.
     Gate,
+    /// Run Core conformance and, on Linux, Core documentation.
+    GateCore,
+    /// Run the SDK cases named in gate.txt.
+    GateSdk,
     Full,
     Integration,
 }
@@ -73,7 +78,7 @@ impl Job {
 
 fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
     let mut plan = Vec::new();
-    if !standalone && !matches!(suite, Suite::Integration) {
+    if !standalone && matches!(suite, Suite::Gate | Suite::GateCore | Suite::Full) {
         if report_enabled {
             plan.extend(crate::core_gate::modules().map(|m| Job::Core(Some(m))));
         } else {
@@ -84,19 +89,22 @@ fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
         }
     }
     match suite {
-        Suite::Gate if report_enabled => {
+        Suite::Gate | Suite::GateSdk if report_enabled => {
             plan.extend([Job::Harness("--gate-runtime"), Job::Harness("--gate-rest")]);
         }
-        Suite::Gate => plan.push(Job::Harness("--gate")),
+        Suite::Gate | Suite::GateSdk => plan.push(Job::Harness("--gate")),
+        Suite::GateCore => {}
         Suite::Full => plan.push(Job::Harness("--full")),
         Suite::Integration => plan.push(Job::Harness("--integration")),
     }
     plan
 }
 
-/// A standalone SDK harness has the full grant. The plain steps first
-/// check Core and (on Linux) its documentation in the same relocated pack.
+/// Run each group in the selected plan. A standalone SDK harness has the full grant.
 pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Result<u8> {
+    if standalone.is_some() && matches!(suite, Suite::GateCore) {
+        return Err("gate-core requires packed-sdk".into());
+    }
     let jobs = env::var("CMAKE_BUILD_PARALLEL_LEVEL")
         .unwrap_or_else(|_| "1".into())
         .parse::<std::num::NonZeroUsize>()?
@@ -106,7 +114,7 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
     children::watch()?;
     let timings = tempfile::tempdir()?;
     // Full (nightly) and custom flags (including sanitizers) bypass sharing.
-    let share = matches!(suite, Suite::Gate)
+    let share = matches!(suite, Suite::Gate | Suite::GateCore | Suite::GateSdk)
         && env::var_os("HGL_CPP_FLAGS").is_none_or(|flags| flags.is_empty())
         && env::var_os("HGL_SDK_OBJECTS").is_none_or(|value| value != "0");
     let store = share.then(tempfile::tempdir).transpose()?;
@@ -261,13 +269,19 @@ fn sdk_plan_runs_core_and_docs_before_the_harness() {
     if cfg!(target_os = "linux") {
         expected.push("core:docs".into());
     }
-    expected.extend(["sdk:gate-runtime".into(), "sdk:gate-rest".into()]);
     let ids = |suite, standalone, report| {
         sdk_plan(suite, standalone, report)
             .into_iter()
             .map(Job::id)
             .collect::<Vec<_>>()
     };
+    assert_eq!(ids(Suite::GateCore, false, true), expected);
+    assert_eq!(
+        ids(Suite::GateSdk, false, true),
+        ["sdk:gate-runtime", "sdk:gate-rest"]
+    );
+    assert_eq!(ids(Suite::GateSdk, false, false), ["sdk:gate"]);
+    expected.extend(["sdk:gate-runtime".into(), "sdk:gate-rest".into()]);
     assert_eq!(ids(Suite::Gate, false, true), expected);
     assert_eq!(
         ids(Suite::Gate, true, true),
@@ -277,6 +291,51 @@ fn sdk_plan_runs_core_and_docs_before_the_harness() {
     assert_eq!(ids(Suite::Full, true, true), ["sdk:full"]);
     assert_eq!(ids(Suite::Integration, false, true), ["sdk:integration"]);
     assert_eq!(ids(Suite::Integration, true, false), ["sdk:integration"]);
+}
+
+/// #4451: the steps selected on each platform must cover the whole reported gate.
+#[test]
+fn split_steps_cover_the_packed_gate() {
+    use clap::ValueEnum;
+
+    let tests: toml::Value = toml::from_str(include_str!("../../../tests.toml")).unwrap();
+    let steps = tests["step"].as_array().unwrap();
+    let mut expected: Vec<_> = sdk_plan(Suite::Gate, false, true)
+        .into_iter()
+        .map(Job::id)
+        .collect();
+    expected.sort();
+    for (platform, prefix) in [("linux", ""), ("macos", "macos-")] {
+        let mut groups = Vec::new();
+        for suffix in ["core", "sdk"] {
+            let name = format!("{prefix}gate-{suffix}");
+            let step = steps
+                .iter()
+                .find(|step| step["name"].as_str() == Some(name.as_str()))
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let platforms = step["platforms"].as_array().unwrap();
+            assert_eq!(platforms.len(), 1, "{name} platforms");
+            assert_eq!(platforms[0].as_str(), Some(platform), "{name} platform");
+            let triggers = step["on"].as_array().unwrap();
+            for trigger in ["main", "train", "workflow-dispatch"] {
+                assert!(
+                    triggers.iter().any(|on| on.as_str() == Some(trigger)),
+                    "{name} does not run on {trigger}"
+                );
+            }
+            assert!(step.get("paths").is_none(), "{name} has a path filter");
+            let (_, selection) = step["run"]
+                .as_str()
+                .unwrap()
+                .rsplit_once(" packed-sdk ")
+                .unwrap_or_else(|| panic!("{name} must run packed-sdk"));
+            let suite = Suite::from_str(selection, false).unwrap();
+            groups.extend(sdk_plan(suite, false, true).into_iter().map(Job::id));
+        }
+        // Compare sorted lists so a duplicate group also fails the check.
+        groups.sort();
+        assert_eq!(groups, expected, "{platform} gate groups");
+    }
 }
 
 #[test]
