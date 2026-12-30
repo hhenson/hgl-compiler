@@ -7,11 +7,11 @@ const fn plus(total: i64, item: i64) -> i64 => total + item
 fn values_of(book: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(plus, book)
 
 test values_of_a_dictionary {
-    assert eval values_of(book: [["a": 1, "b": 2]]) == [3]
+    assert eval values_of(book: [{"a": 1, "b": 2}]) == [3]
 }
 
 fn last_two(price: i64) -> dict<str, rolling_window<i64, 2, 1>> {
-    when { return delta<dict<str, rolling_window<i64, 2, 1>>>(updated: ["a": price]) }
+    when { return delta<dict<str, rolling_window<i64, 2, 1>>>(updated: {"a": price}) }
 }
 fn passed_on(held: dict<str, rolling_window<i64, 2, 1>>) -> dict<str, rolling_window<i64, 2, 1>> {
     when { return held }
@@ -56,7 +56,7 @@ fn opened(row: list<f64>, price: f64) -> list<f64> {
 }
 
 test an_entry_given_another_connection {
-    assert eval marked(book: [["a": 1.0]], symbol: ["a"], price: [9.0]) == [["a": 9.0]]
+    assert eval marked(book: [{"a": 1.0}], symbol: ["a"], price: [9.0]) == [{"a": 9.0}]
     assert eval opened(row: [[1.0, 2.0]], price: [9.0]) == [[9.0, 2.0]]
 }
 

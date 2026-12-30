@@ -3,7 +3,7 @@ module audit.var_dictionary
 # EXPR-3, FN-15
 const fn bump(var item: i64) { item += 2 }
 const fn updated() -> i64 {
-    var values: dict<str, i64> = ["k": 4]
+    var values: dict<str, i64> = {"k": 4}
     values["new"] = 8
     bump(values["k"])
     return values["k"]

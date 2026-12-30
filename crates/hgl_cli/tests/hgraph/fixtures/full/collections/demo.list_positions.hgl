@@ -10,9 +10,9 @@ struct Row {
 fn rows(step: i64) -> list<Row, 2> {
     inject out
     when {
-        if step == 0 { out = delta<list<Row, 2>>(updated: [0: delta<Row>(a: delta<list<i64>>(updated: [0: 1]))]) }
-        if step == 1 { out = delta<list<Row, 2>>(updated: [0: delta<Row>(a: delta<list<i64>>(removed: [0]))]) }
-        if step == 2 { out = delta<list<Row, 2>>(updated: [1: delta<Row>(a: delta<list<i64>>(updated: [0: 1]))]) }
+        if step == 0 { out = delta<list<Row, 2>>(updated: {0: delta<Row>(a: delta<list<i64>>(updated: {0: 1}))}) }
+        if step == 1 { out = delta<list<Row, 2>>(updated: {0: delta<Row>(a: delta<list<i64>>(removed: {0,}))}) }
+        if step == 2 { out = delta<list<Row, 2>>(updated: {1: delta<Row>(a: delta<list<i64>>(updated: {0: 1}))}) }
     }
 }
 fn probe(rows: list<Row, 2>, step: i64) -> tuple<bool, bool, bool> {
@@ -28,9 +28,9 @@ struct Pair {
 fn grows(step: i64) -> list<Pair> {
     inject out
     when {
-        if step == 0 { out = delta<list<Pair>>(updated: [0: delta<Pair>()]) }
-        if step == 1 { out = delta<list<Pair>>(updated: [0: delta<Pair>(a: 1)]) }
-        if step == 2 { out = delta<list<Pair>>(updated: [1: delta<Pair>()]) }
+        if step == 0 { out = delta<list<Pair>>(updated: {0: delta<Pair>()}) }
+        if step == 1 { out = delta<list<Pair>>(updated: {0: delta<Pair>(a: 1)}) }
+        if step == 2 { out = delta<list<Pair>>(updated: {1: delta<Pair>()}) }
     }
 }
 fn gprobe(rows: list<Pair>, step: i64) -> tuple<bool, bool, bool> {
@@ -43,9 +43,9 @@ test empty_struct { assert eval gseen([0, 1, 2]) == [(false, false, false), (tru
 fn growing(step: i64) -> list<tuple<i64, list<i64>>> {
     inject out
     when {
-        if step == 0 { out = delta<list<tuple<i64, list<i64>>>>(updated: [0: (null, delta<list<i64>>(updated: [0: 1]))]) }
-        if step == 1 { out = delta<list<tuple<i64, list<i64>>>>(updated: [0: (null, delta<list<i64>>(removed: [0]))]) }
-        if step == 2 { out = delta<list<tuple<i64, list<i64>>>>(updated: [0: (7, null)]) }
+        if step == 0 { out = delta<list<tuple<i64, list<i64>>>>(updated: {0: (null, delta<list<i64>>(updated: {0: 1}))}) }
+        if step == 1 { out = delta<list<tuple<i64, list<i64>>>>(updated: {0: (null, delta<list<i64>>(removed: {0,}))}) }
+        if step == 2 { out = delta<list<tuple<i64, list<i64>>>>(updated: {0: (7, null)}) }
     }
 }
 fn growing_probe(rows: list<tuple<i64, list<i64>>>, step: i64) -> tuple<bool, bool, bool> {
@@ -57,9 +57,9 @@ test growing_of_tuples { assert eval growing_seen([0, 1, 2]) == [(true, true, tr
 fn fixed(step: i64) -> list<tuple<i64, list<i64>>, 2> {
     inject out
     when {
-        if step == 0 { out = delta<list<tuple<i64, list<i64>>, 2>>(updated: [0: (null, delta<list<i64>>(updated: [0: 1]))]) }
-        if step == 1 { out = delta<list<tuple<i64, list<i64>>, 2>>(updated: [0: (null, delta<list<i64>>(removed: [0]))]) }
-        if step == 2 { out = delta<list<tuple<i64, list<i64>>, 2>>(updated: [0: (7, null)]) }
+        if step == 0 { out = delta<list<tuple<i64, list<i64>>, 2>>(updated: {0: (null, delta<list<i64>>(updated: {0: 1}))}) }
+        if step == 1 { out = delta<list<tuple<i64, list<i64>>, 2>>(updated: {0: (null, delta<list<i64>>(removed: {0,}))}) }
+        if step == 2 { out = delta<list<tuple<i64, list<i64>>, 2>>(updated: {0: (7, null)}) }
     }
 }
 fn fixed_probe(rows: list<tuple<i64, list<i64>>, 2>, step: i64) -> tuple<bool, bool, bool> {
@@ -74,11 +74,11 @@ struct Box {
 }
 
 fn boxes(x: i64) -> list<Box> {
-    when { return delta<list<Box>>(updated: [0: delta<Box>(readings: x)]) }
+    when { return delta<list<Box>>(updated: {0: delta<Box>(readings: x)}) }
 }
 
 fn no_update(bs: list<Box>) -> tuple<bool, bool> {
-    when modified(bs) { return (delta_value(bs).updated == [], valid(bs[0])) }
+    when modified(bs) { return (delta_value(bs).updated == {:}, valid(bs[0])) }
 }
 
 fn list_changes(x: i64) -> tuple<bool, bool> => no_update(boxes(x))
@@ -90,7 +90,7 @@ test window_field_delta {
 }
 
 fn empty_box(bs: list<Box>) -> bool {
-    when modified(bs) { return delta_value(bs).updated == [0: delta<Box>()] }
+    when modified(bs) { return delta_value(bs).updated == {0: delta<Box>()} }
 }
 
 fn start_sample(x: i64, go: bool) -> bool {
@@ -111,22 +111,22 @@ struct Named {
     box: Box
 }
 fn nameds(x: i64) -> list<Named> {
-    when { return delta<list<Named>>(updated: [0: delta<Named>(box: delta<Box>(readings: x))]) }
+    when { return delta<list<Named>>(updated: {0: delta<Named>(box: delta<Box>(readings: x))}) }
 }
-fn named_told(bs: list<Named>) -> bool { when modified(bs) { return delta_value(bs).updated == [] } }
+fn named_told(bs: list<Named>) -> bool { when modified(bs) { return delta_value(bs).updated == {:} } }
 test nested_struct { assert eval nested_run([1, 2]) == [false, false, _, _, true, true] }
 
 struct Shelf { boxes: list<Box, 2> }
 fn shelves(x: i64) -> Shelf {
-    when { return delta<Shelf>(boxes: delta<list<Box, 2>>(updated: [1: delta<Box>(readings: x)])) }
+    when { return delta<Shelf>(boxes: delta<list<Box, 2>>(updated: {1: delta<Box>(readings: x)})) }
 }
 fn shelf_told(s: Shelf) -> bool { when modified(s) { return delta_value(s) == delta<Shelf>() } }
 test in_a_struct { assert eval shelf_run([1, 2]) == [false, false, _, _, true, true] }
 
 fn keyed(x: i64) -> dict<str, Box> {
-    when { return delta<dict<str, Box>>(updated: ["a": delta<Box>(readings: x)]) }
+    when { return delta<dict<str, Box>>(updated: {"a": delta<Box>(readings: x)}) }
 }
-fn keyed_told(d: dict<str, Box>) -> bool { when modified(d) { return delta_value(d).updated == [] } }
+fn keyed_told(d: dict<str, Box>) -> bool { when modified(d) { return delta_value(d).updated == {:} } }
 test in_a_dictionary { assert eval keyed_run([1, 2]) == [false, false, _, _, true, true] }
 
 struct Both {
@@ -135,11 +135,11 @@ struct Both {
 }
 fn boths(x: i64, a: i64) -> list<Both> {
     when modified(x) || modified(a) {
-        if modified(x) { return delta<list<Both>>(updated: [0: delta<Both>(readings: x, a: a)]) }
-        return delta<list<Both>>(updated: [0: delta<Both>(a: a)])
+        if modified(x) { return delta<list<Both>>(updated: {0: delta<Both>(readings: x, a: a)}) }
+        return delta<list<Both>>(updated: {0: delta<Both>(a: a)})
     }
 }
-fn both_told(bs: list<Both>) -> bool { when modified(bs) { return delta_value(bs).updated == [0: delta<Both>(a: 7)] } }
+fn both_told(bs: list<Both>) -> bool { when modified(bs) { return delta_value(bs).updated == {0: delta<Both>(a: 7)} } }
 test an_equal_scalar_as_a_value_leaves { assert eval both_run(x: [1], a: [7, _, _, _, 7]) == [false, _, _, _, true] }
 fn nested_run(x: i64) -> bool => named_told(nameds(x))
 fn shelf_run(x: i64) -> bool => shelf_told(shelves(x))

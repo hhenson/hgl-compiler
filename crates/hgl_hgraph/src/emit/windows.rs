@@ -120,7 +120,7 @@ fn refuse_window(
 /// True where the value `given` is whole and holds a window. A delta is a
 /// type of its own and holds none, and a window's samples come only from
 /// reading an endpoint: nothing constructs a window. So what a literal, a
-/// constructor or a branch is made of answers for it: `["a": {:}]` holds
+/// constructor or a branch is made of answers for it: `{"a": {:}}` holds
 /// none, whatever type its place gives it.
 fn gives_window(program: &Program, given: &Expr) -> bool {
     let gives = |part: &Expr| gives_window(program, part);

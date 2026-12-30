@@ -1235,7 +1235,7 @@ fn a_key_uses_only_the_pack_in_its_field() {
             a: list<tuple<...As, ...Ps>>
         }
         const fn direct() -> bool {
-            let s = S(left: [(true,): 1], a: [(true, [1], 1.5)])
+            let s = S(left: {(true,): 1}, a: [(true, [1], 1.5)])
             let keys: dict<tuple<bool>, i64> = s.left
             return true
         }\n",

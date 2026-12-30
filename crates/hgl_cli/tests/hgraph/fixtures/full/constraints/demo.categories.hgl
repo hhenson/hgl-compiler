@@ -312,7 +312,7 @@ operator nested_partition_op<J, L>(joined: J, left: L) -> bool
 impl const fn nested_partition_op<...As, ...Bs>(joined: tuple<tuple<...As, ...Bs>>, left: tuple<...As>) -> bool => true
 test nested_partition_evidence {
     let listed: list<tuple<i64, str>> = [(1, "a")]
-    let keyed: dict<str, tuple<i64, str>> = ["k": (2, "b")]
+    let keyed: dict<str, tuple<i64, str>> = {"k": (2, "b")}
     let optional: tuple<i64, str>? = (3, "c")
     let nested: tuple<tuple<i64, str>> = ((4, "d"),)
     assert list_partition(listed, (1,))

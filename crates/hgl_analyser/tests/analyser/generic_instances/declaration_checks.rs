@@ -106,9 +106,9 @@ fn a_fixed_outer_form_must_fit_a_generic_default() {
         "type/type.mismatch",
         "V(x: 1)",
     );
-    for collection in ["list", "set"] {
+    for (collection, literal) in [("list", "[1, 2]"), ("set", "{1, 2}")] {
         clean(&format!(
-            "struct L<T> {{ v: {collection}<T> = [1, 2] }}\nconst fn used() -> L<i64> => L<i64>()\n"
+            "struct L<T> {{ v: {collection}<T> = {literal} }}\nconst fn used() -> L<i64> => L<i64>()\n"
         ));
     }
 }
@@ -116,14 +116,14 @@ fn a_fixed_outer_form_must_fit_a_generic_default() {
 // EXPR-9, UNIT-8
 #[test]
 fn sequence_entries_must_fit_the_declared_collection() {
-    for (collection, invalid, valid) in [
-        ("dict<str, T>", "[1, 2]", r#"["a": 1]"#),
-        ("set<T>", r#"["a": 1]"#, "[1, 2]"),
+    for (collection, invalid, valid, empty) in [
+        ("dict<str, T>", "{1, 2}", r#"{"a": 1}"#, "{:}"),
+        ("set<T>", r#"{"a": 1}"#, "{1, 2}", "{,}"),
     ] {
         let declaration = |literal: &str| format!("struct D<T> {{ v: {collection} = {literal} }}");
         let call = "const fn used() -> D<i64> => D<i64>()";
         once(&declaration(invalid), call, "type/type.mismatch", invalid);
-        for literal in [valid, "[]"] {
+        for literal in [valid, empty] {
             clean(&format!("{}\n{call}\n", declaration(literal)));
         }
     }

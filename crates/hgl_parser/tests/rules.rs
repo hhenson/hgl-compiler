@@ -873,12 +873,12 @@ fn the_name_of_a_built_in_type_is_reserved() {
     // `delta` begins a delta constructor in an expression, and takes
     // one type.
     assert_eq!(
-        statements("delta<set<i64>>(added: [1])"),
+        statements("delta<set<i64>>(added: {1,})"),
         "ExprStmt[DeltaConstructor[\"delta\" GenericArgs[\"<\" SetType[\"set\" \"<\" ScalarType[\"i64\"] \">\"] \">\"] \
-         ArgList[\"(\" Arg[\"added\" \":\" SequenceExpr[\"[\" Literal[\"1\"] \"]\"]] \")\"]]]"
+         ArgList[\"(\" Arg[\"added\" \":\" SetExpr[\"{\" Literal[\"1\"] \",\" \"}\"]] \")\"]]]"
     );
     assert_eq!(
-        rejected(Entry::Statements, "delta<i64, f64>(added: [1])"),
+        rejected(Entry::Statements, "delta<i64, f64>(added: {1,})"),
         ["- 1:10: expected `>`, found `,`"]
     );
 }
