@@ -152,6 +152,55 @@ impl<'a> Typer<'a> {
                         ))
                 })
             }
+            (
+                ExprKind::Construct {
+                    module,
+                    declaration,
+                    arguments,
+                    infer_types: true,
+                    ..
+                },
+                Some(left),
+                Some(right),
+            ) => {
+                let program = self.env.program;
+                let constructor = (*module, *declaration);
+                let (Some(left), Some(right)) = (
+                    constructor_field_places(program, constructor, left),
+                    constructor_field_places(program, constructor, right),
+                ) else {
+                    return Specific::Same;
+                };
+                let operands: Vec<_> = node
+                    .map(Written::ungrouped)
+                    .into_iter()
+                    .flat_map(Written::arguments)
+                    .map(|(_, operand)| operand)
+                    .collect();
+                arguments
+                    .iter()
+                    .enumerate()
+                    .fold(Specific::Same, |order, (index, field)| {
+                        // Spread fields can lack a separate written operand.
+                        let operand = if operands.len() == arguments.len() {
+                            Some(operands[index])
+                        } else {
+                            operands
+                                .iter()
+                                .copied()
+                                .find(|operand| operand.ungrouped().at() == field.value.at)
+                        };
+                        let places = field
+                            .parameter
+                            .and_then(|slot| left.get(slot).zip(right.get(slot)));
+                        match places {
+                            Some((left, right)) => {
+                                order.and(compare(&field.value, operand, left, right))
+                            }
+                            None => order,
+                        }
+                    })
+            }
             _ => Specific::Same,
         }
     }
@@ -237,6 +286,24 @@ impl<'a> Typer<'a> {
                 matches!(expected, Type::Nullable(_) | Type::Scalar(Scalar::Any))
                     || wider_delta(expected),
             ),
+            // GEN-2e, GEN-5l: contextual fields can specialize the same
+            // struct without widening it. Boxing or taking a parent still
+            // widens the constructed value.
+            ExprKind::Construct {
+                module,
+                declaration,
+                infer_types: true,
+                ..
+            } => match not_null(Some(expected)) {
+                Some(Type::Named {
+                    module: m,
+                    declaration: d,
+                    ..
+                }) if (m, d) == (module, declaration) => {
+                    Some(matches!(expected, Type::Nullable(_)))
+                }
+                _ => self.type_widening(&value.ty, expected, false),
+            },
             // CTRL-10: an `if` has the one type of its branches' values,
             // and a null among them makes it a `T?`.
             ExprKind::Block { .. } | ExprKind::If { .. } => self

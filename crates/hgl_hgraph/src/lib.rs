@@ -545,6 +545,7 @@ fn transpile_with(
     let core = program.core();
     let mut unwritten_in_core = Diagnostics::new();
     let natives = emit::provider::Natives::of(program, providers);
+    let equality = hgl_analyser::EqualityLookup::new(program);
     let mut written: Vec<emit::Written> = (0..program.modules.len())
         .map(|index| {
             if Some(index) == core {
@@ -553,11 +554,20 @@ fn transpile_with(
                     index,
                     provides,
                     &natives,
+                    &equality,
                     positions,
                     &mut unwritten_in_core,
                 )
             } else {
-                emit::module(lowered, index, provides, &natives, positions, diagnostics)
+                emit::module(
+                    lowered,
+                    index,
+                    provides,
+                    &natives,
+                    &equality,
+                    positions,
+                    diagnostics,
+                )
             }
         })
         .collect();
