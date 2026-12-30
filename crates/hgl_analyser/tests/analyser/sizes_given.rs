@@ -901,9 +901,7 @@ fn a_projected_window_maximum_failure_precedes_a_minimum_failure() {
         "const WIDTHS: dict<bool, i64> = {false: 4}\n",
         "fn windows<const N: i64, ...Ps>(xs: ...Ps) -> rolling_window<i64, WIDTHS[FIRST in arg_keys(Ps)], (10 // N)> {\n",
         "    when { return 1 }\n}\n",
-        "fn concrete(x: i64) -> i64 {\n",
-        "    let recent = windows<0>(x)\n",
-        "    when { return len(recent) }\n}\n",
+        "fn concrete(x: i64) -> i64 => len(windows<0>(x))\n",
     ));
     let summary = checked.summary();
     assert!(
