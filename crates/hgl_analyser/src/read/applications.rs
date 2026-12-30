@@ -644,15 +644,9 @@ impl Reader<'_> {
                         if !tries.past() && tries.counted != Some(true) {
                             let before = self.diagnostics.len();
                             self.argument_count(name, of, list.as_ref(), position, &mut tries);
-                            // GEN-2a, ERR-9: a bare type missing arguments
-                            // cannot decide equality in a requirement. A
-                            // call would otherwise compare against a
-                            // fictitious application with no arguments.
-                            if list.is_none()
-                                && self.diagnostics.len() != before
-                                && self.body().parents.root(node.term)
-                                    == Some(crate::body::Slot::Requires)
-                            {
+                            // GEN-2a, ERR-9: a rejected application supplies
+                            // no type for inference or conformance checks.
+                            if self.diagnostics.len() != before {
                                 return Type::Unknown;
                             }
                         }
@@ -661,6 +655,7 @@ impl Reader<'_> {
                         if tries.past() {
                             self.take_back_reports(&tries.misplaced);
                             self.length_limit(self.at(name.span), declaration);
+                            return Type::Unknown;
                         }
                         arguments
                     }

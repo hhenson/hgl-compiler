@@ -256,7 +256,7 @@ impl<'a> Flows<'a> {
     }
 
     /// CTRL-1: composes one of `arms`, as a value decides that is not known.
-    fn choose(&mut self, path: &mut Path, arms: Vec<Arm<'_, 'a>>) -> Shape {
+    pub(super) fn choose(&mut self, path: &mut Path, arms: Vec<Arm<'_, 'a>>) -> Shape {
         let start = Path {
             state: path.state.take(),
             ..Path::default()
