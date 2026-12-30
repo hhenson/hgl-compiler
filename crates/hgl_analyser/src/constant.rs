@@ -54,12 +54,15 @@
 //! written without its offset, which LEX-12 has the run's provider find
 //! ([`left_out`]). That is "not valued": equal to
 //! nothing and unequal to nothing. What is no compile-time constant at
-//! all, a local or a call, is [`Fault::NotConstant`].
+//! all, a local or a call, is [`Fault::NotConstant`]. Where a call gives a
+//! generic value argument, and in a constant's own expression, [`computed`]
+//! follows a call of a value function.
 
 use crate::substitution::Specialization;
 use easy_ext::ext;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 use hgl_lexer::literal::{
@@ -86,9 +89,11 @@ use crate::types::{
     Type,
 };
 
+mod computed;
 mod left_out;
 mod operator_calls;
 mod parts;
+pub(crate) use computed::{computed, fails_in_part};
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::declared_result;
@@ -136,6 +141,8 @@ pub(crate) struct Constants {
     /// True during `read`, before declaration details, struct fields and
     /// body locals exist: `type(e)` queries defer to a later pass (TYPE-18).
     defer_type_queries: bool,
+    /// Set where a call of a value function is followed ([`computed`]).
+    followed: Option<computed::Calls>,
     /// Types already checked in the enclosing lexical reading (TYPE-18).
     types: RefCell<HashMap<Location, QueryType>>,
     /// The constants being worked out, so that one whose value depends
@@ -148,6 +155,9 @@ pub(crate) struct Constants {
     /// The fields and entries of constants worked out, by the owner and
     /// the use of each read ([`parts`]).
     parts: RefCell<HashMap<(OwnerId, Use), Result<Typed, Fault>>>,
+    /// The reads of parts being worked out that name what an instance or a
+    /// constructor gives, which `parts` does not keep.
+    open_parts: RefCell<Vec<(OwnerId, Use)>>,
     /// The constant that each one which only names another comes down to.
     first_names: RefCell<HashMap<(usize, usize), (usize, usize)>>,
     /// The octets of the `str` constants that a `bytes` is made of, shared by
@@ -155,6 +165,9 @@ pub(crate) struct Constants {
     texts: RefCell<HashMap<(usize, usize), crate::octets::Octets>>,
     /// How many of those reads are being worked out inside one another.
     depth: Cell<usize>,
+    /// The constants that value functions compute, with their values, shared
+    /// by the readings made to work one out ([`computed`]).
+    settled: Rc<RefCell<HashMap<(usize, usize), Typed>>>,
     /// Which constants read a `zoned_datetime` with no offset (LEX-12).
     left_out: RefCell<Followed>,
 }
@@ -294,7 +307,8 @@ impl Typed {
 
     /// TYPE-8, TYPE-14: lifting a box preserves its contents. At an
     /// optional place an absent value has no contained type, whereas
-    /// a present box can itself hold a typed null.
+    /// a present box can itself hold a typed null. Where what a present box
+    /// holds is not known, the type is `any` itself ([`names_contents`]).
     pub(crate) fn contained_at(&self, place: &Type) -> Option<String> {
         if non_null(place) != &Type::Scalar(Scalar::Any) {
             return None;
@@ -321,10 +335,14 @@ impl Typed {
         if expected == Some(&Type::Scalar(Scalar::Any))
             && self.is_box()
             && matches!(self.ty, Some(Type::Nullable(_)))
-            && matches!(self.value, ConstantValue::Null)
-            && self.boxed.is_none()
+            && match self.value {
+                ConstantValue::Null => self.boxed.is_none(),
+                // An `if` that an instance decides may give an absent value.
+                ConstantValue::Choice(_) => !self.boxed.as_deref().is_some_and(names_contents),
+                _ => false,
+            }
         {
-            self.failed = true;
+            self.failed = matches!(self.value, ConstantValue::Null);
             self.value = ConstantValue::Unevaluated;
         }
         self
@@ -879,6 +897,7 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     // TYPE-14: a value of a `T?` other than `null` is a T, and is read
     // as one: `[1]` where a `list<f64>?` is expected is a list of
     // `f64`. `null` is held to the whole type by `fit`.
+    let place = expected;
     let expected = expected.map(non_null);
     let at = at.own();
     // A child the parser found missing has been reported there.
@@ -890,7 +909,10 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         arms,
     } = at.term()
     {
-        return boolean_conditional(at, arms, scope);
+        return match boolean_conditional(at, arms, scope) {
+            Err(Fault::NotConstant) => computed::conditional(at, arms, place, scope),
+            read => read,
+        };
     }
     match at.form() {
         WrittenForm::Integer
@@ -981,7 +1003,10 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         WrittenForm::Member => qualified_member(at, scope),
         // FN-1: "an entry at a constant index of, a constant".
         WrittenForm::Index => parts::part(at, scope),
-        WrittenForm::Call => constructed_member(at, scope),
+        WrittenForm::Call => match constructed_member(at, scope) {
+            Err(Fault::NotConstant) => computed::call(at, scope),
+            read => read,
+        },
         WrittenForm::PackKeyMembership => pack_key_membership(at, scope),
         WrittenForm::Unary => unary(at, expected, scope),
         WrittenForm::Binary => binary(at, expected, scope),
@@ -1395,7 +1420,21 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
                 Some(Typed::of(pending, Some(ty)))
             })
             .ok_or(Fault::NotConstant),
-        Binding::Local { .. } => Err(Fault::NotConstant),
+        // A parameter or a `let` of a function that is followed has the
+        // value its call gives it ([`computed`]).
+        Binding::Local { at, .. } => scope
+            .arguments
+            .iter()
+            .find_map(|(local, argument)| match argument {
+                Argument::Constant(given) if local == at => {
+                    Some(computed::copies(&given.value, scope).map(|()| Typed {
+                        boxed: computed::contained(*at, scope),
+                        ..Typed::of(given.value.clone(), (scope.parameter)(*at))
+                    }))
+                }
+                _ => None,
+            })
+            .unwrap_or(Err(Fault::NotConstant)),
         // "a constant (UNIT-13)".
         Binding::Declarations {
             module,
@@ -1405,7 +1444,9 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
                 if scope.program.modules[*module].declarations[*declaration].kind
                     == DeclarationKind::Constant =>
             {
-                module_constant(scope, (*module, *declaration))
+                let read = module_constant(scope, (*module, *declaration))?;
+                computed::copies(&read.value, scope)?;
+                Ok(read)
             }
             _ => Err(Fault::NotConstant),
         },
@@ -1449,6 +1490,9 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
     let constants = scope.constants;
     if let Some(known) = constants.known.borrow().get(&key) {
         return known.clone();
+    }
+    if let Some(settled) = constants.settled.borrow().get(&key) {
+        return Ok(settled.clone());
     }
     // A constant whose value depends on itself is reported as that
     // (`constant.cycle`).
@@ -1903,6 +1947,11 @@ fn constant_expression(
             Err(_) => Err(Fault::Reported),
         },
         Err(Fault::NotConstant) => {
+            // UNIT-13: one that a value function computes has its value.
+            let key = (module, declaration);
+            if let Some(read) = computed::of_constant(key, expression, ty.as_ref(), &inner) {
+                return read;
+            }
             // A struct, a dictionary or a call: the parts of other
             // constants it reads are worked out now, and those are known.
             parts::work_out(expression, &inner);
@@ -2305,6 +2354,7 @@ fn constructed_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
         given @ (ConstantValue::Parameter { .. }
         | ConstantValue::Unary(..)
         | ConstantValue::Binary(..)
+        | ConstantValue::Choice(..)
         | ConstantValue::Field(..)
         | ConstantValue::Entry(..)
         | ConstantValue::Constructed { .. }) => {
@@ -3037,10 +3087,17 @@ fn equated(
             .unwrap_or(&required);
         let a = left.contained_at(place);
         let b = right.contained_at(place);
-        let known = |read: &Typed, contained: &Option<String>| {
-            contained.is_some() || matches!(read.value, ConstantValue::Null)
+        let known = |read: &Typed, contained: &Option<String>| match contained {
+            Some(contained) => names_contents(contained),
+            None => matches!(read.value, ConstantValue::Null),
         };
-        if known(&left, &a) && known(&right, &b) && a != b {
+        if !known(&left, &a) || !known(&right, &b) {
+            // One box is equal to itself, whatever it holds. Two that are
+            // written alike need not be one: their values say no type.
+            if !names_one(&left.value) || left.value.same(&right.value) != Some(true) {
+                return Err(untyped());
+            }
+        } else if a != b {
             return Err(Box::new(Typed::scalar(
                 ConstantValue::Bool(operator == BinaryOperator::NotEqual),
                 Scalar::Bool,
@@ -3056,6 +3113,26 @@ fn equated(
         return Err(untyped());
     }
     Ok((left, right))
+}
+
+/// Whether `contained`, which [`Typed::contained_at`] gives, says what the box
+/// holds. No value has the type `any` itself (TYPE-8).
+fn names_contents(contained: &str) -> bool {
+    Type::Scalar(Scalar::Any).identity().as_deref() != Some(contained)
+}
+
+/// Whether `value` names a parameter or a declaration, or a part of one, so
+/// that another that is written the same is the same box (TYPE-8).
+fn names_one(value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Parameter { .. } | ConstantValue::Named { .. } => true,
+        ConstantValue::Field(of, _) => names_one(of),
+        ConstantValue::Entry(of, key) => {
+            let plain = matches!(**key, ConstantValue::Int(_) | ConstantValue::Str(_));
+            names_one(of) && (plain || names_one(key))
+        }
+        _ => false,
+    }
 }
 
 /// GEN-3: whether two operands a `requires` compares are equal, by "the
@@ -3336,6 +3413,7 @@ pub(crate) fn negated_or_not(operator: UnaryOperator, value: &ConstantValue) -> 
             | V::Constructed { .. }
             | V::Unary(..)
             | V::Binary(..)
+            | V::Choice(..)
             | V::Field(..)
             | V::Entry(..)
             | V::RangeLength(..),
@@ -3375,6 +3453,7 @@ pub(crate) fn combined(
             | V::Constructed { .. }
             | V::Unary(..)
             | V::Binary(..)
+            | V::Choice(..)
             | V::Field(..)
             | V::Entry(..) => true,
             V::List(values) | V::Tuple(values) => values.iter().any(needs_evaluation),
@@ -3816,6 +3895,7 @@ fn every_part(value: &ConstantValue, holds: &dyn Fn(&ConstantValue) -> bool) -> 
         ConstantValue::Binary(_, left, right)
         | ConstantValue::Entry(left, right)
         | ConstantValue::RangeLength(left, right) => part(left) && part(right),
+        ConstantValue::Choice(parts) => parts.iter().all(part),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().all(part),
         _ => holds(value),
     }
@@ -4093,6 +4173,17 @@ pub(crate) fn fails_when_given(
                     ConstantValue::Int(_) | ConstantValue::Duration(_) | ConstantValue::Tenor(_)
                 )
         }
+        // CTRL-10: the value the guard does not take is not evaluated, and
+        // which that is, is not known before the guard is.
+        ConstantValue::Choice(parts) => {
+            let [guard, then, otherwise] = &**parts;
+            fails_when_given(guard, given)
+                || match guard.substituted(given) {
+                    ConstantValue::Bool(true) => fails_when_given(then, given),
+                    ConstantValue::Bool(false) => fails_when_given(otherwise, given),
+                    _ => false,
+                }
+        }
         ConstantValue::Field(from, _) => fails_when_given(from, given),
         // EXPR-7: an index outside a list "fails where it is evaluated".
         ConstantValue::Entry(of, key) => {
@@ -4262,6 +4353,19 @@ impl ConstantValue {
             }
             ConstantValue::RangeLength(lower, upper) => {
                 Self::range_length(part(lower), part(upper))
+            }
+            ConstantValue::Choice(parts) => {
+                let [guard, then, otherwise] = &**parts;
+                match part(guard) {
+                    ConstantValue::Bool(true) => part(then),
+                    ConstantValue::Bool(false) => part(otherwise),
+                    ConstantValue::Unevaluated => ConstantValue::Unevaluated,
+                    // Each fails only where the guard takes it.
+                    guard => {
+                        let kept = |value: &ConstantValue| value.placed(given, descriptor, true);
+                        ConstantValue::Choice(Box::new([guard, kept(then), kept(otherwise)]))
+                    }
+                }
             }
             ConstantValue::Field(of, name) => Self::field_of(&part(of), name),
             ConstantValue::Entry(of, key) => Self::entry_of(&part(of), &part(key)),

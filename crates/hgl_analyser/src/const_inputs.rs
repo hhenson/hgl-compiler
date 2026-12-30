@@ -1381,7 +1381,8 @@ fn store_entry_root<'a>(
     remaining: &mut usize,
 ) -> Option<(&'a Expr, Option<Declaration>)> {
     let mut owner = None;
-    for _ in 0..INPUT_DEPTH {
+    // A chain of names is of any length the remaining steps allow (UNIT-13).
+    loop {
         let ExprKind::Constant {
             module,
             declaration,
@@ -1399,7 +1400,6 @@ fn store_entry_root<'a>(
             .as_ref()?
             .value;
     }
-    None
 }
 
 /// The declarations that can reach each declaration by one call, candidate
