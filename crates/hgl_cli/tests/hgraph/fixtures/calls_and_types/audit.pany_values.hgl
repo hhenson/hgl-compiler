@@ -322,7 +322,7 @@ test forwarded_comparison_reads {
     assert relay<1>()
     assert optional_value<LIFTED_I>() == null
     assert raises("value.null") { relay_value<LIFTED_I>() }
-    assert relay_value<LIFTED_PRESENT>() == 7
+    assert relay_value<LIFTED_PRESENT>() == SEVEN
     assert relay_value<BOX_I>() == BOX_I
     assert !forward_box<LIFTED_PRESENT>()
     assert forward_box<1>()
@@ -366,13 +366,14 @@ const AGAIN: any? = CALLED_BOX
 const WHOLE_AGAIN: any? = WHOLE_I
 struct OptionalHolder<const X: any?> { t: Tag<X> }
 const fn unpack<const X: any?>(x: Tag<X>) -> any? => X
+const fn tag_value<const X: any>(x: Tag<X>) -> i64 => x.v
 
 test present_box_identity {
     let direct = Tag<CALLED_BOX>(v: 1)
     let whole = Tag<WHOLE_I>(v: 1)
-    assert type(direct) == type(Tag<AGAIN>(v: 1))
-    assert type(whole) == type(Tag<WHOLE_AGAIN>(v: 1))
-    assert unpack(Tag<1>(v: 0)) == 1
+    assert tag_value<AGAIN>(direct) == 1
+    assert tag_value<WHOLE_AGAIN>(whole) == 1
+    assert unpack(Tag<1>(v: 0)) == NUMS[0]
     let holder = OptionalHolder<AGAIN>(t: direct)
     assert unpack(holder.t) == CALLED_BOX
     assert unpack(whole) == WHOLE_I
@@ -409,16 +410,16 @@ const ABSENT_FIELD: any? = FIELDS.maybe
 test projected_box_identity {
     let entry = Tag<ENTRY_BOX>(v: 1)
     let member_tag = Tag<FIELD_BOX>(v: 1)
-    assert type(entry) == type(Tag<ENTRY_AGAIN>(v: 1))
-    assert type(member_tag) == type(Tag<FIELD_AGAIN>(v: 1))
-    assert type(entry) == type(Tag<VIA_ENTRY>(v: 1))
-    assert type(member_tag) == type(Tag<VIA_FIELD>(v: 1))
+    assert tag_value<ENTRY_AGAIN>(entry) == 1
+    assert tag_value<FIELD_AGAIN>(member_tag) == 1
+    assert tag_value<VIA_ENTRY>(entry) == 1
+    assert tag_value<VIA_FIELD>(member_tag) == 1
     assert take_box<VIA_ENTRY>() == 3
     assert take_box<VIA_FIELD>() == 3
     assert raises("value.null") { relay_value<VIA_ABSENT_ENTRY>() }
     assert raises("value.null") { relay_value<VIA_ABSENT_FIELD>() }
-    assert unpack(entry) == 3
-    assert unpack(member_tag) == 3
+    assert unpack(entry) == CALLED_BOX
+    assert unpack(member_tag) == CALLED_BOX
     assert optional_value<ABSENT_ENTRY>() == null
     assert optional_value<ABSENT_FIELD>() == null
     assert take_box<PRESENT_ENTRY>() == 3
@@ -440,9 +441,9 @@ test projected_box_layouts {
     assert round_trip_item(item).v == 1
     assert round_trip(member_tag).v == 2
     assert optional.v == 3
-    assert type(member_tag) == type(Tag<VIA_BOXES[0]>(v: 2))
-    assert type(item) == type(Tag<VIA_BOXES[1]>(v: 1))
-    assert type(member_tag) == type(Tag<VIA_BOX_ALIAS>(v: 2))
+    assert tag_value<VIA_BOXES[0]>(member_tag) == 2
+    assert tag_value<VIA_BOXES[1]>(item) == 1
+    assert tag_value<VIA_BOX_ALIAS>(member_tag) == 2
     assert get_flag<(VIA_BOXES[0] == VIA_BOXES[1])>()
     assert get_flag<(VIA_BOXES[2] == null)>()
     assert raises("value.null") { take_box<VIA_BOXES[2]>() }

@@ -577,7 +577,11 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             let span = |used: Use| body.origin(used.at).span;
             // What is wrong with the constant `used` as a value of `ty`,
             // `place` named for the message.
-            let check = |used: Use, ty: &Type, place: &str, diagnostics: &mut Diagnostics| {
+            let check = |used: Use,
+                         ty: &Type,
+                         place: &str,
+                         comparison: bool,
+                         diagnostics: &mut Diagnostics| {
                 let at = Location::new(file, span(used));
                 let read = match crate::constant::typed((owner, used), Some(ty), &scope) {
                     Ok(read) => read,
@@ -588,6 +592,19 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                         return;
                     }
                 };
+                // GEN-3c, TYPE-8, OPS-2: equality can box the subject or
+                // compare mixed numbers without assigning the operand to it.
+                if comparison && let Some(other) = read.ty() {
+                    let number = |t: &Type| {
+                        matches!(
+                            crate::constant::non_null(t),
+                            Type::Scalar(crate::types::Scalar::I64 | crate::types::Scalar::F64)
+                        )
+                    };
+                    if other.is_any_box() || (number(ty) && number(other)) {
+                        return;
+                    }
+                }
                 match crate::constant::fit(read.clone(), Some(ty), program) {
                     Err(Fault::Mismatch(_)) => diagnostics.emit(error(
                         Category::Type,
@@ -691,7 +708,7 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     }
                     continue;
                 }
-                check(default, ty, &place, diagnostics);
+                check(default, ty, &place, false, diagnostics);
                 // LEX-12: one computed from a zoned datetime with no offset
                 // is no compile-time constant whatever a call gives. GEN-2d,
                 // item 7: one that reads a parameter is judged at the call.
@@ -872,11 +889,11 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 if body.origin(compared.at).form == WrittenForm::ConstraintSet {
                     if let Term::Apply { inputs, .. } = body.term(compared.term) {
                         for member in inputs {
-                            check(member.value, ty, &place, diagnostics);
+                            check(member.value, ty, &place, false, diagnostics);
                         }
                     }
                 } else if matches!(predicate, Predicate::Equal | Predicate::NotEqual) {
-                    check(*compared, ty, &place, diagnostics);
+                    check(*compared, ty, &place, true, diagnostics);
                 }
             }
         }
