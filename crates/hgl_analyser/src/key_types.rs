@@ -409,8 +409,18 @@ fn check_key_part(
                 }
             }
         }
-        (_, ExprKind::Construct { arguments, .. }) if expected == actual => {
-            if let Some(fields) = program.field_types(expected) {
+        (_, ExprKind::Construct { arguments, .. })
+            if expected == actual
+                || has_key_parent(program, actual, std::slice::from_ref(expected)) =>
+        {
+            // TYPE-1: a stable descendant can itself contain a widened field.
+            if expected != actual
+                && let Some(field) = float_field(program, actual)
+            {
+                report_unstable_struct(program, key, (value.at, actual, field), rule, diagnostics);
+                return;
+            }
+            if let Some(fields) = program.field_types(actual) {
                 for argument in arguments {
                     if let Some(ty) = argument.parameter.and_then(|index| fields.get(index)) {
                         check(ty, &argument.value);
