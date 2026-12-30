@@ -52,6 +52,8 @@ impl ValueUse {
 pub(super) enum ExpressionFit {
     Value,
     InputPattern,
+    /// GEN-2b: a component fitted to a written operator input pattern.
+    OperatorInput(Location),
     /// TYPE-10: an unsized list parameter accepts a sized block tail.
     ListParameter,
     /// FN-12: keep the connection until the whole argument is lifted.

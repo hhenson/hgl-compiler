@@ -344,11 +344,13 @@ impl<'a> Typer<'a> {
                         } else {
                             fit.input_type(&value, expected)
                         };
-                        let value = self.fit_input(
-                            value,
-                            pattern_type.as_ref().unwrap_or(expected),
-                            "the value of this block",
-                        );
+                        let value = self.with_input_fit_report(fit, |typer| {
+                            typer.fit_input(
+                                value,
+                                pattern_type.as_ref().unwrap_or(expected),
+                                "the value of this block",
+                            )
+                        });
                         let ty = if self.results.diagnostics.len() == reported {
                             value.ty.clone()
                         } else {
@@ -1768,8 +1770,9 @@ impl<'a> Typer<'a> {
                     typer.expression_with_fit(entry, element.as_ref(), ValueUse::Required, fit);
                 let ty = element.get_or_insert_with(|| value.ty.clone());
                 let pattern = fit.input_type(&value, ty);
-                let value =
-                    typer.fit_input(value, pattern.as_ref().unwrap_or(ty), "this list entry");
+                let value = typer.with_input_fit_report(fit, |typer| {
+                    typer.fit_input(value, pattern.as_ref().unwrap_or(ty), "this list entry")
+                });
                 typer.flow.cut_facts(present);
                 typer.flow.resume(&before, returned, true);
                 entries.push(Expr::unsettled(
