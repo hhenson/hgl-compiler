@@ -53,7 +53,7 @@ analyser: partial
 - An eval of a target with a result is a trace of the result's type, bound with `let` and compared; a trace stored in a field, collection (including comprehension entries), tuple or `any`, or given to a temporal function, reports `trace.escape`; a `const fn`, including a selected value candidate, takes the list of publications (TST-16)
 - A `var` declared with an `eval` or `run` trace reports `trace.variable` at its name.
 - An `assert` outside a test's own statements is `assert.position`, the code proposed, at the word: in a function, a helper or an anonymous function of a test among them, in a declaration's expression, in an `instantiate` item, and in an application. What it holds is not read. A block in an option of a test's `bind` is among the test's own statements, and an `assert` there is typed as any is (SVC-11 item 2)
-- Left: `trace.escape` for a trace assigned to a `var` declared before, as in `box = seen` where `box` is an `any`.
+- Assigning a trace to an existing variable or place reports `trace.escape`. Storage checks follow block tails and conditional arms through an explicit or inferred `any` (CTRL-10, TYPE-8).
 
 hgl-rust: partial
 
@@ -298,12 +298,12 @@ hgraph: done
 
 ## TST-16
 
-analyser: partial
+analyser: done
 
 - A trace given to a `const fn`, an eval or a `let` bound to one, is a `list<tuple<datetime, delta<T>>>` there: it is held to the parameter's type and says what a generic parameter is; an `atomic<W?>` trace holds `delta<atomic<W?>>` and a window's holds its arrivals (`delta<atomic<V>>` for nullable V)
+- When an argument selects a trace through blocks or conditionals of type `any`, the selected trace becomes its publication list before boxing (CTRL-10, TYPE-8).
 - A sequence written as a `const fn`'s argument is the list it is written as
-- Left: A trace nested in a value such as `[seen]` remains a trace during
-  argument checking.
+- A trace nested in a value such as `[seen]` reports `trace.escape` at the entry (TST-3).
 
 hgraph: partial
 

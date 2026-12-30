@@ -643,20 +643,42 @@ fn has_outside_a_delta(program: &Program, asked: (Id, usize)) -> bool {
     }
 }
 
-/// True when `ty` is a trace or holds one at any depth: the
-/// `list<trace of i64>` of `[seen]`.
-pub(super) fn holds_trace(ty: &Type) -> bool {
-    ty.any_part(&|part| matches!(part, Type::Trace { .. }), &|_| false)
+/// TST-3, CTRL-10: an `any` join can hide the trace returned by a
+/// branch. Only result paths matter, never guards or earlier statements.
+pub(super) fn boxed_trace(value: &hir::Expr) -> bool {
+    matches!(
+        super::fit::not_null(Some(&value.ty)),
+        Some(Type::Scalar(Scalar::Any))
+    ) && value
+        .kind
+        .branch_values()
+        .is_some_and(|arms| arms.into_iter().any(trace_result))
+}
+
+/// TST-3: a trace used directly or selected into an ordinary box.
+pub(super) fn trace_result(value: &hir::Expr) -> bool {
+    matches!(value.ty, Type::Trace { .. }) || boxed_trace(value)
+}
+
+/// True when the value is a trace or holds one at any depth.
+pub(super) fn holds_trace(value: &hir::Expr) -> bool {
+    boxed_trace(value)
+        || value
+            .ty
+            .any_part(&|part| matches!(part, Type::Trace { .. }), &|_| false)
 }
 
 /// TST-16: "A trace given to a `const fn` is an ordinary value there:
 /// for a result type T a `list<tuple<datetime, delta<T>>>`, one tuple
 /// for each publication, in time order."
 ///
-/// A value that is a trace becomes that list. A trace's cell is the
-/// `delta<T>` of what it is of (TST-5). Any other value, one that holds a
-/// trace among them, is as it was.
-pub(super) fn publications(value: hir::Expr) -> hir::Expr {
+/// Convert before a branch is boxed (CTRL-10, TYPE-8). A collection
+/// containing a trace is still an escape, so never descend into entries.
+pub(super) fn publications(mut value: hir::Expr) -> hir::Expr {
+    if boxed_trace(&value) {
+        list_branch_traces(&mut value);
+        return value;
+    }
     let Type::Trace { cell, .. } = &value.ty else {
         return value;
     };
@@ -674,6 +696,33 @@ pub(super) fn publications(value: hir::Expr) -> hir::Expr {
         at,
         category: ValueCategory::Unsettled,
         widened: false,
+    }
+}
+
+/// TST-16: keep each block and its statements in the selected arm.
+fn list_branch_traces(value: &mut hir::Expr) {
+    match &mut value.kind {
+        ExprKind::Block {
+            value: Some(tail), ..
+        } => {
+            list_branch_traces(tail);
+            if matches!(value.ty, Type::Trace { .. }) {
+                value.ty = tail.ty.clone();
+            }
+        }
+        ExprKind::If {
+            then, otherwise, ..
+        } if !matches!(value.ty, Type::Trace { .. }) => {
+            list_branch_traces(then);
+            if let Some(other) = otherwise {
+                list_branch_traces(other);
+            }
+        }
+        _ if matches!(value.ty, Type::Trace { .. }) => {
+            let empty = hir::Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
+            *value = publications(std::mem::replace(value, empty));
+        }
+        _ => {}
     }
 }
 

@@ -1780,6 +1780,92 @@ test stored {
     );
 }
 
+/// TST-3, CTRL-10, TYPE-8: an explicit or inferred box cannot hide a
+/// recording. Report once at the stored expression, including list entries.
+#[test]
+fn a_trace_cannot_escape_through_a_conditional() {
+    let checked = common::module(
+        r#"fn pass(x: i64) -> i64 => x
+test stored {
+    let seen = eval pass([1])
+    let fallback: any = 0
+    let boxed: any = if true { seen } else { 1 }
+    let xs: list<any> = [if true { seen } else { 1 }]
+    let nested: any = if true { 1 } else { if false { 2 } else { seen } }
+    let inferred = if true { fallback } else { seen }
+    let entries = [if false { seen } else { fallback }]
+    let outer: any = [if true { seen } else { 1 }]
+    var box: any = 0
+    box = if true { seen } else { 1 }
+    box = seen
+    let maybe: any? = if true { seen } else { 1 }
+    let outcome: result<any, str> = ok(if true { seen } else { 1 })
+    let kept = Holder(value: if true { 1 } else { seen })
+}
+struct Holder { value: any }
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:22 type/trace.escape TST-3",
+            "m.hgl:7:26 type/trace.escape TST-3",
+            "m.hgl:8:23 type/trace.escape TST-3",
+            "m.hgl:9:20 type/trace.escape TST-3",
+            "m.hgl:10:20 type/trace.escape TST-3",
+            "m.hgl:11:23 type/trace.escape TST-3",
+            "m.hgl:13:11 type/trace.escape TST-3",
+            "m.hgl:14:11 type/trace.escape TST-3",
+            "m.hgl:15:23 type/trace.escape TST-3",
+            "m.hgl:16:40 type/trace.escape TST-3",
+            "m.hgl:17:30 type/trace.escape TST-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TST-16, CTRL-10: convert both trace arms before boxing. An earlier
+/// trace binding in a block does not make its ordinary result a trace.
+#[test]
+fn a_value_call_lists_each_selected_trace() {
+    let checked = common::module(
+        r#"fn pass(x: i64) -> i64 => x
+const fn accept(x: any) -> bool => true
+test selected {
+    let seen = eval pass([1])
+    let other = eval pass([2])
+    let accepted = accept(if true { seen } else { other })
+    let ordinary: any = if true {
+        let alias = seen
+        1
+    } else { 2 }
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let module = checked.program.module("m").unwrap();
+    let body = module.test_bodies[0].as_ref().unwrap();
+    let Stmt::Declare {
+        value: Some(value), ..
+    } = &body.statements[2]
+    else {
+        panic!("expected the call binding");
+    };
+    let ExprKind::Call { arguments, .. } = &value.kind else {
+        panic!("expected the value call");
+    };
+    let given = &arguments[0].value;
+    assert_eq!(given.ty.to_string(), "any");
+    let arms = given.kind.branch_values().unwrap();
+    assert_eq!(arms.len(), 2);
+    for arm in arms {
+        let tail = arm.kind.branch_values().unwrap()[0];
+        assert!(matches!(tail.kind, ExprKind::Publications(_)));
+        assert_eq!(arm.ty.to_string(), "list<tuple<datetime, i64>>");
+    }
+}
+
 /// TST-4: a candidate's option names never extend a trace comparison.
 #[test]
 fn trace_comparison_options_ignore_candidates() {
