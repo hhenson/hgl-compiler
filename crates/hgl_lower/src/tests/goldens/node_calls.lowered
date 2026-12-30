@@ -510,8 +510,8 @@
   when @0:1987..2057 valid [0]
     valid #0
     @0:2006..2007 typed
-    @0:2020..2051 publish out whole @0:2027..2051 i64 fails changes call m.id hold No
-      to 0 Value @0:2030..2050 i64 fails changes call anonymous hold No
+    @0:2020..2051 publish out whole @0:2027..2051 i64 fails call m.id hold No
+      to 0 Value @0:2030..2050 i64 fails call anonymous hold No
         to 0 Refer @0:2048..2049 i64 read #1
     @0:2020..2051 leave
 --- m node `shared` @0:2139..2145 line 78

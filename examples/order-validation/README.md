@@ -358,7 +358,10 @@ export const fn worthwhile{lenient: bool = false}(order: Order) -> bool =>
     order.quantity >= 100 &&{lenient: lenient} order.limit >= 0.5
 
 # EXPR-6, ERR-12: compare a lot count in the branch where it is present.
-export fn fills_batch(count: i64?) -> bool => count != null && count >= 3
+export fn fills_batch(count: i64?) -> bool => count != null && ({
+    let lot_count = count
+    lot_count >= 3
+})
 ```
 
 ```hgl
@@ -376,7 +379,8 @@ A link with an option evaluates both sides, since only the candidate says
 what the option makes of the left one ([EXPR-20][expressions]). So these two
 checks do not depend on each other. A check that protects the next one, such
 as a test against `null`, takes a plain `&&` or an `if`.
-In the graph `fills_batch`, the comparison runs where a lot count is present
+In `fills_batch`, the guard also covers the comparison through `lot_count`,
+which names the same connection as `count`
 ([EXPR-6][expressions], [ERR-12][errors]).
 
 To keep the stream alive when `accepted` fails, wrap the call in `capture`

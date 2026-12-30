@@ -2,8 +2,7 @@
 
 use super::{Native, Policy::Invalid};
 
-/// The declarations with Rust bodies. Text and byte storage, enum and
-/// result emission are needed before the transpiler can use these bodies.
+/// Core's text operations return strings which the emitter fits to engine storage.
 #[rustfmt::skip]
 pub(super) const WRITTEN: &[Native] = &[
     // COLL-1, TYPE-1: code points for text, octets for bytes.

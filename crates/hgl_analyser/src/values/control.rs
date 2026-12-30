@@ -1209,14 +1209,18 @@ impl<'a> Typer<'a> {
         let (at, block) = (node.at(), node.iteration_body()?);
         let (name, passes) = self.passes_of(domain, sequence, names, &block)?;
         let RangePasses::Known(values) = passes else {
-            // GEN-7j, condition 1: where the passes are each instance's, the
-            // body is checked here with a name whose value is not known.
             let local = self.declare(&name.0, name.1, LocalKind::Iteration, INTEGER.clone(), true);
             self.flow.settle_category(local, ValueCategory::Value);
-            let outer = self.enter_loop(domain, sequence, &[local]);
-            if matches!(passes, RangePasses::InInstance) {
+            let outer = if matches!(passes, RangePasses::InInstance) {
+                // GEN-7j, condition 1: the instance supplies the passes.
+                let outer = self.enter_loop(domain, sequence, &[local]);
                 self.flow.bind_pending_range(local);
-            }
+                outer
+            } else {
+                // CTRL-16: past the limit the name is an ordinary i64.
+                // Checking indexes across the range would ignore runtime guards.
+                self.flow.loop_mark()
+            };
             let reported = self.results.diagnostics.len();
             let body = self.loop_body(Some(&block));
             self.flow.leave_loop(outer);
