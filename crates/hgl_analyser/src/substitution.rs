@@ -819,7 +819,7 @@ impl Program {
     pub(crate) fn resolve_instance_type(&self, ty: Type) -> Type {
         fn fold_entries(program: &Program, ty: &mut Type) {
             for_each_part(ty, &mut |part| match part {
-                TypePart::Type(ty) => fold_entries(program, ty),
+                TypePart::Type(ty) | TypePart::Key(ty) => fold_entries(program, ty),
                 TypePart::Constant(constant) => {
                     if let Some(value) =
                         crate::constant::fold_projected_entries(&constant.value, program)

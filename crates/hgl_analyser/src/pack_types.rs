@@ -331,7 +331,9 @@ impl<'p> PackTypes<'p> {
     /// GEN-17: give each open membership the keys of its concrete pack.
     fn project_pack_keys(&self, ty: &mut Type, unresolved: &[Location]) {
         for_each_part(ty, &mut |part| match part {
-            TypePart::Type(inner) => self.project_pack_keys(inner, unresolved),
+            TypePart::Type(inner) | TypePart::Key(inner) => {
+                self.project_pack_keys(inner, unresolved);
+            }
             TypePart::Constant(constant)
                 if crate::type_facts::contains_query(&constant.value, &|value| {
                     matches!(value, ConstantValue::PackKeyMembership { .. })
