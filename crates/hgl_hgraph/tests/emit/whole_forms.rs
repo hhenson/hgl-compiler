@@ -432,7 +432,7 @@ fn whole_input_fallbacks_follow_their_bound_slots() {
 /// Only the two arguments and that guard participate in lookup.
 #[test]
 fn a_lift_with_sized_entries_keeps_watch_state_out_of_lookup() {
-    let unit = written(concat!(
+    let unit = super::module(concat!(
         "module m\n",
         "abstract struct Shape { name: str }\n",
         "struct Round : Shape { radius: f64 }\n",
