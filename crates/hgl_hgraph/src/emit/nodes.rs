@@ -145,6 +145,9 @@ pub(super) struct Context {
     /// True in a branch of a `switch_`, whose result hgraph checks against
     /// the switch's output schema at the branch's own terminal.
     pub(super) selection_branch: bool,
+    /// SVC-23: shared boundary inputs whose actual use is recorded as
+    /// this branch composes its ordinary choices.
+    pub(super) traced_inputs: Vec<usize>,
     /// True in a graph's `*_refs_` form that returns its result's value and
     /// designation as a pair (FN-16).
     pub(super) routes_return: bool,
@@ -184,6 +187,7 @@ impl Context {
             owns_result: false,
             forwards_result: false,
             selection_branch: false,
+            traced_inputs: Vec::new(),
             routes_return: false,
             observed: Vec::new(),
             bound_roots: Vec::new(),

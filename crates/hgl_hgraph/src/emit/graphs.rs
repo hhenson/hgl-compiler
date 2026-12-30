@@ -687,6 +687,10 @@ impl Emitter<'_> {
                             let updated = reference.as_deref().unwrap_or(&name);
                             text.push_str(&format!("{indent}{ref_var} = {updated};\n"));
                         }
+                        let replace = self.replace_capture(local);
+                        if !replace.is_empty() {
+                            text.push_str(&format!("{indent}{}\n", replace.trim_end()));
+                        }
                     }
                 }
             }
@@ -1048,10 +1052,12 @@ impl<'a> Printer<'a> {
                         emitter.missing_reason(at, &reasons::CAST_CONNECTION),
                     ));
                 }
-                return Some(Ports {
-                    value: scope.local(*local),
-                    reference: scope.ref_ports.get(local).cloned(),
-                });
+                let value = emitter.read_capture(*local, scope.local(*local));
+                let reference = scope
+                    .ref_ports
+                    .get(local)
+                    .map(|port| emitter.read_capture(*local, port.clone()));
+                return Some(Ports { value, reference });
             }
             Operand::Input { index, .. } => {
                 return self

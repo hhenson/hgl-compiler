@@ -220,6 +220,7 @@ pub(crate) fn module(
         readers,
         runs,
         services,
+        trace_captures: services.plans().any(|(_, _, plan)| services::inspect(plan)),
         graphs,
         nodes: &lowered.nodes,
         functions: &lowered.functions,
@@ -318,6 +319,8 @@ struct Emitter<'a> {
     runs: &'a Runs,
     /// What serves each service, and what each body calls of them.
     services: &'a Services,
+    /// SVC-23, SVC-39: some run inspects connections at construction.
+    trace_captures: bool,
     /// The body of each graph, as lowering gives it.
     graphs: &'a Graphs,
     /// Concrete written nodes including their reader variants (ERR-15).
