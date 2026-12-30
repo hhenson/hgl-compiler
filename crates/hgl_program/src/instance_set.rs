@@ -470,11 +470,16 @@ impl ConstantValue {
 /// the analyser's `Program::arguments_may_be_one` too.
 pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<String> {
     let all = |values: &[ConstantValue]| {
-        values
+        let mut texts = values
             .iter()
             .map(|value| declared_text(program, value))
-            .collect::<Option<Vec<String>>>()
-            .map(|texts| texts.join(", "))
+            .collect::<Option<Vec<String>>>()?;
+        // UNIT-13: names can tie before qualification. Sort whole entries
+        // so each dictionary key stays with its value.
+        if matches!(value, ConstantValue::Set(..) | ConstantValue::Dict(..)) {
+            texts.sort_unstable();
+        }
+        Some(texts.join(", "))
     };
     match value {
         ConstantValue::BoxRead(required, value) => {

@@ -765,7 +765,17 @@ fn probe_keys(text: &str) -> Vec<String> {
         .parameters
         .iter()
         .map(|parameter| {
-            hgl_analyser::canonical::canonical(&checked.program, &parameter.ty).unwrap()
+            let key = hgl_analyser::canonical::canonical(&checked.program, &parameter.ty).unwrap();
+            let Type::Named { arguments, .. } = &parameter.ty else {
+                panic!("expected a generic probe parameter");
+            };
+            let argument =
+                hgl_analyser::instance_set::GenericArg::of(&checked.program, &arguments[0]);
+            assert!(
+                key.contains(&format!("<{}>", argument.text().unwrap())),
+                "{key}"
+            );
+            key
         })
         .collect()
 }
@@ -802,6 +812,25 @@ fn nested_boxes_keep_declared_keys() {
     for key in keys {
         assert!(key.contains("any<i64?>(m::CALLED)"), "{key}");
     }
+}
+
+/// UNIT-13, GEN-8c: order is immaterial even when only a declaration
+/// identifies the boxed member or key. The association still matters.
+#[test]
+fn boxed_declarations_in_braces_have_order_independent_keys() {
+    let keys = probe_keys(concat!(
+        "const fn make_optional<const N: i64>() -> i64? => N\n",
+        "const A: i64? = make_optional<1>()\n",
+        "const B: i64? = make_optional<2>()\n",
+        "struct Held<const S: set<any>> { v: i64 }\n",
+        "struct Map<const D: dict<any, i64>> { v: i64 }\n",
+        "const fn probe(x: Held<{A, B}>, y: Held<{B, A}>, ",
+        "p: Map<{A: 1, B: 2}>, q: Map<{B: 2, A: 1}>, r: Map<{A: 2, B: 1}>) ",
+        "-> i64 => x.v + y.v + p.v + q.v + r.v\n",
+    ));
+    assert_eq!(keys[0], keys[1]);
+    assert_eq!(keys[2], keys[3]);
+    assert_ne!(keys[2], keys[4]);
 }
 
 /// TYPE-8, GEN-2, GEN-5k: lifting a known box preserves the declaration
