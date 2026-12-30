@@ -31,15 +31,16 @@ use crate::values::fit::{open, whole};
 use crate::values::operands::default_at;
 use crate::values::operands::written_null;
 use crate::values::requests::{from_place, public_inputs};
-use crate::values::requirements::intersect_results;
+use crate::values::requirements::{intersect_results, named_operator};
 use crate::values::tables::BareReaders;
 use crate::values::unification::infer;
 use crate::values::{Candidate, Typer};
 use crate::{TestCandidateScope, codes, warning};
 
-/// Look for a concrete call that leaves multiple candidates equally preferred.
-pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: bool) {
-    let mut operators: BTreeMap<_, Vec<Candidate<'_>>> = BTreeMap::new();
+type Operators<'a> = BTreeMap<(usize, usize), Vec<Candidate<'a>>>;
+
+fn grouped(program: &Program, tests: bool) -> Operators<'_> {
+    let mut operators = Operators::new();
     for (index, module) in program.modules.iter().enumerate() {
         for (position, (declaration, detail)) in
             module.declarations.iter().zip(&module.details).enumerate()
@@ -55,77 +56,264 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: boo
             }
         }
     }
+    operators
+}
 
+/// A GEN-6h search whose declarations passed the common diagnostic checks.
+struct Search<'a> {
+    program: &'a Program,
+    operator: OperatorRef,
+    public: &'a Signature,
+    candidates: Vec<Candidate<'a>>,
+}
+
+impl<'a> Search<'a> {
+    fn eligible(
+        program: &'a Program,
+        diagnostics: &Diagnostics,
+        (module, declaration): (usize, usize),
+        candidates: Vec<Candidate<'a>>,
+    ) -> Option<Self> {
+        let unit = &program.modules[module];
+        let operator = &unit.declarations[declaration];
+        // GEN-39c: only the program's struct choices determine dispatch ties.
+        let dispatch = matches!(
+            operator.kind,
+            DeclarationKind::Dispatch | DeclarationKind::Mesh
+        );
+        if dispatch
+            || candidates.len() < 2
+            || declaration_has_error(program, operator, diagnostics)
+            || candidates.iter().any(|&(m, i, _)| {
+                declaration_has_error(program, &program.modules[m].declarations[i], diagnostics)
+            })
+        {
+            return None;
+        }
+        let Detail::Callable(public) = &unit.details[declaration] else {
+            return None;
+        };
+        Some(Self {
+            program,
+            operator: OperatorRef {
+                module,
+                declaration,
+            },
+            public,
+            candidates,
+        })
+    }
+
+    fn run(&self, scope: Option<TestCandidateScope>, ties: &mut Ties) {
+        let visible: Vec<_> = self
+            .candidates
+            .iter()
+            .copied()
+            .filter(|&candidate| candidate_visible(self.program, scope, candidate))
+            .collect();
+        if visible.len() < 2 {
+            return;
+        }
+        witness_ties(
+            self.program,
+            self.operator,
+            self.public,
+            &visible,
+            scope,
+            ties,
+        )
+    }
+}
+
+fn candidate_visible(
+    program: &Program,
+    scope: Option<TestCandidateScope>,
+    (module, index, _): Candidate<'_>,
+) -> bool {
+    let item = &program.modules[module].declarations[index];
+    TestCandidateScope::sees(program, scope, module, item)
+}
+
+/// GEN-16 dependencies of the pinned UNIT-11 bundle. Its declaration
+/// indices stay fixed when user modules sort before core.
+#[derive(Default)]
+pub(crate) struct CoreTies {
+    dependents: BTreeMap<usize, BTreeSet<usize>>,
+    named_witnesses: BTreeSet<usize>,
+}
+
+/// GEN-6h: the pinned schedule and convert requirements only test
+/// membership in written sets. The bundle proof checks that resolving
+/// these sets never falls back to enumerating the program's named types.
+fn only_set_bounds(condition: &SourceUse) -> bool {
+    let term = condition.condition_term();
+    match term.predicate() {
+        Some(Predicate::And) => term.parts().all(|part| only_set_bounds(&part)),
+        Some(Predicate::Membership) => term
+            .predicate_pair()
+            .is_some_and(|(_, domain)| domain.constraint_set()),
+        _ => false,
+    }
+}
+
+impl CoreTies {
+    /// Resolution has bound the constraint calls and candidate owners.
+    /// Even an operator with one candidate can carry a dependency.
+    pub(crate) fn build(program: &Program) -> Self {
+        let mut cache = Self::default();
+        for (index, item) in program.modules[0].declarations.iter().enumerate() {
+            let declaration = match item.kind {
+                DeclarationKind::Operator => index,
+                kind => match kind.candidate() {
+                    Some((_, Some(operator))) => operator.declaration,
+                    _ => continue,
+                },
+            };
+            let Some(condition) = item.written_condition(program) else {
+                continue;
+            };
+            // Only public requirements reach public_requirement_holds.
+            if item.kind == DeclarationKind::Operator && !only_set_bounds(&condition) {
+                cache.named_witnesses.insert(index);
+            }
+            // Include negated and alternative conditions.
+            for node in condition.operations() {
+                if let Some(required) = named_operator(program, &node) {
+                    cache
+                        .dependents
+                        .entry(required.declaration)
+                        .or_default()
+                        .insert(declaration);
+                }
+            }
+        }
+        cache
+    }
+
+    /// GEN-6h: prove the empty answer before warning suppression. A new
+    /// tie in the pinned bundle must identify both declarations.
+    #[cfg(test)]
+    pub(crate) fn assert_no_ties(&self, program: &Program, diagnostics: &Diagnostics) {
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.as_slice());
+        let unit = &program.modules[0];
+        let mut searched = 0;
+        for (key, candidates) in grouped(program, false) {
+            let Some(search) = Search::eligible(program, diagnostics, key, candidates) else {
+                continue;
+            };
+            searched += 1;
+            let mut pairs = Ties::new();
+            NAMED_LOOKUP.set(false);
+            search.run(None, &mut pairs);
+            for ((_, left), others) in pairs {
+                if let Some(&(_, right)) = others.first() {
+                    let location = |i: usize| {
+                        let at = unit.declarations[i].at;
+                        let file = program.source(at.file).unwrap();
+                        format!("{}:{}", file.name(), file.line_number(at.span.start))
+                    };
+                    let name = &unit.declarations[left].name;
+                    let first = location(left);
+                    let second = location(right);
+                    panic!("core candidates of {name} tie at {first} and {second}");
+                }
+            }
+            assert!(
+                !NAMED_LOOKUP.get() || self.named_witnesses.contains(&key.1),
+                "core operator {} consulted visible named types",
+                unit.declarations[key.1].name
+            );
+        }
+        assert!(searched > 0);
+    }
+
+    // GEN-19, GEN-19d through GEN-19f reserve specific reads for core.
+    // Keep the normal matcher for extensions, including generic
+    // candidates and the private views of TST-1 and UNIT-14.
+    fn affected(
+        &self,
+        program: &Program,
+        operators: &Operators<'_>,
+        core: usize,
+        scope: Option<TestCandidateScope>,
+    ) -> BTreeSet<usize> {
+        let mut pending: Vec<_> = operators
+            .iter()
+            .filter(|&(&(module, _), candidates)| {
+                module == core
+                    && candidates
+                        .iter()
+                        .any(|&c| c.0 != core && candidate_visible(program, scope, c))
+            })
+            .map(|(&(_, declaration), _)| declaration)
+            .collect();
+        let mut affected = BTreeSet::new();
+        while let Some(operator) = pending.pop() {
+            if affected.insert(operator)
+                && let Some(others) = self.dependents.get(&operator)
+            {
+                pending.extend(others);
+            }
+        }
+        affected
+    }
+}
+
+/// Look for a concrete call that leaves multiple candidates equally preferred.
+pub(super) fn check(
+    program: &Program,
+    diagnostics: &mut Diagnostics,
+    tests: bool,
+    cache: Option<&CoreTies>,
+) {
+    let operators = grouped(program, tests);
     // TST-1: a test-only candidate can prove another operator's
     // requirement even when the operator being checked is all production.
-    let test_scopes: Vec<_> = program
+    let test_scopes = program
         .modules
         .iter()
         .filter(|module| tests && declares_test_candidates(module))
         .filter_map(|module| TestCandidateScope::of(program, module, true))
-        .map(|scope| (scope, test_body_uses(program, scope.module())))
-        .collect();
+        .map(|scope| (Some(scope), Some(test_body_uses(program, scope.module()))));
     // UNIT-14: the candidates of two applications are never in one call.
-    let applications: Vec<_> = TestCandidateScope::applications(program).collect();
+    let applications = TestCandidateScope::applications(program).map(|scope| (Some(scope), None));
     let core = program.core();
+    let views: Vec<_> = std::iter::once((None, None))
+        .chain(test_scopes)
+        .chain(applications)
+        .map(|(scope, uses)| {
+            let affected = cache
+                .zip(core)
+                .map(|(cache, core)| cache.affected(program, &operators, core, scope))
+                .unwrap_or_default();
+            (scope, uses, affected)
+        })
+        .collect();
 
-    for ((module, declaration), candidates) in operators {
-        if candidates.len() < 2 {
-            continue;
-        }
-        let unit = &program.modules[module];
-        let operator = &unit.declarations[declaration];
-        let Detail::Callable(public) = &unit.details[declaration] else {
+    for (key @ (module, declaration), candidates) in operators {
+        let Some(search) = Search::eligible(program, diagnostics, key, candidates) else {
             continue;
         };
-        // GEN-39c: only the program's struct choices determine dispatch ties.
-        if matches!(
-            operator.kind,
-            DeclarationKind::Dispatch | DeclarationKind::Mesh
-        ) || declaration_has_error(program, operator, diagnostics)
-        {
-            continue;
-        }
-        let declared = |(module, declaration, _): Candidate<'_>| {
-            &program.modules[module].declarations[declaration]
-        };
-        if candidates
-            .iter()
-            .any(|&candidate| declaration_has_error(program, declared(candidate), diagnostics))
-        {
-            continue;
-        }
-
-        let mut ties = BTreeMap::new();
-        let reachable_scopes = test_scopes.iter().filter_map(|(scope, uses)| {
-            (test_sees_operator(program, scope.module(), module, core, operator)
-                || uses.contains(&(module, declaration)))
-            .then_some(*scope)
-        });
-        for test_scope in std::iter::once(None)
-            .chain(reachable_scopes.map(Some))
-            .chain(applications.iter().copied().map(Some))
-        {
-            let visible: Vec<_> = candidates
-                .iter()
-                .copied()
-                .filter(|&candidate| {
-                    TestCandidateScope::sees(program, test_scope, candidate.0, declared(candidate))
-                })
-                .collect();
-            if visible.len() >= 2 {
-                witness_ties(
-                    program,
-                    OperatorRef {
-                        module,
-                        declaration,
-                    },
-                    public,
-                    &visible,
-                    test_scope,
-                    &mut ties,
-                );
+        let operator = &program.modules[module].declarations[declaration];
+        let embedded = cache.filter(|_| Some(module) == core);
+        let mut ties = Ties::new();
+        for &(scope, ref uses, ref affected) in &views {
+            if let (Some(test), Some(uses)) = (scope, uses)
+                && !test_sees_operator(program, test.module(), module, core, operator)
+                && !uses.contains(&key)
+            {
+                continue;
             }
+            // embedded_core_has_no_ties proves the GEN-6h answer for
+            // unchanged views, including the named witness dependencies.
+            if let Some(bundle) = embedded
+                && !affected.contains(&declaration)
+                && (!bundle.named_witnesses.contains(&declaration)
+                    || !extra_named_types(program, search.operator, scope))
+            {
+                continue;
+            }
+            search.run(scope, &mut ties);
         }
 
         for (candidate, others) in ties {
@@ -155,6 +343,54 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: boo
             diagnostics.emit(report);
         }
     }
+}
+
+fn witness_kind(item: &Declaration, detail: &Detail) -> Option<NamedKind> {
+    match (item.kind, detail) {
+        (DeclarationKind::Enum, _) => Some(NamedKind::Enum),
+        (DeclarationKind::Struct, Detail::Struct(s)) if s.generics.is_empty() => {
+            Some(NamedKind::Struct)
+        }
+        _ => None,
+    }
+}
+
+/// GEN-6h: the solver and cache invalidation must see the same named
+/// declarations, in module and declaration order.
+fn visible_named_declarations(
+    program: &Program,
+    operator: OperatorRef,
+    scope: Option<TestCandidateScope>,
+) -> impl Iterator<Item = (usize, usize, NamedKind)> + '_ {
+    let core = program.core();
+    let owner = operator.module;
+    let declared = &program.modules[owner].declarations[operator.declaration];
+    program
+        .modules
+        .iter()
+        .enumerate()
+        .flat_map(move |(m, unit)| {
+            let sees = test_sees_operator(program, m, owner, core, declared);
+            unit.declarations
+                .iter()
+                .zip(&unit.details)
+                .enumerate()
+                .filter_map(move |(i, (item, detail))| {
+                    let kind = witness_kind(item, detail)?;
+                    ((item.exported || sees) && TestCandidateScope::sees(program, scope, m, item))
+                        .then_some((m, i, kind))
+                })
+        })
+}
+
+/// A public generic parameter may gain a witness from another module.
+fn extra_named_types(
+    program: &Program,
+    operator: OperatorRef,
+    scope: Option<TestCandidateScope>,
+) -> bool {
+    visible_named_declarations(program, operator, scope)
+        .any(|(module, _, _)| module != operator.module)
 }
 
 /// A declaration witness can name the operator in its own module, through
@@ -273,8 +509,19 @@ fn pair_tied(ties: &Ties, left: (usize, usize), right: (usize, usize)) -> bool {
         .is_some_and(|others| others.contains(&right))
 }
 
+#[cfg(test)]
+thread_local! {
+    static SEARCHES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static NAMED_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+/// Take the GEN-6h searches performed on this test thread in order.
+pub(crate) fn take_core_searches() -> Vec<String> {
+    SEARCHES.take()
+}
+
 /// Check typed witnesses in an ordinary value function and in composition.
-/// Value functions only consider value candidates, as they do for real calls.
 fn witness_ties<'a>(
     program: &'a Program,
     operator: OperatorRef,
@@ -285,6 +532,10 @@ fn witness_ties<'a>(
 ) {
     let module = &program.modules[operator.module];
     let declaration = &module.declarations[operator.declaration];
+    #[cfg(test)]
+    if program.core() == Some(operator.module) {
+        SEARCHES.with_borrow_mut(|searches| searches.push(declaration.name.clone()));
+    }
     let readers = BareReaders::new(program, module);
     let mut trial_diagnostics = Diagnostics::default();
     let mut typer = readers.scoped_reader(declaration, test_scope, &mut trial_diagnostics);
@@ -1868,6 +2119,8 @@ impl<'a> DomainContext<'a> {
     }
 
     fn visible_named_types(&self, want: Option<NamedKind>) -> Vec<Argument> {
+        #[cfg(test)]
+        NAMED_LOOKUP.set(true);
         let mut results = Vec::new();
         let mut push_type = |ty: Type| {
             let arg = Argument::Type(ty);
@@ -1883,57 +2136,20 @@ impl<'a> DomainContext<'a> {
             }
         }
         let program = self.typer.env.program;
-        let core = program.core();
-        let operator_decl =
-            &program.modules[self.operator.module].declarations[self.operator.declaration];
-        for (module_index, module) in program.modules.iter().enumerate() {
-            let module_sees = test_sees_operator(
-                program,
-                module_index,
-                self.operator.module,
-                core,
-                operator_decl,
-            );
-            for (declaration_index, (declaration, detail)) in
-                module.declarations.iter().zip(&module.details).enumerate()
-            {
-                let visible = TestCandidateScope::sees(
-                    program,
-                    self.typer.env.test_candidates,
-                    module_index,
+        let scope = self.typer.env.test_candidates;
+        let named = visible_named_declarations(program, self.operator, scope);
+        for (module, declaration, kind) in named {
+            if want.is_none_or(|want| want == kind) {
+                push_type(Type::Named {
+                    widths: None,
+                    name: program.modules[module].declarations[declaration]
+                        .name
+                        .clone(),
+                    module,
                     declaration,
-                );
-                if !visible || !(declaration.exported || module_sees) {
-                    continue;
-                }
-                match (declaration.kind, detail) {
-                    (DeclarationKind::Enum, _)
-                        if want.is_none_or(|want| want == NamedKind::Enum) =>
-                    {
-                        push_type(Type::Named {
-                            widths: None,
-                            name: declaration.name.clone(),
-                            module: module_index,
-                            declaration: declaration_index,
-                            arguments: Vec::new(),
-                            kind: NamedKind::Enum,
-                        });
-                    }
-                    (DeclarationKind::Struct, Detail::Struct(struct_ty))
-                        if want.is_none_or(|want| want == NamedKind::Struct)
-                            && struct_ty.generics.is_empty() =>
-                    {
-                        push_type(Type::Named {
-                            widths: None,
-                            name: declaration.name.clone(),
-                            module: module_index,
-                            declaration: declaration_index,
-                            arguments: Vec::new(),
-                            kind: NamedKind::Struct,
-                        });
-                    }
-                    _ => {}
-                }
+                    arguments: Vec::new(),
+                    kind,
+                });
             }
         }
         results
