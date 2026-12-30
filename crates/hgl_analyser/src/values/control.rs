@@ -1791,6 +1791,7 @@ impl<'a> Typer<'a> {
         };
         let over_connection =
             self.modes.graph() && self.category(&sequence) == ValueCategory::Connection;
+        let mut rejected_entry = false;
         let mut entries = Vec::with_capacity(members.len());
         let statements =
             self.field_passes((domain, sequence), names, members, |typer, statements| {
@@ -1799,9 +1800,10 @@ impl<'a> Typer<'a> {
                 let present = typer.flow.present().len();
                 let (value, _) =
                     typer.expression_with_fit(entry, element.as_ref(), ValueUse::Required, fit);
-                // EXPR-17, TYPE-12: the expansion wraps the entries in
-                // a block, so check the value at each pass before fitting.
-                if !typer.modes.graph() && typer.reject_window_value(&value) {
+                // EXPR-17, TYPE-12: each pass can give a different type,
+                // but every pass reads the same written entry. Report it once.
+                if !typer.modes.graph() && !rejected_entry && typer.reject_window_value(&value) {
+                    rejected_entry = true;
                     element = Some(Type::Unknown);
                 }
                 let ty = element.get_or_insert_with(|| value.ty.clone());

@@ -504,6 +504,8 @@ fn entries_and_items_require_whole_values() {
         "fn fields(b: Box<Recent>) -> i64 { when all_valid(b) { for name, item in b { return 1 }\n    return 0 } }\n",
         "fn looped(r: Recent) -> list<Recent> { when all_valid(r) { return [for i in [1]: r] } }\n",
         "fn expanded(r: Recent) -> list<Recent> { when all_valid(r) { return [for name in r: r] } }\n",
+        "struct Pair { a: i64\n    b: i64 }\n",
+        "fn repeated(p: Pair, r: Recent) -> list<Recent> { when all_valid(p) && all_valid(r) { return [for name in p: r] } }\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -517,6 +519,7 @@ fn entries_and_items_require_whole_values() {
             "m.hgl:12:66 type/type.not_ordinary TYPE-12",
             "m.hgl:14:82 type/type.not_ordinary TYPE-12",
             "m.hgl:15:85 type/type.not_ordinary TYPE-12",
+            "m.hgl:18:110 type/type.not_ordinary TYPE-12",
         ],
         "{}",
         checked.report
@@ -684,6 +687,8 @@ fn whole_publications_and_conversions_require_values() {
         "fn parent(r: Recent) -> Shape { when all_valid(r) { return r } }\n",
         "fn forward(r: Recent) -> Recent { when all_valid(r) { return r } }\n",
         "fn forward_graph(r: Recent) -> Shape => r\n",
+        "fn boxed_opt(r: Recent) -> any? => r\n",
+        "fn boxed_both(r: Recent?) -> any? => r\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -697,8 +702,26 @@ fn whole_publications_and_conversions_require_values() {
             "m.hgl:13:71 type/type.not_ordinary TYPE-12",
             "m.hgl:14:62 type/type.not_ordinary TYPE-12",
             "m.hgl:15:60 type/type.not_ordinary TYPE-12",
+            "m.hgl:18:36 type/type.not_ordinary TYPE-12",
+            "m.hgl:19:38 type/type.not_ordinary TYPE-12",
         ],
         "{}",
         checked.report
     );
+}
+
+/// TYPE-9, TYPE-12, TIME-7: a hook sees an atomic sibling's payload,
+/// but the endpoint still has the declared type when passed on.
+#[test]
+fn forwarding_keeps_atomic_siblings_of_window_structs() {
+    let checked = module(concat!(
+        "struct Order { qty: i64 }\n",
+        "struct Recent { prices: rolling_window<i64, 2> }\n",
+        "struct Pair<A, B> { a: A\n    b: B }\n",
+        "fn tupled(d: tuple<atomic<Order>, Recent>) -> tuple<atomic<Order>, Recent> { when all_valid(d) { return d } }\n",
+        "fn paired(d: Pair<atomic<Order>, Recent>) -> Pair<atomic<Order>, Recent> { when all_valid(d) { return d } }\n",
+        "fn assigned(d: tuple<atomic<Order>, Recent>) -> tuple<atomic<Order>, Recent> { inject out\n    when all_valid(d) { out = d } }\n",
+        "fn alias(d: Pair<atomic<Order>, Recent>) -> Pair<atomic<Order>, Recent> { when all_valid(d) { let v = d\n    return v } }\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }

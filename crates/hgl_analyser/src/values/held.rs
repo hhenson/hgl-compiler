@@ -484,15 +484,17 @@ impl super::Typer<'_> {
     /// TIME-7, TYPE-12: publishing a whole payload or boxing it as
     /// `any` reads the value. A structural result can forward its children.
     pub(super) fn reject_window_publication(&mut self, value: &hir::Expr, result: &Type) -> bool {
+        // TYPE-8, TYPE-14: both `any` and `any?` box an ordinary value.
         let whole = matches!(
-            result.omission_removed(),
-            Type::Atomic(_) | Type::Scalar(Scalar::Any)
+            super::fit::not_null(Some(result)),
+            Some(Type::Atomic(_) | Type::Scalar(Scalar::Any))
         );
-        // TIME-7: a node can pass an input on to its own type or the
-        // nullable of it. Publishing a child as its parent takes a value.
-        let changes_type = !self.modes.graph()
-            && result != &value.ty
-            && !matches!(result, Type::Nullable(inner) if **inner == value.ty);
+        // TIME-7, TYPE-9: compare the hook read with the place as the
+        // hook sees it. Atomic siblings have already become their payloads.
+        let changes_type = !self.modes.graph() && {
+            let place = ordinary_place(self.env.program, result);
+            *place != value.ty && !matches!(&*place, Type::Nullable(inner) if **inner == value.ty)
+        };
         (whole || changes_type) && self.reject_window_value(value)
     }
 
