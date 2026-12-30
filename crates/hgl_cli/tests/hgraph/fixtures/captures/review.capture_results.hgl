@@ -186,7 +186,7 @@ fn sample_whole<T>(take: bool, ref whole: T) -> ref T {
 }
 
 fn read_parts(xs: list<i64, 2>, positions: tuple<i64, i64>, fields: Pair, current: i64) -> tuple<i64, i64, i64, i64, i64, i64, i64> {
-    when { return (xs[0], xs[1], positions[0], positions[1], fields.left, fields.right, current) }
+    when all_valid(xs) && all_valid(positions) && all_valid(fields) { return (xs[0], xs[1], positions[0], positions[1], fields.left, fields.right, current) }
 }
 
 fn assembled(price: i64, other: i64, take: bool) -> tuple<i64, i64, i64, i64, i64, i64, i64> {
@@ -214,7 +214,7 @@ test saved_parts {
 
 # EXPR-9, FN-16: the capture can also be inside a nested part.
 fn read_nested(saved: tuple<i64, Pair>, current: i64) -> tuple<i64, i64> {
-    when { return (saved[1].right, current) }
+    when valid(saved[1].right) { return (saved[1].right, current) }
 }
 
 fn nested_parts(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<i64, i64> {
