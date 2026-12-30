@@ -821,7 +821,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         value: &Value,
-        held: Option<(&str, &str)>,
+        held: Option<(&Type, &str, &str)>,
         depth: usize,
         text: &mut String,
     ) {
@@ -843,7 +843,7 @@ impl Emitter<'_> {
                 }
             }
             ValueKind::If(arms, _) => {
-                if let Some((_, name)) = held {
+                if let Some((_, _, name)) = held {
                     let mut last = arms.as_ref();
                     while let Some(Value {
                         kind: ValueKind::If(next, _),
@@ -869,7 +869,11 @@ impl Emitter<'_> {
             _ => {
                 let mut whole = String::new();
                 self.with_statement_prelude(scope, depth, &mut whole, |emitter, scope, text| {
-                    if let Some((ty, name)) = held {
+                    if let Some((expected, ty, name)) = held {
+                        // CTRL-10, TYPE-8: this leaf supplies the actual payload.
+                        if !emitter.accepts(expected, value) {
+                            return;
+                        }
                         let value = emitter.code_value(scope, value);
                         text.push_str(&format!("{indent}{name}.emplace({ty}({value}));\n"));
                     } else {
@@ -885,7 +889,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         value: &Value,
-        held: Option<(&str, &str)>,
+        held: Option<(&Type, &str, &str)>,
         depth: usize,
         text: &mut String,
     ) {
@@ -1035,11 +1039,11 @@ pub(super) trait Alternatives<'i>: Copy {
 #[derive(Clone, Copy)]
 struct SettledIf<'i> {
     arms: &'i Selection,
-    held: Option<(&'i str, &'i str)>,
+    held: Option<(&'i Type, &'i str, &'i str)>,
 }
 
 impl<'i> Alternatives<'i> for SettledIf<'i> {
-    type Arm = (&'i Value, Option<(&'i str, &'i str)>);
+    type Arm = (&'i Value, Option<(&'i Type, &'i str, &'i str)>);
 
     fn condition(self, emitter: &mut Emitter, scope: &mut Scope) -> Option<String> {
         emitter.code_condition(scope, &self.arms.cond)

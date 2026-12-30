@@ -113,8 +113,17 @@ impl Emitter<'_> {
     /// FN-6: a lifted call also takes ordinary arguments as configuration.
     /// Only a parameter marked `const` calls for FN-1 constant evaluation.
     pub(super) fn input_value(&mut self, input: &wire::Input, text: String) -> Option<String> {
-        match &input.from {
-            Ok(operand) if input.constant.is_some() => self.constant_operand(operand, text),
+        match (&input.from, &input.constant) {
+            (Ok(operand), Some((ty, _))) => {
+                // TYPE-8, EXPR-2: eval and run may have already evaluated
+                // this expression. Its conversion still happens here.
+                if let Some((source, null, at)) = input.configuration_source()
+                    && !self.check_any_type(ty, source, null, at)
+                {
+                    return None;
+                }
+                self.constant_operand(operand, text)
+            }
             _ => Some(text),
         }
     }

@@ -602,6 +602,9 @@ impl<'a> Emitter<'a> {
                 Some(instance) => instance.parameter(argument),
                 None => argument.parameter,
             }?;
+            if !self.check_any_conversion(&signature.parameters[index].ty, &argument.value) {
+                return None;
+            }
             let written = self.expression(&mut scope, &argument.value);
             held[index] = Some(self.held_option(
                 &mut scope,
@@ -617,7 +620,12 @@ impl<'a> Emitter<'a> {
             }
             let declared = instance.map_or(index, |instance| instance.original_parameter(index));
             let written = match left_out(program, callee, declared, parameter)? {
-                LeftOut::Default(default) => self.write_default(&default)?,
+                LeftOut::Default(default) => {
+                    if !self.check_any_conversion(&parameter.ty, &default) {
+                        return None;
+                    }
+                    self.write_default(&default)?
+                }
                 LeftOut::Null => "::std::nullopt".to_string(),
             };
             held[index] = Some(self.held_option(
