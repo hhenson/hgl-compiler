@@ -148,9 +148,9 @@ test rejected {
     );
 }
 
-/// UNIT-2: an import in another part is outside the test's visible scope.
+/// UNIT-12 and TST-2: imports in another part reserve helper names.
 #[test]
-fn a_helper_can_share_an_import_name_from_another_part() {
+fn helpers_cannot_share_import_names_from_another_part() {
     let checked = check(&[
         (
             "foreign.hgl",
@@ -158,14 +158,34 @@ fn a_helper_can_share_an_import_name_from_another_part() {
         ),
         (
             "m.hgl",
-            "module m\nuse foreign::{shared}\nconst fn imported() -> i64 => shared()\n",
+            "module m\nuse foreign::{shared}\nuse foreign as alias\nconst fn imported() -> i64 => shared()\n",
         ),
         (
             "mpart.hgl",
-            "module m part other\ntest example {\n    const fn shared() -> i64 => 2\n    assert shared() == 2\n}\n",
+            concat!(
+                "module m part other\n",
+                "test example {\n",
+                "    const fn shared() -> i64 => 2\n",
+                "    const fn alias() -> i64 => 2\n",
+                "    assert true\n",
+                "}\n",
+            ),
+        ),
+        (
+            "unnamed.hgl",
+            "module m part context\ntest {\n    const fn alias() -> i64 => 2\n}\n",
         ),
     ]);
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        [
+            "mpart.hgl:3:14 name/name.duplicate TST-2",
+            "mpart.hgl:4:14 name/name.duplicate TST-2",
+            "unnamed.hgl:3:14 name/name.duplicate TST-2",
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// TST-1: neither production, unnamed-context helpers, nor other tests see a

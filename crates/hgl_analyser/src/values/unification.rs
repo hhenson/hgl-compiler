@@ -76,13 +76,7 @@ pub(super) fn infer_from_place<'r, 'p>(
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) -> Option<(&'r Type, &'p Type)> {
-    let (result, fallible) = if let Type::Result { value, error } = result
-        && !matches!(not_null(Some(requested)), Some(Type::Result { .. }))
-    {
-        (value.as_ref(), **error == Type::Error)
-    } else {
-        (result, false)
-    };
+    let (result, place, fallible) = result_match(result, requested, written);
     if !written && matches!(result, Type::Parameter { .. }) {
         if fallible {
             return Some((result, requested));
@@ -91,13 +85,30 @@ pub(super) fn infer_from_place<'r, 'p>(
             return None;
         }
     }
+    infer(result, place, generics, found);
+    None
+}
+
+/// GEN-5, ERR-12: match the same payloads when inferring from a result
+/// and when locating the slot that supplied an inferred constant.
+pub(super) fn result_match<'r, 'p>(
+    result: &'r Type,
+    requested: &'p Type,
+    written: bool,
+) -> (&'r Type, &'p Type, bool) {
+    let (result, fallible) = if let Type::Result { value, error } = result
+        && !matches!(not_null(Some(requested)), Some(Type::Result { .. }))
+    {
+        (value.as_ref(), **error == Type::Error)
+    } else {
+        (result, false)
+    };
     let place = if written || matches!(result, Type::Nullable(_)) {
         requested
     } else {
         not_null(Some(requested)).unwrap_or(requested)
     };
-    infer(result, place, generics, found);
-    None
+    (result, place, fallible)
 }
 
 /// GEN-2, FN-17d: a partial type never decides an argument. A callback

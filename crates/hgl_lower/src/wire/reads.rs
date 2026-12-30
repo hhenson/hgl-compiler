@@ -21,8 +21,8 @@ pub enum ReadKind {
     Tagged,
     /// ERR-4: project an error or context member.
     Part(ErrorPart),
-    /// NATIVE-6: read the property of a native value at this position, or
-    /// the one of a `bytes` (TYPE-24).
+    /// Read the property at this position, of a native value (NATIVE-6) or of
+    /// a scalar (TYPE-2, TYPE-24).
     Property(usize),
     /// ERR-12, TIME-9: project the present payload, clearing the output on
     /// null. A guard may prove presence, or a child endpoint may need it.
@@ -248,8 +248,8 @@ impl Builder<'_, '_> {
 }
 
 /// The value that `value` reads a part of which is no child of it, where it
-/// does: a property of a native value (NATIVE-6) or of a `bytes` (TYPE-24), and
-/// an element of a `str` or a `bytes` (EXPR-7).
+/// does: a property of a native value (NATIVE-6) or of a scalar (TYPE-2,
+/// TYPE-24), and an element of a `str` or a `bytes` (EXPR-7).
 pub fn property(value: &Expr) -> Option<&Expr> {
     match &value.kind {
         ExprKind::Index { base, .. }
@@ -263,8 +263,8 @@ pub fn property(value: &Expr) -> Option<&Expr> {
                 Type::Named {
                     kind: NamedKind::Native,
                     ..
-                } | Type::Scalar(Scalar::Bytes)
-            ) =>
+                }
+            ) || !base.ty.scalar_properties().is_empty() =>
         {
             Some(base)
         }

@@ -23,3 +23,24 @@ const fn is_end() -> bool => as_nullable() == null
 test native_case { assert has_end() }
 test finite { assert second(Link(value: 1)) == 0 && second(made()) == 7 && deep(made()) == 7 && two() && made().tail != null }
 test result_form { assert is_end() == false && as_nullable() == Link(value: 3, tail: Link(value: 8)) }
+
+# TYPE-5, TYPE-6, EXPR-2
+struct Ordered {
+    a: i64
+    b: i64
+    tail: Ordered? = null
+}
+
+test ordered_recursive_construction {
+    let inner = Ordered(a: 3, b: 4, tail: Ordered(a: 5, b: 6))
+    var order = 0
+    let outer = Ordered(b: {
+        order = order + 1
+        order
+    }, a: {
+        order = order + 1
+        order
+    }, tail: inner)
+    assert order == 2 && outer.b == 1 && outer.a == 2
+    assert outer.tail == inner && inner.tail != null
+}

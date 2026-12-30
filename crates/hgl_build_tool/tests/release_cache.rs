@@ -57,6 +57,10 @@ fn native_key_tracks_the_shared_path_resolver() {
             .env_remove("CMAKE_C_COMPILER_LAUNCHER")
             .env_remove("CMAKE_CXX_COMPILER_LAUNCHER")
             .env_remove("CMAKE_TOOLCHAIN_FILE")
+            .env_remove("HGL_RELEASE_SOURCE_FMT")
+            .env_remove("HGL_RELEASE_SOURCE_SPDLOG")
+            .env_remove("HGL_RELEASE_SOURCE_SIMDJSON")
+            .env_remove("HGL_RELEASE_SOURCE_DATE")
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");

@@ -30,6 +30,7 @@ fn at<R>(program: &Program, name: &str, then: impl FnOnce(&Site, &Body) -> R) ->
         program,
         CallableLimits {
             size: 128,
+            total: usize::MAX,
             depth: 16,
             growth: 16,
         },
@@ -660,6 +661,7 @@ fn checked_node(source: &str, name: &str) -> crate::nodes::Node {
         &program,
         CallableLimits {
             size: 128,
+            total: usize::MAX,
             depth: 16,
             growth: 16,
         },
@@ -1361,6 +1363,7 @@ fn a_broken_function_fails_at_the_changed_fact() {
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
     let limits = CallableLimits {
         size: 128,
+        total: usize::MAX,
         depth: 16,
         growth: 16,
     };
@@ -1487,6 +1490,7 @@ fn empty_tree(items: list<tuple<atomic<list<i64>>, i64>, 0>, zero: tuple<atomic<
         &program,
         CallableLimits {
             size: 200_000,
+            total: 2_000_000,
             depth: 512,
             growth: 64,
         },

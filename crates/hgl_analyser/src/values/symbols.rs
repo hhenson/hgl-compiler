@@ -12,7 +12,7 @@ use super::written::Written;
 use crate::body::{
     Term,
     origin::TokenRole,
-    terms::{Aggregate, CoreName, Head, Operand, Primitive},
+    terms::{Aggregate, CoreName, Head, Operand, Policy, Primitive},
 };
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
@@ -20,6 +20,7 @@ use crate::values::candidates::GivenOperands;
 use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Code, Location};
 use hgl_source::Span;
+use std::collections::HashSet;
 
 use super::call_terms::Wanted;
 use super::call_terms::options_of;
@@ -263,14 +264,32 @@ impl<'a> Typer<'a> {
     }
 
     /// True when the expression at `node` is one that gives a trace:
-    /// an `eval`, or a local one is bound to, in parentheses or not.
-    pub(super) fn gives_trace(&self, node: &SourceUse) -> bool {
+    /// an `eval`, a local one is bound to, or a block producing one.
+    fn gives_trace(&mut self, node: &SourceUse) -> bool {
         let node = &ungrouped(node.clone());
         match node.term() {
             Term::Apply {
                 head: Head::Primitive(Primitive::Eval | Primitive::Run),
                 ..
             } => true,
+            Term::Region { .. } => {
+                let Some(tail) = node.tail() else {
+                    return false;
+                };
+                if self.gives_trace(&tail) {
+                    return true;
+                }
+                if !self.may_return_trace(node, &mut Vec::new(), &mut HashSet::new())
+                    || !self.may_reread()
+                {
+                    return false;
+                }
+                // The block may declare the local that its tail reads.
+                let mark = self.mark();
+                let value = self.read_source(node, None);
+                self.take_back(mark, false);
+                matches!(value.ty, Type::Trace { .. })
+            }
             _ if node.is_name() => self
                 .source_local(node)
                 .is_some_and(|local| matches!(self.flow.locals()[local].ty, Type::Trace { .. })),
@@ -278,25 +297,98 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// TST-4, EXPR-5: follow block-local aliases to their initializers
+    /// before deciding whether a probe can find a trace. The first trace
+    /// found ends the walk, so a declaration in `followed` gave none, and
+    /// aliases that meet again are followed once.
+    fn may_return_trace(
+        &self,
+        node: &SourceUse,
+        blocks: &mut Vec<SourceUse>,
+        followed: &mut HashSet<Location>,
+    ) -> bool {
+        let node = ungrouped(node.clone());
+        match node.term() {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Eval | Primitive::Run),
+                ..
+            } => true,
+            Term::Region { .. } => {
+                blocks.push(node.clone());
+                let traced = node
+                    .tail()
+                    .is_some_and(|tail| self.may_return_trace(&tail, blocks, followed));
+                blocks.pop();
+                traced
+            }
+            _ if node.conditional() => [true, false].into_iter().any(|yes| {
+                node.branch(yes)
+                    .is_some_and(|branch| self.may_return_trace(&branch, blocks, followed))
+            }),
+            _ if node.is_name() => {
+                if let Some(local) = self.source_local(&node) {
+                    return matches!(self.flow.locals()[local].ty, Type::Trace { .. });
+                }
+                let Some(Binding::Local { at, .. }) = self.binding(&node) else {
+                    return false;
+                };
+                if !followed.insert(*at) {
+                    return false;
+                }
+                self.trace_initializer(*at, blocks)
+                    .is_some_and(|value| self.may_return_trace(&value, blocks, followed))
+            }
+            _ => false,
+        }
+    }
+
+    /// Find the written initializer of an immutable local in a block
+    /// being inspected before that block has been typed (EXPR-3).
+    fn trace_initializer(&self, at: Location, blocks: &[SourceUse]) -> Option<SourceUse> {
+        for block in blocks.iter().rev() {
+            let Term::Region { steps, .. } = block.term() else {
+                continue;
+            };
+            for step in steps {
+                let step = block.to(*step);
+                let Term::Bind { binder } = step.term() else {
+                    continue;
+                };
+                if binder.policy == Policy::Let
+                    && binder.annotation.is_none()
+                    && binder
+                        .name
+                        .as_ref()
+                        .is_some_and(|name| Location::new(self.env.file, name.span) == at)
+                {
+                    return binder.default.and_then(|value| step.child(value));
+                }
+            }
+        }
+        None
+    }
+
     /// `left == right` or `left != right` where one side gives a trace
     /// (TST-4). TST-3: a trace is "compared with `==` or `!=` against a
     /// trace written out or another eval". The side that gives a trace
     /// says what the other is: a sequence written out is read as a
     /// trace of the same cells. TST-7: the two are of one style.
-    pub(super) fn trace_comparison(
+    fn trace_comparison(
         &mut self,
         operator: BinaryOperator,
-        left: &SourceUse,
-        right: &SourceUse,
+        (left, right): (&SourceUse, &SourceUse),
+        left_leads: bool,
+        config: Option<&SourceUse>,
     ) -> (ExprKind, Type) {
         // The operands are read in the order written (EXPR-13): a block
         // in one may assign what the other reads (CTRL-10). Where only
         // the right one gives a trace, what it is of is learned from a
         // reading that is taken back, and the left is then read as a
         // trace of that before the right is read where it stands.
-        let left_leads = self.gives_trace(left);
+        let reported = self.results.diagnostics.len();
         let (left, right) = if left_leads {
             let left = self.read_source(left, None);
+            self.read_trace_options(operator, config);
             // An eval of a target with no result has been reported,
             // and what it is compared with is not judged (ERR-9).
             let expected = match &left.ty {
@@ -319,6 +411,7 @@ impl<'a> Typer<'a> {
                 Type::Unknown
             };
             let left = self.read_source(left, Some(&expected));
+            self.read_trace_options(operator, config);
             let right = self.read_source(right, None);
             // The right says what the left is to be, now that it is
             // read where it stands.
@@ -370,6 +463,25 @@ impl<'a> Typer<'a> {
             && !first.same_notation(*later)
         {
             self.trace_style(right.at, *first, *later);
+        }
+        if let Some(config) = config {
+            if self.results.diagnostics.len() == reported
+                && matches!(
+                    (&left.ty, &right.ty),
+                    (Type::Trace { .. }, Type::Trace { .. })
+                )
+            {
+                self.results.diagnostics.emit(
+                    hgl_diagnostics::Diagnostic::error(
+                        Category::Operator,
+                        Code::Local(codes::local::TRACE_TOLERANCE_UNSUPPORTED),
+                        config.at(),
+                        "trace comparison tolerances are not supported yet",
+                    )
+                    .with_rule("TST-4"),
+                );
+            }
+            return (ExprKind::Unread, BOOL);
         }
         let kind = ExprKind::TraceCompare {
             left: Box::new(left),
@@ -453,6 +565,46 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// TST-4: configured trace comparisons use only the harness's options.
+    fn read_trace_options(&mut self, operator: BinaryOperator, config: Option<&SourceUse>) {
+        let Some(config) = config else {
+            return;
+        };
+        let mut names = HashSet::new();
+        for (name, value) in config.configuration() {
+            let text = name.text.as_ref();
+            if !matches!(text, "abs" | "rel") {
+                self.results.diagnostics.emit(error(
+                    Category::Name,
+                    codes::ARGUMENT_UNKNOWN,
+                    Location::new(self.env.file, name.span),
+                    format!(
+                        "`{}` has no trace comparison option `{text}`",
+                        operator.symbol()
+                    ),
+                    "TST-4",
+                ));
+            } else if !names.insert(name.text.clone()) {
+                self.results.diagnostics.emit(error(
+                    Category::Name,
+                    codes::ARGUMENT_DUPLICATE,
+                    Location::new(self.env.file, name.span),
+                    format!("`{text}` is given twice"),
+                    "EXPR-10",
+                ));
+            }
+            let expected = matches!(text, "abs" | "rel").then_some(Type::Scalar(Scalar::F64));
+            let read = self.read_source(&value, expected.as_ref());
+            if let Some(expected) = expected {
+                self.fit(
+                    read,
+                    &expected,
+                    &format!("the trace comparison option `{text}`"),
+                );
+            }
+        }
+    }
+
     // EXPR-6: nested Boolean operands recurse through binary_link. Keep
     // the large schema and comparison temporaries off that call stack.
     #[inline(never)]
@@ -469,11 +621,13 @@ impl<'a> Typer<'a> {
         // cannot change it."
         if self.env.testing()
             && read.is_none()
-            && config.is_none()
             && matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
-            && (self.gives_trace(&left) || self.gives_trace(&right))
         {
-            return self.trace_comparison(operator, &left, &right);
+            let left_leads = self.gives_trace(&left);
+            if left_leads || self.gives_trace(&right) {
+                let config = config.filter(|config| config.configuration().next().is_some());
+                return self.trace_comparison(operator, (&left, &right), left_leads, config);
+            }
         }
         if config.is_none()
             && let Some(value) = self.pack_pass_key_comparison(operator, &left, &right)
@@ -523,6 +677,8 @@ impl<'a> Typer<'a> {
         } else {
             None
         };
+        let left_holes = has_operand_holes(&left);
+        let right_holes = has_operand_holes(&right);
         let presence = config.is_none()
             && matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
         let left_null = presence && written_null(&left);
@@ -530,6 +686,10 @@ impl<'a> Typer<'a> {
         let left = match (read.take(), braced_left) {
             (Some(value), _) => Given::read(0, left.clone(), value),
             (None, Some(given)) => given,
+            (None, None) if left_holes => {
+                let value = self.read_source(&left, None);
+                Given::read(0, left, value)
+            }
             (None, None) if right_null && left.ungrouped().projection() => {
                 self.operand_with_fit(0, left, ExpressionFit::NullTest)
             }
@@ -543,11 +703,17 @@ impl<'a> Typer<'a> {
             (Some(_), None) => return (ExprKind::Unread, Type::Unknown),
             (None, _) => (Vec::new(), false),
         };
-        let right = if left_null && right.ungrouped().projection() {
+        let right = if right_holes {
+            let value = self.read_source(&right, None);
+            Given::read(1, right, value)
+        } else if left_null && right.ungrouped().projection() {
             self.operand_with_fit(1, right, ExpressionFit::NullTest)
         } else {
             self.right_operand(right, identity, Some(&left), &entries, place)
         };
+        if left_holes || right_holes {
+            return (ExprKind::Unread, Type::Unknown);
+        }
         if let Some(identity) = identity.filter(|_| config.is_none()) {
             self.report_key_comparison(node, (operator, operator_at), identity, (&left, &right));
         }
@@ -636,6 +802,11 @@ impl<'a> Typer<'a> {
         let at = (&node, position);
         let mut written = AsWritten::Unasked;
         let mut schema = self.braced_symbol_place(identity, at, &evidence, place, &mut written);
+        if has_operand_holes(&node) {
+            // An operand's own reading leaves a hole unreported (EXPR-8).
+            let value = self.read_source(&node, schema.as_ref());
+            return Given::read(position, node, value);
+        }
         if matches!(written, AsWritten::Asked) {
             // Made with nothing after it read, and before the evidence is
             // read again, so that each has its own locals (EXPR-13).
@@ -2600,6 +2771,12 @@ fn scalar_link(operator: BinaryOperator, left: Expr, right: Expr) -> Expr {
         category: ValueCategory::Value,
         widened: false,
     }
+}
+
+/// EXPR-8: an ordinary operand of this shape should read without a trace place.
+fn has_operand_holes(operand: &SourceUse) -> bool {
+    let written = operand.view().ungrouped();
+    written.aggregate() == Some(Aggregate::Sequence) && !written.sequence_holes().is_empty()
 }
 
 /// True when an operator's contract is not applied to an operand of
