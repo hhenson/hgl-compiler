@@ -57,6 +57,12 @@ impl Scalar for bool {
     }
 }
 
+impl Scalar for hgl_value_rules::compare::CmpResult {
+    fn bits(&self) -> u64 {
+        self.number().cast_unsigned()
+    }
+}
+
 impl Scalar for i64 {
     fn bits(&self) -> u64 {
         *self as u64
@@ -74,7 +80,46 @@ impl Scalar for f64 {
     }
 }
 
+use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
+
+impl Scalar for Date {
+    fn bits(&self) -> u64 {
+        i64::from(self.days()).cast_unsigned()
+    }
+}
+macro_rules! micros {
+    ($($ty:ty),*) => {$(
+        impl Scalar for $ty {
+            fn bits(&self) -> u64 { self.micros().cast_unsigned() }
+        }
+    )*};
+}
+micros!(Time, DateTime, CivilDateTime, Duration);
+
 impl Wiring {
+    /// FN-3, FN-6. A lifted function shares by concrete name, binding shape,
+    /// endpoints and settings. Keep text in the key so hash collisions are harmless.
+    pub fn value_call<P: Piece, K: Eq + std::hash::Hash + 'static, const I: usize>(
+        &mut self,
+        function: &'static str,
+        consts: P::Consts,
+        inputs: <P::In as Inputs>::Wires,
+        endpoints: [NodeId; I],
+        settings: K,
+    ) -> Wire<P::Out>
+    where
+        P::In: 'static,
+    {
+        type Calls<K, const I: usize> = HashMap<(&'static str, [u32; I], K), u32>;
+        let key = (
+            function,
+            endpoints.map(|node| node.of(self.layout.id())),
+            settings,
+        );
+        let kind = TypeId::of::<(Calls<K, I>, P::In, P::Out)>();
+        self.shared_call::<P, _>(kind, key, consts, inputs)
+    }
+
     /// Wires a generated scalar node, sharing equal calls (FN-3). The
     /// generated code gives the same endpoints as `inputs` in port order,
     /// and the identity bits of every field of `consts` in parameter order.
@@ -88,12 +133,23 @@ impl Wiring {
     ) -> Wire<P::Out> {
         let key = (endpoints.map(|node| node.of(self.layout.id())), settings);
         let kind = TypeId::of::<(P, [u32; I], [u64; C])>();
-        let calls = self.written.entry(kind).or_insert_with(|| {
-            // Each declaration uses a fixed-size key, kept inline in its map.
-            Box::new(HashMap::<([u32; I], [u64; C]), u32>::new())
-        });
+        self.shared_call::<P, _>(kind, key, consts, inputs)
+    }
+
+    /// FN-3. Reuse the first node, including the site reported by a fault.
+    fn shared_call<P: Piece, K: Eq + std::hash::Hash + 'static>(
+        &mut self,
+        kind: TypeId,
+        key: K,
+        consts: P::Consts,
+        inputs: <P::In as Inputs>::Wires,
+    ) -> Wire<P::Out> {
+        let calls = self
+            .written
+            .entry(kind)
+            .or_insert_with(|| Box::new(HashMap::<K, u32>::new()));
         let calls = calls
-            .downcast_mut::<HashMap<([u32; I], [u64; C]), u32>>()
+            .downcast_ref::<HashMap<K, u32>>()
             .expect("a call table for this piece and binding shape");
         if let Some(&index) = calls.get(&key) {
             return self.wire(index);
@@ -102,7 +158,7 @@ impl Wiring {
         self.written
             .get_mut(&kind)
             .unwrap()
-            .downcast_mut::<HashMap<([u32; I], [u64; C]), u32>>()
+            .downcast_mut::<HashMap<K, u32>>()
             .unwrap()
             .insert(key, wire.node.index);
         wire

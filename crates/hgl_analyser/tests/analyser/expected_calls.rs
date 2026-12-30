@@ -775,3 +775,218 @@ fn a_condition_whose_instances_never_end_is_left_to_the_run() {
     );
     eprintln!("{found:?} in {:?}", started.elapsed());
 }
+
+/// TYPE-8, FN-20 compare the type in each box before comparing values.
+#[test]
+fn boxed_constant_types() {
+    assert_eq!(
+        found(
+            r#"const fn must_equal(a: any, b: any) -> i64
+    expect a == b raises "order.lot"
+=> 1
+const fn must_differ(a: any, b: any) -> i64
+    expect a != b raises "order.price"
+=> 1
+const fn silent_accept() -> i64 => must_equal(1, 1.0)
+const fn false_reject() -> i64 => must_differ(1, 1.0)
+const fn same() -> i64 => must_equal(1, 1) + must_differ(1.0, 1.0)
+const fn reverse() -> i64 => must_equal(1.0, 1)
+const INT_BOX: any = 1
+const FLOAT_BOX: any = 1.0
+const fn named() -> i64 => must_equal(INT_BOX, FLOAT_BOX)
+const fn numeric(a: i64, b: f64) -> i64
+    expect a == b raises "order.price"
+=> 1
+const fn unboxed() -> i64 => numeric(1, 1.0)
+"#
+        ),
+        [
+            "7 constraint/order.lot must_equal(1, 1.0)",
+            "9 constraint/order.price must_differ(1.0, 1.0)",
+            "10 constraint/order.lot must_equal(1.0, 1)",
+            "13 constraint/order.lot must_equal(INT_BOX, FLOAT_BOX)"
+        ]
+    );
+}
+
+/// FN-20, NATIVE-7 skip a line reading an open capture or callback.
+#[test]
+fn later_lines_after_callable_reads() {
+    assert_eq!(
+        found(
+            r#"const fn via_lambda(a: i64, b: i64) -> i64
+    expect (fn() -> bool => a > 0)() raises "order.lot"
+    expect b > 0 raises "order.price"
+=> a + b
+const fn via_callback(by: const fn(i64) -> bool, lot: i64) -> i64
+    expect by(1) raises "order.lot"
+    expect lot > 0 raises "order.price"
+=> lot
+const fn unchecked(n: i64, cb: const fn(i64) -> bool) -> i64 =>
+    via_lambda(n, 0) + via_callback(cb, 0) + via_callback(allowed, 0)
+"#
+        ),
+        [
+            "10 constraint/order.price via_lambda(n, 0)",
+            "10 constraint/order.price via_callback(cb, 0)",
+            "10 constraint/order.price via_callback(allowed, 0)"
+        ]
+    );
+}
+
+/// FN-20, NATIVE-7: forwarding a native callback asks its provider only
+/// where the receiving helper calls it. A nested function can call it too.
+#[test]
+fn supplied_callbacks_follow_their_uses() {
+    assert_eq!(
+        found(
+            r#"const fn ignored(by: const fn(i64) -> bool) -> bool => false
+const fn applied(by: const fn(i64) -> bool) -> bool => by(1)
+const fn test_ignore(by: const fn(i64) -> bool) -> i64
+    expect ignored(by) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn test_apply(by: const fn(i64) -> bool) -> i64
+    expect applied(by) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn nested(by: const fn(i64) -> bool) -> i64
+    expect (fn() -> bool => by(1))() raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn use_all(cb: const fn(i64) -> bool) -> i64 =>
+    test_ignore(allowed) + test_apply(allowed) + nested(allowed) + nested(cb)
+"#
+        ),
+        [
+            "16 constraint/order.lot test_ignore(allowed)",
+            "16 constraint/order.price test_apply(allowed)",
+            "16 constraint/order.price nested(allowed)",
+            "16 constraint/order.price nested(cb)"
+        ]
+    );
+}
+
+/// FN-20, TYPE-8, TYPE-14 distinguish absent boxes and generic payloads.
+#[test]
+fn boxed_optional_and_generic_values() {
+    let source = r#"const OPT: i64? = null
+const fn absent(a: any?) -> i64
+    expect a == null raises "order.lot"
+=> 1
+const fn present(a: any?) -> i64
+    expect a != null raises "order.price"
+=> 1
+const fn same_as<const N: any>(a: any) -> i64
+    expect a == N raises "order.lot"
+=> 1
+const fn both<const M: any, const N: any>() -> i64
+    expect M == N raises "order.price"
+=> 1
+const fn optional() -> i64 => absent(OPT) + present(OPT)
+const fn one() -> i64 => same_as<1>(1) + same_as<1>(1.0)
+const fn two() -> i64 => both<1, 1.0>() + both<1, 1>()
+const SOME: i64? = 1
+const fn payload(a: any?, b: any?) -> i64
+    expect a == b raises "order.lot"
+=> 1
+const fn values() -> i64 => payload(SOME, 1) + payload(SOME, 1.0)
+const TEXT: str? = null
+const fn nullable() -> i64 => both<OPT, OPT>() + both<OPT, TEXT>() + both<SOME, 1>()
+"#;
+    assert_eq!(
+        found(source),
+        [
+            "14 constraint/order.price present(OPT)",
+            "15 constraint/order.lot same_as<1>(1.0)",
+            "16 constraint/order.price both<1, 1.0>()",
+            "21 constraint/order.lot payload(SOME, 1.0)",
+            "23 constraint/order.price both<OPT, TEXT>()",
+            "23 constraint/order.price both<SOME, 1>()",
+        ]
+    );
+}
+
+/// FN-20, NATIVE-7: a callback's captures and supplied arguments determine
+/// whether its condition has a compile-time value.
+#[test]
+fn callback_arguments_and_defaults() {
+    let source = r#"const fn via_callback(by: const fn(i64) -> bool, lot: i64) -> i64
+    expect by(1) raises "order.lot"
+    expect lot > 0 raises "order.price"
+=> lot
+const fn lambdas(n: i64, cb: const fn(i64) -> bool) -> i64 =>
+    via_callback(fn(x: i64) -> bool => n > 0, 0) +
+    via_callback(fn(x: i64) -> bool => cb(x), 0) +
+    via_callback(fn(x: i64) -> bool => allowed(x), 0)
+native const fn native_val() -> i64
+const fn check(x: i64, y: i64 = native_val()) -> bool => false
+const fn supplied(by: const fn(i64, i64) -> bool) -> i64
+    expect by(1, 2) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn apply(f: const fn(i64) -> bool) -> bool => f(1)
+const fn higher(by: const fn(i64) -> bool) -> i64
+    expect by(1) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn test_calls() -> i64 => supplied(check) + higher(fn(x: i64) -> bool => apply(allowed))
+const fn closed() -> i64 => higher(fn(x: i64) -> bool => x < 0)
+"#;
+    assert_eq!(
+        found(source),
+        [
+            "6 constraint/order.price via_callback(fn(x: i64) -> bool => n > 0, 0)",
+            "7 constraint/order.price via_callback(fn(x: i64) -> bool => cb(x), 0)",
+            "8 constraint/order.price via_callback(fn(x: i64) -> bool => allowed(x), 0)",
+            "20 constraint/order.lot supplied(check)",
+            "20 constraint/order.price higher(fn(x: i64) -> bool => apply(allowed))",
+            "21 constraint/order.lot higher(fn(x: i64) -> bool => x < 0)",
+        ]
+    );
+}
+
+/// FN-17, FN-18, FN-20: callback positions omit configuration. Only
+/// defaults the call actually uses can ask a provider (NATIVE-7, UNIT-8).
+#[test]
+fn configured_callbacks() {
+    let source = r#"native const fn native_val() -> i64
+const fn below{limit: i64 = 10}(x: i64 = 20) -> bool => x < limit
+const fn above{limit: i64 = 10}(x: i64 = 5) -> bool => x < limit
+const fn needs{limit: i64 = native_val()}(x: i64) -> bool => x < limit
+const fn skips{limit: i64 = 10}(x: i64 = native_val()) -> bool => false
+const fn checked(by: const fn(i64) -> bool, n: i64) -> i64
+    expect by(n) raises "order.lot"
+    expect n > 0 raises "order.price"
+=> n
+const fn calls() -> i64 =>
+    checked(below, 5) + checked(above, 20) + checked(needs, 0) + checked(skips, 0)
+const fn apply(by: const fn(i64) -> bool) -> bool => by(5)
+const fn relay(by: const fn(i64) -> bool) -> i64
+    expect apply(by) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn passed() -> i64 => relay(skips) + relay(needs)
+"#;
+    assert_eq!(
+        found(source),
+        [
+            "11 constraint/order.lot checked(above, 20)",
+            "11 constraint/order.price checked(needs, 0)",
+            "11 constraint/order.lot checked(skips, 0)",
+            "17 constraint/order.lot relay(skips)",
+            "17 constraint/order.price relay(needs)",
+        ]
+    );
+}
+
+/// COLL-1, TYPE-8, FN-20: len returns an i64 even through a callback.
+#[test]
+fn length_callback() {
+    let source = r#"const fn measured(by: const fn(str) -> i64, expected: any) -> i64
+    expect by("abc") == expected raises "order.lot"
+=> 1
+const fn calls() -> i64 => measured(len, 3) + measured(len, 3.0)
+"#;
+    assert_eq!(found(source), ["4 constraint/order.lot measured(len, 3.0)"]);
+}

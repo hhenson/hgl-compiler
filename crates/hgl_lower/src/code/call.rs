@@ -11,7 +11,7 @@
 //! [`Call::stop`] says why, and the target reports it in its own words.
 
 use super::{Reads, Value, ValueKind, Values};
-use crate::calls::{LeftOut, changes, left_out, runtime_arguments};
+use crate::calls::{DefaultValue, LeftOut, changes, left_out, runtime_arguments};
 use crate::copies::{Copies, place_of};
 use crate::graphs::returning;
 use crate::instances::{CallableLimit, Instances, NativePack};
@@ -182,6 +182,13 @@ pub struct Scoped {
     /// Whose default it is, so that a target can end a default that calls
     /// its own function ([`Pending::expanding`]).
     pub of: Expanding,
+}
+
+impl Scoped {
+    /// UNIT-7. Bindings of this default, indexed independently of the caller.
+    pub fn locals(&self) -> Vec<crate::nodes::Local> {
+        super::locals(&self.body)
+    }
 }
 
 /// The module, the declaration and the parameter or field of a default.
@@ -374,6 +381,28 @@ impl Reads for Settled {
 
     fn checked(&self, _: LocalId) -> bool {
         false
+    }
+}
+
+impl Pending {
+    /// UNIT-7. Lower the default with its own locals and copy decisions.
+    pub(crate) fn lower_default(
+        &self,
+        program: &Program,
+        instances: &Instances,
+        operations: &Operations,
+        default: &DefaultValue<'_>,
+        recursive: bool,
+    ) -> (Body, Value) {
+        let body = default.body();
+        let copies = Copies::of(program, &body);
+        let values = Values::settled(program, &body, instances, operations, &copies, self);
+        let value = if recursive {
+            values.typed(default)
+        } else {
+            values.value(default)
+        };
+        (body, value)
     }
 }
 
@@ -805,27 +834,23 @@ impl Values<'_> {
                 Some(LeftOut::Default(default)) => {
                     let (module, declaration) = call.declaration.expect("a named default");
                     let of = (module, declaration, declared);
-                    let body = default.body();
-                    let copies = Copies::of(program, &body);
-                    let values = Values::settled(
-                        program,
-                        &body,
-                        self.calls.instances,
-                        self.calls.operations,
-                        &copies,
-                        self.calls.pending,
-                    );
                     let expanding = &self.calls.pending.expanding;
-                    let value = if expanding.borrow().contains(&of) {
-                        // Written inside itself, it would have no end.
+                    let recursive = expanding.borrow().contains(&of);
+                    if recursive {
                         stop(Stop::Recursive, default.at);
-                        values.typed(&default)
                     } else {
                         expanding.borrow_mut().push(of);
-                        let value = values.value(&default);
+                    }
+                    let (body, value) = self.calls.pending.lower_default(
+                        program,
+                        self.calls.instances,
+                        self.calls.operations,
+                        &default,
+                        recursive,
+                    );
+                    if !recursive {
                         expanding.borrow_mut().pop();
-                        value
-                    };
+                    }
                     // EXPR-5, TYPE-14, UNIT-8: null takes the selected
                     // nullable parameter's type. Its generic source type
                     // need not be concrete here.

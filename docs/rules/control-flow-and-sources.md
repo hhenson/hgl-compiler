@@ -264,6 +264,10 @@ hgraph: partial
   and assigned by the inner one.
 - Left: the forms the `lowering` entry reports.
 
+hgl-rust: partial
+
+- A scalar value function evaluates its selector once and tests labels in order. An unmatched selector with no default raises `switch.unmatched`. Graph switches remain unsupported.
+
 ## CTRL-7
 
 analyser: partial
@@ -407,6 +411,10 @@ hgraph: partial
   bindings and reads from that held value.
 - A one-name loop in a hook holds the endpoint of a child, and holds
   nothing of an input.
+
+hgl-rust: partial
+
+- Value functions evaluate the condition before each pass of a `while` and the bounds once for a range loop. A loop over an ordinary collection of scalars takes a snapshot. Collection construction still has typed leaves.
 
 ## CTRL-13
 
