@@ -321,6 +321,31 @@ impl Reader<'_> {
             _ if self.named_type(used) => {
                 let ty = self.named(used, position);
                 self.capability_position(used, &ty);
+                if !position.struct_argument
+                    && let Some((what, rule)) = position.value
+                    // Hook and source typing reports the whole nullable annotation.
+                    && !(rule == "TYPE-14"
+                        && !self.value_function
+                        && self
+                            .parent_use(used)
+                            .is_some_and(|parent| self.holds(parent) == Holds::Local))
+                    && matches!(
+                        &ty,
+                        Type::Named {
+                            kind: crate::types::NamedKind::Struct,
+                            ..
+                        }
+                    )
+                {
+                    self.ordinary_inputs.push(super::OrdinaryInput {
+                        owner: self.owner,
+                        used,
+                        at: self.location(used),
+                        ty: ty.clone(),
+                        what,
+                        rule,
+                    });
+                }
                 ty
             }
             _ => Type::Unknown,
@@ -388,6 +413,9 @@ impl Reader<'_> {
     /// Reports `used`, which is no ordinary value type, where only one
     /// may stand. `signal` is true for `signal`.
     fn ordinary(&mut self, used: Use, position: Position, signal: bool) {
+        if position.struct_argument && !signal {
+            return;
+        }
         let Some((what, place_rule)) = position.value else {
             return;
         };
@@ -677,7 +705,7 @@ impl Reader<'_> {
         let base_position = match position.value {
             // Where the place around it asks for an ordinary value
             // type already, that place is the one named.
-            Some(_) => position,
+            Some(_) if !position.struct_argument => position,
             // The whole type of an input or a field: any type it may
             // have.
             None if position.omissible => Position {
@@ -687,7 +715,7 @@ impl Reader<'_> {
             // Anywhere else the whole of what `?` is applied to is an
             // ordinary value type: `list<signal>?` is no more one than
             // `signal?`.
-            None => Position::value("what `?` is applied to", "TYPE-14"),
+            _ => Position::value("what `?` is applied to", "TYPE-14"),
         };
         Type::nullable(self.type_(base, base_position))
     }

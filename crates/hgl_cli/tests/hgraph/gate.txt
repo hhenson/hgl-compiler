@@ -19,6 +19,7 @@ the_whole_route_runs_on_the_sdk
 an_application_runs_on_the_sdk
 build_reuse::writes_ninjas_compilation_database_without_rebuilding
 build_reuse::packed_objects_match_uncached_builds
+build_reuse::native_optimisation_levels_preserve_results_and_reuse
 build_reuse::named_tests_extend_partial_builds
 build_reuse::runs_extend_the_application_inventory
 build_reuse::build_debug_reports_the_application_launch
@@ -63,4 +64,5 @@ pools::buffer_pools_run_on_the_sdk
 records::two_records_of_a_program_are_the_same_on_the_sdk
 records::hgraphs_record_of_the_baseline_programs_is_the_kept_one_on_the_sdk
 records::engine_order_on_the_sdk
+records::scalar_value_functions_on_the_sdk
 records::assertions_on_the_sdk

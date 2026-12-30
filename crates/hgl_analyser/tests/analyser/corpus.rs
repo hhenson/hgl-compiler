@@ -202,11 +202,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",
     ),
     (
-        "hgl_spec/spec/language/types-and-values.md",
-        "examples.ordinary_structs",
-        "TYPE-12: a struct that holds a window is no ordinary value type, and one that holds a `delta` of an atomic is (#2066)",
-    ),
-    (
         "hgl_spec/spec/language/errors-and-diagnostics.md",
         "examples.held_endpoints",
         "ERR-14, FN-16: a `let` that holds a whole input or a child (#2380, #2463)",
