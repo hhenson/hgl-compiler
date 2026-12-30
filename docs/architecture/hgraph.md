@@ -1090,9 +1090,7 @@ the time of each file and the number of runtime libraries built.
 On the landing train, `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
 leave out, and fails if one does not fit or if the pack has no comparison
-base. Both steps first unpack only the launcher and the small folder
-`sdk-fixtures` of the pack, and the test programs and the SDK only if there
-is a fixture to run.
+base. Both steps unpack the SDK only if there is a fixture to run.
 
 The landing train runs `gate-core` and `gate-sdk` side by side on Linux,
 and `macos-gate-core` and `macos-gate-sdk` side by side on macOS. The Core

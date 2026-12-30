@@ -478,14 +478,6 @@ pub(super) fn fixture_paths(tree: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// The files that [`fixture_paths`] reads.
-pub(super) fn comparison_files(tree: &Path) -> Vec<&'static str> {
-    [PLAN, CHANGED_PATHS]
-        .into_iter()
-        .filter(|file| tree.join(file).exists())
-        .collect()
-}
-
 /// Run exact cases from the plan and report the cases deferred at the deadline.
 pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
     let plan = match Plan::read(&root.join("tree"))? {

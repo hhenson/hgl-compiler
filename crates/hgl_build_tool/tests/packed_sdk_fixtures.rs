@@ -26,19 +26,22 @@ fn script(path: &Path, body: &str) {
     );
 }
 
-const COMPARED: &str =
-    r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":0}}"#;
-
-/// The pack's folder `sdk-fixtures`: a comparison that names `changed`, and a
-/// fixture for each of `present`.
-fn unpacked(root: &Path, changed: &[&str], present: &[&str]) {
-    comparison(&root.join("sdk-fixtures"), changed, present);
-}
-
-fn comparison(tree: &Path, changed: &[&str], present: &[&str]) {
+/// An unpacked archive whose comparison names `changed`, with a fixture for
+/// each of `present` and `harness` for the SDK harness.
+fn unpacked(root: &Path, changed: &[&str], present: &[&str], harness: &str) {
+    let tree = root.join("tree");
     let debug = tree.join("target/debug");
-    fs::create_dir_all(&debug).unwrap();
-    fs::write(debug.join("changed-test-cases.json"), COMPARED).unwrap();
+    script(&debug.join("tests/hgl_cli-test-hgraph"), harness);
+    fs::write(
+        debug.join("programs.json"),
+        r#"{"programs":[{"crate_dir":"crates/hgl_cli","kind":"test","label":"tests/hgraph.rs","path":"target/debug/tests/hgl_cli-test-hgraph"}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        debug.join("changed-test-cases.json"),
+        r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":0}}"#,
+    )
+    .unwrap();
     let paths: String = changed
         .iter()
         .map(|path| format!("{FIXTURES}/{path}\0"))
@@ -51,33 +54,18 @@ fn comparison(tree: &Path, changed: &[&str], present: &[&str]) {
     }
 }
 
-/// Pack the test programs, with `harness` for the SDK harness, and a
-/// `with-sdk` that names an SDK, as the real one does.
-fn archives(root: &Path, fixtures: &[&str], harness: &str) {
-    let packed = root.join("packed");
-    let tree = packed.join("tree");
-    let debug = tree.join("target/debug");
-    comparison(&tree, fixtures, fixtures);
-    script(&debug.join("tests/hgl_cli-test-hgraph"), harness);
-    fs::write(
-        debug.join("programs.json"),
-        r#"{"programs":[{"crate_dir":"crates/hgl_cli","kind":"test","label":"tests/hgraph.rs","path":"target/debug/tests/hgl_cli-test-hgraph"}]}"#,
-    )
-    .unwrap();
+/// Pack a `with-sdk` that names an SDK, as the real one does.
+fn pack_sdk(root: &Path) {
     script(
-        &packed.join("with-sdk"),
+        &root.join("packed/with-sdk"),
         "export HGL_HGRAPH_SDK=stand-in\nexec \"$@\"",
     );
-    for (archive, member) in [("programs.tar.gz", "tree"), ("sdk.tar", "with-sdk")] {
-        let status = Command::new("tar")
-            .current_dir(&packed)
-            .arg(if member == "tree" { "-czf" } else { "-cf" })
-            .arg(root.join(archive))
-            .arg(member)
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
+    let packed = Command::new("tar")
+        .current_dir(root)
+        .args(["-cf", "sdk.tar", "-C", "packed", "with-sdk"])
+        .status()
+        .unwrap();
+    assert!(packed.success());
 }
 
 fn launcher(root: &Path, seconds: &str) -> Command {
@@ -93,8 +81,7 @@ fn launcher(root: &Path, seconds: &str) -> Command {
         .env("STARTED", root.join("started"))
         .env("HGL_CHANGED_FIXTURE_SECONDS", seconds)
         .env_remove("HGL_HGRAPH_SDK")
-        .args(["packed", "sdk-fixtures"])
-        .args(["--programs", "programs.tar.gz", "--sdk", "sdk.tar"]);
+        .args(["packed", "sdk-fixtures", "--sdk", "sdk.tar"]);
     command
 }
 
@@ -109,9 +96,10 @@ fn a_fixture_at_the_limit_is_stopped_and_deferred() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let both = ["calls/slow.hgl", "calls/z.hgl"];
-    unpacked(&root, &both, &both);
-    archives(
+    pack_sdk(&root);
+    unpacked(
         &root,
+        &both,
         &both,
         r#"if [ "$1" = --list ]; then echo 'fixtures::calls: test'; exit 0; fi
 echo "$HGL_FIXTURE_FILE" >> "$STARTED"
@@ -141,8 +129,8 @@ fn a_stalled_listing_defers_every_fixture() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let both = ["calls/a.hgl", "calls/b.hgl"];
-    unpacked(&root, &both, &both);
-    archives(&root, &both, "sleep 120");
+    pack_sdk(&root);
+    unpacked(&root, &both, &both, "sleep 120");
     let clock = Instant::now();
     let output = launch(&root, "1");
     let log = String::from_utf8_lossy(&output.stdout);
@@ -162,9 +150,10 @@ fn a_stop_during_the_listing_stops_the_harness() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let one = ["calls/a.hgl"];
-    unpacked(&root, &one, &one);
-    archives(
+    pack_sdk(&root);
+    unpacked(
         &root,
+        &one,
         &one,
         r#"echo $$ > "$STARTED.new"
 mv "$STARTED.new" "$STARTED"
@@ -197,9 +186,9 @@ sleep 120"#,
 fn only_the_landing_gate_fails_without_a_base() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
-    let debug = root.join("sdk-fixtures/target/debug");
-    fs::create_dir_all(&debug).unwrap();
-    fs::write(debug.join("changed-test-cases.json"), r#""NoBase""#).unwrap();
+    unpacked(&root, &[], &[], "exit 1");
+    let plan = root.join("tree/target/debug/changed-test-cases.json");
+    fs::write(plan, r#""NoBase""#).unwrap();
     let ready = launch(&root, "10");
     assert!(ready.status.success(), "{ready:?}");
     let log = String::from_utf8_lossy(&ready.stdout);
@@ -210,12 +199,12 @@ fn only_the_landing_gate_fails_without_a_base() {
     assert!(log.contains("no base given"), "{log}");
 }
 
-/// Both archives are missing here, so unpacking either would fail.
+/// The SDK's archive is missing here, so unpacking it would fail.
 #[test]
-fn a_deleted_fixture_unpacks_nothing() {
+fn a_deleted_fixture_does_not_unpack_the_sdk() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
-    unpacked(&root, &["calls/deleted.hgl"], &[]);
+    unpacked(&root, &["calls/deleted.hgl"], &[], "exit 1");
     let output = launch(&root, "10");
     assert!(output.status.success(), "{output:?}");
     let log = String::from_utf8_lossy(&output.stdout);

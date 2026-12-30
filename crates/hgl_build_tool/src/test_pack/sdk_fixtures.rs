@@ -17,9 +17,7 @@ use std::time::{Duration, Instant};
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
 
-use super::{
-    Pack, Program, Report, changed, checked, children, copy, execute_harness, sdk_harness,
-};
+use super::{Pack, Program, Report, changed, checked, children, execute_harness, sdk_harness};
 use crate::{
     Result,
     packed::{self, timing},
@@ -30,9 +28,6 @@ use crate::{
 const LIMITS: [u64; 2] = [600, 4200];
 const HARNESS: &str = "crates/hgl_cli/tests/hgraph";
 const FIXTURES: &str = "crates/hgl_cli/tests/hgraph/fixtures";
-
-/// The archive's folder with what the choice of the fixtures reads.
-pub(super) const CHOICE: &str = "sdk-fixtures";
 
 /// The variable by which a suite of `hgraph/fixtures.rs` runs one file.
 const FILE: &str = "HGL_FIXTURE_FILE";
@@ -138,25 +133,6 @@ fn gate_tests(tree: &Path) -> Result<BTreeSet<String>> {
     Ok(tests)
 }
 
-/// Put what [`start`] reads in a folder of its own beside the tree in
-/// `stage`, so that a step with no fixture to run does not unpack the tree.
-pub(super) fn pack(stage: &Path) -> Result<()> {
-    let tree = stage.join("tree");
-    let mut files: Vec<PathBuf> = changed::comparison_files(&tree)
-        .into_iter()
-        .map(PathBuf::from)
-        .collect();
-    files.extend(["gate.txt", "integration.txt"].map(|list| Path::new(HARNESS).join(list)));
-    if let Some(diff) = changed::fixture_paths(&tree)? {
-        let fixtures = changed_fixtures(&tree, &diff);
-        files.extend(fixtures.iter().map(|file| Path::new(FIXTURES).join(file)));
-    }
-    for file in files {
-        copy(&tree.join(&file), &stage.join(CHOICE).join(&file))?;
-    }
-    Ok(())
-}
-
 /// The fixtures for this run, from the pack's comparison. Without one a
 /// Ready run says so and passes. The landing gate fails, for no later step
 /// would run what it leaves out.
@@ -179,25 +155,13 @@ fn selected(tree: &Path, landing: bool) -> Result<BTreeSet<PathBuf>> {
     Ok(fixtures)
 }
 
-/// Choose from the folder of [`pack`]. Only where there is a fixture to run,
-/// unpack the test programs and the SDK and start again with them.
-pub(super) fn start(root: &Path, programs: &Path, sdk: &Path, landing: bool) -> Result<u8> {
-    if selected(&root.join(CHOICE), landing)?.is_empty() {
+/// Unpack the SDK and start again with it, only where there is a fixture to run.
+pub(super) fn start(root: &Path, sdk: &Path, landing: bool) -> Result<u8> {
+    if selected(&root.join("tree"), landing)?.is_empty() {
         return Ok(0);
     }
-    let unpack = |archive: &Path, members: &[&str]| {
-        let archive = std::path::absolute(archive)?;
-        checked(
-            Command::new("tar")
-                .current_dir(root)
-                .arg("-xf")
-                .arg(archive)
-                .args(members),
-        )
-    };
-    // Not `hgl-tests`, which is running.
-    unpack(programs, &["tree"])?;
-    unpack(sdk, &[])?;
+    let sdk = std::path::absolute(sdk)?;
+    checked(Command::new("tar").current_dir(root).arg("-xf").arg(sdk))?;
     Err(Command::new(root.join("with-sdk"))
         .arg(env::current_exe()?)
         .args(["packed", "sdk-fixtures"])
@@ -475,18 +439,17 @@ esac
         Ok(())
     }
 
-    /// The archive's folder is enough to choose the fixtures of either step.
+    /// Ready takes every changed fixture, and the landing step those that the
+    /// gate's lists leave out.
     #[test]
-    fn the_packed_folder_holds_what_the_choice_reads() -> Result<()> {
+    fn each_step_chooses_from_the_packed_comparison() -> Result<()> {
         let fixtures = [
             ("calls/one.hgl", PASSES),
-            ("calls/same.hgl", PASSES),
             ("full/graph/two.hgl", PASSES),
+            ("calls/same.hgl", PASSES),
         ];
         let (root, _) = pack(&fixtures)?;
-        let stage = tempfile::tempdir()?;
-        let tree = stage.path().join("tree");
-        fs::rename(root.path(), &tree)?;
+        let tree = root.path();
         fs::write(
             tree.join("target/debug/changed-test-cases.json"),
             r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":0}}"#,
@@ -495,14 +458,8 @@ esac
             tree.join("target/debug/changed-test-paths"),
             format!("{FIXTURES}/calls/one.hgl\0{FIXTURES}/full/graph/two.hgl\0"),
         )?;
-        super::pack(stage.path())?;
-
-        let tree = stage.path().join(CHOICE);
-        let changed = [fixtures[0], fixtures[2]];
-        assert_eq!(selected(&tree, false)?, all(&changed));
-        assert_eq!(selected(&tree, true)?, all(&changed[1..]));
-        assert!(!tree.join(FIXTURES).join("calls/same.hgl").exists());
-        assert!(!tree.join("target/debug/tests").exists());
+        assert_eq!(selected(tree, false)?, all(&fixtures[..2]));
+        assert_eq!(selected(tree, true)?, all(&fixtures[1..2]));
         Ok(())
     }
 
@@ -555,7 +512,12 @@ esac
                 assert_eq!(own["platforms"], gate["platforms"], "{prefix}{name}");
                 let on = own["on"].as_array().unwrap();
                 assert_eq!(on, &[toml::Value::from(trigger)], "{prefix}{name}");
-                let landing = own["run"].as_str().unwrap().ends_with(" --landing");
+                let run = own["run"].as_str().unwrap();
+                // The tester takes no member names after an archive.
+                for part in run.split(" && ").filter(|part| part.starts_with("tar ")) {
+                    assert_eq!(part.split(' ').count(), 3, "{prefix}{name}: {part}");
+                }
+                let landing = run.ends_with(" --landing");
                 assert_eq!(landing, name == "gate", "{prefix}{name}");
                 let mut expected = needs(gate);
                 expected.remove("step:check-lists");

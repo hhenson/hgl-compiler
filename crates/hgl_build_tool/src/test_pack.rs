@@ -48,12 +48,9 @@ pub(crate) enum PackCommand {
     CheckFixtures,
     /// Run each changed SDK fixture through the harness of the SDK gate.
     SdkFixtures {
-        /// The archive of `pack-tests`. It and the SDK's are unpacked only
-        /// if there is a fixture to run.
-        #[arg(long, requires = "sdk")]
-        programs: Option<PathBuf>,
-        /// The SDK's archive.
-        #[arg(long, requires = "programs")]
+        /// Unpack this SDK archive and start again with it, if there is a
+        /// fixture to run.
+        #[arg(long)]
         sdk: Option<PathBuf>,
         /// Run the changed fixtures that the landing gate's lists leave out.
         /// Every one has to run.
@@ -292,14 +289,13 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
         ))
     });
     changed::pack_cases(&tree, &source, &pack)?;
-    sdk_fixtures::pack(stage.path())?;
     fs::write(tree.join(MANIFEST), serde_json::to_vec(&pack)?)?;
     let staged_archive = stage.path().join("programs.tar.gz");
     checked(
         Command::new("tar")
             .args(["--use-compress-program=gzip -1", "-cf"])
             .arg(&staged_archive)
-            .args(["hgl-tests", sdk_fixtures::CHOICE, "tree"])
+            .args(["hgl-tests", "tree"])
             .current_dir(stage.path()),
     )?;
     fs::rename(staged_archive, archive)?;
@@ -628,18 +624,16 @@ fn sdk_harness(pack: &Pack) -> Result<&Program> {
 pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let exe = env::current_exe()?;
     let root = exe.parent().ok_or("pack launcher has no directory")?;
-    // The programs are not unpacked yet, so there is no list of them to read.
+    let pack = read_pack(&root.join("tree"))?;
+    if matches!(mode, PackCommand::Changed) {
+        return changed::run(root, &pack);
+    }
     if let PackCommand::SdkFixtures {
-        programs: Some(programs),
         sdk: Some(sdk),
         landing,
     } = &mode
     {
-        return sdk_fixtures::start(root, programs, sdk, *landing);
-    }
-    let pack = read_pack(&root.join("tree"))?;
-    if matches!(mode, PackCommand::Changed) {
-        return changed::run(root, &pack);
+        return sdk_fixtures::start(root, sdk, *landing);
     }
     let tree = relocate(root)?;
     let lists_passed = matches!(
