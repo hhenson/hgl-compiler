@@ -175,15 +175,31 @@ fn discovery_output(command: &mut Command, deadline: Instant) -> Result<Option<V
     Ok(Some(output))
 }
 
-fn filename_filter(files: &BTreeSet<PathBuf>) -> Result<Option<regex::bytes::Regex>> {
-    if files.is_empty() || files.iter().any(|file| file.to_str().is_none()) {
+fn filename_filter(
+    tree: &Path,
+    source: &Path,
+    files: &BTreeSet<PathBuf>,
+) -> Result<Option<regex::bytes::Regex>> {
+    if files.is_empty() {
         return Ok(None);
     }
-    let names = files
-        .iter()
-        .filter_map(|file| file.file_name()?.to_str())
-        .map(regex::escape)
-        .collect::<BTreeSet<_>>();
+    let mut spellings = files.clone();
+    for entry in walkdir::WalkDir::new(tree) {
+        let entry = entry?;
+        if entry.file_type().is_symlink() {
+            let alias = source.join(entry.path().strip_prefix(tree)?);
+            if alias.canonicalize().is_ok_and(|file| files.contains(&file)) {
+                spellings.insert(alias);
+            }
+        }
+    }
+    let mut names = BTreeSet::new();
+    for spelling in &spellings {
+        let Some(name) = spelling.file_name().and_then(OsStr::to_str) else {
+            return Ok(None);
+        };
+        names.insert(regex::escape(name));
+    }
     Ok(Some(regex::bytes::Regex::new(
         &names.into_iter().collect::<Vec<_>>().join("|"),
     )?))
@@ -206,7 +222,7 @@ fn pack_cases_for_diff(
         return Plan::NoBase.write(tree);
     };
     let files = rust_files(&diff, source);
-    let filter = filename_filter(&files)?;
+    let filter = filename_filter(tree, source, &files)?;
     let deadline = start + DISCOVERY_LIMIT;
     let mut plan = Vec::new();
     let mut deferred_harnesses = Vec::new();
@@ -306,6 +322,20 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filename_filter_keeps_the_spelling_of_a_source_alias() -> Result<()> {
+        let tree = tempfile::tempdir()?;
+        let original = tree.path().join("original.rs");
+        fs::write(&original, "")?;
+        std::os::unix::fs::symlink("original.rs", tree.path().join("alias.rs"))?;
+        let files = BTreeSet::from([original.canonicalize()?]);
+        let filter = filename_filter(tree.path(), tree.path(), &files)?.unwrap();
+        assert!(filter.is_match(b"crates/other/tests/alias.rs"));
+        assert!(filter.is_match(b"crates/sample/tests/original.rs"));
+        assert!(!filter.is_match(b"crates/sample/tests/unrelated.rs"));
+        Ok(())
+    }
 
     fn pack_without_harnesses() -> Pack {
         Pack {
