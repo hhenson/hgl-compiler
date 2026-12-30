@@ -10,7 +10,8 @@
 //!   standard output it prints, after a `? N` line where its exit status
 //!   is N and not 0. It is run in a copy of the source directory
 //!   ([`run_commands`]), and the place of each rejection case it lists is
-//!   compared with the source ([`shown_places`]);
+//!   compared with the source ([`shown_places`]). An example leaves out the
+//!   line number of a rejection case ([`Document::as_shown`]);
 //! * an `hgl` fence is consecutive lines of one of the sources
 //!   ([`shown_code`]);
 //! * a fence marked `no-run` is shown only;
@@ -280,6 +281,44 @@ impl Document {
         document
     }
 
+    /// Whether it is an example's README, which stands among its sources
+    /// ([`Checked::example`]). Release notes stand beside theirs.
+    fn is_example(&self) -> bool {
+        self.directory == self.sources
+    }
+
+    /// What `hgl` printed, `output`, as this document is to show it: exactly,
+    /// but for an example with no line number in a rejection case, so that
+    /// moving a declaration leaves its README as it is.
+    pub fn as_shown(&self, output: &str) -> String {
+        output
+            .split_inclusive('\n')
+            .map(|line| {
+                for status in ["passed   ", "FAILED   "] {
+                    let kind = format!("{status}rejection   ");
+                    if let Some(case) = line.strip_prefix(&kind) {
+                        return kind + &self.shown_case(case);
+                    }
+                }
+                line.to_owned()
+            })
+            .collect()
+    }
+
+    /// The identity `case` of a rejection case (TST-15) as this document is
+    /// to show it: `FILE NAME` for `FILE:LINE NAME` in an example.
+    fn shown_case(&self, case: &str) -> String {
+        if self.is_example()
+            && let Some((file, rest)) = case.split_once(".hgl:")
+        {
+            let name = rest.trim_start_matches(|digit: char| digit.is_ascii_digit());
+            if name.len() < rest.len() && name.starts_with(' ') {
+                return format!("{file}.hgl{name}");
+            }
+        }
+        case.to_owned()
+    }
+
     /// Destinations in source order, including the rule index's chapters.
     pub fn destinations(&self, section: &str) -> impl Iterator<Item = &str> {
         self.links
@@ -476,12 +515,16 @@ pub fn shown_code(document: &Document) -> Vec<String> {
 }
 
 /// Item 1, places: each rejection case that a `console` fence lists as
-/// `FILE:LINE NAME` is one the runner finds in the document's sources.
+/// `FILE:LINE NAME`, or in an example as `FILE NAME`, is one the runner
+/// finds in the document's sources.
 pub fn shown_places(document: &Document) -> Vec<String> {
     let roots = [SourcePath::given(document.sources.clone())];
     let parsed = parse_program_as_written(&roots, Default::default(), false).expect("sources");
-    let found =
-        hgl_runner::rejection_identities(&parsed.sources, &parsed.files, &parsed.diagnostics);
+    let found: Vec<String> =
+        hgl_runner::rejection_identities(&parsed.sources, &parsed.files, &parsed.diagnostics)
+            .iter()
+            .map(|case| document.shown_case(case))
+            .collect();
     let mut problems = Vec::new();
     for fence in document.checked_fences(Language::Console) {
         for (offset, line) in fence.text.lines().enumerate() {
@@ -509,7 +552,7 @@ pub struct Command {
     pub arguments: Vec<String>,
     /// The exit status: 0, or the N of a `? N` line.
     pub status: i32,
-    /// Its standard output, exactly.
+    /// Its standard output, as [`Document::as_shown`] gives it.
     pub output: String,
     /// The line of the document its `$` is on.
     pub line: usize,
@@ -622,7 +665,7 @@ fn exit_status_text(status: ExitStatus) -> String {
 /// the built `hgl`, in a copy of its sources made in `scratch`, which
 /// should be empty: the sources themselves are not written. A command
 /// that exits with another status or prints other output than the
-/// document shows is a problem.
+/// document shows ([`Document::as_shown`]) is a problem.
 pub fn run_commands(document: &Document, scratch: &Path) -> Vec<String> {
     let commands = match commands(document) {
         Ok(commands) => commands,
@@ -639,6 +682,7 @@ pub fn run_commands(document: &Document, scratch: &Path) -> Vec<String> {
             .output()
             .expect("the hgl binary runs");
         let output = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
+        let output = document.as_shown(&output);
         if ran.status.code() != Some(command.status) {
             problems.push(document.at(
                 command.line,

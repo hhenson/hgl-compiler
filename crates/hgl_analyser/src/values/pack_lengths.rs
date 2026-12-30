@@ -187,6 +187,31 @@ pub(crate) fn resolved_tuple_position(
     i64::try_from(resolved).ok()
 }
 
+/// The type at `index` of the pack `name` declared at `at`, in `pattern` where
+/// the pack is written with one, `...list<Ts>` (GEN-17, GEN-30). `by_position`
+/// is whether the pack's own keys can be names.
+pub(super) fn indexed_member(
+    (at, name): (Location, String),
+    index: i64,
+    by_position: bool,
+    pattern: Option<&Type>,
+) -> Type {
+    let member = Type::PackMember {
+        pack: at,
+        name,
+        key: Constant {
+            text: index.to_string(),
+            value: ConstantValue::Int(index),
+        },
+        by_position,
+        sequence: None,
+    };
+    match pattern {
+        Some(pattern) => expand_pattern(pattern, at, &member),
+        None => member,
+    }
+}
+
 /// GEN-7, GEN-10 and EXPR-7: a pack marker denotes a sequence, never
 /// one tuple element. A guaranteed member retains its source and key for
 /// specialization; a position that can cross a variable boundary is unknown.
@@ -214,20 +239,8 @@ pub(super) fn tuple_element(program: &Program, elements: &[Type], position: i64)
                     } else {
                         i64::try_from(remaining + 1).ok()?.checked_neg()?
                     };
-                    let member = Type::PackMember {
-                        pack: at,
-                        name,
-                        key: Constant {
-                            text: key.to_string(),
-                            value: ConstantValue::Int(key),
-                        },
-                        by_position: keyed_by_name(program, at),
-                        sequence: None,
-                    };
-                    return Some(match pattern {
-                        Some(pattern) => expand_pattern(pattern, at, &member),
-                        None => member,
-                    });
+                    let by_position = keyed_by_name(program, at);
+                    return Some(indexed_member((at, name), key, by_position, pattern));
                 }
                 if maximum != Some(minimum) {
                     return None;
@@ -250,20 +263,8 @@ pub(super) fn tuple_element(program: &Program, elements: &[Type], position: i64)
         {
             if remaining < minimum {
                 let position = i64::try_from(remaining).ok()?;
-                let member = Type::PackMember {
-                    pack: at,
-                    name,
-                    key: Constant {
-                        text: position.to_string(),
-                        value: ConstantValue::Int(position),
-                    },
-                    by_position: keyed_by_name(program, at),
-                    sequence: None,
-                };
-                return Some(match pattern {
-                    Some(pattern) => expand_pattern(pattern, at, &member),
-                    None => member,
-                });
+                let by_position = keyed_by_name(program, at);
+                return Some(indexed_member((at, name), position, by_position, pattern));
             }
             if maximum != Some(minimum) {
                 return None;

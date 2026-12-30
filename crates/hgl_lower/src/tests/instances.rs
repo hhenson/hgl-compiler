@@ -12,6 +12,7 @@ use super::{PASSES, body, declaration, program, returned};
 
 const TEST_CALLABLE_LIMITS: CallableLimits = CallableLimits {
     size: 1,
+    total: usize::MAX,
     depth: 1,
     growth: 1,
 };
@@ -24,6 +25,55 @@ fn call(body: &hgl_analyser::hir::Body) -> (&Callee, &[Argument]) {
         panic!("fixture returns a call");
     };
     (callee, arguments)
+}
+
+/// FN-12, FN-20, GEN-2: a guard and body can both forward the borrowed
+/// list to a concrete reader. Returning the list needs ownership.
+#[test]
+fn list_reads_record_the_selected_instance_and_reject_escaping_lists() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+errors { "input.empty" }
+const fn oldest<T>(xs: list<T>) -> T => xs[0]
+const fn checked(xs: list<i64>) -> i64
+    expect oldest(xs) > 0 raises "input.empty"
+=> oldest(xs)
+const fn kept(xs: list<i64>) -> list<i64> => xs
+const fn mixed(xs: list<i64>, saved: list<i64>) -> list<i64> {
+    let ys = xs
+    let zs = ys
+    let held = saved
+    if zs[0] > 0 { return held }
+    return [for x in zs: x * x]
+}
+"#,
+    )]);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let limits = CallableLimits {
+        size: 128,
+        total: usize::MAX,
+        depth: 16,
+        growth: 16,
+    };
+    let lowered = crate::lower(&program, limits, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let module = program.module_index("m").expect("fixture module");
+    let find = |name: &str| {
+        let index = declaration(&program.modules[module], name);
+        lowered.functions.get((module, index), None).unwrap()
+    };
+    let calls = find("checked").list_calls[0].as_ref().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].function, calls[1].function);
+    let oldest = declaration(&program.modules[module], "oldest");
+    assert_eq!(calls[0].function.declaration, (module, oldest));
+    assert!(calls[0].function.instance.is_some());
+    assert!(find("kept").list_calls[0].is_none());
+    // EXPR-3, EXPR-17: immutable aliases inherit the use of their source.
+    let mixed = find("mixed");
+    assert!(mixed.list_calls[0].is_some());
+    assert!(mixed.list_calls[1].is_none());
 }
 
 /// TST-1 and UNIT-13: enum constants from different tests identify
@@ -558,6 +608,7 @@ const fn second() -> i64 => apply(identity, 2)
     let apply = declaration(&program.modules[module], "apply");
     let limits = CallableLimits {
         size: 1000,
+        total: usize::MAX,
         depth: 64,
         growth: 4,
     };
@@ -570,6 +621,71 @@ const fn second() -> i64 => apply(identity, 2)
         [(0, hgl_analyser::instance_set::FunctionKey::Declared { .. })]
     ));
     assert_eq!(program.instances().find(key), Some(made[0].id));
+}
+
+/// FN-17: the budget spans roots and the calls they make. A repeated key
+/// is free, a declined request leaves room for a smaller one, and a new
+/// pass gets a fresh budget even with the same checked program.
+#[test]
+fn callable_copies_share_one_budget_per_pass() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn outer(f: const fn(i64) -> i64, value: i64) -> i64 => apply(f, value)
+const fn identity(value: i64) -> i64 => value
+const fn first() -> i64 => outer(identity, 1)
+const fn repeat() -> i64 => outer(identity, 2)
+const fn wide() -> i64 => apply(fn(n) => n + 1, 3)
+const fn plain<T>(value: T) -> T => value
+const fn last() -> i64 => plain(4)
+const fn again() -> i64 => outer(identity, 5)
+"#,
+    )]);
+    let limits = CallableLimits {
+        size: 1000,
+        // Nine nodes for outer and seven for apply, including the
+        // forwarded argument at each use.
+        total: 16,
+        depth: 64,
+        growth: 4,
+    };
+    for _ in 0..2 {
+        let instances = crate::tests::typed(&program, limits);
+        let lookup = |name| {
+            let (callee, arguments) = call(body(&program, "m", name));
+            instances.find_call(&program, callee, arguments)
+        };
+        assert_eq!(lookup("first").unwrap().id, lookup("repeat").unwrap().id);
+        assert!(lookup("wide").is_none());
+        let (callee, arguments) = call(body(&program, "m", "wide"));
+        assert_eq!(
+            instances.callable_limit(&program, callee, arguments),
+            Some(hgl_analyser::CallableLimit::Total)
+        );
+        assert!(lookup("last").is_some());
+        assert_eq!(lookup("first").unwrap().id, lookup("again").unwrap().id);
+        let module = program.module_index("m").unwrap();
+        let apply = declaration(&program.modules[module], "apply");
+        assert_eq!(instances.declared(module, apply).len(), 1);
+    }
+    let tight = CallableLimits {
+        total: 15,
+        ..limits
+    };
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let made = hgl_analyser::monomorphise(&program, tight, &mut diagnostics);
+    let (callee, arguments) = call(body(&program, "m", "first"));
+    let outer = made.find_call(&program, callee, arguments).unwrap();
+    let (callee, arguments) = call(&made.instances()[outer].body);
+    assert_eq!(
+        made.callable_limit(&program, callee, arguments),
+        Some(hgl_analyser::CallableLimit::Total)
+    );
+    assert!(made.declined().contains(&(
+        returned(&made.instances()[outer].body).at,
+        hgl_analyser::CallableLimit::Total,
+    )));
 }
 
 /// GEN-7, FN-17: the monomorphisation pass records the call outside every
@@ -591,6 +707,7 @@ const fn first() -> i64 => outer(identity, 1)
     let apply = declaration(&program.modules[module], "apply");
     let limits = CallableLimits {
         size: 1000,
+        total: usize::MAX,
         depth: 64,
         growth: 4,
     };
@@ -612,6 +729,7 @@ const fn first() -> i64 => outer(identity, 1)
 
     let tight = CallableLimits {
         size: 1,
+        total: usize::MAX,
         depth: 1,
         growth: 1,
     };
@@ -892,6 +1010,7 @@ const fn first(a: bool, b: bool) -> i64 => if a { outer(identity, if b { return 
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
     let generous = CallableLimits {
         size: 1000,
+        total: usize::MAX,
         depth: 64,
         growth: 4,
     };

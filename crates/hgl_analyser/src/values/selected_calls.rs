@@ -5,7 +5,7 @@ use super::Typer;
 use super::call_terms::{Place, Wanted};
 use super::callback_evidence::CallbackInputs;
 use super::candidates::{
-    AtInstance, Chosen, UNSETTLED, in_instance, keeps_function_read, parameter_type, written_tuple,
+    AtInstance, Chosen, UNSETTLED, in_instance, keeps_function_read, parameter_type,
 };
 use super::dependent_packs::{PackTypes, specialize_named_pack};
 use super::fit::{placed, whole};
@@ -691,6 +691,12 @@ impl<'a> Typer<'a> {
         input: Expr,
         ty: &Type,
     ) -> Expr {
+        // TST-16: use the same publication list as candidate admission.
+        let input = if candidate.value {
+            super::held::publications(input)
+        } else {
+            input
+        };
         let parameter = &candidate.signature.parameters[index];
         let place = format!("the parameter `{}`", parameter.name);
         if matches!(input.kind, ExprKind::StaticCallable(_)) {
@@ -763,27 +769,12 @@ impl<'a> Typer<'a> {
             let own: Vec<Location> = declared_signature.generics.iter().map(|g| g.at).collect();
             let callee_name = &program.modules[module].declarations[declaration].name;
             if let ExprKind::Call {
-                callee,
-                arguments,
-                form,
-                ..
+                callee, arguments, ..
             } = kind
             {
-                // ERR-9, GEN-7: graph replay checks the literal after
-                // selection. A named call's key report covers its written
-                // arguments, as a function call's does.
-                let mut at = at;
-                if self.modes.graph() && *form == Form::Named {
-                    for argument in arguments {
-                        let input = argument.value.at;
-                        if input.file == at.file && at.span.start <= input.span.start {
-                            at.span.end = at.span.end.max(input.span.end);
-                        }
-                    }
-                }
                 crate::key_types::call_keys(
                     program,
-                    (at, callee_name),
+                    (at, callee_name, self.modes.graph()),
                     declared_signature,
                     (&own, callee.generics(), callee.type_packs()),
                     arguments,
@@ -931,7 +922,7 @@ impl<'a> Typer<'a> {
     /// rejected here, at the declaration: no candidate is known to admit
     /// it.
     ///
-    /// GEN-7 D2/D4, EXPR-8, OPS-2: a sequence or tuple literal can take
+    /// GEN-7 D2/D4, EXPR-8, EXPR-9, OPS-2: a collection or tuple literal can take
     /// its type from a candidate even when its entries are not constants.
     /// Each trial reads the entries against that member's candidate.
     pub(super) fn select_per_instance(
@@ -939,6 +930,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         given: &[Given],
         (wanted, requested, operator_generics): (&Wanted, Option<&Type>, &[Argument]),
+        result_sets: &[Vec<Type>],
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
@@ -948,6 +940,7 @@ impl<'a> Typer<'a> {
         }
         if !self.generic_operands(given, &own)
             && !wanted.place.is_some_and(|place| mentions(place, &own))
+            && !result_sets.iter().flatten().any(|ty| mentions(ty, &own))
             && !(wanted.lifted.as_ref()).is_some_and(|lifted| mentions(&lifted.place, &own))
             && !given.iter().any(|given| {
                 self.source_constant(given.source(), None)
@@ -993,6 +986,7 @@ impl<'a> Typer<'a> {
                     operator,
                     given,
                     (wanted, requested, operator_generics),
+                    result_sets,
                     (form, at, name),
                     (untold, None),
                 );
@@ -1012,10 +1006,11 @@ impl<'a> Typer<'a> {
                 name,
                 operator,
                 operator_generics: operator_generics.to_vec(),
+                said: wanted.said.map(<[_]>::to_vec),
                 form,
                 arguments: given.to_vec(),
                 place: wanted.place.cloned(),
-                among: wanted.among.clone(),
+                result_sets: result_sets.to_vec(),
                 explicit_result: wanted.explicit_result,
                 lifted: wanted.lifted.clone(),
                 graph: self.modes.graph(),
@@ -1030,6 +1025,7 @@ impl<'a> Typer<'a> {
             operator,
             given,
             (wanted, requested, operator_generics),
+            result_sets,
             (form, at, name),
             (untold, provisional),
         )
@@ -1062,17 +1058,19 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         given: &[Given],
         (wanted, requested, operator_generics): (&Wanted, Option<&Type>, &[Argument]),
+        result_sets: &[Vec<Type>],
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
         let own = self.stated_for();
-        let generic_operands = self.generic_operands(given, &own);
+        let generic_operands = self.generic_operands(given, &own)
+            || result_sets.iter().flatten().any(|ty| mentions(ty, &own));
         let evidence_types: Vec<_> = given
             .iter()
             .map(Given::ty)
             .chain(wanted.place)
             .chain(wanted.lifted.as_ref().map(|lifted| &lifted.place))
-            .chain(wanted.among.iter().flatten())
+            .chain(result_sets.iter().flatten())
             .chain(
                 operator_generics
                     .iter()
@@ -1139,10 +1137,11 @@ impl<'a> Typer<'a> {
             name,
             operator,
             operator_generics: operator_generics.to_vec(),
+            said: wanted.said.map(<[_]>::to_vec),
             form,
             arguments: given.to_vec(),
             place: wanted.place.cloned(),
-            among: wanted.among.clone(),
+            result_sets: result_sets.to_vec(),
             explicit_result: wanted.explicit_result,
             lifted: wanted.lifted.clone(),
             graph: self.modes.graph(),
@@ -1188,14 +1187,14 @@ impl<'a> Typer<'a> {
             ))
         };
         let can_try = given.iter().all(|given| {
+            if !given.by_place {
+                return true;
+            }
+            // GEN-7b, EXPR-8, EXPR-9: each candidate supplies the place
+            // for a tuple or collection, including both forms of braces.
             let source = given.source();
-            let ungrouped = source.ungrouped();
-            // GEN-7b, EXPR-9: keyed braces take their place from each
-            // candidate, just like bracket and tuple literals.
-            !given.by_place
-                || ungrouped.sequence()
-                || ungrouped.view().keyed()
-                || written_tuple(source)
+            let node = source.view().ungrouped();
+            (node.aggregate().is_some() && !node.pair())
                 || !matches!(self.source_constant(source, None), Err(Fault::NotConstant))
         });
         let mut ordinary_trials = domains.ordinary_trials(&memberships);

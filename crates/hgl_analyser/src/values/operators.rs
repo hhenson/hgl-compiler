@@ -172,7 +172,7 @@ struct OperatorOutput {
     /// The place that lifting serves, as far as the call's result is known
     /// before its arguments (GEN-5c, condition 6).
     lifted: Option<LiftedPlace>,
-    among: Option<Vec<Type>>,
+    result_sets: Vec<Vec<Type>>,
     origins: super::reports::ResultOrigins,
     /// Arguments for the operator's defaults a candidate takes.
     generics: Vec<Argument>,
@@ -204,17 +204,6 @@ impl<'a> Typer<'a> {
             OutputInputs::DeclarationWitness,
         );
         request.unfit.is_none().then_some(request.generics)
-    }
-
-    /// GEN-4: symbols have no written type arguments to trace.
-    pub(super) fn result_among(
-        &self,
-        operator: OperatorRef,
-        public: &Signature,
-        map: &[(Location, &Argument)],
-        own: &[Location],
-    ) -> Option<Vec<Type>> {
-        self.result_intersection(operator, public, map, own, None)
     }
 
     /// A call of the operator `operator` by its name.
@@ -989,7 +978,7 @@ impl<'a> Typer<'a> {
         if let Some(pack) = &request.pack {
             self.note_written_pack(public, pack, &mut given);
         }
-        self.type_written_sequences(public, &request.explicit, &mut given);
+        self.type_written_collections(public, &request.explicit, &mut given);
         let sequence = request.explicit.first().and_then(Option::as_ref);
         self.read_sliced_row(request.signature.0, public, sequence, &mut given);
         self.note_symbolic_places(public, &request.found, &mut given);
@@ -999,7 +988,7 @@ impl<'a> Typer<'a> {
     /// EXPR-9: a known public collection selects which reading of the
     /// literal the candidate can take. GEN-8 fixes the element types only
     /// where a written argument determines the collection.
-    fn type_written_sequences(
+    fn type_written_collections(
         &mut self,
         public: &Signature,
         explicit: &[Option<Argument>],
@@ -1015,33 +1004,50 @@ impl<'a> Typer<'a> {
             if fixed {
                 self.type_written_literal(parameter, &public_bindings, argument);
             }
-            if !argument.by_place || argument.explicit.is_some() {
+            if !argument.by_place {
                 continue;
             }
             let pattern = substitute_within(&parameter.ty, &public_bindings);
+            if !known_collection(&pattern) {
+                continue;
+            }
+            // TYPE-5: a braced operand may already have its public schema.
+            // GEN-5h: keep the written element types even through an any
+            // candidate. GEN-5g leaves an any slot to the candidate.
+            let keep = fixed && !has_any_slot(&pattern);
+            if let Some(schema) = &argument.explicit
+                && (!keep || *schema != pattern)
+            {
+                continue;
+            }
             // ERR-2, GEN-8: a written type can complete the result
             // place of ok or err even when the payload is a variable.
-            let tagged = !public_bindings.is_empty()
+            let tagged = argument.explicit.is_none()
+                && !public_bindings.is_empty()
                 && argument.source().ungrouped().result_tag().is_some()
                 && matches!(
                     super::fit::not_null(Some(&pattern)),
                     Some(Type::Result { .. })
                 );
-            let tuple = fixed && written_tuple_tail(&pattern, argument.source());
-            if !tagged && !tuple && !contains_sequence(argument.source().view()) {
+            if argument.explicit.is_none()
+                && !tagged
+                && !written_collection_literal(&pattern, argument.source(), fixed)
+            {
                 continue;
             }
-            if known_collection(&pattern) {
-                // GEN-5g: an `any` slot leaves its literals to the candidate.
-                // Keep the public pattern for checking the other slots.
-                // GEN-5h: a fully fixed input keeps its written element types
-                // even when a wider candidate takes the whole value.
-                if fixed && !tagged && !has_any_slot(&pattern) {
-                    argument.by_place = false;
+            let pattern = if keep && !tagged {
+                argument.by_place = false;
+                // GEN-5k, GEN-5l: the public place can take null without
+                // making a literal nullable. Only a nullable arm needs R4.
+                match pattern {
+                    Type::Nullable(payload) if !may_be_null(&argument.value) => *payload,
+                    _ => pattern,
                 }
-                argument.explicit =
-                    Some(fitted_input_pattern(&argument.value, &pattern).unwrap_or(pattern));
-            }
+            } else {
+                pattern
+            };
+            argument.explicit =
+                Some(fitted_input_pattern(&argument.value, &pattern).unwrap_or(pattern));
         }
     }
 
@@ -1188,7 +1194,7 @@ impl<'a> Typer<'a> {
         let unit = &self.env.program.modules[operator.module];
         let Requested {
             place: mut requested,
-            among,
+            result_sets,
             origins,
             call_generics,
             type_packs: operator_type_packs,
@@ -1236,7 +1242,7 @@ impl<'a> Typer<'a> {
         Some(OperatorOutput {
             requested,
             lifted,
-            among,
+            result_sets,
             origins,
             // Public constraints and pack checks above use the original
             // inference. Only configuration defaults use the fitted argument
@@ -1334,7 +1340,7 @@ impl<'a> Typer<'a> {
         let wanted = Wanted {
             place: requested
                 .or(expected.filter(|ty| binding != PlaceBinding::Open && !no_context(ty))),
-            among: output.among,
+            among: super::requirements::intersect_results(output.result_sets.iter().cloned()),
             explicit_result: result_written,
             lifted: output.lifted.map(|lifted| lifted.asking(requested)),
             said: Some(&said_public),
@@ -1388,6 +1394,7 @@ impl<'a> Typer<'a> {
             operator,
             &given,
             (&wanted, requested, &output.generics),
+            &output.result_sets,
             (Form::Named, list.at(), at),
             (untold, provisional),
         ) {
@@ -3456,12 +3463,17 @@ fn has_any_slot(pattern: &Type) -> bool {
     pattern.any_part(&any, &|_| false)
 }
 
-/// GEN-8, EXPR-5: tuples can contain literals without brackets.
-fn written_tuple_tail(pattern: &Type, node: &SourceUse) -> bool {
-    matches!(super::fit::not_null(Some(pattern)), Some(Type::Tuple(_)))
-        && super::operands::branch_has_tail(node, |tail| {
-            tail.view().aggregate() == Some(crate::body::terms::Aggregate::Product)
-        })
+/// GEN-8, EXPR-9: brackets can need a public reading even without a
+/// written generic. Braces name their kind, but their entries, like a
+/// tuple's (EXPR-5), can still need the types the call writes.
+fn written_collection_literal(pattern: &Type, node: &SourceUse, fixed: bool) -> bool {
+    contains_sequence(node.view())
+        || fixed
+            && (contains_braced_literal(node.view())
+                || matches!(super::fit::not_null(Some(pattern)), Some(Type::Tuple(_)))
+                    && super::operands::branch_has_tail(node, |tail| {
+                        tail.view().aggregate() == Some(crate::body::terms::Aggregate::Product)
+                    }))
 }
 
 /// CTRL-10, GEN-8: the first read joins the arms before candidate selection.
@@ -3487,7 +3499,7 @@ fn written_branch_collection(
         return None;
     }
     let pattern = substitute_within(&parameter.ty, &bindings);
-    if !contains_sequence(node.view()) && !written_tuple_tail(&pattern, &node) {
+    if !written_collection_literal(&pattern, &node, true) {
         return None;
     }
     (known_collection(&pattern) && !has_any_slot(&pattern)).then_some(pattern)

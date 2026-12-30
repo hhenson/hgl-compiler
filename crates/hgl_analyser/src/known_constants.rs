@@ -477,6 +477,14 @@ impl<'a> Reader<'a> {
                     pending: crate::hir::PendingFields::default(),
                 }
             }
+            // TYPE-2: a date or clock property of a known value.
+            ExprKind::Field { base, member } if !base.ty.scalar_properties().is_empty() => {
+                let ConstantValue::Temporal(parts) = self.scalar(base, next, generics)? else {
+                    return Err(Unread);
+                };
+                let property = base.ty.scalar_properties().get(*member).ok_or(Unread)?;
+                ExprKind::Literal(Value::Int(parts.property(*property).ok_or(Unread)?))
+            }
             ExprKind::Field { base, member } => {
                 let ExprKind::Construct { arguments, .. } = self.read(base, next, generics)?.kind
                 else {
@@ -1913,10 +1921,10 @@ const C: Settings = Settings(part: ("a", -0.0), count: 1)
             .add(
                 "m.hgl",
                 r#"module m
-const A: dict<i64, i64> = [1: 23, 12: 34]
-const B: dict<i64, i64> = [12: 3, 1: 234]
-const C: dict<i64, i64> = [1: 2, 3: 4]
-const D: dict<i64, i64> = [3: 4, 1: 2]
+const A: dict<i64, i64> = {1: 23, 12: 34}
+const B: dict<i64, i64> = {12: 3, 1: 234}
+const C: dict<i64, i64> = {1: 2, 3: 4}
+const D: dict<i64, i64> = {3: 4, 1: 2}
 "#,
             )
             .unwrap();

@@ -56,7 +56,8 @@ pub use types::{
     Argument, CallArguments, Constant, ConstantValue, DeclinedExpansion, Detail, EnumMember,
     EnumOf, EnumType, Field, FieldRef, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, InstantiationRequest, Member, MemberOf, NamedKind, NativeType, Pack,
-    Parameter, ReflectedPack, Scalar, Signature, StructType, TraceStyle, Type, WrittenType,
+    Parameter, ReflectedPack, Scalar, ScalarProperty, Signature, StructType, TraceStyle, Type,
+    WrittenType,
 };
 
 /// The most instances of one generic declaration that one call is
@@ -131,6 +132,9 @@ pub mod codes {
     pub const IMPL_PARAMETER: &str = "impl.parameter";
     /// MESH-1, MESH-10: the result must carry the standard error.
     pub const MESH_RESULT: &str = "mesh.result";
+    /// GEN-40: a warning. Structs that a mesh's key does not tell apart
+    /// have candidates of their own.
+    pub const MESH_KEY_STRUCT: &str = "mesh.key_struct";
     /// MESH-10: no mesh asks the called mesh in line, and it asks none.
     pub const MESH_NO_ASK: &str = "mesh.no_ask";
     /// GEN-39a: the selector must be the atomic of an abstract struct.
@@ -433,6 +437,8 @@ pub mod codes {
     pub const KEY_UNSTABLE: &str = "key.unstable";
     /// A key's abstract struct has a known descendant that holds `f64` (TYPE-1).
     pub const KEY_UNSTABLE_STRUCT: &str = "key.unstable_struct";
+    /// TYPE-25: invalid key owner, repeated part or invalid field path.
+    pub const KEY_FORM: &str = "key.form";
     /// A cardinality's upper bound is below its lower (GEN-10).
     pub const PACK_CARDINALITY: &str = "pack.cardinality";
     /// A compile-time pack key names no member (GEN-17).
@@ -765,8 +771,12 @@ pub mod codes {
         /// calls core's `slice` where the core a program holds declares none.
         pub const SLICE_UNSUPPORTED: &str = "slice.unsupported";
 
+        /// A trace comparison requests a tolerance this compiler cannot apply (TST-4).
+        pub const TRACE_TOLERANCE_UNSUPPORTED: &str = "trace.tolerance_unsupported";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 28] = [
+        pub const ALL: [&str; 29] = [
+            TRACE_TOLERANCE_UNSUPPORTED,
             PACK_SHARED_CAPTURE,
             NATIVE_INJECT_WITHOUT_WHEN,
             OPERATOR_SEQUENCE_READING,

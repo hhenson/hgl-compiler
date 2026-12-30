@@ -30,10 +30,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 type Id = (usize, usize);
 type View = (usize, Option<usize>);
 
+/// The parts of a mesh's key do not change which struct chooses (GEN-40).
 fn selector(signature: &Signature) -> Option<(usize, &Type)> {
     let (slot, parameter) = signature.positional_parameters().next()?;
     match &parameter.ty {
-        Type::Atomic(inner) => Some((slot, inner)),
+        Type::Atomic(inner) => match inner.as_ref() {
+            Type::Keyed(value, _) => Some((slot, value)),
+            value => Some((slot, value)),
+        },
         _ => None,
     }
 }
@@ -535,6 +539,7 @@ impl<'a> Cover<'a> {
         let mut silent = Diagnostics::new();
         let mut typer = readers.reader(declared, &mut silent);
         std::rc::Rc::make_mut(&mut typer.env).test_candidates = self.scope;
+        typer.constants.see(self.scope);
         read(&candidates, &mut |(id, signature), selector| {
             let candidate = &program.modules[id.0].declarations[id.1];
             let implementation = ((candidate, signature), (declared, public));
@@ -549,7 +554,7 @@ impl<'a> Cover<'a> {
         let (module, index) = dispatch.declaration;
         let owner = &program.modules[module];
         let declared = &owner.declarations[index];
-        let written = signature_of(program, dispatch.declaration)?.as_written();
+        let written = signature_of(program, dispatch.declaration)?.for_candidates();
         let public = &*written;
         let (slot, root) = match chooser(program, declared.kind, public) {
             None if declared.kind == DeclarationKind::Mesh => {
@@ -1250,6 +1255,7 @@ fn candidate_answers(
     let mut silent = Diagnostics::new();
     let mut typer = readers.reader(declared, &mut silent);
     std::rc::Rc::make_mut(&mut typer.env).test_candidates = scope;
+    typer.constants.see(scope);
     typer.pack_answers(id, generics, type_packs)
 }
 

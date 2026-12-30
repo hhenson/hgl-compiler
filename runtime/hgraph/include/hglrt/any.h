@@ -154,10 +154,10 @@ struct tuple_edges {
     static constexpr std::span<const trait_node* const> value{};
 };
 
+// TYPE-6: abstract field tuples can reach their own edge array through a
+// recursive child. Form the span when reading the children.
 template <class Tag, class... Ts>
-struct tuple_edges<Tag, std::tuple<Ts...>> {
-    static constexpr std::span<const trait_node* const> value{trait_edge_holder<Tag, Ts...>::value};
-};
+struct tuple_edges<Tag, std::tuple<Ts...>> : trait_edge_holder<Tag, Ts...> {};
 
 template <class Tag, class Tuple>
 struct member_edges {

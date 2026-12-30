@@ -40,7 +40,7 @@ impl Emitter<'_> {
         }
     }
 
-    /// `[key: value, ...]` where a dictionary is expected (EXPR-9): each
+    /// `{key: value, ...}`, a dictionary (EXPR-9): each
     /// key and each value evaluated in the order written. Where an entry
     /// after the first runs statements, which may change what an earlier
     /// one read, each is first held as a value of its own. Where the
@@ -225,7 +225,7 @@ impl Emitter<'_> {
         let names: Vec<_> = bound.iter().map(|&local| scope.local(local)).collect();
         // TIME-9a.3: "What the loop binds for an entry, an element or a field
         // is the child itself".
-        if let Some(view) = self.structure_view(scope, sequence) {
+        if let Some(view) = self.structure_read_view(scope, sequence) {
             let binding = match (&sequence.ty, names.as_slice()) {
                 (Type::List { .. }, [name]) => name.clone(),
                 (Type::Dict { .. }, [key, value]) => format!("[{key}, {value}]"),

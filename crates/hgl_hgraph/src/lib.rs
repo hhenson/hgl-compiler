@@ -62,10 +62,11 @@ pub const GENERATED_HEADER: &str =
 /// The name `hgl emit --target` takes for this target.
 pub const TARGET: &str = "hgraph";
 
-/// FN-17: bound the copied callable bodies, their nesting and how many
+/// FN-17: bound copies per request and across the pass, nesting and how many
 /// deeper requests a declaration can make along one request chain.
 pub const CALLABLE_LIMITS: CallableLimits = CallableLimits {
     size: 200_000,
+    total: 2_000_000,
     depth: 512,
     growth: 64,
 };
@@ -546,7 +547,7 @@ fn transpile_with(
     let mut unwritten_in_core = Diagnostics::new();
     let natives = emit::provider::Natives::of(program, providers);
     let equality = hgl_analyser::EqualityLookup::new(program);
-    let written: Vec<emit::Written> = (0..program.modules.len())
+    let mut written: Vec<emit::Written> = (0..program.modules.len())
         .map(|index| {
             if Some(index) == core {
                 emit::module(
@@ -571,6 +572,7 @@ fn transpile_with(
             }
         })
         .collect();
+    emit::add_window_overloads(&mut written);
     let (output, blocking) = assemble::output(
         program,
         &written,

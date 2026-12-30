@@ -6,7 +6,7 @@
 //! handlers once they are typed. Any other such write fails as the program
 //! runs (`value.write_after_invalidate`), which is the target's work.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
@@ -130,6 +130,8 @@ struct Handler<'t> {
 /// What the pass is told of the node.
 pub(super) struct Node<'t> {
     pub(super) locals: &'t [Local],
+    /// The bindings that write a type and so read a value (ERR-14).
+    pub(super) typed_lets: &'t HashSet<Location>,
     /// The local that is its injected `out`.
     pub(super) out: LocalId,
     /// Its result.
@@ -137,8 +139,11 @@ pub(super) struct Node<'t> {
     /// Whether the result is a `ref`: each write is then a designation,
     /// which always counts as its value (FN-16).
     pub(super) reference: bool,
-    /// Its temporal inputs, each with its declared type.
-    pub(super) inputs: Vec<(LocalId, Type)>,
+    /// Temporal inputs with a common declared type, including homogeneous packs.
+    pub(super) inputs: &'t HashMap<LocalId, Type>,
+    /// Whether the destination may have the input's type or its nullable
+    /// form after applying the instance's type arguments (TIME-7).
+    pub(super) relay_matches: &'t dyn Fn(Type, &Type) -> bool,
     /// The types of a struct's fields, in order; none of any other type.
     pub(super) fields: &'t dyn Fn(&Type) -> Option<Vec<Type>>,
     /// The declared type of the temporal input that a read of an entry of
@@ -176,7 +181,7 @@ pub(super) fn writes_after_invalidate(node: Node<'_>, statements: &[Stmt]) -> Ve
     };
     let mut handler = Handler {
         node: &node,
-        endpoints: node.inputs.iter().cloned().collect(),
+        endpoints: node.inputs.clone(),
         path: start.clone(),
         heads: HashMap::new(),
         rejected: Vec::new(),
@@ -272,8 +277,10 @@ impl Handler<'_> {
             Stmt::Declare { local, value } => {
                 if let Some(value) = value {
                     self.expression(value);
-                    // TIME-7: a hook's `var` holds a value.
-                    if self.node.locals[*local].kind == LocalKind::Let
+                    // TIME-7, ERR-14: only an inferred `let` holds the endpoint.
+                    let binding = &self.node.locals[*local];
+                    if binding.kind == LocalKind::Let
+                        && !self.node.typed_lets.contains(&binding.at)
                         && let Some(ty) = self.endpoint(value)
                     {
                         self.endpoints.insert(*local, ty);
@@ -1120,16 +1127,26 @@ impl Handler<'_> {
                 }
                 ty => undeclared(&ty),
             },
-            ExprKind::CheckedChild { read, .. } => self.declared(read, root),
-            ExprKind::PresentChild(inner)
+            ExprKind::OrNull {
+                result: inner,
+                reader: false,
+            }
+            | ExprKind::CheckedChild { read: inner, .. }
+            | ExprKind::PresentChild(inner)
             | ExprKind::ProvedStruct(inner)
             | ExprKind::CheckedWhole(inner)
             | ExprKind::CheckedWindow(inner)
             | ExprKind::ChildEndpointOf(inner) => self.declared(inner, root),
-            ExprKind::BoundChild(local) => Some(match &self.node.locals[*local].ty {
-                Type::Endpoint(payload) => payload.as_ref().clone(),
-                _ => Type::Unknown,
-            }),
+            // An inferred alias can retain a symbolic child type even
+            // when the instance has projected its local payload (GEN-7q).
+            ExprKind::BoundChild(local) => {
+                Some(self.endpoints.get(local).cloned().unwrap_or_else(|| {
+                    match &self.node.locals[*local].ty {
+                        Type::Endpoint(payload) => payload.as_ref().clone(),
+                        _ => Type::Unknown,
+                    }
+                }))
+            }
             _ => root(value),
         }
     }
@@ -1143,7 +1160,6 @@ impl Handler<'_> {
         let Some(input) = self.endpoint(value) else {
             return false;
         };
-        let open = |ty: &Type| ty.any_part(&unsettled, &|_| false);
         let relayed = matches!(
             not_null(&input),
             Type::Named {
@@ -1155,12 +1171,9 @@ impl Handler<'_> {
                 | Type::Set(_)
                 | Type::RollingWindow { .. }
         );
-        unsettled(not_null(&input))
-            || (relayed
-                && (input == *place
-                    || matches!(place, Type::Nullable(payload) if **payload == input)
-                    || open(&input)
-                    || open(place)))
+        // GEN-7q.5: decide eligibility before substituting T. An input
+        // declared as T may pass on even when this instance gives it i64.
+        (relayed || unsettled(not_null(&input))) && (self.node.relay_matches)(input, place)
     }
 }
 
@@ -1241,7 +1254,17 @@ fn null(value: &Expr) -> bool {
     matches!(value.kind, ExprKind::Literal(Value::Null))
 }
 
-/// Whether `value` is a null or may be one.
+/// TYPE-16, CTRL-10: the slot can give an entire conditional a nullable
+/// type. Only a path that reaches the write with null can omit the entry.
 fn null_or_nullable(value: &Expr) -> bool {
+    if let Some(arms) = value.kind.branch_values() {
+        return matches!(
+            value.kind,
+            ExprKind::If {
+                otherwise: None,
+                ..
+            }
+        ) || arms.into_iter().any(null_or_nullable);
+    }
     null(value) || matches!(value.ty, Type::Nullable(_))
 }

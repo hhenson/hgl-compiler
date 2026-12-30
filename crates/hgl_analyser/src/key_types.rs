@@ -61,6 +61,65 @@ fn stored_parts(ty: &Type, usage: FloatUse, mut visit: impl FnMut(&Type, FloatUs
     }
 }
 
+/// TYPE-25.3,10: resolve one path against inherited, specialized fields.
+/// A nullable intermediate still has the same fields. Only the terminal
+/// type participates in the stability check.
+fn selected_part(program: &Program, base: &Type, path: &str) -> Result<Option<Type>, KeyProblem> {
+    use crate::canonical::{KeyPathError, key_path};
+    let mut order = Vec::new();
+    let selected = key_path(
+        program,
+        base,
+        path,
+        &mut order,
+        |read, arguments, widths, index| program.specialized_member(read, arguments, widths, index),
+    )
+    .map_err(|error| match error {
+        KeyPathError::Form => KeyProblem::Form,
+        KeyPathError::Missing(name) => KeyProblem::Missing(name),
+    })?;
+    if selected.is_some() {
+        program.record_key_order(base, path, order);
+    }
+    Ok(selected)
+}
+
+/// TYPE-25: check parts only after inheritance has supplied all fields.
+/// Nested collections have their own checks, including their own spans.
+fn form_problem(program: &Program, ty: &Type) -> Option<KeyProblem> {
+    match ty {
+        Type::Keyed(base, paths) => {
+            let mut seen = HashSet::new();
+            for path in paths {
+                if !seen.insert(path.as_str())
+                    || path
+                        .match_indices('.')
+                        .any(|(end, _)| seen.contains(&path[..end]))
+                {
+                    return Some(KeyProblem::Form);
+                }
+                if let Err(problem) = selected_part(program, base, path) {
+                    return Some(problem);
+                }
+            }
+            None
+        }
+        Type::Tuple(items) => items.iter().find_map(|item| form_problem(program, item)),
+        Type::List { element, .. }
+        | Type::Nullable(element)
+        | Type::Dict { value: element, .. } => form_problem(program, element),
+        Type::Result { value, error } => {
+            form_problem(program, value).or_else(|| form_problem(program, error))
+        }
+        _ => None,
+    }
+}
+
+/// SVC-42 applies the collection rules to the declared subscription key.
+pub(crate) fn subscription_form(program: &Program, ty: &Type) -> Option<&'static str> {
+    form_problem(program, ty).map(|problem| problem.code().0)
+}
+
 /// What floats a type stores.
 #[ext(StoredFloatReads)]
 impl StoredFloats {
@@ -75,6 +134,10 @@ impl StoredFloats {
         let mut result = Self::default();
         match ty {
             Type::Scalar(Scalar::F64) => result.has_float = true,
+            // TYPE-25.10: like an indexed pack, a field path needs
+            // the concrete application. Resolve it on the bounded queue
+            // below so recursive fields cannot recurse on this stack.
+            Type::Keyed(..) => result.indexed = true,
             Type::Parameter { at, .. } => {
                 result.parameters.insert((*at, usage));
             }
@@ -164,6 +227,7 @@ impl FloatStorage {
         let mut pending = VecDeque::from([(ty.clone(), Whole)]);
         let mut seen = HashSet::new();
         let mut unbound = HashSet::new();
+        let mut projections = HashSet::new();
         let mut instances = 0;
         while let Some((ty, usage)) = pending.pop_front() {
             let summary = StoredFloats::of(&ty, usage, program, self);
@@ -174,6 +238,21 @@ impl FloatStorage {
                 continue;
             }
             match ty {
+                Type::Keyed(base, paths) => {
+                    // A selected field can itself hold this collection.
+                    let id = base.identity().unwrap_or_else(|| format!("{base:?}"));
+                    if !projections.insert((id, paths.clone())) {
+                        continue;
+                    }
+                    if projections.len() > crate::INSTANCES {
+                        return Err(TypeStorageLimit);
+                    }
+                    for path in paths {
+                        if let Ok(Some(leaf)) = selected_part(program, &base, &path) {
+                            pending.push_back((leaf, Whole));
+                        }
+                    }
+                }
                 Type::Named {
                     widths,
                     name,
@@ -248,18 +327,33 @@ impl Program {
     }
 }
 
-/// TYPE-1: a key's concrete struct can be visible before it is widened.
+/// TYPE-1: a key's concrete struct can be visible before it is widened. Of a
+/// struct with the parts of its key, only those are asked (TYPE-25).
 pub(crate) fn check_key_value(
     program: &Program,
-    expected: &Type,
+    key: &Type,
     value: &crate::hir::Expr,
+    rule: &'static str,
+    diagnostics: &mut Diagnostics,
+) {
+    check_key_part(program, key, (key, value), rule, diagnostics);
+}
+
+/// Checks `value` against `expected`, its place in the whole key type `key`.
+fn check_key_part(
+    program: &Program,
+    key: &Type,
+    (expected, value): (&Type, &crate::hir::Expr),
     rule: &'static str,
     diagnostics: &mut Diagnostics,
 ) {
     use crate::hir::ExprKind;
 
+    let mut check = |ty: &Type, part: &crate::hir::Expr| {
+        check_key_part(program, key, (ty, part), rule, diagnostics);
+    };
     if let ExprKind::Widen(inner) = &value.kind {
-        check_key_value(program, expected, inner, rule, diagnostics);
+        check(expected, inner);
         return;
     }
     let expected = crate::services::value_type(expected);
@@ -267,9 +361,6 @@ pub(crate) fn check_key_value(
     let expected = match expected {
         Type::Nullable(inner) => inner.as_ref(),
         other => other,
-    };
-    let mut check = |ty: &Type, part: &crate::hir::Expr| {
-        check_key_value(program, ty, part, rule, diagnostics);
     };
     match (expected, &value.kind) {
         (Type::Tuple(types), ExprKind::Tuple(entries)) => {
@@ -294,6 +385,30 @@ pub(crate) fn check_key_value(
         (Type::Result { value, error }, ExprKind::Tagged { success, payload }) => {
             check(if *success { value } else { error }, payload);
         }
+        (Type::Keyed(_, paths), ExprKind::Construct { arguments, .. }) => {
+            let fields = named_fields(program, actual);
+            for path in paths {
+                let mut names = path.splitn(3, '.').skip(1);
+                let Some(name) = names.next() else {
+                    continue;
+                };
+                let Some(index) = fields.iter().position(|(field, _)| *field == name) else {
+                    continue;
+                };
+                let Some(argument) = arguments.iter().find(|a| a.parameter == Some(index)) else {
+                    continue;
+                };
+                let field = &fields[index].1;
+                match names.next() {
+                    Some(rest) => {
+                        let field = field.without_key_parts();
+                        let rest = Type::Keyed(Box::new(field), vec![format!(".{rest}")]);
+                        check(&rest, &argument.value);
+                    }
+                    None => check(field, &argument.value),
+                }
+            }
+        }
         (_, ExprKind::Construct { arguments, .. }) if expected == actual => {
             if let Some(fields) = program.field_types(expected) {
                 for argument in arguments {
@@ -313,34 +428,113 @@ pub(crate) fn check_key_value(
             let Some(field) = widened_float_field(program, expected, actual) else {
                 return;
             };
-            report_unstable_struct(diagnostics, value.at, actual, field, rule);
+            report_unstable_struct(program, key, (value.at, actual, field), rule, diagnostics);
         }
     }
 }
 
 fn report_unstable_struct(
-    diagnostics: &mut Diagnostics,
-    at: Location,
-    actual: &Type,
-    field: &str,
+    program: &Program,
+    key: &Type,
+    (at, actual, field): (Location, &Type, &str),
     rule: &'static str,
+    diagnostics: &mut Diagnostics,
 ) {
     if !diagnostics.as_slice().iter().any(|report| {
         report.primary == at
             && report.code == hgl_diagnostics::Code::Catalogued(codes::KEY_UNSTABLE)
     }) {
-        diagnostics.emit(error(
+        let report = error(
             Category::Type,
             codes::KEY_UNSTABLE,
             at,
             format!("`{actual}` holds an `f64` in `{actual}.{field}` and cannot be used as a key"),
             rule,
-        ));
+        );
+        diagnostics.emit(suggest_key_parts(program, key, report));
     }
 }
 
-/// Find the first field that makes the concrete structure unstable.
-fn float_field<'p>(program: &'p Program, ty: &Type) -> Option<&'p str> {
+/// TYPE-1: adds the key type with the parts that it can go by, if it has any.
+fn suggest_key_parts(program: &Program, key: &Type, report: Diagnostic) -> Diagnostic {
+    match with_stable_parts(program, key) {
+        Some(parts) if parts != *key => {
+            report.with_note(format!("name the parts that the key goes by: `{parts}`"))
+        }
+        _ => report,
+    }
+}
+
+/// `key` with parts for each struct in it that goes by a whole abstract
+/// struct. `None` where such a struct has no part that a key can go by.
+fn with_stable_parts(program: &Program, key: &Type) -> Option<Type> {
+    let part = |ty: &Type| with_stable_parts(program, ty);
+    let boxed = |ty: &Type| part(ty).map(Box::new);
+    if let Type::Atomic(payload) = key {
+        return part(payload).map(Type::atomic);
+    }
+    if is_stable_part(program, key) {
+        return Some(key.clone());
+    }
+    let mut paths = Vec::new();
+    Some(match key {
+        Type::Nullable(inner) => Type::Nullable(boxed(inner)?),
+        Type::Tuple(items) => Type::Tuple(items.iter().map(part).collect::<Option<_>>()?),
+        Type::List { element, size } => Type::List {
+            element: boxed(element)?,
+            size: size.clone(),
+        },
+        Type::Set(element) => Type::Set(boxed(element)?),
+        Type::Dict { key, value } => Type::Dict {
+            key: boxed(key)?,
+            value: boxed(value)?,
+        },
+        Type::Result { value, error } => Type::Result {
+            value: boxed(value)?,
+            error: boxed(error)?,
+        },
+        Type::Keyed(base, written) => {
+            for path in written {
+                match selected_part(program, base, path) {
+                    Ok(Some(leaf)) => {
+                        stable_paths(program, &leaf, path, &mut Vec::new(), &mut paths);
+                    }
+                    _ => paths.push(path.clone()),
+                }
+            }
+            if !paths.iter().any(|path| path.starts_with('.')) {
+                return None;
+            }
+            Type::Keyed(base.clone(), paths)
+        }
+        Type::Named { .. } => {
+            stable_paths(program, key, "", &mut Vec::new(), &mut paths);
+            if paths.is_empty() {
+                return None;
+            }
+            Type::Keyed(Box::new(key.clone()), paths)
+        }
+        _ => return None,
+    })
+}
+
+/// Adds the paths from `path`, a place of type `ty`, that a key can go by.
+/// A path leads through structs alone (TYPE-25.10), and through each once.
+fn stable_paths(
+    program: &Program,
+    ty: &Type,
+    path: &str,
+    through: &mut Vec<(usize, usize)>,
+    paths: &mut Vec<String>,
+) {
+    if !path.is_empty() && *ty != Type::Unknown && is_stable_part(program, ty) {
+        paths.push(path.to_string());
+        return;
+    }
+    let ty = match ty {
+        Type::Nullable(inner) => inner,
+        other => other,
+    };
     let Type::Named {
         module,
         declaration,
@@ -348,16 +542,110 @@ fn float_field<'p>(program: &'p Program, ty: &Type) -> Option<&'p str> {
         ..
     } = ty
     else {
-        return None;
+        return;
     };
-    let Detail::Struct(read) = program.modules[*module].details.get(*declaration)? else {
-        return None;
+    if through.contains(&(*module, *declaration)) {
+        return;
+    }
+    through.push((*module, *declaration));
+    for (name, field) in named_fields(program, ty) {
+        stable_paths(program, &field, &format!("{path}.{name}"), through, paths);
+    }
+    through.pop();
+}
+
+/// True where a key can go by a whole `ty`: it holds no `f64` and no abstract
+/// struct, whose value could hold one.
+fn is_stable_part(program: &Program, ty: &Type) -> bool {
+    matches!(program.holds_unstable_float(ty), Ok(false))
+        && find_whole_struct(program, ty, |part| match part {
+            Type::Named {
+                module,
+                declaration,
+                ..
+            } => is_abstract(program, (*module, *declaration)).then_some(()),
+            _ => None,
+        })
+        .is_none()
+}
+
+fn is_abstract(program: &Program, (module, declaration): (usize, usize)) -> bool {
+    let declared = &program.modules[module].declarations[declaration];
+    program
+        .body_tree
+        .owner(declared.typing_owner())
+        .declaration
+        .abstract_struct
+}
+
+/// The fields of the struct `ty`, each with its name.
+fn named_fields<'p>(program: &'p Program, ty: &Type) -> Vec<(&'p str, Type)> {
+    let Type::Named {
+        module,
+        declaration,
+        kind: NamedKind::Struct,
+        ..
+    } = ty
+    else {
+        return Vec::new();
+    };
+    let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
+        return Vec::new();
     };
     read.members
         .iter()
-        .zip(program.field_types(ty)?)
+        .map(|member| member.name.as_str())
+        .zip(program.field_types(ty).unwrap_or_default())
+        .collect()
+}
+
+/// What `find` gives for the first struct by the whole of which a key `key`
+/// goes, at any depth. Of a struct with the parts of its key, those are
+/// searched (TYPE-25).
+fn find_whole_struct<R>(
+    program: &Program,
+    key: &Type,
+    mut find: impl FnMut(&Type) -> Option<R>,
+) -> Option<R> {
+    let mut seen = Vec::new();
+    let mut pending = vec![(key.clone(), Whole)];
+    while let Some((ty, usage)) = pending.pop() {
+        if seen.contains(&(ty.clone(), usage)) || seen.len() >= crate::INSTANCES {
+            continue;
+        }
+        match &ty {
+            Type::Keyed(base, paths) => {
+                for path in paths {
+                    if let Ok(Some(leaf)) = selected_part(program, base, path) {
+                        pending.push((leaf, Whole));
+                    }
+                }
+            }
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                if let Some(found) = find(&ty) {
+                    return Some(found);
+                }
+                if let Some(fields) = program.field_types(&ty) {
+                    pending.extend(fields.into_iter().map(|field| (field, usage)));
+                }
+            }
+            _ => {}
+        }
+        stored_parts(&ty, usage, |part, used| pending.push((part.clone(), used)));
+        seen.push((ty, usage));
+    }
+    None
+}
+
+/// Find the first field that makes the concrete structure unstable.
+fn float_field<'p>(program: &'p Program, ty: &Type) -> Option<&'p str> {
+    named_fields(program, ty)
+        .into_iter()
         .find(|(_, ty)| matches!(program.holds_unstable_float(ty), Ok(true)))
-        .map(|(member, _)| member.name.as_str())
+        .map(|(name, _)| name)
 }
 
 fn has_key_parent(program: &Program, ty: &Type, keys: &[Type]) -> bool {
@@ -451,13 +739,7 @@ pub(crate) fn warn_unstable_keys(program: &Program, diagnostics: &mut Diagnostic
                 .map_or(parameter.at, |ty| {
                     Location::new(declaration.at.file, body.origin(ty.at).span)
                 });
-            warn_unstable_struct(
-                program,
-                crate::services::value_type(&parameter.ty),
-                at,
-                &descendants,
-                diagnostics,
-            );
+            warn_unstable_struct(program, &parameter.ty, at, &descendants, diagnostics);
         }
     }
 }
@@ -479,12 +761,8 @@ fn unstable_descendants(program: &Program) -> HashMap<String, (Type, &str)> {
                     let declared = &unit.declarations[index];
                     (!read.parents.is_empty()
                         && !declared.test_only
-                        && !program
-                            .body_tree
-                            .owner(declared.typing_owner())
-                            .declaration
-                            .abstract_struct)
-                        .then_some((module, index))
+                        && !is_abstract(program, (module, index)))
+                    .then_some((module, index))
                 })
         })
         .collect();
@@ -573,39 +851,21 @@ fn warn_unstable_struct(
     if !matches!(program.holds_unstable_float(key), Ok(false)) {
         return;
     }
-    let mut seen = Vec::new();
-    let mut pending = vec![(key.clone(), Whole)];
-    while let Some((ty, usage)) = pending.pop() {
-        if seen.contains(&(ty.clone(), usage)) || seen.len() >= crate::INSTANCES {
-            continue;
-        }
-        if matches!(
-            &ty,
-            Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            }
-        ) {
-            if let Some((concrete, field)) = ty.identity().and_then(|id| descendants.get(&id)) {
-                diagnostics.defer_warning(
-                    Diagnostic::warning(
-                        Category::Type,
-                        hgl_diagnostics::Code::Catalogued(codes::KEY_UNSTABLE_STRUCT),
-                        at,
-                        format!(
-                            "`{concrete}` holds an `f64` in `{concrete}.{field}` and will fail as a key of type `{key}`"
-                        ),
-                    )
-                    .with_rule("TYPE-1"),
-                );
-                return;
-            }
-            if let Some(fields) = program.field_types(&ty) {
-                pending.extend(fields.into_iter().map(|field| (field, usage)));
-            }
-        }
-        stored_parts(&ty, usage, |part, used| pending.push((part.clone(), used)));
-        seen.push((ty, usage));
+    let known = find_whole_struct(program, crate::services::value_type(key), |part| {
+        part.identity().and_then(|id| descendants.get(&id))
+    });
+    if let Some((concrete, field)) = known {
+        let key_type = crate::services::value_type(key);
+        let report = Diagnostic::warning(
+            Category::Type,
+            hgl_diagnostics::Code::Catalogued(codes::KEY_UNSTABLE_STRUCT),
+            at,
+            format!(
+                "`{concrete}` holds an `f64` in `{concrete}.{field}` and will fail as a key of type `{key_type}`"
+            ),
+        )
+        .with_rule("TYPE-1");
+        diagnostics.defer_warning(suggest_key_parts(program, key, report));
     }
 }
 
@@ -667,8 +927,10 @@ fn key_diagnostic(at: Location, ty: &Type, dict: bool) -> Diagnostic {
 }
 
 /// Why a type is no set element and no dictionary key.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum KeyProblem {
+    Form,
+    Missing(String),
     /// It may be null (TYPE-14).
     Nullable,
     /// It is or holds an `f64` (TYPE-1).
@@ -687,18 +949,37 @@ impl KeyProblem {
         if matches!(ty, Type::Nullable(_)) && !matches!(written, Some(Type::Nullable(_))) {
             return Ok(Some(Self::Nullable));
         }
+        if let Some(problem) = form_problem(program, ty) {
+            return Ok(Some(problem));
+        }
         Ok(program.holds_unstable_float(ty)?.then_some(Self::Unstable))
     }
 
-    fn code(self) -> (&'static str, &'static str) {
+    fn category(&self) -> Category {
+        if matches!(self, Self::Missing(_)) {
+            Category::Name
+        } else {
+            Category::Type
+        }
+    }
+
+    fn code(&self) -> (&'static str, &'static str) {
         match self {
+            Self::Form => (codes::KEY_FORM, "TYPE-25"),
+            Self::Missing(_) => (codes::MEMBER_UNKNOWN, "TYPE-25"),
             Self::Nullable => (codes::NULLABLE_KEY, "TYPE-14"),
             Self::Unstable => (codes::KEY_UNSTABLE, "TYPE-1"),
         }
     }
 
-    fn message(self, ty: &Type, dict: bool) -> String {
+    fn message(&self, ty: &Type, dict: bool) -> String {
         match self {
+            Self::Form => {
+                format!("invalid key in `{ty}`: choose distinct, non-overlapping parts of a struct")
+            }
+            Self::Missing(name) => {
+                format!("the key path in `{ty}` names an unknown field `{name}`")
+            }
             Self::Nullable if dict => {
                 format!("a dictionary's key is never null, and this is `{ty}`")
             }
@@ -729,13 +1010,130 @@ fn reject_key(
     };
     let (code, rule) = problem.code();
     diagnostics.emit(error(
-        Category::Type,
+        problem.category(),
         code,
         at,
         problem.message(ty, dict),
         rule,
     ));
     true
+}
+
+/// Keep diagnostics in written order even when identity has sorted the
+/// paths. A missing name points at the failed step, a duplicate at its
+/// later occurrence, and an unstable selection at the complete path.
+fn selector_location(program: &Program, input: &KeyTypeInput, problem: &KeyProblem) -> Location {
+    use crate::body::terms::{Literal, Term};
+    let body = program.body_tree.owner(input.key.owner());
+    let root = input.key.term();
+    let mut location = input.at;
+    let mut nodes = crate::body::walk::reached(
+        body,
+        [crate::body::Use {
+            term: root,
+            at: body.term_site(root),
+        }],
+    )
+    .into_iter()
+    .filter_map(|item| {
+        let Term::Apply { inputs, .. } = body.term(item.term) else {
+            return None;
+        };
+        inputs
+            .iter()
+            .any(|input| {
+                matches!(
+                    body.term(input.value.term),
+                    Term::Atom(Literal::KeyPart(..))
+                )
+            })
+            .then_some(inputs)
+    });
+    let mut visit = |ty: &Type| {
+        let Type::Keyed(base, _) = ty else {
+            return None;
+        };
+        let mut seen: Vec<&str> = Vec::new();
+        let inputs = nodes.next()?;
+        for part in inputs {
+            let Term::Atom(Literal::KeyPart(path, spans)) = body.term(part.value.term) else {
+                continue;
+            };
+            let mut span = hgl_source::Span::new(spans.first()?.start, spans.last()?.end);
+            let overlap = seen.iter().any(|old| {
+                let prefix = |a: &str, b: &str| {
+                    b.strip_prefix(a)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                };
+                prefix(old, path) || prefix(path, old)
+            });
+            seen.push(path);
+            if overlap && *problem == KeyProblem::Form {
+                return Some(span);
+            }
+            let mut order = Vec::new();
+            let selected = crate::canonical::key_path(
+                program,
+                base,
+                path,
+                &mut order,
+                |read, args, widths, index| program.specialized_member(read, args, widths, index),
+            );
+            match (problem, selected) {
+                (
+                    KeyProblem::Missing(name),
+                    Err(crate::canonical::KeyPathError::Missing(missing)),
+                ) if missing == *name => {
+                    span = *spans.get(2 * order.len() + 1)?;
+                    return Some(span);
+                }
+                (KeyProblem::Form, Err(crate::canonical::KeyPathError::Form)) => {
+                    return if order.is_empty() {
+                        Some(body.origin(inputs.first()?.value.at).span)
+                    } else {
+                        spans.get(2 * order.len() + 1).copied()
+                    };
+                }
+                (KeyProblem::Unstable, Ok(Some(leaf)))
+                    if matches!(program.holds_unstable_float(&leaf), Ok(true)) =>
+                {
+                    return Some(span);
+                }
+                _ => {}
+            }
+        }
+        None
+    };
+    let mut parts = vec![&input.ty];
+    while let Some(ty) = parts.pop() {
+        if let Some(span) = visit(ty) {
+            location.span = span;
+            break;
+        }
+        parts.extend(self::parts(ty).into_iter().rev());
+    }
+    location
+}
+
+/// SVC-42 uses the same source selectors as a collection key.
+pub(crate) fn subscription_location(
+    program: &Program,
+    key: TermKey,
+    at: Location,
+    ty: &Type,
+) -> Location {
+    let problem = form_problem(program, ty).unwrap_or(KeyProblem::Unstable);
+    selector_location(
+        program,
+        &KeyTypeInput {
+            key,
+            at,
+            ty: ty.clone(),
+            generic: false,
+            dict: false,
+        },
+        &problem,
+    )
 }
 
 /// Checks every written `set<E>`, `dict<K, V>`, generic struct application,
@@ -770,10 +1168,33 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
             {
                 continue;
             }
-            if holds_or_report(program, &input.ty, input.at, diagnostics) {
+            if !input.generic
+                && matches!(&input.ty, Type::Nullable(_))
+                && input
+                    .ty
+                    .any_part(&|ty| matches!(ty, Type::Keyed(..)), &|_| false)
+            {
+                continue;
+            }
+            if let Some(problem) = form_problem(program, &input.ty) {
                 rejected.push(input.at);
                 rejected_inputs.push(input.key);
-                pending.push(key_diagnostic(input.at, &input.ty, input.dict));
+                let (code, rule) = problem.code();
+                pending.push(error(
+                    problem.category(),
+                    code,
+                    selector_location(program, input, &problem),
+                    problem.message(&input.ty, input.dict),
+                    rule,
+                ));
+            } else if holds_or_report(program, &input.ty, input.at, diagnostics) {
+                rejected.push(input.at);
+                rejected_inputs.push(input.key);
+                pending.push(key_diagnostic(
+                    selector_location(program, input, &KeyProblem::Unstable),
+                    &input.ty,
+                    input.dict,
+                ));
             }
         }
         let mut applications: Vec<&WrittenType> = module
@@ -811,11 +1232,13 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
     }
 }
 
-/// Checks explicit `instantiate` requests once `values` has populated function
-/// bodies and inferred key expressions (TYPE-1). Selected branches are
-/// checked separately with each pass's bindings (GEN-7j, GEN-17).
-pub(crate) fn check_instantiations(
+/// TYPE-1, GEN-7j, GEN-17: check a request's signature and selected body
+/// branches inside the trial for its callable role.
+pub(crate) fn check_instantiation(
     program: &Program,
+    check: &crate::types::InstantiationCheck,
+    signature: &Signature,
+    arguments: &[Argument],
     check_branches: impl Fn(
         &Program,
         (usize, usize),
@@ -825,88 +1248,65 @@ pub(crate) fn check_instantiations(
     ) -> Vec<Site>,
     diagnostics: &mut Diagnostics,
 ) {
-    for module in &program.modules {
-        for check in &module.instantiation_checks {
-            if diagnostics.as_slice().iter().any(|existing| {
-                [codes::KEY_UNSTABLE, codes::NULLABLE_KEY]
-                    .map(hgl_diagnostics::Code::Catalogued)
-                    .contains(&existing.code)
-                    && existing.primary.file == check.at.file
-                    && check.at.span.start <= existing.primary.span.start
-                    && existing.primary.span.end <= check.at.span.end
-            }) {
-                continue;
-            }
-            let Some(Detail::Callable(signature)) = program
-                .modules
-                .get(check.callee.0)
-                .and_then(|unit| unit.details.get(check.callee.1))
-            else {
-                continue;
-            };
-            let callee = &program.modules[check.callee.0].declarations[check.callee.1];
-            // GEN-8b: no written argument is a named pack's.
-            let slots = signature.written_generics();
-            let fixed_own: Vec<Location> = slots
+    let callee = &program.modules[check.callee.0].declarations[check.callee.1];
+    // GEN-8b: no written argument is a named pack's.
+    let slots = signature.written_generics();
+    let fixed_own: Vec<Location> = slots
+        .iter()
+        .map(|&slot| &signature.generics[slot])
+        .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|generic| generic.at)
+        .collect();
+    let fixed_args = &arguments[..fixed_own.len().min(arguments.len())];
+    let (map, type_packs) = split_generic_arguments(&signature.generics, &slots, arguments);
+
+    call_keys(
+        program,
+        (check.at, &callee.name, false),
+        signature,
+        (&fixed_own, fixed_args, &type_packs),
+        &[],
+        diagnostics,
+    );
+    if diagnostics.has_errors() {
+        return;
+    }
+    let packs = PackTypes::new(&signature.generics, &type_packs);
+    let mut body_reports = Diagnostics::new();
+    let left_out = check_branches(program, check.callee, &map, &packs, &mut body_reports);
+    let judged =
+        |key| !(left_out.iter()).any(|&branch| program.body_tree.contains_term(branch, key));
+    instance_key_types(
+        program,
+        check.callee,
+        judged,
+        |ty| packs.project(ty, &map).ok(),
+        true,
+        &mut body_reports,
+    );
+    for mut body_report in body_reports.as_slice().iter().cloned() {
+        if body_report.primary != check.at {
+            let body_at = body_report.primary;
+            body_report.primary = check.at;
+            if !body_report
+                .related
                 .iter()
-                .map(|&slot| &signature.generics[slot])
-                .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-                .map(|generic| generic.at)
-                .collect();
-            let fixed_args = &check.arguments[..fixed_own.len().min(check.arguments.len())];
-            let (map, type_packs) =
-                split_generic_arguments(&signature.generics, &slots, &check.arguments);
-            let mut report = Diagnostics::new();
-            call_keys(
-                program,
-                (check.at, &callee.name),
-                signature,
-                (&fixed_own, fixed_args, &type_packs),
-                &[],
-                &mut report,
-            );
-            if let Some(first) = report.as_slice().first() {
-                if !diagnostics.as_slice().contains(first) {
-                    diagnostics.emit(first.clone());
-                }
-                continue;
+                .any(|label| label.location == body_at)
+            {
+                body_report = body_report.with_related(body_at, "the instance's body rejects here");
             }
-            let packs = PackTypes::new(&signature.generics, &type_packs);
-            let mut body_reports = Diagnostics::new();
-            let left_out = check_branches(program, check.callee, &map, &packs, &mut body_reports);
-            let judged = |key| {
-                !(left_out.iter()).any(|&branch| program.body_tree.contains_term(branch, key))
-            };
-            instance_key_types(
-                program,
-                check.callee,
-                judged,
-                |ty| packs.project(ty, &map).ok(),
-                true,
-                &mut body_reports,
-            );
-            for mut body_report in body_reports.as_slice().iter().cloned() {
-                if body_report.primary != check.at {
-                    let body_at = body_report.primary;
-                    body_report.primary = check.at;
-                    if !body_report
-                        .related
-                        .iter()
-                        .any(|label| label.location == body_at)
-                    {
-                        body_report =
-                            body_report.with_related(body_at, "the instance's body rejects here");
-                    }
-                }
-                if !diagnostics.as_slice().iter().any(|existing| {
-                    existing.code == body_report.code && existing.primary == check.at
-                }) {
-                    diagnostics.emit(body_report);
-                }
-            }
+        }
+        if !diagnostics
+            .as_slice()
+            .iter()
+            .any(|existing| existing.code == body_report.code && existing.primary == check.at)
+        {
+            diagnostics.emit(body_report);
         }
     }
 }
+
+const KEY_ARGUMENT: &str = "argument with this key";
 
 /// Checks a generic struct construction whose type arguments were inferred
 /// (such as `Keyed(keys: [1.0])`). Returns `true` when the constructed type
@@ -916,10 +1316,22 @@ pub(crate) fn check_struct_application(
     program: &Program,
     ty: &Type,
     at: Location,
+    graph: Option<(&StructType, &[crate::hir::Argument])>,
     diagnostics: &mut Diagnostics,
 ) -> bool {
     if let Some(fault) = struct_key_fault(program, ty) {
-        diagnostics.emit(fault.report(at, &format!("`{ty}`"), None));
+        let mut report = fault.report(at, &format!("`{ty}`"), None);
+        // ERR-9: a graph literal may settle after the constructor. Match
+        // the outer field by slot even when named inputs are reordered.
+        if let Some((structure, arguments)) = graph
+            && let KeyFault::Invalid { path, .. } = &fault
+            && let Some(field) = path.first()
+            && let Some(slot) = structure.members.iter().position(|m| &m.name == field)
+            && let Some(input) = arguments.iter().find(|arg| arg.parameter == Some(slot))
+        {
+            report = report.with_related(input.value.at, KEY_ARGUMENT);
+        }
+        diagnostics.emit(report);
         return false;
     }
     names_a_parameter(ty)
@@ -949,7 +1361,7 @@ pub(crate) fn check_inferred_key(
 /// type packs are resolved.
 pub(crate) fn call_keys(
     program: &Program,
-    (at, callee): (Location, &str),
+    (at, callee, graph): (Location, &str, bool),
     signature: &Signature,
     (own, given, type_packs): (&[Location], &[Argument], &[crate::hir::TypePackArgument]),
     arguments: &[crate::hir::Argument],
@@ -963,9 +1375,29 @@ pub(crate) fn call_keys(
     let what = format!("this call of `{callee}`");
     for (slot, parameter) in signature.parameters.iter().enumerate() {
         if let Some(fault) = signature_key_fault(program, &parameter.ty, own, (&map, &packs)) {
+            // ERR-9: a local collection already had its key checked where
+            // it was declared or inferred. Passing it unchanged does not
+            // form another key. Literals and new specializations still do.
+            if matches!(parameter.ty, Type::Set(_) | Type::Dict { .. })
+                && arguments.iter().any(|input| {
+                    input.parameter == Some(slot)
+                        && input.value.named_local().is_some()
+                        && input.value.ty == project_type(&parameter.ty, &map, &packs)
+                })
+            {
+                continue;
+            }
             if !fault.reported_in_argument(slot, arguments, diagnostics) {
                 let place = format!("its parameter `{}`", parameter.name);
-                diagnostics.emit(fault.report(at, &what, Some(&place)));
+                let mut report = fault.report(at, &what, Some(&place));
+                // GEN-7, ERR-9: the literal may settle after this call.
+                // Keep the call site and identify just the failing input.
+                if graph
+                    && let Some(input) = arguments.iter().find(|arg| arg.parameter == Some(slot))
+                {
+                    report = report.with_related(input.value.at, KEY_ARGUMENT);
+                }
+                diagnostics.emit(report);
             }
             return;
         }
@@ -977,21 +1409,25 @@ pub(crate) fn call_keys(
     }
 }
 
-/// ERR-9, GEN-7: an instance's call check can find a key fault that the
-/// source reading already reported inside that call.
+/// ERR-9, GEN-7: calls and constructors can report the same key fault as
+/// a literal in the offending argument, in either order.
 pub(crate) fn call_key_already_reported(report: &Diagnostic, diagnostics: &Diagnostics) -> bool {
     if !matches!(
         report.code.as_str(),
         codes::KEY_UNSTABLE | codes::NULLABLE_KEY
-    ) || !report.message.starts_with("this call of ")
-    {
+    ) {
         return false;
     }
+    let at = match report.related.iter().find(|r| r.message == KEY_ARGUMENT) {
+        Some(input) => input.location,
+        None if report.message.starts_with("this call of ") => report.primary,
+        None => return false,
+    };
     diagnostics.as_slice().iter().any(|previous| {
         previous.code == report.code
-            && previous.primary.file == report.primary.file
-            && report.primary.span.start <= previous.primary.span.start
-            && previous.primary.span.end <= report.primary.span.end
+            && previous.primary.file == at.file
+            && at.span.start <= previous.primary.span.start
+            && previous.primary.span.end <= at.span.end
             && report
                 .message
                 .strip_suffix(&previous.message)
@@ -1135,7 +1571,8 @@ pub(crate) fn written_keys(
         {
             continue;
         }
-        if let Some(projected) = project(&input.ty)
+        // TYPE-25.7: substitution must see that this is a key position.
+        if let Some(Type::Set(projected)) = project(&Type::Set(Box::new(input.ty.clone())))
             && reject_key(
                 program,
                 (Some(&input.ty), &projected),
@@ -1258,7 +1695,7 @@ impl KeyFault {
         };
         let (code, rule) = problem.code();
         error(
-            Category::Type,
+            problem.category(),
             code,
             at,
             format!("{what} makes {place} a `{holder}`: {detail}"),
@@ -1280,6 +1717,7 @@ fn parts(ty: &Type) -> Vec<&Type> {
         Type::List { element, .. }
         | Type::Set(element)
         | Type::Nullable(element)
+        | Type::Keyed(element, _)
         | Type::StripNull(element)
         | Type::Expansion {
             pattern: element, ..
@@ -1509,7 +1947,11 @@ impl KeyWalk {
     ) -> Option<KeyFault> {
         match declared {
             Type::Set(key) | Type::Dict { key, .. } if depends_on_own(key, own) => {
-                let projected = project_type(key, map, packs);
+                // A bare T here is a key, even when its other uses are plain.
+                let Type::Set(projected) = project_type(&Type::Set(key.clone()), map, packs) else {
+                    return Some(KeyFault::Limit);
+                };
+                let projected = *projected;
                 match KeyProblem::of(program, Some(key), &projected) {
                     Err(_) => return Some(KeyFault::Limit),
                     Ok(Some(problem)) => {

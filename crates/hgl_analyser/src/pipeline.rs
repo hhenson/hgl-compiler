@@ -18,8 +18,8 @@ use hgl_source::Span;
 use crate::ParsedFile;
 use crate::{
     Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
-    forms, imports, key_types, laws, open_calls, phases, pools, read, resolve, selections,
-    services, signatures, store_keys, test_candidates, values, warnings,
+    forms, imports, laws, open_calls, phases, pools, read, resolve, selections, services,
+    signatures, store_keys, test_candidates, values, warnings,
 };
 
 /// Analyses a program: every file of every module it is made of.
@@ -323,7 +323,6 @@ fn analyse_store(
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let (store_key_uses, headers) = values::check(&mut program, diagnostics, reports);
-    key_types::check_instantiations(&program, values::check_branch_keys, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
     program.dispatch_tables = values::dispatch::check(&program, diagnostics);
     warnings::check(&program, store, diagnostics);

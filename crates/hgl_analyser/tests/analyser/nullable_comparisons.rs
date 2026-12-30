@@ -331,6 +331,7 @@ fn a_test_against_null_asks_for_no_part_equality() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     let limits = hgl_analyser::CallableLimits {
         size: 200_000,
+        total: 2_000_000,
         depth: 512,
         growth: 64,
     };
@@ -3424,8 +3425,8 @@ fn a_written_collection_beside_a_nullable_is_read_as_its_payload() {
     let checked = module(concat!(
         "const fn left(xs: list<i64>?) -> bool => xs == [] || xs != [1, 2]\n",
         "const fn right(xs: list<i64>?) -> bool => [] == xs || [1, 2] != xs\n",
-        "const fn members(xs: set<i64>?) -> bool => xs == [] || [1] == xs\n",
-        "const fn entries(xs: dict<str, i64>?) -> bool => xs == [] || [\"a\": 1] == xs\n",
+        "const fn members(xs: set<i64>?) -> bool => xs == {,} || {1,} == xs\n",
+        "const fn entries(xs: dict<str, i64>?) -> bool => xs == {:} || {\"a\": 1} == xs\n",
         "const fn other(x: i64?) -> bool => x == []\n",
     ));
     assert_eq!(

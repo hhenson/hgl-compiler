@@ -129,13 +129,12 @@ impl Emitter<'_> {
         limit: CallableLimit,
     ) -> String {
         let name = &self.program.modules[module].declarations[declaration].name;
+        let limits = self.instances.callable_limits();
         let (reason, count) = match limit {
-            CallableLimit::Size => (&reasons::CALLABLE_SIZE_LIMIT, crate::CALLABLE_LIMITS.size),
-            CallableLimit::Depth => (&reasons::CALLABLE_DEPTH_LIMIT, crate::CALLABLE_LIMITS.depth),
-            CallableLimit::Growth => (
-                &reasons::CALLABLE_GROWTH_LIMIT,
-                crate::CALLABLE_LIMITS.growth,
-            ),
+            CallableLimit::Total => (&reasons::CALLABLE_TOTAL_LIMIT, limits.total),
+            CallableLimit::Size => (&reasons::CALLABLE_SIZE_LIMIT, limits.size),
+            CallableLimit::Depth => (&reasons::CALLABLE_DEPTH_LIMIT, limits.depth),
+            CallableLimit::Growth => (&reasons::CALLABLE_GROWTH_LIMIT, limits.growth),
         };
         self.missing_reason(at, reasons::with(reason, &[name, &count]))
     }
@@ -298,6 +297,7 @@ impl Emitter<'_> {
         if call.assigns && !statement {
             return self.missing_reason(at, &reasons::ASSIGNING_CALL_EXPRESSION);
         }
+        let mut borrowed = self.borrowed_arguments(scope, call);
         let mut copied = vec![false; call.arguments.len()];
         let mut written = Vec::new();
         let bound = call
@@ -305,6 +305,12 @@ impl Emitter<'_> {
             .as_ref()
             .map_or(call.arguments.len(), |stop| stop.0);
         for (argument, copied) in call.arguments[..bound].iter().zip(&mut copied) {
+            if let Some(samples) = borrowed.remove(&argument.parameter) {
+                scope.read = true;
+                scope.acted = true;
+                written.push(Held::new(samples, "auto"));
+                continue;
+            }
             *copied = self.copies_place(argument);
             match self.argument(scope, argument, *copied, at) {
                 Some(given) => written.push(given),
@@ -463,11 +469,27 @@ impl Emitter<'_> {
             Source::Default(_) => value.at,
             _ => at,
         };
+        // TYPE-3, TYPE-6, TYPE-14: widen to the parameter's recursive
+        // nullable before passing it through C++'s argument binding.
+        let (text, adapted_ty) = if let Some(target) = &argument.fits {
+            let is_null = matches!(argument.literal, Some(hgl_lower::simple::Simple::Null));
+            self.adapt_recursive_nullable(target, &value.ty, is_null, at, text)?
+        } else {
+            (text, None)
+        };
         // A copy names the type of what it reads first, and then its own.
         if argument.pass == Pass::Copy {
             self.held_type(&value.ty, at)?;
         }
-        let ty = self.held_type(&argument.held, at)?;
+        // FN-12: when sequencing a forwarded list, retain its actual
+        // representation (owned list or immutable window view).
+        let forwarded_list =
+            argument.pass == Pass::Refer && scope.window_list(value) && argument.held == value.ty;
+        let ty = match adapted_ty {
+            Some(ty) => ty,
+            None if forwarded_list => "auto".to_string(),
+            None => self.held_type(&argument.held, at)?,
+        };
         let text = match argument.pass {
             Pass::Entries => from_entries(&ty, &text),
             Pass::Copy => format!("{ty}({text})"),
@@ -689,7 +711,9 @@ fn abstract_field(program: &Program, place: &Expr) -> bool {
                 if inherited(program, *module, *declaration))
                 || abstract_field(program, base)
         }
-        ExprKind::Index { base, .. } => abstract_field(program, base),
+        ExprKind::Index { base, .. } | ExprKind::NullRead { value: base, .. } => {
+            abstract_field(program, base)
+        }
         _ => false,
     }
 }

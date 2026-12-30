@@ -45,6 +45,8 @@ mod tests {
             let (driver, default) = (target.driver(), Target::default().driver());
             let (limits, expected) = (driver.callable_limits(), default.callable_limits());
             assert_eq!(limits.size, expected.size);
+            assert_eq!(limits.total, 2_000_000);
+            assert_eq!(limits.total, expected.total);
             assert_eq!(limits.depth, expected.depth);
             assert_eq!(limits.growth, expected.growth);
             assert_eq!(driver.returning_passes(), default.returning_passes());

@@ -1,9 +1,9 @@
 module demo.dictionary_loops
 # EXPR-17, CTRL-12, CTRL-17: a loop that assigns its dictionary reads a snapshot
 const fn replaced() -> i64 {
-    var book: dict<i64, i64> = [0: 10, 1: 20]
+    var book: dict<i64, i64> = {0: 10, 1: 20}
     let seen = [for k, v in book: {
-        book = [2: 30]
+        book = {2: 30}
         v
     }]
     var total = 0
@@ -17,5 +17,5 @@ const fn read_only(book: dict<i64, i64>) -> i64 {
 }
 test snapshot_and_in_place {
     assert replaced() == 30
-    assert read_only([0: 10, 1: 20]) == 30
+    assert read_only({0: 10, 1: 20}) == 30
 }

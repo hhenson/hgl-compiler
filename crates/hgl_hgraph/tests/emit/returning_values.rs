@@ -222,12 +222,12 @@ const fn f(flag: bool) -> i64 => S(b: 1).b + (if flag { return 10 } else { 2 })"
         (
             "a set of `any` (TYPE-1)",
             "const fn f(x: any, flag: bool) -> tuple<set<any>, i64> =>
-    ([x], if flag { return ([], 10) } else { 2 })",
+    ({x,}, if flag { return ({,}, 10) } else { 2 })",
         ),
         (
             "a dictionary keyed by `any` (TYPE-1)",
             "const fn f(x: any, flag: bool) -> tuple<dict<any, i64>, i64> =>
-    ([x: 1], if flag { return ([], 10) } else { 2 })",
+    ({x: 1}, if flag { return ({:}, 10) } else { 2 })",
         ),
         (
             "an `==` the program declares (OPS-2)",
@@ -408,4 +408,85 @@ fn checked(r: result<i64, error>, x: i64?) -> i64 {
     ] {
         assert_eq!(text.matches(operation).count(), 1, "{operation} in {text}");
     }
+}
+
+/// CTRL-10 (#2290): an `if` with no `else` gives null where its condition does
+/// not hold, also at the end of a chain, inside an arm and at a block's end.
+#[test]
+fn a_value_with_a_path_that_gives_none_is_null_there() {
+    for (name, function) in [
+        (
+            "a chain",
+            "const fn f(tier: i64) -> i64? {
+    if tier == 1 { 10 } else if tier == 2 { 20 }
+}",
+        ),
+        (
+            "a chain in a binding",
+            "const fn f(tier: i64) -> i64? {
+    let x: i64? = if tier == 1 { 10 } else if tier == 2 { 20 }
+    return x
+}",
+        ),
+        (
+            "an inner `if`",
+            "const fn f(open: bool, low: bool) -> i64? {
+    if open { if low { 10 } } else { 20 }
+}",
+        ),
+        (
+            "a block's end",
+            "const fn f(open: bool) -> i64? {
+    return ({
+        let x = 10
+        if open { x }
+    })
+}",
+        ),
+        (
+            "a node",
+            "fn f(tier: i64) -> bool {
+    when {
+        let x: i64? = if tier == 1 { 10 } else if tier == 2 { 20 }
+        return x == null
+    }
+}",
+        ),
+    ] {
+        let source = format!("module m\n{function}\n");
+        // `module` fails where anything is reported.
+        let text = super::module(&source);
+        assert!(text.contains("return ::std::nullopt;"), "{name}: {text}");
+    }
+}
+
+/// EXPR-2, CTRL-10 (#2290): the chain of the fixture whose conditions run
+/// statements is written in one lambda, null after the last condition.
+#[test]
+fn a_chain_whose_conditions_run_statements_is_null_after_the_last() {
+    let emitted = super::emit_with(
+        &[(
+            "demo.returning_values.hgl",
+            include_str!("../../../hgl_cli/tests/hgraph/fixtures/values/demo.returning_values.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, [""; 0]);
+    let text: String = emitted
+        .output
+        .files
+        .iter()
+        .filter(|file| file.path.starts_with("modules/") && file.path.ends_with(".cpp"))
+        .map(|file| file.text.as_str())
+        .collect();
+    let (_, body) = text
+        .split_once("[[maybe_unused]] ::hgraph::Bool first_hgl, [[maybe_unused]] ::hgraph::Bool second_hgl)\n{")
+        .unwrap_or_else(|| panic!("no `conditions`: {text}"));
+    let (body, _) = body.split_once("\n}\n").expect("its end");
+    let at = |part: &str| {
+        assert_eq!(body.matches(part).count(), 1, "{part}: {body}");
+        body.find(part).unwrap()
+    };
+    assert!(at("return first_hgl;") < at("return second_hgl;"));
+    assert!(at("return second_hgl;") < at("return ::std::nullopt;"));
 }

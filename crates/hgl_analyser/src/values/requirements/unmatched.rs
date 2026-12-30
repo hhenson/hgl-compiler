@@ -388,12 +388,9 @@ fn unused(
             uses.filter(|(of, _)| *of == operator).count()
         })
     };
-    let mut report = |call: &SourceUse,
-                      operator: OperatorRef,
-                      instead: Option<&String>,
-                      other_options| {
+    let report = |call: &SourceUse, operator: OperatorRef| {
         let name = &program.modules[operator.module].declarations[operator.declaration].name;
-        let mut found = warning(
+        warning(
             Category::Constraint,
             codes::REQUIRES_UNUSED,
             call.at(),
@@ -402,22 +399,7 @@ fn unused(
                 declaration.name
             ),
             "GEN-16i",
-        );
-        found = match instead {
-            Some(write) => found.with_note(format!(
-                "a candidate of an operator that the body calls asks for it: write \
-                 `requires {write}` in its place, which states that call"
-            )),
-            None if other_options => found.with_note(
-                "another requirement covers this use with the options it supplies: leave this one out",
-            ),
-            None => found.with_note(
-                "a function that the body calls states what it uses itself: leave this out, or \
-                 write `@suppress_warning(\"requires.unused\")` before a declaration that only \
-                 tests a type",
-            ),
-        };
-        warnings.push(found);
+        )
     };
     let mut calls = Vec::new();
     required_calls(condition, &mut calls);
@@ -432,7 +414,21 @@ fn unused(
         }
         let instead = recorded.and_then(|found| found.asked.get(&index));
         let other_options = recorded.is_some_and(|found| found.other_options.contains(&index));
-        report(call, operator, instead, other_options);
+        let found = report(call, operator);
+        warnings.push(match instead {
+            Some(write) => found.with_note(format!(
+                "a candidate of an operator that the body calls asks for it: write \
+                 `requires {write}` in its place, which states that call"
+            )),
+            None if other_options => found.with_note(
+                "another requirement covers this use with the options it supplies: leave this one out",
+            ),
+            None => found.with_note(
+                "a function that the body calls states what it uses itself: leave this out, or \
+                 write `@suppress_warning(\"requires.unused\")` before a declaration that only \
+                 tests a type",
+            ),
+        });
     }
     // One in an `each` states a use for each type: it is reported only
     // where the text has no use of its operator at all.
@@ -452,7 +448,9 @@ fn unused(
             if let Some(operator) = named_operator(program, call)
                 && written_uses(program, declaration, operator) == 0
             {
-                report(call, operator, None, false);
+                // A candidate can rely on this requirement for a member or
+                // the whole pack. A quantified replacement needs #723.
+                warnings.push(report(call, operator));
             }
         }
     }

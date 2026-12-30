@@ -119,6 +119,8 @@ hgraph: partial
   (CTRL-2, FN-20, TIME-10, #2053, #2089). So does one whose `modified` selector
   names an input a hook can passivate, or stands after another condition: a
   passive publication is no wake, and the condition could fail (END-5, #2852).
+  The check still applies when one part keeps a struct, tuple or fixed list
+  valid while another vacant part changes size (END-7, #2917).
 - A struct, a tuple or a list of them with no valid part has no value (END-7),
   though hgraph reports one as modified, or as held before, once a write reached
   it. Resizing a list in it, clearing it, or a switch from it to another with no
@@ -126,6 +128,9 @@ hgraph: partial
 - Growth from a published empty list to vacant positions delivers the loss
   after a skipped evaluation. Growth of an unpublished list in a struct
   remains quiet (END-7, ERR-8, #2982).
+- An unrelated captured failure leaves an empty designation or a switch
+  away from a target publishing for the first time quiet (TIME-10, ERR-8,
+  #4360). Tests: `demo.wake_guard`.
 - Left: Reports a handler guard that needs preceding statements, validity checks of
   unsupported endpoint forms, and `modified([])` combined with another modified
   selector.
@@ -225,6 +230,8 @@ analyser: partial
 
 - For list deltas after invalidation, removals preserve the sizes of children known to be unset, even when they have slots. Writes through dictionary keys preserve sibling list sizes, and a reduction that empties the list on every branch gives it a value (TYPE-16e, TYPE-16h).
 - A nonempty fixed list with no valid position is itself unset, so removing it from its parent list preserves the sizes it holds (TIME-9, TYPE-16h).
+- The declared type determines whether a nullable input, child or homogeneous pack entry can pass on (GEN-7q.5, FN-19). An instance supplies list sizes and element types for comparison with the destination and settles which tuple positions overlap (TYPE-10, GEN-10, EXPR-7). An atomic result takes a whole list even when the element type is generic (TYPE-9).
+- A checked endpoint can pass on to a nullable result. A typed binding reads a whole value (ERR-14). A conditional delta entry supplies its part when every arm reaching the write supplies it (CTRL-10, TYPE-16).
 - A write that every path of its handler reaches through `invalidate(out)`, and that shows it gives a value, is `out.write_after_invalidate` (END-4): a complete value, a designation, a compound assignment, or a delta written out that gives one. A held delta and an input passed on are left to the run. After `invalidate(out.b)` the same holds of `b` alone, in a write of it, of a part of it or of what holds it. A whole list that grows, `out = [7]` after `invalidate(out[0])`, is left to the run, as its type does not always have the position
 - `inject out` needs a result, including in a native contract, and is of the result's type
 - `out` is read in a `when` and in `stop`, not in a `state`'s or a `cache`'s initialiser, and written only in a `when`, and a `return` with a value stands in neither `start` nor `stop` (`out.lifecycle`)
@@ -271,11 +278,12 @@ hgraph: partial
   them), a `ref` result, a result with fewer than two potential writes counted across the
   selected `when` handlers, and one whose `when` conditions or bodies use `out` other than
   through `valid`, `all_valid`, `last_modified` and
-  `invalidate`, such as a whole dictionary read. The count is static, the most writes
-  along one path through the handlers: mutually exclusive handlers add their writes where a
-  path continues from one to the next, `invalidate(out)` counts as one, and a `return`
-  ends its path, so two handlers that each only return count one. A read in `stop` changes
-  neither.
+  `invalidate`, such as a whole dictionary read. The count is the static maximum
+  along one evaluation path. Runtime condition conjuncts count in short-circuit
+  order before the body. Actions already taken still count along paths that
+  continue into later handlers after a conjunct fails. `invalidate(out)` counts
+  as one action, and a `return` ends its path, so two handlers that each only
+  return count one. A read in `stop` affects neither the count nor eligibility.
 - A key removed and set again in one evaluation starts a new entry on either path: a
   direct write clears what hgraph kept of the old one, at every depth, before the
   delta applies.
@@ -359,6 +367,7 @@ analyser: partial
 - Lowering keeps the source of a graph call, joins temporal alternatives per part, and checks the parts supplied to lifted calls. A live index or a negative offset into a growing list can select or replace any position (TIME-9a.1, GEN-21a, #3868).
 - In `examples.shape_held`, `moved_end` can select either struct, so the cast requires `struct.unknown` at graph construction. In `fixed_end`, the same offset selects the square alone, so the cast to a round gives null and the expected trace is `[0.0]`. The declared list type decides this even when the supplied list has a fixed size.
 - On hgraph a connection declared as a plain abstract struct keeps what it was given through graph calls, bindings, parts and a selection, and a node has the declared fields. A test, a cast or a lifted call that the graph cannot answer fails with `struct.unknown` as it is built (`<hglrt/given.h>`, #3967). A rebound field leaves the struct, and a part that stands for none does not count (TIME-9a.1). What a graph knows of a connection goes with it into a parent's type, a part and a branch. Tests: `fixtures/struct_connections`.
+- Hgraph checks the selected child's validity before reading its size or keys, testing membership, or iterating it (TIME-1, ERR-14, TIME-9a.3). Forwarding the child still publishes only its delta (TIME-7). Tests: `given.checked_children` (#4263).
 - Left on hgraph: `moved` and `moved_end`, whose writes the target does not have for any type (#4054), and the forms of #4055, each reported. On hgl-rust, the rest of it (below).
 - `modified` and `delta_value` of `out` or a place in it, and `removed_value` of a window that is one, are `out.tick_read` in a `when`'s condition, its body and `stop`, and that code alone (END-3). Of a `ref` result only `modified` is: the others are `ref.read` (FN-16). In `start` each is the lifecycle error alone, as one of an input is
 - Left: a child of `out` as an endpoint, `valid(out.bid)`, which the specification proposes (EXPR-18)
@@ -562,7 +571,9 @@ analyser: done
   payload that names a generic parameter, in a constant too (`list<i64, N>`),
   has the type each instance gives it, and a conflict only an instance has is
   told at the call outside every generic body that led to it (GEN-7p). The
-  conditions of `expect` lines are read as the body is (FN-20).
+  conditions of `expect` lines are read as the body is (FN-20). The check
+  includes anonymous functions, including those in an application's
+  `run` or `eval` arguments (FN-14, RUN-1).
 - The run's own key `"run.output"` rejects with `store.reserved_key` where the
   text fixes it, at the call that fixes it (GEN-7); keys that can differ
   between calls of a cycle or are computed in composition are left to the

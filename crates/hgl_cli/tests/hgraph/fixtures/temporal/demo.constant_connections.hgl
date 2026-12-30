@@ -50,9 +50,9 @@ test a_struct {
 }
 
 fn whole_pair() -> atomic<tuple<i64, str>> => (1, "a")
-fn book() -> dict<str, Quote> => ["a": Quote(bid: 1.0, ask: 2.0)]
+fn book() -> dict<str, Quote> => {"a": Quote(bid: 1.0, ask: 2.0)}
 
 test other_forms {
     assert eval whole_pair() == [(1, "a")]
-    assert eval book() == [["a": Quote(bid: 1.0, ask: 2.0)]]
+    assert eval book() == [{"a": Quote(bid: 1.0, ask: 2.0)}]
 }

@@ -25,7 +25,7 @@ fn a_nullable_dictionary_value_runs_on_the_sdk() {
             "fn pass_plain(a: dict<str, i64>) -> dict<str, i64> => a\n",
             "\n",
             "test dict_of_nullable {\n",
-            "    assert eval pass_dict(a: [[\"x\": 1, \"y\": null]]) == [[\"x\": 1, \"y\": null]]\n",
+            "    assert eval pass_dict(a: [{\"x\": 1, \"y\": null}]) == [{\"x\": 1, \"y\": null}]\n",
             "}\n",
             "\n",
             "test list_of_nullable {\n",
@@ -33,7 +33,7 @@ fn a_nullable_dictionary_value_runs_on_the_sdk() {
             "}\n",
             "\n",
             "test dict_of_plain {\n",
-            "    assert eval pass_plain(a: [[\"x\": 1]]) == [[\"x\": 1]]\n",
+            "    assert eval pass_plain(a: [{\"x\": 1}]) == [{\"x\": 1}]\n",
             "}\n",
         ),
     );

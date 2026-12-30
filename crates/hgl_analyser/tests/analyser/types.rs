@@ -242,11 +242,11 @@ fn types_are_read_wherever_they_are_written() {
         "struct Box<T> { value: T }\n",
         "fn node<T>(value: T) -> i64 requires T in {i64, f64} {\n",
         "    state held: list<i64, 4> = [0, 0, 0, 0]\n",
-        "    cache seen: set<str> = []\n",
+        "    cache seen: set<str> = {,}\n",
         "    when {\n",
         "        let boxed: Box<i64> = Box<i64>(value: 1)\n",
         "        var total: i64\n",
-        "        let change = delta<set<i64>>(added: [])\n",
+        "        let change = delta<set<i64>>(added: {,})\n",
         "        let adder = fn(x: i64) -> i64 => x + 1\n",
         "        return 0\n",
         "    }\n",
@@ -1271,7 +1271,7 @@ fn any_parameter_but_a_pack_may_have_a_default() {
 #[test]
 fn a_value_functions_signature_is_of_ordinary_values() {
     let checked = module(concat!(
-        "const fn good(a: list<f64?>, b: dict<str, f64>, c: tuple<i64, str>?, rest: ...f64) -> set<str> => []\n",
+        "const fn good(a: list<f64?>, b: dict<str, f64>, c: tuple<i64, str>?, rest: ...f64) -> set<str> => {,}\n",
         "const fn parameters(a: atomic<list<f64>>, b: signal, c: rolling_window<f64, 5>, d: atomic<i64>) -> i64 => 1\n",
         "const fn nested(a: list<signal>, rest: ...atomic<list<f64>>) -> i64 => 1\n",
         "const fn gives() -> signal => make()\n",
@@ -1471,11 +1471,11 @@ fn an_unknown_type_is_reported_once_and_its_surroundings_are_checked() {
 #[test]
 fn unstable_float_keys_and_set_elements_are_rejected() {
     let plain = module(concat!(
-        "const items: set<f64> = [1.0]\n",
-        "const numbers: dict<f64, i64> = [1.0: 7]\n",
-        "const ok_items: set<i64> = [1]\n",
-        "const ok_numbers: dict<i64, i64> = [1: 7]\n",
-        "const ok_values: dict<str, f64> = [\"x\": 1.0]\n",
+        "const items: set<f64> = {1.0,}\n",
+        "const numbers: dict<f64, i64> = {1.0: 7}\n",
+        "const ok_items: set<i64> = {1,}\n",
+        "const ok_numbers: dict<i64, i64> = {1: 7}\n",
+        "const ok_values: dict<str, f64> = {\"x\": 1.0}\n",
     ));
     assert_eq!(
         plain.summary(),
@@ -1487,10 +1487,10 @@ fn unstable_float_keys_and_set_elements_are_rejected() {
 
     let key_types = module(concat!(
         "struct Quote { price: f64 }\n",
-        "const direct: set<f64> = [1.0]\n",
-        "const nested: dict<tuple<str, f64>, i64> = [(\"x\", 1.0): 3]\n",
-        "const structured: set<Quote> = [Quote(price: 1.0)]\n",
-        "const signed_zero: dict<f64, i64> = [0.0: 1]\n",
+        "const direct: set<f64> = {1.0,}\n",
+        "const nested: dict<tuple<str, f64>, i64> = {(\"x\", 1.0): 3}\n",
+        "const structured: set<Quote> = {Quote(price: 1.0),}\n",
+        "const signed_zero: dict<f64, i64> = {0.0: 1}\n",
         "const fn read_signed_zero() -> i64 => signed_zero[0.0]\n",
         "const fn read_ok_int(d: dict<i64, i64>) -> i64 => d[0]\n",
         "const fn read_ok_str(d: dict<str, i64>) -> i64 => d[\"a\"]\n",
@@ -1646,9 +1646,9 @@ fn generic_and_inferred_unstable_float_keys_are_rejected() {
         "struct Keyed<K> { keys: set<K> }\n",
         "struct BoxedKey<K> { v: K\n keys: set<K> }\n",
         "struct Wrapper<T> { inner: Keyed<T> }\n",
-        "const fn make_set<T>(x: T) -> set<T> => [x]\n",
+        "const fn make_set<T>(x: T) -> set<T> => {x,}\n",
         "const fn hold<T>(x: T) -> i64 {\n",
-        "    let s: set<T> = [x]\n",
+        "    let s: set<T> = {x,}\n",
         "    return 1\n",
         "}\n",
         "const fn outer<U>(y: U) -> set<U> => make_set(y)\n",
@@ -1657,7 +1657,7 @@ fn generic_and_inferred_unstable_float_keys_are_rejected() {
         "    return 1\n",
         "}\n",
         "operator wrap_set<T>(x: T) -> set<T>\n",
-        "impl const fn wrap_set<T>(x: T) -> set<T> => [x]\n",
+        "impl const fn wrap_set<T>(x: T) -> set<T> => {x,}\n",
         "fn use_types(\n",
         "    bad_struct: Keyed<f64>,\n",
         "    bad_wrap: Wrapper<Quote>,\n",
@@ -1670,7 +1670,7 @@ fn generic_and_inferred_unstable_float_keys_are_rejected() {
         "    let c = outer(1.0)\n",
         "    let d = make_inferred(1.0)\n",
         "    let e = wrap_set(1.0)\n",
-        "    let f = BoxedKey(v: 1.0, keys: [])\n",
+        "    let f = BoxedKey(v: 1.0, keys: {,})\n",
         "    let g = {1.0,}\n",
         "    let h = {1.0: 7}\n",
         "    let ok_a = make_set(1)\n",
@@ -1678,7 +1678,7 @@ fn generic_and_inferred_unstable_float_keys_are_rejected() {
         "    let ok_c = outer(1)\n",
         "    let ok_d = make_inferred(1)\n",
         "    let ok_e = wrap_set(1)\n",
-        "    let ok_f = BoxedKey(v: 1, keys: [])\n",
+        "    let ok_f = BoxedKey(v: 1, keys: {,})\n",
         "    let ok_g = {1,}\n",
         "    let ok_h = {1: 7}\n",
         "    return 0\n",
@@ -1719,16 +1719,16 @@ fn indexed_pack_member_keys_and_instantiate_specializations_are_checked() {
         "fn bad_pick_dict(x: PickDict<0, f64, i64>) {}\n",
         "fn ok_pick(x: Pick<1, f64, i64>) {}\n",
         "const fn ctor_pick() -> i64 {\n",
-        "    let bad = Pick<0, f64, i64>(keys: [1.0])\n",
-        "    let good = Pick<1, f64, i64>(keys: [1])\n",
+        "    let bad = Pick<0, f64, i64>(keys: {1.0,})\n",
+        "    let good = Pick<1, f64, i64>(keys: {1,})\n",
         "    return 0\n",
         "}\n",
         "const fn body_app<T>() -> i64 {\n",
-        "    let k: Keyed<T> = Keyed(keys: [])\n",
+        "    let k: Keyed<T> = Keyed(keys: {,})\n",
         "    return 1\n",
         "}\n",
         "const fn body_ctor<T>(x: T) -> i64 {\n",
-        "    let k = BoxedKey(v: x, keys: [])\n",
+        "    let k = BoxedKey(v: x, keys: {,})\n",
         "    return 1\n",
         "}\n",
         "const fn body_inferred<T>(x: T) -> i64 {\n",
@@ -1736,7 +1736,7 @@ fn indexed_pack_member_keys_and_instantiate_specializations_are_checked() {
         "    return 1\n",
         "}\n",
         "const fn hold_pack<...Ts>(x: ...Ts) -> i64 {\n",
-        "    let s: set<tuple<...Ts>> = []\n",
+        "    let s: set<tuple<...Ts>> = {,}\n",
         "    return 1\n",
         "}\n",
         "instantiate body_app<f64>\n",
@@ -1804,7 +1804,7 @@ fn an_inferred_or_substituted_key_is_never_nullable() {
         "    let d = one(x)\n",
         "    let e = one<i64?>(x)\n",
         "    let f = within(x)\n",
-        "    let g = Bag<i64?>(items: [])\n",
+        "    let g = Bag<i64?>(items: {,})\n",
         "}\n",
         "const fn given(x: Bag<i64?>) -> i64 => 1\n",
         "fn graph(x: i64?) -> i64 => within(x)\n",
@@ -1900,6 +1900,80 @@ fn client(what: atomic<Deal>) -> f64 => marks(what)
             .iter()
             .all(|warning| warning.message.contains("Deal.terms"))
     );
+}
+
+/// TYPE-1 and TYPE-25: a report at a key that goes by a whole abstract struct
+/// suggests the parts that it can go by. No path leads into a list.
+#[test]
+fn an_unstable_key_suggests_its_parts() {
+    let checked = module(
+        r#"abstract struct Instrument { id: str }
+struct Option : Instrument { strike: f64 }
+struct Leg { what: Instrument?
+ size: i64
+ fee: f64
+ past: list<Instrument> }
+subscribe marks(key: atomic<Instrument>) -> f64
+const fn direct(x: Option) { let s: set<Instrument> = {x,} }
+const fn paired(x: Option) { let s: set<tuple<str, Instrument>> = {("a", x),} }
+const fn leg_of(x: Option) {
+    let s: set<Leg with key {type, .what}> = {Leg(what: x, size: 1, fee: 0.5, past: []),}
+}
+fn client(x: atomic<Option>) -> f64 => marks(x)
+"#,
+    );
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    for (line, key) in [
+        (8, "atomic<Instrument> with key {.id}"),
+        (9, "Instrument with key {.id}"),
+        (10, "tuple<str, Instrument with key {.id}>"),
+        (12, "Leg with key {type, .what.id}"),
+    ] {
+        let at = format!("m.hgl:{line}:");
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|finding| finding.at.starts_with(&at)
+                    && finding.code.ends_with("key.unstable_struct")),
+            "{line}: {}",
+            checked.report
+        );
+        let note = format!("name the parts that the key goes by: `{key}`");
+        assert!(checked.report.contains(&note), "{note}: {}", checked.report);
+    }
+    let rejected: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code == "type/key.unstable")
+        .map(|finding| finding.primary.as_str())
+        .collect();
+    assert_eq!(rejected, ["x"; 4], "{}", checked.report);
+}
+
+/// TYPE-1 and TYPE-25.3: a key that names stable parts neither rejects nor
+/// warns, whatever the struct holds beside them.
+#[test]
+fn stable_parts_of_an_abstract_key_accept_an_unstable_struct() {
+    let checked = module(
+        r#"abstract struct Instrument { id: str }
+struct Option : Instrument { strike: f64 }
+struct Leg { what: Instrument? }
+subscribe marks(key: atomic<Instrument> with key {.id}) -> f64
+const fn sets(x: Option) {
+    let a: set<Instrument with key {.id}> = {x,}
+    let b: set<tuple<str, Instrument with key {.id}>> = {("a", x),}
+    let c: set<Leg with key {.what.id}> = {Leg(what: x),}
+}
+const fn book(x: Option, held: dict<Instrument with key {type, .id}, i64>) -> i64 {
+    let made: dict<Instrument with key {.id}, i64> = {x: 1}
+    return made[x] + held[x]
+}
+fn client(x: atomic<Option>) -> f64 => marks(x)
+"#,
+    );
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// TYPE-1 and GEN-39f: inference can make a generic descendant known in a
@@ -2001,4 +2075,341 @@ fn specialized_member_makes_a_generic_descendant_known() {
 const fn observe(wrapper: Wrapper<f64>) {}
 "#,
     );
+}
+
+/// TYPE-25.3,6,7,10. A key can omit unstable fields, and a loop
+/// receives the underlying struct, including the fields that were omitted.
+#[test]
+fn a_struct_key_selects_fields_and_keeps_the_member_type() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "struct Leg { what: Bond? }\n",
+        "const fn rates(held: set<Bond with key {.id, type}>) -> f64 {\n",
+        "    for bond in held { return bond.rate }\n",
+        "    return 0.0\n",
+        "}\n",
+        "const fn legs(a: Leg, b: Leg) -> set<Leg with key {.what.id}> => {a, b}\n",
+        "const fn book(a: Bond) -> dict<tuple<str, Bond with key {.id}>, i64> => {(\"a\", a): 1}\n",
+    ));
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert!(signature(&checked, "rates").contains("set<Bond with key {type, .id}>"));
+}
+
+/// TYPE-25.3,6,10 and TYPE-14. Invalid selections are diagnosed before
+/// evaluating stability. The key's parts belong to collection identity.
+#[test]
+fn invalid_struct_key_parts_and_distinct_keys() {
+    for (key, code) in [
+        ("str with key {type}", "type/key.form"),
+        ("Bond with key {.id, .id}", "type/key.form"),
+        ("Bond with key {type, type}", "type/key.form"),
+        ("Leg with key {.what, .what.id}", "type/key.form"),
+        ("Bond with key {.id.length}", "type/key.form"),
+        ("Bond with key {.absent}", "name/member.unknown"),
+        ("Leg with key {.what.rate}", "type/key.unstable"),
+        ("Bond? with key {.id}", "type/nullable.key"),
+        ("atomic<Bond> with key {.id}", "type/type.not_ordinary"),
+    ] {
+        let checked = module(&format!(
+            "struct Bond {{ id: str\n rate: f64 }}\nstruct Leg {{ what: Bond? }}\nfn bad(x: set<{key}>) {{}}\n"
+        ));
+        assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+        assert_eq!(
+            checked
+                .findings
+                .iter()
+                .map(|finding| finding.code.as_str())
+                .collect::<Vec<_>>(),
+            [code],
+            "{key}: {}",
+            checked.report
+        );
+    }
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "const fn wrong(x: set<Bond with key {.id}>) -> set<Bond with key {type, .id}> => x\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
+}
+
+/// TYPE-25, EXPR-9. A rate outside the key cannot distinguish constants.
+#[test]
+fn constant_dictionary_keys_use_the_selected_fields() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "const fn book() -> dict<Bond with key {.id}, i64> => {\n",
+        "    Bond(id: \"A\", rate: 1.0): 1, Bond(id: \"A\", rate: 2.0): 2\n",
+        "}\n",
+    ));
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/dict.duplicate_key");
+}
+
+/// TYPE-25.7-8 and GEN-2b. Infer a keyed T from the set and return
+/// the ordinary T. Explicit key parts on T select the same set.
+#[test]
+fn generic_members_lose_parts_only_outside_a_key() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "const fn first<T>(held: set<T>, fallback: T) -> T {\n",
+        "    for item in held { return item }\n",
+        "    return fallback\n",
+        "}\n",
+        "const fn keep<T>(held: set<T with key {.id}>) -> set<T with key {.id}> => held\n",
+        "const fn sample(held: set<Bond with key {.id}>, fallback: Bond) -> Bond {\n",
+        "    let bond: Bond = first(keep(held), fallback)\n",
+        "    return first<Bond with key {.id}>(held, bond)\n",
+        "}\n",
+    ));
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2b.8, TYPE-25.7: an expected list leaves key parts open, but
+/// spelling the type argument without parts fixes a whole-struct key.
+#[test]
+fn expected_values_and_explicit_type_arguments_decide_different_key_facts() {
+    let checked = module(concat!(
+        "struct Share { id: str }\n",
+        "const fn items<T>(held: set<T>) -> list<T> => []\n",
+        "const fn inferred(held: set<Share with key {.id}>) -> list<Share> => items(held)\n",
+        "const fn written(held: set<Share with key {.id}>) -> list<Share> => items<Share>(held)\n",
+    ));
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
+    assert!(
+        checked.findings[0].at.starts_with("m.hgl:5:"),
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-9, TYPE-25.3: reading a rejected local does not report its key
+/// again. A new specialization that creates an invalid key still rejects.
+#[test]
+fn rejected_collection_keys_are_reported_at_their_origin() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "const fn read<T>(held: set<T>) -> i64 => 0\n",
+        "const fn make<T>(bond: T) -> set<T> => {bond,}\n",
+        "const fn sample(bond: Bond) -> i64 {\n",
+        "    let held: set<Bond with key {.rate}> = {bond,}\n",
+        "    let count = read(held)\n",
+        "    let other = make(bond)\n",
+        "    return count\n",
+        "}\n",
+    ));
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+    for (finding, line) in checked.findings.iter().zip([7, 9]) {
+        assert_eq!(finding.code, "type/key.unstable");
+        assert!(
+            finding.at.starts_with(&format!("m.hgl:{line}:")),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// TYPE-25.3,8: an argument must be well formed even when no key
+/// position survives substitution.
+#[test]
+fn selectors_are_checked_before_a_plain_generic_use() {
+    for (ty, code, token) in [
+        ("str with key {type}", "type/key.form", "str"),
+        (
+            "Bond? with key {.missing}",
+            "name/member.unknown",
+            "missing",
+        ),
+        ("Bond with key {.id.length}", "type/key.form", "length"),
+        ("Bond with key {.id, .id}", "type/key.form", ".id"),
+        ("Bond with key {.absent}", "name/member.unknown", "absent"),
+        ("Bond with key {.rate}", "type/key.unstable", ".rate"),
+    ] {
+        let line = format!(
+            "const fn bad() -> {base} => identity<{ty}>({value})",
+            base = ty.split_whitespace().next().unwrap(),
+            value = if ty.starts_with("Bond?") {
+                "null"
+            } else if ty.starts_with("str") {
+                "\"a\""
+            } else {
+                "Bond(id: \"a\", rate: 1.0)"
+            }
+        );
+        let checked = module(&format!(
+            "struct Bond {{ id: str\n rate: f64 }}\nconst fn identity<T>(x: T) -> T => x\n{line}\n"
+        ));
+        assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+        let column = line.rfind(token).unwrap() + 1;
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|finding| finding.code == code && finding.at == format!("m.hgl:5:{column}")),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-2b.8: a key occurrence can follow a plain occurrence in the same
+/// operand. A named result can forward that key to another declaration.
+#[test]
+fn key_positions_follow_the_receiving_binder() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "struct Pair<U> { item: U }\n",
+        "struct Box<T> { value: T\n other: Pair<i64> }\n",
+        "struct Bucket<T> { items: set<T> }\n",
+        "struct Wrapped<T> { bucket: Bucket<T> }\n",
+        "struct Fixed<T> { items: set<T with key {.id}> }\n",
+        "const fn plain(x: Box<Bond with key {.id}>) -> Box<Bond> => x\n",
+        "const fn fixed(x: Fixed<Bond with key {type}>) -> Fixed<Bond> => x\n",
+        "const fn collect<T>(x: tuple<T, set<T>>) -> Bucket<T> => Bucket(items: x[1])\n",
+        "const fn sample(x: tuple<Bond, set<Bond with key {.id}>>) -> Bucket<Bond with key {.id}> {\n",
+        "    let result_box = collect(x)\n",
+        "    return result_box\n",
+        "}\n",
+        "const fn keep(x: Wrapped<Bond with key {.id}>) -> Bucket<Bond with key {.id}> => x.bucket\n",
+    ));
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert!(signature(&checked, "keep").contains("Wrapped<Bond with key {.id}>"));
+}
+
+#[test]
+fn canonical_key_paths_use_specialized_field_order_and_parseable_wrappers() {
+    let checked = module(concat!(
+        "struct Item { z: str\n a: str }\n",
+        "struct Box<T> { item: T }\n",
+        "fn held(x: set<Box<Item> with key {.item.a, .item.z}>) {}\n",
+        "subscribe prices(x: atomic<Item> with key {.z}) -> i64\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (name, suffix) in [
+        ("held", " with key {.item.z, .item.a}>"),
+        ("prices", "> with key {.z}"),
+    ] {
+        let Detail::Callable(signature) = detail(&checked, name) else {
+            panic!()
+        };
+        let ty = &signature.parameters[0].ty;
+        let text = hgl_analyser::canonical::canonical(&checked.program, ty).unwrap();
+        assert!(text.ends_with(suffix), "{text}");
+    }
+    let Detail::Callable(prices) = detail(&checked, "prices") else {
+        panic!()
+    };
+    let Type::Atomic(payload) = &prices.parameters[0].ty else {
+        panic!()
+    };
+    let ty = Type::Nullable(payload.clone());
+    assert_eq!(ty.to_string(), "Item? with key {.z}");
+    assert!(
+        hgl_analyser::canonical::canonical(&checked.program, &ty)
+            .unwrap()
+            .ends_with("Item? with key {.z}")
+    );
+}
+
+#[test]
+fn subscription_parts_belong_to_the_service_and_not_its_clients() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "abstract struct Instrument { id: str }\n",
+        "struct Share : Instrument { size: i64 }\n",
+        "subscribe by_id(x: atomic<Instrument> with key {.id}) -> i64\n",
+        "fn derived(x: atomic<Share>) -> i64 => by_id(x)\n",
+        "subscribe prices(x: atomic<Bond> with key {.id}) -> i64\n",
+        "subscribe actual<T>(x: atomic<T> with key {.id}) -> i64\n",
+        "fn callback(f: fn(x: atomic<Bond>) -> i64, b: atomic<Bond>) -> i64 => f(x: b)\n",
+        "fn passed(b: atomic<Bond>) -> i64 => callback(prices, b)\n",
+        "fn inferred(b: atomic<Bond>) -> i64 => actual(b)\n",
+        "fn wired() -> i64 => prices(Bond(id: \"a\"))\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let checked = module("subscribe bad(x: str with key {type}) -> i64\n");
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/key.form");
+}
+
+#[test]
+fn overridden_key_parts_leave_other_positions_free_to_infer() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "const fn keep<T>(x: set<tuple<T with key {.id}, T>>) -> set<tuple<T with key {.id}, T>> => x\n",
+        "const fn use_both(x: set<tuple<Bond with key {.id}, Bond with key {type}>>) -> i64 {\n",
+        "    let kept = keep(x)\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+#[test]
+fn explicit_parts_do_not_hide_a_nullable_argument() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "struct Bag<T> { items: set<T with key {.id}> }\n",
+        "fn bad(x: Bag<Bond?>) {}\n",
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|f| f.code == "type/nullable.key"),
+        "{}",
+        checked.report
+    );
+}
+
+#[test]
+fn subscription_selector_reports_the_failed_step() {
+    let line = "subscribe prices(x: atomic<Bond> with key {.id.length}) -> i64";
+    let checked = module(&format!("struct Bond {{ id: str }}\n{line}\n"));
+    let column = line.find("length").unwrap() + 1;
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|f| f.code == "type/key.form" && f.at == format!("m.hgl:3:{column}")),
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-25.8, MESH-1: a mesh and a service share this binder rule.
+#[test]
+fn service_and_mesh_calls_erase_parts_unused_by_the_key() {
+    use hgl_analyser::Argument;
+    use hgl_analyser::hir::{ExprKind, walk_statements};
+    for (declared, result) in [
+        ("subscribe seen<K>(x: atomic<K>) -> i64", "i64"),
+        (
+            "mesh seen<K>(x: atomic<K>) -> result<i64, error>",
+            "result<i64, error>",
+        ),
+    ] {
+        let checked = module(&format!(
+            "struct Bond {{ id: str }}\n{declared}\n\
+             fn client(b: atomic<Bond>) -> {result} => seen<Bond with key {{.id}}>(b)\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let mut seen = false;
+        walk_statements(&common::body(&checked, "client").statements, &mut |expr| {
+            if let ExprKind::Call { callee, .. } = &expr.kind
+                && let [Argument::Type(ty)] = callee.generics()
+            {
+                assert_eq!(ty.to_string(), "Bond");
+                seen = true;
+            }
+        });
+        assert!(seen, "{declared}");
+    }
 }

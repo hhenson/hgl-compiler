@@ -18,6 +18,7 @@ use crate::services::{BodyId, ChildKind, Composed, ServicePlan};
 
 pub(super) const LIMITS: CallableLimits = CallableLimits {
     size: 1000,
+    total: usize::MAX,
     depth: 64,
     growth: 4,
 };
@@ -684,7 +685,7 @@ fn a_child_that_is_not_asked_for_is_admitted() {
         );
         failures(&[("m.hgl", &text)])
     };
-    let dict = ("dict<str, f64>", "[\"a\": 1.0]");
+    let dict = ("dict<str, f64>", "{\"a\": 1.0}");
     let row = ("list<f64, 2>", "[1.0, 2.0]");
     for (body, (input, given)) in [
         ("map(send<f64>, xs)\n    1.0", row),
@@ -714,6 +715,31 @@ fn a_client_in_a_graph_past_the_limits_fails() {
     assert_eq!(
         unmade("", entry),
         ["admission.not_bound SVC-11 `quotes(s)`"]
+    );
+}
+
+/// FN-17, SVC-11 item 7: an earlier instance spends the budget. The
+/// service report names the crossing call and the pass-wide limit.
+#[test]
+fn a_service_call_past_the_total_copy_limit_reports_the_budget() {
+    let text = format!(
+        "{UNMADE}fn earlier(s: str) -> f64 => once(plain<2>, s)\n\
+         fn entry(s: str) -> f64 => beside(plain<3>, s)\n\
+         test t {{ let seen = eval entry([\"x\"]) }}\n"
+    );
+    let (sources, program) = analysed(&[("m.hgl", &text)]);
+    let mut diagnostics = Diagnostics::new();
+    let limits = CallableLimits { total: 7, ..LIMITS };
+    crate::admit(&program, limits, &mut diagnostics);
+    let [report] = diagnostics.as_slice() else {
+        panic!("{diagnostics:?}");
+    };
+    assert_eq!(report.code.as_str(), "admission.graph_unmade");
+    let at = report.primary;
+    assert_eq!(sources.file(at.file).slice(at.span), "beside(plain<3>, s)");
+    assert_eq!(
+        report.notes,
+        ["specializing this call would take the total above 7 copied nodes"]
     );
 }
 

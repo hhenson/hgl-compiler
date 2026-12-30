@@ -219,8 +219,9 @@ checks it by layout id. A nested graph's plan is assembled once per call site; i
 - A record is called through the one function before it, which knows its type. 64 bytes of the plan for a node with one
   input and one `const`: 48 in the block, 4 each for its place in the frame, its place in the block, the block's
   order by `seq`, and the `seq` of its wire. `drop`s are a list of their own.
-- The due words lie in the head of the frame, a level of words above each 64 (R1b.1, hgl-compiler#3037). Set bits are the only
-  record of what is left, so an instance may be walked more than once at one `now`.
+- In R1a.2, the single root instance kept its due words in a separate `Due` allocation. R1b.1
+  (hgl-compiler#3037) moved them into the frame header for roots and members, with their levels recorded in the plan.
+  Set bits are the only record of what is left, so an instance may be walked more than once at one `now`.
 
 ## 7. Values, validity, deltas
 **Behaviour.** A reader sees value, `valid`, `modified`, `last_modified`, and the NET change of the evaluation (END-3 to

@@ -4,7 +4,6 @@
 //! are a `U`, whatever `U` is, and that no `list<U>` is an `i64`
 //! ([`types_may_meet`]).
 
-use super::{ConstraintKey, PackScope};
 use crate::body::terms::Predicate;
 use crate::constant::ConstantSubstitution;
 use crate::declared::{names_parameter, same_type};
@@ -59,13 +58,12 @@ pub(super) fn symbolic(ty: &Type) -> bool {
 /// [`super::stated::stated_equality`] says where none can.
 pub(super) fn one_type(
     node: &SourceUse,
-    scope: &PackScope<'_>,
-    keys: &[ConstraintKey<'_>],
+    project: impl Fn(&SourceUse) -> Option<Type>,
 ) -> Option<bool> {
     let (left, right) = node.predicate_pair()?;
-    let subject = (scope.symbolic)(&left, keys)?;
+    let subject = project(&left)?;
     let same = |operand: &SourceUse| {
-        (scope.symbolic)(operand, keys).is_some_and(|ty| same_type(&ty, &subject) == Some(true))
+        project(operand).is_some_and(|ty| same_type(&ty, &subject) == Some(true))
     };
     match node.predicate()? {
         Predicate::Equal => same(&right).then_some(true),
@@ -289,6 +287,7 @@ pub(super) fn types_meet_under(
             };
             sizes && meet(element, other_element)
         }
+        (Type::Keyed(left, a), Type::Keyed(right, b)) => a == b && meet(left, right),
         (Type::Set(left), Type::Set(right))
         | (Type::Endpoint(left), Type::Endpoint(right))
         | (Type::Delta(left), Type::Delta(right)) => meet(left, right),
