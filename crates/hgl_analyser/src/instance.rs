@@ -1744,9 +1744,9 @@ fn place_answer(answer: &mut Answer, instance: &InstanceArguments<'_>) {
         } => {
             for argument in generics {
                 *argument = match &*argument {
-                    Argument::Type(ty) => Argument::Type(
-                        instance.place_argument(ty, |ty| substitute_within(ty, instance.types)),
-                    ),
+                    Argument::Type(ty) => {
+                        Argument::Type(instance.place_argument(ty, |ty| instance.project(ty)))
+                    }
                     other => placed(other, instance.types),
                 };
             }

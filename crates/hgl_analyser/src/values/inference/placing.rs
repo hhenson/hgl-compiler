@@ -652,11 +652,12 @@ impl<'a> Typer<'a> {
                 let value = self.read_source(node, None);
                 // TST-16: a const function takes the publications
                 // of a trace even when the slot supplies no type.
-                given(if slot.listed {
+                let value = if slot.listed {
                     publications(value)
                 } else {
                     value
-                })
+                };
+                given(self.check_value_argument(value, slot, takes))
             }
             Some(value)
                 if unfitted

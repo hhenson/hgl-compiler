@@ -3,7 +3,9 @@
 //! asked for (GEN-5c, GEN-1a). Part of [`super`].
 
 use super::*;
+use crate::values::requests::{ordinary_arguments, written_packs};
 use crate::values::requirements::trial_arguments;
+use crate::values::shared_packs::with_written_packs;
 use crate::values::unification::key_mentions;
 
 impl<'a> Typer<'a> {
@@ -307,14 +309,12 @@ fn written_bindings(
         return found;
     };
     let arguments = trial_arguments(&public.generics, said);
-    let map: Vec<_> = (public.generics.iter().zip(&arguments))
-        .filter(|(generic, _)| !is_pack(generic))
-        .map(|(generic, argument)| (generic.at, argument))
-        .collect();
+    let map = ordinary_arguments(&public.generics, &arguments);
+    let packs = written_packs(&public.generics, said);
     let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
     let mut learn = |pattern: &Type, written: &Type| {
         let key = |ty: &Type| Type::Set(Box::new(ty.clone()));
-        let written = placed(substitute_within(&key(written), &map), &own);
+        let written = placed(with_written_packs(&key(written), &map, &packs), &own);
         infer(&key(pattern), &written, &signature.generics, &mut found);
     };
     if let (Some(pattern), Some(written)) = (&signature.result, &public.result) {

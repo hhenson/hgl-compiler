@@ -512,58 +512,62 @@ fn a_choice_and_a_block_are_steps_of_a_run() {
 /// are written in, one after another, at any depth.
 #[test]
 fn nested_blocks_are_one_pass() {
-    for depth in [8, 16] {
-        let mut entry = String::from("{\n let other = item\n {\n let saved = other\n saved\n }\n}");
-        for level in 0..depth - 1 {
-            let item = if level == 0 {
-                "item".to_string()
-            } else {
-                format!("item{level}")
-            };
-            // The block stands in the loop around it, whose item it reads.
-            let around = if level + 2 == depth {
-                "outer".to_string()
-            } else {
-                format!("item{}", level + 1)
-            };
-            entry = format!(
-                "{{\n let other{level} = {around}\n {{\n let inner{level} = [for {item} in xs: \
-                 {entry}]\n inner{level}[0]\n }}\n}}"
-            );
-        }
-        let source = format!(
-            "module m\nfn nest(xs: list<i64, 1>) -> list<i64, 1> => [for outer in xs: {entry}]\n"
+    crate::tests::on_sized_stack(|| [8, 16].into_iter().for_each(blocks_are_one_pass));
+}
+
+/// Holds `depth` nested comprehensions to one pass each, and each of their
+/// declarations to one lowering.
+fn blocks_are_one_pass(depth: usize) {
+    let mut entry = String::from("{\n let other = item\n {\n let saved = other\n saved\n }\n}");
+    for level in 0..depth - 1 {
+        let item = if level == 0 {
+            "item".to_string()
+        } else {
+            format!("item{level}")
+        };
+        // The block stands in the loop around it, whose item it reads.
+        let around = if level + 2 == depth {
+            "outer".to_string()
+        } else {
+            format!("item{}", level + 1)
+        };
+        entry = format!(
+            "{{\n let other{level} = {around}\n {{\n let inner{level} = [for {item} in xs: \
+             {entry}]\n inner{level}[0]\n }}\n}}"
         );
-        let program = program(&[("m.hgl", &source)]);
-        let run = steps(&program, "nest");
-        let mut passes = 0;
-        let mut inner = run.as_slice();
-        while let Some(each) = inner.iter().find_map(|step| match step {
-            Step::Each(each) => Some(each),
-            _ => None,
-        }) {
-            let [_, declared, _] = each.pass.as_slice() else {
-                panic!("two declarations and the entry: {:?}", each.pass)
-            };
-            passes += 1;
-            inner = &declared.steps;
-        }
-        assert_eq!(passes, depth);
-        // Each declaration is lowered once, and from the body itself: a copy
-        // would be at another place.
-        let at = At::new(&program, "nest", 0);
-        let mut written = HashSet::new();
-        walk_statement_nodes(&at.body.statements, &mut |node| {
-            if let Node::Statement(statement) = node {
-                written.insert(std::ptr::from_ref(statement));
-            }
-        });
-        let lowered = lowered_statements(|| {
-            crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
-        });
-        assert_eq!(lowered.len(), 2 * depth);
-        assert!(lowered.iter().all(|statement| written.contains(statement)));
     }
+    let source = format!(
+        "module m\nfn nest(xs: list<i64, 1>) -> list<i64, 1> => [for outer in xs: {entry}]\n"
+    );
+    let program = program(&[("m.hgl", &source)]);
+    let run = steps(&program, "nest");
+    let mut passes = 0;
+    let mut inner = run.as_slice();
+    while let Some(each) = inner.iter().find_map(|step| match step {
+        Step::Each(each) => Some(each),
+        _ => None,
+    }) {
+        let [_, declared, _] = each.pass.as_slice() else {
+            panic!("two declarations and the entry: {:?}", each.pass)
+        };
+        passes += 1;
+        inner = &declared.steps;
+    }
+    assert_eq!(passes, depth);
+    // Each declaration is lowered once, and from the body itself: a copy
+    // would be at another place.
+    let at = At::new(&program, "nest", 0);
+    let mut written = HashSet::new();
+    walk_statement_nodes(&at.body.statements, &mut |node| {
+        if let Node::Statement(statement) = node {
+            written.insert(std::ptr::from_ref(statement));
+        }
+    });
+    let lowered = lowered_statements(|| {
+        crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
+    });
+    assert_eq!(lowered.len(), 2 * depth);
+    assert!(lowered.iter().all(|statement| written.contains(statement)));
 }
 
 /// UNIT-12, EXPR-17: the blocks of one entry are one run. What is bound where

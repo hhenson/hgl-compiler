@@ -2739,6 +2739,9 @@ fn a_struct_holding_a_key_decides_its_parts() {
         "const fn keep_nullable<T>(a: T, b: Bucket<T>?) -> i64 => 1\n",
         "operator op_tag<U, T>(tag: U, items: set<T>, fallback: T) -> Box<T>\n",
         "impl const fn op_tag<U, T>(tag: U, items: set<T>, fallback: T) -> Box<T> => Box(value: fallback)\n",
+        "operator op_pack<...Ts>(items: set<tuple<...Ts>>) -> Box<tuple<...Ts>>\n",
+        "native impl const fn op_pack<...Ts>(items: set<tuple<...Ts>>) -> Box<tuple<...Ts>>\n",
+        "const fn grouped(items: set<tuple<Bond with key {.id}, i64>>) -> Box<tuple<Bond, i64>> => op_pack<Bond with key {.id}, i64>(items)\n",
         "struct Named<T> { id: str\n items: set<T> }\n",
         "const fn inner<T>(a: T, b: set<Named<T> with key {.id}>) -> i64 => 1\n",
         "operator op_keep<T>(a: T, b: Bucket<T>) -> Bucket<T>\n",
@@ -2850,6 +2853,26 @@ fn services_used(
     found
 }
 
+/// [`services_used`] of the instance that the one call in `outer` makes.
+fn services_of_the_call(checked: &Checked) -> Vec<(String, String)> {
+    let mut made = None;
+    hgl_analyser::hir::walk_statements(&common::body(checked, "outer").statements, &mut |value| {
+        if let hgl_analyser::hir::ExprKind::Call { callee, .. } = &value.kind {
+            made = Some(callee.clone());
+        }
+    });
+    let callee = made.expect("`outer` makes a call");
+    let inputs = hgl_analyser::InstanceInputs {
+        type_packs: callee.type_packs(),
+        ..hgl_analyser::InstanceInputs::default()
+    };
+    let declaration = callee.declaration().expect("a declared function");
+    let generics = callee.generics();
+    let (_, body) = common::instance(&checked.program, declaration, generics, &[], inputs)
+        .expect("the instance is made");
+    services_used(checked, &body.statements)
+}
+
 /// TYPE-25.8, SVC-3a, SVC-3b: a service given as a function, or used by an
 /// instance of a generic body, is the instance that a plain call of it is. A
 /// service with its parameter in a collection's key keeps the parts (#4041).
@@ -2877,20 +2900,7 @@ fn a_service_given_as_a_function_drops_the_parts_it_does_not_use() {
     assert_eq!(used("plain"), std::slice::from_ref(&seen));
     assert_eq!(used("keyed"), std::slice::from_ref(&seen));
     assert_eq!(used("held"), std::slice::from_ref(&members));
-
-    let mut made = None;
-    hgl_analyser::hir::walk_statements(&common::body(&checked, "outer").statements, &mut |value| {
-        if let hgl_analyser::hir::ExprKind::Call { callee, .. } = &value.kind {
-            made = callee
-                .declaration()
-                .map(|declaration| (declaration, callee.generics().to_vec()));
-        }
-    });
-    let (declaration, generics) = made.expect("`outer` calls `both`");
-    let inputs = hgl_analyser::InstanceInputs::default();
-    let (_, body) = common::instance(&checked.program, declaration, &generics, &[], inputs)
-        .expect("the instance of `both` is made");
-    assert_eq!(services_used(&checked, &body.statements), [members, seen]);
+    assert_eq!(services_of_the_call(&checked), [members, seen]);
 }
 
 /// TYPE-25.8, GEN-10: a service that a generic body gives its pack, or one
@@ -2906,40 +2916,22 @@ fn a_service_given_a_pack_keeps_the_parts_it_uses() {
         "    let count = members<Ts[k]>(all)\n",
         "    let group = grouped<...Ts>()\n",
         "    let one = grouped<Ts[k], i64>()\n",
+        "    let lists = grouped<...list<Ts>>()\n",
         "    return packed<...Ts>()\n",
         "}\n",
         "fn outer(all: atomic<set<Bond with key {.id}>>) -> tuple<Bond, i64> => wrapped<0, Bond with key {.id}, i64>(all)\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    let mut made = None;
-    hgl_analyser::hir::walk_statements(&common::body(&checked, "outer").statements, &mut |value| {
-        if let hgl_analyser::hir::ExprKind::Call { callee, .. } = &value.kind {
-            made = Some(callee.clone());
-        }
-    });
-    let callee = made.expect("`outer` calls `wrapped`");
-    let inputs = hgl_analyser::InstanceInputs {
-        type_packs: callee.type_packs(),
-        ..hgl_analyser::InstanceInputs::default()
-    };
-    let declaration = callee.declaration().expect("a declared function");
-    let (_, body) = common::instance(
-        &checked.program,
-        declaration,
-        callee.generics(),
-        &[],
-        inputs,
-    )
-    .expect("the instance of `wrapped` is made");
     let keyed = "Bond with key {.id}";
     let expected = [
         ("members", keyed.to_string()),
         ("grouped", format!("{keyed} + i64")),
         ("grouped", format!("{keyed} + i64")),
+        ("grouped", format!("list<{keyed}> + list<i64>")),
         ("packed", "Bond + i64".to_string()),
     ]
     .map(|(name, generics)| (name.to_string(), generics));
-    assert_eq!(services_used(&checked, &body.statements), expected);
+    assert_eq!(services_of_the_call(&checked), expected);
 }
 
 /// GEN-13, TYPE-1: an open application past the size bound is reported, and

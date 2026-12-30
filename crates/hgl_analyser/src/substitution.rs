@@ -549,9 +549,19 @@ fn expanded(
 /// written for `each`, one of its types: `list<Ts>` for `Ts[1]` is
 /// `list<Ts[1]>`. An expansion written inside the pattern stays one.
 pub(crate) fn expand_pattern(pattern: &Type, at: Location, each: &Type) -> Type {
+    expand_pattern_in(pattern, (at, false), each)
+}
+
+/// [`expand_pattern`] for a generic argument, which can stand in a key and so
+/// keeps the parts that `each` brings (TYPE-25.7).
+pub(crate) fn expand_argument_pattern(pattern: &Type, at: Location, each: &Type) -> Type {
+    expand_pattern_in(pattern, (at, true), each)
+}
+
+fn expand_pattern_in(pattern: &Type, at: (Location, bool), each: &Type) -> Type {
     expanded(
         pattern,
-        (at, false),
+        at,
         Some(each),
         &[],
         &|_, _, _, _| None,

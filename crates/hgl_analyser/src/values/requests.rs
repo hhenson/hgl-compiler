@@ -185,7 +185,7 @@ pub(super) enum PlaceBinding {
 
 /// What `arguments` put in place of the `generics` in a type, but for a type
 /// pack, which is no one type (GEN-10).
-fn ordinary_arguments<'a>(
+pub(super) fn ordinary_arguments<'a>(
     generics: &[GenericParameter],
     arguments: &'a [Argument],
 ) -> Vec<(Location, &'a Argument)> {
@@ -197,7 +197,7 @@ fn ordinary_arguments<'a>(
 
 /// The type packs that `requested` gives, each with its types. A pack the
 /// call writes, or its place gives, is held as a tuple of them (GEN-8b).
-fn written_packs(
+pub(super) fn written_packs(
     generics: &[GenericParameter],
     requested: &[Option<Argument>],
 ) -> Vec<(Location, Vec<Type>)> {
