@@ -31,6 +31,7 @@ use crate::{
     wire::{
         self, Builder, KeyedMap, Operand, ProgramId, Reduction, Temp, Wire, readers::Collector,
     },
+    work::{Work, note, note_all},
 };
 use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Node, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
@@ -1040,9 +1041,29 @@ pub(crate) fn case_binding_reads<'a>(
     statements: &'a [Stmt],
     tail: Option<&'a Expr>,
 ) -> impl Fn(usize, LocalId) -> bool + 'a {
+    last_reads(statements.iter(), statements.len(), tail)
+}
+
+/// [`case_binding_reads`] over the lists of `segments`, one after another. A
+/// position counts the statements of all before it.
+pub(crate) fn case_binding_reads_in<'a>(
+    segments: &'a [&'a [Stmt]],
+) -> impl Fn(usize, LocalId) -> bool + 'a {
+    let count = segments.iter().map(|segment| segment.len()).sum();
+    last_reads(segments.iter().copied().flatten(), count, None)
+}
+
+/// [`case_binding_reads`] of the `count` statements that `statements` gives.
+/// Nothing is allocated before the first lookup.
+fn last_reads<'a>(
+    statements: impl Iterator<Item = &'a Stmt> + Clone + 'a,
+    count: usize,
+    tail: Option<&'a Expr>,
+) -> impl Fn(usize, LocalId) -> bool + 'a {
     let last_uses = OnceCell::new();
     move |first, local| {
-        first < statements.len() + usize::from(tail.is_some())
+        note(Work::CaseRead);
+        first < count + usize::from(tail.is_some())
             && last_uses
                 .get_or_init(|| {
                     let mut read = Vec::new();
@@ -1056,13 +1077,13 @@ pub(crate) fn case_binding_reads<'a>(
                         last.extend(read.drain(..).map(|local| (local, position)));
                         declared.clear();
                     };
-                    for (position, statement) in statements.iter().enumerate() {
+                    for (position, statement) in statements.clone().enumerate() {
                         #[cfg(test)]
                         CASE_READ_STATEMENT_VISITS.with(|visits| visits.set(visits.get() + 1));
                         index(position, std::slice::from_ref(statement), None);
                     }
                     if let Some(tail) = tail {
-                        index(statements.len(), &[], Some(tail));
+                        index(count, &[], Some(tail));
                     }
                     last
                 })
@@ -1498,6 +1519,14 @@ fn selection(
         configured,
         stores,
     });
+    // What every child has a value for as it starts, the stores among it (FN-9).
+    let given = [
+        captures.inputs.as_slice(),
+        &captures.configured,
+        &captures.stores,
+    ]
+    .concat();
+    note_all(Work::BoundInput, given.len());
     let branches = branches
         .into_iter()
         .zip(branch_writes)
@@ -1519,7 +1548,7 @@ fn selection(
                         .filter(|&var| locals[var].kind == hgl_analyser::LocalKind::Var),
                 );
             }
-            let (body, sources) = child(site, &captures, &branch, &gives, at);
+            let (body, sources) = child(site, &given, &branch, &gives, at);
             Branch {
                 key: branch.key,
                 declares,
@@ -1551,11 +1580,11 @@ fn selection(
 }
 
 /// The statements of `branch`, a graph of its own in which only what it
-/// takes has a value (CTRL-7), and the sources of what it `gives`, taken in
-/// a last statement (CTRL-3, CTRL-4).
+/// takes, `bound`, has a value (CTRL-7), and the sources of what it `gives`,
+/// taken in a last statement (CTRL-3, CTRL-4).
 fn child(
     site: &Site,
-    captures: &Captures,
+    bound: &[LocalId],
     branch: &Pending,
     gives: &[Output],
     at: Location,
@@ -1563,14 +1592,8 @@ fn child(
     if matches!(branch.key, Key::Unmatched) {
         return (Vec::new(), Vec::new());
     }
-    let bound = [
-        captures.inputs.as_slice(),
-        &captures.configured,
-        &captures.stores,
-    ]
-    .concat();
     let site = Site {
-        bound: &bound,
+        bound,
         hoisted: &[],
         result: match gives {
             [output] => Some(output.ty(site.locals)),

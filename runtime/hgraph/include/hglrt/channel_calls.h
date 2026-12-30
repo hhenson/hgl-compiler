@@ -448,6 +448,7 @@ struct Beside {
         services::detail::ChannelSite& channel = detail::found(name, typeid(End<R, S>));
         channel.beside.push_back(give_beside(wiring, value, detail::end_of<R, S>(channel),
                                              services::detail::chosen_at(name, site)));
+        services::detail::note_beside(name, site, channel.beside.back());
     }
 };
 

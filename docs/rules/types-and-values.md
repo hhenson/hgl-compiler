@@ -608,7 +608,8 @@ analyser: partial
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
 - A hook's value locals, a source's working `let`, `state` and `cache` reject a struct with a window in an own, inherited or nested field outside a `delta` (`type.not_ordinary`). This includes computed lets and instances whose input is a bare `T`. Inferred endpoint aliases keep the input or child, including a field selected through an alias of a homogeneous pack entry before fitting (ERR-14, FN-19, SOURCE-1, #2528, #3062).
 - For a window given as a generic argument, the ordinary field `value: T` holds the list even when another field uses `delta<T>`. The latter keeps the window's arrival type (TYPE-11, TYPE-16, #3062).
-- Left: such a struct as a value function's parameter or result (#2066), and one read as a value elsewhere in a hook, an entry of a literal or a loop's item among them
+- Written ordinary positions, including value signatures and atomic payloads, reject a named type with a window in an instantiated own, inherited or nested field outside a `delta` argument. An explicit atomic type argument counts where its parameter is used outside a delta (#2066).
+- Left: checking every read of such a struct as a whole value, including lifted calls, literal entries and loop items.
 
 lowering: partial
 

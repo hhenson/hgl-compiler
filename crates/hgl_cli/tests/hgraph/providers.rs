@@ -415,7 +415,15 @@ fn a_projects_own_provider_is_built_reused_and_built_again() {
     let test = || {
         test_result(
             &project,
-            &["test", "--target", "hgraph", "--keep", &workspace],
+            &[
+                "test",
+                "--target",
+                "hgraph",
+                "--keep",
+                &workspace,
+                "--optimise",
+                "normal",
+            ],
         )
     };
     let build = |reused: bool| {

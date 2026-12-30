@@ -72,6 +72,28 @@ impl<'a> Typer<'a> {
     }
 }
 
+/// True when a branch's value is `null`, `.member` or another operand
+/// that needs its place (TYPE-7, TYPE-14, ERR-2).
+pub(super) fn branch_takes_its_type(branch: &SourceUse) -> bool {
+    branch_has_tail(branch, takes_its_type)
+}
+
+/// True when a branch's value, found as [`branch_takes_its_type`] finds
+/// it, is `null`.
+pub(super) fn branch_is_null(branch: &SourceUse) -> bool {
+    let branch = &ungrouped(branch.clone());
+    match branch.term() {
+        Term::Region { .. } if branch.block() => {
+            branch.tail().is_some_and(|value| branch_is_null(&value))
+        }
+        Term::Select { .. } if branch.conditional() => [true, false]
+            .into_iter()
+            .filter_map(|yes| branch.branch(yes))
+            .any(|inner| branch_is_null(&inner)),
+        _ => takes_its_type(branch) && !branch.implied(),
+    }
+}
+
 /// TYPE-7, TYPE-14, EXPR-9: a written leaf whose place can give its type.
 pub(super) fn contextual_leaf(node: Written<'_>) -> bool {
     let leaf = node.ungrouped();
@@ -234,6 +256,26 @@ pub(super) fn conjoined_terms(
 /// The parts of a retained operand, as of a borrowed one.
 #[ext(SourceOperands)]
 impl SourceUse {
+    /// CTRL-5: all statements in a discarded block, including its tail.
+    pub(crate) fn statements(&self) -> impl Iterator<Item = SourceUse> {
+        let steps = match self.term() {
+            Term::Region { steps, tail } => Some(steps.iter().chain(tail.iter())),
+            _ => None,
+        };
+        steps.into_iter().flatten().map(|step| self.to(*step))
+    }
+
+    /// TIME-8: a capability declaration.
+    pub(crate) fn injection(&self) -> bool {
+        matches!(
+            self.term(),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Capability),
+                ..
+            }
+        )
+    }
+
     /// Borrow the operand without changing its use or owner.
     pub(crate) fn view(&self) -> Written<'_> {
         Written {

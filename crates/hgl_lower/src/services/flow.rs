@@ -55,6 +55,7 @@ use hgl_diagnostics::Location;
 use super::{BodyId, Id};
 use crate::instances::Instances;
 use crate::meshes::View;
+use crate::numbered::Numbered;
 
 mod calls;
 mod generics;
@@ -97,13 +98,12 @@ pub struct ServiceCall {
 /// a connection, a member of a `map` or a `reduce`, or a `capture`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Children {
-    /// Each connection in it is followed alone, as the language has it
-    /// (SVC-39).
+    /// Follow individual connections for the first cycle check.
     Followed,
-    /// An outermost child is one vertex, as a target may have it: all it
-    /// reads leads to all it gives and sends. What a channel call in it is
-    /// given straight from outside is not read by the child, as a target
-    /// puts that send beside it.
+    /// An outermost child is one vertex (TIME-2, SVC-23): all it
+    /// reads leads to all it gives and sends. A channel argument sent
+    /// beside the child counts for timing (SVC-40 item 6), without a
+    /// rank dependency through the child.
     Whole,
 }
 
@@ -393,7 +393,8 @@ pub struct Flows<'a> {
     instances: &'a Instances,
     children: Children,
     view: Option<View>,
-    calls: Vec<ServiceCall>,
+    /// The calls met, by where each is written.
+    calls: Numbered<Location, ServiceCall>,
     /// The bodies whose walk is final. `None` for one that never ends.
     finished: HashMap<Key, Option<Exit>>,
     /// What is known so far of the bodies being walked, which call each
@@ -424,7 +425,7 @@ impl<'a> Flows<'a> {
             instances,
             children,
             view: None,
-            calls: Vec::new(),
+            calls: Numbered::default(),
             finished: HashMap::new(),
             round: HashMap::new(),
             walked: HashSet::new(),
@@ -465,12 +466,12 @@ impl<'a> Flows<'a> {
 
     /// Each call met so far, at its [`CallId`].
     pub fn calls(&self) -> &[ServiceCall] {
-        &self.calls
+        self.calls.values()
     }
 
     /// The call `id`.
     pub fn call(&self, id: CallId) -> &ServiceCall {
-        &self.calls[id.0]
+        &self.calls.values()[id.0]
     }
 
     /// What `body` does, an adaptor's say, with the values of the

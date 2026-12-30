@@ -649,6 +649,40 @@ fn plain() -> i64 => market::ticks()
     );
 }
 
+/// CTRL-1, FN-3, SVC-40: a branch whose own work can fail is wired before the
+/// run as any other is. The host holds the channel whichever branch calls it.
+#[test]
+fn the_host_holds_the_channel_of_a_branch_that_can_fail() {
+    for (first, second) in [("market::wire(x)", "x"), ("x", "market::wire(x)")] {
+        let text = written(&format!(
+            "{CHANNELS}adaptor mixed{{on: bool, by: i64 = 2}} serves market::heard {{
+    let x = market::ticks()
+    market::heard = if opened() {{
+        if on {{ {first} }} else {{ 1 }}
+    }} else {{
+        if 6 / by > 2 {{ {second} }} else {{ 1 }}
+    }}
+}}
+test t {{
+    bind market::steady{{level: 1}}
+    bind mixed{{on: false}}
+    bind echo
+    bind opens
+    assert eval read() == []
+}}"
+        ));
+        in_order(
+            &text,
+            &[
+                "::hglrt::compile_branch<branch_00_>",
+                "::hglrt::compile_branch<branch_01_>",
+                "::hglrt::services::holding(wiring_, ",
+                "{wire_called_hgl});",
+            ],
+        );
+    }
+}
+
 /// SVC-12: one graph may call two instances of a channel, in branches that
 /// the build chooses between: it is given each.
 #[test]

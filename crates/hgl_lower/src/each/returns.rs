@@ -16,6 +16,7 @@ use super::positions;
 use crate::graphs::{always_returns, held_argument, returning_temporal_if, temporal_return};
 use crate::reasons;
 use crate::selection::{Unwritten, continuation_arms};
+use crate::work::{Work, note_all};
 
 /// FN-3, CTRL-5: gives each returning `if` that is an argument, and has to be
 /// held ([`held_argument`]), a `let` of its own before its statement. A graph
@@ -392,6 +393,11 @@ impl Expansion<'_> {
             return false;
         };
         self.remaining = remaining;
+        // CTRL-15: a loop of no pass composes nothing.
+        if count == 0 {
+            self.loops.push(at);
+            return true;
+        }
         let mut declared = vec![item];
         walk_statement_nodes(body, &mut |node| match node {
             Node::Statement(Stmt::Declare { local, .. } | Stmt::Inject { local, .. }) => {
@@ -406,6 +412,7 @@ impl Expansion<'_> {
         });
         let expanded = self.loops.len();
         self.loops.push(at);
+        note_all(Work::RemappedLocal, self.locals.len());
         let mut slots: Vec<_> = (0..self.locals.len()).collect();
         for value in values {
             for &id in &declared {

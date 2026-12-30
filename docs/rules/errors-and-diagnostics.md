@@ -517,6 +517,9 @@ hgraph: partial
 - ERR-4, FN-3: calls whose configurations hold the same errors, their
   contexts and places included, share a node. Errors that differ only there
   keep two. Tested by `demo.configurations` and `sources_tests`.
+- ERR-4, FN-3: constant connections compare error provenance when sharing
+  nodes, including errors in tuples, fixed lists and nested structs. Tested
+  by `demo.constant_connections` and `sources_tests`.
 - Left: user native temporal functions are unsupported by this target.
   Cross-target coverage still depends on the other targets.
 

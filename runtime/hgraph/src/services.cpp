@@ -494,6 +494,12 @@ CallSite* site_of(std::string_view name, std::size_t site) {
     return sites == nullptr ? nullptr : &sites->all.at(site);
 }
 
+void note_beside(std::string_view name, std::size_t site, const hgraph::WiringInstance* send) {
+    if (current && current->building) {
+        current->sent_beside[{std::string{name}, site}] = send;
+    }
+}
+
 CallSite* composed_site(std::string_view name, std::size_t site) {
     CallSites* sites = sites_of(name, site);
     if (sites == nullptr) {
@@ -679,6 +685,14 @@ void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::ini
             // An ordinary value left it out, or another is the call (CTRL-15).
             continue;
         }
+        // SVC-40 item 6: only the composed site contributes its send.
+        // Follow it for SVC-23 without ranking the child after the send.
+        if (set && child && !set->sent_beside.empty()) {
+            const auto send = set->sent_beside.find({std::string{name}, place});
+            if (send != set->sent_beside.end()) {
+                set->arguments[child].push_back(send->second);
+            }
+        }
         if (const auto channel = set ? set->channels.find(name) : decltype(set->channels.find(name)){};
             set && channel != set->channels.end() && child != nullptr) {
             detail::ChannelSite& site = channel->second;
@@ -814,7 +828,9 @@ void end_adaptor(hgraph::Wiring& wiring) {
     auto& set = *detail::composing();
     const auto group = std::exchange(set.group, {});
     set.building.reset();
-    // SVC-23: an argument leads to the result of its own request.
+    set.sent_beside.clear();
+    // SVC-23: an argument leads to the result of its own request
+    // and a send beside a child leads to the results of that child.
     // Channel arrivals have no such edge. Do not cross into another
     // adaptor's graph by following the ranks installed at close.
     const auto arguments = std::exchange(set.arguments, {});

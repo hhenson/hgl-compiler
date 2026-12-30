@@ -1764,6 +1764,7 @@ fn declared_condition_with_field(
         arguments,
         condition,
         &Told {
+            reads: None,
             field,
             stated: &[],
             value_types,

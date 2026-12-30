@@ -44,8 +44,8 @@ pub(super) fn widens_default_literals(public: &ConstantValue, fitted: &ConstantV
 }
 
 /// True when an integer literal was widened among the entries of a
-/// sequence or a tuple written out, or the arguments of a constructor or a
-/// function's call that takes its generic arguments from its place, at any
+/// sequence, a tuple or a tagged payload, or the arguments of a constructor or
+/// a function's call that takes its generic arguments from its place, at any
 /// depth. A literal widened inside another call by name among the entries is
 /// that call's, and is not counted; one widened under a symbol that is
 /// core's own arithmetic is. `value` is what `node` was read as.
@@ -98,6 +98,17 @@ impl Widening<'_, '_> {
             // CTRL-10, ERR-12: taking the payload of a nullable conditional
             // still counts any literal widened while fitting its branches.
             ExprKind::NullRead { value, .. } => self.found(first, value),
+            // ERR-2: compare the same written payload in both readings.
+            ExprKind::Tagged { success, payload } => {
+                let first = match first.map(|first| &first.kind) {
+                    Some(ExprKind::Tagged {
+                        success: first_success,
+                        payload: first,
+                    }) if first_success == success => Some(first.as_ref()),
+                    _ => None,
+                };
+                self.found(first, payload)
+            }
             ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
                 let first = match first.map(|first| &first.kind) {
                     Some(ExprKind::Sequence(first) | ExprKind::Tuple(first)) => {
@@ -245,6 +256,7 @@ fn retain_float_entries(
                 ExprKind::Tuple(_)
                 | ExprKind::Sequence(_)
                 | ExprKind::Pairs(_)
+                | ExprKind::Tagged { .. }
                 | ExprKind::Construct {
                     infer_types: true, ..
                 } => {
@@ -262,6 +274,33 @@ fn retain_float_entries(
     }
     if aggregates.is_empty() {
         return literal;
+    }
+    if matches!(aggregates[0].kind, ExprKind::Tagged { .. }) {
+        // ERR-2: successes and failures have separate payload places.
+        let mut successes = Vec::new();
+        let mut failures = Vec::new();
+        for entry in aggregates {
+            match &entry.kind {
+                ExprKind::Tagged { success, payload } => {
+                    let entries = if *success {
+                        &mut successes
+                    } else {
+                        &mut failures
+                    };
+                    entries.push(payload.as_ref());
+                }
+                _ => return false,
+            }
+        }
+        return [(true, successes), (false, failures)]
+            .into_iter()
+            .all(|(success, entries)| {
+                parts(types, |ty| match ty {
+                    Type::Result { value, error } => Some(if success { value } else { error }),
+                    _ => None,
+                })
+                .is_some_and(|types| retain_float_entries(program, entries, &types, widest))
+            });
     }
     if let ExprKind::Construct {
         module,
@@ -439,6 +478,48 @@ pub(super) enum TypeCondition {
 }
 
 impl<'a> Typer<'a> {
+    /// GEN-5i, GEN-5j: even when the operator's guard refused the call
+    /// before the candidate's guard, the candidate's type conditions
+    /// can rule out the integer reading at R3. This check leaves the
+    /// admission verdict and the defaults read at A6 unchanged.
+    pub(super) fn counts_for_literals(
+        &mut self,
+        trial: &CandidateTrial<'_>,
+        admits: &Admits,
+    ) -> bool {
+        match admits {
+            Admits::Misfit | Admits::No => false,
+            Admits::Yes | Admits::Unknown(_) => true,
+            Admits::Guarded | Admits::PublicRefusal => {
+                let (widening, _) = trial.fit;
+                if widening || !has_literals(trial.given) {
+                    return true;
+                }
+                // GEN-18: use the same law answers as guard_facts, even
+                // when the public guard skipped the candidate's options.
+                let program = self.env.program;
+                let (module, index) = trial.candidate;
+                let candidate = &program.modules[module].declarations[index];
+                let Some(condition) = candidate.requirement(program) else {
+                    return true;
+                };
+                let laws = self.candidate_laws(
+                    trial.candidate,
+                    trial.taken,
+                    &condition,
+                    trial.given,
+                    trial.bound,
+                );
+                self.types_told(
+                    trial.candidate,
+                    trial.declared,
+                    (trial.generics, trial.type_packs),
+                    &laws,
+                ) != TypeCondition::Fails
+            }
+        }
+    }
+
     /// GEN-5i, GEN-5j. An option or quantified guard can reject an
     /// otherwise fitting literal reading.
     pub(super) fn has_value_guard(
