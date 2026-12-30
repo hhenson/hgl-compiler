@@ -11,14 +11,12 @@ use super::fit::{
     fitted_input_pattern, fixed_list_for_parameter, negated, no_context, open, placed, whole,
 };
 use super::held::held_type;
-use super::inference::{
-    default_fails, defaulted_argument, failing_default, infer_from_place, mentions, widening_input,
-};
+use super::inference::{defaulted_argument, infer_from_place, mentions, widening_input};
 use super::operands::argument_place;
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::reports::ResultOrigins;
-use super::requirements::{result_sets, trial_arguments};
+use super::requirements::{intersect_results, result_sets, trial_arguments};
 use super::shared_packs::with_written_packs;
 use super::slots::Takes;
 use super::unification::{
@@ -26,6 +24,7 @@ use super::unification::{
 };
 use super::{SourceUse, Typer};
 use crate::body::TokenSite;
+use crate::constant::NoDefault;
 use crate::declared::{agree, substitute_within};
 use crate::hir::{Expr, ExprKind};
 use crate::program::OperatorRef;
@@ -42,10 +41,12 @@ use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 /// [`Typer::output_requested`].
 pub(super) struct Requested {
     /// The operator's result with what is known of its generic
-    /// parameters in place, when the call says something of it.
+    /// parameters in place, when the call says something of it. For a
+    /// reflected call it is the result projected through `type_packs`,
+    /// where the result names a pack member or a newly bound generic.
     pub(super) place: Option<Type>,
-    /// The types the operator's own requirement admits for its result.
-    pub(super) among: Option<Vec<Type>>,
+    /// Complete result memberships, in declaration order (GEN-5c.5).
+    pub(super) result_sets: Vec<Vec<Type>>,
     /// GEN-8: source slots for the optional selection report.
     pub(super) origins: ResultOrigins,
     /// Complete public inference, used by reflected pack constraints.
@@ -56,7 +57,9 @@ pub(super) struct Requested {
     /// GEN-8d: bindings supplied by reflected requirements that the
     /// candidate signature alone cannot reconstruct for the public guard.
     reflected_bindings: Vec<usize>,
-    /// Public keyed packs resolved by the same callback trial (GEN-6, GEN-17).
+    /// Public keyed packs resolved by the same callback trial (GEN-6, GEN-17),
+    /// in the order of their generic parameters. Empty for a call that
+    /// reflects none.
     pub(super) type_packs: Vec<hir::TypePackArgument>,
     /// Failure to specialize or fit a default the call takes (GEN-8, GEN-13).
     pub(super) unfit: Option<Unfit>,
@@ -87,7 +90,7 @@ impl Requested {
     fn rejected(unfit: Unfit) -> Self {
         Self {
             place: None,
-            among: None,
+            result_sets: Vec::new(),
             origins: ResultOrigins::default(),
             generics: Vec::new(),
             call_generics: Vec::new(),
@@ -98,12 +101,18 @@ impl Requested {
     }
 }
 
-/// A generic value default the operator call cannot take.
+/// A request that cannot be completed for this operator call.
 pub(super) enum Unfit {
+    /// GEN-13: a listed result exceeded the type storage bound.
+    StorageLimit,
     /// GEN-8: an argument referenced by the default has no binding.
     Unresolved { generic: usize },
     /// GEN-2d, GEN-8c: the default, `text`, fails for what the call gives.
-    Fails { generic: usize, text: String },
+    Fails {
+        generic: usize,
+        text: String,
+        why: NoDefault,
+    },
     /// GEN-13: the default does not fit the parameter's concrete type.
     Mismatch {
         generic: usize,
@@ -113,9 +122,10 @@ pub(super) enum Unfit {
 }
 
 impl Unfit {
-    /// Report the failed default at the operator call.
+    /// Report the failed request at the operator call.
     pub(super) fn diagnostic(&self, public: &Signature, at: Location) -> Diagnostic {
         match self {
+            Self::StorageLimit => crate::key_types::storage_limit(at),
             Self::Unresolved { generic } => {
                 let parameter = &public.generics[*generic].name;
                 error(
@@ -128,8 +138,8 @@ impl Unfit {
                     "GEN-8",
                 )
             }
-            Self::Fails { generic, text } => {
-                failing_default(&public.generics[*generic].name, text, at)
+            Self::Fails { generic, text, why } => {
+                why.report((&public.generics[*generic].name, text), "call", at)
             }
             Self::Mismatch {
                 generic,
@@ -379,7 +389,11 @@ impl<'a> Typer<'a> {
             .map(|set| {
                 let members = set.parts();
                 members
-                    .map(|member| self.listed_type(&member, &map, &own)?.1)
+                    .filter_map(|member| match self.listed_type(&member, &map, &own) {
+                        Ok(Some((_, ty))) => ty.map(Some),
+                        // The actual request reports a bound. This probe waits.
+                        Ok(None) | Err(_) => Some(None),
+                    })
                     .collect()
             })
             .collect();
@@ -536,10 +550,11 @@ impl<'a> Typer<'a> {
                 .is_some_and(|ty| mentions(ty, &[generic.at]))
             {
                 let read = self.read_default(default, ty, (&own_generics, &found));
-                if default_fails(&read.constant, &own_generics, &found) {
+                if let Some(why) = read.fault_of_constant(&own_generics, &found) {
                     return Requested::rejected(Unfit::Fails {
                         generic: *index,
                         text: read.constant.text,
+                        why,
                     });
                 }
             }
@@ -601,13 +616,15 @@ impl<'a> Typer<'a> {
         // requirements". Where its requirement says what its result may
         // be, a candidate's result is one of those.
         let mut origins = ResultOrigins::default();
-        let among = self.result_intersection(
+        let Ok(result_sets) = self.listed_sets(
             operator,
             public,
             &map,
             &own_generics,
             (said && self.results.reports().is_some()).then_some(&mut origins),
-        );
+        ) else {
+            return Requested::rejected(Unfit::StorageLimit);
+        };
         // GEN-6g: a candidate can take the default of any parameter.
         let keeps_call_arguments = public
             .parameters
@@ -616,7 +633,7 @@ impl<'a> Typer<'a> {
             || reflects(&program.modules[operator.module], public);
         Requested {
             place,
-            among,
+            result_sets,
             origins,
             generics: if witness || keeps_call_arguments {
                 explicit
@@ -743,9 +760,17 @@ impl<'a> Typer<'a> {
     }
 
     /// Binds the packs that the functions given to the operator reflect, and the
-    /// result they project (FN-8, GEN-17). `Err` holds the positions of
-    /// the functions that still fit, where a pack a function reflects is at
-    /// fault; it is empty for any other reason.
+    /// result they project (FN-8, GEN-17). Before any candidate is read it
+    /// checks that the functions, tuples and values sharing a pack agree on
+    /// its keys and types, that each key the signature writes is in its pack
+    /// (GEN-17b), and that the operator's `requires` holds for the packs.
+    /// `Ok` holds the request, with the packs in `type_packs`; an `unfit`
+    /// default in it is the caller's to report.
+    ///
+    /// `Err(fitting)` holds the positions in `given` of the callbacks still
+    /// eligible for their own checks: where the pack of one callback is at
+    /// fault, those whose packs hold without it. It is empty for any other
+    /// failure.
     pub(super) fn reflected_operator_call(
         &mut self,
         (operator, public, dependent): (OperatorRef, &Signature, Option<usize>),
@@ -998,7 +1023,7 @@ impl<'a> Typer<'a> {
                 let wanted = Wanted {
                     named_spread: None,
                     place: request.place.as_ref(),
-                    among: request.among.clone(),
+                    among: intersect_results(request.result_sets.iter().cloned()),
                     explicit_result: said,
                     lifted: None,
                     said: None,

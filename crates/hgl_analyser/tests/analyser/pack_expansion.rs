@@ -1388,12 +1388,50 @@ fn a_key_uses_only_the_pack_in_its_field() {
             a: list<tuple<...As, ...Ps>>
         }
         const fn direct() -> bool {
-            let s = S(left: [(true,): 1], a: [(true, [1], 1.5)])
+            let s = S(left: {(true,): 1}, a: [(true, [1], 1.5)])
             let keys: dict<tuple<bool>, i64> = s.left
             return true
         }\n",
     );
     assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// TYPE-25.8, GEN-10d: each argument keeps a key's parts only where its own
+/// pack is used in a key, by the inferred split and not by its position.
+#[test]
+fn an_inferred_split_keeps_key_parts_in_the_pack_that_uses_them() {
+    use hgl_analyser::{Argument, Type};
+    let checked = common::module(
+        "struct Bond { id: str }
+        struct S<...As, ...Ps> {
+            left: tuple<...As>
+            right: set<tuple<...Ps>>
+        }
+        const fn f(b: Bond, held: set<tuple<Bond with key {.id}, Bond with key {.id}>>) -> bool {
+            let s = S(left: (b,), right: held)
+            let one: tuple<Bond> = s.left
+            let back: set<tuple<Bond with key {.id}, Bond with key {.id}>> = s.right
+            return true
+        }\n",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let local = common::body(&checked, "f")
+        .locals
+        .iter()
+        .find(|local| local.name == "s")
+        .unwrap();
+    let Type::Named {
+        arguments, widths, ..
+    } = &local.ty
+    else {
+        panic!("expected the inferred struct")
+    };
+    assert_eq!(widths.as_deref(), Some(&[1, 2][..]));
+    let keyed: Vec<_> = arguments
+        .iter()
+        .map(|argument| matches!(argument, Argument::Type(Type::Keyed(..))))
+        .collect();
+    assert_eq!(keyed, [false, true, true]);
 }
 
 /// UNIT-7, TYPE-5, GEN-10d: a default inherited through an ordinary

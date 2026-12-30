@@ -17,12 +17,13 @@ use std::collections::HashSet;
 use hgl_diagnostics::{Category, Location, Severity};
 
 use super::Typer;
+use super::dependent_packs::given_generic;
 use super::fit::{
     field_value_type, fixed_list_for_parameter, is_atomic_field, is_callback_operand, whole,
 };
 use super::held::{held_type, holds_trace, ordinary_place, publications, takes_ticks};
 use super::inference::{
-    Places, has_tuple_equation, infer_complete, mentions, named_value_index, revisit_tuple_inputs,
+    Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
 };
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
 use super::unification::bare_parameter;
@@ -240,8 +241,8 @@ impl<'a> Typer<'a> {
                     }
                 }
                 (None, Some(name))
-                    if (brace || !braces_only)
-                        && named_value_index(signature, name.text.as_ref(), brace).is_some() =>
+                    if given_generic(signature, (brace, name.text.as_ref()), braces_only)
+                        .is_some() =>
                 {
                     continue;
                 }

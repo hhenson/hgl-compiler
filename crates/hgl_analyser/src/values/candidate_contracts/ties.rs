@@ -31,6 +31,7 @@ use crate::values::fit::{open, whole};
 use crate::values::operands::default_at;
 use crate::values::operands::written_null;
 use crate::values::requests::{from_place, public_inputs};
+use crate::values::requirements::intersect_results;
 use crate::values::tables::BareReaders;
 use crate::values::unification::infer;
 use crate::values::{Candidate, Typer};
@@ -1181,7 +1182,7 @@ fn record_tied_call<'t>(
         named_spread: None,
         said: None,
         place: request.place.as_ref().or(witness.output),
-        among: request.among,
+        among: intersect_results(request.result_sets.into_iter()),
         explicit_result: false,
         lifted: None,
         callback: None,

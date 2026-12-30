@@ -416,7 +416,7 @@ fn an_instance_settles_a_local_that_a_value_declares() {
 fn ordinary_iterables_keep_values_and_size_connections() {
     let checked = module(concat!(
         "const fn fixed_items() -> list<i64, 2> => [10, 20]\n",
-        "const S: set<i64> = [1, 2]\n",
+        "const S: set<i64> = {1, 2}\n",
         "const D: dict<str, i64> = {\"a\": 1, \"b\": 2}\n",
         "fn first_fixed<N>(items: list<i64, N>) -> i64 => items[0]\n",
         "fn shifted(offset: i64) -> i64 {\n",
@@ -869,12 +869,12 @@ fn a_module_collection_counts_positions_or_distinct_keys() {
 const fn one() -> i64 => 1
 const fn k() -> str => "a"
 const ONE: i64 = one()
-const S: set<i64> = [one(), 1]
+const S: set<i64> = {one(), 1}
 const ALIAS: set<i64> = S
-const INDIRECT: set<i64> = [ONE, 1]
+const INDIRECT: set<i64> = {ONE, 1}
 const D: dict<str, i64> = {k(): 1, "a": 2}
 const L: list<i64> = [one(), 1]
-const DISTINCT: set<i64> = [1, 2]
+const DISTINCT: set<i64> = {1, 2}
 const KNOWN: set<i64> = DISTINCT
 fn shifted(x: i64) -> list<i64, 2> => [for item in L: item + x]
 fn known(x: i64) -> list<i64, 2> => [for item in KNOWN: item + x]

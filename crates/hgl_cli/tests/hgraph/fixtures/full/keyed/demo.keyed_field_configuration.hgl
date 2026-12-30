@@ -33,17 +33,17 @@ struct Kinds {
 }
 
 const KINDS: Kinds = Kinds(
-    pairs: ["a": (1, "b")],
-    lists: ["a": [1]],
-    points: [Point(a: 1, b: "p"): Point(a: 1, b: "q")],
-    spare: ["a": null],
-    fixed: ["a": [1, 2]],
-    sets: ["a": {1,}],
-    errors: [(1, "a"): [Point(a: 1, b: "p"): error(message: "no")]],
+    pairs: {"a": (1, "b")},
+    lists: {"a": [1]},
+    points: {Point(a: 1, b: "p"): Point(a: 1, b: "q")},
+    spare: {"a": null},
+    fixed: {"a": [1, 2]},
+    sets: {"a": {1,}},
+    errors: {(1, "a"): {Point(a: 1, b: "p"): error(message: "no")}},
     seen: {Point(a: 1, b: "p"),},
     n: 2,
 )
-const ROWS: Rows = Rows(rows: ["a": ok(1)], n: 2)
+const ROWS: Rows = Rows(rows: {"a": ok(1)}, n: 2)
 
 fn add_rows(x: i64, const c: Rows) -> i64 { when { return x + c.n } }
 fn add_outcome(x: i64, const c: Outcome) -> i64 { when { return x + c.n } }
@@ -59,7 +59,7 @@ fn outcome(x: i64) -> i64 => add_outcome(x, Outcome(last: ok(1), n: 2))
 fn kinds(x: i64) -> i64 => add_kinds(x, KINDS)
 # hgraph would hold these two nodes for one if it compared `0.0` and `-0.0` (NUM-2).
 fn signs(x: f64) -> bool => scaled(x, deep(0.0)) != scaled(x, deep(-0.0))
-const fn deep(scale: f64) -> Deep => Deep(parts: ["a": [Outcome(last: ok(1), n: 1)]], scale: scale)
+const fn deep(scale: f64) -> Deep => Deep(parts: {"a": [Outcome(last: ok(1), n: 1)]}, scale: scale)
 fn pair(x: i64) -> i64 => add_pair(x, (ROWS, 5))
 fn each(x: i64) -> i64 => add_each(x, [ROWS])
 fn some(x: i64) -> i64 => add_some(x, ROWS)
@@ -75,4 +75,4 @@ test in_a_tuple { assert eval pair(x: [1]) == [8] }
 test in_a_list { assert eval each(x: [1]) == [3] }
 test in_a_nullable { assert eval some(x: [1]) == [2] }
 test a_constant_connection { assert eval live(x: [1]) == [8] }
-test captured_by_a_map { assert eval by_key(x: [["a": 1]]) == [["a": 3]] }
+test captured_by_a_map { assert eval by_key(x: [{"a": 1}]) == [{"a": 3}] }
