@@ -120,15 +120,20 @@ impl<'a> Typer<'a> {
             ) => {
                 // ERR-2: only the written side supplies a payload to compare.
                 let node = node
-                    .map(Written::ungrouped)
                     .and_then(Written::tagged_payload)
                     .map(|(_, payload)| payload);
+                let alone = match held {
+                    Some(Type::Result { value, error }) => {
+                        Some(if *success { value.as_ref() } else { error.as_ref() })
+                    }
+                    _ => None,
+                };
                 let (left, right) = if *success {
                     (left_value, right_value)
                 } else {
                     (left_error, right_error)
                 };
-                compare(payload, node, left, right)
+                compare((payload, alone), node, left, right)
             }
             (ExprKind::Tuple(entries), Some(Type::Tuple(left)), Some(Type::Tuple(right)))
                 if entries.len() == left.len() && entries.len() == right.len() =>
