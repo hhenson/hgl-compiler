@@ -1,0 +1,145 @@
+module given.iteration
+
+use given.shapes::{Shape, Round}
+
+# TIME-7, END-4: forwarding a child writes only when it supplies a delta.
+fn forward_or_clear(clear: bool, book: dict<str, Shape>, key: str) -> Shape {
+    inject out
+    when valid(clear) && valid(book) && valid(key) {
+        if clear { invalidate(out) }
+        return book[key]
+    }
+}
+
+fn concrete_or_clear(clear: bool, book: dict<str, Round>, key: str) -> Round {
+    inject out
+    when valid(clear) && valid(book) && valid(key) {
+        if clear { invalidate(out) }
+        return book[key]
+    }
+}
+
+test forwarding_after_invalidation {
+    let a = Round(name: "a", radius: 1.0)
+    let b = Round(name: "b", radius: 2.0)
+    let first: dict<str, Shape> = {"held": a}
+    let second: dict<str, Shape> = {"held": b}
+    assert raises("value.write_after_invalidate") {
+        eval forward_or_clear(clear: [false, true], book: [first, second], key: ["held", "held"])
+    }
+    assert raises("value.write_after_invalidate") {
+        eval concrete_or_clear(clear: [false, true], book: [{"held": a}, {"held": b}], key: ["held", "held"])
+    }
+    assert eval forward_or_clear(clear: [false, true], book: [first, second], key: ["held", "missing"]) == [delta<Shape>(name: "a"), _]
+}
+
+# TIME-7, END-11: an assignment and a return both check invalidated parts.
+fn clear_name(clear: bool, shape: Shape) -> Shape {
+    inject out
+    when valid(clear) && valid(shape) {
+        if clear { invalidate(out.name) }
+        out = shape
+    }
+}
+
+fn clear_first(clear: bool, shapes: list<Shape>) -> list<Shape> {
+    inject out
+    when valid(clear) && valid(shapes) {
+        if clear { invalidate(out[0]) }
+        return shapes
+    }
+}
+
+test forwarding_over_a_part {
+    let a = Round(name: "a", radius: 1.0)
+    let b = Round(name: "b", radius: 2.0)
+    assert raises("value.write_after_invalidate") {
+        eval clear_name(clear: [false, true], shape: [a, b])
+    }
+    assert raises("value.write_after_invalidate") {
+        eval clear_first(clear: [false, true], shapes: [[a], [b]])
+    }
+}
+
+# TIME-1, TIME-9a.3, CTRL-12, EXPR-17: a comprehension sees the same
+# children as a statement loop. Set members are whole values.
+fn row_sizes(rows: list<list<Shape>>) -> list<i64> {
+    when valid(rows) { return [for row in rows: len(row)] }
+}
+
+fn concrete_sizes(rows: list<list<i64>>) -> list<i64> {
+    when all_valid(rows) { return [for row in rows: len(row)] }
+}
+
+fn list_loop(rows: list<list<Shape>>) -> list<i64> {
+    when valid(rows) {
+        var sizes: list<i64> = []
+        for row in rows { append(sizes, len(row)) }
+        return sizes
+    }
+}
+
+fn dict_sizes(rows: dict<str, list<Shape>>) -> list<i64> {
+    when valid(rows) { return [for key, row in rows: len(key) + len(row)] }
+}
+
+fn dict_loop(rows: dict<str, list<Shape>>) -> list<i64> {
+    when valid(rows) {
+        var sizes: list<i64> = []
+        for key, row in rows { append(sizes, len(key) + len(row)) }
+        return sizes
+    }
+}
+
+fn set_sizes(rows: set<list<i64>>) -> list<i64> {
+    when valid(rows) { return [for row in rows: len(row)] }
+}
+
+fn set_loop(rows: set<list<i64>>) -> list<i64> {
+    when valid(rows) {
+        var sizes: list<i64> = []
+        for row in rows { append(sizes, len(row)) }
+        return sizes
+    }
+}
+
+fn book_sizes(books: list<dict<str, Shape>>) -> list<i64> {
+    when valid(books) { return [for book in books: len(book)] }
+}
+
+fn member_counts(groups: list<set<i64>>) -> list<i64> {
+    when all_valid(groups) { return [for group in groups: len(group)] }
+}
+
+test rows_in_both_loops {
+    let round = Round(name: "r", radius: 2.0)
+    let rows: list<list<Shape>> = [[round]]
+    let book: dict<str, list<Shape>> = {"r": [round]}
+    let members: set<list<i64>> = {[1, 2],}
+    let books: list<dict<str, Shape>> = [{"r": round}]
+    assert eval row_sizes(rows: [rows]) == [[1]]
+    assert eval list_loop(rows: [rows]) == [[1]]
+    assert eval concrete_sizes(rows: [[[1]]]) == [[1]]
+    assert eval dict_sizes(rows: [book]) == [[2]]
+    assert eval dict_loop(rows: [book]) == [[2]]
+    assert eval set_sizes(rows: [members]) == [[2]]
+    assert eval set_loop(rows: [members]) == [[2]]
+    assert eval book_sizes(books: [books]) == [[1]]
+    assert eval member_counts(groups: [[{1, 2}]]) == [[2]]
+}
+
+# TIME-1, ERR-14, EXPR-17: check the selected row and read its children's fields.
+fn row_names(rows: list<list<Shape>>, at: i64) -> list<str> {
+    when all_valid(rows) && valid(at) {
+        return [for shape in rows[at]: shape.name]
+    }
+}
+
+test selected_row {
+    let round = Round(name: "r", radius: 2.0)
+    let rows: list<list<Shape>> = [[round]]
+    assert eval row_names(rows: [rows], at: [0]) == [["r"]]
+    assert raises("value.unset_read") { eval row_names(rows: [rows], at: [5]) }
+}
+
+# eval-run: compiler, 4 tests: forwarded deltas and loop forms over children #4412

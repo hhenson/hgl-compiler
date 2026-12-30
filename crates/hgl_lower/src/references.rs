@@ -1797,6 +1797,10 @@ impl<'a> RefUseAnalysis<'a> {
                 }
             }
             Wired::Capture { capture, .. } => {
+                // ERR-7, ERR-8. Restart is evaluated in the parent before the inputs.
+                if let Some(restart) = &capture.restart {
+                    self.operand_node(restart, run, locals, demand);
+                }
                 let mut mapped = Vec::with_capacity(capture.inputs.len());
                 for input in &capture.inputs {
                     mapped.push(self.result_node(&input.from, run, locals, demand));
