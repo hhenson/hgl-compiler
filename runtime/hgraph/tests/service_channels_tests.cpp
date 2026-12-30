@@ -166,7 +166,7 @@ template <class R>
 struct WritesNth {
     static constexpr auto name = "test::writes_nth";
     static void eval(hgraph::In<"value", Integer> value, hgraph::Out<R> out) {
-        hglrt::publish_as_form(out, nth<R>(value.value()), std::source_location::current());
+        hglrt::publish(out, nth<R>(value.value()));
     }
 };
 

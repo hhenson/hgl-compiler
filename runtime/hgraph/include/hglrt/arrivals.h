@@ -1281,7 +1281,7 @@ void publish_net(const O& out, const std::vector<D>& changes, std::source_locati
         });
     } else {
         for (const D& change : changes) {
-            publish_as_form(out, change, where);
+            hglrt::publish(out, change, where);
         }
     }
 }

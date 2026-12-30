@@ -44,7 +44,7 @@ struct impl_
             {
                 ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, every_hgl.value(), ::hgraph::Str{"tick"}, false);
             }
-            out_.set(count_hgl);
+            ::hglrt::publish(out_, count_hgl);
             return;
         }
     }
@@ -96,7 +96,7 @@ struct impl_
         // when, line 25 (TIME-3)
         if (timer_woke_)
         {
-            out_.set(true);
+            ::hglrt::publish(out_, true);
             return;
         }
     }
@@ -147,7 +147,7 @@ struct impl_
         // when, line 35 (TIME-3)
         if (timer_woke_)
         {
-            out_.set(!(::hglrt::fn_modified(value_hgl)));
+            ::hglrt::publish(out_, !(::hglrt::fn_modified(value_hgl)));
             return;
         }
     }
@@ -199,7 +199,7 @@ struct impl_
         // when, line 42 (TIME-3)
         if (input_woke_)
         {
-            out_.set(timer_woke_);
+            ::hglrt::publish(out_, timer_woke_);
             return;
         }
     }
@@ -237,7 +237,7 @@ struct impl_
         // when, line 53 (TIME-3)
         if (timer_woke_)
         {
-            out_.set((scheduler_hgl).is_scheduled());
+            ::hglrt::publish(out_, (scheduler_hgl).is_scheduled());
             return;
         }
     }
@@ -293,7 +293,7 @@ struct impl_
             {
                 ::hglrt::fn_un_schedule(scheduler_hgl, ::std::nullopt);
             }
-            out_.set((scheduler_hgl).is_scheduled_now());
+            ::hglrt::publish(out_, (scheduler_hgl).is_scheduled_now());
             return;
         }
     }
@@ -357,14 +357,14 @@ struct impl_
         // when, line 75 (TIME-3)
         if (timer_woke_)
         {
-            out_.set(::hgraph::Str{"woken"});
+            ::hglrt::publish(out_, ::hgraph::Str{"woken"});
             return;
         }
         // when, line 76 (TIME-3)
         if (input_woke_ && ::hglrt::fn_valid(value_hgl) && ::hglrt::fn_modified(value_hgl))
         {
             ::hglrt::schedule_Scheduler_datetime_str__bool(scheduler_hgl, ::hgl::core_hgl::m_::never_hgl(), ::std::nullopt, false);
-            out_.set(::hgraph::Str{"asked"});
+            ::hglrt::publish(out_, ::hgraph::Str{"asked"});
             return;
         }
     }
@@ -415,8 +415,8 @@ struct impl_
         // when, line 86 (TIME-3)
         if (input_woke_ && ::hglrt::fn_modified(delay_hgl))
         {
-            ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hglrt::checked_value(delay_hgl), ::std::nullopt, false);
-            out_.set(true);
+            ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hglrt::checked_whole(delay_hgl), ::std::nullopt, false);
+            ::hglrt::publish(out_, true);
             return;
         }
     }
@@ -466,13 +466,13 @@ struct impl_
         // when, line 96 (TIME-3)
         if (timer_woke_)
         {
-            out_.set(::hgraph::Str{"alarm"});
+            ::hglrt::publish(out_, ::hgraph::Str{"alarm"});
             return;
         }
         // when, line 97 (TIME-3)
         if (input_woke_ && ::hglrt::fn_valid(value_hgl) && ::hglrt::fn_modified(value_hgl))
         {
-            out_.set(::hgraph::Str{"input"});
+            ::hglrt::publish(out_, ::hgraph::Str{"input"});
             return;
         }
     }
@@ -541,7 +541,7 @@ struct impl_
             {
                 ::hglrt::schedule_Alarm_duration(alarm_hgl, ::hgraph::TimeDelta{2});
             }
-            out_.set(count_hgl);
+            ::hglrt::publish(out_, count_hgl);
             return;
         }
     }
@@ -606,13 +606,13 @@ struct impl_
         // when, line 119 (TIME-3)
         if (timer_woke_)
         {
-            out_.set(::hgraph::Str{"woke"});
+            ::hglrt::publish(out_, ::hgraph::Str{"woke"});
             return;
         }
         // when, line 120 (TIME-3)
         if (input_woke_ && ::hglrt::fn_valid(value_hgl) && ::hglrt::fn_modified(value_hgl))
         {
-            out_.set(::hgraph::Str{"input"});
+            ::hglrt::publish(out_, ::hgraph::Str{"input"});
             return;
         }
     }
@@ -681,7 +681,7 @@ struct impl_
         // when, line 126 (TIME-3)
         if (timer_woke_)
         {
-            out_.set(::hgraph::Str{"woke"});
+            ::hglrt::publish(out_, ::hgraph::Str{"woke"});
             return;
         }
         // when, line 127 (TIME-3)
@@ -692,7 +692,7 @@ struct impl_
                 ::hglrt::schedule_Alarm_duration(alarm_hgl, ::hgraph::TimeDelta{3});
                 asked_hgl = true;
             }
-            out_.set(::hgraph::Str{"input"});
+            ::hglrt::publish(out_, ::hgraph::Str{"input"});
             return;
         }
     }
@@ -755,14 +755,14 @@ struct impl_
         // when, line 138 (TIME-3)
         if (timer_woke_)
         {
-            out_.set(::hgraph::Str{"woke"});
+            ::hglrt::publish(out_, ::hgraph::Str{"woke"});
             return;
         }
         // when, line 139 (TIME-3)
         if (input_woke_ && ::hglrt::fn_valid(value_hgl) && ::hglrt::fn_modified(value_hgl))
         {
             ::hglrt::schedule_Alarm_duration(alarm_hgl, ::hgraph::TimeDelta{3});
-            out_.set(::hgraph::Str{"input"});
+            ::hglrt::publish(out_, ::hgraph::Str{"input"});
             return;
         }
     }
@@ -827,7 +827,7 @@ struct impl_
         if (timer_woke_)
         {
             woken_hgl = ::hglrt::add__i64_i64(woken_hgl, 1);
-            out_.set(woken_hgl);
+            ::hglrt::publish(out_, woken_hgl);
             return;
         }
     }
@@ -934,7 +934,7 @@ struct impl_
                 }
                 return ::std::optional<yielded_type_>{**kept_.at_};
             },
-            [&out_](::hgraph::DateTime value_) { out_.set(value_); });
+            [&out_](::hgraph::DateTime value_) { ::hglrt::publish(out_, value_); });
     }
 
     // SOURCE-4: the body's frame, and the locals in it, end with the run.
@@ -1033,7 +1033,7 @@ struct impl_
                 }
                 return ::std::optional<yielded_type_>{**kept_.at_};
             },
-            [&out_](::hgraph::Int value_) { out_.set(value_); });
+            [&out_](::hgraph::Int value_) { ::hglrt::publish(out_, value_); });
     }
 
     // SOURCE-4: the body's frame, and the locals in it, end with the run.
@@ -1158,7 +1158,7 @@ struct impl_
                 }
                 return ::std::optional<yielded_type_>{**kept_.at_};
             },
-            [&out_](::hgraph::Int value_) { out_.set(value_); });
+            [&out_](::hgraph::Int value_) { ::hglrt::publish(out_, value_); });
     }
 
     // SOURCE-4: the body's frame, and the locals in it, end with the run.
@@ -1275,7 +1275,7 @@ struct impl_
                 }
                 return ::std::optional<yielded_type_>{**kept_.at_};
             },
-            [&out_](::hgraph::Int value_) { out_.set(value_); });
+            [&out_](::hgraph::Int value_) { ::hglrt::publish(out_, value_); });
     }
 
     // SOURCE-4: the body's frame, and the locals in it, end with the run.
@@ -1388,7 +1388,7 @@ struct impl_
                 }
                 return ::std::optional<yielded_type_>{**kept_.at_};
             },
-            [&out_](::hgraph::Int value_) { out_.set(value_); });
+            [&out_](::hgraph::Int value_) { ::hglrt::publish(out_, value_); });
     }
 
     // SOURCE-4: the body's frame, and the locals in it, end with the run.

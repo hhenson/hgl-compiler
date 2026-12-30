@@ -29,8 +29,8 @@ struct impl_
         static constexpr auto name = "demo.lifting:scaled";
         static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::In<"factor", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> input_00_, [[maybe_unused]] ::hgraph::Scalar<"offset", ::hgraph::Int> offset_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            [[maybe_unused]] const ::hgraph::Int factor_hgl = ::hglrt::fn_valid(input_00_) ? ::hgraph::Int{::hglrt::checked_value(input_00_)} : ::hgraph::Int{2};
-            out_.set(::hgl::demo_hgl::lifting_hgl::m_::scaled_hgl(::hglrt::checked_value(value_hgl), factor_hgl, offset_hgl.value()));
+            [[maybe_unused]] const ::hgraph::Int factor_hgl = ::hglrt::fn_valid(input_00_) ? ::hgraph::Int{::hglrt::checked_whole(input_00_)} : ::hgraph::Int{2};
+            ::hglrt::publish(out_, ::hgl::demo_hgl::lifting_hgl::m_::scaled_hgl(::hglrt::checked_whole(value_hgl), factor_hgl, offset_hgl.value()));
             return;
         }
     };
@@ -74,7 +74,7 @@ struct impl_
         static constexpr auto name = "demo.lifting:check";
         static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl)
         {
-            ::hgl::demo_hgl::lifting_hgl::m_::check_hgl(::hglrt::checked_value(value_hgl));
+            ::hgl::demo_hgl::lifting_hgl::m_::check_hgl(::hglrt::checked_whole(value_hgl));
         }
     };
 
@@ -114,21 +114,21 @@ struct impl_
         {
             if (::hglrt::fn_valid(failure_hgl))
             {
-                [[maybe_unused]] const ::std::optional<::hgraph::Str> code_hgl = (::hglrt::checked_value(failure_hgl)).code;
+                [[maybe_unused]] const ::std::optional<::hgraph::Str> code_hgl = (::hglrt::checked_whole(failure_hgl)).code;
                 if ((!code_hgl.has_value()))
                 {
-                    out_.set(::hgraph::Str{"uncoded"});
+                    ::hglrt::publish(out_, ::hgraph::Str{"uncoded"});
                     return;
                 }
                 if (::hglrt::fn_modified(failure_hgl))
                 {
-                    out_.set((*code_hgl));
+                    ::hglrt::publish(out_, (*code_hgl));
                     return;
                 }
-                out_.set(::hgraph::Str{"retained"});
+                ::hglrt::publish(out_, ::hgraph::Str{"retained"});
                 return;
             }
-            out_.set(::hgraph::Str{"clear"});
+            ::hglrt::publish(out_, ::hgraph::Str{"clear"});
             return;
         }
     }
@@ -154,7 +154,7 @@ struct impl_
         static constexpr auto name = "demo.lifting:check";
         static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl)
         {
-            ::hgl::demo_hgl::lifting_hgl::m_::check_hgl(::hglrt::checked_value(value_hgl));
+            ::hgl::demo_hgl::lifting_hgl::m_::check_hgl(::hglrt::checked_whole(value_hgl));
         }
     };
 
@@ -214,7 +214,7 @@ struct impl_
     {
         // when, line 56 (TIME-3)
         {
-            out_.set(::hglrt::require_result(::hgl::demo_hgl::lifting_hgl::m_::attempt_hgl(::hglrt::checked_value(value_hgl)), ::std::source_location::current()));
+            ::hglrt::publish(out_, ::hglrt::require_result(::hgl::demo_hgl::lifting_hgl::m_::attempt_hgl(::hglrt::checked_whole(value_hgl)), ::std::source_location::current()));
             return;
         }
     }
@@ -241,23 +241,23 @@ struct impl_
         [[maybe_unused]] const auto out_ = result_out_.field<"whole">();
         // when, line 60 (TIME-3)
         {
-            const auto outcome_00_ = ::hgl::demo_hgl::lifting_hgl::m_::attempt_hgl(::hglrt::checked_value(value_hgl));
+            const auto outcome_00_ = ::hgl::demo_hgl::lifting_hgl::m_::attempt_hgl(::hglrt::checked_whole(value_hgl));
             if (result_form_.value() == 1)
             {
                 const auto published_01_ = ::hglrt::require_result(outcome_00_, ::std::source_location::current());
-                out_.set(outcome_00_);
-                result_out_.field<"success">().set(published_01_);
+                ::hglrt::publish(out_, outcome_00_);
+                ::hglrt::publish(result_out_.field<"success">(), published_01_);
             }
             else
             if (result_form_.value() == 2)
             {
                 const auto published_02_ = ::hglrt::result_or_null(outcome_00_);
-                out_.set(outcome_00_);
-                ::hglrt::publish_nullable(result_out_.field<"nullable">(), published_02_);
+                ::hglrt::publish(out_, outcome_00_);
+                ::hglrt::publish(result_out_.field<"nullable">(), published_02_);
             }
             else
             {
-                out_.set(outcome_00_);
+                ::hglrt::publish(out_, outcome_00_);
             }
             return;
         }
@@ -300,12 +300,12 @@ struct impl_
     {
         // when, line 64 (TIME-3)
         {
-            if ((!(::hglrt::checked_value(taken_hgl)).has_value()))
+            if ((!(::hglrt::checked_whole(taken_hgl)).has_value()))
             {
-                out_.set(((::hglrt::checked_value(taken_hgl)).error()).message);
+                ::hglrt::publish(out_, ((::hglrt::checked_whole(taken_hgl)).error()).message);
                 return;
             }
-            out_.set(::hgraph::Str{"ok"});
+            ::hglrt::publish(out_, ::hgraph::Str{"ok"});
             return;
         }
     }
@@ -359,7 +359,7 @@ struct impl_
     {
         // when, line 76 (TIME-3)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::require_result(::hgl::demo_hgl::lifting_hgl::m_::attempt_hgl(::hglrt::checked_value(value_hgl)), ::std::source_location::current()), by_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::require_result(::hgl::demo_hgl::lifting_hgl::m_::attempt_hgl(::hglrt::checked_whole(value_hgl)), ::std::source_location::current()), by_hgl.value()));
             return;
         }
     }
@@ -490,9 +490,9 @@ struct impl_
     {
         // when, line 96 (TIME-3)
         {
-            out_.set(::hglrt::checked_value(value_hgl));
-            [[maybe_unused]] const ::hgraph::Int tenfold_hgl = ::hglrt::require_result(::hgl::demo_hgl::lifting_hgl::m_::attempt_hgl(::hglrt::checked_value(value_hgl)), ::std::source_location::current());
-            out_.set(tenfold_hgl);
+            ::hglrt::publish(out_, ::hglrt::checked_whole(value_hgl));
+            [[maybe_unused]] const ::hgraph::Int tenfold_hgl = ::hglrt::require_result(::hgl::demo_hgl::lifting_hgl::m_::attempt_hgl(::hglrt::checked_whole(value_hgl)), ::std::source_location::current());
+            ::hglrt::publish(out_, tenfold_hgl);
         }
     }
 };
@@ -557,14 +557,14 @@ struct impl_
         // when, line 111 (TIME-3)
         if (::hglrt::fn_modified(first_hgl))
         {
-            out_.set(::hglrt::checked_value(first_hgl));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(first_hgl));
             return;
         }
         // when, line 112 (TIME-3)
         if (::hglrt::fn_modified(repeat_hgl))
         {
-            [[maybe_unused]] const ::hglrt::result<::hglrt::error> failure_hgl = ::hglrt::result<::hglrt::error>{::std::unexpect, ::hglrt::checked_value(first_hgl)};
-            out_.set(::hglrt::require_result(failure_hgl, ::std::source_location::current()));
+            [[maybe_unused]] const ::hglrt::result<::hglrt::error> failure_hgl = ::hglrt::result<::hglrt::error>{::std::unexpect, ::hglrt::checked_whole(first_hgl)};
+            ::hglrt::publish(out_, ::hglrt::require_result(failure_hgl, ::std::source_location::current()));
             return;
         }
     }
@@ -631,19 +631,19 @@ struct impl_
         // when, line 124 (TIME-3)
         if (::hglrt::fn_modified(repeated_hgl))
         {
-            [[maybe_unused]] const ::std::optional<::hgraph::ErrorContext> original_hgl = (::hglrt::checked_value(first_hgl)).context;
-            [[maybe_unused]] const ::std::optional<::hgraph::ErrorContext> again_hgl = (::hglrt::checked_value(repeated_hgl)).context;
+            [[maybe_unused]] const ::std::optional<::hgraph::ErrorContext> original_hgl = (::hglrt::checked_whole(first_hgl)).context;
+            [[maybe_unused]] const ::std::optional<::hgraph::ErrorContext> again_hgl = (::hglrt::checked_whole(repeated_hgl)).context;
             if (((!original_hgl.has_value()) || (!again_hgl.has_value())))
             {
-                out_.set(::hgl::core_hgl::m_::never_hgl());
+                ::hglrt::publish(out_, ::hgl::core_hgl::m_::never_hgl());
                 return;
             }
             if (([&] { const ::hgraph::Str argument_00_ = ((*original_hgl)).node; const ::hgraph::Str argument_01_ = ((*again_hgl)).node; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d119_::of_str_hgl(argument_00_, argument_01_); }() || [&] { const ::hgraph::Str argument_02_ = ((*original_hgl)).phase; const ::hgraph::Str argument_03_ = ((*again_hgl)).phase; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d119_::of_str_hgl(argument_02_, argument_03_); }()))
             {
-                out_.set(::hgl::core_hgl::m_::never_hgl());
+                ::hglrt::publish(out_, ::hgl::core_hgl::m_::never_hgl());
                 return;
             }
-            out_.set(((*again_hgl)).evaluation_time);
+            ::hglrt::publish(out_, ((*again_hgl)).evaluation_time);
             return;
         }
     }
@@ -748,7 +748,7 @@ struct impl_
         static constexpr auto name = "demo.lifting:read:194";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::error>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_)
         {
-            out_.set((::hglrt::checked_value(input_)).message);
+            ::hglrt::publish(out_, (::hglrt::checked_whole(input_)).message);
         }
     };
 
@@ -785,7 +785,7 @@ struct impl_
         static constexpr auto name = "demo.lifting:read:198";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::error>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Optional<::hgraph::Str>>> out_)
         {
-            ::hglrt::publish_nullable(out_, (::hglrt::checked_value(input_)).code);
+            ::hglrt::publish(out_, (::hglrt::checked_whole(input_)).code);
         }
     };
 
@@ -822,7 +822,7 @@ struct impl_
         static constexpr auto name = "demo.lifting:read:202";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::error>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_)
         {
-            out_.set((::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_value(input_)).context, ::std::source_location::current())).phase);
+            ::hglrt::publish(out_, (::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_whole(input_)).context, ::std::source_location::current())).phase);
         }
     };
 
@@ -859,7 +859,7 @@ struct impl_
         static constexpr auto name = "demo.lifting:read:206";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::error>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_)
         {
-            out_.set((::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_value(input_)).context, ::std::source_location::current())).node);
+            ::hglrt::publish(out_, (::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_whole(input_)).context, ::std::source_location::current())).node);
         }
     };
 
@@ -896,7 +896,7 @@ struct impl_
         static constexpr auto name = "demo.lifting:read:210";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::error>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::DateTime>> out_)
         {
-            out_.set((::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_value(input_)).context, ::std::source_location::current())).evaluation_time);
+            ::hglrt::publish(out_, (::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_whole(input_)).context, ::std::source_location::current())).evaluation_time);
         }
     };
 
@@ -934,7 +934,7 @@ struct impl_
     {
         // when, line 214 (TIME-3)
         {
-            out_.set(::hglrt::make_error(::hgraph::Str{"constructed"}, ::hgraph::Str{"made.up"}));
+            ::hglrt::publish(out_, ::hglrt::make_error(::hgraph::Str{"constructed"}, ::hgraph::Str{"made.up"}));
             return;
         }
     }
@@ -959,7 +959,7 @@ struct impl_
         static constexpr auto name = "demo.lifting:read:218";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::error>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_)
         {
-            out_.set((::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_value(input_)).context, ::std::source_location::current())).phase);
+            ::hglrt::publish(out_, (::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_whole(input_)).context, ::std::source_location::current())).phase);
         }
     };
 
@@ -1008,8 +1008,8 @@ struct impl_
         static constexpr auto name = "demo.lifting:or_zero";
         static void eval([[maybe_unused]] ::hgraph::In<"a", ::hgraph::TS<::hgraph::Int>> a_hgl, [[maybe_unused]] ::hgraph::In<"b", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> input_00_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            [[maybe_unused]] const ::std::optional<::hgraph::Int> b_hgl = ::hglrt::fn_valid(input_00_) ? ::std::optional<::hgraph::Int>{::hglrt::checked_value(input_00_)} : ::std::optional<::hgraph::Int>{::std::nullopt};
-            out_.set(::hgl::demo_hgl::lifting_hgl::m_::or_zero_hgl(::hglrt::checked_value(a_hgl), b_hgl));
+            [[maybe_unused]] const ::std::optional<::hgraph::Int> b_hgl = ::hglrt::fn_valid(input_00_) ? ::std::optional<::hgraph::Int>{::hglrt::checked_whole(input_00_)} : ::std::optional<::hgraph::Int>{::std::nullopt};
+            ::hglrt::publish(out_, ::hgl::demo_hgl::lifting_hgl::m_::or_zero_hgl(::hglrt::checked_whole(a_hgl), b_hgl));
             return;
         }
     };
@@ -1047,13 +1047,13 @@ struct impl_
     {
         // when, line 242 (TIME-3)
         {
-            [[maybe_unused]] const ::std::optional<::hgraph::Int> v_hgl = ::hglrt::nullable_value(x_hgl);
+            [[maybe_unused]] const ::std::optional<::hgraph::Int> v_hgl = ::hglrt::checked_whole(x_hgl);
             if ((!v_hgl.has_value()))
             {
-                out_.set(::hgraph::Str{"null"});
+                ::hglrt::publish(out_, ::hgraph::Str{"null"});
                 return;
             }
-            out_.set(::hglrt::convert_i64<::hgraph::Str>((*v_hgl)));
+            ::hglrt::publish(out_, ::hglrt::convert_i64<::hgraph::Str>((*v_hgl)));
             return;
         }
     }
@@ -1079,7 +1079,7 @@ struct impl_
     {
         // when, line 250 (TIME-3)
         {
-            out_.set(::hglrt::checked_value(x_hgl));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(x_hgl));
             return;
         }
     }
@@ -1220,9 +1220,9 @@ struct impl_
         ::hglrt::Invalidation invalidated_;
         // when, line 266 (TIME-3)
         {
-            if (::hgl::core_hgl::m_::c_::ne_1_1f64_1f64_1i64_1i64_1hgl_d121_(0.0, 0.0, ::hglrt::checked_value(command_hgl), 0))
+            if (::hgl::core_hgl::m_::c_::ne_1_1f64_1f64_1i64_1i64_1hgl_d121_(0.0, 0.0, ::hglrt::checked_whole(command_hgl), 0))
             {
-                out_.set(invalidated_.admit(out_, ::hglrt::checked_value(command_hgl)));
+                ::hglrt::publish(out_, invalidated_.admit(out_, ::hglrt::checked_whole(command_hgl)));
                 return;
             }
             (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
@@ -1267,7 +1267,7 @@ struct impl_
         if (!((::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl, input_loss_0_)))) return;
         // when, line 273 (TIME-3)
         {
-            out_.set(::hglrt::fn_valid(x_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_valid(x_hgl));
             return;
         }
     }
@@ -1566,7 +1566,7 @@ struct impl_
         static constexpr auto name = "demo.lifting:read:323";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::result<::hgraph::Int>>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
-            out_.set((!(::hglrt::checked_value(input_)).has_value()));
+            ::hglrt::publish(out_, (!(::hglrt::checked_whole(input_)).has_value()));
         }
     };
 
@@ -1602,7 +1602,7 @@ struct impl_
         static constexpr auto name = "demo.lifting:read:325";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::result<::hgraph::Int>>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
-            out_.set((::hglrt::checked_value(input_)).has_value());
+            ::hglrt::publish(out_, (::hglrt::checked_whole(input_)).has_value());
         }
     };
 
@@ -1638,7 +1638,7 @@ struct impl_
         static constexpr auto name = "demo.lifting:read:327";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::std::expected<::std::optional<::hgraph::Int>, ::hgraph::Str>>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
-            out_.set((::hglrt::checked_value(input_)).has_value());
+            ::hglrt::publish(out_, (::hglrt::checked_whole(input_)).has_value());
         }
     };
 
@@ -1701,7 +1701,7 @@ struct impl_
         static constexpr auto name = "demo.lifting:read:329";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::std::expected<::hgraph::Str, ::hgraph::Str>>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
-            out_.set((!(::hglrt::checked_value(input_)).has_value()));
+            ::hglrt::publish(out_, (!(::hglrt::checked_whole(input_)).has_value()));
         }
     };
 
@@ -1738,9 +1738,9 @@ struct lifted_00_4024_
     static constexpr auto name = "demo.lifting:scaled";
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::In<"factor", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> input_015_, [[maybe_unused]] ::hgraph::In<"offset", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> input_016_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
-        [[maybe_unused]] const ::hgraph::Int factor_hgl = ::hglrt::fn_valid(input_015_) ? ::hgraph::Int{::hglrt::checked_value(input_015_)} : ::hgraph::Int{2};
-        [[maybe_unused]] const ::hgraph::Int offset_hgl = ::hglrt::fn_valid(input_016_) ? ::hgraph::Int{::hglrt::checked_value(input_016_)} : ::hgraph::Int{0};
-        out_.set(::hgl::demo_hgl::lifting_hgl::m_::scaled_hgl(::hglrt::checked_value(value_hgl), factor_hgl, offset_hgl));
+        [[maybe_unused]] const ::hgraph::Int factor_hgl = ::hglrt::fn_valid(input_015_) ? ::hgraph::Int{::hglrt::checked_whole(input_015_)} : ::hgraph::Int{2};
+        [[maybe_unused]] const ::hgraph::Int offset_hgl = ::hglrt::fn_valid(input_016_) ? ::hgraph::Int{::hglrt::checked_whole(input_016_)} : ::hgraph::Int{0};
+        ::hglrt::publish(out_, ::hgl::demo_hgl::lifting_hgl::m_::scaled_hgl(::hglrt::checked_whole(value_hgl), factor_hgl, offset_hgl));
         return;
     }
 };
@@ -1751,7 +1751,7 @@ struct lifted_00_4101_
     static constexpr auto name = "demo.lifting:scaled";
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Scalar<"factor", ::hgraph::Int> factor_hgl, [[maybe_unused]] ::hgraph::Scalar<"offset", ::hgraph::Int> offset_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
-        out_.set(::hgl::demo_hgl::lifting_hgl::m_::scaled_hgl(::hglrt::checked_value(value_hgl), factor_hgl.value(), offset_hgl.value()));
+        ::hglrt::publish(out_, ::hgl::demo_hgl::lifting_hgl::m_::scaled_hgl(::hglrt::checked_whole(value_hgl), factor_hgl.value(), offset_hgl.value()));
         return;
     }
 };
@@ -1806,7 +1806,7 @@ struct lifted_00_4218_
     static constexpr auto name = "demo.lifting:multiplied";
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Scalar<"factor", ::hgraph::Int> factor_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
-        out_.set(::hgl::demo_hgl::lifting_hgl::m_::multiplied_hgl(::hglrt::checked_value(value_hgl), factor_hgl.value()));
+        ::hglrt::publish(out_, ::hgl::demo_hgl::lifting_hgl::m_::multiplied_hgl(::hglrt::checked_whole(value_hgl), factor_hgl.value()));
         return;
     }
 };
@@ -1973,7 +1973,7 @@ void direct_error_properties_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::nullable_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -2063,7 +2063,7 @@ void a_connection_of_i64_is_one_of_i64_nullable_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::nullable_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -2096,7 +2096,7 @@ void a_connection_of_i64_is_one_of_i64_nullable_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::nullable_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -2147,7 +2147,7 @@ void a_connection_of_i64_is_one_of_i64_nullable_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::nullable_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -2195,7 +2195,7 @@ void a_connection_of_i64_is_one_of_i64_nullable_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::nullable_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
