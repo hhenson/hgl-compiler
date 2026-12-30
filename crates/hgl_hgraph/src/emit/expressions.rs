@@ -170,11 +170,22 @@ impl Emitter<'_> {
                 scope.acted = true;
                 written.unwrap_or_else(|| self.missing_reason(at, &reasons::VALUE_EXPRESSION))
             }
-            K::Convert(of) if value.ty == Type::Scalar(Scalar::Any) => format!(
-                "::{}::any::box_nullable({})",
-                runtime::NAMESPACE,
-                self.code_value(scope, of)
-            ),
+            K::Convert(of) if value.ty == Type::Scalar(Scalar::Any) => {
+                if !self.check_boxed_equality(&of.ty, of.at) {
+                    return "0".to_string();
+                }
+                // GEN-8, TYPE-8: a specialized null has the parameter's
+                // nullable type. Template deduction cannot recover it
+                // from std::nullopt alone.
+                let mut operand = self.code_value(scope, of);
+                if matches!(&of.kind, K::Literal(Constant::Written(Value::Null))) {
+                    let Some(ty) = self.written_type(&of.ty, of.at) else {
+                        return self.missing_reason(at, &reasons::VALUE_EXPRESSION);
+                    };
+                    operand = format!("{ty}{{{operand}}}");
+                }
+                format!("::{}::any::box_nullable({operand})", runtime::NAMESPACE)
+            }
             K::Convert(of) => format!(
                 "static_cast<::hgraph::Float>({})",
                 self.code_value(scope, of)
@@ -992,7 +1003,7 @@ impl Emitter<'_> {
             );
             return false;
         }
-        true
+        !(boxed(expected) || optional) || is_null || self.check_boxed_equality(value_ty, at)
     }
 
     /// `left == right` or `left != right` where at least one operand is
@@ -1017,6 +1028,8 @@ impl Emitter<'_> {
         // unsupported operand refuses cleanly without a duplicate diagnostic.
         if self.written_type(&left.ty, left.at).is_none()
             || self.written_type(&right.ty, right.at).is_none()
+            || !self.check_boxed_equality(&left.ty, left.at)
+            || !self.check_boxed_equality(&right.ty, right.at)
         {
             return Some("0".to_string());
         }

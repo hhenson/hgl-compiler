@@ -75,7 +75,7 @@ macro_rules! entry_node {
         node! {
             /// `when modified(key) { return d[key] }`
             $name, 4, {},
-            (key: i64, d: Keyed<$value>) -> Ref<$value>,
+            (key: i64, d: Keyed<i64, $value>) -> Ref<$value>,
             |_own, out, _cx| {
                 if let Some(at) = key.value() && key.modified() {
                     out.name(d.at(*at));
@@ -92,7 +92,7 @@ entry_node!(QuoteAt, hgl_engine::Fields<i64, 2>);
 node! {
     /// `when { return d[1] }`, which wakes for the whole dictionary.
     First, 5, {},
-    (d: Keyed<i64>) -> Ref<i64>,
+    (d: Keyed<i64, i64>) -> Ref<i64>,
     |_own, out, _cx| {
         if d.dict.valid() {
             out.name(d.at(1));

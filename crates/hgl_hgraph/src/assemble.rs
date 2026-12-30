@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hgl_analyser::Program;
+use hgl_analyser::{DeclarationKind, Program, Type};
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_lower::pieces::{Found, Reach, Used, blocked};
 
@@ -61,26 +61,10 @@ pub(crate) fn output(
     let core = program.core();
     // What each piece a declaration or an instance is written as
     // reaches: the declaration's own, and the instance's.
-    let pieces = |(module, declaration, instance): &Used| -> Vec<&Reach> {
-        let Some(written) = written.get(*module) else {
-            return Vec::new();
-        };
-        let mut found: Vec<&Reach> = written
-            .declarations
-            .get(*declaration)
+    let pieces = |used: &Used| -> Vec<&Reach> {
+        used_pieces(written, used)
             .map(|piece| &piece.reach)
-            .into_iter()
-            .collect();
-        if let Some(suffix) = instance {
-            found.extend(
-                written
-                    .instances
-                    .iter()
-                    .filter(|(of, named, _)| of == declaration && named == suffix)
-                    .map(|(_, _, piece)| &piece.reach),
-            );
-        }
-        found
+            .collect()
     };
     let mut found = Found::new();
     let mut blocked = |piece: &Piece| blocked(pieces, &mut found, &piece.reach);
@@ -211,13 +195,13 @@ pub(crate) fn output(
     };
     let generic_leaves: Vec<_> = reached
         .iter()
-        .filter_map(|&(module, index, ref suffix)| {
-            (suffix.is_none()
-                && written[module].declarations[index]
+        .filter(|(module, index, suffix)| {
+            suffix.is_none()
+                && blocks[*module].declarations[*index].is_none()
+                && written[*module].declarations[*index]
                     .layout
                     .as_ref()
-                    .is_some_and(|layout| layout.generic_leaf))
-            .then_some((module, index))
+                    .is_some_and(|layout| layout.generic_leaf)
         })
         .collect();
     let mut files = Vec::new();
@@ -343,20 +327,49 @@ pub(crate) fn output(
                 &mut header_providers,
             ));
         }
-        let mut leaves = BTreeSet::new();
-        for piece in consumers() {
-            for parent in piece.applied_parents.values() {
-                for &owner in &generic_leaves {
-                    if let Some(leaf) = crate::emit::specialized_leaf(program, owner, parent) {
-                        leaves.insert(leaf);
-                        if owner.0 != index {
-                            named.insert(owner.0);
-                        }
-                        named.extend(piece.types.iter().map(|(module, _)| *module));
-                    }
-                }
-            }
+        // TST-2: both the applied parent and the leaf must be reachable
+        // in production for the registration to go in the shared header.
+        let production_consumers = defined
+            .iter()
+            .filter(|(_, testing, _)| !testing)
+            .map(|(_, _, piece)| *piece)
+            .chain(
+                tests
+                    .iter()
+                    .filter(|_| !split_tests)
+                    .map(|(_, piece)| *piece),
+            )
+            .chain(application);
+        let mut leaf_roots = BTreeSet::new();
+        let leaves = applied_leaves(
+            program,
+            written,
+            production_consumers,
+            generic_leaves
+                .iter()
+                .copied()
+                .filter(|used| !test_only(used)),
+            &BTreeSet::new(),
+            &mut named,
+            &mut leaf_roots,
+        );
+        registration_providers(
+            written,
+            leaf_roots.into_iter().collect(),
+            &mut header_providers,
+        );
+        // An importing unit can include this header even when the module
+        // has no production object of its own.
+        if !header_providers.is_empty() {
+            called
+                .entry(UnitOwner {
+                    module: index,
+                    tests_only: false,
+                })
+                .or_default()
+                .extend(header_providers.iter().copied());
         }
+
         let mut header = format!(
             "{GENERATED_HEADER}\n#pragma once\n\n#include <{}>\n",
             runtime::HEADER
@@ -370,23 +383,10 @@ pub(crate) fn output(
                 path: types,
             });
         }
-        for &module in &named {
-            header.push_str(&format!(
-                "#include \"{}\"\n",
-                types_header_name(&program.modules[module].path)
-            ));
-        }
+        named.remove(&index);
+        append_type_includes(&mut header, program, &named);
         let namespace = module_namespace(path);
-        if !leaves.is_empty() {
-            let declared = namespace.trim_start_matches("::");
-            header.push_str(&format!("\nnamespace {declared}\n{{\n"));
-            for (slot, leaf) in leaves.iter().enumerate() {
-                header.push_str(&format!(
-                    "inline const auto* const applied_leaf_{slot}_ = ::hgraph::value_schema_descriptor<{leaf}>::value_meta();\n"
-                ));
-            }
-            header.push_str(&format!("}}  // namespace {declared}\n"));
-        }
+        append_applied_leaves(&mut header, &namespace, &leaves);
         header.push_str(&declarations(
             namespace.trim_start_matches("::"),
             &functions,
@@ -430,6 +430,53 @@ pub(crate) fn output(
             // UNIT-14: an application has exactly one file.
             by_file.entry((false, 0)).or_default().application = Some(piece);
         }
+        // TST-2, TYPE-14: a test can need an applied parent hidden inside
+        // an imported layout or called definition. Start from emitted
+        // test units so a header-only declaration never leaves an orphan.
+        let test_consumers = || {
+            by_file
+                .iter()
+                .filter(|((testing, _), _)| *testing)
+                .flat_map(|(_, content)| content.pieces())
+        };
+        let mut test_header = None;
+        let mut test_providers = BTreeSet::new();
+        if !generic_leaves.is_empty() && test_consumers().next().is_some() {
+            let mut used = BTreeSet::new();
+            let roots = test_consumers()
+                .flat_map(|piece| piece.reach.uses.iter().cloned())
+                .collect();
+            follow_uses(roots, &mut used, test_dependencies);
+            let mut test_named = BTreeSet::new();
+            let mut test_leaf_roots = BTreeSet::new();
+            let test_leaves = applied_leaves(
+                program,
+                written,
+                test_consumers().chain(used.iter().flat_map(|used| used_pieces(written, used))),
+                generic_leaves.iter().copied(),
+                &leaves,
+                &mut test_named,
+                &mut test_leaf_roots,
+            );
+            if !test_leaves.is_empty() {
+                registration_providers(
+                    written,
+                    test_leaf_roots.into_iter().collect(),
+                    &mut test_providers,
+                );
+                let name = format!("{}.h", path_stem("test-leaves-", path));
+                let header_path = format!("modules/{name}");
+                let mut header = format!("{GENERATED_HEADER}\n#pragma once\n\n");
+                test_named.remove(&index);
+                append_type_includes(&mut header, program, &test_named);
+                append_applied_leaves(&mut header, &test_namespace(path), &test_leaves);
+                files.push(File {
+                    text: restored(header, &header_path),
+                    path: header_path,
+                });
+                test_header = Some(name);
+            }
+        }
         for ((tests_only, file), content) in by_file {
             let owner = UnitOwner {
                 module: index,
@@ -444,6 +491,9 @@ pub(crate) fn output(
             let required = called.entry(owner).or_default();
             required.extend(own.iter().copied());
             required.extend(header_providers.iter().copied());
+            if tests_only {
+                required.extend(test_providers.iter().copied());
+            }
             let own: Vec<&Native> = own
                 .iter()
                 .filter_map(|module| provider_of.get(module))
@@ -488,7 +538,7 @@ pub(crate) fn output(
                     });
                 }
             }
-            let included = calls
+            let included: BTreeSet<_> = calls
                 .iter()
                 .map(|used| used.module)
                 .filter(|&used| used != index)
@@ -512,7 +562,10 @@ pub(crate) fn output(
                     index,
                     chunk,
                     &headers,
-                    &included,
+                    included
+                        .iter()
+                        .map(|&module| header_name(&program.modules[module].path))
+                        .chain(test_header.iter().filter(|_| tests_only).cloned()),
                     &own,
                     &mut test_lines[index],
                 )
@@ -844,6 +897,26 @@ impl<'a> Placement<'a> {
     }
 }
 
+/// The declaration and, for an instance use, its specialized definition.
+fn used_pieces<'a>(
+    written: &'a [Written],
+    used: &Used,
+) -> impl Iterator<Item = &'a Piece> + use<'a> {
+    let (module, declaration, instance) = used;
+    let module = written.get(*module);
+    let declaration_piece = module.and_then(|module| module.declarations.get(*declaration));
+    let instance_piece = instance.as_ref().and_then(|suffix| {
+        module.and_then(|module| {
+            module
+                .instances
+                .iter()
+                .find(|(of, named, _)| of == declaration && named == suffix)
+                .map(|(_, _, piece)| piece)
+        })
+    });
+    declaration_piece.into_iter().chain(instance_piece)
+}
+
 /// The lookup returns both declaration and instance for the full inventory,
 /// or just the placed definition for a selected link.
 fn follow_uses<'a, R: IntoIterator<Item = &'a Reach>>(
@@ -861,9 +934,91 @@ fn follow_uses<'a, R: IntoIterator<Item = &'a Reach>>(
     }
 }
 
+/// The generic leaf specializations of these consumers' applied parents.
+/// A test header can reuse the registrations already in its module header.
+fn applied_leaves<'a>(
+    program: &Program,
+    written: &[Written],
+    consumers: impl IntoIterator<Item = &'a Piece>,
+    candidates: impl Iterator<Item = &'a Used> + Clone,
+    shared: &BTreeSet<String>,
+    named: &mut BTreeSet<usize>,
+    roots: &mut BTreeSet<Used>,
+) -> BTreeSet<String> {
+    let mut leaves = BTreeSet::new();
+    for piece in consumers {
+        for parent in piece.applied_parents.values() {
+            for used in candidates.clone() {
+                let owner = (used.0, used.1);
+                if let Some(leaf) = crate::emit::specialized_leaf(program, owner, parent)
+                    && !shared.contains(&leaf)
+                {
+                    leaves.insert(leaf);
+                    roots.insert(used.clone());
+                    named.insert(owner.0);
+                    named.extend(piece.types.iter().map(|(module, _)| *module));
+                    // GEN-13: a constant argument can spell an enum from
+                    // the originating piece's own module.
+                    named.extend(
+                        piece
+                            .reach
+                            .uses
+                            .iter()
+                            .filter_map(|(module, declaration, _)| {
+                                (program.modules[*module].declarations[*declaration].kind
+                                    == DeclarationKind::Enum
+                                    && written[*module].declarations[*declaration].is_type)
+                                    .then_some(*module)
+                            }),
+                    );
+                    // NATIVE-7: substitution can introduce native fields
+                    // through an argument the leaf template never names.
+                    hgl_lower::types::walk_types(parent, &mut |ty| {
+                        if let Type::Named {
+                            module,
+                            declaration,
+                            ..
+                        } = ty
+                        {
+                            let piece = &written[*module].declarations[*declaration];
+                            if piece.is_type || !piece.native_traits.is_empty() {
+                                named.insert(*module);
+                                roots.insert((*module, *declaration, None));
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }
+    leaves
+}
+
+/// Include the type definitions needed by a header.
+fn append_type_includes(header: &mut String, program: &Program, named: &BTreeSet<usize>) {
+    for &module in named {
+        header.push_str(&format!(
+            "#include \"{}\"\n",
+            types_header_name(&program.modules[module].path)
+        ));
+    }
+}
+
+/// Emit the initializers that register the applied leaves before wiring.
+fn append_applied_leaves(header: &mut String, namespace: &str, leaves: &BTreeSet<String>) {
+    if !leaves.is_empty() {
+        let declared = namespace.trim_start_matches("::");
+        header.push_str(&format!("\nnamespace {declared}\n{{\n"));
+        for (slot, leaf) in leaves.iter().enumerate() {
+            header.push_str(&format!(
+                "inline const auto* const applied_leaf_{slot}_ = ::hgraph::value_schema_descriptor<{leaf}>::value_meta();\n"
+            ));
+        }
+        header.push_str(&format!("}}  // namespace {declared}\n"));
+    }
+}
+
 /// Foreign type headers with concrete leaf registrations for these parents.
-/// NATIVE-7: inline metadata calls the providers of native fields even
-/// when the leaf has no object file. Follow only the registered layouts.
 fn registration_modules(
     written: &[Written],
     index: usize,
@@ -887,6 +1042,13 @@ fn registration_modules(
             }
         }
     }
+    registration_providers(written, leaves, providers);
+    modules
+}
+
+/// NATIVE-7: inline metadata calls the providers of native fields even
+/// when the leaf has no object file. Follow only the registered layouts.
+fn registration_providers(written: &[Written], leaves: Vec<Used>, providers: &mut BTreeSet<usize>) {
     let mut fields = BTreeSet::new();
     follow_uses(leaves, &mut fields, |used| {
         let piece = &written[used.0].declarations[used.1];
@@ -895,7 +1057,6 @@ fn registration_modules(
     for (module, declaration, _) in fields {
         providers.extend(&written[module].declarations[declaration].natives);
     }
-    modules
 }
 
 /// Follow the whole objects an executable links.
@@ -978,7 +1139,7 @@ fn unit_text(
     index: usize,
     content: &UnitPieces<'_>,
     headers: &[&Piece],
-    included: &BTreeSet<usize>,
+    included: impl IntoIterator<Item = String>,
     natives: &[&Native],
     test_lines: &mut [Vec<(usize, Location)>],
 ) -> String {
@@ -1013,11 +1174,8 @@ fn unit_text(
     {
         unit.push_str("#include <hglrt/channel_calls.h>\n");
     }
-    for &used in included {
-        unit.push_str(&format!(
-            "#include \"{}\"\n",
-            header_name(&program.modules[used].path)
-        ));
+    for name in included {
+        unit.push_str(&format!("#include \"{name}\"\n"));
     }
     for native in natives {
         unit.push_str(&provider_include(native));

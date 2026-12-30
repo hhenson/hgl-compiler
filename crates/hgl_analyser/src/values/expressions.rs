@@ -19,8 +19,8 @@ use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
 use crate::values::capabilities::KeyedFieldSource;
 use crate::values::deltas::DeltaProperties;
-use crate::values::evals::EvalSource;
 use crate::values::operands::SourceOperands;
+use crate::values::traces::TraceSource;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
 use std::borrow::Cow;
@@ -38,7 +38,7 @@ use hgl_diagnostics::{Category, Location};
 use super::control::{Outcome, ValueUse, branch_is_null, branch_takes_its_type};
 use super::fit::{
     accepts_float, field_value_type, fitted_input_pattern, hook_payload_type, is_atomic_field,
-    is_integer_literal, not_null, nullable, open, whole,
+    is_integer_literal, no_context, not_null, nullable, open, whole,
 };
 use super::held::{
     connection_in_ordinary, held_type, ordinary_place, plain_struct, struct_with_a_window,
@@ -381,7 +381,7 @@ impl<'a> Typer<'a> {
             } if !node.view().keyed() => {
                 let reported = self.results.diagnostics.len();
                 let context =
-                    not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || open(ty));
+                    not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || no_context(ty));
                 // EXPR-9: infer the member type only for an unresolved set.
                 // An explicit `set<any>` still gives its entries their type.
                 let read_as = match context {
@@ -1551,7 +1551,7 @@ impl<'a> Typer<'a> {
             .enumerate()
             .map(|(position, (entry, value))| Given::read(position, entry, value))
             .collect();
-        let place = expected.filter(|place| !open(place));
+        let place = expected.filter(|place| !no_context(place));
         let named = crate::selections::Form::Named;
         if observed {
             let seen = self.observed_apart(|typer| {
@@ -1644,7 +1644,7 @@ impl<'a> Typer<'a> {
         let known = [0, 1].map(|side| read[side].iter().map(|entry| &entry.ty).collect::<Vec<_>>());
         // EXPR-9: a key or a value that is a connection of `signal` rejects
         // where no other type is expected of it, as an entry of brackets does.
-        let misplaced = expected.is_some_and(|expected| !open(expected));
+        let misplaced = expected.is_some_and(|expected| !no_context(expected));
         if !misplaced && known.iter().flatten().any(|ty| is_signal(ty)) {
             let parts: Vec<_> = items.iter().flat_map(|pair| pair.entries()).collect();
             let parts: Vec<Expr> = parts
@@ -1905,7 +1905,7 @@ impl<'a> Typer<'a> {
             // A place whose type is known and is no dictionary is given
             // a dictionary of what is not known, which it reports as
             // none of what it expects.
-            (Some(expected), None) if !open(expected) => Type::Dict {
+            (Some(expected), None) if !no_context(expected) => Type::Dict {
                 key: Box::new(Type::Unknown),
                 value: Box::new(Type::Unknown),
             },
@@ -1925,11 +1925,11 @@ impl<'a> Typer<'a> {
         let items = node.entries();
         // True when nothing is expected of the tuple, which is not the
         // same as what is expected not being known.
-        let unexpected = expected.is_none();
+        let unexpected = not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any));
         // EXPR-8: where no type is expected of its entries, or what is
         // expected is not yet known (GEN-2), each entry would be its
         // position's type.
-        let entries_untyped = not_null(expected).is_none_or(open);
+        let entries_untyped = not_null(expected).is_none_or(no_context);
         let expected = match not_null(expected) {
             Some(Type::Tuple(expected)) if expected.len() == items.len() => Some(expected),
             _ => None,
@@ -1980,7 +1980,7 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         // True when nothing is expected of the sequence, which is not
         // the same as what is expected not being known.
-        let unexpected = expected.is_none();
+        let unexpected = not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any));
         let items = node.entries();
         // TST-5: where a trace is expected, the sequence is one
         // written out.
@@ -2071,8 +2071,8 @@ impl<'a> Typer<'a> {
         // not known, which the place reports as no `i64`, and its
         // entries are not judged as well. A dictionary's entries are for
         // the pass that reads dictionaries.
-        let misplaced = expected
-            .is_some_and(|expected| !open(expected) && !matches!(expected, Type::Dict { .. }));
+        let misplaced =
+            expected.is_some_and(|ty| !no_context(ty) && !matches!(ty, Type::Dict { .. }));
         let unjudged = if misplaced {
             Type::List {
                 element: Box::new(Type::Unknown),
@@ -2516,9 +2516,9 @@ impl<'a> Typer<'a> {
     /// hhenson/hgl_spec#163, "`delta<T>(...)` for such a T rejects with
     /// `delta.argument_name`, the empty form included". Each property
     /// it names is reported, or the constructor where it names none. The
-    /// constructor of a delta not known yet, a generic parameter's, is
-    /// not read. `None` where the call constructs no delta: the caller
-    /// reads its arguments for what they report themselves.
+    /// constructor whose properties depend on a generic type is checked
+    /// in each instance (GEN-7). `None` where the call constructs no delta:
+    /// the caller reads its arguments for what they report themselves.
     pub(super) fn delta_constructor(&mut self, node: Written<'_>) -> Option<(ExprKind, Type)> {
         // TYPE-16, ERR-9: recovery inserts a missing positional input
         // when the entire argument list is absent. Only a written `()`
@@ -2529,23 +2529,29 @@ impl<'a> Typer<'a> {
         }) {
             return Some((ExprKind::Unread, Type::Unknown));
         }
-        let written = self.written_type_at(node.owner, node.used);
-        let properties = match written.as_deref() {
-            Some(Type::Delta(of)) => self.env.program.delta_properties(of),
+        let ty = self.written_type_at(node.owner, node.used)?.into_owned();
+        let properties = match &ty {
+            Type::Delta(of) => self.env.program.delta_properties(of),
             _ => None,
         };
-        if let Some(ty) = written.as_deref()
-            && !matches!(ty, Type::Delta(_))
-            && !open(ty)
-        {
-            let ty = ty.clone();
-            self.no_delta_constructor(node, &ty);
-            return None;
-        }
-        let (Some(ty), Some(properties)) = (written, properties) else {
+        let Some(properties) = properties else {
+            if matches!(ty, Type::Delta(_)) && crate::type_facts::names_parameter(&ty) {
+                self.leave_to_instances(node, node.at());
+                let (kind, _) = self.unread_call(&node.retain());
+                return Some((kind, ty));
+            }
+            if !matches!(ty, Type::Delta(_)) && !open(&ty) {
+                self.no_delta_constructor(node, &ty);
+            }
             return None;
         };
-        let ty = ty.into_owned();
+        if matches!(&ty, Type::Delta(of) if matches!(of.as_ref(), Type::Tuple(positions)
+        if positions.iter().all(|position| {
+            matches!(position, Type::Expansion { .. }) || self.is_pack_marker(position)
+        }))) {
+            // TYPE-16d, GEN-10: a pack can leave the tuple with no positions.
+            self.leave_to_instances(node, node.at());
+        }
         // TYPE-16/18: a delta of a Type-holding operand has been rejected
         // at the operand (`delta.unsupported_shape`). Its property types
         // cannot be used, so no argument is fitted against them: a type
@@ -2613,7 +2619,7 @@ impl<'a> Typer<'a> {
             });
             written.push((position, value, expected.clone()));
         }
-        self.delta_overlap(&ty, &written);
+        self.delta_overlap(node, &ty, &written);
         self.delta_lost_fields(node, &ty, &written, &arguments);
         self.delta_lost_positions(node, &ty, &written, &arguments);
         self.delta_bounds(node, &ty, &written);

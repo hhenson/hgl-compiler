@@ -13,7 +13,7 @@ use super::unification::{
     tuple_pack_cardinality, type_pack, value_position,
 };
 pub(super) use super::unification::{
-    has_tuple_equation, infer_equations, infer_from_place, revisit_tuple_inputs,
+    has_tuple_equation, infer_equations, infer_from_place, pack_bounds, revisit_tuple_inputs,
     settle_tuple_inputs, tuple_pack_bindings, tuple_pack_fits,
 };
 use crate::body::TokenSite;
@@ -1902,7 +1902,7 @@ impl<'a> Typer<'a> {
                 places,
                 &given,
                 &learned.pending,
-                (pack, bound_reported),
+                (pack, bound_reported, takes),
             );
             packs
                 .bound
@@ -2451,14 +2451,15 @@ impl<'a> Typer<'a> {
         places: &Places,
         given: &GivenArguments,
         pending: &HashSet<Location>,
-        (mut pack, bound_reported): (hir::TypePackArgument, bool),
+        (mut pack, bound_reported, takes): (hir::TypePackArgument, bool, Takes),
     ) -> hir::TypePackArgument {
         let generic = &places.generics[pack.parameter];
         // GEN-2b, GEN-10: the width of a tuple that is not whole stands
         // until the instance settles what decides the pack.
         let provisional = pending.contains(&generic.at) && !pack.types.iter().all(whole);
         if !bound_reported && !provisional {
-            self.check_tuple_pack(Location::new(self.env.file, name.span), generic, &pack);
+            let at = Location::new(self.env.file, name.span);
+            self.check_tuple_pack_for(at, generic, &pack, takes);
         }
         if provisional
             || places
@@ -2484,7 +2485,15 @@ impl<'a> Typer<'a> {
                 };
                 // FN-8, GEN-10: the count is held where the call
                 // closes, or at the first argument in excess.
-                let sites: Vec<Location> = entries().map(|entry| entry.value.at()).collect();
+                let sites: Vec<Location> = entries()
+                    .map(|entry| {
+                        // GEN-32: a written named entry is identified by its key.
+                        entry.name.as_ref().map_or_else(
+                            || entry.value.at(),
+                            |name| Location::new(self.env.file, name.span),
+                        )
+                    })
+                    .collect();
                 let length = match forwarded {
                     Some(caller) => {
                         if !given.computed {
@@ -2956,6 +2965,17 @@ impl<'a> Typer<'a> {
         generic: &GenericParameter,
         pack: &hir::TypePackArgument,
     ) -> bool {
+        self.check_tuple_pack_for(at, generic, pack, Takes::Parameters)
+    }
+
+    /// GEN-10: an inferred struct pack uses the generic argument count code.
+    pub(super) fn check_tuple_pack_for(
+        &mut self,
+        at: Location,
+        generic: &GenericParameter,
+        pack: &hir::TypePackArgument,
+        takes: Takes,
+    ) -> bool {
         if tuple_pack_fits(
             pack,
             generic,
@@ -2969,12 +2989,16 @@ impl<'a> Typer<'a> {
         };
         let (lower, upper) =
             tuple_pack_cardinality(pack, &self.env.signature.generics, self.env.program);
+        let code = match takes {
+            Takes::Fields => codes::GENERIC_ARGUMENT_COUNT,
+            Takes::Parameters => codes::PACK_CARDINALITY,
+        };
         if upper == Some(lower) {
-            self.check_pack_count_at(at, &generic.name, (minimum, maximum), lower);
+            self.report_pack_width(code, at, &generic.name, (minimum, maximum), lower);
         } else {
             self.results.diagnostics.emit(error(
                 Category::Type,
-                codes::PACK_CARDINALITY,
+                code,
                 at,
                 format!(
                     "the tuple's forwarded pack does not guarantee the cardinality of `{}`",
@@ -3310,32 +3334,6 @@ fn written_pack(signature: &Signature, first_pack: Option<usize>) -> Option<usiz
                     })
             })
         })
-}
-
-/// A value pack observes its own bounds, those of its type pack, and
-/// the length of any type sequence the call writes (GEN-10, #336).
-pub(super) fn pack_bounds(
-    parameter: &Parameter,
-    generics: &[GenericParameter],
-    written: Option<&hir::TypePackArgument>,
-) -> (u64, Option<u64>) {
-    let (mut minimum, mut maximum) = parameter.pack_bounds;
-    if let Some(index) = type_pack(parameter, generics) {
-        if let GenericKind::Pack {
-            minimum: lower,
-            maximum: upper,
-        } = generics[index].kind
-        {
-            minimum = minimum.max(lower);
-            maximum = maximum.into_iter().chain(upper).min();
-        }
-        if let Some(written) = written.filter(|pack| pack.parameter == index) {
-            let count = written.types.len() as u64;
-            minimum = minimum.max(count);
-            maximum = Some(maximum.map_or(count, |maximum| maximum.min(count)));
-        }
-    }
-    (minimum, maximum)
 }
 
 /// The places a call's arguments are given to, where their types name
@@ -4279,7 +4277,7 @@ impl Typer<'_> {
     pub(super) fn defer_provisional_use(
         &mut self,
         (source, at): (&super::SourceUse, Location),
-        (callee, applied): ((usize, usize), &[Argument]),
+        (ty, inferred): (&Type, bool),
         arguments: &[hir::Argument],
         from: usize,
     ) -> bool {
@@ -4299,6 +4297,17 @@ impl Typer<'_> {
         if provisional.is_empty() {
             return false;
         }
+        let Type::Named {
+            module,
+            declaration,
+            arguments: applied,
+            widths,
+            ..
+        } = ty
+        else {
+            return false;
+        };
+        let callee = (*module, *declaration);
         // The generic arguments a selected result gives, unknown: what
         // fails still fails for every instance.
         let masked: Vec<Argument> = applied
@@ -4313,7 +4322,16 @@ impl Typer<'_> {
             })
             .collect();
         let before = self.results.diagnostics.len();
-        let told = self.requires_told_with_packs(callee, &masked, &[], None);
+        let program = self.env.program;
+        let packs = crate::key_types::construction_packs(
+            program,
+            callee,
+            &masked,
+            widths.as_deref(),
+            inferred,
+        );
+        let slots = super::requirements::requirement_slots(program, callee, &masked, &packs);
+        let told = self.requires_told_with_packs(callee, &slots, &packs, None);
         self.results.drop_diagnostics(before);
         if matches!(told, Some((_, Some(false), _))) {
             return false;

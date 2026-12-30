@@ -120,6 +120,9 @@ pub(crate) struct Discovery {
     /// The lexer's and parser's diagnostics outside every owner: the
     /// surviving source's.
     pub surviving_front_end: Diagnostics,
+    /// For each of `surviving_front_end`, its position among the
+    /// diagnostics [`Discovery::of`] was given. They ascend.
+    surviving_origins: Vec<usize>,
     /// Each file's text, shared by every analysis of a case.
     shared_sources: Vec<Arc<hgl_source::SourceFile>>,
     /// The stack a thread that analyses the program needs.
@@ -193,7 +196,8 @@ impl Discovery {
         // is a case's: a warning is not matched (TST-13).
         let mut front_end_of = vec![Diagnostics::new(); candidates.len()];
         let mut surviving_front_end = Diagnostics::new();
-        for diagnostic in front_end.as_slice() {
+        let mut surviving_origins = Vec::new();
+        for (origin, diagnostic) in front_end.as_slice().iter().enumerate() {
             let file = diagnostic.primary.file;
             let owner = owner_of_error(
                 &candidates,
@@ -208,7 +212,10 @@ impl Discovery {
                         front_end_of[owner].emit(diagnostic.clone());
                     }
                 }
-                _ => surviving_front_end.emit(diagnostic.clone()),
+                _ => {
+                    surviving_front_end.emit(diagnostic.clone());
+                    surviving_origins.push(origin);
+                }
             }
         }
 
@@ -232,9 +239,26 @@ impl Discovery {
             match_regions,
             front_end_of,
             surviving_front_end,
+            surviving_origins,
             shared_sources,
             stack: stack(files),
         }
+    }
+
+    /// The surviving source's diagnostics among the first `count` that
+    /// [`Discovery::of`] was given: what is left without those a caller
+    /// put after them.
+    pub fn surviving_among_first(&self, count: usize) -> Diagnostics {
+        // The origins ascend, so those to keep come first, and a binary
+        // search finds how many they are.
+        let kept = self.surviving_origins.partition_point(|&origin| {
+            #[cfg(test)]
+            ORIGIN_READS.set(ORIGIN_READS.get() + 1);
+            origin < count
+        });
+        let mut surviving = self.surviving_front_end.clone();
+        surviving.truncate(kept);
+        surviving
     }
 
     /// Step 3 of TST-13: `files` with every owner left out but `kept`.
@@ -458,6 +482,13 @@ impl Discovery {
         };
         (outcome, expected)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Origins [`Discovery::surviving_among_first`] reads to part the
+    /// surviving diagnostics.
+    pub(crate) static ORIGIN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Runs `work` on `threads` threads of `stack` bytes each, and gives

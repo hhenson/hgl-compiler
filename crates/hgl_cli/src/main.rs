@@ -55,6 +55,8 @@ mod progress;
 mod project;
 mod test_paths;
 
+use hgl_driver::{out, outln};
+use std::io::{BufWriter, Write as _};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -710,7 +712,7 @@ fn main() -> ExitCode {
     };
     // The summary of what the command did, after all it printed.
     hgl_driver::progress::finish();
-    status
+    hgl_driver::stdout::finish(status)
 }
 
 /// The stack a command that analyses needs: the parser's or the
@@ -797,6 +799,7 @@ fn tokens(arguments: &TokensArgs) -> ExitCode {
     literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
 
     let source = sources.file(file);
+    let mut output = BufWriter::new(hgl_driver::stdout::lock());
     for token in &tokens {
         if token.kind.is_trivia() && !arguments.trivia {
             continue;
@@ -806,11 +809,16 @@ fn tokens(arguments: &TokensArgs) -> ExitCode {
         // quoted string with line breaks and tabs shown as escapes.
         let kind = format!("{:?}", token.kind);
         let text = format!("{:?}", source.slice(token.span));
-        match literal_value(token, source.slice(token.span)) {
-            Some(value) => println!("{position:<8} {kind:<12} {text:<24} {value}"),
-            None => println!("{position:<8} {kind:<12} {text}"),
+        let written = match literal_value(token, source.slice(token.span)) {
+            Some(value) => writeln!(output, "{position:<8} {kind:<12} {text:<24} {value}"),
+            None => writeln!(output, "{position:<8} {kind:<12} {text}"),
+        };
+        if written.is_err() {
+            hgl_driver::stdout::record(written);
+            break;
         }
     }
+    hgl_driver::stdout::record(output.flush());
     report(&sources, diagnostics)
 }
 
@@ -844,8 +852,8 @@ fn tree(arguments: &TreeArgs) -> ExitCode {
     };
     let limits = arguments.limits.limits();
     let parse = hgl_parser::parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
-    // `dump` ends every line with a line break, so `print!`, not `println!`.
-    print!("{}", hgl_parser::dump(&parse.syntax()));
+    // The dump already ends with a line break.
+    out!("{}", hgl_parser::dump(&parse.syntax()));
     report(&sources, diagnostics)
 }
 
@@ -947,9 +955,12 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         diagnostics.sort_by_location();
         // The document holds the expected errors too, each flagged.
         hgl_driver::progress::diagnostics(diagnostics.len() + expected.len());
-        if let Err(error) =
-            check_json::write(std::io::stdout().lock(), &sources, &diagnostics, &expected)
-        {
+        if let Err(error) = check_json::write(
+            hgl_driver::stdout::lock(),
+            &sources,
+            &diagnostics,
+            &expected,
+        ) {
             eprintln!("hgl: cannot write diagnostics: {error}");
             return ExitCode::from(EXIT_FAILED);
         }
@@ -965,7 +976,8 @@ fn check(arguments: &CheckArgs) -> ExitCode {
             return report(&sources, diagnostics);
         }
         let calls = hgl_runner::open_calls(&sources, &parsed, &front_end);
-        if let Err(error) = open_calls_json::write(std::io::stdout().lock(), &sources, &calls) {
+        let output = BufWriter::new(hgl_driver::stdout::lock());
+        if let Err(error) = open_calls_json::write(output, &sources, &calls) {
             eprintln!("hgl: cannot write the open calls: {error}");
             return ExitCode::from(EXIT_FAILED);
         }
@@ -983,7 +995,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
     let supplied_modules = usize::from(supplied > 0 && program.module(CORE_MODULE).is_some());
 
     if arguments.modules {
-        print!("{}", list_modules(&sources, &program, supplied > 0));
+        out!("{}", list_modules(&sources, &program, supplied > 0));
     }
     let of = |severity: Severity| {
         diagnostics
@@ -1008,7 +1020,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
             .saturating_sub(supplied_modules + applications),
         "module",
     );
-    println!(
+    outln!(
         "checked {} in {}: {}{}",
         count(parsed.len().saturating_sub(supplied), "file"),
         match applications {
@@ -1027,12 +1039,12 @@ fn check(arguments: &CheckArgs) -> ExitCode {
     // TST-15: the rejection cases are counted apart; the errors their
     // annotations expect are counted and not shown.
     if passed + failed > 0 {
-        println!(
+        outln!(
             "rejection cases: {passed} passed, {failed} failed; {} expected",
             count(expected.len(), "error")
         );
     }
-    println!(
+    outln!(
         "modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run"
     );
     report(&sources, diagnostics)
@@ -1060,9 +1072,9 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
     } else {
         hgl_analyser::analyse(&parsed, &mut diagnostics)
     };
-    print!("{}", hgl_analyser::dump_typed_bodies(&program));
+    out!("{}", hgl_analyser::dump_typed_bodies(&program));
     if !diagnostics.has_errors() {
-        print!("{}", concrete_instances(&program));
+        out!("{}", concrete_instances(&program));
     }
     report(&sources, diagnostics)
 }
@@ -1097,10 +1109,10 @@ fn dump_lowered(arguments: &DumpArgs) -> ExitCode {
         let (limits, passes) = (target.callable_limits(), target.returning_passes());
         let lowered = hgl_lower::lower(&program, limits, passes, &mut diagnostics);
         if !diagnostics.has_errors() {
-            print!("{}", hgl_lower::print::lowered(&lowered));
-            print!("{}", hgl_lower::print::graphs(&lowered, None));
-            print!("{}", hgl_lower::print::nodes(&lowered, None));
-            print!("{}", hgl_lower::print::functions(&lowered, None));
+            out!("{}", hgl_lower::print::lowered(&lowered));
+            out!("{}", hgl_lower::print::graphs(&lowered, None));
+            out!("{}", hgl_lower::print::nodes(&lowered, None));
+            out!("{}", hgl_lower::print::functions(&lowered, None));
         }
     }
     report(&sources, diagnostics)
@@ -1119,7 +1131,7 @@ fn dump_body_tree(arguments: &BodyTreeArgs) -> ExitCode {
         Ok(program) => program,
         Err(status) => return status,
     };
-    print!("{}", hgl_analyser::dump_body_tree(&parsed, arguments.full));
+    out!("{}", hgl_analyser::dump_body_tree(&parsed, arguments.full));
     report(&sources, diagnostics)
 }
 
@@ -1213,7 +1225,7 @@ fn accepted(roots: &[SourcePath], limits: Limits, denied: &[Denied]) -> Result<A
     );
     denied::check(&program, denied, &mut diagnostics);
     if diagnostics.has_errors() {
-        println!("nothing written: the program is rejected");
+        outln!("nothing written: the program is rejected");
         return Err(report(&sources, diagnostics));
     }
     Ok(Accepted {
@@ -1346,6 +1358,11 @@ fn test(arguments: TestArgs) -> ExitCode {
         &arguments.deny.denied,
     )
     .report;
+    if !report.prevented()
+        && let Err(status) = hgl_driver::report::Warnings::new(&sources, &report.surviving).show()
+    {
+        return status;
+    }
     if selection.source_files.is_some() && report.cases.is_empty() && !report.prevented() {
         return print_empty_test_selection(true, arguments.results_json.as_deref());
     }

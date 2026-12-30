@@ -229,11 +229,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "GEN-3b, GEN-7: a listed type or value that the same `requires` rules out (#2404)",
     ),
     (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_integer_literals",
-        "GEN-5h: a literal given to a constructor (#2277)",
-    ),
-    (
         "hgl_spec/spec/language/tests-and-eval.md",
         "examples.trace_tolerance",
         "TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",
@@ -247,11 +242,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/types-and-values.md",
         "examples.ordinary_structs",
         "TYPE-12: a struct that holds a window is no ordinary value type, and one that holds a `delta` of an atomic is (#2066)",
-    ),
-    (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "examples.field_loops",
-        "CTRL-7, CTRL-12, ERR-14: a loop over a struct input's fields in a node (#373, #2485)",
     ),
     (
         "hgl_spec/spec/language/errors-and-diagnostics.md",

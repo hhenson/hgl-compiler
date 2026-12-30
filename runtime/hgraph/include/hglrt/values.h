@@ -191,6 +191,9 @@ concept named_enum = std::is_enum_v<E> && requires(E value) {
 template <class T, class D>
 struct nullable_delta;
 
+template <class T>
+struct nullable_of;
+
 /// `delta<T>` (TYPE-16): what a temporal value of T publishes in one cycle.
 /// For a scalar it is another type the language has: `delta<f64>` is `f64`. A
 /// nullable's is a type of its own, `nullable_delta`, and so are a list's,
@@ -373,8 +376,10 @@ struct nullable_delta {
     using payload_type = T;
     using delta_type = D;
 
-    /// What was published: its delta, or empty for a null.
-    std::optional<D> value{};
+    /// TYPE-6, TYPE-8, TYPE-16: use the same D? as an ordinary value,
+    /// including recursive<D> when an atomic publishes a recursive struct.
+    using published_type = typename nullable_of<D>::type;
+    published_type value{};
 
     constexpr nullable_delta() = default;
     constexpr nullable_delta(D published) : value(std::move(published)) {}
@@ -391,7 +396,7 @@ struct nullable_delta {
     /// `published` holds nothing. No constructor takes the optional: a
     /// `delta<T?>?` given a `D?` that holds nothing is itself null, and
     /// nothing is published there (TYPE-14, TYPE-16g).
-    static constexpr nullable_delta of(std::optional<D> published) {
+    static constexpr nullable_delta of(published_type published) {
         nullable_delta made;
         made.value = std::move(published);
         return made;
@@ -980,6 +985,15 @@ const hgraph::ValueTypeMetaData* named_scalar_meta(
     return hgraph::TypeRegistry::instance().register_scalar<T>(name);
 }
 
+/// The hgraph descriptor for an atomic value registered under its HGL name.
+template <class T>
+struct named_scalar_descriptor {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const hgraph::ValueTypeMetaData* value_meta() {
+        return named_scalar_meta<T>();
+    }
+};
+
 } // namespace hglrt::detail
 
 template <>
@@ -993,6 +1007,22 @@ template <class T>
 struct std::hash<hglrt::list<T>> {
     std::size_t operator()(const hglrt::list<T>& value) const { return ::hglrt::hash_of(value); }
 };
+
+/// Distinct delta values are held whole by hgraph (TYPE-16b). Its scalar
+/// registry hashes them through the same value hash as HGL.
+template <class D>
+    requires (hglrt::detail::is_list_delta<D>::value ||
+              hglrt::detail::is_tuple_delta<D>::value ||
+              hglrt::detail::is_nullable_delta<D>::value)
+struct std::hash<D> {
+    std::size_t operator()(const D& value) const { return ::hglrt::hash_of(value); }
+};
+
+template <class D>
+    requires (hglrt::detail::is_list_delta<D>::value ||
+              hglrt::detail::is_tuple_delta<D>::value ||
+              hglrt::detail::is_nullable_delta<D>::value)
+struct hgraph::scalar_descriptor<D> : hglrt::detail::named_scalar_descriptor<D> {};
 
 /// A list is registered with hgraph as an atomic, under `hgl.` and its HGL
 /// type's name, the first time hgraph asks for its schema.

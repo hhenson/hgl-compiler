@@ -35,6 +35,60 @@ use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, co
 use super::fit::whole;
 use super::{Env, Typer};
 
+/// Equality lookup for values whose boxing did not select a candidate.
+/// Reuses recorded answers and runs missing selections on a private copy
+/// so the solver can record parts without changing the analysed program.
+pub struct EqualityLookup<'p> {
+    program: &'p Program,
+    isolated: std::cell::OnceCell<Program>,
+}
+
+impl<'p> EqualityLookup<'p> {
+    /// Create a lookup, copying the program only if an answer is missing.
+    pub fn new(program: &'p Program) -> Self {
+        Self {
+            program,
+            isolated: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// OPS-2, OPS-12: whether two values select a program equality
+    /// candidate, directly or through core's `compare_` default.
+    pub fn has_declared_equality(&self, ty: &Type, scope: Option<TestCandidateScope>) -> bool {
+        if self.program.equality(ty, scope).is_some() {
+            return matches!(
+                part_equality(self.program, ty, scope),
+                PartEquality::Declared(_)
+            );
+        }
+        let Some((module, declaration)) = complement(self.program) else {
+            return false;
+        };
+        let isolated = self.isolated.get_or_init(|| {
+            let mut isolated = self.program.clone();
+            // Layout queries normally share a cache across program clones.
+            // A synthetic read must keep any new identities private too.
+            isolated.layout_queries = Default::default();
+            if let Some(known) = self.program.layout_queries.0.get() {
+                *isolated.layout_queries.table().write().unwrap() = known.read().unwrap().clone();
+            }
+            isolated
+        });
+        if isolated.equality(ty, scope).is_none() {
+            let unit = &isolated.modules[module];
+            let readers = super::tables::BareReaders::new(isolated, unit);
+            let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+            let mut typer =
+                readers.scoped_reader(&unit.declarations[declaration], scope, &mut diagnostics);
+            typer.note_equality(ty.clone());
+        }
+        matches!(
+            part_equality(isolated, ty, scope),
+            PartEquality::Declared(_)
+        )
+    }
+}
+
 /// The equality of each part of a value.
 #[ext(PartEqualities)]
 impl Program {
@@ -185,13 +239,7 @@ impl Typer<'_> {
             });
         }
         let failures = crate::declared::size_failures();
-        let answer = self.independent_selection(|typer| {
-            typer
-                .answers(complement.0, complement.1, &[Argument::Type(ty.clone())])
-                .into_iter()
-                .next()
-                .unwrap_or(Answer::Unread)
-        });
+        let answer = self.equality_answer(complement, &ty);
         if let Some(equality) = program
             .equalities
             .borrow_mut()
@@ -201,6 +249,17 @@ impl Typer<'_> {
             equality.answer = answer;
             equality.past_size = crate::declared::size_failures() > failures;
         }
+    }
+
+    /// Answer core's equality requirement for two values of one type.
+    fn equality_answer(&mut self, (module, declaration): (usize, usize), ty: &Type) -> Answer {
+        self.independent_selection(|typer| {
+            typer
+                .answers(module, declaration, &[Argument::Type(ty.clone())])
+                .into_iter()
+                .next()
+                .unwrap_or(Answer::Unread)
+        })
     }
 
     /// OPS-2, GEN-7: reports the errors of the one failed callback trial

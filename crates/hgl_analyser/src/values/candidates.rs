@@ -9,7 +9,8 @@ use super::law_calls::given_for;
 use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
 use crate::constant::ConstantSubstitution;
 use crate::declared::{
-    agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
+    MemberTypes, agree, bind_result, names_parameter, substitute_with_members, substitute_within,
+    weight,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
@@ -56,6 +57,31 @@ use sequence_readings::CandidateGroup;
 pub(super) use sequence_readings::contains_sequence;
 pub(super) use unselected::{DictionaryFallback, UNSETTLED, unreadable, written_tuple};
 use unselected::{core_dictionary_fallback, dictionary_fallback_type};
+
+/// GEN-5h.2 and GEN-5l.2: the field places a candidate supplies to a constructor.
+fn constructor_field_places(
+    program: &Program,
+    constructor: (usize, usize),
+    expected: &Type,
+) -> Option<Vec<Type>> {
+    let Type::Named {
+        module,
+        declaration,
+        arguments,
+        widths,
+        ..
+    } = not_null(Some(expected))?
+    else {
+        return None;
+    };
+    if (*module, *declaration) != constructor {
+        return None;
+    }
+    let Detail::Struct(read) = &program.modules[*module].details[*declaration] else {
+        return None;
+    };
+    program.specialized_members(read, arguments, widths.as_deref())
+}
 
 /// The selected candidates, unsettled evidence and any callback diagnostics.
 type Selection<'a> = ((Vec<Chosen<'a>>, bool), Failure);
@@ -323,6 +349,7 @@ impl<'a> BoundCandidate<'_, 'a> {
                 (whole(&read.ty) && !names_parameter(&read.ty)).then(|| read.ty.clone())
             },
             callable: &|_| None,
+            field_category: &|_, _| None,
             caller_type: &|node| {
                 matches!(
                     program.binding_of(node.owner, node.used),
@@ -1931,11 +1958,7 @@ impl<'a> Typer<'a> {
         let (found, mut packs) = self.public_evidence(operator, public, taken, asked, given);
         let (arguments, _) = self.public_arguments(operator, public, &packs, found);
         let (arguments, captured) = self.public_packs(public, arguments);
-        if !captured.is_empty() {
-            packs.extend(captured);
-            // GEN-32: a pack only an equality gives takes its keys here.
-            self.add_call_packs(operator, public, taken, given, &mut packs);
-        }
+        self.add_captured_packs(operator, public, taken, given, (captured, &mut packs));
         (arguments, packs)
     }
 
@@ -2720,11 +2743,10 @@ impl<'a> Typer<'a> {
             return if counted { Admits::Yes } else { Admits::No };
         }
         self.solver.testing_candidate(options.frame, id);
-        let option_guard = signature.generics.iter().any(|generic| {
-            matches!(generic.kind, GenericKind::Value(_))
-                && condition
-                    .generic_reads(self.env.program)
-                    .any(|at| at == generic.at)
+        let option_guard = literals::option_locations(written).any(|option| {
+            condition
+                .generic_reads(self.env.program)
+                .any(|at| at == option)
         });
         let pack_operand = |node: SourceUse| match node.term() {
             Term::Iterate {
@@ -2802,7 +2824,7 @@ impl<'a> Typer<'a> {
                 let bindings = (generics, type_packs);
                 if !widening
                     && literals::has_literals(given)
-                    && self.types_told((module, declaration), written, bindings, &[])
+                    && self.types_told((module, declaration), written, bindings, &facts.laws)
                         == literals::TypeCondition::Fails
                 {
                     Admits::No
@@ -3067,8 +3089,9 @@ impl<'a> Typer<'a> {
         };
         let node = source.view();
         self.fits_literal(source, ty, widening, |read| {
-            !super::braces::contains_braced_literal(node)
-                || super::braces::keeps_struct_fields(node, &given.value, read)
+            (widening || !literals::widens_constructor_fields(&given.value, read))
+                && (!super::braces::contains_braced_literal(node)
+                    || super::braces::keeps_struct_fields(node, &given.value, read))
         })
     }
 

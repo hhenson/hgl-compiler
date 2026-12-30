@@ -144,6 +144,63 @@ pub enum NamedKind {
     Native,
 }
 
+/// GEN-10d: the split of an inferred application. The first pack can
+/// absorb any width in an ordinary flat application. Later packs cannot.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct StructWidths {
+    first: usize,
+    counts: Box<[usize]>,
+}
+
+impl std::ops::Deref for StructWidths {
+    type Target = [usize];
+
+    fn deref(&self) -> &[usize] {
+        &self.counts
+    }
+}
+
+impl fmt::Debug for StructWidths {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.counts, f)
+    }
+}
+
+impl StructWidths {
+    /// Keep a later pack's boundary until its forwarded types settle.
+    pub fn inferred(first: usize, counts: Box<[usize]>) -> Self {
+        Self { first, counts }
+    }
+
+    /// Recount each slot separately, including zero-width slots. Once
+    /// every later slot holds one fixed argument the flat form is unique.
+    pub fn expanded(
+        &self,
+        lengths: impl Iterator<Item = usize>,
+        arguments: &[Argument],
+    ) -> Option<Self> {
+        let mut lengths = lengths;
+        let counts: Box<[usize]> = self
+            .counts
+            .iter()
+            .map(|&count| lengths.by_ref().take(count).sum::<usize>())
+            .collect();
+        let after = self.first + 1;
+        if counts[after..].iter().all(|&count| count == 1) {
+            let start: usize = counts[..after].iter().sum();
+            if !arguments[start..].iter().any(|arg| {
+                matches!(
+                    arg,
+                    Argument::Type(Type::Parameter { .. } | Type::Expansion { .. })
+                )
+            }) {
+                return None;
+            }
+        }
+        Some(Self::inferred(self.first, counts))
+    }
+}
+
 /// What a written type means.
 ///
 /// `Box<Type>` is a `Type` stored elsewhere and pointed to: a type that
@@ -158,6 +215,10 @@ pub enum Type {
     /// A struct, an enum or a native type: `Quote`, `pc::Curve`,
     /// `Box<i64>`.
     Named {
+        /// GEN-10d: inferred argument count per parameter when several
+        /// packs split differently from a written application. None uses
+        /// the ordinary ranges from [`StructType::taken`].
+        widths: Option<StructWidths>,
         /// The declared name, for messages. Identity is the two
         /// positions below (UNIT-4).
         name: String,
@@ -313,12 +374,14 @@ impl Clone for Type {
             Self::TypeValue => Self::TypeValue,
             Self::Scalar(scalar) => Self::Scalar(*scalar),
             Self::Named {
+                widths,
                 name,
                 module,
                 declaration,
                 arguments,
                 kind,
             } => Self::Named {
+                widths: widths.clone(),
                 name: name.clone(),
                 module: *module,
                 declaration: *declaration,
@@ -979,8 +1042,11 @@ impl fmt::Display for Constant {
 }
 
 /// Writes `items` with `, ` between them.
-fn comma_separated<T: fmt::Display>(f: &mut fmt::Formatter<'_>, items: &[T]) -> fmt::Result {
-    for (index, item) in items.iter().enumerate() {
+fn comma_separated(
+    f: &mut fmt::Formatter<'_>,
+    items: impl IntoIterator<Item = impl fmt::Display>,
+) -> fmt::Result {
+    for (index, item) in items.into_iter().enumerate() {
         if index > 0 {
             f.write_str(", ")?;
         }
@@ -991,8 +1057,31 @@ fn comma_separated<T: fmt::Display>(f: &mut fmt::Formatter<'_>, items: &[T]) -> 
 
 impl fmt::Display for Argument {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_with_aliases(f, None)
+    }
+}
+
+impl Argument {
+    /// Formats a source argument with UNIT-2 module aliases for named types.
+    /// The callback receives the declaring module index and type name.
+    pub fn display_with_aliases<'a>(
+        &'a self,
+        alias: &'a dyn Fn(usize, &str) -> Option<&'a str>,
+    ) -> impl fmt::Display + 'a {
+        fmt::from_fn(move |f| self.fmt_with_aliases(f, Some(alias)))
+    }
+
+    fn fmt_with_aliases<'a>(
+        &'a self,
+        f: &mut fmt::Formatter<'_>,
+        alias: TypeAlias<'a>,
+    ) -> fmt::Result {
         match self {
-            Argument::Type(argument) => write!(f, "{argument}"),
+            Argument::Type(argument) => argument.fmt_with_aliases(f, alias),
+            Argument::Constant(Constant {
+                value: ConstantValue::Type(ty),
+                ..
+            }) if alias.is_some() => ty.fmt_with_aliases(f, alias),
             // TYPE-18, FMT-5: a constant argument of a type is written
             // by its canonical value, the spelling a Type's conversion
             // gives (`Type::canonical_spelling`), not by the expression
@@ -1007,20 +1096,44 @@ impl fmt::Display for Argument {
     }
 }
 
+// The absence of a source scope selects the ordinary diagnostic spelling.
+type TypeAlias<'a> = Option<&'a dyn Fn(usize, &str) -> Option<&'a str>>;
+
 /// A type as HGL writes it: `list<Quote, 3>`. A named type is written by
 /// its declared name alone, whatever alias the source used.
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_with_aliases(f, None)
+    }
+}
+
+impl Type {
+    fn fmt_with_aliases<'a>(
+        &'a self,
+        f: &mut fmt::Formatter<'_>,
+        alias: TypeAlias<'a>,
+    ) -> fmt::Result {
         match self {
             Type::TypeValue => f.write_str("Type"),
             Type::Scalar(scalar) => f.write_str(scalar.as_str()),
             Type::Named {
-                name, arguments, ..
+                name,
+                module,
+                arguments,
+                ..
             } => {
+                if let Some(prefix) = alias.and_then(|alias| alias(*module, name)) {
+                    write!(f, "{prefix}::")?;
+                }
                 f.write_str(name)?;
                 if !arguments.is_empty() {
                     f.write_str("<")?;
-                    comma_separated(f, arguments)?;
+                    comma_separated(
+                        f,
+                        arguments.iter().map(|argument| {
+                            fmt::from_fn(move |f| argument.fmt_with_aliases(f, alias))
+                        }),
+                    )?;
                     f.write_str(">")?;
                 }
                 Ok(())
@@ -1029,7 +1142,7 @@ impl fmt::Display for Type {
             Type::PackMember { name, key, .. } => write!(f, "{name}[{key}]"),
             Type::Tuple(elements) => {
                 f.write_str("tuple<")?;
-                comma_separated(f, elements)?;
+                comma_separated(f, elements.iter().map(|ty| ty.with_aliases(alias)))?;
                 f.write_str(">")
             }
             Type::List { element, size } => match size {
@@ -1037,13 +1150,19 @@ impl fmt::Display for Type {
                 // written by its canonical value (TYPE-18, FMT-5).
                 Some(size) => write!(
                     f,
-                    "list<{element}, {}>",
+                    "list<{}, {}>",
+                    element.with_aliases(alias),
                     crate::type_facts::constant_spelling(size)
                 ),
-                None => write!(f, "list<{element}>"),
+                None => write!(f, "list<{}>", element.with_aliases(alias)),
             },
-            Type::Set(element) => write!(f, "set<{element}>"),
-            Type::Dict { key, value } => write!(f, "dict<{key}, {value}>"),
+            Type::Set(element) => write!(f, "set<{}>", element.with_aliases(alias)),
+            Type::Dict { key, value } => write!(
+                f,
+                "dict<{}, {}>",
+                key.with_aliases(alias),
+                value.with_aliases(alias)
+            ),
             Type::RollingWindow {
                 value,
                 maximum,
@@ -1051,26 +1170,33 @@ impl fmt::Display for Type {
             } => match minimum {
                 Some(minimum) => write!(
                     f,
-                    "rolling_window<{value}, {}, {}>",
+                    "rolling_window<{}, {}, {}>",
+                    value.with_aliases(alias),
                     crate::type_facts::constant_spelling(maximum),
                     crate::type_facts::constant_spelling(minimum)
                 ),
                 None => write!(
                     f,
-                    "rolling_window<{value}, {}>",
+                    "rolling_window<{}, {}>",
+                    value.with_aliases(alias),
                     crate::type_facts::constant_spelling(maximum)
                 ),
             },
-            Type::Endpoint(target) => write!(f, "endpoint<{target}>"),
+            Type::Endpoint(target) => write!(f, "endpoint<{}>", target.with_aliases(alias)),
             Type::Signal => f.write_str("signal"),
-            Type::Atomic(payload) => write!(f, "atomic<{payload}>"),
-            Type::Result { value, error } => write!(f, "result<{value}, {error}>"),
+            Type::Atomic(payload) => write!(f, "atomic<{}>", payload.with_aliases(alias)),
+            Type::Result { value, error } => write!(
+                f,
+                "result<{}, {}>",
+                value.with_aliases(alias),
+                error.with_aliases(alias)
+            ),
             Type::Error => f.write_str("error"),
             // No type that source writes: named in words.
             Type::ErrorContext => f.write_str("error context"),
-            Type::Delta(shape) => write!(f, "delta<{shape}>"),
+            Type::Delta(shape) => write!(f, "delta<{}>", shape.with_aliases(alias)),
             // No type that source writes: named in words.
-            Type::Trace { cell, .. } => write!(f, "trace of {cell}"),
+            Type::Trace { cell, .. } => write!(f, "trace of {}", cell.with_aliases(alias)),
             Type::Function(function) => {
                 if function.value {
                     f.write_str("const ")?;
@@ -1089,9 +1215,11 @@ impl fmt::Display for Type {
                             if let Some(name) = name {
                                 write!(f, "{name}: ")?;
                             }
-                            write!(f, "{ty}")?;
+                            write!(f, "{}", ty.with_aliases(alias))?;
                         }
-                        FunctionParameter::Declared(parameter) => write!(f, "{parameter}")?,
+                        FunctionParameter::Declared(parameter) => {
+                            parameter.fmt_with_aliases(f, alias)?
+                        }
                     }
                 }
                 if let Some(pack) = &function.named_pack {
@@ -1103,15 +1231,18 @@ impl fmt::Display for Type {
                 f.write_str(")")?;
                 if let Some(result) = &function.result {
                     let mode = if function.reference { "ref " } else { "" };
-                    write!(f, " -> {mode}{result}")?;
+                    write!(f, " -> {mode}{}", result.with_aliases(alias))?;
                 }
                 Ok(())
             }
-            Type::Nullable(inner) => write!(f, "{inner}?"),
-            Type::StripNull(inner) => write!(f, "strip_null({inner})"),
-            Type::Expansion { pattern, .. } => write!(f, "...{pattern}"),
+            Type::Nullable(inner) => write!(f, "{}?", inner.with_aliases(alias)),
+            Type::StripNull(inner) => write!(f, "strip_null({})", inner.with_aliases(alias)),
+            Type::Expansion { pattern, .. } => write!(f, "...{}", pattern.with_aliases(alias)),
             Type::Unknown => f.write_str("_"),
         }
+    }
+    fn with_aliases<'a>(&'a self, alias: TypeAlias<'a>) -> impl fmt::Display + 'a {
+        fmt::from_fn(move |f| self.fmt_with_aliases(f, alias))
     }
 }
 
@@ -1520,11 +1651,92 @@ impl StructType {
         }
     }
 
+    /// GEN-10d: arguments of one parameter, using the constructor's
+    /// split when it retained one. A missing range gives no arguments.
+    pub fn taken_in<'a>(
+        &self,
+        slot: usize,
+        arguments: &'a [Argument],
+        widths: Option<&[usize]>,
+    ) -> &'a [Argument] {
+        let Some(widths) = widths else {
+            return &arguments[self.taken(slot, arguments.len())];
+        };
+        if slot >= widths.len() {
+            return &[];
+        }
+        let start: usize = widths[..slot].iter().sum();
+        arguments
+            .get(start..start + widths[slot])
+            .unwrap_or_default()
+    }
+
+    /// Ordinary parameters alongside the packs of an inferred application.
+    pub fn single_arguments_in<'a>(
+        &self,
+        arguments: &'a [Argument],
+        widths: Option<&[usize]>,
+    ) -> Vec<(Location, &'a Argument)> {
+        self.generics
+            .iter()
+            .enumerate()
+            .filter(|(_, generic)| !matches!(generic.kind, GenericKind::Pack { .. }))
+            .filter_map(|(slot, generic)| {
+                Some((generic.at, self.taken_in(slot, arguments, widths).first()?))
+            })
+            .collect()
+    }
+
+    /// Recover an inferred split carried by an instance's positional packs.
+    /// A written application has no separately recorded packs.
+    pub fn pack_widths(&self, packs: &[crate::hir::TypePackArgument]) -> Option<StructWidths> {
+        if packs.is_empty() {
+            return None;
+        }
+        let first = self
+            .generics
+            .iter()
+            .position(|p| matches!(p.kind, GenericKind::Pack { .. }))?;
+        let mut counts = vec![1; self.generics.len()];
+        for pack in packs {
+            *counts.get_mut(pack.parameter)? = pack.types.len();
+        }
+        Some(StructWidths::inferred(first, counts.into_boxed_slice()))
+    }
+
+    /// GEN-10d: locate an argument even when adjacent packs are empty.
+    pub fn slot_in(&self, index: usize, count: usize, widths: Option<&[usize]>) -> Option<usize> {
+        if let Some(widths) = widths {
+            let mut end = 0;
+            return widths.iter().position(|width| {
+                end += *width;
+                index < end
+            });
+        }
+        (0..self.generics.len()).find(|&slot| self.taken(slot, count).contains(&index))
+    }
+
+    /// TYPE-18: the parameter and preceding ordinary bindings for a query.
+    pub fn query_slot<'a>(
+        &self,
+        first: &'a [Argument],
+        count: usize,
+        widths: Option<&[usize]>,
+    ) -> (Option<&GenericParameter>, Vec<(Location, &'a Argument)>) {
+        let generic = self
+            .slot_in(first.len(), count, widths)
+            .and_then(|slot| self.generics.get(slot));
+        let map = match widths {
+            Some(_) => self.single_arguments_in(first, widths),
+            None => self.first_arguments(first, count),
+        };
+        (generic, map)
+    }
+
     /// The parameter that takes the argument at `index` of the `count` of
     /// an application ([`Self::taken`]).
     pub fn taker(&self, index: usize, count: usize) -> Option<&GenericParameter> {
-        (0..self.generics.len())
-            .find(|&slot| self.taken(slot, count).contains(&index))
+        self.slot_in(index, count, None)
             .map(|slot| &self.generics[slot])
     }
 
@@ -1554,6 +1766,15 @@ impl StructType {
     /// The arguments of an application with one for each parameter, as a
     /// call holds them. What a pack takes is no one argument, and unknown.
     pub fn slotted<'a>(&self, arguments: &'a [Argument]) -> Cow<'a, [Argument]> {
+        self.slotted_in(arguments, None)
+    }
+
+    /// Like [`Self::slotted`], retaining an inferred split.
+    pub fn slotted_in<'a>(
+        &self,
+        arguments: &'a [Argument],
+        widths: Option<&[usize]>,
+    ) -> Cow<'a, [Argument]> {
         if !self
             .generics
             .iter()
@@ -1566,7 +1787,8 @@ impl StructType {
             .enumerate()
             .map(|(slot, generic)| match generic.kind {
                 GenericKind::Pack { .. } => Argument::Type(Type::Unknown),
-                _ => arguments[self.taken(slot, arguments.len())]
+                _ => self
+                    .taken_in(slot, arguments, widths)
                     .first()
                     .cloned()
                     .unwrap_or(Argument::Type(Type::Unknown)),
@@ -1680,6 +1902,16 @@ impl fmt::Display for Signature {
 
 impl fmt::Display for Parameter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_with_aliases(f, None)
+    }
+}
+
+impl Parameter {
+    fn fmt_with_aliases<'a>(
+        &'a self,
+        f: &mut fmt::Formatter<'_>,
+        alias: TypeAlias<'a>,
+    ) -> fmt::Result {
         if self.constant {
             f.write_str("const ")?;
         }
@@ -1687,10 +1919,11 @@ impl fmt::Display for Parameter {
             f.write_str("ref ")?;
         }
         write!(f, "{}: ", self.name)?;
+        let ty = self.ty.with_aliases(alias);
         match self.pack {
-            Some(Pack::Positional) => write!(f, "...{}", self.ty)?,
-            Some(Pack::Named) => write!(f, "...{{{}}}", self.ty)?,
-            None => write!(f, "{}", self.ty)?,
+            Some(Pack::Positional) => write!(f, "...{}", ty)?,
+            Some(Pack::Named) => write!(f, "...{{{}}}", ty)?,
+            None => write!(f, "{}", ty)?,
         }
         if self.has_default {
             // The default's value is for the pass that evaluates

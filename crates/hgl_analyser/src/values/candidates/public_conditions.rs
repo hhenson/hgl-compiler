@@ -39,7 +39,7 @@ impl<'a> Typer<'a> {
 
     /// Adds the packs that the call gives the operator's variadic parameters,
     /// and puts `packs` in the order of the generic parameters.
-    pub(super) fn add_call_packs(
+    fn add_call_packs(
         &self,
         operator: OperatorRef,
         public: &Signature,
@@ -61,6 +61,22 @@ impl<'a> Typer<'a> {
             add_value_packs(public, taken, given, &width, packs);
         }
         packs.sort_by_key(|pack| pack.parameter);
+    }
+
+    /// GEN-32: adds to `packs` those that only an equality gave, which take
+    /// their keys from the call here.
+    pub(super) fn add_captured_packs(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        taken: (&Signature, PackPlaces<'_>),
+        given: &[Given],
+        (captured, packs): (Vec<hir::TypePackArgument>, &mut Vec<hir::TypePackArgument>),
+    ) {
+        if !captured.is_empty() {
+            packs.extend(captured);
+            self.add_call_packs(operator, public, taken, given, packs);
+        }
     }
 
     /// GEN-4: solve the operator's own requirements with the input

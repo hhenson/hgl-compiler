@@ -844,7 +844,7 @@ impl<'a> Typer<'a> {
     /// names come from the type". None of its payload is read, so nothing
     /// is admitted there, and each field the body reads is judged where
     /// the body reads it (TIME-1). A second name binds each field's value.
-    pub(super) fn names_fields(&self, node: Written<'_>, ty: &Type) -> bool {
+    pub(super) fn names_concrete_fields(&self, node: Written<'_>, ty: &Type) -> bool {
         // TYPE-9: an `atomic<S>` has the fields of its S.
         let ty = match ty {
             Type::Atomic(payload) => payload,
@@ -857,20 +857,23 @@ impl<'a> Typer<'a> {
                 ..
             }
         );
-        of_struct
-            && node
-                .body()
-                .parents
-                .parent(node.used.term)
-                .filter(|(_, edge)| *edge == Edge::Domain)
-                .is_some_and(|(parent, _)| {
-                    matches!(node.to(parent).term(), Term::Iterate {
+        of_struct && self.loop_names_only(node)
+    }
+
+    /// CTRL-12, EXPR-17: a one-name loop or comprehension over this operand.
+    pub(super) fn loop_names_only(&self, node: Written<'_>) -> bool {
+        node.body()
+            .parents
+            .parent(node.used.term)
+            .filter(|(_, edge)| *edge == Edge::Domain)
+            .is_some_and(|(parent, _)| {
+                matches!(node.to(parent).term(), Term::Iterate {
                         kind: IterationKind::Each,
-                        collect: CollectionMode::Nothing,
+                        collect: CollectionMode::Nothing | CollectionMode::List,
                         binders,
                         ..
                     } if binders.len() == 1)
-                })
+            })
     }
 
     /// CTRL-17: what a `for` over the fields of `sequence`, written at
@@ -881,7 +884,7 @@ impl<'a> Typer<'a> {
     pub(super) fn held_sequence(&self, node: Written<'_>, sequence: Expr) -> Option<Expr> {
         let of_input = self.input_of(&sequence).is_some()
             || matches!(sequence.kind, ExprKind::Local(local) if self.is_temporal_input(local));
-        if !of_input || !self.reads_children() || !self.names_fields(node, &sequence.ty) {
+        if !of_input || !self.reads_children() || !self.names_concrete_fields(node, &sequence.ty) {
             return Some(sequence);
         }
         self.child_origin(&sequence)?;
@@ -958,6 +961,7 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         value: Expr,
         fit: super::read_state::ExpressionFit,
+        names_fields: bool,
         requires_whole_admission: fn(&Self, &Type) -> bool,
     ) -> Expr {
         // ERR-14: the alias selects the same entry and child as its
@@ -978,7 +982,7 @@ impl<'a> Typer<'a> {
             }
             return value;
         }
-        if self.names_fields(node, &value.ty) && self.input_of(&value).is_some() {
+        if names_fields && self.input_of(&value).is_some() {
             return Expr {
                 ty: held_type(self.env.program, &value.ty),
                 ..value
@@ -2038,7 +2042,7 @@ impl<'a> Typer<'a> {
         }
         let named = (known.ty.as_ref()).filter(|_| ends && kind == DeferredRead::Value);
         // CTRL-12: a `for` over the names of its fields reads none.
-        if named.is_some_and(|ty| self.names_fields(read, ty)) {
+        if named.is_some_and(|ty| self.names_concrete_fields(read, ty)) {
             return true;
         }
         let whole = named.is_some_and(read_whole_all_valid);
@@ -2306,6 +2310,13 @@ impl Typer<'_> {
         let hook = self.modes.hook();
         let window = |ty: &Type| matches!(ty, Type::RollingWindow { .. } | Type::Unknown);
         let child = (root.at() != named.at()).then(|| named.text().to_string());
+        let designation = match read {
+            OwnTick::Modified => None,
+            OwnTick::Delta => Some(RefRead::Delta),
+            OwnTick::Removed => Some(RefRead::Removed),
+        };
+        let reference = designation
+            .filter(|_| matches!(hook, Some(Hook::When | Hook::Stop)) && self.designates(out));
         if child.is_some() {
             let reported = self.results.diagnostics.len();
             let naming = Some(root.at());
@@ -2317,8 +2328,18 @@ impl Typer<'_> {
                 return true;
             }
             // A window is typed as the list it holds: its declared type says.
-            let removes = || self.child_type(&place).is_none_or(|ty| window(&ty));
-            if !self.own_place(&place) || read == OwnTick::Removed && !removes() {
+            let removes =
+                read != OwnTick::Removed || self.child_type(&place).is_none_or(|ty| window(&ty));
+            // FN-16: a typed projection rooted at a ref designation is
+            // rejected before ordinary endpoint admission.
+            if let Some(read) = reference
+                && self.rooted_at_out(&place)
+                && removes
+            {
+                self.ref_read(out, child.as_deref(), read, named.at());
+                return true;
+            }
+            if !self.own_place(&place) || !removes {
                 self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::ENDPOINT_ARGUMENT,
@@ -2344,14 +2365,8 @@ impl Typer<'_> {
         if !matches!(hook, Some(Hook::When | Hook::Stop)) {
             return child.is_some();
         }
-        let designation = match read {
-            OwnTick::Modified => None,
-            OwnTick::Delta => Some(RefRead::Delta),
-            OwnTick::Removed => Some(RefRead::Removed),
-        };
-        if let Some(designation) = designation.filter(|_| self.designates(out)) {
-            let at = if child.is_some() { named.at() } else { at };
-            self.ref_read(out, child.as_deref(), designation, at);
+        if let Some(read) = reference {
+            self.ref_read(out, None, read, at);
             return true;
         }
         self.results.diagnostics.emit(

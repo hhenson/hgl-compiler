@@ -35,8 +35,9 @@ hgraph: partial
   registered state among them. Generic instances retain the
   test candidates that answer their requirements (GEN-16). Calls within a test get separate instance identities so their candidate scope cannot change production.
 - A mixed build's production and test objects share their module declaration
-  header. The emitter has defensive reports for a missing test block and a
-  return in a test.
+  header. Test objects include their own applied generic leaf registrations
+  when needed, including those reached through another module. The emitter
+  has defensive reports for a missing test block and a return in a test.
 
 ## TST-3
 
@@ -339,7 +340,7 @@ runner: done
 
 - A test with a run that fails admission (RUN-2) is not run, and is given the report.
 - An integration test and its rejection case are selected only when asked for. `--integration` adds integration cases, `--test` names one, and `--integration-only` selects integration tests and their cases alongside declaration-owned cases.
-- A host-clock timeout stops and fails that test alone. The runner reaps its executable without waiting for helpers to close stderr. On an interrupt, the hgraph driver stops and reaps all running test executables before releasing the workspace.
+- A host-clock timeout stops and fails that test alone. For hgraph, the host times the body and reports the last statement entered before the deadline, when available. If the host outlasts the driver's backstop, the driver reaps it without waiting for helpers to close stderr. On an interrupt, the hgraph driver stops and reaps all running test executables before releasing the workspace.
 - Debugger launches use the same selectors. Their integration tests can pause at a breakpoint without a host-clock limit.
 
 ## TST-18

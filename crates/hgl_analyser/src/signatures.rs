@@ -28,6 +28,7 @@ use crate::types::{Detail, GenericKind, NamedKind, Pack, Type};
 use crate::{codes, error};
 
 mod native;
+pub(crate) use native::Relation;
 
 /// RUN-3: the `run.position` report itself, at the word of a `run`
 /// (`run` true) or an `eval`, shared by signature checks and body typing.
@@ -59,11 +60,12 @@ pub(crate) fn check_shapes(program: &Program, diagnostics: &mut Diagnostics, tes
 pub(crate) fn check_parameters(
     program: &Program,
     store: &BodyStore,
+    read_relation: native::ReadRelation,
     diagnostics: &mut Diagnostics,
 ) {
     var_parameters(program, store, diagnostics);
     ref_marks(program, store, diagnostics);
-    native::check(program, store, diagnostics);
+    native::check(program, store, read_relation, diagnostics);
 }
 
 /// The parameters a callable writes, as `read` reads them: its
@@ -528,7 +530,7 @@ fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Dia
                 Location::new(file, expression.span),
                 format!(
                     "evaluating `{}` fails: an operation in it is out of its type's range, \
-                     divides by zero, or reads what a list or a dictionary does not hold",
+                     divides by zero, reads a null, or reads a missing entry",
                     declaration.name
                 ),
                 "UNIT-13",
@@ -1014,8 +1016,9 @@ fn configuration_shapes(program: &Program, diagnostics: &mut Diagnostics) {
                 if !parameter.configuration || parameter.unwritten() {
                     continue;
                 }
-                let (at, message) = match place {
+                let (code, at, message) = match place {
                     None => (
+                        codes::IMPL_CONFIGURATION,
                         candidate.at,
                         format!(
                             "this candidate must declare `{}` in its configuration",
@@ -1028,6 +1031,7 @@ fn configuration_shapes(program: &Program, diagnostics: &mut Diagnostics) {
                             && !signature.parameters[index].constant =>
                     {
                         (
+                            codes::IMPL_PARAMETER,
                             signature.parameters[index].at,
                             format!(
                                 "this candidate must declare configuration parameter `{}` as `const`",
@@ -1038,14 +1042,8 @@ fn configuration_shapes(program: &Program, diagnostics: &mut Diagnostics) {
                     Some(_) => continue,
                 };
                 diagnostics.emit(
-                    crate::error(
-                        Category::Operator,
-                        codes::IMPL_CONFIGURATION,
-                        at,
-                        message,
-                        "GEN-6",
-                    )
-                    .with_related(parameter.at, "the operator's configuration parameter"),
+                    crate::error(Category::Operator, code, at, message, "GEN-6")
+                        .with_related(parameter.at, "the operator's configuration parameter"),
                 );
             }
         }
