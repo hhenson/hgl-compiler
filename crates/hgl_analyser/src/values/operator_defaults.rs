@@ -476,6 +476,7 @@ fn check_declared_defaults<'a>(
                 at,
                 follows_omitted_default(parameter, default, &own),
             ),
+            false,
             diagnostics,
         );
     }
@@ -505,7 +506,11 @@ fn check_inherited_defaults<'a>(
     let Some(Detail::Callable(public)) = owner.details.get(operator.1) else {
         return;
     };
-    if !public.parameters.iter().any(configuration_default) {
+    if !public
+        .parameters
+        .iter()
+        .any(|parameter| parameter.has_default)
+    {
         return;
     }
     let Some(Detail::Callable(candidate)) = program.modules[*module].details.get(*declaration)
@@ -534,10 +539,7 @@ fn check_inherited_defaults<'a>(
             continue;
         };
         // GEN-6g, condition 2: the candidate's own default is the one used.
-        if !configuration_default(parameter)
-            || supplied(slot)
-            || candidate.parameters[slot].has_default
-        {
+        if !parameter.has_default || supplied(slot) || candidate.parameters[slot].has_default {
             continue;
         }
         // GEN-6: the expression belongs to the public binder even when
@@ -550,6 +552,7 @@ fn check_inherited_defaults<'a>(
             program,
             (*operator, operator_generics, &packs),
             (default, written, &concrete, at, carry_path),
+            matches!(candidate.parameters[slot].ty, Type::Nullable(_)),
             diagnostics,
         );
     }
@@ -853,6 +856,7 @@ impl<'a> Defaults<'a> {
             Location,
             bool,
         ),
+        implicit_null: bool,
         diagnostics: &mut Diagnostics,
     ) {
         let pack_condition = default.needs_pack_specialization();
@@ -885,6 +889,17 @@ impl<'a> Defaults<'a> {
             parameter,
             &mut reports,
         );
+        // GEN-6g.4: use the same fallback as inherited_default, without
+        // specializing this expression a second time just to check its type.
+        if implicit_null
+            && reports.has_errors()
+            && reports
+                .as_slice()
+                .iter()
+                .all(|report| report.category == Category::Type)
+        {
+            return;
+        }
         if !reports.has_errors() && default.names_generic_parameter(&own) {
             with_configuration_typer(program, owner, &mut reports, |typer| {
                 typer.check_default_evaluation(written, default.value.at, parameter, generics);

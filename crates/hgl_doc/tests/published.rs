@@ -38,6 +38,72 @@ fn checked_files<const N: usize>(files: [(&str, &str); N]) -> (Program, SourceMa
     (program, sources)
 }
 
+/// SDOC-8, FN-4: bare, selective, aliased and dotted names can link to both functions.
+#[test]
+fn code_spans_link_to_both_functions_of_a_pair() {
+    let (program, sources) = checked_files([
+        (
+            "provider.hgl",
+            r#"module provider
+/** Value. */
+export const fn pair(x: i64) -> i64 => x
+/** Temporal. */
+export fn pair(x: i64) -> i64 => x
+/** Solo. */
+export const fn solo() -> i64 => 1
+/** Local: `pair` and `solo`. */
+export const fn local() -> i64 => 1
+"#,
+        ),
+        (
+            "consumer.hgl",
+            r#"module consumer
+use provider::{pair}
+/** Selective: `pair`. Dotted: `provider.pair`. */
+export const fn selective() -> i64 => 1
+"#,
+        ),
+        (
+            "aliased.hgl",
+            r#"module aliased
+use provider as dep
+/** Alias: `dep::pair`. */
+export const fn aliased() -> i64 => 1
+"#,
+        ),
+    ]);
+    let site = hgl_doc::build_site(&program, &sources, |_| "source.hgl".into(), false);
+    for (module, prefix, occurrences) in [
+        ("provider", "", vec![("Local", "pair")]),
+        (
+            "consumer",
+            "mod-provider.html",
+            vec![("Selective", "pair"), ("Dotted", "provider.pair")],
+        ),
+        ("aliased", "mod-provider.html", vec![("Alias", "dep::pair")]),
+    ] {
+        let path = format!("modules/mod-{module}.html");
+        let page = site.iter().find(|file| file.path == path).unwrap();
+        let html = std::str::from_utf8(&page.contents).unwrap();
+        for (label, name) in occurrences {
+            let start = format!("{label}: ");
+            let (_, paragraph) = html.split_once(&start).unwrap();
+            let links = paragraph.split_once("</p>").unwrap().0;
+            for anchor in ["decl-pair", "decl-pair-2"] {
+                assert!(
+                    links.contains(&format!(
+                        r#"<a href="{prefix}#{anchor}"><code>{name}</code></a>"#
+                    )),
+                    "{links}"
+                );
+            }
+        }
+        if module == "provider" {
+            assert!(html.contains(r##"<a href="#decl-solo"><code>solo</code></a>"##));
+        }
+    }
+}
+
 /// The model of `source`, a module that checks, with private
 /// declarations.
 fn model(source: &str) -> Value {

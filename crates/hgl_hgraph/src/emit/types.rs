@@ -13,7 +13,7 @@
 //! | `T?` | `std::optional<T>` |
 //! | `tuple<A, B>` | `std::tuple<A, B>` |
 //! | `list<T>`, `list<T, unbounded>`, `list<T, N>` | growing lists use `hglrt::list<T>`, a `std::vector<T>` hgraph can hash; fixed lists use `std::array<T, N>` |
-//! | `error`, `result<T, error>` | the library's `hglrt::error`, hgraph's `CanonicalError`; `hglrt::result<T>`, a `std::expected<T, error>` (ERR-2, ERR-4) |
+//! | `error`, `result<T, error>` | the library's `hglrt::error`, the SDK error fields plus private source locations; `hglrt::result<T>`, a `std::expected<T, error>` (ERR-2, ERR-4) |
 //! | `any` | the library's `hglrt::any`, a deep-copied box holding its exact HGL type (TYPE-8) |
 //! | An error's `.context` (ERR-4) | hgraph's `ErrorContext` |
 //! | A native type of a module's (NATIVE-6) | Its provider's own, `::hgl_native::demo_hgl::wires_hgl::n_::Wire_hgl` (`natives`) |
