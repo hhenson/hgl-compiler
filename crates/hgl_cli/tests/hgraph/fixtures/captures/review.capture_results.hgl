@@ -186,6 +186,12 @@ test a_successor_takes_over {
     assert eval later_restart([2, 3, 0, 1, _, _], [7, _, 12, _, _, 14], [10, _, 12, _, 13, _]) == [10, _, 12, 12, _, 14]
 }
 
+# ERR-8.5, CTRL-13: the new bid has no price when selected. The old ask
+# still reaches the reader until the first bid replaces it.
+test a_successor_selects_an_empty_bid {
+    assert eval later_restart([2, 3, 1, _, _], [_, _, _, _, 14], [10, _, _, 12, _]) == [10, _, _, 12, 14]
+}
+
 # EXPR-9, ERR-8.5: the saved tuple keeps the boundary's ordinary connection.
 fn save_prices(take: bool, ref pair: tuple<i64, i64>) -> ref tuple<i64, i64> {
     when modified(take) { return pair }
@@ -628,6 +634,47 @@ fn price_at(probe: i64, price: i64) -> i64 {
     }
 }
 
+# ERR-8.5, END-4: withdrawal of the outside endpoint clears the held
+# value without a tick. The same endpoint can publish again.
+fn price_or_clear(x: i64) -> i64 {
+    inject out
+    when {
+        if x == 0 { invalidate(out) } else { return x }
+    }
+}
+
+fn price_after_stop(probe: i64, side: i64, price: i64) -> i64 {
+    let seen = capture{restart: false}(quote_then_fail_later, side, price_or_clear(price), price)
+    return price_at(probe, seen.value)
+}
+
+test an_outside_price_is_withdrawn {
+    assert eval price_after_stop([1, 1, 1, 1], [1, 3], [7, _, 0, 9]) == [7, 7, -1, 9]
+}
+
+# SET-1, MAP-10, ERR-8.5: a new map member can have a key and no value.
+fn positive_price(x: i64) -> i64 {
+    when { if x > 0 { return x } }
+}
+
+fn choose_book(side: i64, ref book: dict<i64, i64>) -> ref dict<i64, i64> {
+    state share: i64 = 0
+    when modified(side) && valid(side) {
+        if side == 1 { return book }
+        share = 10 // side
+    }
+}
+
+fn stopped_keys(side: i64, prices: dict<i64, i64>) -> set<i64> {
+    let seen = capture{restart: false}(choose_book, side, map(positive_price, prices))
+    return keys(seen.value)
+}
+
+test silent_keys_follow_the_outside_book {
+    assert eval stopped_keys([1, 0, _, _], [{1: 7}, _, delta<dict<i64, i64>>(updated: {2: 0}), delta<dict<i64, i64>>(removed: {2,})]) ==
+        [{1,}, _, delta<set<i64>>(added: {2,}), delta<set<i64>>(removed: {2,})]
+}
+
 fn retired_price(probe: i64, side: i64, bid: i64, ask: i64) -> i64 {
     let seen = capture(quote_then_fail, side, bid, ask)
     return price_at(probe, seen.value)
@@ -734,4 +781,4 @@ fn saved_inside(show: bool, side: i64, bid: i64, ask: i64, take: bool) -> i64 {
 
 test a_reference_reader_inside { assert eval saved_inside([true], [1, _, 2, _], [7, _, 8, 9], [7, _, 11, 12], [true]) == [7, _, 8, 9] }
 
-# eval-run: compiler, 45 tests: the designation an Hgraph capture child returns beside its value, and a capture's connections as inputs of a switch branch (#2111, #2134)
+# eval-run: compiler, 48 tests: the designation an Hgraph capture child returns beside its value, and a capture's connections as inputs of a switch branch (#2111, #2134)

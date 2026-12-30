@@ -7,7 +7,7 @@
 //!
 //! | HGL | C++ |
 //! | --- | --- |
-//! | `inject global_state` in a graph (FN-9) | `const ::hglrt::GlobalState global_state{wiring_.global_state()};`: the store of the run whose graph is being built, which hgraph's `Wiring` holds and carries onto the graph it builds |
+//! | `inject global_state` in a graph (FN-9) | `const ::hglrt::GlobalState global_state{::hglrt::run_store(wiring_)};`: the store of the run whose graph is being built, which hgraph's `Wiring` holds and carries onto the graph it builds |
 //! | `put(global_state, "limit", limit)`, `get`, `has` in a graph (FN-9) | the library's natives, as a node's hook calls them (`capabilities.h`), called as `compose` runs: once, in the order written, before any node of the graph starts |
 //! | `application demo.app` (UNIT-14) | `::hglrt::application::Output application_()` in the namespace of its module's unit, and `applications/app-demo-app.cpp`, whose `main` is the library's host of it (`assemble`) |
 //! | `inject run_config{length: 3s}`, `inject global_state` and each `put` before the run statement (UNIT-14, RUN-6) | the function's first statements, in the order written, on a store of its own, `::hglrt::application::Store store_;`: `const ::hglrt::RunConfig run_config = ...;` (`lifecycle`), `const ::hglrt::GlobalState global_state{store_.view()};` and the natives' calls, which the run gives its graph before the entry is wired |
@@ -361,9 +361,9 @@ impl Family for Apps {
     // where the graph is built: each call on it is evaluated once then,
     // in the order written, before any node of that graph starts". CRUN-7:
     // "A graph that injects the store puts values there as it is built".
-    // It is the store of the wiring the graph is built on, which hgraph
-    // carries onto the graph built; each call on it is the library's
-    // native, called as `compose` runs.
+    // It is the store of the root graph's wiring, in a child graph too,
+    // which hgraph carries onto the graph built; each call on it is the
+    // library's native, called as `compose` runs.
     fn statement(
         &self,
         emitter: &mut Emitter<'_>,
@@ -399,11 +399,9 @@ impl Family for Apps {
         {
             return false;
         }
-        text.push_str(&format!(
-            "{}[[maybe_unused]] const ::{}::GlobalState {}{{{WIRING}.global_state()}};\n",
-            INDENT.repeat(depth),
-            runtime::NAMESPACE,
-            scope.local(*local)
+        text.push_str(&super::store::binding(
+            &INDENT.repeat(depth),
+            &scope.local(*local),
         ));
         true
     }

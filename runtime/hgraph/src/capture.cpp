@@ -49,6 +49,8 @@ struct Attempt {
     // returned a designation, the part's reader of it and its holder here.
     std::optional<hgraph::TimeSeriesReference> designation;
     bool designated = false;
+    // Classify the final designation while the part still owns its nodes.
+    bool ended_outside = false;
     std::optional<hgraph::NodePtr> reader;
     std::optional<hgraph::NodePtr> holder;
     std::optional<error> replacement;
@@ -100,6 +102,8 @@ struct Attempt {
     }
 };
 
+bool produced_inside(hgraph::NodeView producer, const void* graph_data);
+
 void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now) {
     // ERR-8, ERR-17: context describes the original error, not the phase
     // raising it now. Keep the exception across every enclosing SDK catch.
@@ -126,19 +130,33 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
         attempt.ended = true;
         attempt.ended_at = now;
         attempt.remember_origin(part, raised, now, event);
-        // ERR-8: a designation written in the pass that failed stands, though
-        // its reader is after the node that failed and did not run.
+        // ERR-8: preserve the last write even if failure cut off the reader.
+        // Only ReturnedDesignation schedules the holder. It runs after the
+        // producer, so it cannot observe an intermediate write (TIME-2, TIME-7).
+        // A service reply cannot re-enter the host: services::close ranks
+        // the reply before the host or feedback delays it to the next cycle.
+        // If the holder is already due, its reader saw this same final state.
         if (attempt.reader && attempt.holder) {
             const auto returned = hgraph::NodeView{*attempt.reader}.input(now).indexed_child_at(0);
             const auto held = hgraph::NodeView{*attempt.holder}.output(now);
+            attempt.ended_outside = false;
             if (returned.valid()) {
+                // ERR-8.5: an outside withdrawal must clear the copy (END-4).
+                // Losing a local target at teardown must leave the copy intact.
+                const auto& reference = returned.value().checked_as<hgraph::TimeSeriesReference>();
+                if (reference.is_peered()) {
+                    const auto target = reference.target_output().view(now);
+                    attempt.ended_outside = target.bound() &&
+                        !produced_inside(target.owner_node(), part->view().data());
+                } else {
+                    attempt.ended_outside = reference.is_non_peered();
+                }
                 if (returned.modified()) {
                     hgraph::forward_delta(held, returned);
                     attempt.designated = true;
                 }
             } else if (attempt.designated) {
-                // A withdrawal in that pass stands too (END-4). The holder may
-                // be due from an earlier write, and then publishes none.
+                // A withdrawal in that pass stands too (END-4).
                 attempt.designated = false;
                 attempt.designation.reset();
                 if (held.valid()) {
@@ -177,6 +195,8 @@ constexpr const char* result_name = capture_result_name;
 /// member, including dictionary key removal and window history.
 struct CaptureResult {
     bool following = false;
+    // A successor that fails before publishing leaves this observation intact.
+    bool outside = false;
     // The part held a value as this started, which is still to be published.
     bool starting = false;
 
@@ -238,11 +258,19 @@ struct CaptureResult {
         // both routes tick, including in the cycle of the failure.
         const bool waiting = !attempt.initial && !state.following;
         const bool publishing = value.valid() && (starting || value.modified());
+        if (failed && (!waiting || publishing)) {
+            state.outside = attempt.ended_outside;
+        }
         if (stopped || (attempt.holder && (failed || waiting) && !publishing)) {
-            if (attempt.holder) {
+            // A local write in the failing pass stands too (ERR-8.1).
+            // Only a surviving endpoint can withdraw after that pass.
+            if (state.outside || (attempt.holder && failed && !waiting)) {
                 const auto observed = inputs.indexed_child_at(inputs.schema()->field_count() - 2);
-                if (observed.valid() && observed.modified()) {
+                if (observed.valid() ? observed.modified() : state.outside) {
                     keyed_detail::forward_map_entry(held, observed);
+                } else if (state.outside && keyed_detail::holds_dictionary(*observed.schema())) {
+                    // SET-1: a map member can enter without publishing.
+                    keyed_detail::forward_silent_keys(held, observed);
                 }
             }
             state.following = false;
@@ -641,7 +669,7 @@ hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortR
                                      hgraph::WiringPortRef branch, const hgraph::Port<CaptureKey>& key,
                                      const hgraph::WiringPortRef* moved,
                                      const hgraph::TSValueTypeMetaData* output,
-                                     const hgraph::WiringPortRef* designation) {
+                                     const CaptureReferencePorts* references) {
     std::vector<hgraph::WiringPortRef> inputs{std::move(initial), key.erased(), std::move(branch)};
     auto& types = hgraph::TypeRegistry::instance();
     const auto* schema = types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
@@ -651,12 +679,12 @@ hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortR
         schema = types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
                                      {"branch", inputs[2].schema}, {"keys", inputs[3].schema}});
     }
-    if (designation) {
+    if (references) {
         // ERR-8.5: observe the endpoint in the enclosing graph. Keep the
         // raw REF last for `ref` readers (captured_designation).
         const auto* value = output->fields()[0].type;
-        inputs.push_back(hgraph::graph_wiring_detail::adapt_source_for_input(wiring, value, *designation));
-        inputs.push_back(*designation);
+        inputs.push_back(hgraph::graph_wiring_detail::adapt_source_for_input(wiring, value, references->observed));
+        inputs.push_back(references->designation);
         schema = moved ? types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
                                              {"branch", inputs[2].schema}, {"keys", inputs[3].schema},
                                              {"observed", value}, {"designation", inputs[5].schema}})
@@ -664,7 +692,7 @@ hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortR
                                              {"branch", inputs[2].schema}, {"observed", value},
                                              {"designation", inputs[4].schema}});
     }
-    const auto active = inputs.size() - (designation ? 1 : 0);
+    const auto active = inputs.size() - (references ? 1 : 0);
     auto descriptor = cached_compute<CaptureResult>(result_name, schema, output, active);
     descriptor.callbacks.start = &CaptureResult::start;
     auto builder = hgraph::NodeBuilder::from_descriptor(std::move(descriptor));

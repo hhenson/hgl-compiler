@@ -154,7 +154,7 @@ test a_sample_passes_through_an_outer_if_once {
     assert eval beside([true, false, _], [true, _, false], [7]) == [7, 7, _]
 }
 
-# A branch composed as it is selected gives the inner result on alike (FN-9).
+# A branch with ordinary work of its own gives the inner result on alike (FN-3).
 const fn checked(n: i64) -> result<i64, error> {
     if n < 0 { return err(error(message: "below zero", code: "convert.invalid")) }
     return ok(n)

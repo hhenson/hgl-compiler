@@ -275,7 +275,7 @@ test a_silent_key_in_a_tuple {
         == [{1,}, delta<set<i64>>(added: {3,})]
 }
 
-# CTRL-2, CTRL-3, FN-9: a branch composed as it is selected leaves no key in the
+# CTRL-2, CTRL-3, FN-3: a branch with ordinary work of its own leaves no key in the
 # branch that takes its place, in a struct, a tuple or a list either.
 const fn checked_size(n: i64) -> result<i64, error> {
     if n < 0 { return err(error(message: "below zero", code: "convert.invalid")) }

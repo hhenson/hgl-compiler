@@ -573,8 +573,8 @@ test direct { assert eval worth(what: [Lent(id: "a", on: Share(id: "b"))], n: [1
     });
 }
 
-/// GEN-39d.1, FN-3, FN-9: what only one program can choose holds a sink, and
-/// defers the branch around it, in that program alone.
+/// GEN-39d.1, FN-3: what only one program can choose holds a sink in that
+/// program alone.
 #[test]
 fn one_programs_candidate_marks_no_other() {
     let source = r#"
@@ -611,11 +611,10 @@ test with_one {
             let program = (module, Some(test));
             assert_eq!(guarded.holds_sink_for(program), chosen);
             assert_eq!(open.body.holds_sink_for(program), chosen);
-            assert_eq!(open.built.on_activation_in(program), chosen);
             let body = BodyId::Declared(id);
             assert_eq!(lowered.graphs.holds_sink_in(body, program), chosen);
         }
-        assert!(!guarded.holds_sink && !open.built.on_activation());
+        assert!(!guarded.holds_sink && !open.body.holds_sink);
     });
 }
 
@@ -742,10 +741,9 @@ test both {
     });
 }
 
-/// GEN-39e.7, FN-3, FN-9, ERR-5: each arm says what building it does, and a
-/// call holds a sink where one of its arms does.
+/// GEN-39e.7, FN-3: a call holds a sink where one of its arms does.
 #[test]
-fn an_arm_is_built_as_a_case_is() {
+fn a_call_holds_the_sink_of_an_arm() {
     let source = r#"
 fn note(what: atomic<Instrument>) { when { debug_print("{}", what.id) } }
 dispatch picked{const choice: i64 = 1}(what: atomic<Instrument>) -> i64 => choice
@@ -766,14 +764,48 @@ test chosen {
 "#;
     with_lowered(source, |lowered| {
         let program = (unit(lowered.program), Some(0));
-        let found = dispatched(lowered, graph(lowered, "any_kind"));
-        let plan = found.plan(program).expect("a plan");
-        for arm in &plan.arms {
-            let deferred = selector(&found, arm) == "atomic<Share>";
-            assert_eq!(arm.built.on_activation(), deferred);
-        }
         assert!(graph(lowered, "any_kind").holds_sink_for(program));
         assert!(!graph(lowered, "a_share").holds_sink_for(program));
+    });
+}
+
+/// GEN-39e.7, FN-3, CTRL-5: wiring evaluates each candidate that a call can
+/// choose, so what follows a returning selection makes the calls of them all once.
+#[test]
+fn a_candidates_store_call_is_made_once_in_each_copy() {
+    let source = r#"
+const fn kept(store: GlobalState) -> i64 {
+    put(store, "k", 1)
+    return 2
+}
+dispatch stores(what: atomic<Instrument>) -> i64 => 1
+impl fn stores(what: atomic<Derivative>) -> i64 {
+    inject global_state
+    return kept(global_state)
+}
+dispatch plain(what: atomic<Instrument>) -> i64 => 1
+impl fn plain(what: atomic<Derivative>) -> i64 => 2
+fn after(a: bool, b: bool, what: atomic<Instrument>) -> i64 {
+    if a { if b { return 0 } }
+    return stores(what)
+}
+fn quiet(a: bool, b: bool, what: atomic<Instrument>) -> i64 {
+    if a { if b { return 0 } }
+    return plain(what)
+}
+test both {
+    assert eval after(a: [false], b: [false], what: [Share(id: "a")]) == [1]
+    assert eval quiet(a: [false], b: [false], what: [Share(id: "a")]) == [1]
+}
+"#;
+    with_lowered(source, |lowered| {
+        for (name, shared) in [("after", true), ("quiet", false)] {
+            let graph = graph(lowered, name);
+            let [Step::Selection(selection)] = graph.body[0].steps.as_slice() else {
+                panic!("a selection, not {:?}", graph.body[0]);
+            };
+            assert_eq!(selection.shared.is_some(), shared, "{name}");
+        }
     });
 }
 
