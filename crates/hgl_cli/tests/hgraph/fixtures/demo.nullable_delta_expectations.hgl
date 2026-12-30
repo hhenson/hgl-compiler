@@ -1,4 +1,5 @@
 module demo.nullable_delta_expectations
+# eval-run: compiler, 7 tests: hgraph must encode a null delta as a present trace cell and report unsupported payload cells (#4442).
 
 struct Quote { bid: i64 }
 
