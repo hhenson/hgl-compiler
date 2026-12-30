@@ -1,6 +1,6 @@
 // The previous validity of lists, their composite positions and the parts
-// of structs and tuples in this cycle. The HGL writer records it before growing
-// the list, clearing its storage or giving a part its first value.
+// of structs and tuples in this cycle. The HGL writer records it before
+// changing the list or giving a part its first value.
 #pragma once
 
 #include <hgraph/types/time_series/ts_data/base_view.h>
@@ -21,13 +21,17 @@ class ListGrowth {
     ListGrowth(const ListGrowth&) = delete;
     ListGrowth& operator=(const ListGrowth&) = delete;
 
-    /// Records an owned list's validity before a clear or growth from zero.
+    /// Records an owned growing list's validity before its first mutation.
     static void record(const hgraph::TSDataView& list, hgraph::DateTime now);
     /// Reads that evidence for the same list in the same cycle, when known.
     [[nodiscard]] static std::optional<bool> was_valid(const hgraph::TSDataView& list, hgraph::DateTime now);
 
     /// TIME-7, END-5: writers create the sparse record, readers only consult it.
-    using Positions = std::unordered_map<std::size_t, bool>;
+    struct Positions {
+        std::unordered_map<std::size_t, bool> before;
+        /// A restored position can hold an empty value without ticking itself.
+        std::optional<std::size_t> first_dropped;
+    };
     static Positions* positions(const hgraph::TSDataView& list, hgraph::DateTime now, bool create);
 
     /// END-3: records that `part`, which holds no value, held none before the cycle
