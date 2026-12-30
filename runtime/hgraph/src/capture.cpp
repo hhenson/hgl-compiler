@@ -143,7 +143,8 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
             if (returned.valid()) {
                 // ERR-8.5: an outside withdrawal must clear the copy (END-4).
                 // Losing a local target at teardown must leave the copy intact.
-                const auto& reference = returned.value().checked_as<hgraph::TimeSeriesReference>();
+                const auto value = returned.value();
+                const auto& reference = value.checked_as<hgraph::TimeSeriesReference>();
                 if (reference.is_peered()) {
                     const auto target = reference.target_output().view(now);
                     attempt.ended_outside = target.bound() &&
