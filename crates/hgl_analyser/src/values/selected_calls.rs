@@ -637,7 +637,12 @@ impl<'a> Typer<'a> {
             && (given.retried || !keeps_function_read(self.env.program, &given.value, template))
         {
             self.operator_function_argument(given.source(), template, &CallbackInputs::default())
-        } else if given.retried && !matches!(given.value.kind, ExprKind::StaticCallable(_)) {
+        } else if given.retried && !matches!(given.value.kind, ExprKind::StaticCallable(_))
+            || self.read_for_place(&given, (candidate.bound[position], ty), candidate.value, {
+                let slot = candidate.bound[position].parameter();
+                slot.is_some_and(|slot| candidate.signature.parameters[slot].constant)
+            })
+        {
             // TYPE-12, EXPR-9: a `signal` says nothing of its argument.
             self.read_source(
                 given.source(),
@@ -848,9 +853,11 @@ impl<'a> Typer<'a> {
                 &|_| false,
             )
         };
-        given
-            .iter()
-            .any(|given| mentions(given.ty(), own) || reflects_own(given.ty()))
+        given.iter().any(|given| {
+            mentions(given.ty(), own)
+                || reflects_own(given.ty())
+                || self.listed_value(&given.value).is_some()
+        })
     }
 
     /// GEN-7b, GEN-10h: the type of a value bound by a generic field loop
@@ -1076,9 +1083,12 @@ impl<'a> Typer<'a> {
             .iter()
             .copied()
             .filter(|parameter| {
-                supplied
+                given
                     .iter()
-                    .any(|value| value.names_one_of(&[*parameter]))
+                    .any(|arg| self.listed_value(&arg.value) == Some(*parameter))
+                    || supplied
+                        .iter()
+                        .any(|value| value.names_one_of(&[*parameter]))
                     || passes_value_on(operator_generics, *parameter)
             })
             .collect();
@@ -1092,16 +1102,12 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let domains = self.finite_domains();
-        let memberships: Vec<_> = domains
-            .memberships()
-            .into_iter()
-            .filter(|(parameter, choices)| {
-                relevant.contains(parameter)
-                    || (!choices.is_empty() && member_dependencies.contains(parameter))
-            })
-            .collect();
-        let admits_without_membership =
-            memberships.is_empty() && (provisional.is_some() || !untold && !uses_member);
+        let memberships = self.call_memberships(&domains, &relevant, &member_dependencies, &[]);
+        let mut ordinary_trials = self.admitted_trials(&domains, &memberships);
+        // GEN-3b.5: an empty domain supplies no evidence. A candidate
+        // already known to take the generic operands needs none.
+        let admits_without_membership = ordinary_trials.is_empty()
+            && (provisional.is_some() || memberships.is_empty() && !untold && !uses_member);
         if admits_without_membership && (provisional.is_none() || !generic_operands && !untold) {
             return Settled::Elsewhere;
         }
@@ -1177,9 +1183,14 @@ impl<'a> Typer<'a> {
             (node.aggregate().is_some() && !node.pair())
                 || !matches!(self.source_constant(source, None), Err(Fault::NotConstant))
         });
-        let mut ordinary_trials = domains.ordinary_trials(&memberships);
         if memberships.is_empty() && uses_member {
             ordinary_trials.push(Vec::new());
+        }
+        if !memberships.is_empty() && ordinary_trials.is_empty() {
+            return Settled::Rejected(
+                unresolved(self)
+                    .with_note("no combination satisfies the stated finite requirements (GEN-3b)"),
+            );
         }
         if !can_try || ordinary_trials.is_empty() {
             return Settled::Rejected(unsettled(self));
@@ -1625,7 +1636,7 @@ impl<'a> Typer<'a> {
             .zip(places)
             .map(|(given, place)| {
                 let value = match place.operand {
-                    Some(operand) if given.retried => self.argument_value(
+                    Some(operand) if given.retried || given.alone.is_some() => self.argument_value(
                         given,
                         &operands[operand],
                         "the operand its requirement supplies",

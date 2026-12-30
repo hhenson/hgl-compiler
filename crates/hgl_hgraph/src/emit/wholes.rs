@@ -8,8 +8,8 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | `atomic<list<i64>>`, temporal | `TS<::hglrt::list<Int>>`: one endpoint, with no child |
-//! | A read of it in a hook (TIME-1) | `hglrt::checked_value(x)` |
-//! | `return [1, 2]` for it (TIME-7) | `out.set(...)` |
+//! | A read of it in a hook (TIME-1) | `hglrt::checked_whole(x)` |
+//! | `return [1, 2]` for it (TIME-7) | `::hglrt::publish(out, ...)` |
 //! | `delta_value(x)` (TYPE-16) | `hglrt::fn_delta_value(x)`: the whole collection |
 //! | `pair[0]`, `items[1]` of one in a graph (EXPR-7) | `hglrt::atomic_field<0, S>(wiring_, port)`, `hglrt::atomic_element<S>(wiring_, port, 1)`: a node that publishes the part at each whole publication |
 //! | A trace of it (TST-5) | cells of `hglrt::atomic_trace<::hglrt::list<Int>>` |
@@ -107,30 +107,6 @@ impl Family for Wholes {
     fn schema(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
         let written = held(emitter, ty)?;
         Some(format!("::hgraph::TS<{written}>"))
-    }
-
-    fn read(&self, emitter: &mut Emitter<'_>, ty: &Type, view: &str) -> Option<String> {
-        held(emitter, ty)?;
-        Some(format!("::{}::checked_value({view})", runtime::NAMESPACE))
-    }
-
-    fn publish(
-        &self,
-        emitter: &mut Emitter<'_>,
-        ty: &Type,
-        view: &str,
-        value: &str,
-    ) -> Option<String> {
-        held(emitter, ty)?;
-        // TIME-7: a V, a null, the optional or its delta.
-        Some(if optional(ty) {
-            format!(
-                "::{}::publish_nullable({view}, {value});",
-                runtime::NAMESPACE
-            )
-        } else {
-            format!("{view}.set({value});")
-        })
     }
 
     fn delta(

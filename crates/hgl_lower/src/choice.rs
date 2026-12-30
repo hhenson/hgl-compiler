@@ -11,6 +11,7 @@
 //! An arm and a block share the graph's locals: what they hold is lowered
 //! here, statement by statement, each with what is bound where it stands.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use hgl_analyser::hir::{Case, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes};
@@ -386,30 +387,38 @@ pub(crate) fn case_bindings(statements: &[Stmt], include_temporal: bool, out: &m
     }
 }
 
-/// The statements of a case or a `switch`'s default, with each binding
-/// of a `hoisted` local given as the assignment that is its value
-/// (UNIT-12): the declaration is written once around the `switch`, and
-/// each case gives the local its value where it binds it. One bound
-/// with no value is dropped, for the declaration is all there is.
+/// UNIT-12. The surrounding switch already declared each hoisted local.
+/// Keep only its initialization, borrowing all other statements so nested
+/// switches can be lowered without copying their arms.
+pub(crate) fn hoisted_statement<'a>(
+    statement: &'a Stmt,
+    hoisted: &[LocalId],
+    locals: &[Local],
+) -> Option<Cow<'a, Stmt>> {
+    if let Stmt::Declare { local, value } = statement
+        && hoisted.contains(local)
+    {
+        return value.as_ref().map(|value| {
+            Cow::Owned(Stmt::Assign {
+                local: *local,
+                operator: None,
+                value: value.clone(),
+                at: locals[*local].at,
+            })
+        });
+    }
+    Some(Cow::Borrowed(statement))
+}
+
+/// The owned statements of a case or default after hoisting (UNIT-12).
 pub fn hoisted_body(statements: &[Stmt], hoisted: &[LocalId], locals: &[Local]) -> Vec<Stmt> {
     if hoisted.is_empty() {
         return statements.to_vec();
     }
     statements
         .iter()
-        .filter_map(|statement| match statement {
-            Stmt::Declare { local, value: None } if hoisted.contains(local) => None,
-            Stmt::Declare {
-                local,
-                value: Some(value),
-            } if hoisted.contains(local) => Some(Stmt::Assign {
-                local: *local,
-                operator: None,
-                value: value.clone(),
-                at: locals[*local].at,
-            }),
-            _ => Some(statement.clone()),
-        })
+        .filter_map(|statement| hoisted_statement(statement, hoisted, locals))
+        .map(Cow::into_owned)
         .collect()
 }
 

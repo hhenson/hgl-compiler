@@ -62,6 +62,12 @@ fn present<V>(window: V?) -> bool {
 fn seen(value: i64) -> bool => present<rolling_window<i64, 3, 2>>(win(value))
 "#,
     );
-    assert!(unit.contains("::hglrt::window_value_checked("), "{unit}");
-    assert!(!unit.contains("::hglrt::window_value("), "{unit}");
+    assert!(
+        unit.contains("::hglrt::checked_whole<::hglrt::read_as::result>("),
+        "{unit}"
+    );
+    assert!(
+        !unit.contains("::hglrt::checked_whole(window_hgl)"),
+        "{unit}"
+    );
 }

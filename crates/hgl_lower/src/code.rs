@@ -2,10 +2,12 @@
 //! this tree first (#3296, #3556), then value functions (#3782). Typed
 //! leaves keep only the forms that have no lowered operation yet.
 
+mod actions;
 mod bind;
 mod call;
 mod function;
 mod value;
+pub use actions::{Append, Effect, Otherwise, Over};
 pub use bind::{Bind, Reads, by_value};
 pub use call::{
     Argument, Call, Calls, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass, Pending, Scoped,
@@ -40,6 +42,12 @@ impl Block {
             .any(|statement| match &statement.kind {
                 StatementKind::Leave | StatementKind::Give(_) => true,
                 StatementKind::Let { value, .. }
+                | StatementKind::Var {
+                    value: Some(value), ..
+                }
+                | StatementKind::Set { value, .. }
+                | StatementKind::Do { value, .. }
+                | StatementKind::While { cond: value, .. }
                 | StatementKind::Publish {
                     change: Change::Whole(value),
                     ..
@@ -49,7 +57,25 @@ impl Block {
                         || (choice.then.leaves()
                             && choice.otherwise.as_ref().is_some_and(Block::leaves))
                 }
-                StatementKind::Typed(_) => false,
+                StatementKind::For { over, .. } => match over {
+                    Over::Range { from, to } => from.leaves() || to.leaves(),
+                    Over::Values { value, .. } => value.leaves(),
+                },
+                StatementKind::Switch {
+                    on,
+                    cases,
+                    otherwise,
+                    ..
+                } => {
+                    on.leaves()
+                        || (cases.iter().all(|(_, arm)| arm.leaves())
+                            && match otherwise {
+                                Otherwise::Default(arm) => arm.leaves(),
+                                Otherwise::Covered | Otherwise::Unmatched => true,
+                            })
+                }
+                StatementKind::Append { parts, .. } => parts.iter().any(Value::leaves),
+                StatementKind::Var { value: None, .. } | StatementKind::Typed(_) => false,
             })
     }
 }
@@ -75,6 +101,65 @@ pub enum StatementKind {
         /// Initial value.
         value: Value,
     },
+    /// EXPR-3. The local carries its declared type even without an initializer.
+    Var {
+        /// Function local.
+        local: LocalId,
+        /// Absent until the first assignment.
+        value: Option<Value>,
+    },
+    /// EXPR-3. Replace a whole local.
+    Set {
+        /// Destination.
+        local: LocalId,
+        /// Evaluated before the write.
+        value: Value,
+    },
+    /// FN-7, EXPR-18. Run a call for its effect.
+    Do {
+        /// Call including any conversion of its result.
+        value: Value,
+        /// What follows the call.
+        effect: Effect,
+    },
+    /// TYPE-1. Compound assignment selected by the append pass.
+    Append {
+        /// Destination.
+        local: LocalId,
+        /// Operation.
+        kind: Append,
+        /// Independent pieces or the single right operand.
+        parts: Vec<Value>,
+    },
+    /// CTRL-12. Test before each pass.
+    While {
+        /// Test.
+        cond: Value,
+        /// A return in the test affects the diagnostic for a prelude.
+        returning: bool,
+        /// One pass.
+        body: Block,
+    },
+    /// CTRL-17. Evaluate the sequence once.
+    For {
+        /// Per-pass bindings in written order.
+        binds: Vec<(LocalId, Bind)>,
+        /// Sequence or bounds.
+        over: Over,
+        /// One pass.
+        body: Block,
+    },
+    /// CTRL-6. Hold the selector for all comparisons.
+    Switch {
+        /// UNIT-12. Declarations shared with following statements.
+        reserve: Block,
+        /// Selector.
+        on: Value,
+        /// Constant labels and actions in written order.
+        cases: Vec<(Value, Block)>,
+        /// Action when no label matches.
+        otherwise: Otherwise,
+    },
     /// CTRL-10. Only the selected arm runs.
     If(Box<Choice>),
     /// TIME-7. Evaluate the change before publishing it.
@@ -88,7 +173,7 @@ pub enum StatementKind {
     Leave,
     /// FN-7, CTRL-5. End the value function with its result, or with none.
     Give(Option<Value>),
-    /// The remaining forms, including loops and endpoint bindings.
+    /// The remaining forms, including partial writes and endpoint bindings.
     Typed(Box<Stmt>),
 }
 
@@ -147,6 +232,8 @@ pub(crate) struct Lower<'a> {
     pub(crate) returns: Returns,
     /// Copy analysis shared by reader variants.
     pub(crate) copies: &'a Copies,
+    /// TYPE-1. Append plans for a value function.
+    pub(crate) optimisations: Option<&'a crate::optimise::Optimisations>,
     /// TIME-3. The handler selected an empty list of inputs.
     pub(crate) selected_empty: bool,
     /// The conversions on this reader variant.
@@ -170,6 +257,7 @@ impl<'a> Lower<'a> {
             body: concrete.body,
             copies: calls.copies,
             returns,
+            optimisations: None,
             selected_empty: false,
             reads: &[],
             calls,
@@ -180,6 +268,22 @@ impl<'a> Lower<'a> {
 impl Reads for Lower<'_> {
     fn value_block(&self, statements: &[Stmt], _: &[hgl_analyser::hir::Local]) -> Block {
         self.block(statements)
+    }
+
+    fn effect(&self, expr: &Expr) -> Option<StatementKind> {
+        if self.returns == Returns::Gives
+            && let ExprKind::Call { callee, .. } = &expr.kind
+        {
+            return Some(StatementKind::Do {
+                value: self.values().value(expr),
+                effect: if callee.has_result(self.program) == Some(false) {
+                    Effect::Void
+                } else {
+                    Effect::Drop
+                },
+            });
+        }
+        None
     }
 
     fn input(&self, local: LocalId) -> bool {
@@ -244,8 +348,15 @@ pub fn publication(
 impl Lower<'_> {
     /// Lower the statements of a hook or a value function in execution order.
     pub(crate) fn block(&self, statements: &[Stmt]) -> Block {
+        self.actions(statements, &[])
+    }
+
+    fn actions(&self, statements: &[Stmt], hoisted: &[LocalId]) -> Block {
         let mut block = Block::default();
-        for statement in statements {
+        for action in statements.iter().filter_map(|statement| {
+            crate::choice::hoisted_statement(statement, hoisted, &self.body.locals)
+        }) {
+            let statement = action.as_ref();
             // FN-16. A designation remains typed until Change can express it.
             if self.returns == Returns::Publishes
                 && !self.signature.reference
@@ -256,6 +367,13 @@ impl Lower<'_> {
                 )
             {
                 block.statements.extend(actions);
+                continue;
+            }
+            let at = crate::statement::statement_at(statement, &self.body.locals);
+            if self.returns == Returns::Gives
+                && let Some(kind) = self.function_action(statement, hoisted)
+            {
+                block.statements.push(Statement { at, kind });
                 continue;
             }
             let kind = match statement {
@@ -283,7 +401,6 @@ impl Lower<'_> {
                 Stmt::Return { value: None, .. } => StatementKind::Leave,
                 _ => StatementKind::Typed(Box::new(statement.clone())),
             };
-            let at = crate::statement::statement_at(statement, &self.body.locals);
             block.statements.push(Statement { at, kind });
         }
         block
@@ -292,7 +409,7 @@ impl Lower<'_> {
 
 impl Values<'_> {
     /// CTRL-10. An `if` that stands as a statement, whose value is dropped.
-    /// `None` for any other expression. A branch's tail, including an
+    /// Also handles calls for effect in functions. A branch's tail, including an
     /// else-if, runs in statement position. Borrow each arm so nested
     /// choices are traversed just once.
     pub fn dropped(&self, expr: &Expr) -> Option<StatementKind> {
@@ -303,7 +420,7 @@ impl Values<'_> {
             ..
         } = &expr.kind
         else {
-            return None;
+            return self.reads.effect(expr);
         };
         let arm = |expr| {
             let (statements, tail) = crate::graphs::parts(expr);

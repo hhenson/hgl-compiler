@@ -11,7 +11,7 @@
 //!
 //! | Lookup | What it answers |
 //! | --- | --- |
-//! | a type's temporal form | [`Family::schema`], hgraph's schema of a temporal value of the type; [`Family::read`], a hook's read of its payload; [`Family::publish`], a publication of a value of it; [`Family::delta`], its `delta_value`; [`Family::constant`], a value of it wired as a connection (FN-3); [`Family::payload`], the C++ type a publication of it takes and a trace of it holds; [`Family::evaluation`], a node's `eval` that holds what it publishes until it ends |
+//! | a type's temporal form | [`Family::schema`], hgraph's schema of a temporal value of the type; [`Family::delta`], its `delta_value`; [`Family::constant`], a value of it wired as a connection (FN-3); [`Family::payload`], the C++ type a publication of it takes and a trace of it holds; [`Family::evaluation`], a node's `eval` that holds what it publishes until it ends |
 //! | a type's trace cell | [`Family::cell`], one cell of a trace written out (TST-5) |
 //! | a statement | [`Family::statement`], a statement of a hook, a source's body or a graph |
 //! | an expression | [`Family::expression`], an expression of a hook, a source's body, a test or value code |
@@ -56,24 +56,6 @@ pub(super) trait Family: Sync {
     /// hgraph's schema of a temporal value of `ty`, qualified from the
     /// global namespace: `::hgraph::TS<::hgraph::Int>` for an `i64`.
     fn schema(&self, _emitter: &mut Emitter<'_>, _ty: &Type) -> Option<String> {
-        None
-    }
-
-    /// The read of the payload of the endpoint `view`, a temporal value of
-    /// `ty`, in a hook (TIME-1): checked when it runs.
-    fn read(&self, _emitter: &mut Emitter<'_>, _ty: &Type, _view: &str) -> Option<String> {
-        None
-    }
-
-    /// The statement that publishes `value`, the C++ of a value of `ty`
-    /// or of a `delta<T>` of it, to the output view `view` (TIME-7).
-    fn publish(
-        &self,
-        _emitter: &mut Emitter<'_>,
-        _ty: &Type,
-        _view: &str,
-        _value: &str,
-    ) -> Option<String> {
         None
     }
 
@@ -289,20 +271,16 @@ impl Emitter<'_> {
         text
     }
 
-    /// The read of the payload of `view`, of `ty`, in a hook
-    /// ([`Family::read`]); one no family writes is reported at `at`.
+    /// TIME-1: the runtime checks the read using the view's schema.
     pub(super) fn temporal_read(&mut self, ty: &Type, view: &str, at: Location) -> String {
-        match FAMILIES
-            .iter()
-            .find_map(|family| family.read(self, ty.omission_removed(), view))
-        {
-            Some(read) => read,
-            None => self.missing_reason(at, reasons::with(&reasons::TEMPORAL_READ, &[&ty])),
+        if self.temporal_schema_of(ty.omission_removed()).is_none() {
+            return self.missing_reason(at, reasons::with(&reasons::TEMPORAL_READ, &[&ty]));
         }
+        format!("::{}::checked_whole({view})", runtime::NAMESPACE)
     }
 
-    /// The publication of `value` to `view`, of `ty` ([`Family::publish`]);
-    /// one no family writes is reported at `at`.
+    /// TIME-7: the runtime publishes a whole value or a delta according
+    /// to the view's schema. A pending window arrival is held until commit.
     pub(super) fn temporal_publish(
         &mut self,
         ty: &Type,
@@ -310,16 +288,14 @@ impl Emitter<'_> {
         value: &str,
         at: Location,
     ) -> String {
-        match FAMILIES
-            .iter()
-            .find_map(|family| family.publish(self, ty, view, value))
-        {
-            Some(publish) => publish,
-            None => {
-                self.refuse(at, reasons::with(&reasons::TEMPORAL_PUBLICATION, &[&ty]));
-                String::new()
-            }
+        if self.temporal_schema_of(ty).is_none() {
+            self.refuse(at, reasons::with(&reasons::TEMPORAL_PUBLICATION, &[&ty]));
+            return String::new();
         }
+        if let Some(held) = super::windows::pending_arrival(self, ty, view, value) {
+            return held;
+        }
+        format!("::{}::publish({view}, {value});", runtime::NAMESPACE)
     }
 
     /// `delta_value` of `view`, of `ty` ([`Family::delta`]); one no

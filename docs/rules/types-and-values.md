@@ -9,11 +9,11 @@ analyser: partial
 - An inferred key that always holds an `f64` rejects at the literal, even when another component is generic (GEN-7).
 - Scalar type identities
 - Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
+- Written entries, dictionary indexes and subscription arguments check for a concrete descendant that holds an `f64` before widening (#3878). A written key type warns when a known unstable descendant can occupy an abstract part. HGraph checks the concrete value at collection operations and when a subscription key ticks. Both reports suggest the parts that the key can go by, `Instrument with key {.id}` (TYPE-25), in a tuple and through a field too. A key with parts is asked only for those. The run-time failure names the struct and its field and suggests no parts yet (#4408). The written parts that a key can go by stay. For each struct in the key, a search adds at most eight more fields, the nearest first, and leaves out one that no path can lead through, such as a list of the abstract struct. Tests: `types::a_part_with_no_path_onward_gives_way_to_other_fields`, `types::a_suggestion_is_small_where_paths_double_at_each_level`, `types::an_unstable_key_suggests_its_parts`, `types::stable_parts_of_an_abstract_key_accept_an_unstable_struct`.
 - A generic field's set element or dictionary key is checked through nested applications, even when another argument is still free (TYPE-14, #3422).
 - So is one inside an `atomic` or a window, in a field and in a call's parameter or result (#2195). A set or a dictionary whose key settles only in a graph instance is checked there, inside a tuple and a pack's capture too (GEN-7, #2115). Tests: `types`.
 - `is_contiguous` is the one member of a `bytes`, a `bool` that is read and never assigned: of a value, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (TYPE-24, #2824). Tests: `bytes_members`.
 - Left: Key, equality and ordering capabilities. Runtime `key.unstable` checks for boxed `any` are implemented by the hgraph runtime (see hgraph below, #367).
-- Rejection and execution failure for unstable whole abstract-struct keys, and the `key.unstable_struct` warning at their written types, remain pending (#3878).
 
 optimiser: done
 
@@ -30,6 +30,7 @@ hgraph: partial
 - The value of a constant, and each `bytes` it holds, is one block. While its expression is evaluated `is_contiguous` is true, in the functions it calls too (TYPE-24, conditions 3 and 5). See TYPE-24 for `const` arguments (FN-1). Tests include `bytes_in_blocks`, `demo.octets` and `constant_arguments`.
 - The full blocks of `+=` are buffers of the run's own pool, and a value shorter than a buffer has memory of its own; a constant's come from no pool (TIME-13, core's CAP-9, #2825).
 - Runtime `key_hash` rejects an `any` holding `f64` (statically, including through cyclic `recursive` payloads and set or dictionary deltas, or dynamically through nested `any` and abstract structs) as a set element or dictionary key with `key.unstable` (TYPE-8).
+- Whole abstract-struct keys are checked at collection operations, including lookups in empty collections. A concrete field holding an `f64` raises `key.unstable` and names the field. Subscription keys are checked on each valid publication before membership changes (SVC-42, #3878). [Quote basket example](../../examples/generic-stats/README.md).
 - Left: Ordinary types without a C++ representation are reported. Temporal
   `any` and the remaining TYPE-8 work are pending under TYPE-8.
 
@@ -121,7 +122,7 @@ analyser: partial
 - A field's type, and so its optionality, agrees between a struct and its parents, and between parents; `name = value` overrides a parent's field; one member to a name; a default of null only on an optional field
 - A default is read as a value of what its field's type publishes: the field's type, an `atomic<...>` of a composite's whole payload (TYPE-9) or a window's arrival, or the delta of one for a window of nullable values (TYPE-11, TIME-7); `name = value` as one of the parent's field (`type.mismatch`). It is kept for the stages after, `Module::defaults`; each field a struct has says which default a construction takes
 - Reading a composite `atomic<V>` or `atomic<V>?` field of an ordinary struct value yields its payload (`V` or `V?`), while a temporal connection and hook endpoint operations keep the field's `atomic<...>` boundary (TYPE-9, TIME-9).
-- Left: A generic field's incompatible specialized default can pass (#728).
+- A generic struct's default that a construction leaves to stand is checked as its field's type in that application, and one that does not fit rejects at the construction (GEN-13).
 
 ## TYPE-5
 
@@ -152,8 +153,10 @@ hgraph: partial
   is given. One left out is its default's constant, or a child that is never
   valid, where the default is null once evaluated too (`hglrt::left_out`). A connection of another type that the field takes (ERR-15) is adapted
   to it before the port is made (#1328).
-- Left: Reports defaults whose specialization cannot be emitted (#728), and a
-  constructor whose struct has no temporal form here (TYPE-9). Cold evaluation
+- Left: Reports defaults whose specialization cannot be emitted (#2871), and a
+  constructor whose struct has no temporal form here (TYPE-9): one with an
+  optional window or an optional atomic struct field, or an atomic collection
+  field, optional or not, among them (#2871). Cold evaluation
   of failures is tracked separately (#240).
 
 ## TYPE-6

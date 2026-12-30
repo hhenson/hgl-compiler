@@ -28,6 +28,8 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+mod adapting;
+pub(super) use adapting::undecided;
 mod binding;
 mod defaults;
 pub(super) use defaults::{
@@ -122,8 +124,8 @@ use super::fit::{
 };
 use super::forms::Taken;
 use super::inference::{
-    default_fails, defaulted_argument, infer_from_place, mentions, pack_bounds, resized_list,
-    unsaid, widening_input,
+    defaulted_argument, infer_from_place, mentions, pack_bounds, resized_list, unsaid,
+    widening_input,
 };
 use super::lifting::preferred_call_role;
 use super::operators::ReflectedCall;
@@ -1408,7 +1410,8 @@ impl<'a> Typer<'a> {
         };
         let read =
             self.candidate_default_constant(tried.implementation(reading), generic, found, &asked)?;
-        let fails = read.fails(&own, found);
+        let known = (self.env.program, &self.constants);
+        let fails = read.fails(&own, found, known);
         Some((read.constant, fails))
     }
 
@@ -2934,14 +2937,18 @@ impl<'a> Typer<'a> {
                     sequence_readings::compatible(self.env.program, given, public, ty)
                 }) && self.fits_argument_place(given, ty, widening)
             }
-            _ => self.typed_argument_admits(
-                given,
-                place,
-                ty,
-                (widening, converting),
-                value_candidate,
-                constant,
-            ),
+            _ if !widening && adapting::widened(given, ty) => false,
+            _ if undecided(given) => self.adapted_argument_admits(given, ty, widening),
+            _ => {
+                self.typed_argument_admits(
+                    given,
+                    place,
+                    ty,
+                    (widening, converting),
+                    value_candidate,
+                    constant,
+                ) || self.adapted_argument_admits(given, ty, widening)
+            }
         }
     }
 
@@ -3013,10 +3020,9 @@ impl<'a> Typer<'a> {
             return false;
         };
         let node = source.view();
-        self.fits_literal(source, ty, widening, |read| {
-            (widening || !literals::widens_constructor_fields(&given.value, read))
-                && (!super::braces::contains_braced_literal(node)
-                    || super::braces::keeps_struct_fields(node, &given.value, read))
+        self.fits_literal(source, Some(&given.value), ty, widening, |read| {
+            !super::braces::contains_braced_literal(node)
+                || super::braces::keeps_struct_fields(node, &given.value, read)
         })
     }
 
@@ -3030,12 +3036,15 @@ impl<'a> Typer<'a> {
     /// The expression has been read once already, with nothing expected
     /// of it, so a reading here changes nothing but the diagnostics.
     pub(super) fn fits_place(&mut self, node: &SourceUse, ty: &Type, widening: bool) -> bool {
-        self.fits_literal(node, ty, widening, |_| true)
+        self.fits_literal(node, None, ty, widening, |_| true)
     }
 
+    /// The same, where `first` is its first reading and `preserves` judges
+    /// this one.
     fn fits_literal(
         &mut self,
         node: &SourceUse,
+        first: Option<&Expr>,
         ty: &Type,
         widening: bool,
         preserves: impl FnOnce(&Expr) -> bool,
@@ -3054,7 +3063,8 @@ impl<'a> Typer<'a> {
             self.fit(value, ty, "its place")
         };
         let fits = self.take_back(mark, false) && clean;
-        fits && (widening || !literals::widens_an_entry(&value)) && preserves(&value)
+        fits && (widening || !literals::widens_an_entry(self.env.program, node, first, &value))
+            && preserves(&value)
     }
 
     /// GEN-6 and FN-17: resolve the candidate's function templates from
@@ -3430,6 +3440,7 @@ impl<'a> Typer<'a> {
                     given.explicit = Some(projected);
                 }
                 given.spelled = given.spelled.as_ref().map(in_place);
+                given.alone = given.alone.as_ref().map(in_place);
                 // Without the instance's own value, retain the reading made
                 // in the generic body and substitute its argument's type.
                 given.gives_on = given.function_parameter();
@@ -3444,7 +3455,24 @@ impl<'a> Typer<'a> {
                         ty: in_place(&given.value.ty),
                         ..given.value.clone()
                     });
-                given.retried &= given.by_function || fixed_collection;
+                // GEN-13b: a type-only trial leaves the value symbolic.
+                if let Some(at) = self.listed_value(&given.value)
+                    && let Some((_, argument)) = arguments.iter().find(|(slot, _)| *slot == at)
+                {
+                    given.value.ty = match argument {
+                        Argument::Type(ty) => ty.clone(),
+                        Argument::Constant(value) => {
+                            crate::constant::given_type(program, &value.value)
+                                .unwrap_or(Type::Unknown)
+                        }
+                        Argument::NoResult => Type::Unknown,
+                    };
+                }
+                // GEN-7b, FN-17: a formal callback already has the
+                // projected type. Rereading its name loses that projection.
+                let formal = matches!(&given.value.kind, ExprKind::StaticCallable(target)
+                    if matches!(target.as_ref(), Callee::Parameter { .. }));
+                given.retried &= given.by_function && !formal || fixed_collection;
                 if let Some(callback) = &mut given.dependent_callback {
                     if let Type::Function(template) =
                         in_place(&Type::Function(Box::new(callback.template.clone())))
@@ -3566,11 +3594,18 @@ impl<'a> Typer<'a> {
             // calls that the instance walk specializes in turn. A trial of
             // a stated membership has no such expression: its argument
             // written out is read again as the parameter (GEN-3, GEN-7).
-            for (given, &place) in given.iter_mut().zip(&chosen.bound) {
+            for ((given, &place), written) in given
+                .iter_mut()
+                .zip(&chosen.bound)
+                .zip(&selecting.arguments)
+            {
                 if !given.by_function {
-                    given.retried |= given.by_place
+                    // EXPR-9: the public type controls selection, but the
+                    // literal itself can still have its preliminary type.
+                    let read = &given.value.ty;
+                    given.retried |= (written.by_place || given.by_place)
                         && parameter_type(&chosen.taken, &chosen.type_packs, place)
-                            .is_some_and(|ty| ty != given.ty() || !whole(given.ty()));
+                            .is_some_and(|ty| ty != read || !whole(read));
                 }
             }
             return AtInstance::Selected(Box::new(chosen), given, place);
@@ -3653,13 +3688,13 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let known = (program, &self.constants);
-            let Some(fails) = crate::constant::unvalued_when_given(&value, &given, known) else {
+            let Some(unvalued) = crate::constant::unvalued_when_given(&value, &given, known) else {
                 continue;
             };
-            let (code, why) = crate::constant::Refused::for_a_call(fails);
+            let (code, why) = unvalued.for_a_call();
             let operator_name =
                 &program.modules[operator.module].declarations[operator.declaration].name;
-            return Some(error(
+            return Some(unvalued.placed_in(error(
                 Category::Type,
                 code,
                 Location::new(self.env.file, node.span()),
@@ -3669,7 +3704,7 @@ impl<'a> Typer<'a> {
                     constant_text(node)
                 ),
                 "GEN-8",
-            ));
+            )));
         }
         None
     }
@@ -5386,145 +5421,4 @@ fn condition_option_names(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::values::read_results::{Results, ResultsMark};
-    use hgl_diagnostics::Diagnostics;
-    use hgl_source::{SourceMap, Span};
-
-    /// EXPR-5, EXPR-10: the option is not the operand, and a
-    /// configured operator does not introduce a signed literal.
-    #[test]
-    fn configured_unary_is_not_a_written_integer() {
-        for (expr, expected) in [("-{k: 1} x", false), ("-{k: x} 1", false), ("-1", true)] {
-            let tree =
-                crate::tests::store(&format!("module m\nconst fn f(x: i64) -> i64 => {expr}\n"));
-            let owner = crate::body::OwnerId(0);
-            let body = tree.owner(owner);
-            let root = SourceUse {
-                owner,
-                used: body.root(crate::body::Slot::Body).unwrap(),
-                store: tree,
-            };
-            assert_eq!(
-                is_integer_written(&root.tail().unwrap()),
-                expected,
-                "{expr}"
-            );
-        }
-    }
-
-    // ERR-12 and GEN-7: a probe may reread a result selected before its mark.
-    #[test]
-    fn selection_result_read_overwrites_are_rolled_back_in_order() {
-        let mut sources = SourceMap::new();
-        let file = sources.add("m.hgl", "check(v)").unwrap();
-        let at = Location::new(file, Span::new(0, 8));
-        let selection = Selecting {
-            at,
-            name: at,
-            operator: OperatorRef {
-                module: 0,
-                declaration: 0,
-            },
-            operator_generics: Vec::new(),
-            said: None,
-            form: crate::hir::Form::Named,
-            arguments: Vec::new(),
-            place: None,
-            result_sets: Vec::new(),
-            explicit_result: false,
-            lifted: None,
-            graph: false,
-            scope: None,
-            result: Some(Type::Scalar(Scalar::I64)),
-            result_read: None,
-            tag_test: None,
-        };
-        let read = |scalar| InstanceResultRead {
-            expected: Some((
-                Type::Nullable(Box::new(Type::Scalar(scalar))),
-                "argument".into(),
-            )),
-            scope: hir::ConfigurationRead {
-                raise: hir::Raise::Execution,
-                result: None,
-                anonymous: false,
-            },
-        };
-        let selecting = RefCell::new(vec![selection.clone()]);
-        let mut diagnostics = Diagnostics::new();
-        let mut results = Results::new(&selecting, &mut diagnostics);
-        let outer = results.mark();
-        let original = read(Scalar::I64);
-        results.record_result_read(0, original.clone());
-
-        type Rollback = fn(&mut Results<'_>, &ResultsMark);
-        let rollbacks: [(&str, Rollback); 3] = [
-            ("full", |results, probe| assert!(results.take_back(probe))),
-            ("cold", |results, probe| results.discard_selections(probe)),
-            ("size", |results, probe| results.discard_size_read(probe)),
-        ];
-        for (kind, rollback) in rollbacks {
-            let probe = results.mark();
-            results.record_result_read(0, read(Scalar::Str));
-            results.record_result_read(0, read(Scalar::Bool));
-            results.record_selection(selection.clone());
-            results.record_result_read(1, read(Scalar::Str));
-            results.record_selection_scope(0, &[]);
-
-            rollback(&mut results, &probe);
-
-            let selections = results.selections();
-            assert_eq!(selections.len(), 1, "{kind}");
-            assert_eq!(
-                selections[0].result_read.as_ref(),
-                Some(&original),
-                "{kind}"
-            );
-            assert!(selections[0].scope.is_none(), "{kind}");
-        }
-
-        assert!(results.take_back(&outer));
-        assert_eq!(&*results.selections(), &[selection]);
-    }
-
-    /// Rule 3 (#1647): quantified option collection follows resolved
-    /// parameter bindings, so an enum member `.flag` never collects an
-    /// unreferenced `flag` parameter when another parameter is referenced.
-    #[test]
-    fn condition_option_names_ignores_member_tokens_spelled_like_parameters() {
-        let mut sources = SourceMap::new();
-        let mut diagnostics = Diagnostics::new();
-        let file = sources
-            .add(
-                "m.hgl",
-                concat!(
-                    "module m\n",
-                    "enum Mode { flag, fast }\n",
-                    "operator pick<...Ts>(const chosen: Mode = .fast, const flag: Mode = .fast, xs: ...Ts) -> i64\n",
-                    "impl const fn pick<...Ts>(const chosen: Mode = .fast, const flag: Mode = .fast, xs: ...Ts) -> i64\n",
-                    "    requires /* c */ chosen /* c */ == .flag && each E in /* c */ types(/* c */ Ts /* c */) { E == i64 }\n",
-                    "    => 1\n",
-                ),
-            )
-            .unwrap();
-        let program = crate::tests::analyse_files(&sources, &[file], &mut diagnostics);
-        // GEN-3: the ordinary parameter rejects where the `requires`
-        // names it. It still tells which candidate a call is for.
-        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        let module = program.module("m").unwrap();
-        let index = module
-            .declarations
-            .iter()
-            .position(|declaration| declaration.requirement(&program).is_some())
-            .unwrap();
-        let candidate = &module.declarations[index];
-        let crate::types::Detail::Callable(signature) = &module.details[index] else {
-            panic!("candidate has a callable signature");
-        };
-        let condition = candidate.requirement(&program).unwrap();
-        let collected = super::condition_option_names(&program, &condition, &signature.parameters);
-        assert_eq!(collected, ["chosen"]);
-    }
-}
+mod tests;

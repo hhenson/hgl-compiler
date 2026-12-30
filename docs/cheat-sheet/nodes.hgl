@@ -279,3 +279,20 @@ test packed_publication_time {
     let t = earliest_start
     assert eval sampled_time([true, true, true], [_, 7, _], [5, _, 6]) == [null, t + 1us, t + 1us]
 }
+
+# GEN-21g
+fn marked(book: dict<str, f64>, symbol: str, price: f64) -> dict<str, f64> {
+    var next = book
+    next[symbol] = price
+    return next
+}
+fn opened(row: list<f64>, price: f64) -> list<f64> {
+    var next = row
+    next[0] = price
+    return next
+}
+
+test an_entry_given_another_connection {
+    assert eval marked(book: [{"a": 1.0}], symbol: ["a"], price: [9.0]) == [{"a": 9.0}]
+    assert eval opened(row: [[1.0, 2.0]], price: [9.0]) == [[9.0, 2.0]]
+}

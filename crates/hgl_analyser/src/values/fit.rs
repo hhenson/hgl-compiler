@@ -5,7 +5,7 @@
 //! Also whether a function fits the template of a callback (FN-17).
 //! Part of the typing pass ([`super`]).
 
-use crate::declared::MemberTypes;
+use crate::declared::{MemberTypes, parents_above};
 use crate::substitution::Specialization;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, NamedKind,
@@ -13,7 +13,7 @@ use crate::types::{
 };
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
@@ -189,6 +189,21 @@ impl<'a> Typer<'a> {
             ExprKind::Local(local) => self.flow.untyped_locals().get(local).copied(),
             _ => None,
         }
+    }
+
+    /// GEN-7b, GEN-13b: an operand awaiting a finite choice of value
+    /// type can participate in selection before an instance supplies N.
+    pub(super) fn listed_value(&self, value: &Expr) -> Option<Location> {
+        if value.ty != Type::Unknown {
+            return None;
+        }
+        let at = self.untyped_parameter(value)?;
+        self.env
+            .signature
+            .generics
+            .iter()
+            .any(|generic| generic.at == at && generic.stated_types.is_some())
+            .then_some(at)
     }
 
     /// Fits a value with an optional read context from a required call
@@ -1478,79 +1493,6 @@ fn facts_met(
             _ => fact.clone(),
         })
         .collect()
-}
-
-/// Gives `visit` each struct that `ty` inherits from until it answers
-/// `false`, and `None` for parents that are not known.
-pub(super) fn parents_above(
-    program: &Program,
-    ty: &Type,
-    visit: &mut dyn FnMut(Option<&Type>) -> bool,
-) {
-    /// A step of the walk, which is kept in a list: a chain of parents is as
-    /// long as the source makes it, and the call stack is not.
-    enum Step {
-        Enter(Type),
-        Leave((usize, usize)),
-    }
-    // The applications whose parents have been looked at. One reached by two
-    // lines is looked at once, so a ladder of diamonds is walked in step with
-    // its length.
-    let mut followed: HashMap<(usize, usize), Vec<Type>> = HashMap::new();
-    // The structs between `ty` and the one looked at. One met again inherits
-    // from itself, which has been reported (TYPE-6), and its arguments may
-    // grow at each turn.
-    let mut below: HashSet<(usize, usize)> = HashSet::new();
-    let mut to_do = vec![Step::Enter(ty.clone())];
-    while let Some(step) = to_do.pop() {
-        let current = match step {
-            Step::Enter(current) => current,
-            Step::Leave(id) => {
-                below.remove(&id);
-                continue;
-            }
-        };
-        let Type::Named {
-            module,
-            declaration,
-            widths,
-            arguments,
-            kind: NamedKind::Struct,
-            ..
-        } = &current
-        else {
-            continue;
-        };
-        let id = (*module, *declaration);
-        if below.contains(&id) {
-            if !visit(None) {
-                return;
-            }
-            continue;
-        }
-        let applications = followed.entry(id).or_default();
-        if applications.contains(&current) {
-            continue;
-        }
-        applications.push(current.clone());
-        let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
-            continue;
-        };
-        let Some(parents) = program.specialized_parents(read, arguments, widths.as_deref()) else {
-            if !visit(None) {
-                return;
-            }
-            continue;
-        };
-        below.insert(id);
-        to_do.push(Step::Leave(id));
-        for above in parents {
-            if !visit(Some(&above)) {
-                return;
-            }
-            to_do.push(Step::Enter(above));
-        }
-    }
 }
 
 /// The type of an endpoint read in a hook. An atomic holds its entire

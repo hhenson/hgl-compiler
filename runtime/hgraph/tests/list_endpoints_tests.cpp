@@ -263,7 +263,7 @@ struct RestoreRemovedRow {
             hglrt::publish(out, Delta{.removed = {0}});
             CHECK_FALSE(hglrt::fn_valid(hglrt::child(out, 0)));
             CHECK_FALSE(hglrt::fn_all_valid(out));
-            CHECK_FALSE(hglrt::checked_whole_result(out).has_value());
+            CHECK_FALSE(hglrt::checked_whole<hglrt::read_as::result>(out).has_value());
         }
         if (step.value() == 4) {
             const std::array<list<i64>, 1> replacement{list<i64>{7}};

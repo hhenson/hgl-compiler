@@ -175,7 +175,8 @@ impl<'a> Typer<'a> {
         if self.modes.graph()
             && !faulty
             && let Some(identity) = identity
-            && (matches!(only.value.ty, Type::Unknown) || self.pending_brace(&only.value))
+            && (matches!(only.value.ty, Type::Unknown) && self.listed_value(&only.value).is_none()
+                || self.pending_brace(&only.value))
         {
             self.retain_read(Read::Symbol, only.source().at(), only.source().view());
             return (
@@ -195,7 +196,9 @@ impl<'a> Typer<'a> {
         // A nullable operand is an operand as another is: no candidate
         // takes one unless the usual read supplies it (ERR-12).
         let identity = identity.filter(|_| {
-            matches!(only.value.ty, Type::Nullable(_)) || !unjudged_operand(&only.value.ty)
+            matches!(only.value.ty, Type::Nullable(_))
+                || !unjudged_operand(&only.value.ty)
+                || self.listed_value(&only.value).is_some()
         });
         let Some(identity) = identity else {
             if !configured {
@@ -1381,17 +1384,6 @@ impl<'a> Typer<'a> {
         // ERR-2: a tag takes its type from the candidate just like a
         // contextual literal. Only a written null tests presence.
         let stands_alone = |operand: &Given| presence && written_null(operand.source());
-        let as_written = |operand: &Given| {
-            stands_alone(operand)
-                || !operand.by_place
-                    && match &operand.value.ty {
-                        Type::Nullable(payload) if beside_null => open(payload) || !whole(payload),
-                        // TYPE-8: mixed box equality compares the exact
-                        // contained types without selecting a payload operator.
-                        Type::Nullable(_) | Type::Scalar(Scalar::Any) => equality,
-                        ty => unjudged_operand(ty) || !whole(ty),
-                    }
-        };
         // GEN-7: an operand that is a generic parameter of the enclosing
         // declaration has the operations its requirements state:
         // `lhs + rhs` under `requires add_(T, T) -> T`.
@@ -1409,6 +1401,18 @@ impl<'a> Typer<'a> {
                 (symbol.form, symbol.at),
             );
         }
+        let as_written = |operand: &Given| {
+            stands_alone(operand)
+                || !operand.by_place
+                    && self.listed_value(&operand.value).is_none()
+                    && match &operand.value.ty {
+                        Type::Nullable(payload) if beside_null => open(payload) || !whole(payload),
+                        // TYPE-8: mixed box equality compares the exact
+                        // contained types without selecting a payload operator.
+                        Type::Nullable(_) | Type::Scalar(Scalar::Any) => equality,
+                        ty => unjudged_operand(ty) || !whole(ty),
+                    }
+        };
         let blocked = as_written(&left) || as_written(&right);
         // A graph operand may gain its type during instance selection
         // (GEN-7). Keep the identity when only the types of already-read
@@ -1684,6 +1688,7 @@ impl<'a> Typer<'a> {
                         constant: None,
                         key,
                         by_place: typed_by_place(&node),
+                        alone: None,
                         by_function: false,
                         type_evidence: true,
                         gives_on: None,
@@ -2004,6 +2009,8 @@ impl<'a> Typer<'a> {
     /// first reading was taken back is read again with the other's
     /// type before it.
     fn operands_as_written(&mut self, left: Given, right: Given, presence: bool) -> (Expr, Expr) {
+        let left = self.operand_beside(left, &right.value.ty);
+        let right = self.operand_beside(right, &left.value.ty);
         let left_null = presence && written_null(left.source());
         let right_null = presence && written_null(right.source());
         // An operand read again: as the other's type where it takes its
@@ -2147,6 +2154,10 @@ impl<'a> Typer<'a> {
         let retried = (by_place || !whole(&value.ty))
             && self.results.diagnostics.len() == mark.results.diagnostics
             && self.may_reread();
+        let clean = self.results.diagnostics.len() == mark.results.diagnostics;
+        let alone = (clean && !by_place && !retried)
+            .then(|| self.alone(&node, &value))
+            .flatten();
         if retried {
             self.take_back(mark, true);
         }
@@ -2154,6 +2165,7 @@ impl<'a> Typer<'a> {
             constant: None,
             key: Key::Position(position),
             by_place,
+            alone,
             by_function: false,
             type_evidence: true,
             gives_on: None,

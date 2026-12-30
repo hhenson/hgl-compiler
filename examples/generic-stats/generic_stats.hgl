@@ -293,9 +293,9 @@ fn measured(reading: f64) -> f64 => calibrated(reading)
 test movement_from_the_first_reading {
     assert eval measured(reading: [2.5]) == [2.5]
     assert calibrated(2.5, [2.0]) == 5.0
+    assert eval weighted(values: [[4.0, 5.0]]) == [[2.0, 5.0]]
     let readings: list<f64> = [3.0, 5.0]
-    assert latest(readings) == 5.0
-    assert latest(3.0) == 0.0
+    assert latest(readings) == 5.0 && latest(3.0) == 0.0
     assert reading_change<0>([reading("3.0"), reading("5.0")]) == 2.0
     assert from_end<-2>([3.0, 5.0]) == 3.0
     assert reading_change<0>([3.0, 5.0]) == 2.0
@@ -547,6 +547,32 @@ test a_ratio_check_runs_alongside_raw_fills {
         eval checked_fills([2, 0])
     }
 }
+
+/** A quote identified by its symbol. */
+abstract struct MarketQuote { symbol: str }
+
+/** A quote without a price. */
+struct SymbolQuote : MarketQuote {}
+
+/** A quote with a floating-point price. */
+struct PricedQuote : MarketQuote { price: f64 }
+
+/** The number of distinct quotes in a single-quote basket. */
+const fn quote_count(quote: MarketQuote) -> i64 {
+    let basket: set<MarketQuote> = {quote,}
+    return len(basket)
+}
+
+test keys_check_the_concrete_quote {
+    assert quote_count(SymbolQuote(symbol: "GBP")) == 1
+    assert raises("key.unstable") {
+        assert quote_count(PricedQuote(symbol: "GBP", price: 0.0)) == 1
+    }
+}
+
+/** Both readings of a window, the earlier one counted at half. */
+fn weighted(values: list<f64, 2>) -> list<f64, 2> =>
+    [for i in 0..<2: if i == 0 { reading_at<i>(values) * 0.5 } else { reading_at<i>(values) }]
 
 # FN-19, TIME-4 and END-3. Only the primary reading's update is published.
 fn primary_update(readings: ...i64) -> i64 {

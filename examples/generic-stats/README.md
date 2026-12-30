@@ -99,6 +99,9 @@ function compares two values of any struct field by field.
   `larger_trade<T>` with `requires T is Trade` ([GEN-3][generics],
   [GEN-7][generics]), and one with a branch for one kind,
   `if T is ForwardTrade` ([CTRL-16][control]).
+- A graph, `weighted`, whose loop over a constant range gives each position
+  as a generic argument and to a constant `if` ([CTRL-16][control],
+  [EXPR-17][expressions]).
 - An operator, `booking_desk`, that sends a `ForwardTrade` to the forwards
   desk because `DeferredTrade` is its nearer parent ([GEN-41][generics]).
 - A struct with its own `eq_`, `Quote`, compared by it inside a tuple, a
@@ -654,6 +657,15 @@ const fn from_end<N>(values: list<f64, 2>) -> f64
     requires N in {-1, -2} => values[N]
 ```
 
+In a graph, the name of a loop over a range of constant bounds is a constant
+in each pass ([CTRL-16][control]). So `weighted` gives it to `reading_at` as
+the position, and its `if` composes one branch for each entry.
+
+```hgl
+fn weighted(values: list<f64, 2>) -> list<f64, 2> =>
+    [for i in 0..<2: if i == 0 { reading_at<i>(values) * 0.5 } else { reading_at<i>(values) }]
+```
+
 The `reading` helper uses one module constant for the conversion policy
 in both the requirement and the call ([GEN-16][generics]).
 
@@ -944,6 +956,26 @@ test a_ratio_check_runs_alongside_raw_fills {
 }
 ```
 
+A set of abstract quotes checks the concrete quote when it is inserted.
+`SymbolQuote` can be a key. `PricedQuote` fails with `key.unstable`
+because its price is an `f64`. The set's type also warns that a known
+quote type can fail this check. [TYPE-1][types]
+
+```hgl
+/** The number of distinct quotes in a single-quote basket. */
+const fn quote_count(quote: MarketQuote) -> i64 {
+    let basket: set<MarketQuote> = {quote,}
+    return len(basket)
+}
+
+test keys_check_the_concrete_quote {
+    assert quote_count(SymbolQuote(symbol: "GBP")) == 1
+    assert raises("key.unstable") {
+        assert quote_count(PricedQuote(symbol: "GBP", price: 0.0)) == 1
+    }
+}
+```
+
 The size of a batch need not be written out. A value function of constants
 computes it where the call is compiled, so `quiet` is a `list<f64, 4>`
 ([GEN-8][generics]):
@@ -1071,6 +1103,7 @@ passed   executable  examples.generic_stats::only_positive_fills_have_a_count
 passed   executable  examples.generic_stats::reverse_active_fills
 passed   executable  examples.generic_stats::begins_batches_with_the_first_reading
 passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
+passed   executable  examples.generic_stats::keys_check_the_concrete_quote
 passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_publish_the_primary
 passed   executable  examples.generic_stats::publishes_the_named_field
 passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
@@ -1081,7 +1114,7 @@ passed   executable  examples.generic_stats::reads_a_fill_side_member
 passed   executable  examples.generic_stats::audit_headings_follow_the_update_key
 passed   executable  examples.generic_stats::records_a_count_and_a_change_of_symbols
 rejection cases: 1 passed, 0 failed
-executable cases: 31 passed, 0 failed, 0 not run
+executable cases: 32 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
@@ -1095,7 +1128,7 @@ uses only core and needs no lock file.
 
 ```console
 $ hgl check
-checked 3 files in 2 modules: no errors
+checked 3 files in 2 modules: no errors, 1 warning
 rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
 ```

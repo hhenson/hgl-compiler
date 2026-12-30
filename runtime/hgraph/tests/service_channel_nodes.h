@@ -89,9 +89,9 @@ struct Books {
     static void eval(hgraph::In<"value", Integer> value, hgraph::Out<Book> out) {
         const i64 given = value.value();
         if (given < 0) {
-            hglrt::keyed_publish(out, hglrt::dict<i64, i64>{{-given / 10, -given % 10}});
+            hglrt::publish(out, hglrt::dict<i64, i64>{{-given / 10, -given % 10}});
         } else {
-            hglrt::keyed_publish(out, BookDelta{{{given / 10, given % 10}}, {}});
+            hglrt::publish(out, BookDelta{{{given / 10, given % 10}}, {}});
         }
     }
 };
