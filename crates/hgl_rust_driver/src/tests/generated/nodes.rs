@@ -159,10 +159,7 @@ fn condition_returns(x: i64, gate: bool) -> i64 {
 fn formatted_returns(x: i64, gate: bool) -> i64 {
     when {
         let a = if gate {
-            let s = format(\"{}\", {
-                return x
-                0
-            })
+            let s = format(\"{}\", ({ return x }) && gate)
             true
         } else { x }
         if valid(x) { return 19 }
