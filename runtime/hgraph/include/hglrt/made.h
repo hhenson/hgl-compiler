@@ -325,14 +325,20 @@ struct SelectedEntryPresent {
     }
 };
 
+/// Only an existing position contributes fields to a read or a later write.
+template <class V>
+GivenSource present_source(hgraph::Wiring& wiring, const hgraph::WiringPortRef& present, const GivenSource& source) {
+    const auto choice = key_ticks::watch_choice<V>(wiring, {present, std::nullopt}, nullptr, &source.source);
+    return choose_given(wiring, hgraph::schema_descriptor<V>::ts_meta(), choice, std::nullopt, source);
+}
+
 /// TIME-9a.1: keep the reader's declared view and make the concrete
 /// fields follow its actual reference, including a silent key's lifetime.
 template <class V>
 void follow_selected(hgraph::Port<V>& reader, const GivenSource& source) {
     auto& wiring = reader.checked_wiring();
     const auto present = hgraph::wire<SelectedEntryPresent<V>>(wiring, reader);
-    const auto choice = key_ticks::watch_choice<V>(wiring, {present.erased(), std::nullopt}, nullptr, &source.source);
-    reader.set_selected(choose_given(wiring, hgraph::schema_descriptor<V>::ts_meta(), choice, std::nullopt, source));
+    reader.set_selected(present_source<V>(wiring, present.erased(), source));
 }
 
 /// A connection that `select` wires, selected from every one of `parts`
@@ -491,7 +497,7 @@ struct ActiveWrite {
                      hgraph::In<"later", S, hgraph::InputValidity::Unchecked> later,
                      hgraph::In<"next", Key, hgraph::InputValidity::Unchecked> next,
                      hgraph::In<"prior", Flag, hgraph::InputValidity::Unchecked> prior,
-                     hgraph::Scalar<"first", hgraph::Bool> first, hgraph::Out<Flag> out) {
+                     hgraph::Out<Flag> out) {
         auto current = whole<Key>::read(key);
         auto other = whole<Key>::read(next);
         if constexpr (list_schema<S>::value) {
@@ -500,7 +506,7 @@ struct ActiveWrite {
             other = Read ? read_index(other, count) : write_index(other, count);
         }
         const bool matches = Read ? current == other : current != other;
-        const bool active = current && (first.value() || (prior.valid() && prior.value() && matches));
+        const bool active = current && prior.valid() && prior.value() && matches;
         if (!out.valid() || out.value().template checked_as<hgraph::Bool>() != active) {
             out.set(active);
         }
@@ -509,12 +515,12 @@ struct ActiveWrite {
 
 template <bool Read, class S, class Key>
 hgraph::WiringPortRef active_write(const MovingPart& part, const hgraph::Port<S>& parent,
-                                   const hgraph::Port<Key>& key, bool first = false) {
+                                   const hgraph::Port<Key>& key) {
     auto& wiring = parent.checked_wiring();
     using Flag = hgraph::TS<hgraph::Bool>;
-    const auto prior = first ? never<Flag>(wiring) : hgraph::Port<Flag>{wiring, part.active};
+    const hgraph::Port<Flag> prior{wiring, part.active};
     return hgraph::wire<ActiveWrite<S, Key, Read>>(wiring, hgraph::Port<S>{wiring, part.parent},
-                                                  hgraph::Port<Key>{wiring, part.key}, parent, key, prior, first).erased();
+                                                  hgraph::Port<Key>{wiring, part.key}, parent, key, prior).erased();
 }
 
 /// TIME-9a.1: carry the concrete fields through a live selection. A
@@ -524,24 +530,23 @@ std::optional<GivenSource> live_part(const hgraph::Port<S>& collection, const hg
     auto& wiring = collection.checked_wiring();
     const auto& facts = collection.facts();
     std::optional<GivenSource> selected;
-    const auto watch = &key_ticks::watch_choice<part_schema_t<S>>;
     for (const auto& [name, part] : *facts->parts) {
         if (!name.has_value()) {
             continue;
         }
         const auto& position = name.view().template checked_as<schema_value_t<Key>>();
         if (!facts->lookup) {
-            select_part(collection, key, position, given_part(*facts, part), selected, watch);
+            select_part(collection, key, position, given_part(*facts, part), selected);
         } else if (auto child = given_at_key(wiring, facts, name.view())) {
-            select_part(collection, key, position, *child, selected, watch);
+            select_part(collection, key, position, *child, selected);
         }
     }
     if (facts->moving_parts) {
         const auto* schema = hgraph::schema_descriptor<part_schema_t<S>>::ts_meta();
         for (const auto& part : facts->moving_parts(wiring, facts->reach)) {
             const auto here = active_write<true>(part, collection, key);
-            const auto choice = watch(wiring, {here, std::nullopt}, selected ? &selected->source : nullptr,
-                                      &part.value.source);
+            const auto choice = key_ticks::watch_choice<part_schema_t<S>>(
+                wiring, {here, std::nullopt}, selected ? &selected->source : nullptr, &part.value.source);
             selected = choose_given(wiring, schema, choice, selected, part.value);
         }
     }
@@ -585,8 +590,8 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
             into.push_back(value);
         }
     };
-    facts.moving_parts = [moving, old = original.given(), value = part.given(), index = selector.erased()](
-                             hgraph::Wiring& wiring, const Reach& reach) {
+    facts.moving_parts = [moving, old = original.given(), value = part.given(), index = selector.erased(),
+                          result = made.erased()](hgraph::Wiring& wiring, const Reach& reach) {
         std::vector<MovingPart> writes;
         if (const auto prior = reached(old.facts, reach); prior && prior->moving_parts) {
             writes = prior->moving_parts(wiring, prior->reach);
@@ -599,7 +604,10 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
         if (moving) {
             const auto incoming = reach ? GivenSource{reach(value.source), reached(value.facts, reach)} : value;
             writes.push_back({parent.erased(), key.erased(), {}, incoming});
-            writes.back().active = active_write<false>(writes.back(), parent, key, true);
+            // A later extension cannot turn an absent write into the
+            // producer of a gap. Start with this write's own membership.
+            writes.back().active = PartPresent<S, Key>::wire(wiring, reach ? reach(result) : result,
+                                                              hgraph::ValueView{}, &writes.back());
         }
         return writes;
     };
@@ -615,6 +623,16 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
             return incoming();
         }
         auto prior = given_at_key(wiring, reached(old.facts, reach), name);
+        if constexpr (list_schema<S>::value) {
+            // IDX-7: only positions already present in the input survive
+            // an extension. A gap has no concrete fields, even when an
+            // earlier write to this index has a partially valid subtype.
+            if (prior) {
+                const auto present = PartPresent<S, Key>::wire(wiring, reach ? reach(old.source) : old.source,
+                                                               name, nullptr);
+                prior = present_source<V>(wiring, present, *prior);
+            }
+        }
         if (fixed || (!prior && open)) {
             return prior;
         }

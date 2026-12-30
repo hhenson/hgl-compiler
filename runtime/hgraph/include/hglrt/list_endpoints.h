@@ -44,6 +44,13 @@
 
 namespace hglrt {
 
+// Defined in key_ticks.h, which uses element_port for fixed list children.
+namespace key_ticks {
+template <class S>
+detail::GivenChoice watch_choice(hgraph::Wiring&, const detail::GivenChoice&, const hgraph::WiringPortRef*,
+                                 const hgraph::WiringPortRef*);
+} // namespace key_ticks
+
 // ---- The shapes of the forms ------------------------------------------------
 
 namespace detail {
@@ -593,6 +600,10 @@ void withdraw_leaving(const hgraph::TSOutputView& child);
 /// `withdraw_leaving` of the entry of `key`, where `dictionary` holds it.
 void withdraw_leaving_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key);
 
+/// Clear an invalid growing list's remaining extent, including those
+/// inside fixed children that lost every value (IDX-7, TIME-10).
+void clear_vacant_sizes(const hgraph::TSOutputView& part);
+
 /// Drops the positions of the growing `list` from `size` on, and clears them for
 /// the readers of a saved reference, as `withdraw_leaving` does an entry
 /// (TIME-10, END-10, SET-1, MAP-1). A valid empty child keeps its value if
@@ -1085,14 +1096,11 @@ struct SelectsPart {
 /// write. Later member replacements can then reuse replaced_given_child.
 template <class S, class Key>
 void select_part(const hgraph::Port<S>& parent, const hgraph::Port<Key>& key, const schema_value_t<Key>& name,
-                 const GivenSource& source, std::optional<GivenSource>& selected,
-                 decltype(StructWiring::watch_keys) watch = nullptr) {
+                 const GivenSource& source, std::optional<GivenSource>& selected) {
     auto& wiring = parent.checked_wiring();
     const auto here = hgraph::wire<SelectsPart<S, Key>>(wiring, parent, key, configured<schema_value_t<Key>>{name});
-    GivenChoice choice{here.erased(), std::nullopt};
-    if (watch) {
-        choice = watch(wiring, choice, selected ? &selected->source : nullptr, &source.source);
-    }
+    const auto choice = key_ticks::watch_choice<part_schema_t<S>>(
+        wiring, {here.erased(), std::nullopt}, selected ? &selected->source : nullptr, &source.source);
     selected = choose_given(wiring, hgraph::schema_descriptor<part_schema_t<S>>::ts_meta(), choice, selected, source);
 }
 
@@ -1165,19 +1173,23 @@ template <class C, auto N>
 hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values,
                              const hgraph::Port<hgraph::TS<i64>>& index) {
     auto element = hgraph::wire<FixedElement<C, N>>(values.checked_wiring(), values, index).template as<C>();
-    if constexpr (detail::plain_abstract<C>) {
+    if constexpr (detail::holds_abstract<C>) {
         detail::SelectedStruct selected{hgraph::schema_descriptor<C>::ts_meta()};
         std::vector<GivenSource> parts;
         for (std::size_t at = 0; at < static_cast<std::size_t>(N); ++at) {
             parts.push_back(element_port(values, static_cast<i64>(at)).given());
             selected.take(parts.back());
         }
-        if (selected.common()) {
+        // TIME-9a.1: a concrete element can have abstract children.
+        // Join those fields separately, as for a growing list.
+        if (!detail::plain_abstract<C> || selected.common()) {
             std::optional<GivenSource> source;
             for (std::size_t at = 0; at < parts.size(); ++at) {
                 detail::select_part(values, index, static_cast<i64>(at), parts[at], source);
             }
-            element.set_selected(std::move(*source));
+            if (source) {
+                element.set_selected(std::move(*source));
+            }
         } else {
             element.set_facts({.none = selected.none()});
         }

@@ -182,10 +182,11 @@ void publish_made_entries(const hgraph::TSOutputView& target, const hgraph::TSIn
 }
 
 namespace {
-/// SET-1: an invalid child can still own keys. A missing child owns none.
+/// SET-1, IDX-7: an invalid child can still own keys or list positions.
 void clear_child(const hgraph::TSOutputView& child) {
     keyed_detail::withdraw_entry(child);
     keyed_detail::drop_left_parts(child);
+    clear_vacant_sizes(child);
 }
 
 /// IDX-7: switching producers needs a sample even when the new producer is

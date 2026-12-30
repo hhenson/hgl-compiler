@@ -227,8 +227,10 @@ entry disappears and samples them on each new designation (TIME-10).
 The same selection applies recursively to abstract fields of a concrete
 element. A member replacement changes only that field, and a branch can
 return the concrete source. For whole reads, `PartPresent` checks the
-resulting keys or list extent before a producer can delay the call. A
-relative write still takes its position from its original list (IDX-7).
+keys or list extent at the producing write and again at the final read.
+A later extension can create a gap where an earlier write supplied
+nothing. That gap has no producer to delay admission. A relative write
+still takes its position from its original list (IDX-7).
 After admission the call checks for unreadable
 list positions (FN-6, FN-11, FN-12).
 
