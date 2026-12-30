@@ -64,6 +64,7 @@ sha256 = "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72"
 # the release paths from `[release]` of tests.toml; `paths` has each of them (#4046).
 [[step]]
 name = "check-release-notes"
+# Every step needs compile because the builder rejects kept builds with an unclassified step. It builds 'build' and 'suites' steps ahead for the landing gate.
 compile = "check"
 on = ["pull-request"]
 paths = ["Cargo.toml", "Cargo.lock", "docs/releases/**", "docs/release-note-corrections.txt", "crates/hgl_release_notes/**", "tests.toml"]
