@@ -23,6 +23,16 @@ test literals {
     assert day_of_week(day) == DayOfWeek.friday
 }
 
+# LEX-12: found as the program runs, so no generic value argument.
+const fn hour_of<const at: zoned_datetime>() -> i64 => at.hour
+const fn hour_known() -> i64 => hour_of<written>()
+# expect-error(type, "generic.argument_constant")
+const fn hour_unknown() -> i64 => hour_of<zoned>()
+
+test zoned_constants {
+    assert hour_known() == 12
+}
+
 fn month_of(trade: date) -> i64 => trade.month
 
 test parts {

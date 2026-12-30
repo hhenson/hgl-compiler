@@ -41,7 +41,7 @@ use super::shared_packs::{
 };
 use super::slots::{Assigned, Slot, Takes, takes_any_size};
 use super::{Fact, Typer, Written};
-use crate::constant::{Fault, Typed};
+use crate::constant::{Fault, NoDefault, Typed};
 pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, Expr, ExprKind, UnaryOperator, ValueCategory};
@@ -1045,6 +1045,31 @@ impl<'a> Typer<'a> {
                 // type parameter is of it for one call and not another: the
                 // `2` of `<T, const fallback: T = 2>` is no `str`.
                 let expected = generic_value_place(declared, &own, found);
+                // LEX-12, GEN-2d.7: whatever the call gives, one that reads a
+                // zoned datetime with no offset gives it no constant.
+                let read = self.read_default(&default, declared, (&own, found));
+                let bound = || {
+                    (default.generic_reads(self.env.program)).all(|at| {
+                        own.iter()
+                            .position(|own| *own == at)
+                            .is_none_or(|index| found[index].is_some())
+                    })
+                };
+                let left_out = read.fault(&own, found) == Some(NoDefault::LeftOut);
+                if whole(&expected) && (read.rejected_where_declared() || left_out && bound()) {
+                    let text = constant_text(&default);
+                    if left_out {
+                        let report = NoDefault::LeftOut.report((&generic.name, &text), "call", at);
+                        self.results.diagnostics.emit(report);
+                    }
+                    // What has been reported says nothing more (ERR-9).
+                    found[index] = Some(Argument::Constant(Constant {
+                        value: ConstantValue::Unknown,
+                        text,
+                    }));
+                    changed = true;
+                    continue;
+                }
                 match self.unfit_default(&default, &expected, declared) {
                     Some(Ok(value)) => {
                         // The default as a value of the type the call
@@ -1059,9 +1084,9 @@ impl<'a> Typer<'a> {
                             && (self.typed_value(default.view(), Some(&expected)))
                                 .is_ok_and(|read| read.evaluation_failed());
                         if dependent || default_fails(&constant, &own, found) {
-                            self.results.diagnostics.emit(failing_default(
-                                &generic.name,
-                                &constant.text,
+                            self.results.diagnostics.emit(NoDefault::Fails.report(
+                                (&generic.name, &constant.text),
+                                "call",
                                 at,
                             ));
                             // What has been reported says nothing more (ERR-9).
@@ -1081,30 +1106,14 @@ impl<'a> Typer<'a> {
                                 && !crate::constant::has_deferred_type_query(&constant.value)
                                 && self.default_inputs_settled(&default, declared, &own, found)
                             {
-                                // EXPR-6: a skipped operand can lack a constant
-                                // value and still have a known type. Report an
-                                // invalid operator before the fallback GEN-8 error.
-                                let before = self.results.diagnostics.len();
-                                self.check_default_operators(
+                                let unvalued = (index, constant.text.as_str());
+                                self.report_unvalued_default(
                                     at,
                                     declaration,
                                     generics,
-                                    &[index],
+                                    unvalued,
                                     found,
                                 );
-                                if self.results.diagnostics.len() == before {
-                                    self.results.diagnostics.emit(error(
-                                        Category::Type,
-                                        codes::GENERIC_ARGUMENT_CONSTANT,
-                                        at,
-                                        format!(
-                                            "this leaves `{}` to its default, `{}`, which gives no \
-                                             compile-time constant for this call",
-                                            generic.name, constant.text
-                                        ),
-                                        "GEN-8",
-                                    ));
-                                }
                                 constant.value = ConstantValue::Unknown;
                             }
                             found[index] = Some(Argument::Constant(constant));
@@ -1137,6 +1146,24 @@ impl<'a> Typer<'a> {
         }
         if self.results.diagnostics.len() == before_reports {
             self.check_default_operators(at, declaration, generics, defaulted, found);
+        }
+    }
+
+    /// EXPR-6: a skipped operand can lack a constant value and still have a
+    /// known type. Report an invalid operator before the fallback GEN-8 error.
+    fn report_unvalued_default(
+        &mut self,
+        at: Location,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        (index, text): (usize, &str),
+        found: &[Option<Argument>],
+    ) {
+        let before = self.results.diagnostics.len();
+        self.check_default_operators(at, declaration, generics, &[index], found);
+        if self.results.diagnostics.len() == before {
+            let report = NoDefault::Unknown.report((&generics[index].name, text), "call", at);
+            self.results.diagnostics.emit(report);
         }
     }
 
@@ -4364,22 +4391,6 @@ pub(super) fn default_fails(
             Argument::Type(_) | Argument::NoResult => None,
         }
     })
-}
-
-/// The rejection of the call at `at`, which leaves the generic value
-/// parameter `name` to a default, `text`, that [`default_fails`] for it.
-pub(super) fn failing_default(name: &str, text: &str, at: Location) -> hgl_diagnostics::Diagnostic {
-    error(
-        Category::Type,
-        codes::GENERIC_ARGUMENT_CONSTANT,
-        at,
-        format!(
-            "this leaves `{name}` to its default, `{text}`, which fails when it is evaluated for \
-             this call: an operation in it is out of its type's range, divides by zero, names no \
-             member of its enum, or reads what a list or a dictionary does not hold"
-        ),
-        "GEN-8",
-    )
 }
 
 /// True where `value` is a lambda kept as its reading made it

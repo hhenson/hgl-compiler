@@ -6,7 +6,7 @@ use hgl_diagnostics::{Category, Location};
 use crate::body::terms::{CollectionMode, Head, IterationKind, Predicate, Primitive, Term};
 use crate::body::walk;
 use crate::body::{Slot, TokenSite, Use, WrittenForm};
-use crate::constant::{Fault, Refused, Scope, Typed};
+use crate::constant::{Fault, NoDefault, Refused, Scope, Typed};
 use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
@@ -2059,7 +2059,7 @@ impl Reader<'_> {
             Ok(value) if place.is_some() && !crate::constant::worked_out(&value) => {
                 if let Some(place) = place {
                     let used = (self.owner, node);
-                    let why = Refused::unvalued(self.program, used, failed);
+                    let why = Refused::unvalued(self.program, used, failed, &self.constants);
                     let report = why.report(self.location(node), place);
                     self.diagnostics.emit(report);
                 }
@@ -2269,34 +2269,48 @@ impl Reader<'_> {
             );
         };
         bind(&mut arguments);
+        let at_name = self.at(name.span);
         let resolve = |position: usize, arguments: &[Option<Argument>]| {
             let (default, value, dependencies) = &defaults[position];
             if dependencies.iter().any(|&index| arguments[index].is_none()) {
                 return None;
             }
             let given = |at| bare_value(&own, arguments, at);
+            let text = walk::text(body, *default);
+            let rejected =
+                |why: NoDefault| why.report((&forms[position].1.text, &text), "type", at_name);
             let value = if crate::constant::fails_when_given(value, &given) {
-                self.diagnostics.emit(error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_CONSTANT,
-                    self.at(name.span),
-                    format!(
-                        "this leaves `{}` to its default, `{}`, which fails when it is evaluated \
-                         for this type: an operation in it is out of its type's range, divides \
-                         by zero or names no member of its enum",
-                        forms[position].1.text,
-                        walk::text(body, *default)
-                    ),
-                    "GEN-8",
-                ));
+                self.diagnostics.emit(rejected(NoDefault::Fails));
                 ConstantValue::Unknown
             } else {
                 value.substituted(&given)
             };
-            Some(Argument::Constant(Constant {
-                text: walk::text(body, *default),
-                value,
-            }))
+            // LEX-12, GEN-2d item 7: a default that another parameter decides
+            // is judged at the application, and any other where it is
+            // declared (`signatures`).
+            let value = if !crate::constant::worked_out(&value)
+                && !crate::constant::has_deferred_type_query(&value)
+                && self
+                    .constants
+                    .reads_left_out(self.program, (owner, *default))
+            {
+                let by_application = walk::references(body, *default).any(|used| {
+                    matches!(
+                        self.program.binding_of(owner, used),
+                        Some(Binding::Local {
+                            kind: LocalKind::GenericParameter,
+                            ..
+                        })
+                    )
+                });
+                if by_application {
+                    self.diagnostics.emit(rejected(NoDefault::LeftOut));
+                }
+                ConstantValue::Unknown
+            } else {
+                value
+            };
+            Some(Argument::Constant(Constant { text, value }))
         };
         crate::constant_terms::take_defaults(&mut arguments, resolve, bind);
         if arguments.iter().any(Option::is_none) {

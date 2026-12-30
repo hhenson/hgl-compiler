@@ -539,6 +539,7 @@ impl<'a> Cover<'a> {
         let mut silent = Diagnostics::new();
         let mut typer = readers.reader(declared, &mut silent);
         std::rc::Rc::make_mut(&mut typer.env).test_candidates = self.scope;
+        typer.constants.see(self.scope);
         read(&candidates, &mut |(id, signature), selector| {
             let candidate = &program.modules[id.0].declarations[id.1];
             let implementation = ((candidate, signature), (declared, public));
@@ -1254,6 +1255,7 @@ fn candidate_answers(
     let mut silent = Diagnostics::new();
     let mut typer = readers.reader(declared, &mut silent);
     std::rc::Rc::make_mut(&mut typer.env).test_candidates = scope;
+    typer.constants.see(scope);
     typer.pack_answers(id, generics, type_packs)
 }
 
