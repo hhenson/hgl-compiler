@@ -20,6 +20,11 @@ hgraph::TSOutputView hold_key(const hgraph::TSOutputView& dictionary, const hgra
 /// Remove `key`. The dictionary ticks only if the entry had a value (TIME-7).
 void drop_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key);
 
+/// Remove keys missing from the input, except a valid extra key supplied
+/// by an indexed write (IDX-7). Snapshot them before mutating the output.
+void drop_absent(const hgraph::TSOutputView& target, const hgraph::TSDInputView& wanted,
+                 const hgraph::ValueView& retained = {});
+
 /// TIME-9: a dictionary with entries and no valid one is not valid. This wakes
 /// its readers without a tick (TIME-3) and keeps the keys, which hgraph's own
 /// `invalidate` would remove.

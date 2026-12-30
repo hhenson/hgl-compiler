@@ -640,6 +640,7 @@ hgraph: partial
   deselection (TIME-10, #3225).
 - A growing list read follows its index connection in the same way. An index
   that is not valid or is outside the list selects no child (TIME-10, #2171).
+- A live read before the beginning of a growing list stays invalid, including when following concrete fields through earlier writes. An out-of-range negative write still fails (IDX-7, `given.held`, #4054).
 - Left: the remaining candidate and projection cases.
 
 hgl-rust: partial
@@ -655,11 +656,13 @@ analyser: unscheduled
 lowering: partial
 
 - A graph assignment to a struct field or a tuple position, at any depth, saves each parent at the read and writes back innermost first (GEN-21e.2, `hgl_lower::wire::children`).
-- Left: dictionary and list element writes, atomic member writes and the list-write option.
+- Plain indexed writes retain each key and its source set in `Position::Indexed` (GEN-21g, TIME-9a).
+- Left are compound indexed writes through dynamic collections, atomic member writes and the list-write option.
 
-hgraph: unscheduled
+hgraph: partial
 
-- Structural dictionary/list writes, nested and atomic member writes, and the list-write option.
+- A graph can replace a dictionary entry or a growing list position, including a nested structural write. A new dictionary key lasts only while its assigned child is valid (SET-1). The node restores the previous selection, follows a negative offset and withdraws temporary extensions (`hglrt::replaced_index`, `demo.rebind_place`).
+- Fixed lists support an ordinary index. Live fixed-list indices, compound writes through dynamic collections, nullable and atomic parents and the list-write option remain.
 
 ## IDX-8
 
@@ -1851,6 +1854,7 @@ hgraph: partial
 
 - The value candidate gives the dictionary's keys. The temporal candidate projects hgraph's key set, which publishes membership changes and is silent on a value-only update. Of a dictionary that can be given for another it is a set of its own, so a change to one with the same keys is silent too (TIME-7, TIME-10, #2060). A reader that is given another set is sampled.
 - The keys of a map's result include those of children without a value, also while the result itself is invalid (MAP-10, #2043). A child that clears its value leaves them silent (#2192).
+- A fixed read through a moving write follows key changes in the selected fields at every depth. An invalid mapped list keeps positions with silent keys. Switching to an absent entry clears even the keys whose children never published (`given.held`, #4054).
 - Core's private `_dict_keys` binds to the value candidate's provider.
 - Staged dictionaries of atomic structs keep keys silent when a whole write
   cancels or a clear restores the same membership (#1812).
