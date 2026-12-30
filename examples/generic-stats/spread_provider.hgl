@@ -1,0 +1,3 @@
+module examples.spread part provider
+
+native const fn spread<A, B>(bid: A, ask: B) -> i64 requires B == A {}

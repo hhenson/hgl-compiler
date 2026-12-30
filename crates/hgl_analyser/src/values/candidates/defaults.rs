@@ -84,6 +84,76 @@ pub(in crate::values) type Implementation<'c> = (
     (&'c Declaration, &'c Signature),
 );
 
+impl<'a> Typer<'a> {
+    /// The default a candidate takes, and how far what the call says reads
+    /// it (GEN-2, GEN-6).
+    pub(super) fn taken_default(
+        &mut self,
+        reading: &AdmissionReading<'_, 'a>,
+        tried: &BoundCandidate<'_, 'a>,
+        taken: &TakenCandidate<'a>,
+        admits: &Admits,
+    ) -> TakenDefault {
+        let signature = tried.signature;
+        let wanted = reading.wanted;
+        // GEN-6g: keep public-only omissions from the same lazy reading
+        // that judges the operator's defaults. A candidate's own option
+        // takes precedence over the public option of the same name.
+        let public_slots = std::cell::Cell::new(Vec::new());
+        let judged = self.judged_defaults(
+            tried.implementation(reading),
+            (&taken.generics, &taken.defaulted),
+            &|| {
+                let (arguments, slots) =
+                    reading.asked_arguments(self, &taken.signature, &tried.given);
+                public_slots.set(slots);
+                arguments
+            },
+        );
+        let mut operator_slots = public_slots.into_inner();
+        operator_slots.retain(|&slot| {
+            signature
+                .generics
+                .iter()
+                .all(|own| own.name != reading.public.generics[slot].name)
+        });
+        for &slot in &taken.defaulted {
+            if let Some((Some(index), _)) = self
+                .candidate_default_source(tried.implementation(reading), &signature.generics[slot])
+            {
+                operator_slots.push(index);
+            }
+        }
+        let mut read = Vec::new();
+        if judged.iter().any(JudgedDefault::in_doubt) {
+            read = self.read_by_admission(
+                &reading.trial(tried, taken),
+                wanted.said,
+                *admits != Admits::PublicRefusal,
+            );
+        }
+        TakenDefault::new(
+            judged,
+            (&reading.operator_declaration.name, tried.candidate.at),
+            &|name| {
+                let declared = signature.generics.iter().chain(&reading.public.generics);
+                if *admits == Admits::Yes
+                    && fitted_type_reads(signature, &tried.bound, wanted.place, name)
+                {
+                    return Read::Yes;
+                }
+                declared
+                    .filter(|generic| generic.name == name)
+                    .flat_map(|generic| read.iter().filter(|(at, _)| *at == generic.at))
+                    .map(|&(_, read)| read)
+                    .max()
+                    .unwrap_or(Read::No)
+            },
+        )
+        .of(&taken.defaulted, operator_slots)
+    }
+}
+
 impl Typer<'_> {
     /// FN-8, GEN-17: apply only defaults that decide which arguments
     /// reflection excludes. The remaining generics may depend on the pack.
@@ -780,7 +850,7 @@ impl Typer<'_> {
 /// Whether a type the call is fitted against names the candidate's generic
 /// value parameter `name`: that of a parameter given an argument, or the
 /// result where the call has a `place`.
-pub(super) fn fitted_type_reads(
+fn fitted_type_reads(
     signature: &Signature,
     bound: &[Place],
     place: Option<&Type>,
@@ -811,7 +881,7 @@ impl Chosen<'_> {
 
 impl TakenDefault {
     /// With the parameters it is of, `slots`.
-    pub(super) fn of(self, slots: &[usize], operator_slots: Vec<usize>) -> Self {
+    fn of(self, slots: &[usize], operator_slots: Vec<usize>) -> Self {
         TakenDefault {
             slots: slots.to_vec(),
             operator_slots: operator_slots.into_boxed_slice(),

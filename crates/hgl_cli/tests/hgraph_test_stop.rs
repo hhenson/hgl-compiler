@@ -72,6 +72,13 @@ echo "start 0" > "$1"
 exec 3> "$EVENTS" 4< "$RELEASE"
 echo "start $2" >&3
 case "$2" in
+    a::times_out@50000)
+        echo "failed 0 0 timed out: it was still running after its limit of 50ms" >> "$1"
+        exit 3
+        ;;
+    a::times_out|a::times_out@*|a::plain@*)
+        exit 2
+        ;;
     *::held*)
         read -r line <&4
         echo "released $2" >&3
@@ -219,7 +226,7 @@ fn stopping_hgl_alone_reaps_running_tests() {
     );
     for (signal, reuse) in [("-INT", ""), ("-TERM", "yes")] {
         let (mut hosts, driver) = Hosts::spawn(root, command(root).env("EXPECT_REUSE", reuse));
-        hosts.started(&["a::held", "b::held_limited"]);
+        hosts.started(&["a::held", "b::held_limited@60000000"]);
         let lock = File::open(root.join("build/.hgl-lock")).unwrap();
         assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
         stop(driver, signal);
@@ -242,22 +249,21 @@ fn a_timeout_is_local_to_one_launch() {
         root,
         "src/a.hgl",
         "module a\ntest plain { assert true }\n\
-        @timeout(50ms)\nintegration_test held { assert true }\n\
+        @timeout(50ms)\nintegration_test times_out { assert true }\n\
         integration_test finishes { assert true }\n",
     );
     let record = root.join("record");
-    // Kept to the end, so that the held host is not released.
     let (_hosts, driver) = Hosts::spawn(root, command(root).arg("--record").arg(&record));
     let output = driver.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stdout = common::text(&output.stdout);
     assert!(
-        stdout.contains("timed out: it was still running after its limit of 0.05s"),
+        stdout.contains("timed out: it was still running after its limit of 50ms"),
         "{stdout}"
     );
     assert!(stdout.contains("2 passed, 1 failed, 0 not run"), "{stdout}");
     let text = fs::read_to_string(record).unwrap();
-    assert!(text.contains("test a::held\nfailed 0\n"), "{text}");
+    assert!(text.contains("test a::times_out\nfailed 0\n"), "{text}");
     assert!(text.contains("test a::plain\npassed\n"), "{text}");
     assert!(text.contains("test a::finishes\npassed\n"), "{text}");
 }

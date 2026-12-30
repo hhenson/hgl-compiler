@@ -7,7 +7,7 @@
 
 #include <hgraph/types/value/value_builder.h>
 
-#include <algorithm>
+#include <unordered_set>
 
 namespace hglrt::services::detail {
 namespace {
@@ -304,9 +304,20 @@ void withdraw(const hgraph::TSOutputView& far, const Crossing& crossing) {
         return;
     }
     const auto entries = far.as_dict();
+    const auto data = far.data_view().as_dict();
+    // Resolve keys with the dictionary's own equality before mutating it,
+    // while the slot numbers still identify the same entries.
+    std::unordered_set<std::size_t> retained;
+    retained.reserve(crossing.entries.size());
+    for (const auto& [key, child] : crossing.entries) {
+        const auto slot = data.find_slot(key.view());
+        if (slot != hgraph::TS_DATA_NO_CHILD_ID) {
+            retained.insert(slot);
+        }
+    }
     std::vector<hgraph::Value> gone;
     for (const auto& key : entries.keys()) {
-        if (std::ranges::none_of(crossing.entries, [&](const auto& entry) { return entry.first.view() == key; })) {
+        if (!retained.contains(data.find_slot(key))) {
             gone.emplace_back(key);
         }
     }
