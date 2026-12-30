@@ -355,6 +355,45 @@ fn split_steps_cover_the_packed_gate() {
     }
 }
 
+/// #4532: the integration programs run beside the end of the SDK half. They
+/// take the place of the Core half, so they wait for it and ask for no more.
+#[test]
+fn integration_waits_for_the_core_half_alone() {
+    let tests: toml::Value = toml::from_str(include_str!("../../../tests.toml")).unwrap();
+    let steps = tests["step"].as_array().unwrap();
+    for prefix in ["", "macos-"] {
+        let find = |suffix: &str| {
+            let name = format!("{prefix}{suffix}");
+            steps
+                .iter()
+                .find(|step| step["name"].as_str() == Some(name.as_str()))
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+        let step = find("sdk-integration");
+        let core = find("gate-core");
+        let gates: Vec<_> = step["needs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|need| need.as_str())
+            .filter(|need| need.starts_with("step:") && *need != "step:check-lists")
+            .collect();
+        assert_eq!(gates, [format!("step:{prefix}gate-core")]);
+        // As for the two halves: steps of one cargo group are not side by side.
+        assert_ne!(
+            step["cargo_group"],
+            find("gate-sdk")["cargo_group"],
+            "{prefix}sdk-integration shares its cargo_group with the SDK half"
+        );
+        for grant in ["job_budget_mib", "memcap_gb"] {
+            assert!(
+                step[grant].as_integer().unwrap() <= core[grant].as_integer().unwrap(),
+                "{prefix}sdk-integration has a larger {grant} than the Core half"
+            );
+        }
+    }
+}
+
 #[test]
 fn sdk_batches_keep_the_first_failure_code() {
     for (codes, expected) in [([0, 137], 137), ([101, 137], 101), ([137, 0], 137)] {

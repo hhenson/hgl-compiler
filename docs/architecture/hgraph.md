@@ -1081,7 +1081,9 @@ The generated code compiles with `-Wall -Wextra -Werror`.
 The landing train runs `gate-core` and `gate-sdk` side by side on Linux,
 and `macos-gate-core` and `macos-gate-sdk` side by side on macOS. The Core
 step also checks the Core documentation on Linux. The SDK step runs
-`gate.txt`. To run both selections together from a relocated pack, use
+`gate.txt`. When the Core step has passed, `sdk-integration` or
+`macos-sdk-integration` runs `integration.txt` beside the rest of the SDK
+step. To run both gate selections together from a relocated pack, use
 `hgl_build_tool packed-sdk gate`.
 
 The target's progress is counted in cases: core's runtime cases, and
