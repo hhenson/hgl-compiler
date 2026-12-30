@@ -102,6 +102,24 @@ std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime n
     return had;
 }
 
+/// END-5, END-7: a child with no value can still be allocated to keep
+/// vacant list sizes. Its parent ticks only if the child held a value.
+template <class View>
+bool lost_part(const View& child) {
+    const auto& part = child.data_view();
+    const auto now = child.evaluation_time();
+    const auto lost = [&] {
+        if constexpr (requires { lost_in_cycle(child, false); }) {
+            return lost_in_cycle(child, false);
+        } else {
+            return had_value(part, now, false);
+        }
+    }();
+    // A clear can discard the slots that would have proved a loss.
+    // An unbound part with no data supplies no evidence of one.
+    return lost == true || (!lost.has_value() && part.valid() && part.tracking().cleared_at(now));
+}
+
 /// TIME-7, END-5, END-7: a write reached this valid endpoint. A held
 /// sibling can keep it valid through a resize that published nothing.
 /// Ask each part about its own publication or loss, down to the list
@@ -135,7 +153,7 @@ bool changed(const View& view) {
              slot = data.next_modified_slot(slot)) {
             if (data.slot_live(slot)) {
                 const auto child = entries.at(data.key_at_slot(slot));
-                if (holds_value(child.data_view()) && changed(child)) {
+                if (holds_value(child.data_view()) ? changed(child) : lost_part(child)) {
                     return true;
                 }
             }
@@ -183,16 +201,7 @@ bool changed(const View& view) {
                 continue;
             }
         }
-        const auto lost = [&] {
-            if constexpr (requires { lost_in_cycle(child, false); }) {
-                return lost_in_cycle(child, false);
-            } else {
-                return had_value(part, now, false);
-            }
-        }();
-        // A clear can discard the slots that would have proved a loss.
-        // An unbound part with no data supplies no evidence of one.
-        if (lost == true || (!lost.has_value() && part.valid() && part.tracking().cleared_at(now))) {
+        if (lost_part(child)) {
             return true;
         }
     }

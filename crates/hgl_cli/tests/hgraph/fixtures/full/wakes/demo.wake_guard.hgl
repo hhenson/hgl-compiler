@@ -1,5 +1,5 @@
 module demo.wake_guard
-# eval-run: compiler, 143 tests: how generated wake guards and modified reads filter hgraph writes that publish nothing (#2053, #2089, #2852, #2899, #2917, #4407, #4469)
+# eval-run: compiler, 144 tests: how generated wake guards and modified reads filter hgraph writes that publish nothing (#2053, #2089, #2852, #2899, #2917, #4407, #4469)
 
 # TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
 # loss or a due timer. hgraph also evaluates it for a list with no value given
@@ -859,6 +859,31 @@ fn fed_wake(step: i64) -> bool => book_wake(feed_book(step))
 test quiet_resize_does_not_wake_dict_reader {
     assert eval fed_wake([1, 2, 1]) == [true, _, true]
 }
+
+# TIME-3, TIME-7, END-5 (#4469): a loses its last value but keeps its
+# list sizes. Only that loss wakes the dictionary reader after startup.
+fn losing_book(step: i64) -> dict<str, Sides> {
+    when valid(step) {
+        if step == 1 {
+            let ask = delta<Sides>(ask: delta<list<i64>>(updated: {0: 10}))
+            return delta<dict<str, Sides>>(updated: {"a": ask, "b": ask})
+        }
+        if step == 2 {
+            return delta<dict<str, Sides>>(updated: {"a": delta<Sides>(
+                bid: delta<list<i64>>(size_modified: 2),
+                ask: delta<list<i64>>(removed: {0,}),
+            )})
+        }
+        return delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: delta<list<i64>>(size_modified: 3))})
+    }
+}
+fn observe_loss(step: i64) -> tuple<bool, bool> => observe(step, losing_book(step))
+fn loss_wake(step: i64) -> bool => book_wake(losing_book(step))
+test last_entry_value_lost_then_quiet_resize {
+    assert eval observe_loss([1, 2, 3]) == [(true, true), (true, false), (false, false)]
+    assert eval loss_wake([1, 2, 3]) == [true, true, _]
+}
+
 fn books_wake(books: list<dict<str, Sides>>) -> bool { when { return modified(books) } }
 fn nested_books_wake(books: dict<i64, dict<str, Sides>>) -> bool { when { return modified(books) } }
 test quiet_resize_through_enclosing_collections {
