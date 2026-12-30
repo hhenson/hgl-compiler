@@ -92,6 +92,14 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
     ),
     ("examples.prices", &[(5, "phase/assert.position")]),
     // CTRL-6: examples.return_labels lacks switch.return_value at line 17 (#3882).
+    // TYPE-1: "Each `set<Instrument>` here is warned of".
+    (
+        "examples.whole_keys",
+        &[
+            (17, "warning/key.unstable_struct"),
+            (23, "warning/key.unstable_struct"),
+        ],
+    ),
     // GEN-16i: warnings, which the text says beside each.
     (
         "examples.generic_operator_option",
@@ -142,11 +150,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/functions-and-phases.md",
         "examples.invoice",
         "FN-3: `invoice_kept` needs `null_sink` (hgl_core#840)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
-        "examples.whole_keys",
-        "TYPE-1: unstable whole abstract-struct keys (#3878)",
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",
@@ -252,6 +255,57 @@ fn struct_casts_and_graph_shapes_match_the_pinned_examples() {
             .unwrap_or_else(|| panic!("missing example {name}"));
         common::as_annotated(&format!("{name}.hgl"), &sample.text);
     }
+}
+
+/// What `files` say is reported, by annotation or in the specification's
+/// prose, and what `checked` found, each as `file:line category/code`.
+fn stated_and_found(
+    files: &[(&str, &str)],
+    checked: &common::Checked,
+) -> (Vec<String>, Vec<String>) {
+    let expected = files
+        .iter()
+        .flat_map(|(name, text)| {
+            // The second word of a `module` or an `application` line.
+            let path = text.split_whitespace().nth(1);
+            let stated = STATED_IN_PROSE
+                .iter()
+                .filter(move |(module, _)| Some(*module) == path)
+                .flat_map(|(_, findings)| findings.iter())
+                .map(|&(line, code)| (line, code.to_string()));
+            expected_rejections(text)
+                .into_iter()
+                .chain(stated)
+                .map(move |(line, code)| format!("{name}:{line} {code}"))
+        })
+        .collect();
+    // A finding is at `file:line:column`; the column is dropped.
+    let found = checked
+        .findings
+        .iter()
+        .map(|finding| {
+            let (line, _column) = finding.at.rsplit_once(':').unwrap();
+            format!("{line} {}", finding.code)
+        })
+        .collect();
+    (expected, found)
+}
+
+/// TYPE-1: the pinned example of whole abstract-struct keys has its one
+/// rejection, and a warning at each written `set<Instrument>`.
+#[test]
+fn whole_abstract_keys_match_the_pinned_example() {
+    let samples = example_modules();
+    let sample = samples
+        .iter()
+        .find(|sample| header(&sample.text).0 == "examples.whole_keys")
+        .expect("the example of whole keys");
+    let files = [("m.hgl", sample.text.as_str())];
+    let checked = check_broken(&files);
+    let (mut expected, mut found) = stated_and_found(&files, &checked);
+    expected.sort();
+    found.sort();
+    assert_eq!(found, expected, "{}", checked.report);
 }
 
 /// Removes the part from the first named line to just before the next.
@@ -492,32 +546,7 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
         // The program is one module and each file shown beside it.
         let modules = 1 + files.len() - parts;
         let checked = check_broken(files);
-        // What each file says is rejected, as `file:line category/code`.
-        let mut expected: Vec<String> = files
-            .iter()
-            .flat_map(|(name, text)| {
-                // The second word of a `module` or an `application` line.
-                let path = text.split_whitespace().nth(1);
-                let stated = STATED_IN_PROSE
-                    .iter()
-                    .filter(move |(module, _)| Some(*module) == path)
-                    .flat_map(|(_, findings)| findings.iter())
-                    .map(|&(line, code)| (line, code.to_string()));
-                expected_rejections(text)
-                    .into_iter()
-                    .chain(stated)
-                    .map(move |(line, code)| format!("{name}:{line} {code}"))
-            })
-            .collect();
-        // A finding is at `file:line:column`; the column is dropped.
-        let mut found: Vec<String> = checked
-            .findings
-            .iter()
-            .map(|finding| {
-                let (line, _column) = finding.at.rsplit_once(':').unwrap();
-                format!("{line} {}", finding.code)
-            })
-            .collect();
+        let (mut expected, mut found) = stated_and_found(files, &checked);
         // FN-7, FN-17: `examples.function_parameters` is checked except for
         // two rejections not built yet, each the only one its declaration
         // states: the connection a direct call gives a `const` parameter
