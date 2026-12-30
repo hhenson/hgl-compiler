@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use hgl_analyser::hir::{
-    Body, Callee, Expr, ExprKind, LabelValue, LocalId, NodeMut, Stmt, Value,
+    Body, Callee, Expr, ExprKind, LocalId, NodeMut, Stmt, Value, selected_case,
     walk_statement_nodes_mut,
 };
 use hgl_analyser::{ConstInputs, LocalKind, Program};
@@ -76,18 +76,14 @@ fn select_pass(program: &Program, body: &mut Body, mut known: Vec<(LocalId, Rc<E
         }) if !selector.is_connection() && cases.iter().all(|case| case.value.is_some()) => {
             let Some(selected) = program
                 .known_value(selector, &known)
-                .as_ref()
-                .and_then(label)
+                .and_then(|selector| selected_case(&selector, cases))
             else {
                 return;
             };
             // The case shares the surrounding scope (UNIT-12). Keep it
             // in the switch so its bindings still use that scope.
-            if let Some(case) = cases
-                .iter_mut()
-                .find(|case| case.value.as_ref() == Some(&selected))
-            {
-                *default = Some(std::mem::take(&mut case.body));
+            if let Some(position) = selected {
+                *default = Some(std::mem::take(&mut cases[position].body));
             }
             changed |= !cases.is_empty();
             cases.clear();
@@ -143,16 +139,4 @@ fn select_if(program: &Program, value: &mut Expr, known: &[(LocalId, Rc<Expr>)])
         };
     }
     true
-}
-
-/// The label a known selector matches (CTRL-6).
-pub(super) fn label(value: &Expr) -> Option<LabelValue> {
-    match &value.kind {
-        ExprKind::Literal(Value::Int(value)) => Some(LabelValue::Int(*value)),
-        ExprKind::Literal(Value::Bool(value)) => Some(LabelValue::Bool(*value)),
-        ExprKind::Literal(Value::Str(value)) => Some(LabelValue::Str(value.clone())),
-        ExprKind::Literal(Value::Float(value)) => LabelValue::float(*value),
-        ExprKind::EnumMember { member, .. } => Some(LabelValue::Member(*member)),
-        _ => None,
-    }
 }
