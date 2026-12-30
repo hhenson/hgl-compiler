@@ -302,7 +302,7 @@ integration_test live {
 fn body(
     a: tuple<i64, str>,
     b: list<f64, unbounded>,
-    c: set<str>,
+    c: set<Quote<f64> with key {type, .what.id}>,
     d: dict<str, f64>,
     e: rolling_window<f64, 5m, 3>,
     ref f: f64,

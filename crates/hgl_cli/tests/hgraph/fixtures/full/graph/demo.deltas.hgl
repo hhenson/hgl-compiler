@@ -29,7 +29,7 @@ test a_nullable_publishes_its_delta {
 }
 test a_list_of_nullables_publishes_its_delta {
     assert eval relay_list(values: [[1, null], [null, 2]]) == [[1, null], [null, 2]]
-    assert eval read_list(values: [[1, null], delta<list<i64?>>(updated: [0: delta<i64?>()])]) ==
-        [[1, null], delta<list<i64?>>(updated: [0: delta<i64?>()])]
+    assert eval read_list(values: [[1, null], delta<list<i64?>>(updated: {0: delta<i64?>()})]) ==
+        [[1, null], delta<list<i64?>>(updated: {0: delta<i64?>()})]
 }
 # eval-run: compiler, 2 tests: TYPE-16, TST-5: replay and publish nullable deltas including null list members

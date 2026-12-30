@@ -173,7 +173,7 @@ test a_part_with_a_value_moves { assert eval moved([1, _, 2], [1, 2, _], [7], [8
 test a_part_ticks { assert eval kept([1, _, 2], [_, 7, _], [_, 8, 9]) == [true, _, false] }
 test a_single_source_ticks { assert eval kept_single([1, _, 2], [_, [7, 8], [7, 9]]) == [true, _, false] }
 test a_part_is_removed {
-    assert eval removed([1, _, _, 2], [["x": 1], _, delta<dict<str, i64>>(removed: ["x"]), _], [5]) == [true, _, true, false]
+    assert eval removed([1, _, _, 2], [{"x": 1}, _, delta<dict<str, i64>>(removed: {"x",}), _], [5]) == [true, _, true, false]
 }
 
 # END-10: an ordinary reader observes the parts through the designation.

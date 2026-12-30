@@ -167,7 +167,7 @@ test switch_while_published {
 # MAP-10, END-4, END-9. The explicit key survives a position's withdrawal.
 fn make_fixed(x: i64) -> list<rolling_window<i64, 2, 1>, 1> {
     when {
-        if x == 0 { return delta<list<rolling_window<i64, 2, 1>, 1>>(removed: [0]) }
+        if x == 0 { return delta<list<rolling_window<i64, 2, 1>, 1>>(removed: {0,}) }
         return delta<list<rolling_window<i64, 2, 1>, 1>>(updated: {0: x})
     }
 }
@@ -180,7 +180,7 @@ fn history(d: dict<i64, rolling_window<i64, 2, 1>>) -> list<i64> {
 
 fn projected(x: i64) -> rolling_window<i64, 2, 1> => make_fixed(x)[0]
 
-fn forwarded(ticks: dict<i64, i64>) -> list<i64> => history(map{keys: [1]}(projected, ticks))
+fn forwarded(ticks: dict<i64, i64>) -> list<i64> => history(map{keys: {1,}}(projected, ticks))
 
 test forwarded_position_starts_again {
     assert eval forwarded(ticks: [{1: 1}, {1: 2}, {1: 0}, {1: 3}, {1: 0}, {1: 4}]) == [
@@ -192,7 +192,7 @@ test forwarded_position_starts_again {
 # valid while position zero withdraws, first at capacity and then below it.
 fn make_growing(x: i64) -> list<rolling_window<i64, 2, 1>> {
     when {
-        if x == 0 { return delta<list<rolling_window<i64, 2, 1>>>(removed: [0]) }
+        if x == 0 { return delta<list<rolling_window<i64, 2, 1>>>(removed: {0,}) }
         return delta<list<rolling_window<i64, 2, 1>>>(updated: {0: x, 1: 9})
     }
 }
@@ -217,13 +217,13 @@ test growing_position_starts_again {
 fn rows(x: i64) -> list<list<rolling_window<i64, 2, 1>, 2>> {
     when {
         if x < 0 {
-            return delta<list<list<rolling_window<i64, 2, 1>, 2>>>(removed: [0], updated: {
+            return delta<list<list<rolling_window<i64, 2, 1>, 2>>>(removed: {0,}, updated: {
                 1: delta<list<rolling_window<i64, 2, 1>, 2>>(updated: {0: x}),
             })
         }
         if x == 0 {
             return delta<list<list<rolling_window<i64, 2, 1>, 2>>>(updated: {
-                0: delta<list<rolling_window<i64, 2, 1>, 2>>(removed: [0]),
+                0: delta<list<rolling_window<i64, 2, 1>, 2>>(removed: {0,}),
             })
         }
         return delta<list<list<rolling_window<i64, 2, 1>, 2>>>(updated: {
@@ -257,7 +257,7 @@ fn row_removals(d: list<list<rolling_window<i64, 2, 1>, 2>>) -> set<i64> {
 fn mapped_removals(d: list<list<list<rolling_window<i64, 2, 1>, 2>>>) -> set<i64> {
     when modified(d) {
         for index, item in delta_value(d).updated { return item.removed }
-        return []
+        return {,}
     }
 }
 
@@ -274,12 +274,12 @@ fn switched_rows(open: list<bool>, x: i64, y: i64) -> set<i64> =>
     mapped_removals(map(choose_rows, open, rows(x), rows(y)))
 
 test a_forwarded_row_leaves_the_growing_list {
-    assert eval direct_rows(x: [1, -1]) == [[], [0]]
-    assert eval forwarded_rows(items: [[7]], x: [1, -1]) == [[], [0]]
+    assert eval direct_rows(x: [1, -1]) == [{,}, {0,}]
+    assert eval forwarded_rows(items: [[7]], x: [1, -1]) == [{,}, {0,}]
 }
 
 test a_sampled_gap_removes_the_old_row {
-    assert eval switched_rows(open: [[true], [false]], x: [1], y: [2, -1]) == [[], [0]]
+    assert eval switched_rows(open: [[true], [false]], x: [1], y: [2, -1]) == [{,}, {0,}]
 }
 
 # CTRL-2, END-4, END-9, TIME-7. The old position would expire at 3us.
@@ -287,7 +287,7 @@ test a_sampled_gap_removes_the_old_row {
 fn timed_positions(x: i64) -> list<rolling_window<i64, 2us, 0us>> {
     when modified(x) {
         if x == 0 {
-            return delta<list<rolling_window<i64, 2us, 0us>>>(removed: [0], updated: {1: 9})
+            return delta<list<rolling_window<i64, 2us, 0us>>>(removed: {0,}, updated: {1: 9})
         }
         return delta<list<rolling_window<i64, 2us, 0us>>>(updated: {0: x})
     }
@@ -370,7 +370,7 @@ test clear_at_deadline {
 fn losses(d: dict<i64, rolling_window<i64, 2us, 0us>>) -> set<i64> {
     when modified(d) {
         let lost = delta_value(d).removed
-        if lost != [] { return lost }
+        if lost != ({,}) { return lost }
     }
 }
 
@@ -392,14 +392,14 @@ test clear_preserves_sibling_expiry_and_arrival {
     assert eval sibling(xs: [{1: 10, 2: 12}, {1: 20, 2: 22}, _, {1: 0, 2: 32}, {1: 0, 2: 42}]) ==
         [_, _, _, (false, 12, 32), (false, 22, 42), _, _, _]
     assert eval removed_keys(xs: [{1: 10, 2: 12}, {1: 20, 2: 22}, _, {1: 0, 2: 32}, {1: 0, 2: 42}]) ==
-        [_, _, _, [1], _, _, _, _]
+        [_, _, _, {1,}, _, _, _, _]
 }
 
 test clear_and_key_exit_both_reach_the_parent {
-    assert eval removed_keys(xs: [{1: 10, 2: 20, 3: 30}, {1: 0, 3: 31}]) == [_, [1, 2], _, _, _]
+    assert eval removed_keys(xs: [{1: 10, 2: 20, 3: 30}, {1: 0, 3: 31}]) == [_, {1, 2}, _, _, _]
     # END-4, END-5. Keys 1 and 3 clear, 2 departs and 4 stays valid.
     assert eval removed_keys(xs: [{1: 10, 2: 20, 3: 30, 4: 40}, {1: 0, 3: 0, 4: 41}]) ==
-        [_, [1, 2, 3], _, _, _]
+        [_, {1, 2, 3}, _, _, _]
 }
 
 # TYPE-11, CTRL-2, MAP-10. A fresh child starts at its own first arrival.

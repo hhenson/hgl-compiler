@@ -36,8 +36,8 @@ fn stages(handlers: &str) -> bool {
 fn two_writes_in_sequence_stage() {
     assert!(stages(
         "when {
-            out = [1]
-            out = [2]
+            out = {1,}
+            out = {2,}
         }"
     ));
 }
@@ -46,8 +46,8 @@ fn two_writes_in_sequence_stage() {
 fn mutually_exclusive_writes_do_not_stage() {
     assert!(!stages(
         "when {
-            if step > 0 { out = [1] }
-            else { out = [2] }
+            if step > 0 { out = {1,} }
+            else { out = {2,} }
         }"
     ));
 }
@@ -56,7 +56,7 @@ fn mutually_exclusive_writes_do_not_stage() {
 fn a_repeated_loop_write_stages() {
     assert!(stages(
         "when {
-            for member in [step, step + 1] { out = [member] }
+            for member in [step, step + 1] { out = {member,} }
         }"
     ));
 }
@@ -65,8 +65,8 @@ fn a_repeated_loop_write_stages() {
 fn a_write_after_return_does_not_stage() {
     assert!(!stages(
         "when {
-            return [1]
-            out = [2]
+            return {1,}
+            out = {2,}
         }"
     ));
 }
@@ -74,8 +74,8 @@ fn a_write_after_return_does_not_stage() {
 #[test]
 fn writes_in_two_handlers_stage() {
     assert!(stages(
-        "when step > 0 { out = [1] }
-         when step < 2 { return [2] }"
+        "when step > 0 { out = {1,} }
+         when step < 2 { return {2,} }"
     ));
 }
 
@@ -83,9 +83,9 @@ fn writes_in_two_handlers_stage() {
 fn a_write_on_the_right_of_short_circuit_and_counts() {
     assert!(stages(
         "when {
-            out = [1]
+            out = {1,}
             let _checked = step > 0 && {
-                out = [2]
+                out = {2,}
                 true
             }
         }"
