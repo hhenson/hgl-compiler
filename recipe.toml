@@ -1,7 +1,7 @@
 # How the unit `repository` of hgl-compiler, the whole repository, is built on hgl-ai v3
-# (file.builder.recipe.v1). It builds, checks the source and packs, and runs no program that
-# it built, but for `hgl-rust-cargo`, whose tests need Cargo; tests.toml runs what is packed
-# here, on a host with no checkout. v2 does not read this file: its recipe is
+# (file.builder.recipe.v1). It builds, checks the source, lists the compiled tests and packs.
+# Only `hgl-rust-cargo` runs test bodies here because those tests need Cargo.
+# tests.toml runs the packed tests on a host with no checkout. v2 does not read this file: its recipe is
 # recipes/hgl-compiler.toml of hgl-ai. Written from that recipe's active revision 804362.
 # Until v3 replaces v2, a change there comes here too.
 #
@@ -167,6 +167,7 @@ needs = ["tool:git"]
 [[step]]
 name = "test-programs"
 # Include the path list against the same base as the pull-request build.
+# Packs without a comparison base can still serve the workspace suites.
 env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
 run = '''
 set -eu

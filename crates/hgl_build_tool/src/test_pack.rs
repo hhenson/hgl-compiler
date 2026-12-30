@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
 
 use clap::Subcommand;
@@ -264,7 +264,6 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
         let path = Path::new(std::ffi::OsStr::from_bytes(path));
         copy(path, &tree.join(path))?;
     }
-    changed::pack_paths(&tree)?;
     let mut pack = Pack {
         place: format!("/hgl-compiler-pack/{:x<221}", ""),
         binaries: Vec::new(),
@@ -290,6 +289,7 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
             &b.path,
         ))
     });
+    changed::pack_cases(&tree, &source, &pack)?;
     fs::write(tree.join(MANIFEST), serde_json::to_vec(&pack)?)?;
     let staged_archive = stage.path().join("programs.tar.gz");
     checked(
@@ -372,26 +372,42 @@ fn test(
     lists_passed: bool,
     report: &Report,
 ) -> HarnessResult<u8> {
+    let configure = |command: &mut Command| {
+        command
+            .env("RUST_TEST_THREADS", threads.to_string())
+            .env("CARGO_BUILD_JOBS", threads.to_string());
+        if lists_passed && let Some(name) = program.path.file_name().and_then(|n| n.to_str()) {
+            let passed = list_checks::static_tests(name);
+            if !passed.is_empty() {
+                // `--exact` holds for what is skipped too.
+                command.arg("--exact");
+                command.args(passed.iter().flat_map(|test| ["--skip", *test]));
+            }
+        }
+    };
+    execute_harness(tree, program, report, configure, |child| {
+        children::wait(child).map(Some)
+    })?
+    .ok_or_else(|| "workspace harness did not return a status".into())
+}
+
+fn execute_harness(
+    tree: &Path,
+    program: &Program,
+    report: &Report,
+    configure: impl FnOnce(&mut Command),
+    wait: impl FnOnce(Child) -> Result<Option<ExitStatus>>,
+) -> HarnessResult<Option<u8>> {
     let path = tree.join(&program.path);
     let mut command = Command::new(&path);
-    command
-        .current_dir(tree.join(&program.crate_dir))
-        .env("RUST_TEST_THREADS", threads.to_string())
-        .env("CARGO_BUILD_JOBS", threads.to_string());
+    command.current_dir(tree.join(&program.crate_dir));
+    configure(&mut command);
     let header = if program.kind == "doc" {
         command.env("RUSTDOC_DOCTEST_BIN_PATH", &path);
         format!("   {}", program.label)
     } else {
         format!("     Running {} ({})", program.label, path.display())
     };
-    if lists_passed && let Some(name) = program.path.file_name().and_then(|n| n.to_str()) {
-        let passed = list_checks::static_tests(name);
-        if !passed.is_empty() {
-            // `--exact` holds for what is skipped too.
-            command.arg("--exact");
-            command.args(passed.iter().flat_map(|test| ["--skip", *test]));
-        }
-    }
     // Keep each Cargo record together.
     let mut log = Report::capture(&mut command)?;
     let child = match children::spawn(&mut command) {
@@ -401,10 +417,10 @@ fn test(
             let mut output = io::stdout().lock();
             writeln!(output, "error: could not start {}: {error}", path.display())?;
             report.result(output, &program.id(), false)?;
-            return Ok(1);
+            return Ok(Some(1));
         }
     };
-    let status = children::wait(child);
+    let status = wait(child);
     let mut output = io::stdout().lock();
     writeln!(output, "{header}")?;
     log.rewind()?;
@@ -414,7 +430,9 @@ fn test(
         output.flush()?;
         return Err("tests interrupted".into());
     }
-    let status = status.map_err(|e| e.to_string())?;
+    let Some(status) = status.map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
     if !status.success() {
         writeln!(
             output,
@@ -424,7 +442,7 @@ fn test(
         )?;
     }
     report.result(output, &program.id(), status.success())?;
-    Ok(exit_code(status))
+    Ok(Some(exit_code(status)))
 }
 
 fn run_programs(

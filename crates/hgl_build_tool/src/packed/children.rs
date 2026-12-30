@@ -2,7 +2,7 @@
 //! In particular the SDK supervisor must get TERM to stop its own workers.
 
 use std::io::{self, Write};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus};
 use std::sync::Mutex;
 use std::thread::sleep;
@@ -142,7 +142,9 @@ pub(crate) fn wait_until(child: Child, deadline: Instant) -> Result<Option<ExitS
                 &mut io::stderr(),
             )?;
             let status = wait(child)?;
-            return Ok((!killed).then_some(status));
+            // Killing descendants or signaling an already exited leader
+            // does not turn the leader's ordinary exit into a timeout.
+            return Ok((!killed || status.signal() != Some(9)).then_some(status));
         }
         sleep(remaining.min(Duration::from_millis(5)));
     }
