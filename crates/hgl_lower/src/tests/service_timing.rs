@@ -560,10 +560,14 @@ impl fn send(what: atomic<Note>, n: i64) -> i64 {
     check_client(client, &open, false);
 }
 
-/// GEN-39d, GEN-39e.7, SVC-23: the same graph wires an extra arm only
-/// in the test that declares a concrete derivative. Only that arm reads n.
+/// GEN-39d, GEN-39e.7: only the test with a concrete derivative wires
+/// an arm that reads n. Both calls have an abstract selector, so even
+/// the default alone is a temporal switch taking n (TIME-2, SVC-23).
 #[test]
-fn dispatch_feedback_is_specific_to_the_test() {
+fn dispatch_arms_vary_by_test_but_the_switch_takes_every_argument() {
+    use crate::services::BodyId;
+    use crate::services::flow::{Children, Flows, Source};
+
     let source = r#"module m
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
@@ -591,12 +595,34 @@ test more {
     let mut diagnostics = Diagnostics::new();
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let arrivals: Vec<_> = lowered
-        .services
-        .plans()
-        .map(|(_, _, plan)| plan.graphs[0].serves[0].arrives)
-        .collect();
-    assert_eq!(arrivals, [Some(Delivery::Direct), Some(Delivery::FedBack)]);
+    let mut followed = Flows::new(&program, &lowered.instances, Children::Followed);
+    let mut reads = Vec::new();
+    for (module, test, plan) in lowered.services.plans() {
+        followed.set_view((module, test));
+        let graph = &plan.graphs[0];
+        let served = &graph.serves[0];
+        let body = graph
+            .body
+            .unwrap_or(BodyId::Declared(plan.bindings[graph.binding].adaptor));
+        let summary = followed.graph(body, &[]).unwrap();
+        let output = &summary.outputs[&served.interface];
+        reads.push(output.depends(Source::Input(served.interface)).is_some());
+        assert_eq!(served.arrives, Some(Delivery::FedBack));
+    }
+    assert_eq!(reads, [false, true]);
+}
+
+/// GEN-39e.5, SVC-23: the same unused argument on a concrete call
+/// reaches no switch and does not delay the subscription.
+#[test]
+fn a_concrete_dispatch_ignores_an_unused_argument() {
+    let adaptor = r#"abstract struct Instrument { id: str }
+struct Share : Instrument {}
+fn make_share() -> atomic<Share> => Share(id: "a")
+dispatch pick(what: atomic<Instrument>, n: i64) -> i64 => 1
+adaptor x serves s1 { s1 = known(pick(make_share(), count_of(s1.keys))) }"#;
+    let plan = planned(&text(adaptor, "x", "one()"));
+    assert_eq!(plan.graphs[0].serves[0].arrives, Some(Delivery::Direct));
 }
 
 /// SVC-39: an unused call before or after the one feeding `ask` must
