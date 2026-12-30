@@ -61,7 +61,7 @@ function compares two values of any struct field by field.
 - An `observations` candidate counts a Boolean flag. Its requirement
   `T == delta<strip_null(bool?)>` accepts `bool`, the delta type of the
   non-null flag ([GEN-3d][generics], [TYPE-16a][types]).
-- A generic loop over a struct's fields, `for name, value in before`, that
+- A generic loop over a struct's fields, `for name in before`, that
   reads the same field of a second value with `getattr_(after, name)`
   ([CTRL-15][control], [GEN-19][generics]), under an `each` requirement
   over `field_types(S)` ([GEN-10][generics], [GEN-3][generics]).
@@ -114,6 +114,15 @@ choices. No test here runs them, since executing a mesh is still pending:
 ```hgl
 mesh heading<T>(row: T) -> result<str, error> => ok("batch")
 impl fn heading(row: str) -> result<str, error> => ok(row)
+```
+
+The `cover` adaptor asks for the heading from outside the mesh. Its key
+reaches the host one cycle later. If the heading is already live, the
+adaptor reads it immediately ([MESH-3][meshes], [MESH-8][meshes]).
+
+```hgl
+feed cover_title() -> result<str, error>
+adaptor cover serves cover_title { cover_title = book_heading("Trades") }
 ```
 
 `Money` is a nominal struct with public fields ([TYPE-3][types]):
@@ -256,17 +265,18 @@ lets the body loop over the fields of an `S` ([GEN-10][generics]), and
 the `each` requirement asks for `!=` (`ne_`) on every field type
 ([GEN-3][generics]). The loop is unrolled in each instance, one pass per
 field in the struct's order, `name` a constant in its pass
-([CTRL-15][control]). With a constant name, `getattr_(after, name)` is
-the read `after.minor` in the pass where `name` is `"minor"`, so it has
-that field's own type, the same as `value` ([GEN-19][generics]):
+([CTRL-15][control]). When `name` is `"minor"`, the two calls to
+`getattr_` read `before.minor` and `after.minor`. Both have the field's
+own type, so the comparison uses the operation the `each` guarantees
+([GEN-19][generics]).
 
 ```hgl
 export const fn changed_fields<S>(before: S, after: S) -> str
     requires S in struct && each T in field_types(S) { ne_(T, T) -> bool }
 {
     var names = ""
-    for name, value in before {
-        if value != getattr_(after, name) {
+    for name in before {
+        if getattr_(before, name) != getattr_(after, name) {
             names += name + ";"
         }
     }
@@ -864,7 +874,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:287 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:291 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
