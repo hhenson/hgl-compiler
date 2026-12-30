@@ -3083,7 +3083,7 @@ type RequirementType<'a> = dyn Fn(&SourceUse) -> Option<Type> + 'a;
 /// The operator a constraint call names (GEN-16), through the binding
 /// `resolve` gave its callee. `None` for a predicate, which names no
 /// operator, and for a callee that binds no declaration.
-fn named_operator(program: &Program, call: &SourceUse) -> Option<OperatorRef> {
+pub(super) fn named_operator(program: &Program, call: &SourceUse) -> Option<OperatorRef> {
     let Binding::Declarations {
         module,
         declarations,
