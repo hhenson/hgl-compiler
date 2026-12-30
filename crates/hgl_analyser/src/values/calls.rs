@@ -37,9 +37,11 @@ use super::inference::{
 use super::lifting::{fill_type, settle_type};
 use super::requests::PlaceBinding;
 use super::slots::{Slot, Takes, must_be_given, null_is_omission, present, takes_any_size};
-use super::unification::{bare_parameter, tuple_pack_cardinality, type_pack};
+use super::unification::{
+    TupleSplit, bare_parameter, expanded_pack, tuple_pack_cardinality, tuple_split, type_pack,
+};
 use super::{Fact, Read, Typer};
-use crate::declared::{bind_result, names_parameter, substitute_within};
+use crate::declared::{bind_result, names_parameter, substitute_with_packs, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, Program, Role};
 use crate::services::{callable_value_patterns, inferred_value_place};
@@ -189,7 +191,7 @@ struct Judgement {
     judged: bool,
     /// True where every generic parameter is resolved.
     resolved: bool,
-    /// True where the unresolved ones were reported here.
+    /// True where this read already reported the unresolved call or its tuple mismatch.
     reports_unresolved: bool,
     /// True where a resolved type is disallowed by a signature position.
     invalid_positions: bool,
@@ -1259,8 +1261,12 @@ impl<'a> Typer<'a> {
         let requires_rejects = judged
             && !unresolved.is_empty()
             && self.pack_requires_rejects(at, callee, found, &packs.known);
+        let tuple_rejects = judged
+            && !unresolved.is_empty()
+            && !requires_rejects
+            && self.report_unfitting_tuple(call, read, packs);
         let reports_unresolved = judged && !unresolved.is_empty() && !requires_rejects;
-        if reports_unresolved {
+        if reports_unresolved && !tuple_rejects {
             let without: Vec<_> = (0..generics.len())
                 .filter(|&index| unresolved.contains(&generics[index].name.as_str()))
                 .collect();
@@ -1269,7 +1275,7 @@ impl<'a> Typer<'a> {
         }
 
         let before_positions = self.results.diagnostics.len();
-        if judged && !reports_unresolved && !requires_rejects {
+        if judged && !tuple_rejects && !reports_unresolved && !requires_rejects {
             self.check_generic_positions(
                 (name.text.as_ref(), call.listed),
                 Location::new(self.env.file, name.span),
@@ -1283,6 +1289,88 @@ impl<'a> Typer<'a> {
             reports_unresolved,
             invalid_positions: self.results.diagnostics.len() != before_positions,
         }
+    }
+
+    /// GEN-2b and GEN-31: a known tuple must fit the shape even where
+    /// inference could not decide one of its parameters. Test that shape
+    /// with holes for unbound types, without adding any inferred bindings.
+    fn report_unfitting_tuple(
+        &mut self,
+        call: FunctionCall<'_, 'a>,
+        read: &ReadCall<'_>,
+        packs: &CallPacks,
+    ) -> bool {
+        let generics = &call.signature.generics;
+        let unknown = Argument::Type(Type::Unknown);
+        let map: Vec<_> = generics
+            .iter()
+            .zip(&read.read.found)
+            .filter(|(generic, _)| !is_pack(generic))
+            .map(|(generic, found)| (generic.at, found.as_ref().unwrap_or(&unknown)))
+            .collect();
+        let known = |index: usize| {
+            packs.by_generic[index]
+                .as_ref()
+                .filter(|pack| !pack.infer_from_arguments && pack.forwarded_from.is_none())
+                .map(|pack| pack.types.as_slice())
+        };
+        for argument in &read.read.arguments {
+            let Some(slot) = argument.parameter else {
+                continue;
+            };
+            let pattern = &read.patterns[slot];
+            let actual = self.inferred_from(call.listed, &argument.value, Takes::Parameters);
+            let (Type::Tuple(patterns), Type::Tuple(elements)) = (pattern, &actual) else {
+                continue;
+            };
+            if !whole(&actual)
+                || elements
+                    .iter()
+                    .any(|element| expanded_pack(element, &self.env.signature.generics).is_some())
+            {
+                continue;
+            }
+            let split = tuple_split(
+                patterns,
+                elements.len(),
+                |pattern| expanded_pack(pattern, generics),
+                |index| known(index).map(<[Type]>::len),
+            );
+            let inferred = match split {
+                TupleSplit::Known => None,
+                TupleSplit::Inferred { index, width } => Some((index, width)),
+                TupleSplit::Ambiguous => continue,
+                TupleSplit::Impossible => {
+                    self.report_tuple_mismatch(argument.value.at, &actual, pattern);
+                    return true;
+                }
+            };
+            let pack = |at| {
+                let index = generics.iter().position(|generic| generic.at == at)?;
+                known(index).map(|types| types.to_vec()).or_else(|| {
+                    let (inferred, length) = inferred?;
+                    (index == inferred).then(|| vec![Type::Unknown; length])
+                })
+            };
+            let expected = substitute_with_packs(pattern, &map, &|_, _, _| None, &pack, 1);
+            if !self.admits(&expected, &actual)
+                && !super::fit::fits_declared_input_pattern(&actual, &expected)
+            {
+                self.report_tuple_mismatch(argument.value.at, &actual, pattern);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn report_tuple_mismatch(&mut self, at: Location, actual: &Type, pattern: &Type) {
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            at,
+            format!("this tuple has type `{actual}`, which does not fit `{pattern}`"),
+            "GEN-2b",
+        ));
     }
 
     /// The generic call and its result, with what was found in place. A
@@ -1365,14 +1453,17 @@ impl<'a> Typer<'a> {
         {
             return (unread_call_kind(arguments), ty);
         }
-        // GEN-13, TYPE-18: settlement also follows dependencies inside
-        // descriptor constants. Any of these parameters may be left open.
+        // GEN-13, GEN-32: graph settlement can read dependent defaults or
+        // blame a written named pack entry at its label.
         if self.modes.graph()
-            && (0..generics.len()).any(|index| {
+            && (signature.parameters.iter().any(|parameter| {
+                parameter.pack == Some(crate::types::Pack::Named)
+                    && type_pack(parameter, generics).is_some()
+            }) || (0..generics.len()).any(|index| {
                 callable_value_patterns(self.env.program, signature, index)
                     .iter()
                     .any(|ty| mentions(ty, &own))
-            })
+            }))
         {
             self.retain_read(Read::Defaults, list.at(), list.view());
         }
@@ -2953,7 +3044,21 @@ impl<'a> Typer<'a> {
                 .collect();
             let width = pack.types.len();
             if given.len() != width {
-                let site = given.get(width).map_or(at, |extra| extra.value.at);
+                let site = given.get(width).map_or(at, |extra| {
+                    // GEN-32: the source key identifies a written named entry.
+                    let Some(hir::PackKey::Name(key)) = &extra.pack else {
+                        return extra.value.at;
+                    };
+                    self.retained_operand(Read::Defaults, at)
+                        .and_then(|call| {
+                            call.arguments().find_map(|(name, _)| {
+                                let name = name?;
+                                (name.text.as_ref() == key.as_str())
+                                    .then(|| Location::new(at.file, name.span))
+                            })
+                        })
+                        .unwrap_or(extra.value.at)
+                });
                 let count = width as u64;
                 self.check_pack_count_at(
                     site,
@@ -2978,18 +3083,10 @@ impl<'a> Typer<'a> {
     /// `unresolved` without a value. `laws` has a note for each that is left
     /// so for want of a law.
     fn report_unresolved(&mut self, name: &TokenSite, unresolved: &[&str], laws: Vec<String>) {
-        let names: Vec<String> = unresolved.iter().map(|name| format!("`{name}`")).collect();
-        let report = error(
-            Category::Type,
-            codes::GENERIC_UNRESOLVED,
+        let report = super::reports::unresolved_call(
+            name.text.as_ref(),
             Location::new(self.env.file, name.span),
-            format!(
-                "this call of `{}` leaves {} unresolved: no argument and no expected \
-                 type says what it is",
-                name.text.as_ref(),
-                names.join(", ")
-            ),
-            "GEN-8",
+            unresolved.iter().copied(),
         )
         .with_note(format!(
             "a call may write its generic arguments: `{}<...>(...)`",
@@ -3490,7 +3587,7 @@ impl<'a> Typer<'a> {
                 .zip(found)
                 .filter_map(|(generic, value)| value.is_none().then_some(generic.at))
                 .collect();
-            let names: Vec<String> = signature
+            let names = signature
                 .generics
                 .iter()
                 .filter(|generic| missing.contains(&generic.at))
@@ -3499,20 +3596,10 @@ impl<'a> Typer<'a> {
                     if mentions(ty, &missing)
                     && generic_default(self.env.program, declared, generic).is_some())
                 })
-                .map(|generic| format!("`{}`", generic.name))
-                .collect();
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::GENERIC_UNRESOLVED,
-                at,
-                format!(
-                    "this call of `{}` leaves {} unresolved: no argument and no expected \
-                     type says what it is",
-                    declared.name,
-                    names.join(", ")
-                ),
-                "GEN-8",
-            ));
+                .map(|generic| generic.name.as_str());
+            self.results
+                .diagnostics
+                .emit(super::reports::unresolved_call(&declared.name, at, names));
         }
     }
 

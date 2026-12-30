@@ -2554,9 +2554,9 @@ impl<'a> Typer<'a> {
     /// hhenson/hgl_spec#163, "`delta<T>(...)` for such a T rejects with
     /// `delta.argument_name`, the empty form included". Each property
     /// it names is reported, or the constructor where it names none. The
-    /// constructor of a delta not known yet, a generic parameter's, is
-    /// not read. `None` where the call constructs no delta: the caller
-    /// reads its arguments for what they report themselves.
+    /// constructor whose properties depend on a generic type is checked
+    /// in each instance (GEN-7). `None` where the call constructs no delta:
+    /// the caller reads its arguments for what they report themselves.
     pub(super) fn delta_constructor(&mut self, node: Written<'_>) -> Option<(ExprKind, Type)> {
         // TYPE-16, ERR-9: recovery inserts a missing positional input
         // when the entire argument list is absent. Only a written `()`
@@ -2567,23 +2567,29 @@ impl<'a> Typer<'a> {
         }) {
             return Some((ExprKind::Unread, Type::Unknown));
         }
-        let written = self.written_type_at(node.owner, node.used);
-        let properties = match written.as_deref() {
-            Some(Type::Delta(of)) => self.env.program.delta_properties(of),
+        let ty = self.written_type_at(node.owner, node.used)?.into_owned();
+        let properties = match &ty {
+            Type::Delta(of) => self.env.program.delta_properties(of),
             _ => None,
         };
-        if let Some(ty) = written.as_deref()
-            && !matches!(ty, Type::Delta(_))
-            && !open(ty)
-        {
-            let ty = ty.clone();
-            self.no_delta_constructor(node, &ty);
-            return None;
-        }
-        let (Some(ty), Some(properties)) = (written, properties) else {
+        let Some(properties) = properties else {
+            if matches!(ty, Type::Delta(_)) && crate::type_facts::names_parameter(&ty) {
+                self.leave_to_instances(node, node.at());
+                let (kind, _) = self.unread_call(&node.retain());
+                return Some((kind, ty));
+            }
+            if !matches!(ty, Type::Delta(_)) && !open(&ty) {
+                self.no_delta_constructor(node, &ty);
+            }
             return None;
         };
-        let ty = ty.into_owned();
+        if matches!(&ty, Type::Delta(of) if matches!(of.as_ref(), Type::Tuple(positions)
+        if positions.iter().all(|position| {
+            matches!(position, Type::Expansion { .. }) || self.is_pack_marker(position)
+        }))) {
+            // TYPE-16d, GEN-10: a pack can leave the tuple with no positions.
+            self.leave_to_instances(node, node.at());
+        }
         // TYPE-16/18: a delta of a Type-holding operand has been rejected
         // at the operand (`delta.unsupported_shape`). Its property types
         // cannot be used, so no argument is fitted against them: a type
@@ -2651,7 +2657,7 @@ impl<'a> Typer<'a> {
             });
             written.push((position, value, expected.clone()));
         }
-        self.delta_overlap(&ty, &written);
+        self.delta_overlap(node, &ty, &written);
         self.delta_lost_fields(node, &ty, &written, &arguments);
         self.delta_lost_positions(node, &ty, &written, &arguments);
         self.delta_bounds(node, &ty, &written);
