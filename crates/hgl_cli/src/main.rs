@@ -75,7 +75,7 @@ use hgl_driver::source::{
 };
 use hgl_driver::target::{
     BuildArgs as TargetBuildArgs, BuildFormat as TargetBuildFormat, LimitArgs as TargetLimitArgs,
-    RunArgs as TargetRunArgs, TestArgs as TargetTestArgs,
+    Optimisation, RunArgs as TargetRunArgs, TestArgs as TargetTestArgs,
 };
 use hgl_driver::tree::{SourcePath, SourceTrees};
 use hgl_driver::{EXIT_FAILED, EXIT_REJECTED};
@@ -510,10 +510,14 @@ struct RunArgs {
     limits: LimitArgs,
 }
 
-/// The options of every command that can build C++: `build`, `run` and
-/// `test`. A command that writes C++ and compiles none has no use for it.
+/// The options of every command that compiles a native program.
 #[derive(Args, Clone, Copy)]
 struct NativeArgs {
+    /// Optimise generated code. Default: normal for build and run,
+    /// none for test and debug builds.
+    #[arg(long, value_name = "LEVEL", value_parser = optimisation_level())]
+    optimise: Option<Optimisation>,
+
     /// Run at most N C++ compiles at once, in all that this command builds;
     /// `test` also runs at most N test executables at once. Without it the
     /// environment or the build tool gives the number.
@@ -594,8 +598,63 @@ enum Fragment {
     Statements,
 }
 
+/// Parse the target-independent level names shown in CLI help.
+fn optimisation_level() -> impl TypedValueParser<Value = Optimisation> {
+    let levels = [Optimisation::None, Optimisation::Normal, Optimisation::Full];
+    PossibleValuesParser::new(levels.map(Optimisation::name)).map(move |name| {
+        levels
+            .into_iter()
+            .find(|level| level.name() == name)
+            .unwrap()
+    })
+}
+
+impl NativeArgs {
+    fn optimisation(self, debug: bool, default: Optimisation) -> Optimisation {
+        self.optimise
+            .unwrap_or(if debug { Optimisation::None } else { default })
+    }
+}
+
+impl Command {
+    /// Reject incompatible settings before discovering a project or opening its cache.
+    fn check_optimisation(&self) -> Result<(), ExitCode> {
+        let (level, debug_option) = match self {
+            Self::Build(args) => (args.native.optimise, args.debug.then_some("--debug")),
+            Self::Run(args) => (
+                args.native.optimise,
+                args.debug_build.as_ref().map(|_| "--debug-build"),
+            ),
+            Self::Test(args) => {
+                if args.native.optimise.is_some() && args.target.is_none() {
+                    eprintln!("hgl: --optimise on hgl test requires --target");
+                    return Err(ExitCode::from(2));
+                }
+                (
+                    args.native.optimise,
+                    args.debug_build.as_ref().map(|_| "--debug-build"),
+                )
+            }
+            _ => return Ok(()),
+        };
+        if let (Some(level), Some(option)) = (level, debug_option)
+            && level != Optimisation::None
+        {
+            eprintln!(
+                "hgl: {option} requires --optimise none, but --optimise {} was given",
+                level.name()
+            );
+            return Err(ExitCode::from(2));
+        }
+        Ok(())
+    }
+}
+
 fn main() -> ExitCode {
     let mut cli = Cli::parse();
+    if let Err(status) = cli.command.check_optimisation() {
+        return status;
+    }
     if let Err(status) = project::resolve(&mut cli.command) {
         return status;
     }
@@ -656,6 +715,9 @@ fn main() -> ExitCode {
             on_stack_of(stack, move || {
                 let driver = arguments.target.driver();
                 let request = TargetBuildArgs {
+                    optimisation: arguments
+                        .native
+                        .optimisation(arguments.debug, Optimisation::Normal),
                     roots: arguments.project.roots,
                     tests: arguments.tests,
                     compile_commands: arguments.compile_commands,
@@ -684,6 +746,9 @@ fn main() -> ExitCode {
             let stack = analysis_stack(arguments.limits.limits());
             on_stack_of(stack, move || {
                 let request = TargetRunArgs {
+                    optimisation: arguments
+                        .native
+                        .optimisation(arguments.debug_build.is_some(), Optimisation::Normal),
                     roots: arguments.project.roots,
                     application: arguments.application,
                     arguments: arguments.arguments,
@@ -1311,6 +1376,9 @@ fn test(arguments: TestArgs) -> ExitCode {
     };
     if let Some(target) = arguments.target {
         let request = TargetTestArgs {
+            optimisation: arguments
+                .native
+                .optimisation(arguments.debug_build.is_some(), Optimisation::None),
             roots: arguments.project.roots,
             debug_build: arguments.debug_build,
             keep: arguments.keep,
@@ -1525,6 +1593,33 @@ mod tests {
             }
         }
         assert!(refusal(&["hgl", "emit", "--out", ".", "--no-pch"]).is_some());
+    }
+
+    #[test]
+    fn optimisation_levels_and_debug_requirements() {
+        let target = Target::default().to_possible_value().unwrap();
+        for name in ["build", "run", "test"] {
+            let help = refusal(&["hgl", name, "--help"]).unwrap();
+            assert!(help.contains("--optimise <LEVEL>"), "{help}");
+            assert!(help.contains("none, normal, full"), "{help}");
+            assert!(refusal(&["hgl", name, "--optimise", "fast"]).is_some());
+
+            let mut line = vec!["hgl", name, "--target", target.get_name()];
+            if name == "build" {
+                line.push("--debug");
+            } else {
+                line.extend(["--debug-build", "debug"]);
+            }
+            for (level, accepted) in [("none", true), ("normal", false), ("full", false)] {
+                let args = line.iter().copied().chain(["--optimise", level]);
+                let command = Cli::try_parse_from(args).unwrap().command;
+                assert_eq!(command.check_optimisation().is_ok(), accepted);
+            }
+        }
+        let command = Cli::try_parse_from(["hgl", "test", "--optimise", "none"])
+            .unwrap()
+            .command;
+        assert_eq!(command.check_optimisation(), Err(ExitCode::from(2)));
     }
 
     #[test]

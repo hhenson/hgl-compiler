@@ -355,6 +355,18 @@ impl Path {
         }
         for local in &state.assigned {
             if let Some(shape) = state.bindings.remove(local) {
+                // CTRL-14, SVC-23: a branch can forward the incoming
+                // binding without an explicit read. The joined shape
+                // retains it only on paths that did not replace it,
+                // with the certainty of the ordinary choices inside.
+                // CTRL-5: a returning selection exports no bindings.
+                // Its continuation reads a binding only if it uses it.
+                if !returns
+                    && let Some(child) = &mut state.child
+                    && entry.bindings.contains_key(local)
+                {
+                    child.reads.add(&shape.whole().without_child());
+                }
                 state.bindings.insert(*local, shape.gated(&gate));
             }
         }

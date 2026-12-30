@@ -478,6 +478,48 @@ pub(super) enum TypeCondition {
 }
 
 impl<'a> Typer<'a> {
+    /// GEN-5i, GEN-5j: even when the operator's guard refused the call
+    /// before the candidate's guard, the candidate's type conditions
+    /// can rule out the integer reading at R3. This check leaves the
+    /// admission verdict and the defaults read at A6 unchanged.
+    pub(super) fn counts_for_literals(
+        &mut self,
+        trial: &CandidateTrial<'_>,
+        admits: &Admits,
+    ) -> bool {
+        match admits {
+            Admits::Misfit | Admits::No => false,
+            Admits::Yes | Admits::Unknown(_) => true,
+            Admits::Guarded | Admits::PublicRefusal => {
+                let (widening, _) = trial.fit;
+                if widening || !has_literals(trial.given) {
+                    return true;
+                }
+                // GEN-18: use the same law answers as guard_facts, even
+                // when the public guard skipped the candidate's options.
+                let program = self.env.program;
+                let (module, index) = trial.candidate;
+                let candidate = &program.modules[module].declarations[index];
+                let Some(condition) = candidate.requirement(program) else {
+                    return true;
+                };
+                let laws = self.candidate_laws(
+                    trial.candidate,
+                    trial.taken,
+                    &condition,
+                    trial.given,
+                    trial.bound,
+                );
+                self.types_told(
+                    trial.candidate,
+                    trial.declared,
+                    (trial.generics, trial.type_packs),
+                    &laws,
+                ) != TypeCondition::Fails
+            }
+        }
+    }
+
     /// GEN-5i, GEN-5j. An option or quantified guard can reject an
     /// otherwise fitting literal reading.
     pub(super) fn has_value_guard(

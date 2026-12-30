@@ -1936,7 +1936,16 @@ eval present(values: [via(7)])
     assert!(!root.join("runtime/modules/test-mod-p21-a.cpp").exists());
 
     let tests = hgl_in(
-        &["test", &sources, "--target", "hgraph", "--keep", &workspace],
+        &[
+            "test",
+            &sources,
+            "--target",
+            "hgraph",
+            "--keep",
+            &workspace,
+            "--optimise",
+            "normal",
+        ],
         &[],
         &[],
     );
