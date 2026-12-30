@@ -1,6 +1,8 @@
 //! Prints diagnostics and outcomes shared by CLI and target commands.
 
 use crate::case_results::write_results;
+use crate::outln;
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::OnceLock;
@@ -8,6 +10,7 @@ use std::sync::OnceLock;
 use hgl_diagnostics::{Diagnostic, Diagnostics, render};
 use hgl_runner::{CaseKind, Problem, Report};
 use hgl_source::SourceMap;
+use serde::{Deserialize, Serialize};
 
 use crate::case_outcome::{CaseOutcome, Status};
 use crate::progress;
@@ -60,6 +63,45 @@ pub fn report(sources: &SourceMap, mut diagnostics: Diagnostics) -> ExitCode {
     }
 }
 
+/// A successful check's warnings, rendered with source locations for reuse
+/// when the build can skip analysis (TIME-3, ERR-1).
+#[derive(Default, Deserialize, Serialize)]
+pub struct Warnings {
+    count: usize,
+    text: String,
+}
+
+impl Warnings {
+    /// Captures warnings in source order while the checked source is available.
+    pub fn new(sources: &SourceMap, diagnostics: &Diagnostics) -> Self {
+        let mut diagnostics = diagnostics.clone();
+        debug_assert!(!diagnostics.has_errors());
+        diagnostics.sort_by_location();
+        Self {
+            count: diagnostics.len(),
+            text: render::to_string(sources, &diagnostics),
+        }
+    }
+
+    /// Reports captured warnings to stderr and adds them to the summary.
+    pub fn show(&self) -> Result<(), ExitCode> {
+        if self.count == 0 {
+            return Ok(());
+        }
+        progress::diagnostics(self.count);
+        io::stderr()
+            .lock()
+            .write_all(self.text.as_bytes())
+            .map_err(|error| {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "hgl: cannot write diagnostics: {error}"
+                );
+                ExitCode::from(EXIT_FAILED)
+            })
+    }
+}
+
 /// Prints runner selection and preparation problems.
 pub fn write_problems(sources: &SourceMap, problems: &[Problem]) {
     progress::end();
@@ -82,7 +124,7 @@ pub fn write_problems(sources: &SourceMap, problems: &[Problem]) {
 /// Prints problems that prevented running a test selection.
 pub fn print_problems(sources: &SourceMap, problems: &[Problem]) -> ExitCode {
     write_problems(sources, problems);
-    println!("no case was run");
+    outln!("no case was run");
     ExitCode::from(EXIT_REJECTED)
 }
 
@@ -95,9 +137,44 @@ pub fn print_test_prevention(sources: &SourceMap, report: &Report, summary: bool
         return ExitCode::from(EXIT_FAILED);
     }
     if summary {
-        println!("no case was run");
+        outln!("no case was run");
     }
     ExitCode::from(EXIT_REJECTED)
+}
+
+/// TST-14, TST-15: after prepare_all validated the selectors, a selection
+/// with no executable needs only the rejection outcomes already computed.
+/// Leave the complete inventory intact when a target still needs it.
+pub fn checked_selection(
+    sources: &SourceMap,
+    report: &mut Report,
+    selection: &hgl_runner::Selection,
+    json: Option<&Path>,
+) -> Option<ExitCode> {
+    if report.prevented() {
+        return Some(print_report(sources, report, None));
+    }
+    let selected = |case: &hgl_runner::Case| {
+        selection.selects_case(
+            &case.identity,
+            case.kind,
+            case.selection,
+            &case.site.place.file,
+        )
+    };
+    if report
+        .cases
+        .iter()
+        .any(|case| case.kind == CaseKind::Executable && selected(case))
+    {
+        return None;
+    }
+    report.cases.retain(selected);
+    Some(if report.cases.is_empty() {
+        print_empty_test_selection(selection.source_files.is_some(), json)
+    } else {
+        print_report(sources, report, json)
+    })
 }
 
 /// Prints the outcome of a checked test selection.
@@ -129,10 +206,10 @@ pub fn print_report(sources: &SourceMap, report: &Report, json: Option<&Path>) -
 /// zero counts consumed by callers that run a file or directory.
 pub fn print_empty_test_selection(path_selected: bool, json: Option<&Path>) -> ExitCode {
     progress::end();
-    println!("no case was selected: this run shows nothing");
+    outln!("no case was selected: this run shows nothing");
     if path_selected {
-        println!("rejection cases: 0 passed, 0 failed");
-        println!("executable cases: 0 passed, 0 failed, 0 not run");
+        outln!("rejection cases: 0 passed, 0 failed");
+        outln!("executable cases: 0 passed, 0 failed, 0 not run");
     }
     write_results(json, std::iter::empty(), &[], ExitCode::SUCCESS)
 }
@@ -144,7 +221,7 @@ pub fn print_outcomes(cases: &[(&str, CaseKind, CaseOutcome)]) -> ExitCode {
     if cases.is_empty() {
         return print_empty_test_selection(false, None);
     }
-    show_outcomes(cases, |line| println!("{line}"))
+    show_outcomes(cases, |line| outln!("{line}"))
 }
 
 /// Renders the case rows and totals, one line at a time.
@@ -228,6 +305,43 @@ mod tests {
     use hgl_runner::{NO_TARGET, Outcome};
 
     use super::*;
+
+    /// TST-14, TST-15: only a selection without executable work can
+    /// finish from checked outcomes. Its JSON contains only selected rows.
+    #[test]
+    fn checked_rejections_can_finish_before_lowering() {
+        use hgl_runner::{Case, CaseSelection, CaseSite, Selection};
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "module m").unwrap();
+        let case = |kind| Case {
+            identity: "m::t".into(),
+            site: CaseSite::default(),
+            file,
+            kind,
+            selection: CaseSelection::Named { integration: false },
+            outcome: Outcome::Passed,
+            expected: Vec::new(),
+        };
+        let mut report = Report {
+            cases: vec![case(CaseKind::Rejection), case(CaseKind::Executable)],
+            ..Report::default()
+        };
+        let mut selection = Selection::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.json");
+        assert!(checked_selection(&sources, &mut report, &selection, Some(&path)).is_none());
+        assert_eq!(report.cases.len(), 2);
+        assert!(!path.exists());
+        selection.rejections_only = true;
+        assert_eq!(
+            checked_selection(&sources, &mut report, &selection, Some(&path)),
+            Some(ExitCode::SUCCESS)
+        );
+        let rows: Vec<crate::case_results::CaseResult> =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].kind, CaseKind::Rejection);
+    }
 
     /// TST-14 and TST-15: mixed outcomes keep the reason with each case.
     #[test]

@@ -1136,6 +1136,7 @@ run @0:1392..1415 sequenced simulation
             kind: Call {
               callee: Candidate {
                 operator: (0, 24),
+                operator_defaulted: [],
                 operator_generics: [],
                 operator_type_packs: [],
                 module: 0,
@@ -1370,6 +1371,7 @@ run @0:1610..1674 sequenced simulation
           kind: Call {
             callee: Candidate {
               operator: (0, 26),
+              operator_defaulted: [],
               operator_generics: [],
               operator_type_packs: [],
               module: 0,
@@ -1399,6 +1401,7 @@ run @0:1610..1674 sequenced simulation
                   kind: Call {
                     callee: Candidate {
                       operator: (0, 24),
+                      operator_defaulted: [],
                       operator_generics: [],
                       operator_type_packs: [],
                       module: 0,
@@ -1491,6 +1494,7 @@ run @0:1610..1674 sequenced simulation
           kind: Call {
             callee: Candidate {
               operator: (0, 24),
+              operator_defaulted: [],
               operator_generics: [],
               operator_type_packs: [],
               module: 0,
@@ -1558,6 +1562,7 @@ run @0:1696..1742 sequenced simulation
           kind: Call {
             callee: Candidate {
               operator: (0, 26),
+              operator_defaulted: [],
               operator_generics: [],
               operator_type_packs: [],
               module: 0,
@@ -1587,6 +1592,7 @@ run @0:1696..1742 sequenced simulation
                   kind: Call {
                     callee: Candidate {
                       operator: (0, 24),
+                      operator_defaulted: [],
                       operator_generics: [],
                       operator_type_packs: [],
                       module: 0,
@@ -1667,6 +1673,7 @@ run @0:1696..1742 sequenced simulation
             kind: Call {
               callee: Candidate {
                 operator: (0, 24),
+                operator_defaulted: [],
                 operator_generics: [],
                 operator_type_packs: [],
                 module: 0,

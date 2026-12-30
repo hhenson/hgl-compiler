@@ -416,6 +416,7 @@
                 kind: Call {
                   callee: Candidate {
                     operator: (0, 23),
+                    operator_defaulted: [],
                     operator_generics: [],
                     operator_type_packs: [],
                     module: 0,
@@ -483,6 +484,7 @@
           [0] callee:
             Candidate {
               operator: (0, 24),
+              operator_defaulted: [],
               operator_generics: [],
               operator_type_packs: [],
               module: 0,
@@ -506,6 +508,7 @@
                       kind: Call {
                         callee: Candidate {
                           operator: (0, 24),
+                          operator_defaulted: [],
                           operator_generics: [],
                           operator_type_packs: [],
                           module: 0,
@@ -559,6 +562,7 @@
           [0] callee:
             Candidate {
               operator: (0, 24),
+              operator_defaulted: [],
               operator_generics: [],
               operator_type_packs: [],
               module: 0,
@@ -582,6 +586,7 @@
                       kind: Call {
                         callee: Candidate {
                           operator: (0, 24),
+                          operator_defaulted: [],
                           operator_generics: [],
                           operator_type_packs: [],
                           module: 0,
@@ -798,6 +803,7 @@
                                 kind: Call {
                                   callee: Candidate {
                                     operator: (0, 24),
+                                    operator_defaulted: [],
                                     operator_generics: [],
                                     operator_type_packs: [],
                                     module: 0,
@@ -816,6 +822,7 @@
                                         kind: Call {
                                           callee: Candidate {
                                             operator: (0, 24),
+                                            operator_defaulted: [],
                                             operator_generics: [],
                                             operator_type_packs: [],
                                             module: 0,
@@ -845,6 +852,7 @@
                                                 kind: Call {
                                                   callee: Candidate {
                                                     operator: (0, 26),
+                                                    operator_defaulted: [],
                                                     operator_generics: [],
                                                     operator_type_packs: [],
                                                     module: 0,
@@ -946,6 +954,7 @@
                       [0] callee:
                         Candidate {
                           operator: (0, 26),
+                          operator_defaulted: [],
                           operator_generics: [],
                           operator_type_packs: [],
                           module: 0,
@@ -969,6 +978,7 @@
                                   kind: Call {
                                     callee: Candidate {
                                       operator: (0, 26),
+                                      operator_defaulted: [],
                                       operator_generics: [],
                                       operator_type_packs: [],
                                       module: 0,
@@ -1022,6 +1032,7 @@
                       [0] callee:
                         Candidate {
                           operator: (0, 24),
+                          operator_defaulted: [],
                           operator_generics: [],
                           operator_type_packs: [],
                           module: 0,
@@ -1045,6 +1056,7 @@
                                   kind: Call {
                                     callee: Candidate {
                                       operator: (0, 24),
+                                      operator_defaulted: [],
                                       operator_generics: [],
                                       operator_type_packs: [],
                                       module: 0,
@@ -1098,6 +1110,7 @@
                       [0] callee:
                         Candidate {
                           operator: (0, 24),
+                          operator_defaulted: [],
                           operator_generics: [],
                           operator_type_packs: [],
                           module: 0,
@@ -1123,6 +1136,7 @@
                                   kind: Call {
                                     callee: Candidate {
                                       operator: (0, 24),
+                                      operator_defaulted: [],
                                       operator_generics: [],
                                       operator_type_packs: [],
                                       module: 0,

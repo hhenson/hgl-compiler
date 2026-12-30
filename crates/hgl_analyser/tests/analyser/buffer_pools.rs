@@ -386,7 +386,8 @@ fn source() -> i64 {
 }
 
 /// TYPE-10, TYPE-11, GEN-3: a size in a type and a `requires` are settled as
-/// the program is checked, when no run has a pool, also in a hook.
+/// the program is checked, when no run has a pool, also in a hook. A call
+/// written in the size is a fault of its own (UNIT-13).
 #[test]
 fn a_size_and_a_requirement_read_no_pool() {
     marked(&[(
@@ -401,8 +402,8 @@ struct Bad {
 }
 const fn through(n: i64) -> i64 => n
 fn sized(xs: list<i64, FEEDS.used_bytes>) -> i64 { when { return 1 } } #! injectable/capability.as_value TIME-13
-fn called(xs: list<i64, through(FEEDS.used_bytes)>) -> i64 { when { return 1 } } #! injectable/capability.as_value TIME-13
-fn made(xs: list<i64, make_buffer_pool().used_bytes>) -> i64 { when { return 1 } } #! injectable/capability.as_value TIME-13
+fn called(xs: list<i64, through(FEEDS.used_bytes)>) -> i64 { when { return 1 } } #! injectable/capability.as_value TIME-13; type/list.size TYPE-10
+fn made(xs: list<i64, make_buffer_pool().used_bytes>) -> i64 { when { return 1 } } #! injectable/capability.as_value TIME-13; type/list.size TYPE-10
 fn windowed(xs: rolling_window<i64, FEEDS.used_bytes>) -> i64 { when { return 1 } } #! injectable/capability.as_value TIME-13
 fn node(x: i64) -> i64 {
     inject buffer_pool

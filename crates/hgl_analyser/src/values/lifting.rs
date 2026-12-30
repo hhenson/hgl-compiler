@@ -487,6 +487,7 @@ fn check_const_arguments(
         | Callee::DeferredPackCall
         | Callee::DeferredValue
         | Callee::UnreadWithConnection
+        | Callee::UnreadWithoutResult
         | Callee::Unread => {
             return;
         }
@@ -542,17 +543,29 @@ pub(super) fn instance_constants(program: &Program, body: &Body) -> Diagnostics 
     reports
 }
 
+/// Reports each of `reports`, what an instance's graph is rejected for, at
+/// each call in `from` that makes the instance. `message` labels the place
+/// in the body. ERR-9: `told_at` says whether an existing report tells a
+/// fault at a call already, as the walk of forwarded instances may have,
+/// and it is not told there again.
 pub(super) fn report_instance_checks(
     reports: &Diagnostics,
     from: &[Location],
     diagnostics: &mut Diagnostics,
     message: &str,
+    told_at: fn(&Diagnostic, &Diagnostic, Location) -> bool,
 ) {
     for report in reports.as_slice() {
-        if diagnostics.as_slice().contains(report) {
+        if diagnostics.as_slice().contains(report)
+            || crate::key_types::call_key_already_reported(report, diagnostics)
+        {
             continue;
         }
         for &root in from {
+            let told = |existing: &Diagnostic| told_at(existing, report, root);
+            if diagnostics.as_slice().iter().any(told) {
+                continue;
+            }
             let mut here = report.clone().with_related(report.primary, message);
             here.primary = root;
             if !diagnostics.as_slice().contains(&here) {
@@ -627,9 +640,11 @@ fn category_with_functions(
             .and_then(|reached| reached.category(id))
             .unwrap_or_else(|| locals.get(id).map_or(Value, |local| local.category))
     };
+    // EXPR-6, EXPR-20: a configured link is a call. Its configuration
+    // and right operand both count even when the left is known.
     if let Some(known) = evaluated
-        && let Some((operator, left, _)) = value.kind.binary()
-        && skips_right(operator, left, known)
+        && let ExprKind::Binary { operator, left, .. } = &value.kind
+        && skips_right(*operator, left, known)
     {
         return category(left);
     }
@@ -669,8 +684,10 @@ fn category_with_functions(
             callee, arguments, ..
         } => {
             let given = all(&mut arguments.iter().map(|argument| &argument.value));
-            if matches!(callee, Callee::Unread | Callee::UnreadWithConnection)
-                && let Some(category) = evaluated
+            if matches!(
+                callee,
+                Callee::Unread | Callee::UnreadWithConnection | Callee::UnreadWithoutResult
+            ) && let Some(category) = evaluated
                     .and_then(|known| known.call_categories)
                     .and_then(|categories| categories.get(&value.at))
             {
@@ -739,6 +756,7 @@ fn category_with_functions(
                 Callee::Required { .. }
                 | Callee::DeferredOperator(_)
                 | Callee::DeferredPackCall
+                | Callee::UnreadWithoutResult
                 | Callee::Unread => join(given, Unsettled),
                 _ => given,
             }
@@ -813,8 +831,20 @@ fn category_with_functions(
         ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => all(&mut entries.iter()),
         ExprKind::Pairs(entries) => all(&mut entries.iter().flat_map(|(key, value)| [key, value])),
         ExprKind::Block {
-            value: Some(value), ..
-        } => category(value),
+            statements,
+            value: Some(value),
+        } => {
+            // EXPR-17: an expanded field comprehension holds the iterable
+            // once. Its connection counts even if every entry is a name.
+            if let [Stmt::Declare { local, value: Some(receiver) }] = statements.as_slice()
+                && matches!(value.kind, ExprKind::Sequence(_))
+                && locals.get(*local).is_some_and(|local| local.name.starts_with(crate::hir::FIELD_LOOP_LOCAL_PREFIX))
+            {
+                join(category(receiver), category(value))
+            } else {
+                category(value)
+            }
+        }
         // CTRL-13: "It is a connection when its condition is one or
         // either branch's value is". CTRL-10: "A branch that returns
         // from the function gives the `if` no value and takes no
@@ -1003,10 +1033,13 @@ pub(super) fn record_with(
                 {
                     if let ExprKind::DeferredEnumFrom(value) = kind
                         && let Some(typer) = typer.as_deref_mut()
-                        && let Some(constructor) = typer.settle_enum_from(ty, value)
                     {
-                        *kind = constructor;
-                        settling = true;
+                        let constructor = typer
+                            .with_graph_locals(locals, |typer| typer.settle_enum_from(ty, value));
+                        if let Some(constructor) = constructor {
+                            *kind = constructor;
+                            settling = true;
+                        }
                     }
                     return;
                 }
@@ -1104,6 +1137,7 @@ pub(super) fn record_with(
                         variant_proven,
                         instance_name: None,
                         expected,
+                        lifted_call,
                         writing,
                     } = &value.kind
                         && let Some(typer) = typer.as_deref_mut()
@@ -1115,6 +1149,7 @@ pub(super) fn record_with(
                                 *at,
                                 *variant_proven,
                                 (expected.as_deref(), *writing),
+                                *lifted_call,
                             )
                         });
                         if let Some((kind, ty)) = member {
@@ -1309,17 +1344,19 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
         (
             current @ Type::Named { .. },
             Type::Named {
+                widths,
                 name,
                 module,
                 declaration,
                 arguments,
                 kind,
             },
-        ) if matches!(&*current, Type::Named { module: known, declaration: own, arguments: given, .. }
-                if (*known, *own) == (module, declaration) && given.len() != arguments.len())
+        ) if matches!(&*current, Type::Named { module: known, declaration: own, arguments: given, widths: previous, .. }
+                if (*known, *own) == (module, declaration) && (given.len() != arguments.len() || previous != &widths))
             && !whole(current) =>
         {
             let inferred = Type::Named {
+                widths,
                 name,
                 module,
                 declaration,
@@ -1337,15 +1374,18 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
                 module,
                 declaration,
                 arguments,
+                widths,
                 ..
             },
             Type::Named {
                 module: new_module,
                 declaration: new_declaration,
                 arguments: inferred,
+                widths: new_widths,
                 ..
             },
         ) if (*module, *declaration) == (new_module, new_declaration)
+            && *widths == new_widths
             && arguments.len() == inferred.len() =>
         {
             let mut changed = false;
@@ -1690,7 +1730,8 @@ fn recorded(program: &Program, locals: &[Local], composition: bool, value: &mut 
 
 /// A function given as an argument contributes runtime parameters only for
 /// what it carries: the captures of an anonymous function (FN-14), and the
-/// `timeout` a service is given with (SVC-3a item 3). Reserve their slots
+/// options a service or mesh is given with (SVC-3a item 3, MESH-9, FN-17).
+/// Reserve their slots
 /// in declaration order and pass their values alongside the static argument
 /// in source order, so that each is evaluated once, where the function is
 /// given.
@@ -1757,7 +1798,7 @@ fn carried(locals: &[Local], argument: &crate::hir::Argument) -> Option<Vec<Expr
         );
     }
     let options = callee.service_options()?;
-    Some(options.timeout.iter().cloned().collect())
+    Some(options.captured_values().cloned().collect())
 }
 
 /// Where the form a place in a graph's body takes of `value` is made

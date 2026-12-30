@@ -17,7 +17,7 @@ use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::Typer;
 use super::fit::{not_null, open, whole};
@@ -254,6 +254,18 @@ impl<'a> Typer<'a> {
             })
     }
 
+    /// TYPE-11: the value parameter's declared type before applying requirements.
+    pub(super) fn declared_parameter_type(&self, at: Location) -> Option<Type> {
+        self.env
+            .signature
+            .generics
+            .iter()
+            .find_map(|generic| match &generic.kind {
+                GenericKind::Value(ty) if generic.at == at => Some(ty.clone()),
+                _ => None,
+            })
+    }
+
     /// The type of a generic value parameter or pending field name,
     /// by where it is declared (GEN-7j, CTRL-16).
     pub(super) fn value_parameter(&self, at: Location) -> Option<Type> {
@@ -288,9 +300,9 @@ impl<'a> Typer<'a> {
     /// The field names that an instance's struct layout will supply (CTRL-16).
     pub(super) fn pending_field_names(&self) -> impl Iterator<Item = Location> + '_ {
         self.flow
-            .field_names()
+            .fields()
             .iter()
-            .map(|(name, ..)| self.flow.locals()[*name].at)
+            .map(|field| self.flow.locals()[field.name].at)
     }
 
     pub(super) fn typed_in_scope(
@@ -459,50 +471,6 @@ impl<'a> Typer<'a> {
         ))
     }
 
-    /// Evaluates the deferred constant expression at `expr_at` in the current
-    /// body scope (or in its owning file if it came from a declaration default),
-    /// emitting operand diagnostics rather than swallowing them (TYPE-18, GEN-8).
-    pub(super) fn resolve_deferred_constant(
-        &mut self,
-        expr_at: Location,
-        written: Option<Written<'_>>,
-        expected: Option<&Type>,
-        place: Option<&str>,
-    ) -> ConstantValue {
-        let Some(node) = self.constant_queries(expr_at, written) else {
-            return ConstantValue::Unknown;
-        };
-        let refused = |why: Refused| place.map(|place| why.report(expr_at, place));
-        let read = self.read_value(node, expected);
-        let report = match read {
-            Ok(value)
-                if crate::constant::worked_out(&value)
-                    && !crate::constant::has_deferred_type_query(&value) =>
-            {
-                return value;
-            }
-            Ok(_) => self.not_constant(&read, node, expected).and_then(refused),
-            Err(Fault::NotConstant) => refused(Refused::NoConstant(
-                "it is known only when the program runs",
-            )),
-            Err(fault) => place
-                .zip(expected)
-                .and_then(|(place, ty)| fault.report(expr_at, place, ty)),
-        };
-        // A loop name can fail at the same source in several passes.
-        if let Some(report) = report
-            && (self.flow.pack_passes().is_empty()
-                && !self
-                    .env
-                    .program
-                    .is_field_name_argument(node.owner, node.used)
-                || !self.results.diagnostics.as_slice().contains(&report))
-        {
-            self.results.diagnostics.emit(report);
-        }
-        ConstantValue::Unknown
-    }
-
     /// The constant the default of `generic`, a generic value parameter
     /// of `declaration`, comes to (GEN-2), read as a value of the
     /// parameter's type where that is known, in the file the default is
@@ -623,7 +591,7 @@ impl Program {
         &self,
         field: FieldRef,
         structure: &Type,
-    ) -> Option<Vec<Argument>> {
+    ) -> Option<(Vec<Argument>, Option<crate::types::StructWidths>)> {
         let mut current = structure.clone();
         let mut budget = crate::INSTANCES;
         // A cycle of inheritance, which has been reported, ends here.
@@ -633,13 +601,14 @@ impl Program {
                 module,
                 declaration,
                 arguments,
+                widths,
                 ..
             } = current
             else {
                 return None;
             };
             if (module, declaration) == (field.module, field.declaration) {
-                return Some(arguments);
+                return Some((arguments, widths));
             }
             if !seen.insert((module, declaration)) {
                 return None;
@@ -648,13 +617,16 @@ impl Program {
                 return None;
             };
             budget = budget.checked_sub(1)?;
-            let bindings = read.single_arguments(&arguments);
+
             // The last parent whose members take this default gives it. A
             // parent that gives another default, or none, does not.
-            let supplier = read.parents.iter().rev().find(|parent| {
+            let mut parents = read.parents.iter().rev().filter_map(|parent| {
+                self.checked_struct_type_in(read, &arguments, widths.as_deref(), parent)
+            });
+            let supplier = parents.find(|parent| {
                 let Type::Named {
                     module, declaration, ..
-                } = self.checked_layout_type(parent, &bindings)
+                } = *parent
                 else {
                     return false;
                 };
@@ -665,7 +637,7 @@ impl Program {
                         matches!(detail, Detail::Struct(read) if read.members.iter().any(|member| member.default == Some(field)))
                     })
             })?;
-            current = self.checked_layout_type(supplier, &bindings);
+            current = supplier;
         }
     }
 }
@@ -865,20 +837,15 @@ impl<'a> Typer<'a> {
             return ExprKind::Unread;
         };
         let (module, declaration) = (*module, *declaration);
+        let value = self.ordinary_payload(value, |_, ty| {
+            matches!(ty, Type::Scalar(Scalar::I64 | Scalar::Str))
+        });
         if !matches!(value.ty, Type::Scalar(Scalar::I64 | Scalar::Str)) {
             // What is not known has been reported (ERR-9).
             if !open(&value.ty) {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::TYPE_MISMATCH,
-                    value.at,
-                    format!(
-                        "`{}` is constructed from a member's number, an `i64`, or its name, \
-                         a `str`, and this is `{}`",
-                        name, value.ty
-                    ),
-                    "TYPE-7",
-                ));
+                self.results
+                    .diagnostics
+                    .emit(enum_argument_error(name, &value.ty, value.at));
             }
             return ExprKind::Unread;
         }
@@ -973,6 +940,9 @@ impl<'a> Typer<'a> {
         let Type::Parameter { at, .. } = ty else {
             return None;
         };
+        if let Some(field) = self.flow.fields().iter().find(|field| field.at == *at) {
+            return field.choices.clone();
+        }
         let own = self.env.generic_locations();
         if !own.contains(at) {
             return None;
@@ -996,7 +966,7 @@ impl<'a> Typer<'a> {
             Some(
                 Predicate::Membership | Predicate::Is | Predicate::Equal | Predicate::NotEqual,
             ) => {
-                let (at, members) = self.stated_membership(condition, own, false)?;
+                let (at, members) = self.stated_membership(condition, own, false, None)?;
                 if at != parameter {
                     return None;
                 }
@@ -1061,18 +1031,19 @@ impl<'a> Typer<'a> {
         relation: &SourceUse,
         own: &[Location],
         dependent_types: bool,
+        quantified: Option<Location>,
     ) -> Option<(Location, Vec<Argument>)> {
         let (left, right) = relation.predicate_pair()?;
         let Binding::Local { at, .. } = left.named_type().then(|| self.binding(&left)).flatten()?
         else {
             return None;
         };
-        let generic = self
-            .env
-            .signature
-            .generics
-            .iter()
-            .find(|generic| generic.at == *at)?;
+        let kind = if quantified == Some(*at) {
+            &GenericKind::Type
+        } else {
+            let generics = &self.env.signature.generics;
+            &generics.iter().find(|generic| generic.at == *at)?.kind
+        };
         let within = relation.predicate() == Some(Predicate::Membership) && right.constraint_set();
         // A set can name other ordinary parameters, alone or in a type
         // written with them, `list<U>`. Its alternatives are supplied by
@@ -1086,7 +1057,7 @@ impl<'a> Typer<'a> {
             (whole(ty) && (ordinary || !mentions(ty, own))).then(|| (*ty).clone())
         };
         let equal = relation.predicate() == Some(Predicate::Equal);
-        let members: Vec<Argument> = match &generic.kind {
+        let members: Vec<Argument> = match kind {
             GenericKind::Type | GenericKind::Plain if within => right
                 .parts()
                 .map(|member| type_at(&member).map(Argument::Type))
@@ -1108,6 +1079,20 @@ impl<'a> Typer<'a> {
                 .collect::<Option<Vec<_>>>()?,
             _ => return None,
         };
-        (!members.is_empty()).then_some((generic.at, members))
+        (!members.is_empty()).then_some((*at, members))
     }
+}
+
+/// TYPE-7: the enum constructor cannot take an argument of this type.
+pub(super) fn enum_argument_error(name: &str, ty: &Type, at: Location) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::TYPE_MISMATCH,
+        at,
+        format!(
+            "`{name}` is constructed from a member's number, an `i64`, or its name, \
+             a `str`, and this is `{ty}`"
+        ),
+        "TYPE-7",
+    )
 }

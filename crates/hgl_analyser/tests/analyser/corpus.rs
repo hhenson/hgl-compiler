@@ -90,6 +90,7 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
         "examples.eval_placement",
         &[(6, "phase/run.position"), (12, "phase/run.position")],
     ),
+    ("examples.prices", &[(5, "phase/assert.position")]),
     // CTRL-6: examples.return_labels lacks switch.return_value at line 17 (#3882).
     // GEN-16i: warnings, which the text says beside each.
     (
@@ -122,11 +123,6 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
 
 /// Named specification examples that still need pending syntax or analysis.
 const PENDING_MODULES: &[(&str, &str, &str)] = &[
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_lifted_output",
-        "GEN-5c(5): the written type binds a candidate's result (#4070)",
-    ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_sequence_reading",
@@ -235,12 +231,7 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_integer_literals",
-        "GEN-5h: literals the candidates agree on or that stand in a tuple (#2329), and in a constructor (#2277)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_written_value",
-        "GEN-5n: a value written in a type outranks a generic value parameter (#2416)",
+        "GEN-5h: a literal given to a constructor (#2277)",
     ),
     (
         "hgl_spec/spec/language/tests-and-eval.md",
@@ -256,11 +247,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/types-and-values.md",
         "examples.ordinary_structs",
         "TYPE-12: a struct that holds a window is no ordinary value type, and one that holds a `delta` of an atomic is (#2066)",
-    ),
-    (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "examples.field_loops",
-        "CTRL-7, CTRL-12, ERR-14: a loop over a struct input's fields in a node (#373, #2485)",
     ),
     (
         "hgl_spec/spec/language/errors-and-diagnostics.md",

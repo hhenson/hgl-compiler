@@ -17,8 +17,7 @@ fn an_inherited_type_query_keeps_public_reflected_keys_and_prefix() {
         r#"const WHOM: str = "second"
 const fn cb(one: i64, second: str) -> bool => true
 const fn other(second: i64) -> bool => false
-const fn cold<T>() -> list<T> { assert false
- return [] }
+const fn cold<T>() -> list<T> { return [] }
 operator tell<...Ps>{tag: Type = type(cold<Ps[WHOM]>())}(f: const fn(...{Ps}) -> bool) -> Type
 impl const fn tell<...Qs>{tag: Type}(f: const fn(...{Qs}) -> bool) -> Type => tag
 operator suffix<...Ps>{tag: Type = type(cold<Ps[WHOM]>())}(f: const fn(i64, ...{Ps}) -> bool) -> Type
@@ -527,7 +526,8 @@ fn many<T>(values: list<T> = null) -> i64 => 1
 fn window(values: rolling_window<i64, 3> = null) -> i64 => 1
 fn whole(values: atomic<list<i64>> = null) -> i64 => 1
 const fn grouped<T>(value: T = (null)) -> i64 => 1
-const fn omits() -> i64 => grouped<i64>()",
+const fn omits() -> i64 => grouped<i64>()
+fn inner(price: f64, l: atomic<list<i64>?> = null) -> f64 => price",
     );
     assert_eq!(
         checked.summary(),
@@ -539,6 +539,7 @@ const fn omits() -> i64 => grouped<i64>()",
             "m.hgl:10:44 type/type.mismatch UNIT-8",
             "m.hgl:11:38 type/type.mismatch UNIT-8",
             "m.hgl:12:33 type/type.mismatch UNIT-8",
+            "m.hgl:14:46 type/type.mismatch UNIT-8",
         ],
         "{}",
         checked.report

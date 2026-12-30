@@ -47,7 +47,8 @@ use hgl_analyser::hir::{
 };
 use hgl_analyser::monomorphise::{Monomorphised, monomorphise_with};
 use hgl_analyser::{
-    Argument as GenericArgument, CallableLimits, Detail, LocalKind, Parameter, Program,
+    Argument as GenericArgument, CallableLimits, DeclarationKind, Detail, LocalKind, Parameter,
+    Program,
 };
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
@@ -68,8 +69,8 @@ pub use adaptor::{
     ServiceTypes,
 };
 pub use bodies::{
-    BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id, Input, Output,
-    OutputKind, Received, ServiceInstance, Sites,
+    AskPath, AskSite, BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id,
+    Input, Output, OutputKind, Received, ServiceInstance, Sites,
 };
 pub use unmade::{Unmade, WhyUnmade};
 
@@ -127,6 +128,20 @@ pub struct ServicePlan {
     /// [`Delivery::Direct`], whatever its place here: one may both publish
     /// to an adaptor and read a `feed` of it.
     pub order: Vec<usize>,
+    /// Composition order including the hosts (MESH-8). Filtering this to
+    /// adaptors gives [`ServicePlan::order`].
+    pub composition: Vec<Composition>,
+    /// One host per group, in the order of [`crate::meshes::MeshRun::groups`].
+    pub hosts: Vec<crate::meshes::Group>,
+}
+
+/// A graph to compose, by its index in the run's graphs or hosts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Composition {
+    /// An adaptor graph.
+    Adaptor(usize),
+    /// The host of a joined group (MESH-8).
+    Host(usize),
 }
 
 /// One `bind` of a run (SVC-11).
@@ -230,6 +245,22 @@ pub struct Send {
 }
 
 impl ServicePlan {
+    /// The host that answers an outside ask of `mesh` (MESH-8).
+    pub fn host(&self, mesh: Id) -> Option<usize> {
+        self.hosts
+            .iter()
+            .position(|group| group.meshes.contains(&mesh))
+    }
+
+    /// The service end of a client's connections, including its feedbacks.
+    pub fn provider(&self, instance: usize) -> Option<&Served> {
+        let graph = self.serving.get(&instance)?.graph;
+        self.graphs[graph]
+            .serves
+            .iter()
+            .find(|served| served.instance == instance)
+    }
+
     /// The number of the instance of `interface` that the graph at `graph`
     /// serves: that of `quotes.keys` and `wire.send`, and of what is
     /// assigned to `wire.status` (SVC-9, SVC-49 item 8).
@@ -261,6 +292,23 @@ struct Run<'a> {
     call: &'a Expr,
     /// True for `run`, false for `eval` (RUN-3).
     real_time: bool,
+}
+
+/// What one run composes from ([`Services::roots`]).
+pub(crate) struct Root {
+    /// Its module.
+    pub(crate) module: usize,
+    /// The test it is in; `None` for the application's.
+    pub(crate) test: Option<usize>,
+    /// The run statement, or the `eval` or `run` expression.
+    pub(crate) at: Location,
+    /// What the call of its entry composes.
+    pub(crate) entry: Sites,
+    /// The graphs of the adaptors it binds.
+    pub(crate) adaptors: Vec<BodyId>,
+    /// An adaptor of it is not among them: the run failed admission, or the
+    /// adaptor has no instance.
+    pub(crate) unknown: bool,
 }
 
 /// Each run of `program`: each eval and run of its tests, then its
@@ -303,12 +351,48 @@ fn runs(program: &Program) -> Vec<Run<'_>> {
 }
 
 impl Services {
-    /// True where `program` declares an interface, or binds an adaptor.
+    /// True where `program` declares an interface or a mesh, or binds an
+    /// adaptor: where what each body calls is read. A mesh is no service, and
+    /// its asks are among what is read ([`Sites::asks`]).
     pub(crate) fn declared(program: &Program) -> bool {
         program.modules.iter().any(|unit| {
-            let mut kinds = unit.declarations.iter().map(|one| &one.kind);
-            !unit.binds.is_empty() || kinds.any(|kind| kind.interface().is_some())
+            let mut kinds = unit.declarations.iter().map(|one| one.kind);
+            !unit.binds.is_empty()
+                || kinds.any(|kind| kind.interface().is_some() || kind == DeclarationKind::Mesh)
         })
+    }
+
+    /// Each run of `program`, with what its entry composes and the graphs of
+    /// the adaptors that it binds, before [`Services::time`].
+    pub(crate) fn roots(&mut self, program: &Program, made: &Monomorphised) -> Vec<Root> {
+        let bodies = Bodies { program, made };
+        runs(program)
+            .into_iter()
+            .map(|run| {
+                let entry = bodies.entry(run.call, &mut self.table, &self.bodies);
+                let plan = match run.test {
+                    Some(test) => self.eval(run.module, test, run.at),
+                    None => self.application(run.module),
+                };
+                // A run that has something to admit and no plan is refused.
+                let binds = &program.modules[run.module].binds;
+                let refused = plan.is_none()
+                    && (binds.iter().any(|bind| bind.test == run.test) || !entry.reaches_nothing());
+                let unmade = plan.is_some_and(|plan| {
+                    let mut graphs = plan.graphs.iter();
+                    graphs.any(|graph| graph.body.is_none() && !plan.bindings[graph.binding].native)
+                });
+                let graphs = plan.into_iter().flat_map(|plan| &plan.graphs);
+                Root {
+                    module: run.module,
+                    test: run.test,
+                    at: run.at,
+                    entry,
+                    adaptors: graphs.filter_map(|graph| graph.body).collect(),
+                    unknown: refused || unmade,
+                }
+            })
+            .collect()
     }
 
     /// Makes the instances that `program` asks for under a target's
@@ -386,9 +470,10 @@ impl Services {
         &mut self,
         program: &Program,
         instances: &Instances,
+        meshes: &crate::meshes::Meshes,
         diagnostics: &mut Diagnostics,
     ) {
-        timing::settle(self, program, instances, diagnostics);
+        timing::settle(self, program, instances, meshes, diagnostics);
     }
 
     /// Why the run at `at` has no plan: it fails admission (RUN-2, SVC-11),

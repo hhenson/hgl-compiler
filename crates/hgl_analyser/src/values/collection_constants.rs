@@ -17,23 +17,22 @@ impl Typer<'_> {
         nodes: impl Iterator<Item = Written<'a>>,
         collection: &Type,
     ) {
-        let (ty, code, message) = match collection {
-            Type::Dict { key, .. } => (
-                key.as_ref(),
-                codes::DICT_DUPLICATE_KEY,
-                "this dictionary key is the same constant as an earlier key",
-            ),
-            Type::Set(element) => (
-                element.as_ref(),
-                codes::SET_DUPLICATE_MEMBER,
-                "this member of the set is the same constant as an earlier member",
-            ),
+        let (ty, set) = match collection {
+            Type::Dict { key, .. } => (key.as_ref(), false),
+            Type::Set(element) => (element.as_ref(), true),
             _ => return,
         };
         let mut known = HashMap::new();
-        let mut symbolic: Vec<(ConstantValue, Location)> = Vec::new();
+        let mut symbolic: Vec<(Option<String>, ConstantValue, Location)> = Vec::new();
         for node in nodes {
-            let Ok(value) = self.read_value(node, Some(ty)) else {
+            // TYPE-8: fit erases the source type. Keep it alongside
+            // the key so that, for example, i64? and str? nulls differ.
+            let expected = super::fit::whole(ty).then_some(ty);
+            let Ok(read) = self.typed_value(node, expected) else {
+                continue;
+            };
+            let contained = read.contained_at(ty);
+            let Ok(value) = crate::constant::fit(read, expected, self.env.program) else {
                 continue;
             };
             // EXPR-9, GEN-7l: a key or a member that a generic argument
@@ -41,29 +40,42 @@ impl Typer<'_> {
             self.defer_value_check(&value, node);
             let at = node.at();
             let first = if let Some(key) = value.key() {
-                match known.entry(key) {
+                match known.entry((contained, key)) {
                     Entry::Occupied(entry) => Some(*entry.get()),
                     Entry::Vacant(entry) => {
                         entry.insert(at);
                         None
                     }
                 }
-            } else if let Some((_, first)) = symbolic
+            } else if let Some((_, _, first)) = symbolic
                 .iter()
-                .find(|(old, _)| old.same(&value) == Some(true))
+                .find(|(ty, old, _)| *ty == contained && old.same(&value) == Some(true))
             {
                 Some(*first)
             } else {
                 if value.same(&value) == Some(true) {
-                    symbolic.push((value, at));
+                    symbolic.push((contained, value, at));
                 }
                 None
             };
             if let Some(first) = first {
-                self.results.diagnostics.emit(
-                    error(Category::Type, code, at, message.to_string(), "EXPR-9")
-                        .with_related(first, "first written here"),
-                );
+                let report = if set {
+                    crate::constant::duplicate_set_member(first, at)
+                } else {
+                    error(
+                        Category::Type,
+                        codes::DICT_DUPLICATE_KEY,
+                        at,
+                        "this dictionary key is the same constant as an earlier key".to_string(),
+                        "EXPR-9",
+                    )
+                    .with_related(first, "first written here")
+                };
+                // ERR-9: a required constant may already have reported
+                // this pair of occurrences before the expression read.
+                if !self.results.diagnostics.as_slice().contains(&report) {
+                    self.results.diagnostics.emit(report);
+                }
             }
         }
     }

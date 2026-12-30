@@ -1195,7 +1195,8 @@ pub enum ExprKind {
         right: Box<Expr>,
     },
     /// An `i64` taken as the `f64` of the same number, where an `f64`
-    /// is wanted (EXPR-5, NUM-1). The source writes nothing for it.
+    /// is wanted (EXPR-5, NUM-1), or a whole nullable boxed as `any`
+    /// (TYPE-8, GEN-5k). The source writes nothing for it.
     Widen(Box<Expr>),
     /// A nullable generic value materialized from its payload or a null
     /// literal (TYPE-14, GEN-8). The expression has the parameter's type.
@@ -1302,6 +1303,8 @@ pub enum ExprKind {
         instance_name: Option<crate::types::Constant>,
         /// GEN-5: the output requested of a program candidate.
         expected: Option<Box<Type>>,
+        /// GEN-5c: the call being read for a lifted value parameter.
+        lifted_call: Option<Location>,
         /// GEN-20e: the outer projection of a plain assignment.
         writing: bool,
         /// Where the member name is written.
@@ -1762,6 +1765,8 @@ pub enum Callee {
         /// `Program::modules`, and its position in that module's
         /// `declarations`.
         operator: (usize, usize),
+        /// GEN-6g: inherited and public-only generic defaults by operator slot.
+        operator_defaulted: Box<[usize]>,
         /// The operator's own generic arguments, used to read inherited
         /// configuration defaults in its defining scope (GEN-6, UNIT-7).
         operator_generics: Vec<GenericArgument>,
@@ -1831,6 +1836,9 @@ pub enum Callee {
     DeferredValue,
     /// An opaque direct anonymous call whose checked result needs a live input.
     UnreadWithConnection,
+    /// An opaque direct anonymous call whose checked body gives no result
+    /// (FN-7, FN-17c): it is no value.
+    UnreadWithoutResult,
     /// No callee: a name left for the prelude, a function that is
     /// itself an expression, or an operator of which no candidate is
     /// selected, by its name or by a symbol.
@@ -1855,20 +1863,40 @@ pub struct ServiceOptions {
 }
 
 impl ServiceOptions {
+    /// Values carried through a function parameter, in hidden slot order
+    /// (SVC-3a item 3, MESH-9, FN-17).
+    pub fn captured_values(&self) -> impl Iterator<Item = &Expr> {
+        self.timeout
+            .iter()
+            .chain(self.mesh.iter().map(|(_, value)| value))
+    }
+
+    /// Names and mutable values of the captured options, in hidden slot order.
+    pub fn captured_options_mut(&mut self) -> impl Iterator<Item = (&str, &mut Expr)> {
+        Self::named_captures_mut(&mut self.timeout, &mut self.mesh)
+    }
+
+    /// Iterates over the captures with field borrows separate from the path.
+    fn named_captures_mut<'a>(
+        timeout: &'a mut Option<Expr>,
+        mesh: &'a mut [(String, Expr)],
+    ) -> impl Iterator<Item = (&'a str, &'a mut Expr)> {
+        timeout
+            .iter_mut()
+            .map(|value| (crate::program::REQUEST_TIMEOUT, value))
+            .chain(mesh.iter_mut().map(|(name, value)| (name.as_str(), value)))
+    }
+
     /// The options, in the order an instance takes them.
     fn values(&self) -> impl Iterator<Item = &Expr> {
-        self.path
-            .iter()
-            .chain(&self.timeout)
-            .chain(self.mesh.iter().map(|(_, value)| value))
+        self.path.iter().chain(self.captured_values())
     }
 
     /// [`ServiceOptions::values`], each of which may be changed.
     fn values_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
-        self.path
-            .iter_mut()
-            .chain(&mut self.timeout)
-            .chain(self.mesh.iter_mut().map(|(_, value)| value))
+        self.path.iter_mut().chain(
+            Self::named_captures_mut(&mut self.timeout, &mut self.mesh).map(|(_, value)| value),
+        )
     }
 }
 
@@ -1948,6 +1976,9 @@ impl Callee {
         if let Self::Anonymous(function) = self {
             return Some(function.template.result.is_some());
         }
+        if matches!(self, Self::UnreadWithoutResult) {
+            return Some(false);
+        }
         let (module, declaration) = self.declaration()?;
         let Detail::Callable(signature) = program.modules[module].details.get(declaration)? else {
             return None;
@@ -1979,6 +2010,7 @@ impl Callee {
             | Callee::DeferredPackCall
             | Callee::DeferredValue
             | Callee::UnreadWithConnection
+            | Callee::UnreadWithoutResult
             | Callee::Unread => None,
         }
     }
@@ -1996,7 +2028,19 @@ impl Callee {
             | Callee::DeferredPackCall
             | Callee::DeferredValue
             | Callee::UnreadWithConnection
+            | Callee::UnreadWithoutResult
             | Callee::Unread => &[],
+        }
+    }
+
+    /// What answers each requirement of the function or the candidate
+    /// selected (GEN-16). Empty for a callee that is neither.
+    pub fn requirements(&self) -> &[Answer] {
+        match self {
+            Callee::Function { requirements, .. } | Callee::Candidate { requirements, .. } => {
+                requirements
+            }
+            _ => &[],
         }
     }
 
@@ -2013,6 +2057,7 @@ impl Callee {
             | Callee::DeferredPackCall
             | Callee::DeferredValue
             | Callee::UnreadWithConnection
+            | Callee::UnreadWithoutResult
             | Callee::Unread => &[],
         }
     }
@@ -2348,6 +2393,10 @@ pub enum Answer {
         generics: Vec<GenericArgument>,
         /// The types of its generic packs in binding order (GEN-10).
         type_packs: Vec<TypePackArgument>,
+        /// GEN-2d: omitted generic arguments by candidate slot.
+        defaulted: Vec<usize>,
+        /// GEN-6g: inherited and public-only generic defaults by operator slot.
+        operator_defaulted: Box<[usize]>,
         /// What answers each requirement the candidate states itself.
         requirements: Vec<Answer>,
     },
@@ -3131,6 +3180,27 @@ pub enum Node<'a> {
     Statement(&'a Stmt),
     /// An expression.
     Expression(&'a Expr),
+}
+
+/// Gives `found` the place of the struct construction `expr` is, and of
+/// each in the body of an anonymous function it calls or passes on. A
+/// keyed literal read as a struct is one, and one read as a dictionary
+/// is none (EXPR-9, TYPE-5).
+///
+/// FN-14, FN-17: the expression walk visits a call or static callback
+/// but leaves its anonymous body's statements to the callee.
+pub fn constructions_at(expr: &Expr, found: &mut dyn FnMut(Location)) {
+    let callee = match &expr.kind {
+        ExprKind::Construct { .. } => return found(expr.at),
+        ExprKind::StaticCallable(callee) => callee.as_ref(),
+        ExprKind::Call { callee, .. } => callee,
+        _ => return,
+    };
+    if let Callee::Anonymous(function) = callee {
+        walk_statements(&function.body.statements, &mut |inner| {
+            constructions_at(inner, found);
+        });
+    }
 }
 
 /// Calls `visit` with every expression of `statements`, as

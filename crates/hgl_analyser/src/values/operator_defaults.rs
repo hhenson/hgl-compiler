@@ -661,6 +661,7 @@ impl<'a> Defaults<'a> {
             module,
             declaration,
             arguments,
+            widths,
             ..
         } = &value.ty
         else {
@@ -679,12 +680,20 @@ impl<'a> Defaults<'a> {
             return;
         };
         let owner = (*module, *declaration);
-        if !self.within_limit(program, owner, (arguments, &[]), value.at, diagnostics) {
+        let owner_packs =
+            crate::key_types::retained_packs(program, owner, arguments, widths.as_deref());
+        if !self.within_limit(
+            program,
+            owner,
+            (arguments, &owner_packs),
+            value.at,
+            diagnostics,
+        ) {
             return;
         }
         for (slot, field) in omitted {
             let expected = program.resolve_instance_type(types[slot].clone());
-            let Some(applied) = program
+            let Some((applied, split)) = program
                 .field_arguments(field, &value.ty)
                 .filter(|_| whole(&expected) && !names_parameter(&expected))
             else {
@@ -695,24 +704,37 @@ impl<'a> Defaults<'a> {
             };
             // A generic body's construction is checked in each instance.
             let own = generic_locations(program, (field.module, field.declaration));
-            if !default_arguments_settled(default, &own, &applied, &[]) {
+            let Detail::Struct(structure) =
+                &program.modules[field.module].details[field.declaration]
+            else {
+                continue;
+            };
+            let packs = crate::key_types::applied_packs(structure, &applied, split.as_deref());
+            let slotted = structure.slotted_in(&applied, split.as_deref());
+            if !default_arguments_settled(default, &own, &slotted, &packs) {
                 continue;
             }
             let used = DefaultUse {
                 owner: (field.module, field.declaration),
-                generics: applied.clone(),
-                type_packs: Vec::new(),
+                generics: slotted.into_owned(),
+                type_packs: packs,
                 expected: expected.clone(),
             };
             if !self.first_use(default.value.at, used) {
                 continue;
             }
             let mut reports = Diagnostics::new();
-            let read = program.read_field_default(field, &applied, &expected, &mut reports);
+            let read = program.read_field_default(
+                field,
+                &applied,
+                split.as_deref(),
+                &expected,
+                &mut reports,
+            );
             let containing = self.containing_default.clone();
             let path = || {
                 MakingPath::new(
-                    MakingCall::new(program, owner, arguments, &[], value.at),
+                    MakingCall::new(program, owner, arguments, &owner_packs, value.at),
                     containing.clone(),
                 )
             };
@@ -1092,6 +1114,7 @@ impl Program {
         &self,
         field: FieldRef,
         arguments: &[Argument],
+        widths: Option<&[usize]>,
         expected: &Type,
         reports: &mut Diagnostics,
     ) -> Option<DefaultExpr> {
@@ -1102,8 +1125,8 @@ impl Program {
         };
         let member = read.fields.get(field.field)?;
         let initialized = field_initializer(self, declared, member)?;
-        let map = read.single_arguments(arguments);
-        let type_packs = crate::key_types::struct_packs(read, arguments);
+        let map = read.single_arguments_in(arguments, widths);
+        let type_packs = crate::key_types::applied_packs(read, arguments, widths);
         let packs = crate::pack_types::PackTypes::new(&read.generics, &type_packs);
         let signature = super::candidates::in_instance(&Signature::of_struct(read), &map);
         let active = !map.is_empty() || !type_packs.is_empty();
@@ -1203,24 +1226,9 @@ impl Program {
         else {
             return None;
         };
-        let owner = self.modules.get(operator.0)?;
-        let Detail::Callable(public) = owner.details.get(operator.1)? else {
-            return None;
-        };
-        let Detail::Callable(candidate) = self.modules.get(*module)?.details.get(*declaration)?
-        else {
-            return None;
-        };
-        if candidate.parameters.get(slot)?.has_default {
-            return None;
-        }
-        let index = public
-            .candidate_parameters(candidate)
-            .position(|index| index == Some(slot))?;
-        if !public.parameters[index].configuration {
-            return None;
-        }
-        owner.defaults.get(operator.1)?.get(index)?.as_ref()
+        let (_, default) =
+            self.operator_parameter_default(*operator, (*module, *declaration), slot, true)?;
+        Some(default)
     }
 }
 
@@ -1235,9 +1243,6 @@ impl Program {
     /// (TYPE-12) or one written `T?`, which has that of itself (UNIT-8).
     /// [`Program::inherited_default`] holds it to the type the call gives.
     pub(crate) fn operators_default(&self, callee: &Callee, slot: usize) -> Option<&DefaultExpr> {
-        if let Some(default) = self.inherited_configuration_default(callee, slot) {
-            return Some(default);
-        }
         let Callee::Candidate {
             operator,
             module,
@@ -1247,16 +1252,30 @@ impl Program {
         else {
             return None;
         };
+        let (_, default) =
+            self.operator_parameter_default(*operator, (*module, *declaration), slot, false)?;
+        Some(default)
+    }
+
+    /// GEN-6g, UNIT-8: the public slot and initializer actually inherited
+    /// by a candidate parameter. Cycle checking needs the declaring slot,
+    /// while specialization uses the expression written there.
+    pub(crate) fn operator_parameter_default(
+        &self,
+        operator: (usize, usize),
+        called: (usize, usize),
+        slot: usize,
+        configuration_only: bool,
+    ) -> Option<(usize, &DefaultExpr)> {
         let owner = self.modules.get(operator.0)?;
         let Detail::Callable(public) = owner.details.get(operator.1)? else {
             return None;
         };
-        let Detail::Callable(candidate) = self.modules.get(*module)?.details.get(*declaration)?
-        else {
+        let Detail::Callable(candidate) = self.modules.get(called.0)?.details.get(called.1)? else {
             return None;
         };
         let taken = candidate.parameters.get(slot)?;
-        if taken.configuration || taken.has_default || taken.var {
+        if taken.has_default || !taken.configuration && (configuration_only || taken.var) {
             return None;
         }
         let index = public
@@ -1264,7 +1283,7 @@ impl Program {
             .position(|index| index == Some(slot))?;
         let default = owner.defaults.get(operator.1)?.get(index)?.as_ref()?;
         let null = matches!(default.value.kind, ExprKind::Literal(Value::Null));
-        (!null || taken.ty == Type::Signal).then_some(default)
+        (taken.configuration || !null || taken.ty == Type::Signal).then_some((index, default))
     }
 
     /// GEN-6/10/17: inherited defaults use the public operator's packs,

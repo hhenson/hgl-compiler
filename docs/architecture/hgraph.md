@@ -14,7 +14,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | Part | Where | What it does |
 | --- | --- | --- |
 | Emitter | `crates/hgl_hgraph/src/emit.rs` and `emit/` by concern: `names`, `types`, `composites`, `values`, `expectations`, `statements`, `expressions`, `calls`, `nodes`, `graphs`, `sources`, `tests`, `apps`; `anonymous` (the function behind a checked static argument), `configuration` (a `const` parameter held as a node's configuration), `each` (composition passes lowering chose), `equality` (`==` by parts), `formatting` (core's format call), `lifecycle` (a run's bounds and `run_config`), `mapping` (`map` over split dictionaries and lists), `reasons` (the emitter's named refusals), `reduction` (the growing ordered reduction), `services` (adaptors, calls of services, and what a run opens for them), `channels` (calls of channels, and the native adaptors a run binds), `store` (the checks of the run's store keys); the temporal forms through the dispatch point, `forms` ("Temporal forms: what a construct lane reads" below), and its families `scalars`, `endpoints`, `nodes`, `sources`, `graphs`, `tests`, `windows`, `references`, `apps`, `scheduling`, `activity`, `lifting`, `control`, `nullables`, `structs`, `keyed`, `lists` | Writes each declaration, instance, named test and application's run statement as a piece: a prototype for the module's header, a definition for its unit, the functions it calls, and the first form in it not written |
-| Assembly | `crates/hgl_hgraph/src/assemble.rs` | Keeps the pieces the target can write and the generic instances they reach. Writes the module's declarations and types headers, its definition units and the runnable entry units. A mixed build separates test definitions into `test-mod-` units |
+| Assembly | `crates/hgl_hgraph/src/assemble.rs` | Keeps clear project pieces and the declarations and instances they reach. Writes the module's declarations and types headers, its definition units and the runnable entry units. A mixed build separates test definitions into `test-mod-` units |
 | Runtime library | `crates/hgl_hgraph/src/runtime.rs`, `build.rs` | Carries `runtime/hgraph` in `hgl`, and reads from its headers which of core's natives it defines |
 | Build driver | `crates/hgl_hgraph_driver` | Finds the toolchain, prepares it once, builds a program in a workspace kept between runs, runs the executables and reads their results |
 
@@ -100,6 +100,8 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | A window, of a scalar `rolling_window<i64, 3, 2>`, `rolling_window<i64, 3us, 1us>` (TYPE-11; core's END-9) | hgraph's `TSW<::hgraph::Int, 3, 2>`, `TSWDuration<::hgraph::Int, 3, 1>` (its bounds in microseconds), whose values leave it by age as hgraph has it; one of a nullable scalar other than `timezone?` and `zoned_time?` (which are declined), a nullable enum, a collection or a tuple the `TSW` of the C++ value held whole, `TSW<::std::optional<::hgraph::Float>, 3, 1>`, a null among its arrivals; a node's `return value` and `out = value` `arrival_.hold(value)`, its `eval` running its handlers in `::hglrt::WindowArrival::run`, which pushes the last value written once they have run, the cycle's one arrival (END-5; `forms::Family::evaluation`), and a source's `::hglrt::window_push(out_, value)`; a handler body reads its own window through `WindowArrival::observe`, which resolves forwarding and applies the staged arrival to a detached hgraph output, and asks `valid` of that arrival directly (TIME-7); its value read in a hook `::hglrt::window_value(view)`, which fails before it is all valid, or `window_value_checked` where a `result` is taken (`ExprKind::CheckedWindow`); `all_valid` `::hglrt::fn_all_valid`; `delta_value` plain or checked, and `removed_value`, read only into a `result`, `::hglrt::fn_removed_value_checked`; a lifted helper given its `list<V>` (`hgl_lower::wire::lifted`), and not called where it is valid and not all valid (FN-11, FN-12; `lifting`); a trace of one, and a source's payload, of its V (`forms::Family::payload`) |
 | A temporal struct, tuple and atomic struct (TYPE-9) | `hgraph::NativeTSB<S>`, through `hgraph::native_bundle<S>`, its nominal schema and members, which `structs` writes beside the aggregate where each field has a form there, and `hglrt::type_named` of it and its delta, whether or not it has that bundle, and an `hgraph::scalar_descriptor` where it has none; a `NominalTSB` of each field's own form where a field is optional; of a generic struct applied to an atomic, `Box<atomic<S>>`, and a struct that holds one, a `NominalTSB` of hgraph's `HeldNominalBundle` (its RFC 0046) of the struct, as hgraph has one form for the struct's own name and `Box<S>` has that (#2593); `UnNamedTSB<Field<"0", ...>, ...>`; `TS<S>`, an optional field at any depth among it, which hgraph maps to its `Optional` |
 | A whole abstract struct, `atomic<Shape>` (TYPE-3, TYPE-9) | `TS<Shape>` uses HGraph’s polymorphic nominal bundle. Ordinary and held schemas name the nearest representable parent on each inheritance path. Before wiring, the types header registers concrete leaves. The module header registers generic leaves inferred by `hgl_analyser::infer_struct_from_parent` after checking the substituted parent, pack bounds, sizes and requirements (GEN-10). The emitter follows substituted fields even under null. `hglrt::atomic_parent` uses the SDK’s `copy_value_from` between TS views and forwards invalidation (END-4). Collection, tuple and optional builders use `value_type_for_wiring` for nested fields. On an ordinary read the concrete schema selects the C++ constructor for the leaf. |
+| A plain abstract struct, `shape: Shape` (TIME-9a) | `NominalTSB<Shape, Field<...>...>` of the fields it declares: what a node reads and publishes, with no whole value. `return shape` passes on what the input published, `::hglrt::pass_on(out_, shape)`; a loop binds each child's own view, `::hglrt::child_entries(book)`; `len(book)` reads `::hglrt::structure(book)` |
+| The same in a graph (TIME-9a.1, EXPR-34) | `hgraph::Port` of that schema is a specialization (`<hglrt/given.h>`) that holds the connection given beside the declared view: `own()`, a source whose schemas are the structs' own, and `facts()`, what no schema says: the struct that a moving key selects, a connection that stands for none, the same of each child, and `parts()` of a dictionary or a growing list that the graph makes. A `GivenSource` is both, and is what a parent's type, a part and a branch are given. `erased()` is the declared view, so any node takes it as it takes another port. `graph_is` and `graph_cast` ask it, and `whole_port` wires its whole value for a lifted call. A selection that takes or gives one is `GivenBranches<S>`: it composes every branch, joins the structs they give, and then closes each on the one they share. A branch captures the source around for a connection it is given, and a part of one as it is read. `SelectedStruct` is the one join, `Shape::selected` of `hgl_lower`, and `IndexSource` carries lowering's decision on what a key or an index selects from. `held_back_port` tells a lifted call that a struct is incomplete, not invalid (FN-11) |
 | A read of one whole, a field read in a hook, `out.bid = value`, a field in a graph (TIME-1, TIME-7, EXPR-7) | `::hglrt::whole_value(quote)`, checked; the child's view `::hglrt::child<0>(quote)` read as its form reads; the child's publication; `::hglrt::field_port<0>(port)`, and for an atomic struct `::hglrt::atomic_field<0, S>(wiring_, port)` |
 | `all_valid`, a publication, `delta_value` of one (TIME-9, TYPE-16) | `::hglrt::fn_all_valid`, one level deep, an optional field aside; `::hglrt::publish(out_, value);` of a whole value or a delta; `::hglrt::fn_delta_value`, each field that published |
 | A temporal nullable scalar or enum (TYPE-14, TYPE-15) | `TS<Optional<T>>`; read `::hglrt::nullable_value(view)`, an optional, `::hglrt::nullable_payload` where a test has proved it holds a value; published `::hglrt::publish_nullable(out_, value);` |
@@ -114,7 +116,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | `x.tag`, `pair[1]`, `values[0]`, an admitted read of an optional child (TIME-9) | `::hglrt::admitted_value(child)`: null where the child is not valid, and `checked_whole` where its parent does not hold it; through an inferred `let` (ERR-14), `::hglrt::read_bound_child(::hglrt::admitted_result(child), where)`. A dictionary's own entry keeps `keyed_entry_value`, and one held by a `let` is marked by `Child::entry`, also where a helper captured it (FN-14), and keeps its check |
 | `pair[0]`, a child of a connection in a graph (TIME-9) | `::hglrt::element_port(pair, 0)` checks the position and calls `hgraph::tsl_element`. A growing list's reader follows the position as the list grows, shrinks or rebinds (TIME-1, TIME-10) |
 | A cell of a trace of one (TST-5, TST-9) | `::hglrt::testing::Cell<T>`, of a `Whole<T>` or of the delta |
-| Everything else | Reported: `the hgraph target does not write ... yet`: a window of a nullable composite, or a struct field that holds a window of a nullable, a collection or a tuple; a generic or an abstract struct as one, a child of a list of structs or tuples named in a hook, a struct or a tuple with a part that is no scalar, enum, nullable, list, struct or tuple, a nullable list, set or dictionary; a set's element or a dictionary's key that is a set, a dictionary, a fixed list or a nullable, or a tuple or list of one; a nullable put in the run's store (hgl_spec issue 165); `all_valid` of a set, a change of an input's activity in `stop`; a `for` over a connection of a set, a `return` under a branch selected at runtime in a loop over ordinary values or a range with unresolved bounds |
+| Everything else | Reported: `the hgraph target does not write ... yet`: a window of a nullable composite, or a struct field that holds a window of a nullable, a collection or a tuple; a child of a plain abstract struct crossing into a graph composed as it is selected (#4055), a child of a list of structs or tuples named in a hook, a struct or a tuple with a part that is no scalar, enum, nullable, list, struct or tuple, a nullable list, set or dictionary; a set's element or a dictionary's key that is a set, a dictionary, a fixed list or a nullable, or a tuple or list of one; a nullable put in the run's store (hgl_spec issue 165); `all_valid` of a set, a change of an input's activity in `stop`; a `for` over a connection of a set, a `return` under a branch selected at runtime in a loop over ordinary values or a range with unresolved bounds |
 
 Where the driver gives the program's files' names (`hgl_hgraph::transpile`,
 its `file_name`), each statement written outside a test, a constant's
@@ -520,6 +522,7 @@ toolchain, workspace, and processes for native builds and runs.
 | `CXX` | The compiler, of the platform's family: GCC 15 or later on Linux, Apple clang 21 or later on macOS. Otherwise, on Linux, the first of `g++-17`, `g++-16`, `g++-15`, `g++` on the `PATH` that is GCC 15 or later, and on macOS `clang++`. A compiler is known by the macros it defines (`-dM -E`), not by its name |
 | `HGL_CPP_FLAGS` | Flags added to every compile and link, the runtime library's too: `-O2`, `-g`, the sanitizers |
 | `HGL_NATIVE_CACHE` | Where builds are kept; otherwise `hgl/native` in the user's cache directory |
+| `HGL_NATIVE_LIBRARIES` | A directory of ready-made runtime libraries, shared by caches; nothing is kept there where it is not set |
 | `CMAKE_BUILD_PARALLEL_LEVEL` | How many jobs a build, and the executables run, take at once, where [`--jobs`](cli.md#build-jobs) does not say |
 
 Every SDK resolved for `build`, `test` or `run` (named by
@@ -644,6 +647,26 @@ header and checks for both `hgl_pch.h` and its compiled form on reuse
 it skips that step and requires an explicit `null` header in the description.
 The toolchain key is part of the program stamp, so switching modes also
 updates the workspace's Ninja commands.
+
+The toolchain's hash holds the paths of the SDK, its dependencies and the
+compiler, so a cache made with those in another directory is not found.
+`HGL_NATIVE_LIBRARIES` names a directory where the installed `libhglrt` is
+also kept, in `KEY/runtime`, under a digest of contents alone
+(`crates/hgl_hgraph_driver/src/hgraph/sdk/library.rs`): the runtime
+library's sources but for its tests, the SDK's and the dependencies' headers,
+libraries and CMake packages, the compiler's contents, version, banner and
+environment, the flags, the platform and the kind of build. A new toolchain
+takes a copy, checked against `KEY/digest`. When the key is new it compiles
+the library and leaves it there, by a rename, so that runs share the
+directory with no lock. Two runs that meet the same new key both compile it.
+A directory that may only be read is used as it is. `hgl` removes no entry.
+
+The description and the precompiled header are made for each toolchain,
+since both name the headers by absolute paths. A kept library has no run
+paths. The programs that link it get those of the runtime library, the SDK
+and the dependencies. Its debug information names the sources where they
+were compiled. A test of how the library is made unsets the variable.
+
 What differs between the two families is said in one place, `Family` in
 `crates/hgl_hgraph_driver/src/hgraph/sdk.rs`. On Linux, links add
 `-Wl,--disable-new-dtags`, so that the SDK's libraries find their
@@ -696,6 +719,39 @@ tests. `--format json` reports a versioned object with `workspace`, `target`,
 `units`, `applications`, `tests` and `reused`. A module unit uses its HGL
 path in `units`, such as `p21.a`. A separate test unit uses `test:p21.a`.
 The path repeats for each unit of that kind.
+
+After checking all pieces, the assembler starts with every clear project
+declaration, application, included test and explicit instance (GEN-8).
+It follows calls and type references into compiler-supplied Core (UNIT-11)
+and local and fetched dependencies (LIB-10 to LIB-12). Building a library
+or Core from its own sources keeps its ordinary declarations. A file with
+only type definitions needs no object. A dependency with no reachable
+pieces needs no module files.
+
+The registration audit covered generated namespace initializers, registry
+calls in the runtime and provider link inputs (#4149).
+
+- Operator selection records the chosen implementation in value calls,
+  structural equality and graph wiring (OPS-2, GEN-4). The collection
+  conversion test follows these calls across Core parts through `join`.
+- Node hooks and state descriptors live in the node definition (TIME-5).
+  The library pricing test checks a helper used only in a handler.
+- A silent parent can need a leaf without calling its constructor (TYPE-3).
+  The consuming module includes the leaf's types header even when the
+  parent is reached through fields in other modules or parts. Test-only
+  descendants contribute dependencies after the production inventory
+  is fixed (TST-2). The nullable parent test and `whole_forms` cover
+  concrete and generic registrations.
+- An enum may occur only as an inferred template argument (GEN-13).
+  Both function and struct applications record the enumerator's owner.
+- The bytes descriptor calls `register_stored_bytes` in the runtime.
+  `bytes_tests.cpp` round-trips a checkpoint and a window. The SDK octets
+  test exercises the store, hooks and provider together.
+- Provider checks and direct native calls have their own link inputs
+  (NATIVE-7). The provider test links `trim` without a generated library unit.
+
+The Rust writer in `hgl_rust/src/program.rs` already follows transitive
+uses into Core. It still writes all clear functions in other libraries.
 
 The assembler groups pieces by declaring file (UNIT-1, GEN-2) and shares
 the module header. A single file or the unnamed file keeps the module
@@ -756,7 +812,8 @@ run `hgl test spec/hgl_core/tests/core_conformance --target hgraph -j8
   Both application runs reused the build.
 
 The driver estimates repeated parsing from the generated bytes in the
-plan. It precompiles Core when the extra copies of its declarations
+plan after pruning. With no Core reader there is no workspace PCH.
+It precompiles Core when the extra copies of its declarations
 (one per planned reader after the first) exceed the combined size of
 Core, the readers' sources and their module headers, each counted once.
 Programs with native providers retain their include order. Clang chains
@@ -766,6 +823,21 @@ declarations (including generic instances, GEN-2) and transitive type
 headers, so an unchanged header survives body edits.
 The PCH is a verified workspace artifact. Compiler dumps beside it use
 the same digest tracking as object side files. `--no-pch` disables both levels.
+
+For the isolated node in `an_isolated_node_needs_no_core` (#4149),
+the plan has one module object and zero Core readers. With up to two
+readers the repeated bytes cannot exceed the distinct bytes, since the
+distinct total includes the header itself.
+
+To measure the workspace PCH separately, keep the runtime PCH warm and
+use fresh workspaces for the node, `examples/pricing` and the gate's
+`crates/hgl_cli/tests/hgraph/fixtures/temporal`. Replay the same Ninja
+object targets with the generated PCH and with its implicit dependency
+and per-unit `pch` override removed. Include building the workspace PCH
+in the first timing. Where no Core header exists there is no second
+variant. Compare user plus system CPU time including child processes.
+Ninja's log gives elapsed time per edge. Count compiled objects separately
+from PCH and link steps, including across the full SDK gate.
 
 `hgl build --compile-commands` writes `compile_commands.json` in the
 workspace using `ninja -t compdb` for its module, entry and provider rules.
@@ -808,7 +880,12 @@ replacements. Provider scans skip the selected toolchain's cache entry during
 preparation and recovery. Other entries need a local cache marker or a valid
 local description. In workspaces, generated C++ sources and provider digests
 need their compiler header, and compiled or linked outputs need a matching
-stamp digest. The output preflight protects scanned provider inputs alongside
+stamp digest. The fixed Core precompilation wrapper can also be identified
+by its path and original content digest in either workspace stamp. Partial
+builds and builds without precompilation retain this record separately from
+the export inventory while the wrapper remains a regular file.
+Editing it forces regeneration on export, even when a provider link reaches
+the workspace. The output preflight protects scanned provider inputs alongside
 discovered HGL sources.
 Tests can add generic instances to shared headers (GEN-2, TST-2).
 Keep the first inventory at the workspace root and the other under
@@ -904,8 +981,9 @@ and a run in real time stopped by an interrupt of `hgl` alone. Run the SDK
 suite with `scripts/check-hgraph-sdk.sh 16 8` to share up to 16 native build
 jobs among eight concurrent cases. A case that builds the runtime library itself
 keeps to its share: one compile for each processor takes up to 26 GB. Pass `--gate` after the two counts
-to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt` or
-`--full` to run all SDK tests. By default the script selects the gate
+to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt`,
+`--integration` to run the names in the adjacent `integration.txt` one case
+at a time, or `--full` to run all SDK tests. By default the script selects the gate
 for plain builds and the full suite for sanitizer builds.
 
 Each suite in `crates/hgl_cli/tests/hgraph/fixtures.rs` runs one folder
@@ -960,7 +1038,8 @@ has still to correct is listed under `[differences]`, by core's issue, and
 can fail only by its trace. Any other assertion or source
 failure, a host that did not run a case, a new gap, or a listed case
 that passes, is rejected or disappears fails the check. `--write-list`
-writes the list from a run in place of checking it; read the difference
+rewrites unsupported executable entries only after every suite accounts for
+its full inventory and all other checks pass. Read the difference
 before it is committed. `--record DIR` keeps what each run of a test published,
 a file for each root ([the record of a run](runner.md#the-record-of-a-run)). `CoreTarget`
 (`crates/hgl_build_tool/src/core_target.rs`) gives each target’s word and
@@ -1103,7 +1182,7 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `control.h` | What a branch of an `if` or a `switch` over a connection wires where the language gives it nothing: `never`, a connection that never ticks, the branch of no `else`; `unmatched`, the branch of no `default`, which fails with `switch.unmatched` and the selector's value as it is selected; `selected_child_result`, a forwarding node that gives a deferred child's pass-through or forwarding result a child-owned terminal; `selected_result`, `selected_results` and `branch_result`, the held result a reader outside gets once as a branch is selected, and a part of an inner one a branch gives (`src/control.cpp`) | CTRL-3, CTRL-6, CTRL-13, EXPR-7, FN-9 |
 | `service_ids.h` | `requestor_id` and `request_id`, with their name, hash, text and `convert<str>`: types that any declaration may name, so `hglrt.h` includes this header | CSVC-6, CSVC-14, CSVC-23 |
 | `services.h` | The services an adaptor of HGL serves (#1999), on ordinary nodes and without hgraph's service runtime: `services::Composing`, the run's set of instances, which `services::deferred_composer` gives a child composed later; `open_feed`, `open_subscribe`, `open_request`, `open_publish`, told what crosses a feedback; `serve_feed`, `serve_subscribe`, `serve_request`; a call, `feed`, `subscribe`, `request`, `publish`, and `Feed`, `Subscribe`, `Request`, `Publish`, the same as what generated code calls a graph with; `holds`, which names the outermost child that holds a client, `holding`, which does so for the child that gives a port, and `Sink` with `holding_sink`, for a child with no result; `close`, which ranks an instance's nodes against its clients. A client in a child shares the run's object of the instance and gives the child no input or result. Only units that use a service include the header | SVC-3 to SVC-9, SVC-22 to SVC-24, SVC-50 to SVC-53, SVC-55, CSVC-5 to CSVC-7, CSVC-14 to CSVC-17, CSVC-23 to CSVC-27, CSVC-29, CSVC-32, CSVC-35, CSVC-36, CSVC-43 to CSVC-47 |
-| `service_channels.h` | The channels an adaptor of HGL serves, on ordinary nodes: `open_channel`, `serve_channel` and `set_status` for the end that serves, and `Channel` and `send_beside`, which `channel_calls.h` calls, for the end that calls. Under `conflate` an instance of a scalar or an atomic holds the last arrival of the earlier cycles and that of this one, as `receives` says the form of each call before the run. The deltas of a structured result are kept until the call takes them, so an instance whose call is long not selected holds them all | SVC-12 to SVC-19, SVC-25, SVC-32 to SVC-36, SVC-40, SVC-47, SVC-49 |
+| `service_channels.h` | The channels an adaptor of HGL serves, on ordinary nodes: `open_channel`, `serve_channel` and `set_status` for the end that serves, and `Channel` and `send_beside`, which `channel_calls.h` calls, for the end that calls. Under `conflate` an instance holds the arrivals of the earlier cycles as one and that of this cycle beside it, as `receives` says the form of each call before the run. Of a scalar or an atomic the one is the last. The deltas of a structured result merge as they arrive (`Merging`, `arrivals.h`), so what is held grows with the parts they name and not with their number, but for a delta that merges with no other | SVC-12 to SVC-19, SVC-25, SVC-32 to SVC-36, SVC-40, SVC-47, SVC-49 |
 | `list_endpoints.h` | The temporal form of a list: what it holds whole (`schema_value`), how it is read whole (`whole`), published (`publisher`, `publish`), and read as its delta and its `all_valid` (`endpoint_read`), each element through its own form's; a child of one (`Child`, `child`) and the port of an element (`element_port` through `hgraph::tsl_element`). A tuple's form is `structs.h`'s. A native fixed `TSL` of size zero has no child to tick it. Its publisher marks an empty delta when the list is invalid, and clears a position that a growing list drops and gives again in one cycle (`resized`). Bundle fields keep the same extent in `list_value<E, N>`. Growing lists and duration windows use `list_value<E>` | TYPE-9, TYPE-10, TYPE-16, TIME-1, TIME-7, TIME-9, END-3, END-7, END-8, ERR-14, TST-5 |
 | `sources.h` | `constant`, a node that publishes a value once at the start, each a node of its own (hgraph would intern two whose values are equal under `==`, `0.0` and `-0.0` among them); `resume`, which drives a source's body under the timing of `yield` | FN-3, SOURCE-1 to SOURCE-4 |
 | `references.h` | `designation`, what a `REF` input designates now, or the empty reference: what a `ref` result is given; `designated`, a connection as a `REF` input is given it, one made of separate connections as a reference present from the start; `designated_position`, an index of a fixed list a `ref` result designates, checked, and `designation_of`, the position it names; `select_entry`, a dictionary's entry a key selects in a graph, designated, a key with parts read whole and selecting none until each has a value; `publish_element`, a position of a growing list, designated, and `select_element`, the child of a growing list an index names, counted from the current end where it is below zero, designated, for a graph and for a `ref` result; `ReferenceChild`, a child of a reference, whose endpoint operations observe the reference | FN-16, TIME-10, END-10, EXPR-3, EXPR-7, EXPR-9, EXPR-15 |

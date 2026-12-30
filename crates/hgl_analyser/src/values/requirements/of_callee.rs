@@ -1,5 +1,6 @@
-//! GEN-7c, conditions 5 and 6: the conjuncts of a callee's `requires`
-//! that a generic body leaves to field passes or operator selection.
+//! GEN-7c, conditions 5 and 6, and GEN-7g: the conjuncts of a callee's
+//! `requires` that a generic body leaves to field passes, to operator
+//! selection, or to the type a selected candidate gives.
 
 use super::{
     LawAnswer, TrialFacts, arguments_by_slot, conjoined_terms, named_operator, open_parameters,
@@ -9,7 +10,9 @@ use crate::body::{Site, terms::Predicate};
 use crate::hir;
 use crate::program::Program;
 use crate::program_tables::Entry;
-use crate::types::{Argument, Type};
+use crate::type_facts::contains_query;
+use crate::types::{Argument, ConstantValue, Type};
+use crate::values::InstanceQueries;
 use crate::values::operands::SourceOperands;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -75,7 +78,7 @@ fn conjuncts_reading(
 pub(super) fn conjuncts_of_spreads(
     program: &Program,
     callee: (usize, usize),
-    arguments: &[Argument],
+    arguments: (&[Argument], &[hir::TypePackArgument]),
 ) -> Vec<SourceUse> {
     let open = open_parameters(program, callee, arguments);
     if !open.contains(&true) {
@@ -115,6 +118,41 @@ impl Typer<'_> {
         })
     }
 
+    /// GEN-7g, TYPE-18: the conjuncts of the `requires` of `callee` that
+    /// read a parameter given a `type(...)` of the body whose operand holds
+    /// the result of a candidate each instance selects. The type is the
+    /// instance's, so its reading of the body judges them, and the body
+    /// proves the rest (GEN-7c). A query whose type the declaration knows is
+    /// a type by now, and one written outside the body is no use the body
+    /// makes of a result: neither is left.
+    pub(super) fn conjuncts_of_selected_types(
+        &self,
+        callee: (usize, usize),
+        (generics, packs): (&[Argument], &[hir::TypePackArgument]),
+    ) -> Vec<SourceUse> {
+        // An instance has every type its body is judged with.
+        if !self.env.instance().is_empty() {
+            return Vec::new();
+        }
+        let program = self.env.program;
+        let owner = self.env.declaration.typing_owner();
+        let selected = |value: &ConstantValue| {
+            contains_query(value, &|query| {
+                matches!(query, ConstantValue::InstanceTypeQuery { at, .. }
+                    if program.queries_in_body(owner, *at))
+            })
+        };
+        let holds = |ty: &Type| ty.any_part(&|_| false, &|constant| selected(&constant.value));
+        let (generics, packs) = &arguments_by_slot(program, callee, (generics, packs));
+        conjuncts_reading(program, callee, |index| match generics.get(index) {
+            Some(Argument::Constant(constant)) if selected(&constant.value) => true,
+            Some(Argument::Type(ty)) if holds(ty) => true,
+            _ => packs
+                .iter()
+                .any(|pack| pack.parameter == index && pack.types_with_prefix().any(holds)),
+        })
+    }
+
     /// GEN-7c, condition 6: the conjuncts of the `requires` of `callee` that
     /// hold a named operator requirement and name what the body's generic
     /// parameters decide, with `generics` and `type_packs` given. A conjunct
@@ -125,7 +163,7 @@ impl Typer<'_> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
     ) -> Vec<SourceUse> {
         let program = self.env.program;
-        let own: Vec<Location> = self.env.generic_locations();
+        let own = self.stated_for();
         let (generics, type_packs) = &arguments_by_slot(program, callee, (generics, type_packs));
         let Some((parameters, _)) = required(program, callee) else {
             return Vec::new();

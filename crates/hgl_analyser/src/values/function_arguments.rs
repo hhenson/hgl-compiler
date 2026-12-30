@@ -6,7 +6,7 @@ use super::callback_evidence::{
     CallbackInputs, MemberReading, ReadingFailure, ReflectedResultEvidence, select_readings,
 };
 use super::fit::{
-    function_type, lifted_template, matches_template, missing_callback_configuration, open,
+    function_type, lifted_template, matches_template, missing_callback_configuration, no_context,
     operator_callback_type, plain_parameter, takes_input_count, whole,
 };
 use super::modes::Modes;
@@ -704,6 +704,14 @@ impl<'a> Typer<'a> {
             } else {
                 (Vec::new(), Vec::new())
             };
+            // FN-17, GEN-8: the reference may already have filled an
+            // omitted public slot before the candidate received it.
+            let mut operator_defaulted = chosen.operator_defaulted().into_vec();
+            if let Some(reference) = explicit {
+                operator_defaulted.extend(reference.defaulted);
+                operator_defaulted.sort_unstable();
+                operator_defaulted.dedup();
+            }
             let callee = Callee::Candidate {
                 operator: (operator.module, operator.declaration),
                 operator_generics,
@@ -711,6 +719,7 @@ impl<'a> Typer<'a> {
                 module,
                 declaration,
                 defaulted: chosen.defaulted().to_vec(),
+                operator_defaulted: operator_defaulted.into_boxed_slice(),
                 generics: chosen.generics,
                 type_packs: chosen.type_packs,
                 requirements,
@@ -781,11 +790,12 @@ impl<'a> Typer<'a> {
             // FN-17: use the reference's known fixed input types to
             // select the callback. The dependent call binds its own
             // argument types separately (MAP-2 gives a list to a
-            // scalar callback input).
+            // scalar callback input). A public `any` supplies no payload
+            // context, so keep the forwarded argument's type (TYPE-8).
             for argument in given.iter_mut() {
                 if let Some(index) = argument.key.public_parameter(public) {
                     let input = request.parameters[index].ty();
-                    if !input.any_part(&open, &|_| false) {
+                    if !input.any_part(&no_context, &|_| false) {
                         argument.value.ty = input.clone();
                     }
                 }
@@ -1527,6 +1537,14 @@ impl<'a> Typer<'a> {
             lifted: false,
         };
         self.finished_call(&mut kind, false, checked);
+        // MESH-9, FN-19: these captures have no written argument sites.
+        // Put them in argument slots before pack expansion remaps locals.
+        if let ExprKind::Call {
+            callee, arguments, ..
+        } = &mut kind
+        {
+            arguments.extend(callee.take_service_options(&signature));
+        }
         (kind, result)
     }
 

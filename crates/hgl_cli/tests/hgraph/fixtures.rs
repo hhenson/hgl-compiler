@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::common::cases::{Suite, check_results};
+use super::cases::{Suite, check_results};
 use super::{argument, hgl_in, sdk_named, text};
 
 /// TST-12 to TST-15, TST-17: account for every parsed case, even one
@@ -85,6 +85,7 @@ suite!(map_children, "map_children");
 suite!(outputs, "outputs");
 suite!(selection, "selection");
 suite!(services, "services");
+suite!(struct_connections, "struct_connections");
 suite!(validity, "validity");
 
 suite!(full_branches, "full/branches");

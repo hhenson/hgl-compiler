@@ -55,7 +55,20 @@ use crate::{
 /// [`Module::decisions`] and their forms by term, and adding to
 /// [`Module::prelude_names`].
 pub fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
+    resolve_except(program, store, diagnostics, None);
+}
+
+/// Resolve all modules except the one with an installed core scope.
+pub fn resolve_except(
+    program: &mut Program,
+    store: &BodyStore,
+    diagnostics: &mut Diagnostics,
+    resolved: Option<usize>,
+) {
     for index in 0..program.modules.len() {
+        if Some(index) == resolved {
+            continue;
+        }
         // A module is made from at least one file.
         let Some(first) = program.modules[index].files.first() else {
             continue;
@@ -548,7 +561,9 @@ struct Resolver<'a> {
     /// before its run statement, and an integration test.
     configures: bool,
     frames: Vec<Frame>,
-    /// The names a default being resolved may not read (UNIT-7).
+    /// The names a default being resolved may not read (UNIT-7). A new map
+    /// for each declaration that has defaults: `clear` would keep the room of
+    /// the largest one, and go over all of it each time.
     hidden: HashMap<&'a str, Hidden>,
     /// The names no binding of the adaptor being resolved takes: each
     /// interface its `serves` writes alone, each channel its body calls by
@@ -1055,7 +1070,7 @@ impl<'a> Resolver<'a> {
         self.in_test = in_test;
         self.test_owner = None;
         self.frames.clear();
-        self.hidden.clear();
+        self.hidden = HashMap::new();
     }
 
     fn module(&mut self) {
@@ -1095,7 +1110,16 @@ impl<'a> Resolver<'a> {
         let configuration = if let Some(first) = module.store.first() {
             self.enter(first.file, first.owner, false);
             self.configures = true;
-            self.frames.push(Frame::default());
+            // UNIT-10, UNIT-14: the separate statement owners share one
+            // block, including the locations of its later injections.
+            let mut frame = Frame::default();
+            for statement in &module.store {
+                self.owner = Some(statement.owner);
+                for &(_, root) in &store.owner(statement.owner).roots {
+                    self.declared_step(root, &mut frame);
+                }
+            }
+            self.frames.push(frame);
             for statement in &module.store {
                 self.owner = Some(statement.owner);
                 self.roots(Within::default());
@@ -1224,12 +1248,14 @@ impl<'a> Resolver<'a> {
         }
         // UNIT-7: a default is resolved "excluding the callable's formal
         // arguments".
-        for name in parameters
-            .iter()
-            .filter_map(|parameter| parameter.parameter_name())
-        {
-            let at = self.at(name);
-            self.hide(&name.text, at, "a parameter of the same declaration");
+        if !defaults.is_empty() {
+            for name in parameters
+                .iter()
+                .filter_map(|parameter| parameter.parameter_name())
+            {
+                let at = self.at(name);
+                self.hide(&name.text, at, "a parameter of the same declaration");
+            }
         }
         for &default in &defaults {
             // A generic parameter's default is inside its parameter.
@@ -1243,7 +1269,7 @@ impl<'a> Resolver<'a> {
             };
             self.walk(default, Parent::Other, within);
         }
-        self.hidden.clear();
+        self.hidden = HashMap::new();
         for parameter in &parameters {
             if let Some(name) = parameter.parameter_name() {
                 // FN-14, FN-15: a `var` parameter names a mutable place.
@@ -1455,7 +1481,7 @@ impl<'a> Resolver<'a> {
             };
             self.walk(default, Parent::Other, within);
         }
-        self.hidden.clear();
+        self.hidden = HashMap::new();
         self.frames.pop();
     }
 
@@ -1473,7 +1499,8 @@ impl<'a> Resolver<'a> {
     /// followed too.
     ///
     /// The field that is hidden for a name is the first in the struct's
-    /// line ([`StructLines`]), which the structs under one parent share.
+    /// line ([`StructLines`]): its bases in order, each with what is above
+    /// it before the next. The structs under one parent share that line.
     fn hide_inherited_fields(&mut self, declaration: usize) {
         // Taken out while the closure below has the rest of the resolver.
         let mut lines = std::mem::take(&mut self.struct_lines);
@@ -2367,44 +2394,49 @@ impl<'a> Resolver<'a> {
             return;
         };
         for &step in steps.iter().chain(tail) {
-            let names: Vec<&TokenSite> = match body.term(statement(body, step).term) {
-                Term::Bind { binder, .. }
-                    if matches!(
-                        binder.policy,
-                        Policy::Let | Policy::Var | Policy::State | Policy::Cache
-                    ) =>
-                {
-                    binder
-                        .name
-                        .iter()
-                        .filter(|name| name.is_identifier())
-                        .collect()
-                }
-                Term::Apply {
-                    head: Head::Primitive(Primitive::Capability),
-                    inputs,
-                } => inputs
+            self.declared_step(step, frame);
+        }
+    }
+
+    fn declared_step(&self, step: Use, frame: &mut Frame) {
+        let body = self.body();
+        let names: Vec<&TokenSite> = match body.term(statement(body, step).term) {
+            Term::Bind { binder, .. }
+                if matches!(
+                    binder.policy,
+                    Policy::Let | Policy::Var | Policy::State | Policy::Cache
+                ) =>
+            {
+                binder
+                    .name
                     .iter()
-                    .filter_map(|input| match body.term(input.value.term) {
-                        Term::Bind { binder, .. } => binder.name.as_ref(),
-                        _ => None,
-                    })
-                    .collect(),
-                Term::Select {
-                    subject: Some(_),
-                    arms,
-                } => {
-                    for arm in arms {
-                        self.declared_later(arm.body, frame);
-                    }
-                    Vec::new()
-                }
-                _ => Vec::new(),
-            };
-            for name in names {
-                let at = self.at(name);
-                frame.later.entry(name.text.to_string()).or_insert(at);
+                    .filter(|name| name.is_identifier())
+                    .collect()
             }
+            Term::Apply {
+                head: Head::Primitive(Primitive::Capability),
+                inputs,
+            } => inputs
+                .iter()
+                .filter_map(|input| match body.term(input.value.term) {
+                    Term::Bind { binder, .. } => binder.name.as_ref(),
+                    _ => None,
+                })
+                .collect(),
+            Term::Select {
+                subject: Some(_),
+                arms,
+            } => {
+                for arm in arms {
+                    self.declared_later(arm.body, frame);
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        for name in names {
+            let at = self.at(name);
+            frame.later.entry(name.text.to_string()).or_insert(at);
         }
     }
 
@@ -2570,9 +2602,8 @@ impl<'a> Resolver<'a> {
             self.walk(result, Parent::Other, within);
         }
         for parameter in params {
-            let store = self.store;
-            let origin = store.owner(self.owner()).origin(parameter.at);
-            if let Some(name) = origin_identifiers(origin).next() {
+            // FN-7: what recovery skipped between parameters names none.
+            if let Some(name) = parameter.parameter_name() {
                 self.bind(parameter.at, name, LocalKind::Parameter);
             }
         }

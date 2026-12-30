@@ -1,5 +1,6 @@
 //! The build command and the application and debugger paths that use it.
 
+use hgl_driver::outln;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -11,6 +12,7 @@ use hgl_analyser::Program;
 use hgl_analyser::denied::Denied;
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_driver::cases::Action;
+use hgl_driver::report::Warnings;
 use hgl_driver::tree::{SourcePath, SourceTrees};
 use hgl_hgraph::provider::ProviderFiles;
 use hgl_runner::Selection;
@@ -226,9 +228,7 @@ impl<'a> BuildRequest<'a> {
                 } else {
                     Request::Build(self.tests)
                 };
-                if (!self.compile_commands || session.workspace.manifest().is_file())
-                    && let Some(built) = session.reused(&key, request)
-                {
+                if let Some(built) = session.reused(&key, request, self.compile_commands) {
                     return Ok(BuildStart::Hit(session, built));
                 }
                 if let Some(reason) = session.workspace.production_error {
@@ -249,6 +249,7 @@ impl<'a> BuildRequest<'a> {
     fn build(&self, interrupt: &Interrupt) -> Result<(BuildSession, BuiltProgram), ExitCode> {
         let (inputs, session) = match self.start(None, interrupt, None)? {
             BuildStart::Hit(session, built) => {
+                built.program.warnings.show()?;
                 interrupt.finish().map_err(build_error)?;
                 return Ok((session, built));
             }
@@ -324,6 +325,8 @@ impl<'a> BuildRequest<'a> {
                 failure,
             );
         }
+        let warnings = Warnings::new(&checked.sources, &checked.diagnostics);
+        warnings.show()?;
         let written = self.lower(
             &checked.program,
             &checked.sources,
@@ -334,7 +337,7 @@ impl<'a> BuildRequest<'a> {
                 .as_deref()
                 .filter(|_| self.running && !self.debug),
         );
-        let program = plan::Program::new(&written.output, None, &checked.sources);
+        let program = plan::Program::new(&written.output, None, &checked.sources, warnings);
         Ok((written, program, checked.chosen))
     }
 
@@ -361,8 +364,11 @@ impl<'a> BuildRequest<'a> {
                 matches!(failure, TestFailure::Summary),
             ));
         };
+        let warnings = Warnings::new(&sources, &checked.report.surviving);
+        warnings.show()?;
         let written = self.lower(&program, &sources, trees, original_source, None);
-        let program = plan::Program::new(&written.output, Some(&checked.report), &sources);
+        let program =
+            plan::Program::new(&written.output, Some(&checked.report), &sources, warnings);
         let chosen = self
             .replacements
             .application
@@ -413,21 +419,22 @@ impl<'a> BuildRequest<'a> {
             hgl_hgraph::RETURNING_PASSES,
             &mut unwritten,
         );
-        let mut output = if let Some(path) = application {
-            hgl_hgraph::transpile_entries(
-                &lowered,
-                &position,
-                kept,
-                hgl_hgraph::Entries::Application(path),
-                &mut unwritten,
-            )
-        } else if !self.tests {
-            hgl_hgraph::transpile_production(&lowered, &position, self.debug, kept, &mut unwritten)
-        } else if self.debug {
-            hgl_hgraph::transpile_for_debugger(&lowered, &position, kept, &mut unwritten)
+        let entries = if let Some(path) = application {
+            hgl_hgraph::Entries::Application(path)
+        } else if self.tests {
+            hgl_hgraph::Entries::All
         } else {
-            hgl_hgraph::transpile_with_positions(&lowered, &position, kept, &mut unwritten)
+            hgl_hgraph::Entries::Production
         };
+        let mut output = hgl_hgraph::transpile_project(
+            &lowered,
+            &position,
+            kept,
+            entries,
+            self.debug,
+            &|at| super::library_source(trees, at),
+            &mut unwritten,
+        );
         if self.debug {
             output
                 .files
@@ -489,12 +496,12 @@ fn runnable_application<'a>(
         // RUN-2: a run that fails admission is the program's fault.
         if application.rejected {
             if !debug {
-                println!("not run: the run of {path} fails admission");
+                outln!("not run: the run of {path} fails admission");
             }
             return Err(ExitCode::from(EXIT_REJECTED));
         }
         if !debug {
-            println!(
+            outln!(
                 "not run: the {} target does not write all that {path} needs yet",
                 hgl_hgraph::TARGET
             );
@@ -537,7 +544,7 @@ pub(super) fn run(arguments: &RunArgs) -> ExitCode {
         return match legacy_debug(&request, directory) {
             Ok(launch) => {
                 hgl_driver::progress::end();
-                println!("{launch}");
+                outln!("{launch}");
                 ExitCode::SUCCESS
             }
             Err(status) => status,
@@ -672,7 +679,7 @@ pub(super) fn build(arguments: &BuildArgs, clean: bool) -> ExitCode {
     match arguments.format {
         BuildFormat::Text => {
             let action = if built.reused { "reused" } else { "built" };
-            println!(
+            outln!(
                 "{action} {}, {} and {} on {} in {}",
                 count(built.program.units.len(), "unit"),
                 count(
@@ -691,7 +698,7 @@ pub(super) fn build(arguments: &BuildArgs, clean: bool) -> ExitCode {
         }
         BuildFormat::Json => {
             match build_description(&session, &built, arguments, compile_commands.as_deref()) {
-                Ok(description) => println!("{description}"),
+                Ok(description) => outln!("{description}"),
                 Err(reason) => return build_error(reason),
             }
         }
@@ -785,14 +792,14 @@ fn ran(path: &str, name: &str, ran: RanApplication) -> ExitCode {
             match output {
                 Some(published) => {
                     for (at, value) in &published {
-                        println!("{at}  {value}");
+                        outln!("{at}  {value}");
                     }
-                    println!(
+                    outln!(
                         "ran {path} on {name}{how}: {}",
                         count(published.len(), "publication")
                     );
                 }
-                None => println!("ran {path} on {name}{how}: its entry has no result"),
+                None => outln!("ran {path} on {name}{how}: its entry has no result"),
             }
             ExitCode::SUCCESS
         }

@@ -729,3 +729,111 @@ fn duplicate_file_errors_report_once_in_the_rejection_owner() {
         ]
     );
 }
+
+/// TST-3, UNIT-14: an application has no `assert`, in the arguments of a
+/// store call or of its run statement.
+#[test]
+fn an_application_asserts_nothing() {
+    let application = |assertion: &str| {
+        format!(
+            "application app\n\nfn quote(const lots: i64) -> i64 => lots\n\n\
+             inject global_state\nput(global_state, \"lots\", if true {{\n{assertion}    1\n}} \
+             else {{ 2 }})\nrun quote(lots: if true {{\n{assertion}    1\n}} else {{ 2 }})\n"
+        )
+    };
+    for (assertion, expected) in [
+        (
+            "    assert false\n",
+            &[
+                "app.hgl:7:5 phase/assert.position TST-3",
+                "app.hgl:11:5 phase/assert.position TST-3",
+            ][..],
+        ),
+        ("", &[]),
+    ] {
+        let checked = check(&[("app.hgl", &application(assertion))]);
+        assert_eq!(checked.summary(), expected, "{}", checked.report);
+    }
+}
+
+/// RUN-1, FN-1: "A parameter that takes a function is neither temporal nor
+/// `const`", so an entry may have one, given a named or an anonymous
+/// function. One with a temporal parameter beside it is no entry, and
+/// FN-17a holds what the function given may be.
+#[test]
+fn an_entry_may_take_a_function() {
+    let source = concat!(
+        "application app\n",
+        "fn paced(g: const fn(i64) -> i64, const n: i64) -> i64 {\n",
+        "    for i in [1] { yield 1s: g(n) }\n",
+        "}\n",
+        "const fn square(n: i64) -> i64 => n * n\n",
+        "fn doubled(x: i64) -> i64 { when { return x + x } }\n",
+        "fn chosen(g: fn(i64) -> i64, const n: i64) -> i64 => g(paced(square, n))\n",
+        "fn mixed(g: fn(i64) -> i64, n: i64) -> i64 => g(n)\n",
+    );
+    for (call, expected) in [
+        ("paced(square, 3)", &[][..]),
+        ("paced(n: 3, g: fn(n) => n * n)", &[]),
+        ("chosen(doubled, 3)", &[]),
+        ("chosen(fn(x) => doubled(x), 3)", &[]),
+        ("mixed(doubled, 3)", &["app.hgl:9:6 type/run.entry RUN-1"]),
+        (
+            "paced(doubled, 3)",
+            &["app.hgl:9:12 type/type.mismatch FN-17"],
+        ),
+        (
+            "chosen(fn(x) { state s: i64 = 0\nreturn x }, 3)",
+            &["app.hgl:9:21 phase/node.in_composition FN-17"],
+        ),
+    ] {
+        let checked = check(&[("app.hgl", &format!("{source}eval {call}\n"))]);
+        assert_eq!(checked.summary(), expected, "{call}: {}", checked.report);
+    }
+}
+
+/// UNIT-10, UNIT-14, ERR-9: a failed name inside a put has its own
+/// diagnostic. An inject later in the same block binds a local (#2334).
+#[test]
+fn store_statements_report_the_failing_name_once() {
+    for (value, expected) in [
+        ("missing", "28 name/name.unknown UNIT-10"),
+        ("lib::k", "33 module/import.private UNIT-2"),
+        ("lib", "28 name/alias.unqualified UNIT-2"),
+    ] {
+        let app = format!(
+            "application p\nuse library as lib\nfn f() -> i64 => 1\n\
+             inject global_state\nput(global_state, \"limit\", {value})\neval f()\n"
+        );
+        let checked = check(&[
+            ("lib.hgl", "module library\nconst k: i64 = 1\n"),
+            ("p.hgl", &app),
+        ]);
+        assert_eq!(
+            checked.summary(),
+            [format!("p.hgl:5:{expected}")],
+            "{}",
+            checked.report
+        );
+    }
+    for (body, location) in [
+        (
+            "put(global_state, \"limit\", 1)\ninject global_state",
+            "5:5",
+        ),
+        (
+            "inject global_state\nput(global_state, \"limit\", run_config.start)\ninject run_config",
+            "6:28",
+        ),
+    ] {
+        let checked = running(&format!("{body}\neval beats()"));
+        assert_eq!(
+            checked.summary(),
+            [format!(
+                "live.hgl:{location} name/name.used_before_declaration UNIT-6"
+            )],
+            "{}",
+            checked.report
+        );
+    }
+}

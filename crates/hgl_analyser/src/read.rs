@@ -61,7 +61,7 @@ mod forms;
 pub(crate) mod lengths;
 mod packs;
 mod scan;
-pub(crate) use scan::{call_entries, generic_entries, written_type_range};
+pub(crate) use scan::{call_entries, generic_entries, generic_location, written_type_range};
 
 /// Reads the types of every module, filling in [`Module::details`] and
 /// [`Module::written`].
@@ -565,6 +565,38 @@ pub(crate) fn type_slots(body: &OwnerBody, used: Use) -> Vec<Option<Use>> {
         }
         _ => Vec::new(),
     }
+}
+
+/// UNIT-13: true where `size`, a list's or a window's size, has a call or a
+/// construction written in it, at any depth. A size admits operators on
+/// constants and parts of them, "and no call": a named constant may hold
+/// what a call gives. TYPE-18: `type(e)` does not evaluate `e`, so a call
+/// inside one gives the size nothing.
+pub(crate) fn writes_call(body: &OwnerBody, size: Use) -> bool {
+    let queries = |term: crate::body::TermId| {
+        matches!(
+            body.term(term),
+            Term::Apply {
+                head: Head::Primitive(Primitive::TypeQuery),
+                ..
+            }
+        )
+    };
+    // The walk goes into its root whatever it is.
+    if queries(size.term) {
+        return false;
+    }
+    walk::reached_short_of(body, [size], queries)
+        .iter()
+        .any(|part| {
+            matches!(
+                body.term(part.term),
+                Term::Apply {
+                    head: Head::Callable(_),
+                    ..
+                }
+            )
+        })
 }
 
 /// EXPR-9: an empty collection literal, optionally grouped in parentheses.

@@ -844,7 +844,7 @@ impl<'a> Typer<'a> {
     /// names come from the type". None of its payload is read, so nothing
     /// is admitted there, and each field the body reads is judged where
     /// the body reads it (TIME-1). A second name binds each field's value.
-    pub(super) fn names_fields(&self, node: Written<'_>, ty: &Type) -> bool {
+    pub(super) fn names_concrete_fields(&self, node: Written<'_>, ty: &Type) -> bool {
         // TYPE-9: an `atomic<S>` has the fields of its S.
         let ty = match ty {
             Type::Atomic(payload) => payload,
@@ -857,20 +857,23 @@ impl<'a> Typer<'a> {
                 ..
             }
         );
-        of_struct
-            && node
-                .body()
-                .parents
-                .parent(node.used.term)
-                .filter(|(_, edge)| *edge == Edge::Domain)
-                .is_some_and(|(parent, _)| {
-                    matches!(node.to(parent).term(), Term::Iterate {
+        of_struct && self.loop_names_only(node)
+    }
+
+    /// CTRL-12, EXPR-17: a one-name loop or comprehension over this operand.
+    pub(super) fn loop_names_only(&self, node: Written<'_>) -> bool {
+        node.body()
+            .parents
+            .parent(node.used.term)
+            .filter(|(_, edge)| *edge == Edge::Domain)
+            .is_some_and(|(parent, _)| {
+                matches!(node.to(parent).term(), Term::Iterate {
                         kind: IterationKind::Each,
-                        collect: CollectionMode::Nothing,
+                        collect: CollectionMode::Nothing | CollectionMode::List,
                         binders,
                         ..
                     } if binders.len() == 1)
-                })
+            })
     }
 
     /// CTRL-17: what a `for` over the fields of `sequence`, written at
@@ -881,7 +884,7 @@ impl<'a> Typer<'a> {
     pub(super) fn held_sequence(&self, node: Written<'_>, sequence: Expr) -> Option<Expr> {
         let of_input = self.input_of(&sequence).is_some()
             || matches!(sequence.kind, ExprKind::Local(local) if self.is_temporal_input(local));
-        if !of_input || !self.reads_children() || !self.names_fields(node, &sequence.ty) {
+        if !of_input || !self.reads_children() || !self.names_concrete_fields(node, &sequence.ty) {
             return Some(sequence);
         }
         self.child_origin(&sequence)?;
@@ -957,6 +960,8 @@ impl<'a> Typer<'a> {
         &mut self,
         node: Written<'_>,
         value: Expr,
+        fit: super::read_state::ExpressionFit,
+        names_fields: bool,
         requires_whole_admission: fn(&Self, &Type) -> bool,
     ) -> Expr {
         // ERR-14: the alias selects the same entry and child as its
@@ -977,7 +982,7 @@ impl<'a> Typer<'a> {
             }
             return value;
         }
-        if self.names_fields(node, &value.ty) && self.input_of(&value).is_some() {
+        if names_fields && self.input_of(&value).is_some() {
             return Expr {
                 ty: held_type(self.env.program, &value.ty),
                 ..value
@@ -1047,7 +1052,11 @@ impl<'a> Typer<'a> {
                     ty: held_type(self.env.program, &value.ty),
                     ..value
                 };
-                if let Some(input) = self.lift_child(&path, whole, &read) {
+                // ERR-14, FN-14: a null test of a checked whole read needs
+                // the endpoint in the body. A lifted snapshot loses that form.
+                let checked_here = fit == super::read_state::ExpressionFit::NullTest
+                    && self.takes_nullable_form(&read);
+                if !checked_here && let Some(input) = self.lift_child(&path, whole, &read) {
                     return Expr {
                         kind: ExprKind::Local(input),
                         ..read
@@ -2033,7 +2042,7 @@ impl<'a> Typer<'a> {
         }
         let named = (known.ty.as_ref()).filter(|_| ends && kind == DeferredRead::Value);
         // CTRL-12: a `for` over the names of its fields reads none.
-        if named.is_some_and(|ty| self.names_fields(read, ty)) {
+        if named.is_some_and(|ty| self.names_concrete_fields(read, ty)) {
             return true;
         }
         let whole = named.is_some_and(read_whole_all_valid);

@@ -31,7 +31,7 @@ use crate::declared::{
 };
 use crate::hir::{
     Argument as Operand, BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr,
-    ExprKind, LocalId, UnaryOperator, Value, ValueCategory,
+    ExprKind, IfInference, LocalId, UnaryOperator, Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program, Role};
 use crate::{codes, error};
@@ -160,7 +160,7 @@ fn fitted_pattern(supplied: &Type, pattern: &Type, expression: Option<&Expr>) ->
         .or_else(|| {
             // ERR-14: a result slot can take a checked child whole. Its list
             // extents are still known even if the public pattern omits them.
-            if matches!(pattern, Type::Result { error, .. } if **error == Type::Error) {
+            if matches!(not_null(Some(pattern)), Some(Type::Result { error, .. }) if **error == Type::Error) {
                 checked_child_result(expression?).and_then(|result| matching(&result.ty))
             } else {
                 None
@@ -245,9 +245,11 @@ impl<'a> Typer<'a> {
         let ordinary = (!self.modes.graph() && !self.admits(expected, &value.ty))
             .then(|| ordinary_place(self.env.program, expected));
         let expected = ordinary.as_deref().unwrap_or(expected);
-        let bound = (!self.admits(expected, &value.ty))
-            .then(|| self.destination_bound(expected))
-            .flatten();
+        // ERR-12, ERR-15: try the type as written before its singleton bound.
+        let bound = (!self.admits(expected, &value.ty)
+            && self.taken(expected, &value.ty).is_none())
+        .then(|| self.destination_bound(expected))
+        .flatten();
         let expected = bound.as_ref().unwrap_or(expected);
         let payload = self.wired_atomic(expected, &value);
         let expected = payload.as_ref().unwrap_or(expected);
@@ -255,6 +257,26 @@ impl<'a> Typer<'a> {
             self.record_result_read(&value, Some((expected, what)));
         }
         let value = self.endpoint_read_form(value, expected);
+        // TYPE-8, GEN-5k: keep a whole nullable distinct from widening
+        // its payload at an any? place. A delta of any is any (TYPE-16).
+        let any = Type::Scalar(Scalar::Any);
+        let optional_box = |ty: &Type| matches!(ty, Type::Nullable(t) if **t == any);
+        let boxes = *expected == any || matches!(expected, Type::Delta(of) if optional_box(of));
+        // GEN-7, ERR-12: only the instance can distinguish a direct box,
+        // a whole nullable box and a checked read of an `any?`.
+        if boxes && pending_box(&value.ty) {
+            self.results.defer_type_fit();
+            return value;
+        }
+        if boxes && matches!(&value.ty, Type::Nullable(t) if **t != any) {
+            return Expr {
+                at: value.at,
+                kind: ExprKind::Widen(Box::new(value)),
+                ty: any,
+                category: ValueCategory::Unsettled,
+                widened: false,
+            };
+        }
         if is_integer_literal(&value) && accepts_float(expected) {
             let at = value.at;
             let mut widened = Expr {
@@ -387,17 +409,27 @@ impl<'a> Typer<'a> {
     /// Reuse the result read for a nullable place, and let ERR-15
     /// discard the error. A nullable success is itself the T form.
     pub(super) fn endpoint_read_form(&mut self, value: Expr, expected: &Type) -> Expr {
-        let nullable = matches!(expected, Type::Nullable(payload)
-            if !matches!(value.ty, Type::Nullable(_)) && self.admits(payload, &value.ty));
-        let result_type = match expected {
-            Type::Result {
-                value: success,
-                error,
-            } if **error == Type::Error && self.admits(success, &value.ty) => expected.clone(),
-            _ if nullable => Type::Result {
-                value: Box::new(value.ty.clone()),
-                error: Box::new(Type::Error),
-            },
+        // ERR-15: an outer nullable can hold the entire checked result.
+        let (result_type, nullable) = match not_null(Some(expected)) {
+            Some(
+                result @ Type::Result {
+                    value: success,
+                    error,
+                },
+            ) if **error == Type::Error && self.admits(success, &value.ty) => {
+                (result.clone(), false)
+            }
+            _ if matches!(expected, Type::Nullable(payload)
+                if !matches!(value.ty, Type::Nullable(_)) && self.admits(payload, &value.ty)) =>
+            {
+                (
+                    Type::Result {
+                        value: Box::new(value.ty.clone()),
+                        error: Box::new(Type::Error),
+                    },
+                    true,
+                )
+            }
             _ => return value,
         };
         let taken = nullable && self.takes_nullable_form(&value);
@@ -609,30 +641,22 @@ impl<'a> Typer<'a> {
                 Detail::Struct(structure) if !structure.parents.is_empty()))
     }
 
-    /// `expected` and `ty` with each generic value parameter the
-    /// declaration's `requires` equates put in place as what it is equal
-    /// to. `None` where neither names one. GEN-7, D1: the body is judged
-    /// with "each generic parameter standing for what the `requires` says
-    /// of it": under `requires n == 3` a `list<i64, n>` and a `list<i64, 3>`
-    /// are one type there, and under `requires n == m` so are a
-    /// `list<i64, n>` and a `list<i64, m>`.
+    /// `expected` and `ty` with one constant in the place of each that the
+    /// declaration's `requires` says is the same. `None` where that changes
+    /// neither. GEN-7, D1: the body is judged with "each generic parameter
+    /// standing for what the `requires` says of it": under `requires n == 3`
+    /// a `list<i64, n>` and a `list<i64, 3>` are one type there, under
+    /// `requires n == m` so are a `list<i64, n>` and a `list<i64, m>`, and
+    /// under `requires n == m + 1` a `list<i64, n>` and a `list<i64, m + 1>`.
     fn as_required(&self, expected: &Type, ty: &Type) -> Option<(Type, Type)> {
         let equated = self.flow.equated();
-        if equated.is_empty() {
-            return None;
-        }
-        let own: Vec<Location> = equated.iter().map(|(at, _)| *at).collect();
-        let names =
-            |ty: &Type| ty.any_part(&|_| false, &|constant| constant.value.names_one_of(&own));
-        if !names(expected) && !names(ty) {
-            return None;
-        }
-        let map: Vec<(Location, &Argument)> = equated
-            .iter()
-            .map(|(at, argument)| (*at, argument))
-            .collect();
-        let mut expected = substitute_within(expected, &map);
-        let mut ty = substitute_within(ty, &map);
+        let (mut expected, mut ty) = match (equated.placed_in(expected), equated.placed_in(ty)) {
+            (None, None) => return None,
+            (placed, other) => (
+                placed.unwrap_or_else(|| expected.clone()),
+                other.unwrap_or_else(|| ty.clone()),
+            ),
+        };
         super::pack_lengths::normalize_pack_members(self.env.program, &mut expected);
         super::pack_lengths::normalize_pack_members(self.env.program, &mut ty);
         Some((expected, ty))
@@ -642,17 +666,15 @@ impl<'a> Typer<'a> {
     /// `requires` of its declaration in place as [`Typer::as_required`] puts
     /// it in a type: 3 for `n + 1` under `requires n == 2`.
     pub(super) fn required_size(&self, size: &Constant) -> ConstantValue {
-        if self.flow.equated().is_empty() {
-            return size.value.clone();
+        let mut sized = Type::list(Type::Unknown, Some(size.clone()));
+        // As in [`Typer::admits`], until no equality applies.
+        while let Some((placed, _)) = self.as_required(&sized, &Type::Unknown) {
+            sized = placed;
         }
-        let sized = Type::list(Type::Unknown, Some(size.clone()));
-        match self.as_required(&sized, &Type::Unknown) {
-            Some((
-                Type::List {
-                    size: Some(size), ..
-                },
-                _,
-            )) => size.value,
+        match sized {
+            Type::List {
+                size: Some(size), ..
+            } => size.value,
             _ => size.value.clone(),
         }
     }
@@ -663,7 +685,13 @@ impl<'a> Typer<'a> {
     /// inherits from is expected; or a generic parameter that the `requires`
     /// says is such a struct (GEN-7d).
     pub(super) fn admits(&self, expected: &Type, ty: &Type) -> bool {
-        if open(expected) || open(ty) || agree(expected, ty) {
+        // TYPE-8, EXPR-5: boxing widens in one direction only. An any?
+        // must first be read at an any place (ERR-12). A different
+        // nullable can itself be the exact contained type (GEN-5k).
+        if *expected == Type::Scalar(Scalar::Any) {
+            return !matches!(ty, Type::Nullable(inner) if **inner == *expected);
+        }
+        if *expected == Type::Unknown || *ty == Type::Unknown || agree(expected, ty) {
             return true;
         }
         // GEN-10: a forwarded pack bounded to no type is no place in a tuple.
@@ -691,8 +719,8 @@ impl<'a> Typer<'a> {
             return true;
         }
         // GEN-7: a constant the `requires` equates with another is that
-        // one. A type so rewritten names none of them, or one further
-        // along, so the second reading ends.
+        // one. A type so rewritten holds none that is rewritten again, so
+        // the second reading ends.
         if let Some((expected, ty)) = self.as_required(expected, ty) {
             return self.admits(&expected, &ty);
         }
@@ -794,6 +822,8 @@ impl<'a> Typer<'a> {
         holds: impl Fn(&[(Location, &Argument)]) -> bool,
     ) -> bool {
         let mut named = self.env.generic_locations();
+        // GEN-10h: a selected field participates like a type parameter.
+        named.extend(self.flow.fields().iter().map(|field| field.at));
         named.retain(|at| types.iter().any(|ty| mentions(ty, &[*at])));
         let holds = self.flow.stated_trials(&named).is_some_and(|trials| {
             trials.iter().all(|trial| {
@@ -823,7 +853,7 @@ impl<'a> Typer<'a> {
         // looked at. A struct reached by two lines of parents is looked
         // at once for each application, so that a ladder of diamonds
         // is walked in step with its length.
-        let mut followed: HashMap<(usize, usize), Vec<Vec<Argument>>> = HashMap::new();
+        let mut followed: HashMap<(usize, usize), Vec<Type>> = HashMap::new();
         // Structs that inherit from one another have been reported;
         // the count ends the walk for them.
         let mut budget = 100_000;
@@ -831,6 +861,7 @@ impl<'a> Typer<'a> {
             let Type::Named {
                 module,
                 declaration,
+                widths,
                 arguments,
                 ..
             } = &current
@@ -843,10 +874,10 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let applications = followed.entry((*module, *declaration)).or_default();
-            if applications.contains(arguments) {
+            if applications.contains(&current) {
                 continue;
             }
-            applications.push(arguments.clone());
+            applications.push(current.clone());
             // The struct's own parameters: one a parent still names
             // once the arguments are in place has been given none here.
             let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
@@ -858,7 +889,7 @@ impl<'a> Typer<'a> {
                 // it (ERR-9). A parameter of the function being read
                 // is a type like any other, and is compared.
                 let parent = program
-                    .placed_in(read, arguments, parent)
+                    .placed_in(read, arguments, widths.as_deref(), parent)
                     .filter(|placed| *placed != Type::Unknown)
                     .map_or_else(
                         || parent.clone(),
@@ -898,8 +929,9 @@ impl<'a> Typer<'a> {
     /// generic parameter, a member of a pack or the value of a loop over a
     /// struct's fields, is `expected` or a struct that inherits from it.
     pub(super) fn stated_as(&self, ty: &Type, expected: &Type) -> bool {
-        let over = (self.flow.field_names().iter())
-            .find_map(|(_, over, item)| (item.as_ref() == Some(ty)).then_some(over));
+        let over = self.flow.fields().iter().find_map(|field| {
+            matches!(ty, Type::Parameter { at, .. } if *at == field.at).then_some(&field.over)
+        });
         self.flow.stated_structs().iter().any(|(of, stated)| {
             Self::stated_subject(of, ty, over)
                 && is_or_inherits(self.env.program, stated, expected) == Some(true)
@@ -972,10 +1004,14 @@ fn may_be_one(left: &Type, right: &Type) -> bool {
     match (left, right) {
         (
             Type::Named {
-                arguments: given, ..
+                arguments: given,
+                widths,
+                ..
             },
             Type::Named {
-                arguments: other, ..
+                arguments: other,
+                widths: other_widths,
+                ..
             },
         ) => {
             let spreads = |arguments: &[Argument]| {
@@ -985,7 +1021,8 @@ fn may_be_one(left: &Type, right: &Type) -> bool {
             same_declaration(left, right)
                 && (spreads(given)
                     || spreads(other)
-                    || given.len() == other.len()
+                    || widths == other_widths
+                        && given.len() == other.len()
                         && given.iter().zip(other).all(|pair| match pair {
                             (Argument::Type(left), Argument::Type(right)) => {
                                 may_be_one(left, right)
@@ -1418,6 +1455,7 @@ pub(super) fn parents_above(
         let Type::Named {
             module,
             declaration,
+            widths,
             arguments,
             kind: NamedKind::Struct,
             ..
@@ -1440,7 +1478,7 @@ pub(super) fn parents_above(
         let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
             continue;
         };
-        let Some(parents) = program.specialized_parents(read, arguments) else {
+        let Some(parents) = program.specialized_parents(read, arguments, widths.as_deref()) else {
             if !visit(None) {
                 return;
             }
@@ -1742,10 +1780,13 @@ pub(super) fn whole(ty: &Type) -> bool {
     !ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
 }
 
-/// True when nothing can be said against a value of this type: it is
-/// not known, or it is `any`, whose typing is for a later pass
-/// (TYPE-8).
+/// ERR-9: only a missing type suppresses further checking.
 pub(super) fn open(ty: &Type) -> bool {
+    matches!(ty, Type::Unknown)
+}
+
+/// TYPE-8, EXPR-5: a box gives a literal or call no payload type to infer.
+pub(super) fn no_context(ty: &Type) -> bool {
     matches!(ty, Type::Unknown | Type::Scalar(Scalar::Any))
 }
 
@@ -1979,12 +2020,14 @@ fn rewrite_named_unbounded_sizes(ty: &Type) -> Type {
             }),
         },
         Type::Named {
+            widths,
             name,
             module,
             declaration,
             arguments,
             kind,
         } => Type::Named {
+            widths: widths.clone(),
             name: name.clone(),
             module: *module,
             declaration: *declaration,
@@ -2038,8 +2081,7 @@ impl<'a> Typer<'a> {
     /// the second branch.
     pub(super) fn one_type(&mut self, then: &mut Expr, other: &mut Expr) -> Type {
         let (first, second) = (then.ty.clone(), other.ty.clone());
-        // TYPE-14: `any?` is the wider of `any` and `any?`, though what
-        // else an `any` is beside is open (TYPE-8).
+        // TYPE-14: keep the wider `any?` before considering boxing (TYPE-8).
         let any = Type::Scalar(Scalar::Any);
         if first == any && second == any {
             return any;
@@ -2054,6 +2096,16 @@ impl<'a> Typer<'a> {
         }
         if open(&first) || open(&second) {
             return Type::Unknown;
+        }
+        // CTRL-10, TYPE-8: an inferred box needs the same conversion
+        // as a declared one, including a whole nullable on the other arm.
+        if first == Type::Scalar(Scalar::Any) {
+            *other = self.fit_input(other.clone(), &first, "the conditional's result");
+            return first;
+        }
+        if second == Type::Scalar(Scalar::Any) {
+            *then = self.fit_input(then.clone(), &second, "the conditional's result");
+            return second;
         }
         if agree(&first, &second) || self.admits(&first, &second) {
             widen_tail(other, &first);
@@ -2132,14 +2184,42 @@ fn fit_float_arms(float: &mut Expr, integer: &mut Expr) -> Option<Type> {
     Some(ty)
 }
 
-/// CTRL-10, EXPR-5: widen the integer literals at a branch's value
-/// tails. Build a replacement only when all value paths can widen.
-fn float_branch(branch: &Expr) -> Option<Expr> {
-    use crate::hir::IfInference;
-
+/// EXPR-5: true when every value `branch` gives is an integer literal, so
+/// that it is an `f64` where one is expected.
+///
+/// It looks at the value tails alone and copies nothing: the returns of an
+/// anonymous function are each compared with the ones before.
+pub(super) fn may_be_float(branch: &Expr) -> bool {
     if not_null(Some(&branch.ty)) != Some(&Type::Scalar(Scalar::I64)) {
-        return None;
+        return false;
     }
+    match &branch.kind {
+        ExprKind::Block {
+            value: Some(value), ..
+        } => may_be_float(value),
+        ExprKind::If {
+            then,
+            otherwise,
+            inference,
+            ..
+        } if otherwise.is_none() || *inference != IfInference::None => {
+            (*inference == IfInference::Otherwise || may_be_float(then))
+                && (*inference == IfInference::Then
+                    || otherwise.as_deref().is_none_or(may_be_float))
+        }
+        _ => is_integer_literal(branch),
+    }
+}
+
+/// CTRL-10, EXPR-5: widen the integer literals at a branch's value
+/// tails. Build a replacement only when all value paths can widen
+/// ([`may_be_float`]).
+fn float_branch(branch: &Expr) -> Option<Expr> {
+    may_be_float(branch).then(|| widened_branch(branch))
+}
+
+/// `branch`, which [`may_be_float`], with its value tails widened.
+fn widened_branch(branch: &Expr) -> Expr {
     let float = Type::Scalar(Scalar::F64);
     let ty = if matches!(branch.ty, Type::Nullable(_)) {
         nullable(float)
@@ -2147,9 +2227,9 @@ fn float_branch(branch: &Expr) -> Option<Expr> {
         float
     };
     let widen_arm = |arm: &Expr| {
-        let mut widened = float_branch(arm)?;
+        let mut widened = widened_branch(arm);
         widen_tail(&mut widened, &ty);
-        Some(Box::new(widened))
+        Box::new(widened)
     };
     let kind = match &branch.kind {
         ExprKind::Block {
@@ -2157,36 +2237,35 @@ fn float_branch(branch: &Expr) -> Option<Expr> {
             value: Some(value),
         } => ExprKind::Block {
             statements: statements.clone(),
-            value: Some(Box::new(float_branch(value)?)),
+            value: Some(Box::new(widened_branch(value))),
         },
         ExprKind::If {
             condition,
             then,
             otherwise,
             inference,
-        } if otherwise.is_none() || *inference != IfInference::None => ExprKind::If {
+        } => ExprKind::If {
             condition: condition.clone(),
             then: if *inference == IfInference::Otherwise {
                 then.clone()
             } else {
-                widen_arm(then)?
+                widen_arm(then)
             },
             otherwise: match otherwise {
-                Some(otherwise) if *inference != IfInference::Then => Some(widen_arm(otherwise)?),
+                Some(otherwise) if *inference != IfInference::Then => Some(widen_arm(otherwise)),
                 other => other.clone(),
             },
             inference: *inference,
         },
-        _ if is_integer_literal(branch) => ExprKind::Widen(Box::new(branch.clone())),
-        _ => return None,
+        _ => ExprKind::Widen(Box::new(branch.clone())),
     };
-    Some(Expr {
+    Expr {
         kind,
         ty,
         at: branch.at,
         category: branch.category,
         widened: false,
-    })
+    }
 }
 
 impl<'a> Typer<'a> {
@@ -2242,6 +2321,7 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let declared = &program.modules[module].declarations[declaration];
         let ty = Type::Named {
+            widths: None,
             name: declared.name.clone(),
             module,
             declaration,
@@ -2290,6 +2370,15 @@ pub(super) fn removes(program: &Program, (module, declaration): (usize, usize)) 
     Some(module) == program.core()
         && target.kind == DeclarationKind::NativeFunction(Role::Value)
         && target.name == "removed_value"
+}
+
+/// TYPE-8, TYPE-9, TYPE-16: specialization can erase atomic and delta
+/// wrappers. Wait until the outer form and any nullable payload settle.
+pub(super) fn pending_box(mut ty: &Type) -> bool {
+    while let Type::Nullable(inner) | Type::Atomic(inner) | Type::Delta(inner) = ty {
+        ty = inner;
+    }
+    open_slot(ty) || matches!(ty, Type::StripNull(_))
 }
 
 /// TYPE-14, GEN-7: a nullable wrapper still leaves its payload open.

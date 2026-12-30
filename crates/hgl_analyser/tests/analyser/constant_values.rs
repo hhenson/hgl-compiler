@@ -45,6 +45,14 @@ fn expect(text: &str, findings: &[&str]) {
     assert_eq!(found(&checked), findings, "{text}\n{}", checked.report);
 }
 
+/// [`expect`] of `text`, whose list has its size on `line`: `body`, what the
+/// function that gives the size is rejected for, and then that size.
+fn expect_size_rejected(text: &str, body: &[&str], line: usize) {
+    let size = format!("{line} list.size");
+    let findings: Vec<&str> = body.iter().copied().chain([size.as_str()]).collect();
+    expect(text, &findings);
+}
+
 /// The declarations the cases below share: line 2 to line 15.
 const SHARED: &str = concat!(
     "enum Mode { fast, slow }\n",
@@ -709,14 +717,14 @@ fn a_string_set_is_identified_by_its_members() {
     assert_eq!(found(&checked), ["4 type.mismatch"], "{}", checked.report);
 }
 
-/// EXPR-9, EXPR-22: repeated constant strings reject at the later member,
-/// including in a default or an explicit operator configuration.
+/// EXPR-9, EXPR-22, ERR-9: repeated constant strings reject once at the
+/// later member, including in a default or an explicit operator configuration.
 #[test]
 fn a_string_set_rejects_repeated_constant_members() {
     let checked = module(concat!(
-        "operator choose<const N: set<str> = [\"default\"]>() -> i64\n",
+        "operator choose<const N: set<str> = {\"default\",}>() -> i64\n",
         "impl const fn choose<const N: set<str>>() -> i64 => 11\n",
-        "const fn duplicate_override() -> i64 => choose{N: [\"key\", \"\\u{6b}ey\"]}()\n",
+        "const fn duplicate_override() -> i64 => choose{N: {\"key\", \"\\u{6b}ey\"}}()\n",
         "const fn duplicate_fallback<const N: set<str> = [\"key\", \"key\"]>() -> i64 => 0\n",
         "const repeated: set<str> = [\"key\", \"key\"]\n",
         "const fn literal_with_runtime(name: str) -> set<str> => [\"key\", name, \"key\"]\n",
@@ -893,22 +901,26 @@ fn a_graph_locals_list_size_cannot_be_a_connection() {
     );
 }
 
-/// TYPE-10 and TIME-2: an immediate call used as a size also reads its
-/// lexical captures. A body that is only formed contributes no read.
+/// TYPE-10 and TIME-2: a local given an immediate call and named as a size
+/// also reads the call's lexical captures. A body that is only formed
+/// contributes no read.
 #[test]
 fn a_local_list_size_checks_immediate_anonymous_captures() {
     expect(
         concat!(
             "fn captured(input: i64) -> i64 {\n",
-            "    var held: list<i64, (fn(x: i64) => input + x)(3)>\n",
+            "    let width = (fn(x: i64) => input + x)(3)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn passed(input: i64) -> i64 {\n",
-            "    var held: list<i64, (fn(x: i64) => x + 3)(input)>\n",
+            "    let width = (fn(x: i64) => x + 3)(input)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn nested(input: i64) -> i64 {\n",
-            "    var held: list<i64, (fn(x: i64) => (fn(y: i64) => input + y)(x))(3)>\n",
+            "    let width = (fn(x: i64) => (fn(y: i64) => input + y)(x))(3)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn local(input: i64) -> i64 {\n",
@@ -931,12 +943,12 @@ fn a_local_list_size_checks_immediate_anonymous_captures() {
             "}\n",
         ),
         &[
-            "3 list.size",
-            "7 list.size",
-            "11 list.size",
-            "16 list.size",
-            "21 list.size",
-            "29 list.size",
+            "4 list.size",
+            "9 list.size",
+            "14 list.size",
+            "19 list.size",
+            "24 list.size",
+            "32 list.size",
         ],
     );
     expect(
@@ -944,22 +956,26 @@ fn a_local_list_size_checks_immediate_anonymous_captures() {
             "fn ordinary(input: i64) -> i64 {\n",
             "    let ordinary_call = (fn(x: i64) => input + x)(3)\n",
             "    let count: i64 = 4\n",
-            "    var held: list<i64, (fn(x: i64) => count + x)(3)>\n",
+            "    let width = (fn(x: i64) => count + x)(3)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn unused(input: i64) -> i64 {\n",
-            "    var held: list<i64, (fn(x: i64) -> i64 {\n",
+            "    let width = (fn(x: i64) -> i64 {\n",
             "        let kept = fn(y: i64) => (fn(z: i64) => input + z)(y)\n",
             "        return x + 3\n",
-            "    })(3)>\n",
+            "    })(3)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn cold(input: i64) -> i64 {\n",
-            "    var held: list<i64, (fn(x: i64) => if type((fn(y: i64) => input + y)(x)) == type(0) { 2 } else { 1 })(3)>\n",
+            "    let width = (fn(x: i64) => if type((fn(y: i64) => input + y)(x)) == type(0) { 2 } else { 1 })(3)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn cold_branch(input: i64) -> i64 {\n",
-            "    var held: list<i64, (fn(x: i64) => if false { input + x } else { 3 })(2)>\n",
+            "    let width = (fn(x: i64) => if false { input + x } else { 3 })(2)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn cold_return(input: i64) -> i64 {\n",
@@ -996,6 +1012,45 @@ fn a_local_list_size_checks_immediate_anonymous_captures() {
     );
 }
 
+/// EXPR-6, EXPR-13, EXPR-20, TYPE-10: a known left operand cannot
+/// hide a live input read or a write in a configured call.
+#[test]
+fn a_configured_link_in_an_immediate_call_reads_every_argument() {
+    let inline = |body| {
+        format!(
+            "impl const fn and_{{flip: bool}}(lhs: bool, rhs: bool) -> bool => lhs && rhs\n\
+             impl const fn or_{{flip: bool}}(lhs: bool, rhs: bool) -> bool => lhs || rhs\n\
+             fn measured(input: bool, live: i64) -> i64 {{\n\
+             let width = (fn() -> i64 {{ {body} }})()\n\
+             var held: list<i64, width>\n\
+             return live\n}}\n"
+        )
+    };
+    // CTRL-14: `n` holds an ordinary value, so the write of `live` rejects.
+    let write: &[&str] = &["6 binding.category"];
+    let cases: [(&str, &[&str]); 4] = [
+        ("if false &&{flip: true} input { return 3 }\nreturn 4", &[]),
+        ("if true ||{flip: false} input { return 3 }\nreturn 4", &[]),
+        (
+            "var n = 4\nlet b = false &&{flip: { n = live\ntrue }} true\nreturn n",
+            write,
+        ),
+        (
+            "var n = 4\nlet b = true ||{flip: false} { n = live\ntrue }\nreturn n",
+            write,
+        ),
+    ];
+    for (body, findings) in cases {
+        expect_size_rejected(&inline(body), findings, 5 + body.lines().count());
+    }
+    for body in [
+        "if false && input { return 3 }\nreturn 4",
+        "if true || input { return 3 }\nreturn 4",
+    ] {
+        expect(&inline(body), &[]);
+    }
+}
+
 /// TYPE-10, EXPR-3 and FN-17: the immediate call preserves the category
 /// of a reached supplied callback, including through a local binding.
 #[test]
@@ -1008,14 +1063,15 @@ fn a_local_list_size_checks_immediately_invoked_supplied_callbacks() {
             "    return input\n",
             "}\n",
             "fn cold(f: const fn(i64) -> i64, input: i64) -> i64 {\n",
-            "    var held: list<i64, (fn(x: i64) => if false { f(x) } else { 3 })(2)>\n",
+            "    let width = (fn(x: i64) => if false { f(x) } else { 3 })(2)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn live(n: i64) -> i64 => work(fn(x) => x + n, n)\n",
             "fn capture_free(n: i64) -> i64 => work(fn(x) => x + 1, n)\n",
             "fn unused(n: i64) -> i64 => cold(fn(x) => x + n, n)\n",
         ),
-        &["11 list.size"],
+        &["12 list.size"],
     );
 }
 
@@ -1027,19 +1083,27 @@ fn a_local_list_size_checks_the_reached_return_of_an_immediate_call() {
     let inline = |body| {
         format!(
             "fn measured(input: i64, const fixed: i64) -> i64 {{\n\
-             var held: list<i64, (fn(k: i64) -> i64 {{ {body} }})(2)>\n\
+             let width = (fn(k: i64) -> i64 {{ {body} }})(2)\n\
+             var held: list<i64, width>\n\
              return input\n}}\n"
         )
     };
-    for body in [
-        "switch input { case 0: return 3\ndefault: return 4 }",
-        "if input > 0 { return 3 }\nreturn 4",
-        "while input > 0 { return 3 }\nreturn 4",
-        "switch fixed { case 0: return 3\ndefault: return input }",
-        "for i in 0..<input { return 3 }\nreturn 4",
-        "for i in input..<4 { return 3 }\nreturn 4",
-    ] {
-        expect(&inline(body), &["3 list.size"]);
+    // CTRL-15, EXPR-16: a loop's condition and a range's bounds are no
+    // connection.
+    let bound: &[&str] = &["3 connection.as_constant"];
+    let cases: [(&str, &[&str]); 6] = [
+        ("switch input { case 0: return 3\ndefault: return 4 }", &[]),
+        ("if input > 0 { return 3 }\nreturn 4", &[]),
+        ("while input > 0 { return 3 }\nreturn 4", bound),
+        (
+            "switch fixed { case 0: return 3\ndefault: return input }",
+            &[],
+        ),
+        ("for i in 0..<input { return 3 }\nreturn 4", bound),
+        ("for i in input..<4 { return 3 }\nreturn 4", bound),
+    ];
+    for (body, findings) in cases {
+        expect_size_rejected(&inline(body), findings, 3 + body.lines().count());
     }
     for body in [
         "switch fixed { case 0: return 3\ndefault: return 4 }",
@@ -1435,27 +1499,51 @@ fn a_local_list_size_checks_reached_writes_to_the_returned_binding() {
     let inline = |body| {
         format!(
             "fn measured(input: i64, const fixed: i64) -> i64 {{\n\
-             var held: list<i64, (fn() -> i64 {{ var n = 3\n{body} }})()>\n\
+             let width = (fn() -> i64 {{ var n = 3\n{body} }})()\n\
+             var held: list<i64, width>\n\
              return input\n}}\n"
         )
     };
-    for body in [
-        "n = input + 2\nreturn n",
-        "if input > 0 { n = 4 }\nreturn n",
-        "switch input { case 0: n = 4\ndefault: n = 5 }\nreturn n",
-        "while input > n { n += 1 }\nreturn n",
-        "var m = 3\nvar i = 0\nwhile i < 2 { n = m\nm = input\ni += 1 }\nreturn n",
-    ] {
-        expect(&inline(body), &["3 list.size"]);
+    // CTRL-14: `n` and `m` hold ordinary values, so a connection assigned to
+    // one rejects, and so does a value assigned in a branch that a
+    // connection selects. CTRL-15: a loop's condition is no connection.
+    let cases: [(&str, &[&str]); 5] = [
+        ("n = input + 2\nreturn n", &["4 binding.category"]),
+        ("if input > 0 { n = 4 }\nreturn n", &["4 binding.category"]),
+        (
+            "switch input { case 0: n = 4\ndefault: n = 5 }\nreturn n",
+            &["4 binding.category", "5 binding.category"],
+        ),
+        (
+            "while input > n { n += 1 }\nreturn n",
+            &["4 connection.as_constant"],
+        ),
+        (
+            "var m = 3\nvar i = 0\nwhile i < 2 { n = m\nm = input\ni += 1 }\nreturn n",
+            &["7 binding.category"],
+        ),
+    ];
+    for (body, findings) in cases {
+        expect_size_rejected(&inline(body), findings, 4 + body.lines().count());
     }
-    for body in [
-        "n = fixed + 2\nreturn n",
-        "n = input\nreturn 3",
-        "switch fixed { case 0: n = 4\ndefault: n = 5 }\nreturn n",
-        "while false { n = input }\nreturn n",
-        "var m = 3\nvar i = 0\nwhile i < 2 { n = m\nm = fixed\ni += 1 }\nreturn n",
-    ] {
-        expect(&inline(body), &[]);
+    let cases: [(&str, &[&str]); 5] = [
+        ("n = fixed + 2\nreturn n", &[]),
+        ("n = input\nreturn 3", &["4 binding.category"]),
+        (
+            "switch fixed { case 0: n = 4\ndefault: n = 5 }\nreturn n",
+            &[],
+        ),
+        (
+            "while false { n = input }\nreturn n",
+            &["4 binding.category"],
+        ),
+        (
+            "var m = 3\nvar i = 0\nwhile i < 2 { n = m\nm = fixed\ni += 1 }\nreturn n",
+            &[],
+        ),
+    ];
+    for (body, findings) in cases {
+        expect(&inline(body), findings);
     }
 }
 
@@ -1559,7 +1647,8 @@ fn a_local_list_size_rechecks_static_callback_captures() {
         concat!(
             "const fn count(x: i64) -> i64 => x + 1\n",
             "fn relay(f: const fn(i64) -> i64, input: i64) -> i64 {\n",
-            "    var held: tuple<str, list<i64, f(2)>>\n",
+            "    let width = f(2)\n",
+            "    var held: tuple<str, list<i64, width>>\n",
             "    return input\n",
             "}\n",
             "fn forwarded(f: const fn(i64) -> i64, n: i64) -> i64 => relay(f, n)\n",
@@ -1568,7 +1657,7 @@ fn a_local_list_size_rechecks_static_callback_captures() {
             "fn named(n: i64) -> i64 => relay(count, n)\n",
             "fn capture_free(n: i64) -> i64 => relay(fn(x) => x + 1, n)\n",
         ),
-        &["8 list.size", "9 list.size"],
+        &["9 list.size", "10 list.size"],
     );
 }
 
@@ -1582,13 +1671,14 @@ fn a_local_list_size_rechecks_the_selected_operator_category() {
             "impl const fn length_of(x: i64) -> i64 => 2\n",
             "impl fn length_of(x: str) -> i64 { when modified(x) { return 3 } }\n",
             "fn relay<T>(const x: T, n: i64) -> i64 requires T in {i64, str} {\n",
-            "    var held: list<i64, length_of(x)>\n",
+            "    let width = length_of(x)\n",
+            "    var held: list<i64, width>\n",
             "    return n\n",
             "}\n",
             "fn dynamic(n: i64) -> i64 => relay(\"q\", n)\n",
             "fn ordinary(n: i64) -> i64 => relay(1, n)\n",
         ),
-        &["9 list.size"],
+        &["10 list.size"],
     );
 }
 
@@ -1670,6 +1760,28 @@ fn a_nullable_constant_is_a_value_of_its_nullable_type() {
             "11 type.mismatch",
             "11 type.mismatch",
         ],
+    );
+}
+
+/// TYPE-5, LEX-9, UNIT-13, GEN-8c: a supplied reserved-word field keeps
+/// its value when read as a constant generic argument.
+#[test]
+fn keyed_keyword_fields_keep_their_constant_values() {
+    expect(
+        concat!(
+            "struct Limits {\n",
+            "    if: i64 = 99\n",
+            "    return: i64?\n",
+            "    max: i64\n",
+            "}\n",
+            "const C: Limits = {if: 1, return: 7, max: 2}\n",
+            "struct IntBox<const N: i64> { v: i64 }\n",
+            "struct OptBox<const N: i64?> { v: i64 }\n",
+            "const fn first(x: IntBox<C.if>) -> IntBox<1> => x\n",
+            "const fn second(x: OptBox<C.return>) -> OptBox<7> => x\n",
+            "const fn third(x: IntBox<C.max>) -> IntBox<2> => x\n",
+        ),
+        &[],
     );
 }
 
@@ -1887,9 +1999,8 @@ fn a_boolean_connective_short_circuits() {
     );
 }
 
-/// TYPE-7: a construction "takes one argument, by position, that is an
-/// `i64` or a `str`": one of another type, a `T?` among them (TYPE-14),
-/// constructs no member, and a member's number is no `T?` either.
+/// TYPE-7, ERR-12: a constructor takes an `i64` or `str`, reading a
+/// nullable argument's payload. An enum member number requires an `i64`.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_enum_construction_takes_an_integer_or_a_string() {
@@ -1910,14 +2021,13 @@ fn an_enum_construction_takes_an_integer_or_a_string() {
     expect(
         &format!(
             "{shared}const fn a(x: Box<Mode(A)>) -> Box<Mode.fast> => x\n\
-             const fn b(x: Box<Mode(1.0)>) -> i64 => 1\n\
-             const fn c<const N: i64?>(x: Box<Mode(N)>) -> i64 => 1\n"
+             const fn c<const N: i64?>(x: Box<Mode(N)>) -> Box<Mode(N)> => x\n"
         ),
-        &[
-            "6 generic.argument_constant",
-            "7 generic.argument_constant",
-            "8 generic.argument_constant",
-        ],
+        &[],
+    );
+    expect(
+        &format!("{shared}const fn b(x: Box<Mode(1.0)>) -> i64 => 1\n"),
+        &["6 generic.argument_constant"],
     );
     // An enum member's number is an `i64`, and no `i64?`.
     expect(
@@ -2283,6 +2393,177 @@ fn a_constant_that_fails_is_rejected_where_it_is_declared() {
     );
 }
 
+/// GEN-8, EXPR-5: a written constant keeps its declared struct identity
+/// on either side of the argument, in a function and a type application.
+#[test]
+fn a_written_struct_value_must_fit_its_generic_parameter() {
+    let shared = concat!(
+        "struct S { w: i64 }\n",
+        "struct Other { w: i64 }\n",
+        "const F: S = S(w: 1)\n",
+        "const G: Other = Other(w: 1)\n",
+        "const K: i64 = 3\n",
+        "const XS: list<str> = [\"x\"]\n",
+        "struct B<const s: S> { v: i64 }\n",
+        "const fn b<const s: S>() -> i64 => s.w\n",
+        "const fn n<const s: i64>() -> i64 => s\n",
+        "const fn p(const s: S) -> i64 => s.w\n",
+        "const fn pi(const s: i64) -> i64 => s\n",
+        "const fn ints<const s: list<i64>>() -> i64 => 1\n",
+        "const fn pair<const s: tuple<i64, str>>() -> i64 => 1\n",
+    );
+    expect(
+        &format!("{shared}const fn good(x: B<F>) -> i64 => b<F>() + n<K>() + p(F) + pi(K)\n"),
+        &[],
+    );
+    for expression in ["b<3>()", "b<K>()", "b<G>()", "n<F>()"] {
+        let checked = module(&format!("{shared}const fn bad() -> i64 => {expression}\n"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:15:28 type/type.mismatch EXPR-5"],
+            "{}",
+            checked.report
+        );
+    }
+    for expression in ["p(K)", "p(G)", "pi(F)", "ints<XS>()", "pair<XS>()"] {
+        expect(
+            &format!("{shared}const fn bad() -> i64 => {expression}\n"),
+            &["15 type.mismatch"],
+        );
+    }
+    expect(
+        &format!("{shared}const fn bad(x: B<3>) -> i64 => x.v\n"),
+        &["15 type.mismatch"],
+    );
+}
+
+/// TYPE-3, GEN-8: a struct constant can stand for its parent. The
+/// corresponding list types remain distinct.
+#[test]
+fn a_struct_argument_can_inherit_the_expected_type() {
+    let shared = concat!(
+        "abstract struct Base { id: i64 }\n",
+        "struct Child: Base { x: i64 }\n",
+        "const C: Child = Child(id: 1, x: 2)\n",
+        "const fn take<const V: Base>() -> i64 => V.id\n",
+        "const fn good() -> i64 => take<C>()\n",
+    );
+    expect(shared, &[]);
+    expect(
+        &format!(
+            "{shared}const CS: list<Child> = [C]\n\
+             const fn many<const VS: list<Base>>() -> i64 => 1\n\
+             const fn bad() -> i64 => many<CS>()\n"
+        ),
+        &["9 type.mismatch"],
+    );
+}
+
+/// GEN-8, EXPR-5, TYPE-3: applied struct arguments are invariant even
+/// when both constants name the same declaration.
+#[test]
+fn a_concrete_struct_argument_keeps_its_type_arguments() {
+    let shared = concat!(
+        "struct Box<T> { v: T }\n",
+        "struct Hold<const V: Box<i64>> { x: i64 }\n",
+        "const ONE: Box<i64> = Box<i64>(v: 1)\n",
+        "const TEXT: Box<str> = Box<str>(v: \"x\")\n",
+        "const fn take<const V: Box<i64>>() -> i64 => V.v\n",
+        "const fn good(x: Hold<ONE>) -> i64 => take<ONE>()\n",
+    );
+    expect(shared, &[]);
+    for argument in ["3", "TEXT", "null"] {
+        let checked = module(&format!(
+            "{shared}const fn bad(x: Hold<{argument}>) -> i64 => 1\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:8:22 type/type.mismatch EXPR-5"],
+            "{}",
+            checked.report
+        );
+        expect(
+            &format!("{shared}const fn bad() -> i64 => take<{argument}>()\n"),
+            &["8 type.mismatch"],
+        );
+    }
+    expect(
+        concat!(
+            "struct Tag<const N: i64> { v: i64 }\n",
+            "struct Hold<const V: Tag<2>> { x: i64 }\n",
+            "const TWO: Tag<1 + 1> = Tag<2>(v: 1)\n",
+            "const fn good(x: Hold<TWO>) -> i64 => x.x\n",
+        ),
+        &[],
+    );
+}
+
+/// GEN-2d.2–4: a positive equality can replace a default, break a
+/// dependency cycle, or bind a remaining slot after defaults are taken.
+#[test]
+fn bare_structs_bind_equalities_before_and_after_defaults() {
+    expect(
+        concat!(
+            "struct W<const A: i64 = B, const B: i64 = 2> requires B == 3 { v: i64 }\n",
+            "struct Ring<const A: i64 = B, const B: i64 = A> requires 3 == A { v: i64 }\n",
+            "struct Late<const A: i64 = A, const B: i64 = 2> requires A == B + 1 { v: i64 }\n",
+            "const fn first(w: W) -> W<3, 3> => w\n",
+            "const fn second(w: Ring) -> Ring<3, 3> => w\n",
+            "const fn third(w: Late) -> Late<3, 2> => w\n",
+        ),
+        &[],
+    );
+}
+
+/// GEN-2d, GEN-8: defaults depend on bindings in either direction.
+/// A chain resolves to the same arguments in a bare type and a call.
+#[test]
+fn generic_defaults_can_name_later_parameters() {
+    expect(
+        concat!(
+            "struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }\n",
+            "const fn read(w: W) -> W<3, 2, 2> => w\n",
+            "const fn make<const A: i64 = B + 1, const B: i64 = 2>() -> W<A, B, B> =>\n",
+            "    W<A, B, B>(v: A)\n",
+            "const fn use_it() -> i64 {\n",
+            "    let w = make()\n",
+            "    return read(w).v\n",
+            "}\n",
+        ),
+        &[],
+    );
+    expect(
+        concat!(
+            "struct Loop<const A: i64 = B, const B: i64 = A> { v: i64 }\n",
+            "const fn bad(x: Loop) -> i64 => 1\n",
+        ),
+        &["3 generic.unresolved"],
+    );
+}
+
+/// GEN-7c, GEN-3: the wrapper must establish the callee's equality
+/// even when the only occurrence of its parameter is a written argument.
+#[test]
+fn a_written_type_argument_must_establish_the_callees_requirement() {
+    expect(
+        concat!(
+            "const fn g<T>() -> i64 requires T == i64 => 1\n",
+            "const fn w<T>() -> i64 => g<T>()\n",
+            "const fn bad() -> i64 => w<str>()\n",
+        ),
+        &["3 requires.unmet"],
+    );
+    expect(
+        concat!(
+            "const fn g<T>() -> i64 requires T == i64 => 1\n",
+            "const fn w<T>() -> i64 requires T == i64 => g<T>()\n",
+            "const fn good() -> i64 => w<i64>()\n",
+            "const fn bad() -> i64 => w<str>()\n",
+        ),
+        &["5 requires.unmet"],
+    );
+}
+
 /// GEN-8: "A call rejects when it leaves a generic parameter
 /// unresolved": a default that names its own parameter gives it no
 /// value. A default that names a parameter before its own is of what
@@ -2315,7 +2596,7 @@ fn a_default_that_names_its_own_parameter_gives_no_value() {
         ),
         &[
             "8 generic.unresolved",
-            "9 generic.argument_count",
+            "9 generic.unresolved",
             "12 type.mismatch",
         ],
     );

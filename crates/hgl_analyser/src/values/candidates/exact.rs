@@ -189,7 +189,8 @@ impl<'a> Typer<'a> {
                 .as_ref()
                 .map(SourceUse::view)
                 .is_some_and(writes_member);
-        if argument.by_place || member {
+        // GEN-5l, TYPE-10: a candidate-supplied extent is exact at R5.
+        if argument.by_place || member || argument.takes_extent(expected) {
             return self.placed_widening(&argument.value, expected, widening, member);
         }
         // GEN-5d: lifting passes an atomic as its payload and a window as
@@ -215,7 +216,7 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-5l.6, TYPE-7: a `.member` takes its enum from each place.
-    fn placed_widening(
+    pub(super) fn placed_widening(
         &self,
         value: &Expr,
         expected: &Type,
@@ -351,7 +352,7 @@ fn wider_delta(ty: &Type) -> bool {
 
 /// True where `node` is an enum member written `.member` (TYPE-7), or a
 /// block or an `if` that comes to one (CTRL-10).
-fn writes_member(node: Written<'_>) -> bool {
+pub(super) fn writes_member(node: Written<'_>) -> bool {
     let node = node.ungrouped();
     match node.term() {
         Term::Region { .. } | Term::Select { .. } => node.contextual_values().any(writes_member),

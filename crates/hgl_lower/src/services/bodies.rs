@@ -21,10 +21,10 @@ use hgl_analyser::hir::{
     Argument, Body, Callee, Expr, ExprKind, Node, ReceivingForm, ServiceMember, Stmt,
     TypePackArgument, walk_block_nodes_if,
 };
-use hgl_analyser::monomorphise::Monomorphised;
+use hgl_analyser::monomorphise::{Chosen, Monomorphised};
 use hgl_analyser::{
-    Argument as GenericArgument, CHANNEL_RESET, Detail, INTERFACE_PATH, InstanceInputs,
-    InstanceKey, InterfaceKind, Phase, Program,
+    Argument as GenericArgument, CHANNEL_RESET, DeclarationKind, Detail, INTERFACE_PATH,
+    InstanceInputs, InstanceKey, InterfaceKind, Phase, Program,
 };
 use hgl_diagnostics::Location;
 
@@ -363,6 +363,38 @@ pub struct ChannelCall {
     pub composed: Composed,
 }
 
+/// The `path` that an ask of a mesh writes (MESH-9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskPath {
+    /// None. The graph that it stands in says which instance it is for
+    /// ([`Stands`](crate::meshes::Stands)).
+    Unwritten,
+    /// This one.
+    Written(String),
+    /// A constant that the compiler does not work out (UNIT-13). It is among
+    /// [`Sites::unread`].
+    Unread,
+}
+
+/// One ask of a mesh (MESH-3). Whether it is in line or from outside is not
+/// said here: this body can be composed in both places.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AskSite {
+    /// The call, or the mesh where it is given as a function (MESH-1,
+    /// condition 5).
+    pub at: Location,
+    /// The mesh.
+    pub mesh: Id,
+    /// The path it writes.
+    pub path: AskPath,
+    /// The innermost child it stands in.
+    pub child: Option<usize>,
+    /// What each program chooses its member from
+    /// ([`Meshes::asked`](crate::meshes::Meshes::asked)).
+    pub chosen: Vec<Chosen>,
+}
+
 /// A member that an adaptor reads through an interface's name (SVC-9,
 /// SVC-17).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -411,7 +443,17 @@ pub struct Sites {
     /// Its calls of services, in the order composed.
     pub clients: Vec<Client>,
     /// The graphs it composes, in order.
+    ///
+    /// Meshes and dispatches are reached through their program-specific choices.
     pub calls: Vec<GraphCall>,
+    /// Its asks of meshes, in the order composed.
+    pub asks: Vec<AskSite>,
+    /// Of each of its calls of a dispatch, what each program chooses from
+    /// (GEN-39c).
+    pub(crate) dispatched: Vec<(Location, Id, Vec<Chosen>)>,
+    /// True where a graph that it calls has no instance, whatever that one may
+    /// call. [`Sites::unmade`] has those that may call a service.
+    pub(crate) calls_unmade: bool,
     /// Its temporal children, each after the one it is written in.
     pub children: Vec<Child>,
     /// The instances whose clients stand in it at any depth.
@@ -424,7 +466,7 @@ pub struct Sites {
     /// run that reaches one is not admitted.
     pub unmade: Vec<Unmade>,
     /// True where one of [`Sites::unread`] or [`Sites::unmade`] stands in it
-    /// at any depth.
+    /// at any depth, or a choice needs the run's view.
     pub(super) reaches_unknown: bool,
     /// The channel calls of an adaptor's body.
     pub channels: Vec<ChannelCall>,
@@ -435,15 +477,18 @@ pub struct Sites {
 }
 
 impl Sites {
-    /// True where no call of an interface stands in it at any depth.
+    /// True where no interface or run-specific choice needs admission.
     pub(super) fn reaches_nothing(&self) -> bool {
         self.reaches.is_empty() && !self.reaches_unknown
     }
 
-    /// True where a call written in it may name an instance that is not
-    /// known.
+    /// True where a call needs the run's choice of implementations or
+    /// names an instance that is not known.
     fn calls_unknown(&self) -> bool {
-        !self.unread.is_empty() || !self.unmade.is_empty()
+        !self.unread.is_empty()
+            || !self.unmade.is_empty()
+            || !self.asks.is_empty()
+            || !self.dispatched.is_empty()
     }
 
     /// True where an adaptor's body reads `member` of `interface`.
@@ -831,13 +876,21 @@ impl<'a, 't> Walk<'a, 't> {
                 self.counted(|walk| walk.expression(entry));
                 false
             }
-            ExprKind::Capture { call: inner, .. } => {
+            ExprKind::Capture {
+                call: inner,
+                restart,
+                ..
+            } => {
                 let ExprKind::Call {
                     callee, arguments, ..
                 } = &inner.kind
                 else {
                     return true;
                 };
+                // ERR-8: restart belongs to the enclosing graph.
+                if let Some(option) = restart {
+                    self.expression(option);
+                }
                 // The arguments are the graph's around it, and the call
                 // is the boundary's (ERR-7).
                 self.arguments(arguments);
@@ -949,8 +1002,14 @@ impl<'a, 't> Walk<'a, 't> {
         if self.interface(callee, arguments, at, Received::Each) {
             return true;
         }
+        // GEN-39c, GEN-40: admission must inspect the selected bodies.
+        // The public declaration's block may have been replaced.
+        if self.chosen(callee, arguments, at) {
+            return true;
+        }
         let Some(body) = self.bodies.called(callee, arguments) else {
             let unmade = self.bodies.unmade(callee, used, at).or(self.given_to);
+            self.sites.calls_unmade |= unmade.is_some();
             if let (Some(unmade), Some(declaration)) = (unmade, callee.declaration())
                 && !self.sites.unmade.contains(&unmade)
                 && self.bodies.may_call_a_service(declaration)
@@ -968,6 +1027,60 @@ impl<'a, 't> Walk<'a, 't> {
         // (EXPR-3).
         if !self.sites.calls.contains(&call) {
             self.sites.calls.push(call);
+        }
+        true
+    }
+
+    /// Records what a call of a mesh or a dispatch chooses from (GEN-39c,
+    /// GEN-40). True for either kind of call.
+    fn chosen(&mut self, callee: &Callee, arguments: &[Argument], at: Location) -> bool {
+        let program = self.bodies.program;
+        let Some(mesh) = callee.declaration() else {
+            return false;
+        };
+        let unit = &program.modules[mesh.0];
+        let kind = unit.declarations[mesh.1].kind;
+        if !kind.chooses_per_program() {
+            return false;
+        }
+        let chosen = self.bodies.made.chosen(program, callee, arguments);
+        if kind != DeclarationKind::Mesh {
+            self.sites.dispatched.push((at, mesh, chosen));
+            return true;
+        }
+        // MESH-9: a mesh given as a function has its path with it.
+        let given = callee
+            .service_options()
+            .and_then(|options| options.path.as_ref());
+        let written = arguments.iter().find_map(|argument| {
+            let Some(Detail::Callable(signature)) = unit.details.get(mesh.1) else {
+                return None;
+            };
+            let parameter = signature.parameters.get(argument.parameter?)?;
+            let path = parameter.configuration && parameter.name == INTERFACE_PATH;
+            path.then_some(&argument.value)
+        });
+        let path = match Path::of(program, written.or(given)) {
+            Path::None => AskPath::Unwritten,
+            Path::Text(path) => AskPath::Written(path),
+            Path::Unread(value) => {
+                if !self.sites.unread.contains(&value.at) {
+                    self.sites.unread.push(value.at);
+                }
+                AskPath::Unread
+            }
+        };
+        let ask = AskSite {
+            at,
+            mesh,
+            path,
+            child: self.child,
+            chosen,
+        };
+        // A copy of one call, as of a graph's in `composes`. Two calls that are
+        // written alike stand at two places, and stay two (FN-3).
+        if !self.sites.asks.contains(&ask) {
+            self.sites.asks.push(ask);
         }
         true
     }

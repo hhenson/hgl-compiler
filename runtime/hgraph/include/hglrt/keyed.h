@@ -70,9 +70,9 @@ namespace hglrt {
 /// value a valid endpoint of the form holds, whole; `whole(value)`, hgraph's
 /// value of it, which hgraph publishes whole; and `change(delta)`, hgraph's
 /// canonical delta of a `delta_t<type>`, which hgraph publishes as that
-/// change. A dictionary reads and writes each entry through its value's. A form
-/// `published_by_parts` has no `whole` or `change`: hgraph is given no value
-/// of it.
+/// change. A dictionary reads and writes each entry through its value's form.
+/// A form `published_by_parts` uses its publisher for each entry, including
+/// where a change needs the entry's held value.
 template <class Schema>
 struct keyed_form;
 
@@ -97,6 +97,10 @@ struct published_by_parts : std::bool_constant<composite<S>> {};
 // A MapBuilder with the parent's exact binding loses the leaf's fields.
 template <abstract_value A>
 struct published_by_parts<hgraph::TS<A>> : std::true_type {};
+// TYPE-16: a nullable struct's partial delta needs the held fields. Its
+// publisher also distinguishes a null from a delta that sets no part.
+template <detail::nullable_whole T>
+struct published_by_parts<hgraph::TS<hgraph::Optional<T>>> : std::true_type {};
 template <class K, class V>
 struct published_by_parts<hgraph::TSD<K, V>> : published_by_parts<V> {};
 
@@ -191,14 +195,16 @@ struct keyed_form<hgraph::TS<std::optional<T>>> {
 
 /// A nullable's form, `TS<Optional<T>>` (nullables.h), as a dictionary's
 /// entry: the value it holds, which holds nothing for a published null
-/// (TYPE-14, TYPE-15). Its delta is itself (`nullable_delta`, TYPE-16).
+/// (TYPE-14, TYPE-15). Its `nullable_delta` holds no payload for null,
+/// the scalar itself for a scalar, or the field or position delta for a
+/// struct or tuple (TYPE-16).
 template <class T>
 struct keyed_form<hgraph::TS<hgraph::Optional<T>>> {
     using type = std::optional<T>;
 
     template <class E>
     static std::optional<T> read(const E& endpoint, std::source_location) {
-        return endpoint_read<hgraph::TS<hgraph::Optional<T>>>::delta(endpoint).value;
+        return endpoint_read<hgraph::TS<hgraph::Optional<T>>>::value(endpoint);
     }
 
     /// hgraph's optional value of it, a present payload or a held
@@ -208,14 +214,32 @@ struct keyed_form<hgraph::TS<hgraph::Optional<T>>> {
         hgraph::Value built{keyed_detail::binding_of(schema->value_schema)};
         if (value.has_value()) {
             const hgraph::MutableOptionalView optional = built.view().as_optional().begin_mutation();
-            optional.emplace(
-                hgraph::ValueView{optional.payload_binding(), static_cast<const void*>(&*value)});
+            // TYPE-14: hgraph packs bundle fields and tuple positions in its own layout.
+            const hgraph::Value payload{*value};
+            optional.emplace(payload.view());
         }
         return built;
     }
 
+    /// TYPE-16: a standalone change can encode a null or a complete payload.
+    /// The entry publisher applies partial struct deltas to held fields.
+    /// A tuple delta must give all positions or none (TIME-7).
     static hgraph::Value change(const nullable_delta<T, delta_t<T>>& delta) {
-        return whole(delta.value);
+        if constexpr (detail::nullable_whole<T>) {
+            if (!delta.value) {
+                return whole(std::nullopt);
+            }
+            const auto where = std::source_location::current();
+            detail::check_every_removed<T>(*delta.value, where);
+            if (detail::extent_of<T>(*delta.value) != detail::delta_extent::whole) {
+                fail_uncoded("a standalone nullable entry change needs a complete payload", where);
+            }
+            T made{};
+            detail::apply_whole_delta(made, *delta.value, false, where);
+            return whole(made);
+        } else {
+            return whole(delta.value);
+        }
     }
 };
 
@@ -502,12 +526,22 @@ auto keyed_value(const E& endpoint, std::source_location where = std::source_loc
 
 namespace keyed_detail {
 
+/// TIME-7, TYPE-16: a nullable composite at any dictionary depth needs
+/// each write in order. A partial struct delta reads the preceding fields.
+/// An abstract atomic entry still replaces its whole value on each write.
+template <class S>
+struct needs_ordered_writes : std::false_type {};
+template <detail::nullable_whole T>
+struct needs_ordered_writes<hgraph::TS<hgraph::Optional<T>>> : std::true_type {};
+template <class K, class V>
+struct needs_ordered_writes<hgraph::TSD<K, V>> : needs_ordered_writes<V> {};
+
 /// Whether `S` is a scalar, set or nested dictionary form that `KeyedWrites`
 /// models directly (TIME-7).
 template <class S>
 struct is_staged_keyed_value : std::false_type {};
 template <class T>
-struct is_staged_keyed_value<hgraph::TS<T>> : std::true_type {};
+struct is_staged_keyed_value<hgraph::TS<T>> : std::bool_constant<!needs_ordered_writes<hgraph::TS<T>>::value> {};
 template <class K>
 struct is_staged_keyed_value<hgraph::TSS<K>> : std::true_type {};
 template <class K, class V>
@@ -629,7 +663,7 @@ struct KeyedWrites {
 
     /// The delta that publishes `value` whole, a nullable's null among them.
     static Delta additions(const typename keyed_form<S>::type& value) {
-        return ::hglrt::detail::published_value<Delta>(value);
+        return detail::published_value<Delta>(value);
     }
 
     void record(const hgraph::TSDataView&, const Delta& value) { latest = value; }
@@ -1121,13 +1155,55 @@ class KeyedEvaluation {
     Invalidation invalidation_{};
 };
 
-/// END-4: clear a staged keyed output within its evaluation.
+/// TIME-7: nullable composite entries need each write in order. The entry
+/// publisher reads the value left by the preceding write, and hgraph reports
+/// the resulting change once for the cycle.
+template <class O>
+    requires keyed_detail::needs_ordered_writes<schema_of<O>>::value
+class KeyedEvaluation<O> {
+  public:
+    using schema = schema_of<O>;
+    using Value = typename keyed_form<schema>::type;
+    using Delta = endpoint_delta_t<O>;
+
+    explicit KeyedEvaluation(const O& output) : output_(output) {}
+
+    /// TIME-9: read the result of the writes so far.
+    bool valid() const { return output_.valid(); }
+    /// TIME-9: read the current validity of the entries.
+    bool staged_all_valid() const { return fn_all_valid(output_); }
+
+    /// END-4: invalidate the result and guard subsequent writes.
+    void invalidate() {
+        invalidation_.mark();
+        fn_invalidate(output_);
+    }
+
+    /// Publish a whole value or delta through the entry publishers.
+    template <class V>
+    void write(const V& value, std::source_location where = std::source_location::current()) {
+        invalidation_.admit(output_, value, where);
+        keyed_publish(output_, value, where);
+    }
+
+    /// Each write is already published when the handler returns.
+    template <class F>
+    void run(F&& handlers) {
+        handlers(*this);
+    }
+
+  private:
+    const O& output_;
+    Invalidation invalidation_{};
+};
+
+/// END-4: clear a keyed output within its evaluation.
 template <class O>
 void fn_invalidate(KeyedEvaluation<O>& out) {
     out.invalidate();
 }
 
-/// A keyed write within an evaluation is held until its result is known.
+/// Publish a keyed delta within an evaluation.
 template <class O>
 void keyed_publish(KeyedEvaluation<O>& out, const typename KeyedEvaluation<O>::Delta& delta,
                    std::source_location where = std::source_location::current()) {
@@ -1291,6 +1367,53 @@ auto keyed_child(const E& book, const K& key) {
         }
     }
     return Child<V>{};
+}
+
+/// What a loop over `values` binds in each pass where the whole has no value to
+/// read (TIME-9a.3): each entry of a dictionary, its key and the child itself,
+/// and each element of a list. "A key whose entry is not valid is left out ...
+/// A list's position that has no value is counted, and a loop has a pass for it".
+template <class E>
+auto child_entries(const E& values) {
+    if constexpr (detail::list_schema<schema_of<E>>::value) {
+        std::vector<decltype(child(values, i64{0}))> entries;
+        const auto size = detail::present(values) ? detail::viewed(values).size() : 0;
+        for (std::size_t at = 0; at < size; ++at) {
+            entries.push_back(child(values, static_cast<i64>(at)));
+        }
+        return entries;
+    } else {
+        using K = typename keyed_form<schema_of<E>>::type::key_type;
+        std::vector<std::pair<K, decltype(keyed_child(values, std::declval<const K&>()))>> entries;
+        if (detail::present(values)) {
+            for (const auto& [view, entry] : detail::viewed(values).items()) {
+                if (fn_valid(entry)) {
+                    const K key = keyed_detail::key_of<K>(view);
+                    entries.emplace_back(key, keyed_child(values, key));
+                }
+            }
+        }
+        return entries;
+    }
+}
+
+/// The keys or the size of `values`, whose elements have no whole value: a
+/// dictionary or a list of empty ones (TIME-9a.3: `len`, `keys`, `has` and
+/// `in` "read no entry's value").
+template <class E>
+auto structure(const E& values) {
+    using Whole = schema_value_t<schema_of<E>>;
+    Whole made{};
+    if constexpr (detail::list_schema<schema_of<E>>::value) {
+        if constexpr (detail::list_schema<schema_of<E>>::growing) {
+            made.resize(detail::present(values) ? detail::viewed(values).size() : 0);
+        }
+    } else {
+        for (const auto& entry : child_entries(values)) {
+            made.try_emplace(entry.first);
+        }
+    }
+    return made;
 }
 
 /// `valid(book[key])` (END-1, TIME-9): whether the dictionary holds the key

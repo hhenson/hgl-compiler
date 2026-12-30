@@ -123,6 +123,7 @@ fn graph(value: i64) -> bool => type(value) == type(1)
 #[test]
 fn type_equality_and_keys_use_one_identity() {
     let named = |name: &str, module| Type::Named {
+        widths: None,
         name: name.to_string(),
         module,
         declaration: 0,
@@ -985,6 +986,7 @@ fn cached_storage_keeps_generic_only_type_fields() {
     assert_eq!(checked.summary(), Vec::<String>::new());
     let module = checked.program.module_index("m").unwrap();
     let named = |name: &str, arguments| Type::Named {
+        widths: None,
         name: name.to_string(),
         module,
         declaration: checked.program.modules[module]
@@ -1755,6 +1757,7 @@ struct Tagged<const tag: i64, ...Ts{1}> { value: Ts[ZERO]
     );
     let module = checked.program.module_index("m").unwrap();
     let named = |name: &str, arguments| Type::Named {
+        widths: None,
         name: name.to_string(),
         module,
         declaration: checked.program.modules[module]
@@ -1931,6 +1934,7 @@ fn indexed_storage_reports_a_bound_instead_of_silently_dropping_a_dependency() {
     );
     let module = checked.program.module_index("m").unwrap();
     let ty = Type::Named {
+        widths: None,
         name: "Grow".to_string(),
         module,
         declaration: checked.program.modules[module]
@@ -2346,6 +2350,7 @@ const fn place<const N: i64>(arg: Tag<N>) -> i64 {
                         .report
                         .contains("this call makes the instance `place<3>`")
                 );
+                assert_eq!(checked.findings[0].primary, "place<3>(Tag<3>(n: 9))");
             }
         }
     }
@@ -2366,6 +2371,135 @@ const fn place<const N: i64>(arg: Tag<N>) -> i64 {
         let checked = check(&[("m.hgl", &source)]);
         assert_eq!(checked.findings.len(), 1, "{}", checked.report);
         assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+    }
+}
+
+/// GEN-7g, GEN-7c, GEN-7p: only what a `requires` asks of the selected
+/// type waits for the instance. The body still proves the rest where it is
+/// declared, and the report names each call that led to the instance.
+#[test]
+fn a_selected_type_leaves_only_its_own_condition_to_the_instance() {
+    let program = |stated: &str, rest: &str| {
+        format!(
+            r#"module m
+struct Tag<const N: i64> {{ n: i64 }}
+operator read<A, R>(value: A) -> R
+impl const fn read<A>(value: A) -> i64 => 1
+impl const fn read(value: Tag<7>) -> bool => true
+const REQUIRED: Type = type(true)
+struct Both<const K: Type, T> requires K == REQUIRED && T in {{i64, f64}} {{ n: T? }}
+const fn place<const N: i64, U>(arg: Tag<N>, u: U) -> i64{stated} {{
+    let checked = Both<type(read(arg)), U>()
+    return 1
+}}
+const fn relay<const N: i64>(arg: Tag<N>) -> i64 => place(arg, 2)
+{rest}
+"#
+        )
+    };
+    let stated = " requires U in {i64, f64}";
+    for call in ["", "test fits { assert relay(Tag<7>(n: 9)) == 1 }"] {
+        let checked = check(&[("m.hgl", &program(stated, call))]);
+        assert!(checked.judged().is_empty(), "{}", checked.report);
+    }
+    let failing = "test fails { assert relay(Tag<3>(n: 9)) == 1 }";
+    let checked = check(&[("m.hgl", &program(stated, failing))]);
+    let found: Vec<_> = checked.judging().collect();
+    assert_eq!(found.len(), 1, "{}", checked.report);
+    assert_eq!(found[0].code, "constraint/requires.unmet");
+    assert_eq!(found[0].primary, "relay(Tag<3>(n: 9))");
+    for instance in ["relay<3>", "place<3, i64>"] {
+        let made = format!("this call makes the instance `{instance}`");
+        assert!(checked.report.contains(&made), "{}", checked.report);
+    }
+    // Nothing states what `U` is, whatever the instance selects.
+    let checked = check(&[("m.hgl", &program("", ""))]);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+    assert!(
+        checked.findings[0].at.starts_with("m.hgl:9:"),
+        "{}",
+        checked.report
+    );
+
+    let checked = check(&[(
+        "price.hgl",
+        r#"module price_control
+struct Price<T> requires T in {i64, f64} { value: T }
+const fn make<U>(u: U) -> i64 {
+    let p = Price<U>(value: u)
+    return 1
+}
+"#,
+    )]);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+    assert!(
+        checked.findings[0].at.starts_with("price.hgl:4:"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7g, GEN-7p: the instance judges the selected type under a membership
+/// too, and a graph's report names the calls that led there as a value
+/// function's does.
+#[test]
+fn a_membership_and_a_graph_leave_the_selected_type_to_the_instance() {
+    let declared = r#"module m
+operator read<A, R>(value: A) -> R
+impl const fn read<A>(value: A) -> i64 => 1
+impl const fn read(value: str) -> bool => true
+const REQUIRED: Type = type(true)
+struct Only<const K: Type> requires K == REQUIRED { n: i64? }
+"#;
+    let value = r#"const fn place<T>(v: T) -> i64 requires T in {i64, str} {
+    let checked = Only<type(read(v))>()
+    return 1
+}
+const fn relay<T>(v: T) -> i64 requires T in {i64, str} => place(v)
+"#;
+    let graph = r#"fn place<T>(x: i64, const v: T) -> i64 {
+    let chosen = read(v)
+    let checked = Only<type(read(v))>()
+    return x
+}
+fn relay<T>(x: i64, const v: T) -> i64 => place(x, v)
+"#;
+    for (body, fits, fails, primary) in [
+        (
+            value,
+            "const fn used() -> i64 => relay(\"s\")\n",
+            "const fn used() -> i64 => relay(2)\n",
+            "relay(2)",
+        ),
+        (
+            graph,
+            "fn used(x: i64) -> i64 => relay(x, \"s\")\n",
+            "fn used(x: i64) -> i64 => relay(x, 2)\n",
+            "relay(x, 2)",
+        ),
+    ] {
+        for call in ["", fits] {
+            let checked = check(&[("m.hgl", &format!("{declared}{body}{call}"))]);
+            assert!(checked.judged().is_empty(), "{}", checked.report);
+        }
+        let checked = check(&[("m.hgl", &format!("{declared}{body}{fails}"))]);
+        let found: Vec<_> = checked.judging().collect();
+        assert_eq!(found.len(), 1, "{}", checked.report);
+        assert_eq!(found[0].code, "constraint/requires.unmet");
+        assert_eq!(found[0].primary, primary);
+        for instance in ["relay<i64>", "place<i64>"] {
+            let made = format!("this call makes the instance `{instance}`");
+            assert!(checked.report.contains(&made), "{}", checked.report);
+        }
+        assert!(
+            !checked
+                .report
+                .contains("this destination in the generic graph"),
+            "{}",
+            checked.report
+        );
     }
 }
 

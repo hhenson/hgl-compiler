@@ -7,7 +7,9 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use super::build::{COMPILE_COMMANDS, LOCK, MANIFEST_HEADERS, NINJA_FILES, SourceIndex, Workspace};
+use super::build::{
+    COMPILE_COMMANDS, LOCK, MANIFEST, MANIFEST_HEADERS, NINJA_FILES, SourceIndex, Workspace,
+};
 use super::stamp::{PreviousBuild, STAMP_FILES};
 
 /// The caller holds the workspace lock until the replacement build completes.
@@ -21,8 +23,8 @@ pub(super) fn workspace(
     let paths = removals(&workspace.directory, previous, &workspace.inputs).map_err(failed)?;
     for tests in [false, true] {
         if let Some(other) = workspace.other(tests, false)? {
-            let inventory = PreviousBuild::read(&other);
             let failed = |error| format!("cannot clean {}: {error}", other.directory.display());
+            let inventory = PreviousBuild::read_checked(&other.directory).map_err(failed)?;
             let paths =
                 removals(&other.directory, inventory.as_ref(), &other.inputs).map_err(failed)?;
             // Keep only the ownership header. Empty output directories and
@@ -115,6 +117,7 @@ fn is_generated_source_name(dir: &str, name: &str) -> bool {
         "modules" => {
             (name.starts_with("mod-") && (name.ends_with(".h") || name.ends_with(".cpp")))
                 || (name.starts_with("test-mod-") && name.ends_with(".cpp"))
+                || (name.starts_with("test-leaves-") && name.ends_with(".h"))
                 || (name.starts_with("type-") && name.ends_with(".h"))
                 || (name.starts_with("prov-") && name.ends_with(".inputs"))
                 || (name.starts_with("check-") && name.ends_with(".cpp"))
@@ -148,7 +151,7 @@ pub(super) fn is_output(real: &Path, relative: &Path, recorded: impl FnOnce(&str
     match dir {
         "" => {
             // `results.txt` is a debugger's, `build.ninja` Ninja's manifest.
-            [LOCK, "build.ninja", COMPILE_COMMANDS, "results.txt"].contains(&name)
+            [LOCK, MANIFEST, COMPILE_COMMANDS, "results.txt"].contains(&name)
                 || STAMP_FILES.contains(&name)
                 || NINJA_FILES.contains(&name)
         }
@@ -176,7 +179,7 @@ fn remove_files(paths: &[PathBuf]) -> io::Result<()> {
 /// A foreign manifest always wins over a stamp. Without a manifest,
 /// require a recognized stamp before treating a directory as ours.
 pub(super) fn owns_workspace(root: &Path, stamped: impl FnOnce() -> bool) -> io::Result<bool> {
-    let manifest = root.join("build.ninja");
+    let manifest = root.join(MANIFEST);
     Ok(match fs::symlink_metadata(&manifest) {
         Ok(info) if info.is_file() && has_any_header(&manifest, &MANIFEST_HEADERS)? => true,
         Ok(_) => return Err(io::Error::other("build.ninja is not an HGL build manifest")),
@@ -274,13 +277,13 @@ fn removals(
                 let Some(name) = name.to_str() else { continue };
                 if is_recorded_product_name(dir, name)
                     && entry.file_type()?.is_file()
-                    && previous.matches_artifact(root, &format!("{dir}/{name}"))
+                    && previous.check_artifact(root, &format!("{dir}/{name}"))?
                 {
                     recorded_products.push(entry.path());
                 }
             }
         }
-        if previous.matches_artifact(root, COMPILE_COMMANDS) {
+        if previous.check_artifact(root, COMPILE_COMMANDS)? {
             recorded_products.push(root.join(COMPILE_COMMANDS));
         }
     }
@@ -313,7 +316,7 @@ fn removals(
     let mut markers = Vec::new();
     if owned {
         markers.extend(STAMP_FILES.into_iter().map(|p| root.join(p)));
-        markers.push(root.join("build.ninja"));
+        markers.push(root.join(MANIFEST));
     }
 
     inputs.validate().map_err(io::Error::other)?;
@@ -348,11 +351,7 @@ mod tests {
     }
 
     fn write_manifest(root: &Path) {
-        fs::write(
-            root.join("build.ninja"),
-            format!("{}\n", MANIFEST_HEADERS[0]),
-        )
-        .unwrap();
+        fs::write(root.join(MANIFEST), format!("{}\n", MANIFEST_HEADERS[0])).unwrap();
     }
 
     fn write_generated_cpp(root: &Path, relative: &str) {
@@ -376,7 +375,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
         fs::write(
-            root.join("build.ninja"),
+            root.join(MANIFEST),
             "# Written by hgl: the build of a program written by the cpp target.\nrule cxx\n",
         )
         .unwrap();
@@ -389,7 +388,7 @@ mod tests {
         assert!(!root.join("modules/mod-demo.cpp").exists());
 
         fs::write(
-            root.join("build.ninja"),
+            root.join(MANIFEST),
             "# Written by hgl: the build of a program written by the other target.\n",
         )
         .unwrap();
@@ -847,6 +846,58 @@ mod tests {
         );
     }
 
+    /// Clean must preserve ownership if either a stamp or its product cannot be read.
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_ownership_can_be_retried() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        write_manifest(root);
+        fs::create_dir_all(root.join("obj/modules")).unwrap();
+        let retired = "obj/modules/mod-retired.o";
+        let neighbour = "obj/modules/mod-neighbour.o";
+        fs::write(root.join(retired), "original").unwrap();
+        fs::write(root.join(neighbour), "edited").unwrap();
+        let digest = blake3::hash(b"original").to_hex().to_string();
+        let stamp = serde_json::json!({
+            "version": 2, "key": "prior", "program": {"units": [], "applications": [], "tests": null},
+            "artifacts": [
+                {"path": retired, "digest": digest},
+                {"path": neighbour, "digest": digest}
+            ]
+        });
+        let active = root.join(".hgl-built.json");
+        let previous = root.join(".hgl-previous-build.json");
+        fs::write(&active, stamp.to_string()).unwrap();
+        fs::write(&previous, stamp.to_string()).unwrap();
+
+        for protected in [root.join(retired), active.clone(), previous.clone()] {
+            fs::set_permissions(&protected, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::File::open(&protected).is_ok() {
+                // A privileged test process can bypass mode bits.
+                fs::set_permissions(&protected, fs::Permissions::from_mode(0o600)).unwrap();
+                continue;
+            }
+            let result = PreviousBuild::read_checked(root)
+                .and_then(|inventory| clean(root, inventory.as_ref()));
+            fs::set_permissions(&protected, fs::Permissions::from_mode(0o600)).unwrap();
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert!(error.to_string().contains(protected.to_str().unwrap()));
+            assert!(active.is_file());
+            assert!(previous.is_file());
+            assert!(workspace.manifest().is_file());
+            assert!(root.join(retired).is_file());
+        }
+        let inventory = PreviousBuild::read_checked(root).unwrap();
+        clean(root, inventory.as_ref()).unwrap();
+        assert!(!root.join(retired).exists());
+        assert_eq!(fs::read(root.join(neighbour)).unwrap(), b"edited");
+    }
+
     #[cfg(unix)]
     #[test]
     fn preserves_stamps_through_partial_clean_failure_until_retry_succeeds() {
@@ -898,7 +949,7 @@ mod tests {
         // Both stamps and manifest remain intact so provenance survives the failure.
         assert!(root.join(".hgl-built.json").is_file());
         assert!(root.join(".hgl-previous-build.json").is_file());
-        assert!(root.join("build.ninja").is_file());
+        assert!(root.join(MANIFEST).is_file());
         assert!(root.join("debug-sources/core.hgl.source").is_file());
         assert!(root.join("results/test-demo.0.txt").is_file());
 
@@ -910,7 +961,7 @@ mod tests {
         assert!(!root.join("results/test-demo.0.txt").exists());
         assert!(!root.join(".hgl-built.json").exists());
         assert!(!root.join(".hgl-previous-build.json").exists());
-        assert!(!root.join("build.ninja").exists());
+        assert!(!root.join(MANIFEST).exists());
         assert_eq!(
             fs::read_to_string(root.join("debug-sources/notes.hgl.source")).unwrap(),
             "handwritten"

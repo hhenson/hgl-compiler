@@ -1982,6 +1982,16 @@ fn a_null_is_no_value_of_an_any_in_a_block_or_an_if() {
     else {
         panic!("a `let`")
     };
+    assert_eq!(value.ty, Type::Scalar(Scalar::Any));
+    let ExprKind::NullRead { value, raise, code } = &value.kind else {
+        panic!("expected a checked read of the nullable conditional")
+    };
+    assert_eq!(*raise, hgl_analyser::hir::Raise::Execution);
+    assert_eq!(*code, hgl_analyser::hir::NULL_READ_CODE);
+    let ExprKind::If { otherwise, .. } = &value.kind else {
+        panic!("expected the conditional inside the read")
+    };
+    assert!(otherwise.is_none());
     assert_eq!(
         value.ty,
         Type::Nullable(Box::new(Type::Scalar(Scalar::Any)))
@@ -2273,6 +2283,162 @@ fn a_null_branch_beside_an_any_is_no_any() {
         "{}",
         checked.report
     );
+}
+
+/// TYPE-8, EXPR-5: the box itself supplies no concrete payload type.
+#[test]
+fn boxed_values_do_not_implicitly_narrow() {
+    for (source, target) in [
+        ("any", "i64"),
+        ("any?", "i64"),
+        ("any", "i64?"),
+        ("any?", "i64?"),
+    ] {
+        let checked = module(&format!("const fn f(x: {source}) -> {target} => x\n"));
+        assert_eq!(checked.summary().len(), 1, "{}", checked.report);
+        assert!(checked.summary()[0].ends_with("type/type.mismatch EXPR-5"));
+    }
+}
+
+/// TYPE-8, EXPR-5, ERR-3, ERR-5, CTRL-10, CTRL-12, GEN-8, UNIT-13.
+/// Each program must fail in analysis, even when no call evaluates it.
+#[test]
+fn a_box_is_a_known_type_in_operations_and_constants() {
+    for (source, code) in [
+        (
+            "const fn bogus_ok(p: any) -> bool => is_ok(p)",
+            "type/type.mismatch",
+        ),
+        (
+            "const fn bogus_err(p: any) -> bool => is_err(p)",
+            "type/type.mismatch",
+        ),
+        (
+            "const fn uncaught(r: result<i64, str>) -> result<i64, any> => ok(r + 1)",
+            "type/result.propagation_type",
+        ),
+        (
+            "const A: any = true\nconst fn pick<const N: i64>() -> i64 => N\n\
+             const fn crash() -> i64 => pick<A>()",
+            "type/type.mismatch",
+        ),
+        (
+            "const MISSING: any? = null\nconst BAD: any = MISSING",
+            "type/constant.failure",
+        ),
+        (
+            "const fn choose(c: bool, a: any) -> i64 {\n\
+                 let x = if c { a } else { 1 }\n return x\n}",
+            "type/type.mismatch",
+        ),
+        (
+            "const fn each_box(p: any) {\n    for x in p { }\n}",
+            "type/type.mismatch",
+        ),
+    ] {
+        let checked = module(&format!("{source}\n"));
+        assert!(
+            checked.findings.iter().any(|finding| finding.code == code),
+            "{source}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// ERR-12, UNIT-8, GEN-8: MISSING is valid. Reading its payload fails.
+#[test]
+fn absent_boxes_fail_at_each_required_constant_read() {
+    for source in [
+        "const fn take<const N: any>() -> any => N\nconst fn bad() -> any => take<MISSING>()",
+        "const fn take<const N: any>() -> any => N\nconst fn bad() -> any => take(N: MISSING)",
+        "const fn pick<const N: any = MISSING>() -> any => N",
+        "const fn pick(x: any = MISSING) -> any => x",
+        "struct Holder { x: any = MISSING }",
+    ] {
+        let checked = module(&format!("const MISSING: any? = null\n{source}\n"));
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|finding| finding.code == "type/constant.failure"),
+            "{source}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// TYPE-8, EXPR-5: a numeric payload does not supply numeric operators.
+#[test]
+fn constant_operators_do_not_read_through_a_box() {
+    for source in [
+        "struct Holder { xs: list<i64, A + 1> }",
+        "enum E { a = A + 1 }",
+        "const fn pick<const N: i64>() -> i64 => N\nconst fn bad() -> i64 => pick<A + 1>()",
+        "const fn pick<const N: bool>() -> bool => N\nconst fn bad() -> bool => pick<(A < 2)>()",
+        "const fn pick<const N: any>() -> any => N\nconst fn bad() -> any => pick<-A>()",
+    ] {
+        let checked = module(&format!("const A: any = 1\n{source}\n"));
+        assert!(checked.rejected, "{source}\n{}", checked.report);
+    }
+}
+
+/// TYPE-14 still rejects the key type. EXPR-9 and EXPR-22 should not
+/// also report distinct values as duplicates during recovery.
+#[test]
+fn distinct_optional_boxes_do_not_add_duplicate_reports() {
+    let checked = module(concat!(
+        "const NONE_I: i64? = null\n",
+        "const NONE_S: str? = null\n",
+        "const BOX_I: any = NONE_I\n",
+        "const BOX_S: any = NONE_S\n",
+        "const fn members() -> set<any?> => {BOX_I, BOX_S, null}\n",
+        "const fn mapping() -> dict<any?, i64> => {BOX_I: 1, BOX_S: 2, null: 3}\n",
+    ));
+    assert!(checked.rejected, "{}", checked.report);
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code == "type/nullable.key"),
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-1, TYPE-12: an atomic parameter is not an ordinary value.
+/// GEN-6g, UNIT-8: a required any cannot inherit a literal null.
+#[test]
+fn boxing_does_not_relax_parameter_or_default_rules() {
+    let checked = module(concat!(
+        "const fn box_atomic<T>(x: atomic<T>) -> any => x\n",
+        "operator show(x: i64? = null) -> any\n",
+        "impl const fn show(x: any) -> any => x\n",
+        "const fn inherited() -> any => show()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:27 type/type.not_ordinary FN-1",
+            "m.hgl:5:32 operator/operator.no_candidate GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-8, EXPR-9: duplicates compare both the value and its contained type.
+#[test]
+fn boxed_constant_keys_keep_their_nullable_types() {
+    let checked = module(concat!(
+        "const NONE_I: i64? = null\n",
+        "const NONE_S: str? = null\n",
+        "const ALIAS: any = NONE_I\n",
+        "const fn distinct() -> set<any> => {NONE_I, NONE_S}\n",
+        "const fn duplicate() -> set<any> => {NONE_I, ALIAS}\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/set.duplicate_member");
+    assert!(checked.summary()[0].starts_with("m.hgl:6:"));
 }
 
 /// CTRL-11: "a `var` declared with no value is assigned after an `if`
@@ -3780,6 +3946,11 @@ fn an_unproved_nullable_payload_records_a_checked_read() {
     let checked = module(concat!(
         // The errors chapter's example of an unguarded read.
         "const fn unchecked(value: f64?) -> f64 => value\n",
+        // TYPE-8, CTRL-10: an omitted arm makes an optional box.
+        "const fn boxed(value: any?) -> any => value\n",
+        "const fn no_else(c: bool, value: any) -> any => if c { value }\n",
+        "const fn keep(value: any?) -> any? => value\n",
+        "const fn whole(value: i64?) -> any => value\n",
         "const fn uses(value: f64?, other: f64?) -> f64 {\n",
         // An operand that may be null.
         "    let sum = value + 1.0\n",
@@ -3820,6 +3991,10 @@ fn an_unproved_nullable_payload_records_a_checked_read() {
     assert_eq!(checked.summary(), NONE);
     for (name, expected) in [
         ("unchecked", 1),
+        ("boxed", 1),
+        ("no_else", 1),
+        ("keep", 0),
+        ("whole", 0),
         ("uses", 6),
         ("looped", 1),
         ("switched", 2),
@@ -6787,4 +6962,153 @@ fn read{signature} -> i64 {{
             checked.report
         );
     }
+}
+
+/// FN-17c, EXPR-5: the returns of an anonymous function give one type,
+/// whichever is written first. An integer literal is an `f64` beside one,
+/// and an `i64` is not, also where a literal is returned before it.
+#[test]
+fn the_returns_of_an_anonymous_function_agree_in_any_order() {
+    let cases = [
+        ("1", "v", "2.5", false),
+        ("v", "1", "2.5", false),
+        ("1", "2.5", "v", false),
+        ("2.5", "v", "1", false),
+        ("2.5", "1", "v", false),
+        ("v", "2.5", "1", false),
+        ("if v > 3 { 1 } else { 2 }", "v", "2.5", false),
+        ("1", "w", "2.5", false),
+        ("1", "2.5", "-3", true),
+        ("1", "-3", "2.5", true),
+        ("if v > 3 { 1 } else { 2 }", "3", "2.5", true),
+        ("1", "null", "2.5", true),
+        ("1", "v", "2", true),
+    ];
+    // One module holds every case, each a function of `LINES` lines.
+    const LINES: usize = 8;
+    let mut text = String::new();
+    let mut expected = Vec::new();
+    for function in ["const fn", "fn"] {
+        for (first, second, third, agree) in cases {
+            let case = text.lines().count() / LINES;
+            text.push_str(&format!(
+                "{function} f{case}(x: i64) -> i64 {{\n\
+                 let z = (fn(v: i64, w: i64?) {{\n\
+                 if v > 1 {{ return {first} }}\n\
+                 if v > 0 {{ return {second} }}\n\
+                 return {third}\n\
+                 }})(1, null)\n\
+                 return x\n\
+                 }}\n"
+            ));
+            if !agree {
+                expected.push((case, "type/type.mismatch"));
+            }
+        }
+    }
+    let checked = module(&text);
+    let found: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| {
+            let line = finding.at.split(':').nth(1).expect("a line");
+            let line: usize = line.parse().expect("a number");
+            // The module's own line is the first.
+            ((line - 2) / LINES, finding.code.as_str())
+        })
+        .collect();
+    assert_eq!(found, expected, "{}", checked.report);
+}
+
+/// FN-7, FN-17c: a direct call whose body gives no result is no value, in
+/// a graph as in value code, given ordinary values, a connection or none.
+/// It stands as a statement.
+#[test]
+fn a_direct_call_with_no_result_is_no_value_in_a_graph() {
+    let mut text = String::new();
+    let mut expected = Vec::new();
+    for function in ["fn", "const fn"] {
+        for (statement, value) in [
+            ("let y = (fn() { let z = 1 })()", true),
+            ("let y = (fn(v: i64) { let z = v })(1)", true),
+            ("let y = (fn(v: i64) { let z = v })(x)", true),
+            ("let y = [(fn() { let z = 1 })()]", true),
+            ("(fn() { let z = 1 })()", false),
+            ("let y = (fn() { return })()", true),
+            ("(fn() { return })()", false),
+        ] {
+            let line = text.lines().count() + 3;
+            text.push_str(&format!(
+                "{function} g{line}(x: i64) -> i64 {{\n{statement}\nreturn x }}\n"
+            ));
+            if value {
+                let column = statement.find("(fn").expect("a call") + 1;
+                expected.push(format!("m.hgl:{line}:{column} type/type.mismatch FN-7"));
+            }
+        }
+    }
+    let checked = module(&text);
+    assert_eq!(checked.summary(), expected, "{}", checked.report);
+}
+
+/// FN-7, FN-17c, TYPE-8: a body that returns an `any` on one path gives a
+/// value on every path of value code.
+#[test]
+fn a_bare_return_beside_an_any_is_rejected() {
+    let checked = module(concat!(
+        "const fn use_any(flag: bool, x: any) -> any {\n",
+        "    let y = (fn(b: bool, a: any) {\n",
+        "        if b { return }\n",
+        "        return a\n",
+        "    })(flag, x)\n",
+        "    return y\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:16 type/type.mismatch FN-7"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-7, TYPE-8: a written `any` is a result like any other, so a bare
+/// `return` rejects in value code, in an anonymous function called directly
+/// or given to a function, and in a declared one.
+#[test]
+fn a_bare_return_to_a_written_any_is_rejected() {
+    let checked = module(concat!(
+        "const fn direct(flag: bool, x: any) -> any {\n",
+        "    return (fn(b: bool, a: any) -> any {\n",
+        "        if b { return }\n",
+        "        return a\n",
+        "    })(flag, x)\n",
+        "}\n",
+        "const fn alone() -> any {\n",
+        "    return (fn() -> any { return })()\n",
+        "}\n",
+        "const fn expected(b: bool, x: any) -> any {\n",
+        "    let y: any = (fn() { if b { return }\n",
+        "        return x })()\n",
+        "    return y\n",
+        "}\n",
+        "const fn apply(f: const fn(any) -> any, x: any) -> any => f(x)\n",
+        "const fn given(x: any) -> any => apply(fn(a) -> any { return }, x)\n",
+        "const fn declared(b: bool, x: any) -> any {\n",
+        "    if b { return }\n",
+        "    return x\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:16 type/type.mismatch FN-7",
+            "m.hgl:9:27 type/type.mismatch FN-7",
+            "m.hgl:12:33 type/type.mismatch FN-7",
+            "m.hgl:17:55 type/type.mismatch FN-7",
+            "m.hgl:19:12 type/type.mismatch FN-7",
+        ],
+        "{}",
+        checked.report
+    );
 }

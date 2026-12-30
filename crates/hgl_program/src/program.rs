@@ -254,6 +254,9 @@ pub struct DispatchTarget {
     pub generics: Vec<Argument>,
     /// GEN-10: each pack's actual entries, keyed by generic slot.
     pub type_packs: Vec<crate::hir::TypePackArgument>,
+    /// GEN-16: what answers each requirement that a candidate states. Empty
+    /// for the dispatch itself: its call has the answers of the block.
+    pub requirements: Vec<crate::hir::Answer>,
 }
 
 /// GEN-39c/d, GEN-40: one choice table per program and application of a
@@ -274,6 +277,27 @@ pub struct DispatchTable {
     /// GEN-39g.4: calls on rounds need a switch even for a concrete selector.
     /// A single expression can be on a round in just one caller specialization.
     pub rounds: Vec<(crate::InstanceKey, Location)>,
+    /// GEN-39g.2: such a call in a function given to another graph, with the
+    /// instance of that graph, which is where the call is wired.
+    pub given: Vec<(crate::InstanceKey, Location)>,
+    /// GEN-39g.6: calls that lead into a round from outside it, by caller
+    /// instance. A run's own call has none.
+    pub entries: Vec<(Option<crate::InstanceKey>, Location)>,
+}
+
+impl DispatchTable {
+    /// Each implementation that the table can choose, once: those of
+    /// `choices` in their order, then `default`.
+    pub fn implementations(&self) -> Vec<&DispatchTarget> {
+        let mut found: Vec<&DispatchTarget> = Vec::new();
+        let chosen = self.choices.iter().map(|(_, target)| target);
+        for target in chosen.chain(&self.default) {
+            if !found.contains(&target) {
+                found.push(target);
+            }
+        }
+        found
+    }
 }
 
 /// Every module found in the files analysed, in order of module path.
@@ -675,6 +699,7 @@ impl Program {
             declaration.kind == DeclarationKind::NativeType && declaration.is_public()
         })?;
         Some(Type::Named {
+            widths: None,
             name: (*name).to_string(),
             module: core,
             declaration,

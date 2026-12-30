@@ -454,6 +454,122 @@ fn an_open_contexts_error_is_not_its_last_items() {
 
 // ---- TST-13: owners left out, and matching ----
 
+/// TST-13, ERR-9: front-end errors suppress contract diagnostics during
+/// analysis of both declaration-owned and file-owned rejection cases.
+#[test]
+fn candidate_cases_do_not_report_follow_on_contract_errors() {
+    for (result, code, candidate) in [
+        (
+            "str",
+            "syntax.expected_token",
+            "impl const fn label(x: i64) -> => \"a\"",
+        ),
+        (
+            "i64",
+            "string.unknown_escape",
+            r#"impl const fn label(x: i64) -> str => "\q""#,
+        ),
+        (
+            "str",
+            "syntax.unexpected_character",
+            "impl const fn label(x: i64) -> i64 => 1 § + 2",
+        ),
+        (
+            "str",
+            "syntax.expected_token",
+            "impl const fn label(x: i64) { return ) }",
+        ),
+        (
+            "str",
+            "syntax.expected_token",
+            "impl const fn label(x) -> i64 => 1",
+        ),
+    ] {
+        let tail = format!(
+            "operator label(x: i64) -> {result}\n# expect-error(parse, \"{code}\")\n{candidate}\n"
+        );
+        let item = format!("module m\n{tail}");
+        let plain = item.replacen("# expect-error", "# ignore-error", 1);
+        let checked = common::check(&[("m.hgl", &plain)]);
+        let plain_errors: Vec<_> = checked
+            .surviving
+            .as_slice()
+            .iter()
+            .filter(|error| error.severity == hgl_diagnostics::Severity::Error)
+            .collect();
+        assert_eq!(plain_errors.len(), 1, "{candidate}: {plain_errors:?}");
+        assert_eq!(plain_errors[0].category, hgl_diagnostics::Category::Parse);
+        assert_eq!(plain_errors[0].code.as_str(), code);
+
+        let ran = run_all(&[("m.hgl", &item)]);
+        assert_eq!(ran.stopped, NONE, "{candidate}");
+        assert_eq!(
+            ran.cases,
+            ["passed rejection m.hgl:4 impl fn label"],
+            "{candidate}"
+        );
+        assert_eq!(
+            ran.report.cases[0].expected.iter().collect::<Vec<_>>(),
+            plain_errors
+        );
+
+        let file =
+            format!("# expect-error(module, \"module.duplicate_unnamed\")\nmodule m\n{tail}");
+        let ran = run_all(&[("a.hgl", "module m\n"), ("b.hgl", &file)]);
+        assert_eq!(ran.stopped, NONE, "{candidate}");
+        assert_eq!(
+            ran.cases,
+            ["passed rejection b.hgl:2 module m"],
+            "{candidate}"
+        );
+    }
+}
+
+/// TST-13: the wrong token immediately after an unfinished declaration
+/// and its skipped tail belong to the same item. A complete item ends
+/// before extra tokens on its line.
+#[test]
+fn an_unfinished_item_owns_its_wrong_token_and_skipped_tail() {
+    for item in [
+        "fn f(x: i64) -> 5 => x",
+        "const A: i64 = )",
+        "const A: i64 = }",
+        "fn f(x: i64) -> } => x",
+        "fn f(x: i64) }",
+        "const A: 5 = 1",
+        "fn f(x: i64) i64 => x",
+        "struct S ( a: i64 )",
+        "test t assert true",
+        "fn f(x: i64) -> => x",
+        "fn f(x 5) -> i64 => 1",
+    ] {
+        let source = format!(
+            "module m\n# expect-error(parse, \"syntax.expected_token\")\n{item}\n\ntest beside {{ assert true }}\n"
+        );
+        let mut executor = Scripted::saying(vec![Outcome::Passed]);
+        let ran = run_on(
+            &[("m.hgl", &source)],
+            &Selection::default(),
+            Some(&mut executor),
+        );
+        assert_eq!(ran.stopped, NONE, "{item}");
+        assert_eq!(ran.cases.len(), 2, "{item}: {:?}", ran.cases);
+        assert!(
+            ran.cases[0].starts_with("passed rejection "),
+            "{item}: {:?}",
+            ran.cases
+        );
+        assert_eq!(ran.cases[1], "passed executable m::beside");
+    }
+
+    let ran = run_all(&[(
+        "m.hgl",
+        "module m\n# expect-error(parse, \"syntax.expected_token\")\nconst A: i64 = 1 2\ntest beside { assert true }\n",
+    )]);
+    assert_eq!(ran.stopped, ["m.hgl:3:18 parse/syntax.expected_token"]);
+    assert_eq!(ran.cases, NONE);
+}
+
 /// TST-13: "Exclude all rejection owners from executable source. Check
 /// each selected owner independently alongside the surviving module".
 #[test]
@@ -702,6 +818,27 @@ fn an_error_in_the_surviving_source_stops_the_run() {
     );
     assert_eq!(ran.cases, NONE);
     assert!(ran.report.prevented());
+}
+
+/// ERR-1 and TST-14: warnings stay in the runner report and cases remain
+/// available. UNIT-12 supplies the shadowing warning.
+#[test]
+fn a_warning_in_the_surviving_source_leaves_cases_available() {
+    let ran = run_cases(concat!(
+        "module m\n",
+        "const fn value(x: i64) -> i64 => x\n",
+        "test survives {\n",
+        "    let value = value(1)\n",
+        "    assert value == 1\n",
+        "}\n",
+    ));
+    assert!(!ran.report.prevented());
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(ran.cases, ["not-run executable m::survives"]);
+    assert!(ran.report.surviving.as_slice().iter().any(|diagnostic| {
+        diagnostic.code.as_str() == "name.hides_declaration"
+            && diagnostic.severity == hgl_diagnostics::Severity::Warning
+    }));
 }
 
 /// TST-13: "Use the primary range's first character and the EOF
@@ -1830,10 +1967,9 @@ fn an_annotated_application_line_owns_its_file() {
     }
 }
 
-/// TST-21: a case that a file owns is declaration-owned — it always
-/// runs under named selectors, runs under `--rejections-only`, is left
-/// out of `--integration-only`, and carries file and module-line
-/// identity.
+/// TST-14, TST-21: a file-owned case runs under named selectors,
+/// `--rejections-only`, and `--integration-only`. It carries file and
+/// module-line identity.
 #[test]
 fn a_file_owned_case_is_declaration_owned() {
     let files = [
@@ -1884,14 +2020,20 @@ fn a_file_owned_case_is_declaration_owned() {
     );
     assert!(ran.report.succeeded());
 
-    // `--integration-only` leaves declaration-owned cases out (TST-17).
+    // A file-owned case is declaration-owned and runs with integration-only (TST-14).
     let integration_only = Selection {
         integration_only: true,
         ..Selection::default()
     };
     let ran = run_selected(&files, &integration_only);
     assert_eq!(ran.stopped, NONE);
-    assert_eq!(ran.cases, ["not-run executable examples.shared::live"]);
+    assert_eq!(
+        ran.cases,
+        [
+            "passed rejection dup.hgl:2 module examples.shared part curves",
+            "not-run executable examples.shared::live",
+        ]
+    );
 }
 
 /// TST-12, TST-13: an interface, an adaptor and a test that holds one

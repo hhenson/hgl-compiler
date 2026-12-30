@@ -110,7 +110,21 @@ after the first build. With the same file ID, header index and starting
 owner ID, the builder copies the header and shares the immutable owners.
 A different position or changed input takes the ordinary build path.
 GEN-14 selection and TST-13 restoration copy affected owners into the
-current program. All semantic passes still run for each program.
+current program.
+
+The first complete, unchanged bundle resolves in isolation through FN-2
+classification. A report, an import or a second module disables reuse.
+The process keeps the selected GEN-14 owners and the frozen declaration
+scope, name bindings, decisions and phases. Assembly still runs on every
+input. A changed attachment, restored core item or colliding core module
+takes the ordinary path. A user-only TST-13 restoration can reuse the same
+scope. Each program copies the tables, adjusting core's module index in
+both forms of name bindings and GEN-4 operator references.
+
+The import graph, ERR-16 registries, type reading, phase checks, members,
+candidate contracts, typed bodies, warnings and instances remain local to
+each program. This keeps user candidates and inherited structures visible
+to every type-dependent check.
 
 Debug builds check each user file and all cross-file invariants on each
 build. The first check of each supplied file records its local verification
@@ -455,6 +469,9 @@ else".
 | `inject` in a `const fn` | `node.in_value_function` | FN-9 |
 | `inject` in the contract of a native const implementation | `native.const_inject` | NATIVE-3 |
 | `inject`, `state`, `cache` or a hook in an anonymous function written in a node | `node.in_value_function` | FN-9, FN-3 |
+| The same in one written in a graph, a test or an application, of kind `const fn` by its place | `node.in_value_function` | FN-9, FN-17 |
+| The same, `inject global_state` aside, in one of kind `fn` by its place | `node.in_composition` | FN-7, FN-17 |
+| `assert` outside a test's own statements | `assert.position` | TST-3 |
 | A temporal input read in a `cache`'s initialiser | `cache.input_read` | TIME-5, TIME-6 |
 | A connection in a graph given to a value candidate's option by a symbol's configuration, `a =={abs: tolerance} b` | `connection.as_constant` | EXPR-14 |
 
@@ -563,8 +580,8 @@ The run statement is kept on its unit, `Module::run`, and read by the
 passes that read a test: its names are resolved in the unit's scope, the
 types it writes are read, and `Typer::run_statement` types it as
 `hir::Run` in `Module::run_body` (RUN-1). Its call is of an entry, a
-temporal function with no temporal parameters; anything else is
-`run.entry`. The call is read as a graph's call of the entry is. It
+temporal function with no temporal parameters, which may take a
+function (FN-1); anything else is `run.entry`. The call is read as a graph's call of the entry is. It
 gives no configuration (`run.configuration`): what starts the
 application supplies it, over the defaults of an `inject
 run_config{...}` among the statements before it (RUN-6), whose entries
@@ -1078,6 +1095,9 @@ on an enclosing generic parameter or requirement await GEN-7 reporting.
 This includes bare callbacks whose FN-17 template depends on that parameter.
 Where selection stops early, a separate reader checks remaining candidates
 for payload and literal fits without spending the caller's reread allowance.
+A generic default is read privately with its declared type. An operator that
+takes no candidate there reads its operands again in the places that type gives
+them, so a closed part keeps its request while an open one awaits its instance.
 The results mark truncates observations on rollback. A pure cached reading
 and a retained dependent callback replay their observations with their
 typed expressions. FMT-5 conversions and OPS-12 comparison defaults carry

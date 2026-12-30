@@ -44,20 +44,18 @@ use crate::types::Detail;
 use crate::{codes, error};
 
 /// Fills in [`crate::Module::phases`], and which declarations are
-/// sources, for every module of the program.
-pub(crate) fn classify(program: &mut Program, store: &BodyStore) {
-    for module in &mut program.modules {
-        module.phases = module
-            .declarations
-            .iter()
-            .map(|declaration| phase_of(store, declaration))
-            .collect();
-        module.sources = module
-            .declarations
-            .iter()
-            .map(|declaration| source(store, declaration))
-            .collect();
-    }
+/// sources, for the given module.
+pub(crate) fn classify(module: &mut Module, store: &BodyStore) {
+    module.phases = module
+        .declarations
+        .iter()
+        .map(|declaration| phase_of(store, declaration))
+        .collect();
+    module.sources = module
+        .declarations
+        .iter()
+        .map(|declaration| source(store, declaration))
+        .collect();
 }
 
 /// What a temporal HGL body or native implementation contract describes.
@@ -100,9 +98,7 @@ fn phase_of(store: &BodyStore, declaration: &Declaration) -> Option<Phase> {
                 | Construct::When
                 | Construct::Yield,
             ) => true,
-            Some(Construct::Inject) => {
-                names(body, construct.site).any(|name| &*name.text != "global_state")
-            }
+            Some(Construct::Inject) => injects_a_node_capability(body, construct.site),
             _ => false,
         }
     });
@@ -199,7 +195,9 @@ enum Construct {
     Yield,
     /// `return`: a `Leave` (TST-3).
     Return,
-    /// `assert raises(…) { … }` (TST-10).
+    /// `assert`, of either form (TST-3).
+    Assert,
+    /// The `raises(…) { … }` an `assert` is given (TST-10).
     Raises,
 }
 
@@ -241,6 +239,7 @@ fn construct_of(body: &OwnerBody, term: TermId) -> Option<Construct> {
             Head::Primitive(Primitive::Hook(Hook::When)) => Some(Construct::When),
             Head::Primitive(Primitive::Hook(kind)) => Some(Construct::Lifecycle(*kind)),
             Head::Primitive(Primitive::Yield) => Some(Construct::Yield),
+            Head::Primitive(Primitive::Assert) => Some(Construct::Assert),
             Head::Primitive(Primitive::Raises) => Some(Construct::Raises),
             _ => None,
         },
@@ -258,6 +257,28 @@ fn is_var(body: &OwnerBody, term: TermId) -> bool {
 fn keyword(body: &OwnerBody, site: OriginId, file: FileId) -> Option<(&TokenSite, Location)> {
     let (_, token) = body.origin(site).tokens.first()?;
     Some((token, Location::new(file, token.span)))
+}
+
+/// The keyword of the node-only construct (FN-2) that `used` is, if it is
+/// one, and where it is written. An `inject` of `global_state` alone is
+/// none where the body is `composed`: a graph has it too (FN-9). A `yield`
+/// is a source's, and [`yield_placement`] places it.
+pub(crate) fn node_only(
+    body: &OwnerBody,
+    used: Use,
+    file: FileId,
+    composed: bool,
+) -> Option<(&TokenSite, Location)> {
+    let kind = construct_of(body, used.term).filter(|kind| kind.is_node())?;
+    if composed && kind == Construct::Inject && !injects_a_node_capability(body, used.at) {
+        return None;
+    }
+    keyword(body, used.at, file)
+}
+
+/// True for an `inject` of any capability but `global_state` (FN-2).
+fn injects_a_node_capability(body: &OwnerBody, site: OriginId) -> bool {
+    names(body, site).any(|name| &*name.text != "global_state")
 }
 
 /// The names an `inject` writes.
@@ -316,6 +337,7 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 in_value_function(declaration, body, file, diagnostics);
             }
             yield_placement(body, roots(body), file, value_function, diagnostics);
+            assert_placement(body, roots(body), file, false, diagnostics);
             // NATIVE-3 contracts have their own hook/inject validation in
             // forms::hooks; their markers are no ordinary HGL node body.
             if module.phases.get(index) == Some(&Some(Phase::Node))
@@ -347,22 +369,24 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             // The test's statements: its block's.
             yield_placement(body, body.root(Slot::Body), file, false, diagnostics);
             in_test(body, &constructs, test.integration, file, diagnostics);
+            assert_placement(body, body.root(Slot::Body), file, true, diagnostics);
         }
-        for (owner, file) in module
+        // TST-3, SVC-11 item 2: a test's `bind` is one of the test's own
+        // statements, though it has an owner of its own.
+        let binds = module.binds.iter();
+        for (owner, file, own) in module
             .run
             .iter()
-            .map(|run| (run.owner, run.file))
-            .chain(module.store.iter().map(|store| (store.owner, store.file)))
-            .chain(module.binds.iter().map(|bind| (bind.owner, bind.file)))
+            .map(|run| (run.owner, run.file, false))
+            .chain(module.store.iter().map(|it| (it.owner, it.file, false)))
+            .chain(binds.map(|bind| (bind.owner, bind.file, bind.test.is_some())))
+            // GEN-8: an `instantiate` item is no declaration.
+            .chain(module.instantiations.iter().map(|it| (it.1, it.0, false)))
         {
             let body = store.owner(owner);
-            yield_placement(
-                body,
-                roots(body),
-                module.files[file].file,
-                false,
-                diagnostics,
-            );
+            let file = module.files[file].file;
+            yield_placement(body, roots(body), file, false, diagnostics);
+            assert_placement(body, roots(body), file, own, diagnostics);
         }
     }
 }
@@ -397,6 +421,41 @@ fn yield_placement(
                 format!("`yield` belongs to a source, and this one is inside {context}"),
                 rule,
             ));
+        }
+    }
+}
+
+/// TST-3: "A test may use either form of `assert` in its own statements,
+/// including in nested control flow and in the block of `assert raises`
+/// ... In any other block, `assert` rejects", at the word (TST-22). What
+/// `roots` reach is the test's `own` statements, where only an anonymous
+/// function's `assert` rejects, or stands outside them.
+fn assert_placement(
+    body: &OwnerBody,
+    roots: impl IntoIterator<Item = Use>,
+    file: FileId,
+    own: bool,
+    diagnostics: &mut Diagnostics,
+) {
+    for construct in written(body, roots) {
+        if construct_of(body, construct.term) != Some(Construct::Assert)
+            || (own && !construct.in_lambda)
+        {
+            continue;
+        }
+        if let Some((_, at)) = keyword(body, construct.site, file) {
+            diagnostics.emit(
+                error(
+                    Category::Phase,
+                    codes::ASSERT_POSITION,
+                    at,
+                    "an `assert` is one of a test's own statements, and this one stands outside \
+                     them"
+                        .to_string(),
+                    "TST-3",
+                )
+                .with_note("a helper gives a test the value, and the test asserts it"),
+            );
         }
     }
 }
@@ -444,7 +503,7 @@ fn in_adaptor(
             Construct::Inject => names(body, construct.site)
                 .any(|name| !matches!(&*name.text, "global_state" | RUN_CONFIG)),
             Construct::Return | Construct::Yield => true,
-            Construct::Raises => false,
+            Construct::Assert | Construct::Raises => false,
             kind => kind.is_node(),
         };
         if rejected && let Some((word, at)) = keyword(body, construct.site, file) {
@@ -620,8 +679,9 @@ fn in_value_function(
 /// nowhere else. It has no state and no hooks, and no capability
 /// (FN-9: "A value function has none"), as a `const fn` has none.
 ///
-/// One written in a graph is not judged here: what it may be there is
-/// not stated.
+/// One written in a graph is not judged here: its kind is that of the
+/// function type it is given to or of its direct call (FN-7, FN-17a),
+/// which the typing pass knows ([`node_only`]).
 fn in_anonymous_function(
     declaration: &Declaration,
     body: &OwnerBody,
@@ -677,6 +737,8 @@ fn test_body(
             // other capability (TST-17)". Where it has a place is RUN-6's
             // to say (`in_test`).
             Some(Construct::Inject) if injects_run_config_alone(body, construct.site) => {}
+            // Where an `assert` has a place is `assert_placement`'s to say.
+            Some(Construct::Assert) => {}
             Some(Construct::Raises) => raises_code(body, construct, file, module, diagnostics),
             Some(_) => {
                 let Some((word, at)) = keyword(body, construct.site, file) else {

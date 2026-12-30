@@ -17,8 +17,14 @@ mod atomic_collection_fields;
 mod build_reuse;
 #[path = "hgraph/captured_functions.rs"]
 mod captured_functions;
+#[allow(dead_code)]
+#[path = "common/cases.rs"]
+mod cases;
 #[path = "hgraph/channels.rs"]
 mod channels;
+#[allow(dead_code)]
+#[path = "common/checked.rs"]
+mod checked;
 #[path = "hgraph/child_sinks.rs"]
 mod child_sinks;
 #[path = "hgraph/collection_out_reads.rs"]
@@ -79,6 +85,9 @@ mod instance_obligations;
 #[cfg(unix)]
 #[path = "hgraph/jobs.rs"]
 mod jobs;
+#[cfg(unix)]
+#[path = "hgraph/kept_library.rs"]
+mod kept_library;
 #[path = "hgraph/left_out_offsets.rs"]
 mod left_out_offsets;
 #[path = "hgraph/list_indices.rs"]
@@ -87,6 +96,9 @@ mod list_indices;
 mod loops_counted_when_built;
 #[path = "hgraph/lost_children.rs"]
 mod lost_children;
+#[allow(dead_code)]
+#[path = "common/markdown.rs"]
+mod markdown;
 #[path = "hgraph/native_types.rs"]
 mod native_types;
 #[path = "hgraph/nullable_dict.rs"]
@@ -113,6 +125,9 @@ mod records;
 mod reflected_packs;
 #[path = "hgraph/result_only.rs"]
 mod result_only;
+#[allow(dead_code)]
+#[path = "common/rules.rs"]
+mod rules;
 #[path = "hgraph/run_entry_order.rs"]
 mod run_entry_order;
 #[path = "hgraph/same_state.rs"]
@@ -536,10 +551,8 @@ fn release_prefixes_follow_the_real_executable() {
     assert!(empty.contains("HGL_HGRAPH_SDK is empty"), "{empty}");
 }
 
-/// `hgl emit --target hgraph` writes each module's header and unit, core's
-/// among them with core's types header, and an entry unit for its tests;
-/// a program with a form
-/// the target does not write yet is not written.
+/// This program needs its module header, unit and test entry only.
+/// A program with an unsupported form is left unwritten.
 #[test]
 fn emit_writes_a_unit_a_header_and_an_entry() {
     let root = scratch("emit");
@@ -570,9 +583,6 @@ fn emit_writes_a_unit_a_header_and_an_entry() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), common::emit_summary(&out));
     for file in [
-        "modules/type-core.h",
-        "modules/mod-core.h",
-        "modules/mod-core.cpp",
         "modules/mod-demo-flags.h",
         "modules/mod-demo-flags.cpp",
         "tests/test-demo-flags.cpp",
@@ -1699,13 +1709,8 @@ eval present(values: [via(7)])
     let production = argument(&root.join("production"));
     let built = build(&production, &[]);
     let production_units = built["units"].as_array().unwrap();
-    // UNIT-1: the inventory lists core once for each of its units.
-    let core = production_units
-        .iter()
-        .take_while(|name| *name == "core")
-        .count();
-    assert!(core > 1);
-    assert_eq!(production_units[core..], ["p21.a", "p21.app"]);
+    // UNIT-1, CEVAL-1: only the unnamed part with record is reached.
+    assert_eq!(production_units.as_slice(), ["core", "p21.a", "p21.app"]);
     assert_eq!(built["tests"], serde_json::json!([]));
     let production_manifest = manifest(&production);
     assert!(

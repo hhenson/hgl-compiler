@@ -57,6 +57,8 @@ pub(crate) struct Layout {
     pub(crate) traits: String,
     /// Nominal descendants to register once every schema is defined.
     pub(crate) registration: String,
+    /// TYPE-3: a silent parent endpoint still needs its leaf schemas.
+    pub(crate) registration_parents: Vec<(usize, usize)>,
     /// A concrete generic bundle with one or more nominal parents.
     pub(crate) generic_leaf: bool,
     /// The module's structs its definition needs defined before it: each
@@ -159,6 +161,7 @@ pub(super) fn struct_delta_type(
     }
     if program
         .holds_type_value(&Type::Named {
+            widths: None,
             name: declared.name.clone(),
             module,
             declaration,
@@ -1257,25 +1260,27 @@ impl Emitter<'_> {
         }
         let ancestors = ancestors(program, (self.module, index));
         let mut parents = Vec::new();
+        let mut parent_ids = Vec::new();
         for ancestor in &ancestors {
             self.note_types(ancestor);
             let Some(written) = cpp_type_in(program, ancestor, Some(value)) else {
                 self.refuse(at, reasons::with(&reasons::VALUE_TYPE, &[&ancestor]));
                 return;
             };
-            // An abstract struct converts to each struct it inherits
-            // from, whose definition its own needs; the arguments it gives
-            // that struct are named, and need none.
-            if is_abstract
-                && let Type::Named {
-                    module,
-                    declaration,
-                    ..
-                } = ancestor
-                && *module == self.module
-                && *declaration != index
+            // TYPE-3: an abstract struct needs its local parents defined
+            // before its conversions. A concrete leaf registers against
+            // each parent, including those declared in other modules.
+            if let Type::Named {
+                module,
+                declaration,
+                ..
+            } = ancestor
             {
-                holds.insert(*declaration);
+                if !is_abstract {
+                    parent_ids.push((*module, *declaration));
+                } else if *module == self.module && *declaration != index {
+                    holds.insert(*declaration);
+                }
             }
             parents.push(written);
         }
@@ -1391,6 +1396,7 @@ impl Emitter<'_> {
             // The module header registers generic leaves once the
             // applications and their type headers are known (assemble).
             if !is_abstract && !bundle.is_empty() && !parents.is_empty() {
+                layout.registration_parents = parent_ids;
                 if parameters.is_empty() {
                     layout.registration = format!(
                         "inline const auto* const leaf_{index}_ = ::hgraph::value_schema_descriptor<{qualified}>::value_meta();\n"

@@ -15,7 +15,9 @@ mod prepare;
 mod providers;
 mod sdk;
 mod stamp;
+mod timing;
 
+use hgl_driver::outln;
 use std::collections::BTreeSet;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::ffi::OsString;
@@ -42,11 +44,19 @@ use hgl_driver::launch::{
 use hgl_driver::progress::{self, Phase};
 use hgl_driver::record::RecordFile;
 use hgl_driver::target::PrepareArgs;
-use hgl_driver::tree::{SourcePath, SourceTrees};
+use hgl_driver::tree::{SourcePath, SourceTrees, TreeKind};
 use providers::{Files, Providers};
 
 use sdk::{Description, Toolchain};
 use stamp::{Coverage, PreviousBuild, Request, Stamp};
+
+/// LIB-10 to LIB-12: a library being built in its own directory is the
+/// project. Only sources brought in through dependencies can be pruned.
+fn library_source(trees: &SourceTrees, at: Location) -> bool {
+    trees
+        .tree(at.file)
+        .is_some_and(|tree| matches!(tree.kind, TreeKind::Path | TreeKind::Fetched))
+}
 
 /// Connects the CLI target interface to hgraph's emitter and build driver.
 pub struct Hgraph;
@@ -79,15 +89,24 @@ impl TargetDriver for Hgraph {
             root: &|at: Location| providers::root(trees, at),
             header: &providers::committed,
         };
-        let files = hgl_hgraph::transpile(&lowered, &file_name, kept, &mut diagnostics).files;
+        let files = hgl_hgraph::transpile_project(
+            &lowered,
+            &|at, line| Some((file_name(at), line)),
+            kept,
+            hgl_hgraph::Entries::All,
+            false,
+            &|at| library_source(trees, at),
+            &mut diagnostics,
+        )
+        .files;
         let name = hgl_hgraph::TARGET;
         progress::end();
         if diagnostics.has_errors() {
-            println!("nothing written: the {name} target does not write all of the program yet");
+            outln!("nothing written: the {name} target does not write all of the program yet");
             return report(sources, diagnostics);
         }
         match write(&files, out) {
-            Ok(()) => println!(
+            Ok(()) => outln!(
                 "wrote {} for {name} to {}",
                 count(files.len(), "file"),
                 out.display()
@@ -203,7 +222,8 @@ impl BuildSession {
         interrupt: &Interrupt,
     ) -> Result<Self, String> {
         let workspace = workspace.protect(paths)?;
-        let previous = PreviousBuild::read(&workspace);
+        let previous =
+            PreviousBuild::read_checked(&workspace.directory).map_err(|error| error.to_string())?;
         let previous = if clean {
             clean::workspace(&workspace, previous.as_ref())?;
             None
@@ -223,7 +243,10 @@ impl BuildSession {
             eprintln!("hgl: {warning}");
         }
         let found = Toolchain::from_hgraph(hgraph, debug, no_pch, interrupt);
-        interrupt.check()?;
+        if let Err(reason) = interrupt.check() {
+            PreviousBuild::invalidate(&workspace, previous.as_ref())?;
+            return Err(reason);
+        }
         let (toolchain, toolchain_key) = match found.and_then(|toolchain| {
             let key = toolchain.try_key(&workspace.cache)?;
             Ok((toolchain, key))
@@ -282,11 +305,10 @@ impl BuildSession {
         key
     }
 
-    fn reused(&mut self, key: &str, request: Request<'_>) -> Option<BuiltProgram> {
-        if !self
-            .previous
-            .as_ref()?
-            .reusable(&self.workspace, key, request)
+    fn reused(&mut self, key: &str, request: Request<'_>, export: bool) -> Option<BuiltProgram> {
+        let previous = self.previous.as_ref()?;
+        if !previous.reusable(&self.workspace, key, request)
+            || (export && !previous.can_export(&self.workspace))
         {
             return None;
         }
@@ -309,7 +331,7 @@ impl BuildSession {
         let previous = PreviousBuild::read(&other)?;
         let production = std::mem::replace(&mut self.workspace, other);
         let original = self.previous.replace(previous);
-        let reused = self.reused(key, request);
+        let reused = self.reused(key, request, false);
         if reused.is_none() {
             self.workspace = production;
             self.previous = original;
@@ -390,17 +412,9 @@ impl BuildSession {
             &description,
             program.tests.is_some(),
         )?;
-        let debug_sources: Vec<String> = output
-            .files
-            .iter()
-            .filter(|file| Path::new(&file.path).starts_with(DEBUG_SOURCES))
-            .map(|file| file.path.clone())
-            .collect();
-        if !debug_sources.is_empty() {
-            Stamp::record_previous_optional(&self.workspace, &debug_sources)?;
-        }
         let previous = self.previous.as_ref().map(|previous| &previous.stamp);
         let jobs = self.jobs.as_deref();
+        let core_wrapper = plan.core_wrapper();
         let artifacts = self
             .workspace
             .build(ninja, plan, providers, jobs, previous, interrupt);
@@ -408,7 +422,13 @@ impl BuildSession {
         let (mut artifacts, coverage) = artifacts?;
         // A reusable debug launch needs the sources from its line tables
         // as well as the executable.
-        artifacts.extend(debug_sources);
+        artifacts.extend(
+            output
+                .files
+                .iter()
+                .filter(|file| Path::new(&file.path).starts_with(DEBUG_SOURCES))
+                .map(|file| file.path.clone()),
+        );
         if self.toolchain.try_key(&self.workspace.cache)? != self.toolchain_key {
             return Err("the C++ toolchain changed during the build".to_string());
         }
@@ -424,6 +444,8 @@ impl BuildSession {
             &coverage,
             previous,
             history.as_ref().or(self.previous.as_ref()),
+            output,
+            core_wrapper,
         )?;
         interrupt.finish()?;
         Stamp::save(&self.workspace, &stamp)?;
@@ -457,6 +479,9 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     let (inputs, session) =
         match commands::BuildRequest::tests(arguments).start(paths, &interrupt, Some(selection)) {
             Ok(commands::BuildStart::Hit(session, built)) => {
+                if let Err(status) = built.program.warnings.show() {
+                    return status;
+                }
                 let cases = built.program.tests.as_deref().unwrap_or_default();
                 let ready = interrupt.finish();
                 return match ready {
@@ -479,11 +504,21 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         Ok(parsed) => parsed,
         Err(status) => return status,
     };
-    let prepared =
+    let mut prepared =
         hgl_runner::prepare_all(&sources, &files, &diagnostics, selection, &arguments.denied);
     let Some(program) = prepared.program else {
         return super::print_report(&sources, &prepared.report, None);
     };
+    let warnings = hgl_driver::report::Warnings::new(&sources, &prepared.report.surviving);
+    if let Err(status) = warnings.show() {
+        return status;
+    }
+    if (arguments.keep.is_none() || selection.rejections_only)
+        && let Some(shown) =
+            hgl_driver::report::checked_selection(&sources, &mut prepared.report, selection, json)
+    {
+        return write_record(record, &[], shown);
+    }
     // TST-14, TST-15: prepare_all checked every owner. Restrict only
     // registration and native links, using qualified identities even
     // when the caller gave a bare name shared by several modules.
@@ -528,18 +563,20 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         let entries = named
             .as_ref()
             .map_or(hgl_hgraph::Entries::All, hgl_hgraph::Entries::Named);
-        hgl_hgraph::transpile_entries(
+        hgl_hgraph::transpile_project(
             &lowered,
             &|at, line| Some((file_name(at), line)),
             kept,
             entries,
+            false,
+            &|at| library_source(&trees, at),
             &mut unwritten,
         )
     };
     let providers = Providers::new(&output, &sources, &trees);
     let written = Written { output, providers };
     let output = &written.output;
-    let program = plan::Program::new(output, Some(&prepared.report), &sources);
+    let program = plan::Program::new(output, Some(&prepared.report), &sources, warnings);
     let cases = program.tests.as_deref().unwrap_or_default();
     let chosen = match select_tests(cases, selection) {
         Ok(chosen) => chosen,

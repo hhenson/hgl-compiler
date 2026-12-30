@@ -3,12 +3,12 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::mem::MaybeUninit;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
-use rustix::fs::inotify;
 use rustix::process::{Pid, Signal, kill_process};
 
 fn script(path: &Path, body: &str) {
@@ -17,6 +17,20 @@ fn script(path: &Path, body: &str) {
 }
 
 fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str) -> Child {
+    // The gate checks the mock runner's results against the source inventory.
+    let docs = root.join("spec/hgl_core/hgl");
+    fs::create_dir_all(&docs).unwrap();
+    let source = docs.join("m.hgl");
+    fs::write(&source, "module m\n\ntest example { assert true }\n").unwrap();
+    let report = |outcome: &str, reason: Option<&str>| {
+        serde_json::json!([{
+            "module": "m", "name": "example", "kind": "executable",
+            "place": {"file": source, "line": 3, "column": 6},
+            "outcome": outcome, "reason": reason, "cause": null
+        }])
+        .to_string()
+    };
+
     let debug = root.join("target/debug");
     fs::create_dir_all(&debug).unwrap();
     fs::create_dir(root.join("scripts")).unwrap();
@@ -35,7 +49,11 @@ fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str) -> Child {
     Command::new(tool)
         .current_dir(root)
         .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string())
+        .env_remove("HGL_AI_RETRY_PROGRAMS")
+        .env_remove("HGL_AI_RETRY_PROGRAM_IDS")
         .env("FIXTURE", root)
+        .env("DOC_PASS", report("passed", None))
+        .env("DOC_FAIL", report("failed", Some("broken example")))
         .env("TMPDIR", root)
         .args(["packed-sdk", "gate"])
         .stdin(Stdio::piped())
@@ -50,6 +68,44 @@ fn wait(mut child: Child) -> Output {
     // fixture's blocking read can only end when the launcher stops it.
     let _writer = child.stdin.take().unwrap();
     child.wait_with_output().unwrap()
+}
+
+#[test]
+fn runs_groups_in_order_with_full_jobs_and_reports_timing() {
+    let tree = tempfile::tempdir().unwrap();
+    let child = gate(
+        tree.path(),
+        4,
+        r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 4
+           test "$1" = 4
+           test "$2" = 4
+           docs_work=$(cat "$FIXTURE/docs-work")
+           test ! -d "$docs_work"
+           printf "runtime-build\nwarning\tworkspace/.ninja_log: missing\nunit\t0\t20\n" > "$HGL_PACKED_SDK_TIMING/fixture""#,
+        r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 4
+           echo "$TMPDIR" > "$FIXTURE/core-work""#,
+        r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 4
+           core_work=$(cat "$FIXTURE/core-work")
+           test ! -d "$core_work"
+           echo "$TMPDIR" > "$FIXTURE/docs-work"
+           printf '%s\n' "$DOC_PASS" > "$6""#,
+    );
+    let output = wait(child);
+    let log = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    let job = log
+        .lines()
+        .find(|line| line.starts_with("SDK job sdk:"))
+        .unwrap();
+    assert!(job.contains("s wall") && job.contains("s user CPU") && job.contains("s system CPU"));
+    assert!(log.contains("Driver runtime library builds: 1"));
+    assert!(log.contains("SDK timing: workspace/.ninja_log: missing"));
+    let unit = log
+        .lines()
+        .find(|line| line.starts_with("Generated unit"))
+        .unwrap();
+    assert_eq!(unit.split_whitespace().nth(2), Some("1"));
+    assert!(log.contains("Step total"));
 }
 
 #[test]
@@ -74,7 +130,7 @@ fn docs_wait_for_the_build_left_by_a_dead_core_leader() {
            else
                echo 'slot clear'
            fi
-           echo '[{"module":"m","name":"example","kind":"executable","place":{"file":"m.hgl","line":5,"column":1},"outcome":"passed","reason":null,"cause":null}]' > "$6""#,
+           printf '%s\n' "$DOC_PASS" > "$6""#,
     );
     let output = wait(child);
     let log = String::from_utf8_lossy(&output.stdout);
@@ -87,33 +143,26 @@ fn docs_wait_for_the_build_left_by_a_dead_core_leader() {
 fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
     let tree = tempfile::tempdir().unwrap();
     let root = tree.path();
-    let events = inotify::init(inotify::CreateFlags::CLOEXEC).unwrap();
-    inotify::add_watch(&events, root, inotify::WatchFlags::DELETE).unwrap();
     let child = gate(
         root,
         2,
-        "read -r hold",
+        r#"echo "SDK started" > "$FIXTURE/sdk-started"
+           read -r hold"#,
         "echo 'stale Core gap' >&2; exit 1",
-        r#"echo "${PWD##*/}" > "$FIXTURE/work"
-           echo '[{"module":"m","name":"example","kind":"executable","place":{"file":"m.hgl","line":5,"column":1},"outcome":"failed","reason":"broken example","cause":null}]' > "$6"
+        r#"printf '%s\n' "$DOC_FAIL" > "$6"
            exit 1"#,
     );
-    // Core and docs each get a temporary directory. The launcher drops
-    // the docs directory after reading its JSON and recording the results.
-    let mut buffer = [MaybeUninit::uninit(); 512];
-    let mut reader = inotify::Reader::new(events, &mut buffer);
-    loop {
-        let event = reader.next().unwrap();
-        if event.events().contains(inotify::ReadFlags::ISDIR)
-            && let Ok(docs) = fs::read_to_string(root.join("work"))
-            && event.file_name().unwrap().to_bytes() == docs.trim_end().as_bytes()
-        {
-            break;
-        }
+    // Keep the SDK blocked on stdin and wait for it to publish its startup.
+    let started = root.join("sdk-started");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !started.exists() && Instant::now() < deadline {
+        sleep(Duration::from_millis(10));
     }
+    let sdk_started = started.exists();
     kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
     let output = wait(child);
     let log = String::from_utf8_lossy(&output.stdout);
+    assert!(sdk_started, "SDK fixture did not start: {output:?}");
     assert_eq!(output.status.code(), Some(143), "{output:?}");
     assert!(log.contains("stale Core gap"), "{log}");
     assert!(log.contains("executable m::example"), "{log}");

@@ -4,8 +4,8 @@
 
 use std::rc::Rc;
 
-use hgl_analyser::Type;
 use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, ValueCategory};
+use hgl_analyser::{DeclarationKind, Detail, INTERFACE_PATH, Program, Type};
 use hgl_diagnostics::Location;
 
 use super::{Builder, Held, Operand, Unwritten, Wired, anonymous_arguments};
@@ -89,7 +89,11 @@ pub struct Reduction {
     /// The list to visit.
     pub list: Parent,
     /// The initial accumulator, including any TYPE-14 view.
-    pub seed: Parent,
+    pub seed: Option<Parent>,
+    /// RED-3: use position zero as the first accumulator on a nonempty list.
+    pub tree: bool,
+    /// RED-2: publish gaps as null before applying the step guard.
+    pub gaps_as_null: bool,
     /// The type of one list member.
     pub member: Type,
     /// Enclosing inputs after the accumulator and member (FN-14).
@@ -102,10 +106,28 @@ pub struct Reduction {
 
 fn problem(issue: KeyedMapProblem) -> Unwritten {
     match issue {
-        KeyedMapProblem::MeshAsk(at) => Unwritten::new(at, &reasons::MAP_MESH),
         KeyedMapProblem::ConstantKey(at) => Unwritten::new(at, &reasons::MAP_CONST_KEY),
         KeyedMapProblem::FunctionArgument(at) => Unwritten::new(at, &reasons::MAP_FUNCTION),
     }
+}
+
+/// True where `callee` is a mesh.
+pub(super) fn asks(program: &Program, callee: &Callee) -> bool {
+    callee.declaration().is_some_and(|(module, declaration)| {
+        program.modules[module].declarations[declaration].kind == DeclarationKind::Mesh
+    })
+}
+
+/// True where `argument` of a call of `callee`, a mesh, is its `path`.
+pub(super) fn names_path(program: &Program, callee: &Callee, argument: &Argument) -> bool {
+    let parameter = || {
+        let (module, declaration) = callee.declaration()?;
+        let Detail::Callable(signature) = &program.modules[module].details[declaration] else {
+            return None;
+        };
+        signature.parameters.get(argument.parameter?)
+    };
+    parameter().is_some_and(|item| item.configuration && item.name == INTERFACE_PATH)
 }
 
 impl Builder<'_, '_> {
@@ -302,7 +324,7 @@ impl Builder<'_, '_> {
         };
         let accumulator = &bound[0].value.ty;
         let member = bound[1].value.ty.clone();
-        let [items, zero] = fold.inputs;
+        let items = fold.items;
         let mut supply = |i: usize| {
             let v = &arguments[i].value;
             self.parent(
@@ -310,14 +332,15 @@ impl Builder<'_, '_> {
                 v,
                 Some(if i == items { &v.ty } else { accumulator }),
                 held,
-                i == zero && fold.seed_widened,
+                i != items && fold.seed_widened,
             )
         };
-        let (list, seed) = if items < zero {
-            (supply(items), supply(zero))
-        } else {
-            let seed = supply(zero);
-            (supply(items), seed)
+        let (list, seed) = match fold.zero {
+            Some(zero) if zero < items => {
+                let seed = supply(zero);
+                (supply(items), Some(seed))
+            }
+            zero => (supply(items), zero.map(supply)),
         };
         let given = vec![(0, Some(accumulator.clone())), (1, Some(member.clone()))];
         let (child, captures) = self.callback(fold.combiner, given, true, true)?;
@@ -326,6 +349,8 @@ impl Builder<'_, '_> {
             at: value.at,
             list,
             seed,
+            tree: fold.tree,
+            gaps_as_null: fold.gaps_as_null,
             member,
             captures,
             child,
@@ -380,6 +405,23 @@ impl Builder<'_, '_> {
                 given.push((position, port.then(|| ty.clone())));
             }
             *arguments = bound;
+        } else if asks(site.program, callee) {
+            // MESH-1.5: the options that a mesh is given with follow what the
+            // map supplies, and are values of the graph around it. The `path`
+            // is last, and is no input.
+            let first = given.len();
+            for (position, argument) in arguments.iter().enumerate().skip(first) {
+                if names_path(site.program, callee, argument) {
+                    continue;
+                }
+                let value = &argument.value;
+                captures.push(Binding {
+                    at: value.at,
+                    ty: value.ty.clone(),
+                    from: self.binding(value, None),
+                });
+                given.push((position, None));
+            }
         }
         let (inputs, configured): (Vec<_>, Vec<_>) =
             (0..given.len()).partition(|&i| given[i].1.is_some());
@@ -391,7 +433,8 @@ impl Builder<'_, '_> {
             let positions: Vec<_> = (0..given.len()).collect();
             // MAP-2, TYPE-14: a member or a whole of T given for a `T?`.
             let widened: Vec<_> = match &call.kind {
-                ExprKind::Call { arguments, .. } => (0..arguments.len())
+                // A `path` follows what is given, and is no input.
+                ExprKind::Call { arguments, .. } => (0..given.len())
                     .filter(|&i| arguments[i].value.widened && given[i].1.is_some())
                     .collect(),
                 _ => Vec::new(),
@@ -442,6 +485,7 @@ impl Builder<'_, '_> {
                 }],
                 gives: returned.into_iter().collect(),
                 holds_sink: false,
+                holds_sink_in: Vec::new(),
             },
             captures,
         ))

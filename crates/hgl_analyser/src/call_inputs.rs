@@ -82,10 +82,16 @@ fn collection_callback<'p, 'a>(
     Some((signature, callback, target))
 }
 
-/// The selected growing-list ordered reduction and the call of its RED-5 combiner.
+/// A growing-list reduction grouped from the left (RED-2, RED-3, RED-5).
 pub struct OrderedReduction {
-    /// The source positions of the list and the seed, in parameter order.
-    pub inputs: [usize; 2],
+    /// Source position of the list.
+    pub items: usize,
+    /// Source position of the required ordered seed or optional tree identity.
+    pub zero: Option<usize>,
+    /// A nullable tree starts from the first position, including a gap.
+    pub tree: bool,
+    /// Only a nullable parameter over a nonnullable element receives gaps.
+    pub gaps_as_null: bool,
     /// Whether the seed is a `T` where the accumulator is a `T?` (TYPE-14),
     /// so that the seed is widened before it enters the child.
     pub seed_widened: bool,
@@ -93,7 +99,7 @@ pub struct OrderedReduction {
     pub combiner: Expr,
 }
 
-/// Lower a call of core's native RED-5 candidate using the checked callable binding.
+/// Bind the native list candidates whose combiner can run as a left fold.
 pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<OrderedReduction> {
     let ExprKind::Call {
         callee, arguments, ..
@@ -103,12 +109,9 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     };
     let (signature, callback, target) =
         native_collection_callback(program, callee, arguments, "reduce")?;
-    let [_, items, zero] = signature.parameters.as_slice() else {
+    let [_, _, zero] = signature.parameters.as_slice() else {
         return None;
     };
-    if !matches!(items.ty, Type::List { size: None, .. }) || matches!(zero.ty, Type::Nullable(_)) {
-        return None;
-    }
     let argument = |slot| {
         arguments
             .iter()
@@ -120,7 +123,23 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     let [accumulator, member] = function.parameters.as_slice() else {
         return None;
     };
-    let inputs = [argument(1)?, argument(2)?];
+    // RED-2: inspect the actual list. The nullable tree may bind its
+    // collection as C to preserve fixed extents during selection (RED-3).
+    let items = argument(1)?;
+    let Type::List {
+        element,
+        size: None,
+    } = arguments[items].value.ty.omission_removed()
+    else {
+        return None;
+    };
+    let gaps_as_null = matches!(member.ty().omission_removed(), Type::Nullable(t) if t == element);
+    let tree = matches!(zero.ty, Type::Nullable(_));
+    // The exact-member tree needs a different rule for absent subtrees.
+    let zero = argument(2);
+    if (tree && !gaps_as_null) || (!tree && zero.is_none()) {
+        return None;
+    }
     let lifted = match target {
         Callee::Anonymous(function) => function.template.value,
         _ => {
@@ -160,13 +179,16 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
         category: ValueCategory::Connection,
         widened: false,
     };
-    let seed = &arguments[inputs[1]].value;
-    let seed_widened = match accumulator.ty().omission_removed() {
-        Type::Nullable(payload) => !matches!(seed.ty, Type::Nullable(_)) && **payload == seed.ty,
-        _ => false,
-    };
+    let seed_widened = zero.is_some_and(|index| {
+        let seed = &arguments[index].value.ty;
+        !matches!(seed, Type::Nullable(_))
+            && matches!(accumulator.ty().omission_removed(), Type::Nullable(t) if t.as_ref() == seed)
+    });
     Some(OrderedReduction {
-        inputs,
+        items,
+        zero,
+        tree,
+        gaps_as_null,
         seed_widened,
         combiner,
     })
@@ -190,7 +212,8 @@ pub struct KeyedMap<'e> {
     pub target: &'e Callee,
     /// The callback applied to this child's bindings.
     pub callback: Expr,
-    /// Each bound argument's source, in the callback call's argument order.
+    /// Each bound argument's source, in the callback call's argument order. The
+    /// `path` of a service and the options of a mesh follow with none.
     pub inputs: Vec<KeyedMapInput>,
 }
 
@@ -210,8 +233,6 @@ pub enum KeyedMapInput {
 
 /// A checked keyed map form whose callback cannot be bound by this adapter.
 pub enum KeyedMapProblem {
-    /// MESH-1.5: each member asks the mesh named at this reference.
-    MeshAsk(Location),
     /// The key is a connection, but this callback takes a constant.
     ConstantKey(Location),
     /// A dependent argument supplies the child with a static callable.
@@ -357,13 +378,6 @@ pub fn keyed_map_call<'e>(
     }
     let (signature, callback, target) =
         native_collection_callback(program, callee, arguments, "map")?;
-    // MESH-1.5: a mapped ask needs a mesh member. Keep its site
-    // before binding the hidden arguments of an ordinary child call.
-    if let Some((module, declaration)) = target.declaration()
-        && program.modules[module].declarations[declaration].kind == DeclarationKind::Mesh
-    {
-        return Some(Err(KeyedMapProblem::MeshAsk(callback.at)));
-    }
     let position = |name: &str| {
         signature
             .parameters
@@ -534,15 +548,19 @@ pub fn keyed_map_call<'e>(
     // SVC-3a items 2 and 3: each child's call is a client, with the
     // options the service was given with. The `timeout` is evaluated where
     // the service is given, as an argument of its own of the map's call.
+    // MESH-1.5: each child's call of a mesh is an ask with the options that the
+    // mesh was given with. They come after the arguments that `inputs` has a
+    // source for, and are values of the graph around the map.
     let mut callee = target.clone();
     if let Some((module, declaration)) = target.declaration()
         && let Detail::Callable(own) = &program.modules[module].details[declaration]
     {
+        let mesh = program.modules[module].declarations[declaration].kind == DeclarationKind::Mesh;
         for option in callee.take_service_options(own) {
             let handed = arguments
                 .iter()
                 .position(|argument| argument.parameter == Some(signature.parameters.len()));
-            if own.parameters[option.parameter?].name != crate::program::INTERFACE_PATH {
+            if own.parameters[option.parameter?].name != crate::program::INTERFACE_PATH && !mesh {
                 inputs.push(KeyedMapInput::Configuration(handed?));
             }
             bound.push(option);
@@ -840,9 +858,9 @@ pub fn applied_field_default<'p>(
     if !program.reads_field_default_per_application(field) {
         return Some(DefaultValue::Declared(default));
     }
-    let arguments = program.field_arguments(field, structure)?;
+    let (arguments, widths) = program.field_arguments(field, structure)?;
     program
-        .specialize_field_default(field, &arguments, expected)
+        .specialize_field_default_in(field, &arguments, widths.as_deref(), expected)
         .map(|value| DefaultValue::Specialized(Box::new(value)))
 }
 

@@ -13,6 +13,7 @@ use crate::{
     declared::same_type,
     hir::{Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Local, LocalId, PackKey, Stmt, ValueCategory},
     program::LocalKind,
+    substitution::EqualConstants,
     types::{Argument, Type},
 };
 
@@ -90,14 +91,8 @@ pub(super) struct Flow {
     pack_passes: Vec<(String, PackKey)>,
     /// CTRL-16 field names in the currently expanded struct loop passes.
     field_passes: Vec<(Location, Argument)>,
-    /// The loops being read over a value of a generic struct parameter
-    /// (CTRL-12, GEN-10): where each binds its field value, with the
-    /// type it loops over.
-    field_items: Vec<(Location, String, Type)>,
-    /// The same loops' name bindings (CTRL-15), each with the type it
-    /// loops over and the type of its field value where it binds one:
-    /// `getattr_(other, name)` reads the field the pass names (GEN-19).
-    field_names: Vec<(LocalId, Type, Option<Type>)>,
+    /// GEN-10h: the field selected by each pending struct loop.
+    fields: Vec<FieldBinding>,
     /// Packs bound by `let`. Only their individual entries reach lowering.
     bound_packs: HashMap<LocalId, BoundPack>,
     /// Guards and chosen sides of the active declaration admission reads.
@@ -110,10 +105,9 @@ pub(super) struct Flow {
     /// one unresolved generic from known data"): `M` of `requires M ==
     /// .slow` is `.slow` where the body gives it to an option.
     bound: Vec<(Location, Argument)>,
-    /// The generic value parameters its `requires` says are the same
-    /// constant as another or as one written, each with that one, which
-    /// is what it stands for in a type (GEN-7, D1). No chain comes back.
-    equated: Vec<(Location, Argument)>,
+    /// The constants its `requires` says are the same: a generic value
+    /// parameter and what it stands for in a type (GEN-7, D1).
+    equated: EqualConstants,
     /// The structs its `requires` says a type is, or inherits from (GEN-3e,
     /// GEN-7d).
     stated_structs: Vec<(StatedOf, Type)>,
@@ -157,11 +151,39 @@ pub(super) enum StatedOf {
     Fields(Location),
 }
 
+/// CTRL-15, GEN-19b: the constant name and the optional second local
+/// select the same field type, including its finite bounds (GEN-10h).
+#[derive(Clone, PartialEq)]
+#[cfg_attr(debug_assertions, derive(Debug))]
+pub(super) struct FieldBinding {
+    /// The local holding the field name.
+    pub(super) name: LocalId,
+    /// The type of the struct being traversed.
+    pub(super) over: Type,
+    /// Identity of the field type, at the value binder or the sole name.
+    pub(super) at: Location,
+    /// How diagnostics display that type.
+    pub(super) label: String,
+    /// Types allowed by the enclosing positive bounds, if finite.
+    pub(super) choices: Option<Vec<Type>>,
+}
+
+impl FieldBinding {
+    /// The symbolic field type before a concrete pass.
+    pub(super) fn ty(&self) -> Type {
+        Type::Parameter {
+            at: self.at,
+            name: self.label.clone(),
+        }
+    }
+}
+
 /// Where the loops being read stand: [`Flow::leave_loop`] cuts back to it.
 pub(super) struct LoopMark {
     ranges: usize,
-    field_items: usize,
-    field_names: usize,
+    fields: usize,
+    stated_trials: Rc<[Vec<Trial>]>,
+    nothing_left: bool,
 }
 
 /// What a read asks of its flow.
@@ -268,14 +290,9 @@ impl Flow {
         &self.field_passes
     }
 
-    /// The field value each generic field loop binds (CTRL-12, GEN-10).
-    pub(super) fn field_items(&self) -> &[(Location, String, Type)] {
-        &self.field_items
-    }
-
-    /// The field name each generic field loop binds (CTRL-15, GEN-19).
-    pub(super) fn field_names(&self) -> &[(LocalId, Type, Option<Type>)] {
-        &self.field_names
+    /// Pending field bindings, outermost first.
+    pub(super) fn fields(&self) -> &[FieldBinding] {
+        &self.fields
     }
 
     /// The packs bound by `let`.
@@ -298,8 +315,8 @@ impl Flow {
         &self.bound
     }
 
-    /// The generic value parameters that stand for another (GEN-7, D1).
-    pub(super) fn equated(&self) -> &[(Location, Argument)] {
+    /// The constants that the `requires` says are the same (GEN-7, D1).
+    pub(super) fn equated(&self) -> &EqualConstants {
         &self.equated
     }
 
@@ -661,7 +678,7 @@ impl Flow {
     pub(super) fn bind_generics(
         &mut self,
         bound: Vec<(Location, Argument)>,
-        equated: Vec<(Location, Argument)>,
+        equated: EqualConstants,
     ) {
         self.bound = bound;
         self.equated = equated;
@@ -714,8 +731,10 @@ impl Flow {
     pub(super) fn loop_mark(&self) -> LoopMark {
         LoopMark {
             ranges: self.unrolled_range_bindings.len(),
-            field_items: self.field_items.len(),
-            field_names: self.field_names.len(),
+            fields: self.fields.len(),
+            // Share the outer conversion trials until a field loop replaces them.
+            stated_trials: Rc::clone(&self.stated_trials),
+            nothing_left: self.nothing_left,
         }
     }
 
@@ -724,23 +743,24 @@ impl Flow {
         self.unrolled_range_bindings.extend_from_slice(names);
     }
 
-    /// Binds the field value of a loop over a generic struct: where it is
-    /// declared, its name, and the type looped over (CTRL-12, GEN-10).
-    pub(super) fn bind_field_item(&mut self, item: (Location, String, Type)) {
-        self.field_items.push(item);
+    /// Register a selection until the loop ends.
+    pub(super) fn bind_field(&mut self, field: FieldBinding) {
+        self.fields.push(field);
     }
 
-    /// Binds the field name of a loop over the generic struct `over`, with
-    /// the type of its field value where it binds one (CTRL-15, GEN-19).
-    pub(super) fn bind_field_name(&mut self, name: LocalId, over: Type, value: Option<Type>) {
-        self.field_names.push((name, over, value));
+    /// Keep the finite domain available to type checks below selection.
+    pub(super) fn set_field_choices(&mut self, choices: Vec<Type>) {
+        if let Some(field) = self.fields.last_mut() {
+            field.choices = Some(choices);
+        }
     }
 
     /// Leaves the loop entered at `outer`.
     pub(super) fn leave_loop(&mut self, outer: LoopMark) {
         self.unrolled_range_bindings.truncate(outer.ranges);
-        self.field_items.truncate(outer.field_items);
-        self.field_names.truncate(outer.field_names);
+        self.fields.truncate(outer.fields);
+        self.stated_trials = outer.stated_trials;
+        self.nothing_left = outer.nothing_left;
     }
 }
 
@@ -803,9 +823,14 @@ impl Flow {
 
 /// ERR-12, TYPE-9: proving the payload present leaves an atomic connection
 /// atomic. TYPE-14: an input's omission suffix says nothing about its value.
-/// Borrow the ordinary payload, rebuilding only the atomic wrapper.
 pub(crate) fn non_null_read(ty: &Type) -> Option<Cow<'_, Type>> {
-    match ty.omission_removed() {
+    nullable_payload(ty.omission_removed())
+}
+
+/// Given a type with any omission marker removed, borrow the ordinary
+/// payload or rebuild the atomic wrapper around its non-null payload.
+pub(super) fn nullable_payload(ty: &Type) -> Option<Cow<'_, Type>> {
+    match ty {
         Type::Nullable(inner) => Some(Cow::Borrowed(inner)),
         Type::Atomic(payload) => match payload.as_ref() {
             Type::Nullable(inner) => Some(Cow::Owned(Type::atomic((**inner).clone()))),
@@ -816,17 +841,10 @@ pub(crate) fn non_null_read(ty: &Type) -> Option<Cow<'_, Type>> {
 }
 
 impl Flow {
-    /// ERR-12: the type visible at this read and whether the path proves
-    /// presence. A generic graph can have that proof before it knows the type.
-    pub(super) fn local_read_type(&self, local: LocalId) -> (Cow<'_, Type>, bool) {
+    /// ERR-12: whether the path proves the local is present.
+    pub(super) fn proves_presence(&self, local: LocalId) -> bool {
         // EXPR-34: "A null is no S".
-        let present =
-            self.present.contains(&Fact::Present(local)) || self.proved_struct(local).is_some();
-        let ty = &self.locals[local].ty;
-        if present && let Some(read) = non_null_read(ty) {
-            return (read, true);
-        }
-        (Cow::Borrowed(ty), present)
+        self.present.contains(&Fact::Present(local)) || self.proved_struct(local).is_some()
     }
 
     /// EXPR-34: the struct that tests have proved `local` holds here.

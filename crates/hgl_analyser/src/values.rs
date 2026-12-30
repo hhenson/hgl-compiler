@@ -123,6 +123,7 @@ mod expectations;
 pub(crate) use endpoints::node_endpoint_reads;
 // A test's block, `assert`, `eval` and traces; a run statement and the store (TST-3, RUN-1).
 mod evals;
+mod traces;
 // An expression, typed: literals, names, tuples and sequences (EXPR-3, EXPR-9).
 mod expressions;
 // What a place expects of a value, and the values that fit it (EXPR-5, TYPE-14).
@@ -151,11 +152,12 @@ mod inference;
 mod shared_packs;
 // Per-program implementation choices and coverage (GEN-39c, GEN-39d).
 pub(crate) mod dispatch;
+pub use dispatch::entry_name;
 // The request for an instance, made once for its key (GEN-2, GEN-13).
 mod instance_requests;
 // Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
 mod instantiations;
-pub(crate) use instantiations::{branches_left_out, materialize as materialize_instantiations};
+pub(crate) use instantiations::{check_branch_keys, materialize as materialize_instantiations};
 // What a value is in a graph: a connection or an ordinary value (FN-3, FN-6).
 mod law_calls;
 mod lifting;
@@ -178,7 +180,7 @@ mod selected_calls;
 // What an adaptor reads and assigns, and the options of a service (SVC-3, SVC-9, SVC-10).
 mod services;
 pub(crate) use services::ServedArguments;
-pub use services::{interface_signature, interface_value, response_reply};
+pub use services::{dispatch_signature, interface_signature, interface_value, response_reply};
 mod written;
 pub(crate) use crate::program_tables::ReadSources;
 use operands::{Read, SourceUse};
@@ -189,7 +191,8 @@ pub(crate) use members::INDEX_VISITS;
 pub(crate) use members::has_dependent_index;
 // A node's body and a source's: hooks, headers, admission (FN-2, TIME-3).
 mod node;
-pub(crate) use node::republished;
+mod publications;
+pub(crate) use publications::republished;
 // Omitted configuration defaults in selected operator calls (GEN-6, UNIT-8).
 mod operator_defaults;
 pub(crate) use operator_defaults::{
@@ -397,6 +400,7 @@ pub fn infer_struct_from_parent(
         return None;
     }
     let ty = Type::Named {
+        widths: None,
         module: unit,
         declaration: index,
         kind: crate::NamedKind::Struct,
@@ -422,12 +426,17 @@ pub fn infer_struct_from_parent(
     Some(ty)
 }
 
+/// UNIT-13: the typed generic defaults and enum numbers, indexed by
+/// declaration and then by parameter or member position.
+pub(crate) type HeaderConstants = std::collections::BTreeMap<((usize, usize), usize), hir::Expr>;
+
 /// Types the bodies of the program, filling in [`Module::bodies`].
 pub(crate) fn check(
     program: &mut Program,
     diagnostics: &mut Diagnostics,
     reports: Option<&Reports>,
-) -> crate::store_keys::KeyUses {
+) -> (crate::store_keys::KeyUses, HeaderConstants) {
+    let mut headers = HeaderConstants::new();
     let tree = program.body_tree.clone();
     if reports.is_some() {
         program.instance_set.get_mut().test_equalities = Some(Box::default());
@@ -541,14 +550,15 @@ pub(crate) fn check(
                 header.bind_required();
                 header.check_declaration_size_expressions();
                 header.check_configured_law_defaults();
-                if let Some(reports) = reports.filter(|reports| reports.every_call()) {
-                    defaults::observe_constants(
-                        (program, module, declaration),
-                        header_signature,
-                        found,
-                        reports,
-                    );
-                }
+                defaults::header_constants(
+                    (program, module, declaration),
+                    header_signature,
+                    found,
+                    reports.filter(|reports| reports.every_call()),
+                    |slot, value| {
+                        headers.insert(((index, position), slot), value);
+                    },
+                );
             }
             let mut check_return = None;
             let deferred_fit = Cell::new(false);
@@ -796,7 +806,11 @@ pub(crate) fn check(
                 let in_test = bind.test.is_some();
                 let mut stand_in = stand_in(&tree, "bind", bind.at, bind.file, bind.owner, in_test);
                 stand_in.test_owner = bind.test;
-                Typer::new(program, module, &stand_in, &empty, found, diagnostics)
+                let env = Env {
+                    body: bind_kind(bind),
+                    ..Env::new(program, module, &stand_in, &empty, found)
+                };
+                Typer::read(env, found.selecting, diagnostics)
                     .report_calls(reports, Part::Body)
                     .record_resolved_written(&resolved_written)
                     .record_direct_anonymous(&direct)
@@ -995,7 +1009,7 @@ pub(crate) fn check(
     // TYPE-10, TYPE-11: the sizes each struct application written in a
     // type gives the struct's lists and windows.
     sizes::applied_sizes(program, diagnostics);
-    store_keys
+    (store_keys, headers)
 }
 
 /// The body and the evidence from the same GEN-7 reading.
@@ -1113,6 +1127,16 @@ pub(crate) fn reread_instance_expectations(
     )
 }
 
+/// The kind of body `bind` is read as: one of a test's own statements, or
+/// an application's (SVC-11 item 2).
+fn bind_kind(bind: &crate::program::BindStatement) -> BodyKind {
+    if bind.test.is_some() {
+        BodyKind::TestBind
+    } else {
+        BodyKind::Ordinary
+    }
+}
+
 /// The `bind` at `position` of [`crate::Module::binds`], of a generic
 /// adaptor it writes no arguments for, read again as though it wrote
 /// `generics` (SVC-3b item 5): each option with the type its parameter
@@ -1161,8 +1185,12 @@ pub(crate) fn applied_bind(
         selecting: &selecting,
     };
     let before = diagnostics.len();
-    let mut body = Typer::new(program, unit, &declared, &empty, found, diagnostics)
-        .bind_statement_for(Some(generics))?;
+    let env = Env {
+        body: bind_kind(bind),
+        ..Env::new(program, unit, &declared, &empty, found)
+    };
+    let mut body =
+        Typer::read(env, found.selecting, diagnostics).bind_statement_for(Some(generics))?;
     lifting::record(program, &mut body, false);
     (diagnostics.len() == before).then_some(body)
 }
@@ -1760,7 +1788,11 @@ fn direct_bodies(
     ) {
         forwarded_packs::walk_nested_calls(statements, &mut |value| {
             if let ExprKind::Call {
-                callee: Callee::Unread | Callee::UnreadWithConnection | Callee::DeferredPackCall,
+                callee:
+                    Callee::Unread
+                    | Callee::UnreadWithConnection
+                    | Callee::UnreadWithoutResult
+                    | Callee::DeferredPackCall,
                 ..
             } = &value.kind
                 && let Some(readings) = direct_at.get(&value.at)

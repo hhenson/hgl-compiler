@@ -1,0 +1,204 @@
+//! Job CPU time and the SDK step's native build timing table.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const KINDS: [(&str, &str); 4] = [
+    ("runtime", "Runtime library"),
+    ("header", "Precompiled header"),
+    ("unit", "Generated unit"),
+    ("link", "Link"),
+];
+
+pub(super) fn now() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
+pub(super) fn command(program: &Path, cpu: &Path) -> Command {
+    // Time the launch and wait together so Bash accounts for the reaped job.
+    // A group stop already reaches a launched job. If it raced the fork,
+    // send TERM to the new child as soon as Bash has its PID.
+    let mut bash = Command::new("/bin/bash");
+    bash.args([
+        "-c",
+        r#"cpu=$0
+stop=0
+interrupted=0
+trap 'stop=143; interrupted=1' TERM
+trap 'stop=130; interrupted=1' INT
+TIMEFORMAT='sdk-cpu %3U %3S'
+run_job() {
+    if [ "$stop" -ne 0 ]; then return "$stop"; fi
+    "$@" 0<&4 4<&- 2>&3 3>&- &
+    child=$!
+    if [ "$stop" -ne 0 ]; then kill -TERM "$child" 2>/dev/null || :; fi
+    while :; do
+        interrupted=0
+        wait "$child"
+        status=$?
+        if [ "$interrupted" -eq 0 ]; then return "$status"; fi
+    done
+}
+{ time run_job "$@"; } 4<&0 3>&2 2>"$cpu""#,
+    ])
+    .arg(cpu)
+    .arg(program)
+    .env_remove("BASH_ENV");
+    bash
+}
+
+pub(super) fn job(id: &str, wall: Duration, cpu: &Path, mut out: impl Write) -> io::Result<()> {
+    write!(out, "\nSDK job {id}: {:.3}s wall", wall.as_secs_f64())?;
+    let cpu = fs::read_to_string(cpu).unwrap_or_default();
+    if let Some((user, system)) = cpu
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("sdk-cpu ")?.split_once(' '))
+    {
+        writeln!(out, ", {user}s user CPU, {system}s system CPU")
+    } else {
+        writeln!(out, ", CPU time unavailable")
+    }
+}
+
+#[derive(Default)]
+struct Totals {
+    counts: [usize; 4],
+    edge_ms: [u128; 4],
+    events: Vec<(u128, usize, i32)>,
+}
+
+impl Totals {
+    fn add(&mut self, kind: usize, begin: u128, end: u128) {
+        self.counts[kind] += 1;
+        self.edge_ms[kind] += end - begin;
+        if begin != end {
+            self.events.push((begin, kind, 1));
+            self.events.push((end, kind, -1));
+        }
+    }
+
+    /// Share overlapping wall intervals in proportion to the active edges.
+    /// The fifth bucket is the wall time with no recorded edge running.
+    fn wall(&mut self, start: u128, elapsed: u128) -> [f64; 5] {
+        self.events.sort_unstable();
+        let mut active = [0; 4];
+        let mut previous = 0;
+        let mut wall = [0.0; 5];
+        for &(at, kind, delta) in &self.events {
+            let at = at.saturating_sub(start).min(elapsed);
+            distribute(at - previous, active, &mut wall);
+            active[kind] += delta;
+            previous = at;
+        }
+        distribute(elapsed - previous, active, &mut wall);
+        wall
+    }
+}
+
+fn distribute(ms: u128, active: [i32; 4], wall: &mut [f64; 5]) {
+    let count: i32 = active.iter().sum();
+    if count == 0 {
+        wall[4] += ms as f64;
+    } else {
+        for (wall, active) in wall.iter_mut().zip(active) {
+            *wall += ms as f64 * f64::from(active) / f64::from(count);
+        }
+    }
+}
+
+pub(super) fn report(
+    directory: &Path,
+    start: u128,
+    elapsed: Duration,
+    mut out: impl Write,
+) -> io::Result<()> {
+    let mut totals = Totals::default();
+    let mut runtime_builds = 0;
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let records = match fs::read_to_string(entry.path()) {
+            Ok(records) => records,
+            Err(error) => {
+                writeln!(out, "SDK timing: {}: {error}", entry.path().display())?;
+                continue;
+            }
+        };
+        for line in records.lines() {
+            if line == "runtime-build" {
+                runtime_builds += 1;
+            } else if let Some(warning) = line.strip_prefix("warning\t") {
+                writeln!(out, "SDK timing: {warning}")?;
+            } else if let Some((kind, begin, end)) = record(line) {
+                totals.add(kind, begin, end);
+            } else {
+                writeln!(
+                    out,
+                    "SDK timing: incomplete record in {}",
+                    entry.path().display()
+                )?;
+            }
+        }
+    }
+    writeln!(out, "\nDriver runtime library builds: {runtime_builds}")?;
+    let wall = totals.wall(start, elapsed.as_millis());
+    writeln!(
+        out,
+        "\nSDK step timing (wall seconds shared across overlapping edges)"
+    )?;
+    writeln!(
+        out,
+        "{:<22} {:>8} {:>10} {:>10}",
+        "Kind", "Count", "Edge s", "Wall s"
+    )?;
+    for (i, (_, label)) in KINDS.iter().enumerate() {
+        let edge = totals.edge_ms[i] as f64 / 1000.0;
+        let wall = wall[i] / 1000.0;
+        writeln!(
+            out,
+            "{label:<22} {:>8} {edge:>10.3} {wall:>10.3}",
+            totals.counts[i]
+        )?;
+    }
+    writeln!(
+        out,
+        "{:<22} {:>8} {:>10} {:>10.3}",
+        "Other wall time",
+        "-",
+        "-",
+        wall[4] / 1000.0
+    )?;
+    writeln!(
+        out,
+        "{:<22} {:>8} {:>10} {:>10.3}",
+        "Step total",
+        "-",
+        "-",
+        elapsed.as_secs_f64()
+    )
+}
+
+fn record(line: &str) -> Option<(usize, u128, u128)> {
+    let (kind, times) = line.split_once('\t')?;
+    let kind = KINDS.iter().position(|(key, _)| kind == *key)?;
+    let (begin, end) = times.split_once('\t')?;
+    let begin = begin.parse().ok()?;
+    let end = end.parse().ok()?;
+    (begin <= end).then_some((kind, begin, end))
+}
+
+#[test]
+fn wall_seconds_count_overlapping_edges_and_idle_time_once() {
+    let mut totals = Totals::default();
+    totals.add(0, 100, 120);
+    totals.add(2, 110, 130);
+    totals.add(3, 130, 140);
+    assert_eq!(totals.wall(100, 50), [15.0, 0.0, 15.0, 10.0, 10.0]);
+    assert_eq!(totals.edge_ms, [20, 0, 20, 10]);
+}

@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::origin::{OriginId, TokenSite, WrittenForm};
 use super::owner::{OwnerBody, Slot};
-use super::terms::{Head, NameKey, Operand, Role, Term, TermId, Use};
+use super::terms::{Head, Literal, NameKey, Operand, Role, Term, TermId, Use};
 
 /// A term reached from the roots of a walk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,13 +35,13 @@ pub fn reached(body: &OwnerBody, roots: impl IntoIterator<Item = Use>) -> Vec<Re
     reached_short_of(body, roots, |_| false)
 }
 
-/// [`reached`], short of every term below a root made at a written form
-/// `stop` names: that term and all it reaches only through it are left
-/// out, and the walk goes on with the term's next sibling.
-fn reached_short_of(
+/// [`reached`], short of every term below a root that `stop` is true of:
+/// that term and all it reaches only through it are left out, and the
+/// walk goes on with the term's next sibling.
+pub fn reached_short_of(
     body: &OwnerBody,
     roots: impl IntoIterator<Item = Use>,
-    stop: impl Fn(WrittenForm) -> bool,
+    stop: impl Fn(TermId) -> bool,
 ) -> Vec<Reached> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -55,7 +55,7 @@ fn reached_short_of(
         if !seen.insert(used.term) {
             continue;
         }
-        if !at_root && stop(body.origin(body.term_site(used.term)).form) {
+        if !at_root && stop(used.term) {
             continue;
         }
         out.push(Reached {
@@ -104,6 +104,7 @@ pub fn written_short_of(
     stop: impl Fn(WrittenForm) -> bool,
 ) -> Vec<Written> {
     let mut seen = HashSet::new();
+    let stop = |term| stop(body.origin(body.term_site(term)).form);
     let mut out: Vec<Written> = reached_short_of(body, roots, stop)
         .into_iter()
         .filter_map(|reached| {
@@ -284,6 +285,23 @@ pub fn name(body: &OwnerBody, used: Use) -> Option<&TokenSite> {
         .iter()
         .map(|(_, token)| token)
         .find(|token| token.is_identifier())
+}
+
+/// EXPR-9, TYPE-5, LEX-9: a keyed struct field label is a single bare
+/// word, including reserved words and the literal spellings of bool and null.
+pub fn field_name(body: &OwnerBody, used: Use) -> Option<&TokenSite> {
+    let used = own(body, used);
+    if body.term_site(used.term) != used.at {
+        return None;
+    }
+    match body.term(used.term) {
+        Term::Ref(NameKey::Lexical(path)) => match path.as_slice() {
+            [name] if !name.is_qualifier() => Some(name),
+            _ => None,
+        },
+        Term::Atom(Literal::Bool(_) | Literal::Null) => tokens(body, used).next(),
+        _ => None,
+    }
 }
 
 /// The path written as the name of `used`: a reference's, or the callee

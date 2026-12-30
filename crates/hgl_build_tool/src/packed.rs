@@ -6,7 +6,7 @@ use std::env;
 use std::fs;
 use std::io::{self, Seek, Write};
 use std::path::Path;
-use std::process::Command;
+use std::time::Instant;
 
 use hgl_driver::case_outcome::Status;
 use hgl_driver::case_results::CaseResult;
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::Result;
 
 pub(crate) mod programs;
+mod timing;
 
 #[cfg(unix)]
 pub(crate) mod children;
@@ -43,11 +44,12 @@ pub(crate) mod children {
     }
 }
 
-/// Which ignored SDK cases to run alongside Core.
+/// Which ignored SDK cases to run from the test pack.
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum Suite {
     Gate,
     Full,
+    Integration,
 }
 
 #[derive(Clone, Copy)]
@@ -67,24 +69,10 @@ impl Job {
     }
 }
 
-/// A standalone SDK harness has the full grant. The plain steps also
-/// check Core and (on Linux) its documentation in the same relocated pack.
-pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Result<u8> {
-    let jobs = env::var("CMAKE_BUILD_PARALLEL_LEVEL")
-        .unwrap_or_else(|_| "1".into())
-        .parse::<std::num::NonZeroUsize>()?
-        .get();
-    let report = programs::Report::from_env()?;
-    let mut plan = match suite {
-        Suite::Gate if report.enabled => {
-            vec![Job::Harness("--gate-runtime"), Job::Harness("--gate-rest")]
-        }
-        Suite::Gate => vec![Job::Harness("--gate")],
-        Suite::Full => vec![Job::Harness("--full")],
-    };
-    let split = plan.len();
-    if standalone.is_none() {
-        if report.enabled {
+fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
+    let mut plan = Vec::new();
+    if !standalone && !matches!(suite, Suite::Integration) {
+        if report_enabled {
             plan.extend(crate::core_gate::modules().map(|m| Job::Core(Some(m))));
         } else {
             plan.push(Job::Core(None));
@@ -93,34 +81,47 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
             plan.push(Job::Docs);
         }
     }
-    children::watch()?;
-    let run = |job, slots| run_job(job, slots, root, standalone, &report);
-    let group = |tasks: &[Job], slots| -> Result<u8> {
-        let mut code = 0;
-        for &job in tasks {
-            code = first_failure(code, run(job, slots)?);
+    match suite {
+        Suite::Gate if report_enabled => {
+            plan.extend([Job::Harness("--gate-runtime"), Job::Harness("--gate-rest")]);
         }
-        Ok(code)
-    };
-    report.run(
+        Suite::Gate => plan.push(Job::Harness("--gate")),
+        Suite::Full => plan.push(Job::Harness("--full")),
+        Suite::Integration => plan.push(Job::Harness("--integration")),
+    }
+    plan
+}
+
+/// A standalone SDK harness has the full grant. The plain steps first
+/// check Core and (on Linux) its documentation in the same relocated pack.
+pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Result<u8> {
+    let jobs = env::var("CMAKE_BUILD_PARALLEL_LEVEL")
+        .unwrap_or_else(|_| "1".into())
+        .parse::<std::num::NonZeroUsize>()?
+        .get();
+    let report = programs::Report::from_env()?;
+    let plan = sdk_plan(suite, standalone.is_some(), report.enabled);
+    children::watch()?;
+    let timings = tempfile::tempdir()?;
+    let clock = Instant::now();
+    let start = timing::now();
+    let run = |job| run_job(job, jobs, root, standalone, &report, timings.path());
+    let result = report.run(
         io::stdout(),
         &plan,
         Job::id,
         || {
-            if jobs == 1 || standalone.is_some() {
-                return group(&plan, jobs);
+            let mut code = 0;
+            for &job in &plan {
+                code = first_failure(code, run(job)?);
             }
-            // Split only the first attempt. Join both groups even on cancellation.
-            std::thread::scope(|scope| {
-                let sdk = scope
-                    .spawn(|| group(&plan[..split], jobs.div_ceil(2)).map_err(|e| e.to_string()));
-                let core = group(&plan[split..], jobs / 2);
-                let sdk = sdk.join().expect("SDK group panicked")?;
-                Ok(first_failure(sdk, core?))
-            })
+            Ok(code)
         },
-        |job| run(job, jobs),
-    )
+        run,
+    );
+    let wall = clock.elapsed();
+    timing::report(timings.path(), start, wall, io::stdout().lock())?;
+    result
 }
 
 fn first_failure(first: u8, next: u8) -> u8 {
@@ -133,20 +134,25 @@ fn run_job(
     root: &Path,
     standalone: Option<&Path>,
     report: &programs::Report,
+    timings: &Path,
 ) -> Result<u8> {
     let hgl = root.join("target/debug/hgl");
     let core = root.join("spec/hgl_core");
     let work = tempfile::tempdir()?;
     let cases = work.path().join("cases.json");
+    let cpu = work.path().join("cpu");
+    let timed = |program: &Path| timing::command(program, &cpu);
     let mut command = match job {
         Job::Harness(mode) => {
             let harness = standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
-            let threads = if cfg!(target_os = "macos") {
+            let threads = if mode == "--integration" {
+                1
+            } else if cfg!(target_os = "macos") {
                 jobs
             } else {
                 jobs.min(8)
             };
-            let mut command = Command::new(root.join("scripts/check-hgraph-sdk.sh"));
+            let mut command = timed(&root.join("scripts/check-hgraph-sdk.sh"));
             command
                 .current_dir(root)
                 .arg(jobs.to_string())
@@ -156,7 +162,7 @@ fn run_job(
             command
         }
         Job::Core(module) => {
-            let mut command = Command::new(root.join("target/debug/hgl_build_tool"));
+            let mut command = timed(&root.join("target/debug/hgl_build_tool"));
             command
                 .current_dir(work.path())
                 .arg("check-core")
@@ -168,7 +174,7 @@ fn run_job(
             command
         }
         Job::Docs => {
-            let mut command = Command::new(&hgl);
+            let mut command = timed(&hgl);
             command
                 .current_dir(work.path())
                 .arg("test")
@@ -179,26 +185,30 @@ fn run_job(
         }
     };
     command
+        .env("HGL_PACKED_SDK_TIMING", timings)
         .env("TMPDIR", work.path())
         .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string());
     let mut log = programs::Report::capture(&mut command)?;
+    let clock = Instant::now();
     let child = if matches!(job, Job::Harness(_)) {
         children::spawn_sdk(&mut command)?
     } else {
         children::spawn(&mut command)?
     };
     let status = children::wait(child);
+    let wall = clock.elapsed();
     // Keep each Cargo group together and replay partial output on cancellation.
     log.rewind()?;
     let mut out = io::stdout().lock();
     report.replay(io::BufReader::new(log), &mut out)?;
+    timing::job(&job.id(), wall, &cpu, &mut out)?;
     let status = status?;
     let mut passed = status.success();
     if matches!(job, Job::Docs) {
         // A failed command may leave no usable report. It still finished,
         // so allow the tester to retry just the documentation.
         let docs = || -> Result<Vec<CaseResult>> { Ok(serde_json::from_slice(&fs::read(cases)?)?) };
-        match docs().and_then(|results| report_docs(&results, &mut out)) {
+        match docs().and_then(|results| report_docs(&core.join("hgl"), &results, &mut out)) {
             Ok(ok) => passed &= ok,
             Err(error) => {
                 writeln!(out, "error: Core documentation: {error}")?;
@@ -217,6 +227,32 @@ fn run_job(
 }
 
 #[test]
+fn sdk_plan_runs_core_and_docs_before_the_harness() {
+    let mut expected: Vec<_> = crate::core_gate::modules()
+        .map(|module| format!("core:{module}"))
+        .collect();
+    if cfg!(target_os = "linux") {
+        expected.push("core:docs".into());
+    }
+    expected.extend(["sdk:gate-runtime".into(), "sdk:gate-rest".into()]);
+    let ids = |suite, standalone, report| {
+        sdk_plan(suite, standalone, report)
+            .into_iter()
+            .map(Job::id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(Suite::Gate, false, true), expected);
+    assert_eq!(
+        ids(Suite::Gate, true, true),
+        ["sdk:gate-runtime", "sdk:gate-rest"]
+    );
+    assert_eq!(ids(Suite::Gate, true, false), ["sdk:gate"]);
+    assert_eq!(ids(Suite::Full, true, true), ["sdk:full"]);
+    assert_eq!(ids(Suite::Integration, false, true), ["sdk:integration"]);
+    assert_eq!(ids(Suite::Integration, true, false), ["sdk:integration"]);
+}
+
+#[test]
 fn sdk_batches_keep_the_first_failure_code() {
     for (codes, expected) in [([0, 137], 137), ([101, 137], 101), ([137, 0], 137)] {
         assert_eq!(codes.into_iter().fold(0, first_failure), expected);
@@ -225,7 +261,16 @@ fn sdk_batches_keep_the_first_failure_code() {
 
 /// TST-15: preserve the individual outcomes and their full explanations
 /// as libtest JSON. The harness summary belongs only to the SDK cases.
-fn report_docs(cases: &[CaseResult], mut log: impl io::Write) -> Result<bool> {
+fn report_docs(directory: &Path, cases: &[CaseResult], mut log: impl io::Write) -> Result<bool> {
+    let passed = show_docs(cases, &mut log)?;
+    let problems = crate::core_gate::inventory_problems(directory, cases)?;
+    for problem in &problems {
+        writeln!(log, "error: Core documentation: {problem}")?;
+    }
+    Ok(passed && problems.is_empty())
+}
+
+fn show_docs(cases: &[CaseResult], mut log: impl io::Write) -> Result<bool> {
     writeln!(log, "\n     Running core-doc-examples")?;
     if cases.is_empty() {
         return Err("no Core documentation cases selected".into());
@@ -277,7 +322,7 @@ fn documentation_results_keep_the_cases_and_their_reasons() -> Result<()> {
     cases[0].site.name = "ordinary".into();
     cases[2].site.name = "other".into();
     let mut log = Vec::new();
-    assert!(!report_docs(&cases, &mut log)?);
+    assert!(!show_docs(&cases, &mut log)?);
     let log = String::from_utf8(log)?;
     let events = log
         .lines()
@@ -291,7 +336,48 @@ fn documentation_results_keep_the_cases_and_their_reasons() -> Result<()> {
         json!({"type":"test","event":"failed","name":"executable demo::Box#example-1","stdout": reason})
     );
     assert_eq!(events[2]["event"], "ignored");
-    assert!(report_docs(&cases[..1], io::sink())?);
-    assert!(report_docs(&[], io::sink()).is_err());
+    assert!(show_docs(&cases[..1], io::sink())?);
+    assert!(show_docs(&[], io::sink()).is_err());
+    Ok(())
+}
+
+/// SDOC-9, TST-15: a passing example cannot stand in for another example.
+#[test]
+fn documentation_reports_must_include_every_example() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("demo.hgl");
+    let example = "/** Value.\n\nExamples:\n    ~~~hgl\n    assert true\n    ~~~\n*/";
+    fs::write(
+        &file,
+        format!(
+            "module demo\n{example}\nconst fn a() -> i64 => 1\n{example}\nconst fn b() -> i64 => 2\n"
+        ),
+    )?;
+    let parsed = hgl_driver::source::parse_program_as_written(
+        &[hgl_driver::tree::SourcePath::given(file)],
+        Default::default(),
+        true,
+    )
+    .unwrap();
+    let cases: Vec<_> =
+        hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, false)
+            .into_iter()
+            .map(|(kind, place)| CaseResult {
+                site: hgl_runner::CaseSite {
+                    module: "demo".into(),
+                    name: format!("example-{}", place.line),
+                    place,
+                },
+                kind,
+                outcome: Status::Passed,
+                reason: None,
+                cause: None,
+            })
+            .collect();
+    assert_eq!(cases.len(), 2);
+    assert!(report_docs(root.path(), &cases, io::sink())?);
+    let mut log = Vec::new();
+    assert!(!report_docs(root.path(), &cases[..1], &mut log)?);
+    assert!(String::from_utf8(log)?.contains(&format!("demo.hgl:{}:", cases[1].site.place.line)));
     Ok(())
 }

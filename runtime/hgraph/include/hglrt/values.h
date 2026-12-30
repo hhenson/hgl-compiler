@@ -51,6 +51,8 @@
 
 namespace hglrt {
 
+class any;
+
 /// `i64` (TYPE-1): a signed 64-bit integer.
 using i64 = hgraph::Int;
 /// `f64` (TYPE-1): an IEEE 754 binary64 number.
@@ -188,6 +190,9 @@ concept named_enum = std::is_enum_v<E> && requires(E value) {
 
 template <class T, class D>
 struct nullable_delta;
+
+template <class T>
+struct nullable_of;
 
 /// `delta<T>` (TYPE-16): what a temporal value of T publishes in one cycle.
 /// For a scalar it is another type the language has: `delta<f64>` is `f64`. A
@@ -371,18 +376,27 @@ struct nullable_delta {
     using payload_type = T;
     using delta_type = D;
 
-    /// What was published: its delta, or empty for a null.
-    std::optional<D> value{};
+    /// TYPE-6, TYPE-8, TYPE-16: use the same D? as an ordinary value,
+    /// including recursive<D> when an atomic publishes a recursive struct.
+    using published_type = typename nullable_of<D>::type;
+    published_type value{};
 
     constexpr nullable_delta() = default;
     constexpr nullable_delta(D published) : value(std::move(published)) {}
     constexpr explicit nullable_delta(std::nullopt_t) {}
 
+    /// TYPE-8, TYPE-16g.3: box and publish in one conversion. Leave
+    /// optionals to the outer optional's null-preserving conversion.
+    template <class U>
+        requires(std::same_as<D, any> && !std::same_as<std::remove_cvref_t<U>, nullable_delta> &&
+                 !std::same_as<std::remove_cvref_t<U>, D> && std::is_convertible_v<U, D>)
+    nullable_delta(U&& published) : value(std::in_place, std::forward<U>(published)) {}
+
     /// `delta<T?>(value: published)`, which publishes a null where
     /// `published` holds nothing. No constructor takes the optional: a
     /// `delta<T?>?` given a `D?` that holds nothing is itself null, and
     /// nothing is published there (TYPE-14, TYPE-16g).
-    static constexpr nullable_delta of(std::optional<D> published) {
+    static constexpr nullable_delta of(published_type published) {
         nullable_delta made;
         made.value = std::move(published);
         return made;
@@ -487,7 +501,7 @@ class recursive {
     recursive& operator=(recursive&&) noexcept = default;
 
     template <class A>
-        requires detail::widens_to<const T&, A>
+        requires(detail::widens_to<const T&, A> || std::same_as<A, any>)
     operator std::optional<A>() const {
         return value_ ? std::optional<A>(A(*value_)) : std::nullopt;
     }

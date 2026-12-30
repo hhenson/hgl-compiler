@@ -348,6 +348,32 @@ const fn widen(x: i64) -> i64 => shared(fn(v) => 3, x)
     );
 }
 
+/// GEN-5m, FN-17: the first reading can lack the result, and only
+/// the possible rival needs to share its input with the other argument.
+#[test]
+fn concrete_callback_fits() {
+    let calls = check(
+        "module m
+operator run_cb<F>(f: F) -> i64
+impl const fn run_cb(f: const fn(i64)) -> i64 => 1
+operator shared<R, F>(f: const fn(F) -> i64, x: R) -> i64
+impl const fn shared(f: const fn(i64?) -> i64, x: i64) -> i64 => f(x)
+const fn drop_it() -> i64 => run_cb(fn(v) => v)
+const fn widen(x: i64) -> i64 => shared(fn(v) => 3, x)
+",
+        &[],
+    );
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        first(&calls[0]).taken,
+        Taken::Widened(Widening::FunctionResult)
+    );
+    assert_eq!(
+        first(&calls[1]).taken,
+        Taken::Widened(Widening::FunctionInput)
+    );
+}
+
 /// FN-17 and GEN-5m: the winner can keep the callback from a trial
 /// instead of typing it again. Its bare operator must survive with it.
 #[test]
@@ -1503,24 +1529,40 @@ const fn both() -> tuple<f64, bool> => pair<f64, bool>(1)
 
 /// GEN-2, GEN-7, CTRL-10, UNIT-8: the first tuple position has a closed
 /// destination even though the enclosing operator awaits specialization.
+/// A helper's result can keep its shape around the open type, so that no
+/// candidate takes the symbolic operand (#1855).
 #[test]
 fn mixed_operator_default() {
     use hgl_analyser::{
         Scalar::{F64, I64},
         Type,
     };
+    type Shape = fn(Type) -> Type;
     let float = Type::Scalar(F64);
+    let plain: Shape = |value| value;
+    let nullable: Shape = |value| Type::Nullable(Box::new(value));
+    let fallible: Shape = |value| Type::Result {
+        value: Box::new(value),
+        error: Box::new(Type::Error),
+    };
+    let listed: Shape = |value| Type::List {
+        element: Box::new(value),
+        size: None,
+    };
     let wrap = "const fn wrap<T>(x: T) -> T => x\n";
-    for (helper, second, nested, nullable) in [
-        ("", "2", 0, false),
-        ("", "seed(2)", 1, false),
-        ("", "2", 0, true),
-        ("", "if true { 2 } else { 3 }", 0, false),
-        ("", "if true { seed(2) } else { seed(3) }", 2, false),
-        (wrap, "wrap(2)", 0, false),
-        (wrap, "wrap(seed(2))", 1, false),
+    let tagged = "const fn tagged<T>(x: T) -> result<T, error> => ok(x)\n";
+    let one = "const fn one<T>(x: T) -> list<T> => [x]\n";
+    for (helper, second, nested, slot, shape) in [
+        ("", "2", 0, "T", plain),
+        ("", "seed(2)", 1, "T", plain),
+        ("", "2", 0, "T?", nullable),
+        ("", "if true { 2 } else { 3 }", 0, "T", plain),
+        ("", "if true { seed(2) } else { seed(3) }", 2, "T", plain),
+        (wrap, "wrap(2)", 0, "T", plain),
+        (wrap, "wrap(seed(2))", 1, "T", plain),
+        (tagged, "tagged(seed(2))", 1, "result<T, error>", fallible),
+        (one, "one(seed(2))", 1, "list<T>", listed),
     ] {
-        let slot = if nullable { "T?" } else { "T" };
         let field = format!("value: tuple<f64, {slot}> = relay((seed(1), {second}))");
         let text = format!(
             r#"module m
@@ -1547,22 +1589,23 @@ impl const fn relay<A, B>(x: tuple<A, B>) -> tuple<A, B> => x
             "{field}"
         );
         assert_eq!(selected(seed).result.given.as_ref(), Some(&float));
-        for argument in [I64, F64] {
-            let mut second = Type::Scalar(argument);
-            if nullable {
-                second = Type::Nullable(Box::new(second));
-            }
-            let outer = Type::Tuple(vec![float.clone(), second]);
+        let [ints, floats] = [I64, F64].map(|argument| {
+            let open = Type::Scalar(argument);
+            let outer = Type::Tuple(vec![float.clone(), shape(open.clone())]);
             let mut outputs = vec![outer, float.clone()];
-            for _ in 0..nested {
-                outputs.push(Type::Scalar(argument));
-            }
+            outputs.extend(std::iter::repeat_n(open, nested));
             let sites = specialized_box_results(&program, argument, &outputs);
             assert_eq!(
                 (seed.call, selected(seed).candidate.identity.at),
                 sites[1],
                 "{field}"
             );
+            sites
+        });
+        // Each omitted site is one whose candidate the instances decide.
+        for (int, float) in ints[2..].iter().zip(&floats[2..]) {
+            assert_eq!(int.0, float.0, "{field}");
+            assert_ne!(int.1, float.1, "{field}");
         }
     }
 }

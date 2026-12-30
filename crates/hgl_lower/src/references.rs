@@ -1460,7 +1460,8 @@ impl<'a> RefUseAnalysis<'a> {
             }
             Step::Reduction(fold) => {
                 // EXPR-2: as written, and the captures after them.
-                let mut written = [&fold.list, &fold.seed];
+                let mut written = vec![&fold.list];
+                written.extend(&fold.seed);
                 written.sort_by_key(|parent| parent.position);
                 for parent in written {
                     self.result_node(&parent.binding.from, run, locals, demand);
@@ -1749,6 +1750,15 @@ impl<'a> RefUseAnalysis<'a> {
                                 demand.value_edge(node, dst);
                             }
                         }
+                    }
+                }
+            }
+            // MESH-2: a member has a connection of its own with the key's value,
+            // and the asker one with the member's result.
+            Wired::Ask { ask } => {
+                for input in ask.evaluation_order() {
+                    if let Some(node) = self.result_node(&input.from, run, locals, demand) {
+                        demand.seed_proj(node);
                     }
                 }
             }
@@ -2544,10 +2554,17 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::EnumMember { .. }
             | ExprKind::ServiceMember { .. }
             | ExprKind::Unread => {}
-            ExprKind::Receive {
-                max_burst, call, ..
+            ExprKind::Capture {
+                restart: option,
+                call,
+                ..
+            }
+            | ExprKind::Receive {
+                max_burst: option,
+                call,
+                ..
             } => {
-                for value in max_burst.iter().chain(std::iter::once(call)) {
+                for value in option.iter().chain(std::iter::once(call)) {
                     self.collect_hir_expr(value, None, None, locals, result_type, false, demand);
                 }
             }
@@ -2594,7 +2611,6 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::NullRead { value: inner, .. }
             | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
-            | ExprKind::Capture { call: inner, .. }
             | ExprKind::Captured { capture: inner, .. }
             | ExprKind::ChildEndpoint { child: inner, .. }
             | ExprKind::ChildEndpointOf(inner)

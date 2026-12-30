@@ -311,6 +311,7 @@ impl<'a> Typer<'a> {
         (form, at): (Form, Location),
     ) -> (ExprKind, Type) {
         let defaulted = chosen.defaulted().to_vec();
+        let operator_defaulted = chosen.operator_defaulted();
         let Chosen {
             test,
             module,
@@ -401,6 +402,7 @@ impl<'a> Typer<'a> {
             callee: Callee::Candidate {
                 operator: (operator.module, operator.declaration),
                 operator_generics,
+                operator_defaulted,
                 operator_type_packs: public_type_packs,
                 module,
                 declaration,
@@ -760,12 +762,31 @@ impl<'a> Typer<'a> {
         {
             let own: Vec<Location> = declared_signature.generics.iter().map(|g| g.at).collect();
             let callee_name = &program.modules[module].declarations[declaration].name;
-            if let ExprKind::Call { callee, .. } = kind {
+            if let ExprKind::Call {
+                callee,
+                arguments,
+                form,
+                ..
+            } = kind
+            {
+                // ERR-9, GEN-7: graph replay checks the literal after
+                // selection. A named call's key report covers its written
+                // arguments, as a function call's does.
+                let mut at = at;
+                if self.modes.graph() && *form == Form::Named {
+                    for argument in arguments {
+                        let input = argument.value.at;
+                        if input.file == at.file && at.span.start <= input.span.start {
+                            at.span.end = at.span.end.max(input.span.end);
+                        }
+                    }
+                }
                 crate::key_types::call_keys(
                     program,
                     (at, callee_name),
                     declared_signature,
                     (&own, callee.generics(), callee.type_packs()),
+                    arguments,
                     self.results.diagnostics,
                 );
             }
@@ -870,12 +891,12 @@ impl<'a> Typer<'a> {
     /// GEN-7b, GEN-10h: the type of a value bound by a generic field loop
     /// also makes candidate selection depend on the instance's layout.
     pub(super) fn uses_generic_field(&self, given: &[Given], place: Option<&Type>) -> bool {
-        self.flow.field_items().iter().any(|(at, _, _)| {
+        self.flow.fields().iter().any(|field| {
             given
                 .iter()
                 .map(Given::ty)
                 .chain(place)
-                .any(|ty| mentions(ty, &[*at]))
+                .any(|ty| mentions(ty, &[field.at]))
         })
     }
 
@@ -921,7 +942,7 @@ impl<'a> Typer<'a> {
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
-        let own: Vec<_> = self.env.generic_locations();
+        let own = self.stated_for();
         if own.is_empty() {
             return Settled::Elsewhere;
         }
@@ -1044,7 +1065,7 @@ impl<'a> Typer<'a> {
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
-        let own: Vec<_> = self.env.generic_locations();
+        let own = self.stated_for();
         let generic_operands = self.generic_operands(given, &own);
         let evidence_types: Vec<_> = given
             .iter()
@@ -1167,13 +1188,15 @@ impl<'a> Typer<'a> {
             ))
         };
         let can_try = given.iter().all(|given| {
+            let source = given.source();
+            let ungrouped = source.ungrouped();
+            // GEN-7b, EXPR-9: keyed braces take their place from each
+            // candidate, just like bracket and tuple literals.
             !given.by_place
-                || given.source().ungrouped().sequence()
-                || written_tuple(given.source())
-                || !matches!(
-                    self.source_constant(given.source(), None),
-                    Err(Fault::NotConstant)
-                )
+                || ungrouped.sequence()
+                || ungrouped.view().keyed()
+                || written_tuple(source)
+                || !matches!(self.source_constant(source, None), Err(Fault::NotConstant))
         });
         let mut ordinary_trials = domains.ordinary_trials(&memberships);
         if memberships.is_empty() && uses_member {
@@ -1299,24 +1322,7 @@ impl<'a> Typer<'a> {
             return Settled::Deferred(Type::Unknown);
         }
         if let Some((combination, pack_members, report)) = failed {
-            let mut members: Vec<String> = combination
-                .iter()
-                .map(|(at, member)| {
-                    let parameter = self
-                        .env
-                        .signature
-                        .generics
-                        .iter()
-                        .find(|generic| generic.at == *at)
-                        .map_or("_", |generic| generic.name.as_str());
-                    let member = match member {
-                        Argument::Type(ty) => ty.to_string(),
-                        Argument::Constant(constant) => constant.text.clone(),
-                        Argument::NoResult => "none".to_string(),
-                    };
-                    format!("`{parameter}` = `{member}`")
-                })
-                .collect();
+            let mut members = self.members_named(&combination);
             let reflected = !pack_members.is_empty();
             members.extend(pack_members.into_iter().map(|((pack, key), ty)| {
                 let name = self
@@ -1703,7 +1709,10 @@ impl<'a> Typer<'a> {
                             super::expressions::ExpressionFit::InputPattern,
                         )
                     } else {
-                        self.read_source(given.source(), Some(&Type::Unknown))
+                        // GEN-7: a symbolic request can leave no candidate
+                        // while other parts of this input are closed.
+                        let place = given.symbolic_place.as_ref();
+                        self.read_source(given.source(), place.or(Some(&Type::Unknown)))
                     }
                 } else {
                     given.value

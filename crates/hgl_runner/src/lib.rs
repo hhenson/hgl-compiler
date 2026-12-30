@@ -91,7 +91,7 @@ pub struct Selection {
     /// is run only when it is asked for; a run of a module's tests
     /// leaves it out." One that `tests` names is asked for as well.
     pub integration: bool,
-    /// Select only integration tests, including the rejection cases they own.
+    /// Select integration tests, their rejection cases, and declaration-owned cases.
     pub integration_only: bool,
     /// Display names of source files in the selected paths. `None` means
     /// there is no path filter. An empty set selects no cases.
@@ -127,7 +127,8 @@ impl Selection {
             return false;
         }
         match selection {
-            CaseSelection::Always => !self.integration_only,
+            // TST-14: declaration-owned cases always run within the selected paths.
+            CaseSelection::Always => true,
             // TST-17: a rejection case follows the kind of its owning test.
             CaseSelection::Named { integration } => self.selects(identity, integration),
         }
@@ -246,11 +247,10 @@ pub enum CaseSelection {
 /// The result of a run.
 #[derive(Debug, Clone, Default)]
 pub struct Report {
-    /// What stopped the run. When this or `surviving` is not empty, no
-    /// case was checked (TST-14).
+    /// Problems that prevent any case from being checked (TST-14).
     pub problems: Vec<Problem>,
-    /// The errors of the surviving source: everything but the owners of
-    /// rejection cases. It must be accepted before any case is checked.
+    /// Diagnostics of the surviving source, with rejection owners omitted.
+    /// Errors prevent case checking under TST-14, and warnings are reported.
     pub surviving: Diagnostics,
     /// The selected cases, rejection cases first, each in source order.
     pub cases: Vec<Case>,
@@ -259,7 +259,7 @@ pub struct Report {
 impl Report {
     /// True when the run was stopped before any case was checked.
     pub fn prevented(&self) -> bool {
-        !self.problems.is_empty() || !self.surviving.is_empty()
+        !self.problems.is_empty() || self.surviving.has_errors()
     }
 
     /// How many cases of `kind` have an outcome that `test` accepts.
@@ -384,7 +384,7 @@ fn prepare_cases(
         problems: discovery.problems.clone(),
         ..Report::default()
     };
-    for diagnostic in errors(&discovery.surviving_front_end) {
+    for diagnostic in discovery.surviving_front_end.as_slice() {
         report.surviving.emit(diagnostic.clone());
     }
 
@@ -394,7 +394,7 @@ fn prepare_cases(
     let (program, checks) = analyse_for_rejections(&surviving_files, &mut surviving);
     // Asked whatever else is wrong, so that every call is reported.
     denied::check(&program, denied, &mut surviving);
-    for diagnostic in errors(&surviving) {
+    for diagnostic in surviving.as_slice() {
         report.surviving.emit(diagnostic.clone());
     }
 
@@ -499,8 +499,7 @@ fn prepare_cases(
     }
 }
 
-/// The errors among `diagnostics`. A warning does not reject source
-/// (ERR-1), so it is no part of a rejection.
+/// TST-13, ERR-1: only errors take part in rejection-case matching.
 fn errors(diagnostics: &Diagnostics) -> impl Iterator<Item = &Diagnostic> {
     diagnostics
         .as_slice()
@@ -529,6 +528,51 @@ fn meets(
         && file == expectation.at.file
         && match_line(sources.file(file), regions, diagnostic.primary.span.start)
             == expectation.line
+}
+
+/// Reads source text for the unit tests of this crate's modules.
+#[cfg(test)]
+mod test_support {
+    use hgl_analyser::ParsedFile;
+    use hgl_diagnostics::Diagnostics;
+    use hgl_lexer::{lex, literal};
+    use hgl_parser::documentation::parse_examples;
+    use hgl_parser::{Entry, Limits, parse};
+    use hgl_source::SourceMap;
+
+    /// A program of one file, `m.hgl`, with its examples' diagnostics
+    /// kept apart, as a production build reads it (SDOC-6).
+    pub(crate) struct Parsed {
+        pub sources: SourceMap,
+        pub files: Vec<ParsedFile>,
+        /// What the lexer and parser reported for the file.
+        pub front_end: Diagnostics,
+        /// What the parser reported for its documentation examples.
+        pub examples: Diagnostics,
+    }
+
+    impl Parsed {
+        /// Lexes and parses `text`.
+        pub(crate) fn of(text: &str) -> Parsed {
+            let mut sources = SourceMap::new();
+            let file = sources.add("m.hgl", text).unwrap();
+            let limits = Limits::default();
+            let mut front_end = Diagnostics::new();
+            let tokens = lex(&sources, file, &mut front_end);
+            literal::validate_literals(&sources, file, &tokens, &mut front_end);
+            let entry = Entry::SourceFile;
+            let tree = parse(&sources, file, &tokens, entry, limits, &mut front_end);
+            let mut parsed = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
+            let mut examples = Diagnostics::new();
+            parsed.examples = parse_examples(&sources, file, &parsed.root, limits, &mut examples);
+            Parsed {
+                sources,
+                files: vec![parsed],
+                front_end,
+                examples,
+            }
+        }
+    }
 }
 
 #[cfg(test)]

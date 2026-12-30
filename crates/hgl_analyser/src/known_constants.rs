@@ -518,6 +518,8 @@ impl<'a> Reader<'a> {
                 }
             }
             ExprKind::NullableValue(inner) => self.read(inner, next, generics)?.kind,
+            // TYPE-8: a boxed nullable has no numeric conversion.
+            ExprKind::Widen(_) if expression.ty == Type::Scalar(Scalar::Any) => return Err(Unread),
             ExprKind::Widen(inner) => match self.scalar(inner, next, generics)? {
                 ConstantValue::Int(value) => ExprKind::Literal(Value::Float(value as f64)),
                 _ => return Err(Unread),
@@ -2078,6 +2080,8 @@ const OK: bool = 1.0 == 1
             declaration: core_compare,
             generics: Vec::new(),
             type_packs: Vec::new(),
+            defaulted: Vec::new(),
+            operator_defaulted: Box::default(),
             requirements: Vec::new(),
         };
         let user_answer = Answer::Candidate {
@@ -2086,6 +2090,8 @@ const OK: bool = 1.0 == 1
             declaration: user_compare,
             generics: Vec::new(),
             type_packs: Vec::new(),
+            defaulted: Vec::new(),
+            operator_defaulted: Box::default(),
             requirements: Vec::new(),
         };
 

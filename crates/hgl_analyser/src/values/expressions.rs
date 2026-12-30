@@ -19,8 +19,8 @@ use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
 use crate::values::capabilities::KeyedFieldSource;
 use crate::values::deltas::DeltaProperties;
-use crate::values::evals::EvalSource;
 use crate::values::operands::SourceOperands;
+use crate::values::traces::TraceSource;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
 use std::borrow::Cow;
@@ -38,7 +38,7 @@ use hgl_diagnostics::{Category, Location};
 use super::control::{Outcome, ValueUse, branch_is_null, branch_takes_its_type};
 use super::fit::{
     accepts_float, field_value_type, fitted_input_pattern, hook_payload_type, is_atomic_field,
-    is_integer_literal, not_null, nullable, open, whole,
+    is_integer_literal, no_context, not_null, nullable, open, whole,
 };
 use super::held::{
     connection_in_ordinary, held_type, ordinary_place, plain_struct, struct_with_a_window,
@@ -381,13 +381,25 @@ impl<'a> Typer<'a> {
             } if !node.view().keyed() => {
                 let reported = self.results.diagnostics.len();
                 let context =
-                    not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || open(ty));
-                let (kind, ty) = self.sequence(node, context, fit);
+                    not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || no_context(ty));
+                // EXPR-9: infer the member type only for an unresolved set.
+                // An explicit `set<any>` still gives its entries their type.
+                let read_as = match context {
+                    Some(Type::Set(element)) if **element == Type::Unknown => Some(&Type::Unknown),
+                    other => other,
+                };
+                let (kind, ty) = self.sequence(node, read_as, fit);
                 let ty = match ty {
                     Type::List { element, .. } => {
+                        let waiting = self.modes.graph()
+                            && matches!(&*element, Type::Nullable(inner) if **inner == Type::Unknown);
                         let set = Type::Set(element);
                         self.check_collection_constants(node.view().entries(), &set);
-                        self.check_inferred_key(&set, node);
+                        // ERR-9, GEN-7: the application checks a contextual
+                        // key, and graph replay checks an unsettled one.
+                        if !matches!(context, Some(Type::Set(_))) && !waiting {
+                            self.check_inferred_key(&set, node);
+                        }
                         set
                     }
                     other => other,
@@ -574,7 +586,7 @@ impl<'a> Typer<'a> {
                 && (matches!(value.kind, ExprKind::Index { .. })
                     || self.member_call(node.view()).is_some())
         {
-            return (self.child_read(node.view(), value), node.used);
+            return (self.child_read(node.view(), value, fit), node.used);
         }
         (value, node.used)
     }
@@ -1280,6 +1292,7 @@ impl<'a> Typer<'a> {
                     category: ValueCategory::Unsettled,
                     widened: false,
                 },
+                ExpressionFit::Value,
             );
             // ERR-12 refines the value read by this alias. Where the
             // alias names its endpoint, ERR-14 still takes the locator.
@@ -1400,7 +1413,7 @@ impl<'a> Typer<'a> {
                 ),
             );
         }
-        let (ty, present) = self.flow.local_read_type(local);
+        let (ty, present) = self.local_read_type(local);
         let narrowed = present && *ty != self.flow.locals()[local].ty;
         let ty = self.membership_type(ty.into_owned());
         if let Some((_, Argument::Constant(value))) = self
@@ -1538,7 +1551,7 @@ impl<'a> Typer<'a> {
             .enumerate()
             .map(|(position, (entry, value))| Given::read(position, entry, value))
             .collect();
-        let place = expected.filter(|place| !open(place));
+        let place = expected.filter(|place| !no_context(place));
         let named = crate::selections::Form::Named;
         if observed {
             let seen = self.observed_apart(|typer| {
@@ -1631,7 +1644,7 @@ impl<'a> Typer<'a> {
         let known = [0, 1].map(|side| read[side].iter().map(|entry| &entry.ty).collect::<Vec<_>>());
         // EXPR-9: a key or a value that is a connection of `signal` rejects
         // where no other type is expected of it, as an entry of brackets does.
-        let misplaced = expected.is_some_and(|expected| !open(expected));
+        let misplaced = expected.is_some_and(|expected| !no_context(expected));
         if !misplaced && known.iter().flatten().any(|ty| is_signal(ty)) {
             let parts: Vec<_> = items.iter().flat_map(|pair| pair.entries()).collect();
             let parts: Vec<Expr> = parts
@@ -1667,7 +1680,12 @@ impl<'a> Typer<'a> {
                 of
             }
         });
-        if (key.is_none() || value.is_none()) && !expected.is_some_and(open) {
+        // ERR-9: an incompatible place reports the dictionary itself.
+        // An empty dictionary still requires a dictionary context (EXPR-9).
+        if (key.is_none() || value.is_none())
+            && !expected.is_some_and(open)
+            && (!misplaced || items.is_empty())
+        {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::SEQUENCE_CONTEXT,
@@ -1887,7 +1905,7 @@ impl<'a> Typer<'a> {
             // A place whose type is known and is no dictionary is given
             // a dictionary of what is not known, which it reports as
             // none of what it expects.
-            (Some(expected), None) if !open(expected) => Type::Dict {
+            (Some(expected), None) if !no_context(expected) => Type::Dict {
                 key: Box::new(Type::Unknown),
                 value: Box::new(Type::Unknown),
             },
@@ -1907,11 +1925,11 @@ impl<'a> Typer<'a> {
         let items = node.entries();
         // True when nothing is expected of the tuple, which is not the
         // same as what is expected not being known.
-        let unexpected = expected.is_none();
+        let unexpected = not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any));
         // EXPR-8: where no type is expected of its entries, or what is
         // expected is not yet known (GEN-2), each entry would be its
         // position's type.
-        let entries_untyped = not_null(expected).is_none_or(open);
+        let entries_untyped = not_null(expected).is_none_or(no_context);
         let expected = match not_null(expected) {
             Some(Type::Tuple(expected)) if expected.len() == items.len() => Some(expected),
             _ => None,
@@ -1962,7 +1980,7 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         // True when nothing is expected of the sequence, which is not
         // the same as what is expected not being known.
-        let unexpected = expected.is_none();
+        let unexpected = not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any));
         let items = node.entries();
         // TST-5: where a trace is expected, the sequence is one
         // written out.
@@ -2053,8 +2071,8 @@ impl<'a> Typer<'a> {
         // not known, which the place reports as no `i64`, and its
         // entries are not judged as well. A dictionary's entries are for
         // the pass that reads dictionaries.
-        let misplaced = expected
-            .is_some_and(|expected| !open(expected) && !matches!(expected, Type::Dict { .. }));
+        let misplaced =
+            expected.is_some_and(|ty| !no_context(ty) && !matches!(ty, Type::Dict { .. }));
         let unjudged = if misplaced {
             Type::List {
                 element: Box::new(Type::Unknown),

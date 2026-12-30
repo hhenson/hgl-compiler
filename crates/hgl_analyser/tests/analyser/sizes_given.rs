@@ -640,6 +640,33 @@ fn an_inferred_composite_value_is_held_to_its_parameters_type() {
     );
 }
 
+/// GEN-2b, GEN-13b: an unmarked slot supplies the type of the actual
+/// constant when a call infers a marked value parameter from it.
+/// GEN-7c.2: the declared list type must also satisfy Held's bound.
+#[test]
+fn an_unmarked_slot_does_not_hide_the_inferred_values_type() {
+    let checked = module(concat!(
+        "struct Held<N> requires type(N) in {duration, list<i64>} { v: i64 }\n",
+        "const fn span<const K: duration>(x: Held<K>) -> i64 => 1\n",
+        "const fn ints<const K: list<i64>>(x: Held<K>) -> i64 => 1\n",
+        "const fn a(x: Held<[1]>) -> i64 => span(x)\n",
+        "const fn b(x: Held<1s>) -> i64 => ints(x)\n",
+        "const fn c(x: Held<[1]>) -> i64 => ints(x)\n",
+        "const fn d(x: Held<1s>) -> i64 => span(x)\n",
+        "const fn other<const K: list<str>>(x: Held<K>) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:41 type/type.mismatch GEN-2",
+            "m.hgl:6:40 type/type.mismatch GEN-2",
+            "m.hgl:9:39 constraint/requires.unmet GEN-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-2, GEN-10: the argument that gives a value is found where another
 /// argument decides how its tuple is matched: `a` says what `As` is, so
 /// that `b` gives `k` from `Held<i64, 3>` (#2339).
@@ -687,7 +714,7 @@ fn a_value_inferred_past_a_chain_of_packs_is_held_to_its_parameters_type() {
 /// whose evaluation fails is `constant.failure`, once, at the size, and
 /// one that has a value and is no count or bound keeps its own code. A
 /// module's constant that fails is reported where it is declared alone,
-/// and a size a call computes is not judged (#240, #2213).
+/// and a size with a call written in it is no constant (UNIT-13, #2213).
 #[test]
 fn a_written_size_whose_evaluation_fails_is_a_constant_failure() {
     let checked = module(concat!(
@@ -725,12 +752,103 @@ fn a_written_size_whose_evaluation_fails_is_a_constant_failure() {
             "m.hgl:13:25 type/constant.failure TYPE-10",
             "m.hgl:14:25 type/constant.failure TYPE-10",
             "m.hgl:17:32 type/constant.failure TYPE-10",
+            "m.hgl:19:24 type/list.size TYPE-10",
             "m.hgl:20:26 type/list.size TYPE-10",
             "m.hgl:20:57 type/rolling_window.size_bounds TYPE-11",
         ],
         "{}",
         checked.report
     );
+}
+
+/// UNIT-13, TYPE-10, TYPE-11: a size written in a type admits "no call,
+/// constructor", so one written there is rejected at the size and says
+/// nothing more, whatever the call gives and wherever the type is
+/// written. In a generic body it is rejected once, where it is written.
+/// A call to a name that nothing binds is that fault alone (ERR-9).
+#[test]
+fn a_call_written_in_a_size_is_rejected_at_the_size() {
+    let checked = module(concat!(
+        "const fn double(x: i64) -> i64 => x * 2\n",
+        "const fn wait_for() -> duration => 3s\n",
+        "struct Point { x: i64 }\n",
+        "fn listed(x: list<i64, double(2)>) {}\n",
+        "struct Held { items: list<i64, double(2)> }\n",
+        "const fn bare() -> i64 {\n",
+        "    var held: list<i64, double(2)>\n",
+        "    return 1\n}\n",
+        "const fn filled() -> i64 {\n",
+        "    var held: list<i64, double(2)> = [1, 2, 3, 4]\n",
+        "    return 1\n}\n",
+        "fn wired(x: i64) -> i64 {\n",
+        "    var held: list<i64, double(2)>\n",
+        "    return x\n}\n",
+        "fn within(x: list<i64, 1 + double(2)>) {}\n",
+        "fn immediate(x: list<i64, (fn(n: i64) => n + 1)(3)>) {}\n",
+        "fn built(x: list<i64, Point(x: 2).x>) {}\n",
+        "fn windowed(x: i64) -> rolling_window<i64, double(2)> {\n",
+        "    when { return x }\n}\n",
+        "struct Kept { ticks: rolling_window<i64, double(2)> }\n",
+        "fn lasting(x: rolling_window<i64, wait_for()>) {}\n",
+        "fn least(x: rolling_window<i64, 4, double(1)>) {}\n",
+        "fn both(x: rolling_window<i64, double(2), double(1)>) {}\n",
+        // TYPE-11: the size beside the call is still held to its bounds.
+        "fn none_least(x: rolling_window<i64, double(2), 0>) {}\n",
+        "fn none_most(x: rolling_window<i64, 0, double(1)>) {}\n",
+        "const fn sized<const N: i64>() -> i64 {\n",
+        "    let x: list<i64, double(N)>? = null\n",
+        "    return 1\n}\n",
+        "const fn made() -> i64 => sized<3>() + sized<4>()\n",
+        "fn lost(x: list<i64, nowhere(2)>) {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:24 type/list.size TYPE-10",
+            "m.hgl:6:32 type/list.size TYPE-10",
+            "m.hgl:8:25 type/list.size TYPE-10",
+            "m.hgl:12:25 type/list.size TYPE-10",
+            "m.hgl:16:25 type/list.size TYPE-10",
+            "m.hgl:19:24 type/list.size TYPE-10",
+            "m.hgl:20:27 type/list.size TYPE-10",
+            "m.hgl:21:23 type/list.size TYPE-10",
+            "m.hgl:22:44 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:25:42 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:26:35 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:27:36 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:28:32 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:28:43 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:29:38 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:29:49 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:30:37 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:30:40 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:32:22 type/list.size TYPE-10",
+            "m.hgl:36:22 name/name.unknown UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-13, TYPE-18: a named constant that a call gives is a size, as an
+/// operator on constants and an entry of one are, and the `type(e)` that
+/// says which entry calls nothing.
+#[test]
+fn a_size_names_a_constant_that_a_call_gives() {
+    let checked = module(concat!(
+        "const fn double(x: i64) -> i64 => x * 2\n",
+        "const D: i64 = double(2)\n",
+        "const W: i64 = 2\n",
+        "const WIDTHS: dict<Type, i64> = {type(0): 2, type(\"a\"): 3}\n",
+        "const fn named() -> i64 {\n",
+        "    var held: list<i64, D> = [1, 2, 3, 4]\n",
+        "    return held[3]\n}\n",
+        "fn sums(x: list<i64, 2 + 2>, y: list<i64, W + 2>, z: rolling_window<i64, D>) {}\n",
+        "fn queried(x: i64) -> i64 {\n",
+        "    var held: list<i64, WIDTHS[type(double(2))]>\n",
+        "    return x\n}\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }
 
 /// ERR-9, GEN-7l and GEN-7p: a size that fails with what an instance, a

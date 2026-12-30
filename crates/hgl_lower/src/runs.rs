@@ -938,13 +938,19 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
     });
     // TST-5, SVC-3 and SVC-3a: wire a service as a temporal call.
     // Ordinary service wiring resolves its instance, including the default path.
+    let kind = callee
+        .declaration()
+        .map(|(module, declaration)| program.modules[module].declarations[declaration].kind);
     let temporal = entry
-        || callee.declaration().is_some_and(|(module, declaration)| {
-            matches!(
-                program.modules[module].declarations[declaration].kind,
-                DeclarationKind::Function(Role::Temporal) | DeclarationKind::Interface(_)
+        || matches!(
+            kind,
+            Some(
+                DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Dispatch
+                    | DeclarationKind::Interface(_)
+                    | DeclarationKind::Mesh
             )
-        });
+        );
     // The defaults of the `const` parameters the call leaves out, which
     // are evaluated after the arguments written (EXPR-2); of a value
     // function, which is lifted, of every parameter it leaves out, which
@@ -957,6 +963,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
                 .enumerate()
                 .filter(|(index, parameter)| {
                     (parameter.constant || !temporal)
+                        && !crate::calls::names_instance(kind, parameter)
                         && !arguments
                             .iter()
                             .any(|argument| argument.parameter == Some(*index))
@@ -1005,7 +1012,9 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
             let constant = argument
                 .parameter
                 .and_then(|index| signature?.parameters.get(index))
-                .is_some_and(|parameter| parameter.constant);
+                .is_some_and(|parameter| {
+                    parameter.constant && !crate::calls::names_instance(kind, parameter)
+                });
             if sequenced && constant {
                 given.push(Given::Held {
                     value: Operand::Value {
