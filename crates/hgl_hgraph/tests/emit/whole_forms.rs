@@ -428,6 +428,24 @@ fn whole_input_fallbacks_follow_their_bound_slots() {
     assert!(unit.contains("slots{1, 2, 0, 4, 3}"), "{unit}");
 }
 
+/// FN-3, TIME-3, END-7: the whole input's guard can wake the lift.
+/// Only the two arguments and that guard participate in lookup.
+#[test]
+fn a_lift_with_sized_entries_keeps_watch_state_out_of_lookup() {
+    let unit = written(concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "const fn count(rows: dict<str, list<i64>>, shape: Shape?) -> i64 =>\n",
+        "    if shape == null { 0 } else { len(rows) }\n",
+        "fn reversed(x: Shape, rows: dict<str, list<i64>>) -> i64 => count(shape: x, rows: rows)\n",
+    ));
+    assert!(unit.contains("slots{1, 0, 2}"), "{unit}");
+    let start = "static void start(::hgraph::State<::hglrt::InputRecords>";
+    assert!(unit.contains(start), "{unit}");
+    assert!(unit.contains("::hglrt::ticked(held_back_"), "{unit}");
+}
+
 /// TIME-9a, EXPR-34.9: what the target does not write of a plain abstract
 /// connection is reported where it is, and blocks its callers alone.
 #[test]

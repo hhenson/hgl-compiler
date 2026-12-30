@@ -33,6 +33,9 @@ hgraph: partial
   child reads use the value's temporal family.
 - A guarded child below a list, fixed or growing, an input or a field, follows its fields and
   positions to its own endpoint. A part of an atomic, a window or a nullable reads that value.
+- So does a guarded child below a dictionary's entry at a key known when compiled,
+  `book["a"].bid`, and an entry of a dictionary that is a field, `desk.quotes["a"]` (#2920):
+  parts of the entry and other entries with no value do not fail it.
 - An admitted read of an optional child that is not valid gives null: a field, a constant tuple
   or list position, at any depth, written there or through an inferred `let` (TIME-9, ERR-14,
   #2065), and a position known when it runs (#2608). A `CheckedChild` that `all_valid` of its
@@ -126,6 +129,13 @@ hgraph: partial
   losing its last value wakes the dictionary reader even when the entry
   stays allocated to retain list sizes.
   A resize of a vacant list alone supplies neither (TIME-7, END-5, #4407, #4469).
+  A dictionary key that comes with only the size of a list, or leaves after
+  its entry lost its last value, supplies neither, also where the entry is
+  itself a dictionary that has only such keys. A list of dictionaries
+  names a position whose dictionary lost its last value in the `removed` of
+  its delta (END-7, TYPE-16, #4518, `demo.sized_entries`).
+  An empty dictionary that gets only such keys loses its value, which wakes
+  a reader that does not require it to be valid (END-4).
   A list that drops a position and restores its empty value in one
   evaluation wakes its readers even when the position itself stays quiet.
   A write followed by a clear in one evaluation loses a value only if
@@ -340,7 +350,8 @@ hgl-rust: partial
 
 - The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Replacing an entry preserves its fields’ pre-cycle history across repeated walks. Mixed whole and partial writes to hand-wired records track each nested field from its first write in the evaluation (#3860). General nested collection writes and emission remain open.
 - A window exposes the latest arrival during the cycle, including a null.
-  Window publication and pass-through emission remain open.
+  A generated node publishes an arrival to its window result (#4507). Reads of that
+  result remain open.
 - Generated scalar nodes publish whole values on return or assignment to
   `out`. Subsequent reads see the most recent write. Multiple writes in
   one evaluation produce one publication.

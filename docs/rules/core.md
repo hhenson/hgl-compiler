@@ -974,6 +974,10 @@ hgraph: partial
   children in supported bundle forms.
 - The HGL list publisher preserves the evidence of a held empty value when
   it grows a list, including a field, so a loss can wake the reader (TIME-3, #2982).
+- A dictionary whose entries have only the size of a list is not valid,
+  though hgraph calls it so. A handler or a lifted call that requires it
+  does not run (TIME-4, FN-11, TYPE-16, #4518). A lifted call given such a
+  dictionary runs only for a wake (TIME-3).
 - Left: deeper nested dictionary and list schemas follow TYPE-9.
 
 hgl-rust: partial
@@ -1037,7 +1041,12 @@ hgl-rust: partial
   Readers borrow the held list once ready and see departures even alongside
   arrivals. A joining member samples the contents without either change.
   The plan drops an unread window with its exit wake (#3798).
-- Capture, selection through references, composite deltas and emission remain open.
+- Generated nodes read `valid`, `modified` and `all_valid` of a window, and its held
+  values once it is ready. A node's publication is an arrival, one in each
+  evaluation (END-5). A window of a duration is held by the engine's own node
+  beside the one that gives it, which wakes for each exit (#4507).
+- Left: capture, selection through references and composite deltas. Emission of
+  `delta_value` and `removed_value`, and of a node's reads of its own window.
 
 ## END-10
 
@@ -2100,7 +2109,9 @@ hgraph: done
 hgl-rust: partial
 
 - The shared cases check `len` of text in Unicode code points and bytes in
-  octets. Emission for these types and collection length still waits.
+  octets. Emission for these types waits.
+- Value code reads the length of a list and of a window (#4507). A lifted `len`, and
+  that of a set or a dictionary, still wait.
 
 ## COLL-2
 

@@ -179,6 +179,14 @@ impl Emitter<'_> {
                 scope.acted = true;
                 written.unwrap_or_else(|| self.missing_reason(at, &reasons::VALUE_EXPRESSION))
             }
+            // GEN-6d, TYPE-14: construct the promised optional or success
+            // before a surrounding expression deduces its operand type.
+            K::Convert(of) if matches!(value.ty, Type::Nullable(_) | Type::Result { .. }) => {
+                let Some(ty) = self.written_type(&value.ty, at) else {
+                    return "0".to_string();
+                };
+                format!("{ty}{{{}}}", self.code_value(scope, of))
+            }
             K::Convert(of) if value.ty == Type::Scalar(Scalar::Any) => {
                 if !self.check_boxed_equality(&of.ty, of.at) {
                     return "0".to_string();

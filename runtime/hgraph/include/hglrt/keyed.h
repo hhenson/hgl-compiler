@@ -431,6 +431,23 @@ struct endpoint_read<hgraph::TSD<K, V>> {
         return change;
     }
 
+    /// END-7: an empty dictionary is valid, and one with an entry that holds a
+    /// value. hgraph calls it valid also where each entry has only a size.
+    template <class E>
+        requires detail::can_resize<V>
+    static bool valid(const E& endpoint) {
+        if (!endpoint.valid()) {
+            return false;
+        }
+        const auto& view = detail::viewed(endpoint);
+        if constexpr (requires { view.base(); }) {
+            return detail::holds_entry_value(view.base().data_view());
+        } else {
+            // The writes of an evaluation (`KeyedEvaluation`), which asks this.
+            return true;
+        }
+    }
+
     /// TIME-7: no key came or went, and each entry that ticks does so for
     /// what left a window in it alone.
     template <class E>
@@ -463,7 +480,7 @@ struct endpoint_read<hgraph::TSD<K, V>> {
         if constexpr (requires { endpoint.staged_all_valid(); }) {
             return endpoint.staged_all_valid();
         } else {
-            if (!endpoint.valid()) {
+            if (!fn_valid(endpoint)) {
                 return false;
             }
             for (const auto& child : detail::viewed(endpoint).values()) {
@@ -846,11 +863,21 @@ auto added_entry(const O& out, const typename O::key_type& key) {
     return child;
 }
 
+/// Before a write to the dictionary `out`: keep whether it held a value, where
+/// an entry can come with only the size of a list (TIME-3, TIME-7, END-7).
+template <class O>
+void remember_validity(const O& out) {
+    if constexpr (detail::can_resize<schema_of<O>>) {
+        detail::remember_dictionary_value(out.base());
+    }
+}
+
 /// Publish `delta` to a dictionary whose entries publish by their parts
 /// (`published_by_parts`): each removal, then each entry's own delta through
 /// its form's publisher (TIME-7, TYPE-16).
 template <class O>
 void publish_entries(const O& out, const endpoint_delta_t<O>& delta, std::source_location where) {
+    remember_validity(out);
     for (const auto& key : delta.removed) {
         // HGL ignores a removal that names a key the dictionary does not hold.
         detail::withdraw_leaving_key(out.base(), hgraph::Value{key}.view());
@@ -870,6 +897,7 @@ template <class O>
 void publish_entries(const O& out, const typename keyed_form<schema_of<O>>::type& value,
                      std::source_location where) {
     using K = typename O::key_type;
+    remember_validity(out);
     if (value.empty() && !out.valid()) {
         touch_dictionary(out);
     }
@@ -939,6 +967,7 @@ void withdraw_left_out(const hgraph::TSOutputView& out, const T& value) {
 /// key (EXPR-3).
 template <class O>
 auto out_entry(const O& out, const typename O::key_type& key) {
+    keyed_detail::remember_validity(out);
     return keyed_detail::added_entry(out, key);
 }
 
@@ -1028,7 +1057,7 @@ class KeyedEvaluation {
     explicit KeyedEvaluation(const O& output) : output_(output) {}
 
     /// Whether an earlier action in this evaluation established validity.
-    bool valid() const { return wrote_ || output_.valid(); }
+    bool valid() const { return wrote_ || fn_valid(output_); }
 
     /// TIME-9: one-level validity of a staged dictionary evaluation.
     bool staged_all_valid() const
@@ -1125,7 +1154,7 @@ class KeyedEvaluation<O> {
     explicit KeyedEvaluation(const O& output) : output_(output) {}
 
     /// TIME-9: read the result of the writes so far.
-    bool valid() const { return output_.valid(); }
+    bool valid() const { return fn_valid(output_); }
     /// TIME-9: read the current validity of the entries.
     bool staged_all_valid() const { return fn_all_valid(output_); }
 
