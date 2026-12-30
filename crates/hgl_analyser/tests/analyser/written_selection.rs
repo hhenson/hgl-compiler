@@ -321,6 +321,138 @@ const fn probe() -> i64 => real<i64>({input})"
     }
 }
 
+/// GEN-8, GEN-5h, EXPR-9: an any candidate keeps the public collection
+/// type. TYPE-1 permits a fixed list of integers as a set member.
+#[test]
+fn written_braces_keep_their_types_through_any() {
+    let checked = accepted(
+        r#"operator box_dict<T>(xs: dict<str, T>) -> any
+impl const fn box_dict(xs: any) -> any => xs
+operator box_set<T>(xs: set<T>) -> any
+impl const fn box_set(xs: any) -> any => xs
+const fn book() -> any => box_dict<f64>({"a": 7})
+const fn members() -> any => box_set<i64>({7,})
+const fn empty() -> any => box_set<str>({,})
+const fn rows() -> any => box_set<list<i64, 1>>({[7],})
+test braced_written_elements {
+    assert box_dict<f64>({"a": 7}) == {"a": 7.0}
+}"#,
+    );
+    for (name, expected) in [
+        ("book", "dict<str, f64>"),
+        ("members", "set<i64>"),
+        ("empty", "set<str>"),
+        ("rows", "set<list<i64, 1>>"),
+    ] {
+        let ExprKind::Call { arguments, .. } = &returned(&checked, name).kind else {
+            panic!("expected a call in {name}");
+        };
+        assert_eq!(arguments[0].value.ty.to_string(), expected, "{name}");
+    }
+}
+
+/// CTRL-10, GEN-8: the literal takes its type before the arms join.
+#[test]
+fn written_braces_join_a_nullable_branch() {
+    let checked = accepted(
+        r#"operator box_dict<T>(xs: dict<str, T>?) -> any
+impl const fn box_dict(xs: any) -> any => xs
+const fn book(q: bool, v: dict<str, f64>?) -> any =>
+    box_dict<f64>(if q { v } else { {"a": 7} })
+const fn reversed(q: bool, v: dict<str, f64>?) -> any =>
+    box_dict<f64>({ if q { {"a": 7} } else { v } })"#,
+    );
+    for name in ["book", "reversed"] {
+        let ExprKind::Call { arguments, .. } = &returned(&checked, name).kind else {
+            panic!("expected a call in {name}");
+        };
+        // TYPE-8: the whole nullable value is boxed in any.
+        let ExprKind::Widen(value) = &arguments[0].value.kind else {
+            panic!("expected a boxed nullable dictionary in {name}");
+        };
+        assert_eq!(value.ty.to_string(), "dict<str, f64>?", "{name}");
+    }
+}
+
+/// GEN-5k, GEN-5l, GEN-8: the public place may be nullable even when
+/// the literal's own type is required. Only a nullable arm needs R4.
+#[test]
+fn written_braces_rank_the_operand_not_the_nullable_place() {
+    let checked = accepted(
+        r#"operator pick<T>(xs: dict<str, T>?) -> i64
+impl const fn pick(xs: dict<str, f64>) -> i64 => 1
+impl const fn pick(xs: dict<str, f64>?) -> i64 => 2
+operator hold<T>(xs: set<T>?) -> i64
+impl const fn hold<U>(xs: U) -> i64 => 1
+const fn direct() -> i64 => pick<f64>({"a": 7})
+const fn branch(q: bool) -> i64 => pick<f64>(if q { {"a": 7} } else { {"b": 8} })
+const fn optional(q: bool) -> i64 => pick<f64>(if q { {"a": 7} } else { null })
+const fn members() -> i64 => hold<i64>({7,})"#,
+    );
+    for name in ["direct", "branch"] {
+        assert_eq!(selected(&checked, name), ["pick(dict<str, f64>)"], "{name}");
+    }
+    assert_eq!(selected(&checked, "optional"), ["pick(dict<str, f64>?)"]);
+    let ExprKind::Call { callee, .. } = &returned(&checked, "members").kind else {
+        panic!("expected a call");
+    };
+    assert_eq!(callee.generics()[0].to_string(), "set<i64>");
+}
+
+/// FN-8, GEN-8, CTRL-10: pack entries have no per-parameter brace
+/// schema. Each takes the written type before its branches join.
+#[test]
+fn written_braces_in_a_homogeneous_pack() {
+    let checked = accepted(
+        r#"operator gather<T>(xs: ...dict<str, T>?) -> i64
+impl const fn gather(xs: ...dict<str, f64>) -> i64 => 1
+impl const fn gather(xs: ...dict<str, f64>?) -> i64 => 2
+operator store<T>(xs: ...dict<str, T>) -> i64
+impl const fn store(xs: ...any) -> i64 => 1
+const fn boxed() -> i64 => store<f64>({"a": 7}, {"b": 8})
+const fn direct() -> i64 => gather<f64>({"a": 7}, {"b": 8})
+const fn branch(q: bool, v: dict<str, f64>?) -> i64 =>
+    gather<f64>({"a": 7}, { if q { v } else { {"b": 8} } })"#,
+    );
+    assert_eq!(selected(&checked, "direct"), ["gather(dict<str, f64>)"]);
+    assert_eq!(selected(&checked, "branch"), ["gather(dict<str, f64>?)"]);
+    let ExprKind::Call { arguments, .. } = &returned(&checked, "boxed").kind else {
+        panic!("expected a call");
+    };
+    assert_eq!(arguments.len(), 2);
+    for argument in arguments {
+        assert_eq!(argument.value.ty.to_string(), "dict<str, f64>");
+    }
+}
+
+/// GEN-7b, GEN-17: a runtime entry can still be typed in each trial.
+#[test]
+fn written_braces_in_membership_trials() {
+    accepted(
+        r#"const fn same<T>(x: T, y: T) -> bool requires T in {i64, f64} =>
+    {"a": x} == {"a": y}
+const fn same_set<T>(x: T, y: T) -> bool requires T in {i64, str} =>
+    {x,} == {y,}"#,
+    );
+}
+
+/// GEN-8, GEN-5h: a candidate cannot widen a fixed dictionary value.
+#[test]
+fn written_braces_exclude_a_different_candidate() {
+    let checked = module(
+        r#"operator real_dict<T>(xs: dict<str, T>) -> i64
+impl const fn real_dict(xs: dict<str, f64>) -> i64 => 1
+const fn probe() -> i64 => real_dict<i64>({"a": 7})"#,
+    );
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-8, TYPE-10: the written element type leaves the extent to the candidate.
 #[test]
 fn a_written_element_still_allows_a_fixed_extent() {

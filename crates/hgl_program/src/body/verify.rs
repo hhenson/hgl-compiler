@@ -232,9 +232,19 @@ fn verify_file(store: &BodyStore, file: usize, parsed: &ParsedFile, first: usize
         assert_eq!(body.primary, written);
         let mut alternate = HashSet::new();
         for (term, order) in &body.comparisons {
-            let root = body.origin(order.ids().next().unwrap());
-            assert_eq!(root.span, body.origin(body.term_site(*term)).span);
-            assert_eq!(root.written_node_count as usize, order.ids().count());
+            let slot = body.origin(body.term_site(*term)).span;
+            let ids: Vec<_> = order.ids().collect();
+            let (mut at, mut roots) = (0, Vec::new());
+            while at < ids.len() {
+                let root = body.origin(ids[at]);
+                assert!(root.written_node_count > 0);
+                roots.push(root.span);
+                at += root.written_node_count as usize;
+            }
+            assert_eq!(at, ids.len());
+            assert_eq!(roots.len(), order.separators.len() + 1);
+            assert_eq!(roots[0].start, slot.start);
+            assert_eq!(roots[roots.len() - 1].end, slot.end);
             for at in order.ids() {
                 assert!(body.origin(at).written);
                 alternate.insert(at);

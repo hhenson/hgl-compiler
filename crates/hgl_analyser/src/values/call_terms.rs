@@ -156,6 +156,21 @@ impl Key {
         }
     }
 
+    /// FN-8, GEN-2: a fixed parameter or the homogeneous pack whose
+    /// element type supplies this argument's place.
+    pub(super) fn input_parameter(&self, signature: &Signature) -> Option<usize> {
+        self.public_parameter(signature).or_else(|| {
+            let kind = match self {
+                Key::Position(_) => Pack::Positional,
+                Key::Name(_) => Pack::Named,
+                _ => return None,
+            };
+            signature.parameters.iter().position(|parameter| {
+                parameter.pack == Some(kind) && parameter.type_pack(&signature.generics).is_none()
+            })
+        })
+    }
+
     /// The name written in either argument list.
     pub(super) fn name(&self) -> Option<&str> {
         match self {

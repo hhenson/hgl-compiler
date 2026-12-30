@@ -1,0 +1,5 @@
+module sheet.reserved_operator
+
+# UNIT-10, TYPE-18: the type query reserves the name on operators.
+# expect-error(name, "name.reserved")
+operator type(x: i64) -> i64

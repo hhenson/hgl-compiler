@@ -55,6 +55,36 @@ fn a_requirement_that_states_no_use_is_warned_of() {
     );
 }
 
+/// GEN-16i, condition 3, GEN-7b, condition 6: a candidate can rely on
+/// a quantified requirement for an indexed member or the whole pack.
+#[test]
+fn a_requirement_in_each_is_warned_of_without_removal_advice() {
+    let checked = assert_found(
+        &[
+            "operator allowed<T>(x: T) -> bool",
+            "impl const fn allowed(x: i64) -> bool => true",
+            "operator one<T>(x: T) -> str",
+            "impl const fn one<T>(x: T) -> str requires allowed(T) -> bool => \"one\"",
+            "operator whole<T>(x: T) -> str",
+            "impl const fn whole<...Ts{1:*}>(x: tuple<...Ts>) -> str",
+            "    requires each T in types(Ts) { allowed(T) -> bool } => \"whole\"",
+            "const fn member<...Us{1:*}>(x: tuple<...Us>) -> str",
+            "    requires each U in types(Us) { allowed(U) -> bool } => one(x[0])",
+            "const fn pack<...Us{1:*}>(x: tuple<...Us>) -> str",
+            "    requires each U in types(Us) { allowed(U) -> bool } => whole(x)",
+        ],
+        &[
+            "m.hgl:10:36 warning/requires.unused GEN-16i",
+            "m.hgl:12:36 warning/requires.unused GEN-16i",
+        ],
+    );
+    assert!(
+        !checked.report.contains("leave this out"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-16i, condition 3: one requirement of an operator states a use and
 /// another none, and an integer literal is no operand of a type that takes
 /// none (EXPR-5).

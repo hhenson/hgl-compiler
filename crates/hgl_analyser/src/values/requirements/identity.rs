@@ -4,7 +4,6 @@
 //! are a `U`, whatever `U` is, and that no `list<U>` is an `i64`
 //! ([`types_may_meet`]).
 
-use super::{ConstraintKey, PackScope};
 use crate::body::terms::Predicate;
 pub(crate) use crate::declared::types_may_meet;
 pub(super) use crate::declared::types_meet_under;
@@ -57,13 +56,12 @@ pub(super) fn symbolic(ty: &Type) -> bool {
 /// [`super::stated::stated_equality`] says where none can.
 pub(super) fn one_type(
     node: &SourceUse,
-    scope: &PackScope<'_>,
-    keys: &[ConstraintKey<'_>],
+    project: impl Fn(&SourceUse) -> Option<Type>,
 ) -> Option<bool> {
     let (left, right) = node.predicate_pair()?;
-    let subject = (scope.symbolic)(&left, keys)?;
+    let subject = project(&left)?;
     let same = |operand: &SourceUse| {
-        (scope.symbolic)(operand, keys).is_some_and(|ty| same_type(&ty, &subject) == Some(true))
+        project(operand).is_some_and(|ty| same_type(&ty, &subject) == Some(true))
     };
     match node.predicate()? {
         Predicate::Equal => same(&right).then_some(true),

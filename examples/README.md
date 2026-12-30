@@ -73,6 +73,9 @@ check that the code shown is the code in its sources
 
 ## Dates and calendars
 
+- [Settlement dates](settlement-dates/): trade settlement and bond coupon
+  dates on a market calendar, with business-day tenors and month-end rolling.
+
 ## Applications
 
 - [Backtest and live](backtest-and-live/): one entry run as a simulation
