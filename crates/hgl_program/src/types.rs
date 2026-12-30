@@ -997,12 +997,15 @@ impl Eq for Constant {}
 
 /// EXPR-7, TYPE-8, TYPE-14: facts about a deferred field or entry
 /// before its enclosing expression supplies a wider type.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ProjectionType {
     /// The source can be absent.
     pub nullable: bool,
     /// The source already holds a box (`any` or `any?`).
     pub boxed: bool,
+    /// EXPR-7: the typed path to a dictionary for a lookup still unresolved
+    /// at execution. The entry itself keeps the contents for substitution.
+    pub dictionary: Option<Box<ConstantValue>>,
 }
 
 /// What a compile-time constant comes to (GEN-8, UNIT-13): a value of

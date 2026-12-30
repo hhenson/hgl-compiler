@@ -5257,14 +5257,14 @@ impl ConstantValue {
                 }
             }
             ConstantValue::Field(of, name, projection) => {
-                Self::field_of(&part(of), name, *projection)
+                Self::field_of(&part(of), name, projection.clone())
             }
             ConstantValue::Entry(of, key, projection) => {
                 let (of, key) = (part(of), part(key));
                 if held && matches!(of.entry(&key), parts::Selected::Outside) {
-                    return ConstantValue::Entry(Box::new(of), Box::new(key), *projection);
+                    return ConstantValue::Entry(Box::new(of), Box::new(key), projection.clone());
                 }
-                Self::entry_of(&of, &key, *projection)
+                Self::entry_of(&of, &key, projection.clone())
             }
             // TYPE-7: one that names no member is rejected where it is
             // called, and has no value here.

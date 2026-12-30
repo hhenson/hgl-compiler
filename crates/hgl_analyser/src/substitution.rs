@@ -1566,9 +1566,9 @@ fn with_simplest_parts(
             let Some([of, key]) = simplest_pair(of, key, rules, room)? else {
                 return Ok(None);
             };
-            let folded = ConstantValue::entry_of(&of, &key, *projection);
+            let folded = ConstantValue::entry_of(&of, &key, projection.clone());
             Some(if failed(&folded) {
-                ConstantValue::Entry(boxed(of), boxed(key), *projection)
+                ConstantValue::Entry(boxed(of), boxed(key), projection.clone())
             } else {
                 folded
             })
@@ -1592,7 +1592,7 @@ fn with_simplest_parts(
         }
         ConstantValue::Field(of, name, projection) => {
             let of = simplest_within(of, rules, room)?;
-            of.map(|of| ConstantValue::Field(Box::new(of), name.clone(), *projection))
+            of.map(|of| ConstantValue::Field(Box::new(of), name.clone(), projection.clone()))
         }
         ConstantValue::Constructed { of, members, from } => {
             let Some(from) = simplest_within(from, rules, room)? else {

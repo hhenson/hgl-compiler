@@ -46,7 +46,7 @@ use crate::hir::BinaryOperator;
 use crate::octets::Octets;
 use crate::program::{Binding, LocalKind, Program};
 use crate::substitution::substitute_within;
-use crate::type_facts::{contains_query, symbolic, temporal_type};
+use crate::type_facts::{symbolic, temporal_type};
 use crate::types::{
     Argument, Constant, Detail, NamedKind, ProjectionType, Scalar, ScalarProperty, Type,
 };
@@ -386,27 +386,28 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         let projection = ProjectionType {
             nullable: index == 0 && matches!(ty, Type::Nullable(_)),
             boxed: index == 0 && ty.is_any_box(),
+            dictionary: None,
         };
         let mut selected = step.project(&held, projection);
-        // EXPR-7, TYPE-8: braces alone lack the dictionary's declared
-        // types. Keep the path to the declaration when a named key defers
-        // the lookup until execution. A parameter alone can still fold.
+        // GEN-8, EXPR-7: keep the entries for folding once a generic key
+        // is known. Only an unresolved read needs the declaration's types.
         if matches!(held, ConstantValue::Dict(..))
-            && let ConstantValue::Entry(of, key, _) = &mut selected
+            && let ConstantValue::Entry(of, _, source) = &mut selected
             && matches!(**of, ConstantValue::Dict(..))
-            && (named_key(key) || held.entries().any(|(stored, _)| named_key(stored)))
+            && source.dictionary.is_none()
             && super::worked_out(&held)
             && let Some((module, declaration)) = names_constant_of(base, scope)
         {
-            **of = ConstantValue::Named {
+            let mut path = ConstantValue::Named {
                 module,
                 declaration,
                 offset_left_out: false,
                 nullable: false,
             };
             for prior in steps[index + 1..].iter().rev() {
-                **of = prior.project(of, ProjectionType::default());
+                path = prior.project(&path, ProjectionType::default());
             }
+            source.dictionary = Some(Box::new(path));
         }
         held = selected;
     }
@@ -433,10 +434,6 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         ConstantValue::Unevaluated => Err(Fault::NotConstant),
         held => Ok(Typed::of(held, Some(ty))),
     }
-}
-
-fn named_key(key: &ConstantValue) -> bool {
-    contains_query(key, &|part| matches!(part, ConstantValue::Named { .. }))
 }
 
 /// The type of what `steps`, the last first, take of a value whose place has
@@ -484,7 +481,7 @@ pub(super) fn read_out(
     };
     let value = match value {
         ConstantValue::Field(of, name, projection) => {
-            ConstantValue::Field(boxed(of), name.clone(), *projection)
+            ConstantValue::Field(boxed(of), name.clone(), projection.clone())
         }
         ConstantValue::Entry(of, key, projection) => {
             // `BLOCKS[H.data[0] - 65]`: the entry is found by what its key
@@ -494,7 +491,7 @@ pub(super) fn read_out(
                 true => key,
                 false => key.substituted(&|_| None),
             };
-            ConstantValue::Entry(boxed(of), Box::new(key), *projection)
+            ConstantValue::Entry(boxed(of), Box::new(key), projection.clone())
         }
         ConstantValue::BoxRead(required, of) => return super::box_read(*required, part(of)),
         ConstantValue::Boxed(ty, of, lifted) => {

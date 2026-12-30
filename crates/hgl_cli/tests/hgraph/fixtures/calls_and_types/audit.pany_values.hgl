@@ -251,12 +251,16 @@ const SEVEN: any = 7
 const fn make_map() -> dict<any, any> => {7: 10, PRESENT_I: 20}
 const D: dict<any, any> = make_map()
 const BY_CALL: dict<any, any> = {CALLED: 10}
+const MIXED: dict<any, any> = {CALLED: 10, 1: 20}
+struct PickKey<const K: any> { t: Tag<MIXED[K]> }
 
 test deferred_dictionary_boxes {
     assert take_box<D[7]>() == 10
     assert take_box<D[PRESENT_I]>() == 20
     assert take_box<D[SEVEN]>() == 10
     assert take_box<BY_CALL[PRESENT_I]>() == 10
+    let picked = PickKey<1>(t: Tag<20>(v: 4))
+    assert picked.t.v == 4
 }
 
 test projected_boxes {
