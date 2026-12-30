@@ -864,7 +864,7 @@ fn a_delta_that_is_another_type_has_no_constructor() {
         "const fn b() -> i64 => delta<rolling_window<i64, 2>>(gone: 3)\n",
         "const fn c() -> i64 => delta<rolling_window<i64, 2>>()\n",
         "const fn d() -> delta<tuple<i64, i64>> => delta<tuple<i64, i64>>(first: 1, second: 2)\n",
-        "const fn e() -> delta<set<i64>> => delta<set<i64>>(added: [1])\n",
+        "const fn e() -> delta<set<i64>> => delta<set<i64>>(added: {1,})\n",
         "const fn f() -> delta<f64?> => delta<rolling_window<f64?, 3>>(value: 3.0)\n",
         "const fn g() -> delta<f64?> => delta<f64?>(value: 3.0)\n",
     ));

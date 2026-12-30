@@ -230,7 +230,7 @@ fn first_grown(rows: list<dict<i64, i64>>) -> dict<i64, i64> => rows[0]
 fn grown_keys(d: dict<str, list<dict<i64, i64>>>) -> set<i64> => keys(map(first_grown, map(grown, d))["a"])
 test a_silent_key_in_a_growing_list {
     assert eval grown_keys(d: [{"a": [{1: 4}]},
-        delta<dict<str, list<dict<i64, i64>>>>(updated: {"a": delta<list<dict<i64, i64>>>(updated: [0: delta<dict<i64, i64>>(updated: {3: 0})])})])
+        delta<dict<str, list<dict<i64, i64>>>>(updated: {"a": delta<list<dict<i64, i64>>>(updated: {0: delta<dict<i64, i64>>(updated: {3: 0})})})])
         == [{1,}, delta<set<i64>>(added: {3,})]
 }
 
@@ -286,7 +286,7 @@ fn plain_pair(x: i64) -> tuple<dict<i64, i64>, i64> {
     inject out
     when { out[1] = x }
 }
-fn plain_list(x: i64) -> list<dict<i64, i64>, 2> { when { return delta<list<dict<i64, i64>, 2>>(updated: [1: delta<dict<i64, i64>>(updated: {x: x})]) } }
+fn plain_list(x: i64) -> list<dict<i64, i64>, 2> { when { return delta<list<dict<i64, i64>, 2>>(updated: {1: delta<dict<i64, i64>>(updated: {x: x})}) } }
 
 fn lone_book(first: bool, a: dict<i64, i64>, const n: i64) -> set<i64> {
     let book = if first {

@@ -1,6 +1,8 @@
 //! A closed list of conditions over the keys of a type pack that are read by
 //! every instance, where the call gives the callee a pack of the generic body
-//! it is written in (GEN-7c, GEN-10a, GEN-17).
+//! it is written in (GEN-7c, GEN-10a, GEN-17). They are proved for packs of any
+//! length at once. [`super::pack_instances`] reads any other condition for one
+//! length after another.
 //!
 //! The list: quantifiers `each k in arg_keys(Ps) { .. }` joined by `&&`, the
 //! body of each made of these, joined by `&&`:
@@ -15,7 +17,7 @@
 //! [`listed`] gives no answer for a condition with any other part, however
 //! little of it that is, and none where one of the packs is not plain
 //! ([`Reader::plain`]), a member may be missing, or two types are not the same
-//! as written. The general reader then has the whole condition.
+//! as written. The next reader then has the whole condition.
 
 use super::pack_view;
 use crate::body::Site;

@@ -266,8 +266,8 @@ test the_sample_has_a_whole_delta {
     assert eval level([true, false, false], [[7, 9]]) == [7, 7, _]
     assert eval same_book(
         [true, false, false],
-        [[1, 2], delta<list<i64>>(updated: [1: 21]), delta<list<i64>>(updated: [0: 3])],
-    ) == [[1, 2], [1, 21], delta<list<i64>>(updated: [0: 3])]
+        [[1, 2], delta<list<i64>>(updated: {1: 21}), delta<list<i64>>(updated: {0: 3})],
+    ) == [[1, 2], [1, 21], delta<list<i64>>(updated: {0: 3})]
     assert eval same_set([true, false, false], [{1, 2}]) == [true, true, _]
     assert eval same_dict(
         [true, false, false],

@@ -50,16 +50,16 @@ fn at_key(r: atomic<ByKey>) -> atomic<ByKey> { when { return r } }
 
 fn at_deep(r: atomic<Deep>) -> atomic<Deep> { when { return r } }
 fn nested(r: Nested) -> dict<i64, Peer> => r.by.rows
-const fn s() -> ByStruct => ByStruct(rows: [1: Peer(id: 1, peer: "p")], failure: error(message: "no"))
-const fn k() -> ByKey => ByKey(sides: [Side.buy: 1], pairs: [(1, "a")], held: [Peer(id: 3, peer: "q")], lists: [[1, 2]: true])
-const fn d() -> Deep => Deep(inner: ["a": ["b": 1]], sets: ["a": [1]], lists: ["a": [1, 2]], pairs: ["a": (1, "x")], maybe: ["a": null, "b": 2])
+const fn s() -> ByStruct => ByStruct(rows: {1: Peer(id: 1, peer: "p")}, failure: error(message: "no"))
+const fn k() -> ByKey => ByKey(sides: {Side.buy: 1}, pairs: {(1, "a"),}, held: {Peer(id: 3, peer: "q"),}, lists: {[1, 2]: true})
+const fn d() -> Deep => Deep(inner: {"a": {"b": 1}}, sets: {"a": {1,}}, lists: {"a": [1, 2]}, pairs: {"a": (1, "x")}, maybe: {"a": null, "b": 2})
 
 test struct_entries {
     assert eval as_struct(r: [s()]) == [s()]
 }
 
 test a_struct_entrys_change {
-    assert eval d_struct(r: [s(), delta<ByStruct>(rows: delta<dict<i64, Peer>>(updated: [1: delta<Peer>(id: 4)]))]) == [s(), delta<ByStruct>(rows: delta<dict<i64, Peer>>(updated: [1: delta<Peer>(id: 4)]))]
+    assert eval d_struct(r: [s(), delta<ByStruct>(rows: delta<dict<i64, Peer>>(updated: {1: delta<Peer>(id: 4)}))]) == [s(), delta<ByStruct>(rows: delta<dict<i64, Peer>>(updated: {1: delta<Peer>(id: 4)}))]
 }
 
 test composite_keys {
@@ -91,7 +91,7 @@ test collection_entries_held_whole {
 }
 
 test a_struct_in_a_struct {
-    assert eval nested(r: [Nested(by: s(), n: 1)]) == [[1: Peer(id: 1, peer: "p")]]
+    assert eval nested(r: [Nested(by: s(), n: 1)]) == [{1: Peer(id: 1, peer: "p")}]
 }
 
 struct G<T> {
@@ -133,41 +133,41 @@ fn outcomes(x: Got) -> Got { when all_valid(x) { return x } }
 fn in_tuple(x: tuple<i64, dict<str, Peer>>) -> str => x[1]["a"].peer
 
 test a_generic_structs_fields {
-    assert eval generic(x: [delta<G<i64>>(rows: delta<dict<str, rolling_window<i64, 2, 1>>>(updated: ["a": 3]), seen: delta<set<i64>>(added: [1]))]) == [delta<G<i64>>(rows: delta<dict<str, rolling_window<i64, 2, 1>>>(updated: ["a": 3]), seen: delta<set<i64>>(added: [1]))]
+    assert eval generic(x: [delta<G<i64>>(rows: delta<dict<str, rolling_window<i64, 2, 1>>>(updated: {"a": 3}), seen: delta<set<i64>>(added: {1,}))]) == [delta<G<i64>>(rows: delta<dict<str, rolling_window<i64, 2, 1>>>(updated: {"a": 3}), seen: delta<set<i64>>(added: {1,}))]
 }
 
 test atomic_entries {
-    assert eval atomics(x: [delta<Whole>(rows: delta<dict<str, atomic<Peer>>>(updated: ["a": Peer(id: 1, peer: "b")]), n: 1)]) == [delta<Whole>(rows: delta<dict<str, atomic<Peer>>>(updated: ["a": Peer(id: 1, peer: "b")]), n: 1)]
+    assert eval atomics(x: [delta<Whole>(rows: delta<dict<str, atomic<Peer>>>(updated: {"a": Peer(id: 1, peer: "b")}), n: 1)]) == [delta<Whole>(rows: delta<dict<str, atomic<Peer>>>(updated: {"a": Peer(id: 1, peer: "b")}), n: 1)]
 }
 
 fn atomics_part(x: Whole) -> str => x.rows["a"].peer
 
 test a_part_of_an_atomic_entry {
-    assert eval atomics_part(x: [delta<Whole>(rows: delta<dict<str, atomic<Peer>>>(updated: ["a": Peer(id: 1, peer: "b")]), n: 1)]) == ["b"]
+    assert eval atomics_part(x: [delta<Whole>(rows: delta<dict<str, atomic<Peer>>>(updated: {"a": Peer(id: 1, peer: "b")}), n: 1)]) == ["b"]
 }
 
 test atomic_entries_mapped {
-    assert eval atomics_mapped(x: [delta<Whole>(rows: delta<dict<str, atomic<Peer>>>(updated: ["a": Peer(id: 1, peer: "b")]), n: 1)]) == [["a": 1]]
+    assert eval atomics_mapped(x: [delta<Whole>(rows: delta<dict<str, atomic<Peer>>>(updated: {"a": Peer(id: 1, peer: "b")}), n: 1)]) == [{"a": 1}]
 }
 
 test in_a_list_and_a_tuple {
-    assert eval listed(x: [Listed(rows: [["a": Peer(id: 1, peer: "b")]], pair: ([1], ["a": Peer(id: 1, peer: "b")]))]) == [Listed(rows: [["a": Peer(id: 1, peer: "b")]], pair: ([1], ["a": Peer(id: 1, peer: "b")]))]
+    assert eval listed(x: [Listed(rows: [{"a": Peer(id: 1, peer: "b")}], pair: ({1,}, {"a": Peer(id: 1, peer: "b")}))]) == [Listed(rows: [{"a": Peer(id: 1, peer: "b")}], pair: ({1,}, {"a": Peer(id: 1, peer: "b")}))]
 }
 
 test a_tuples_position {
-    assert eval paired(x: [Listed(rows: [["a": Peer(id: 1, peer: "b")]], pair: ([1], ["a": Peer(id: 1, peer: "b")]))]) == [["a": Peer(id: 1, peer: "b")]]
+    assert eval paired(x: [Listed(rows: [{"a": Peer(id: 1, peer: "b")}], pair: ({1,}, {"a": Peer(id: 1, peer: "b")}))]) == [{"a": Peer(id: 1, peer: "b")}]
 }
 
 test beside_a_pack {
-    assert eval packed(x: [Many<i64, str>(rows: ["a": 1], all: (1, "x"))]) == [Many<i64, str>(rows: ["a": 1], all: (1, "x"))]
+    assert eval packed(x: [Many<i64, str>(rows: {"a": 1}, all: (1, "x"))]) == [Many<i64, str>(rows: {"a": 1}, all: (1, "x"))]
 }
 
 test outcome_entries {
-    assert eval outcomes(x: [Got(rows: ["a": ok(1)], errors: ["b": error(message: "m")])]) == [Got(rows: ["a": ok(1)], errors: ["b": error(message: "m")])]
+    assert eval outcomes(x: [Got(rows: {"a": ok(1)}, errors: {"b": error(message: "m")})]) == [Got(rows: {"a": ok(1)}, errors: {"b": error(message: "m")})]
 }
 
 test an_entry_below_a_tuple {
-    assert eval in_tuple(x: [(1, ["a": Peer(id: 1, peer: "b")])]) == ["b"]
+    assert eval in_tuple(x: [(1, {"a": Peer(id: 1, peer: "b")})]) == ["b"]
 }
 
 # eval-run: compiler, 19 tests: Native bundle schemas and packing of composite keys and entries of a struct's fields (#2834)

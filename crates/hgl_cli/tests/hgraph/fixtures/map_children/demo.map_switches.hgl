@@ -328,7 +328,7 @@ fn outer_deep_presence(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
 # TIME-9: the result has no value while its only entry has none.
 test missing_tuple_under_explicit_keys {
     assert eval fixed_pair(items: [{"a": (10, 20)},
-        delta<dict<str, tuple<i64, i64>>>(removed: ["a"]), {"a": (10, 20)}]) ==
+        delta<dict<str, tuple<i64, i64>>>(removed: {"a",}), {"a": (10, 20)}]) ==
         [{"a": 1}, _, {"a": 2}]
     assert eval fixed_deep(flag: [true, false], a: [{"a": ((10, 20), 0)}], b: [{:}]) ==
         [_, {"a": 1}]
