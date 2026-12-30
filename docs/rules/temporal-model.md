@@ -120,7 +120,14 @@ hgraph: partial
   names an input a hook can passivate, or stands after another condition: a
   passive publication is no wake, and the condition could fail (END-5, #2852).
   The check still applies when one part keeps a struct, tuple or fixed list
-  valid while another vacant part changes size (END-7, #2917).
+  valid while another vacant part changes size (END-7, #2917). The wake
+  check and `modified` follow nested parts for a publication or loss,
+  including inside a growing list of structs, tuples or lists.
+  A resize of a vacant list alone supplies neither (TIME-7, END-5, #4407).
+  A list that drops a position and restores its empty value in one
+  evaluation wakes its readers even when the position itself stays quiet.
+  A write followed by a clear in one evaluation loses a value only if
+  the list held one before the first write (END-4, END-5).
 - A struct, a tuple or a list of them with no valid part has no value (END-7),
   though hgraph reports one as modified, or as held before, once a write reached
   it. Resizing a list in it, clearing it, or a switch from it to another with no

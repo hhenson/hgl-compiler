@@ -1088,14 +1088,19 @@ impl Emitter<'_> {
         ));
         // TIME-3, END-7: a struct, tuple or fixed list can stay valid on
         // one part while another changes binding or size without ticking.
+        // A growing list can also stay valid through a resize inside a row.
         // Such an input needs a wake test even where it needs no loss record.
         // A node following a designation asked in `designation_prologue`.
         let needs_wake = runs_unasked
             && !designated.holds()
             && (!context.loses.is_empty()
-                || waking
-                    .iter()
-                    .any(|&local| read_whole_all_valid(program, &physical.parameters[local].ty)));
+                || waking.iter().any(|&local| {
+                    let ty = &physical.parameters[local].ty;
+                    read_whole_all_valid(program, ty)
+                        || matches!(ty, Type::List { element, .. }
+                            if matches!(element.as_ref(), Type::List { .. })
+                                || read_whole_all_valid(program, element))
+                }));
         if !watched.is_empty() || needs_wake {
             let mut wakes = also_woken.clone();
             wakes.extend(waking.iter().map(|&local| context.input_woke(body, local)));
