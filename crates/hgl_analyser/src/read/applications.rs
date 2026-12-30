@@ -1959,6 +1959,16 @@ impl Reader<'_> {
         read(&scope)
     }
 
+    /// Whether `node` is a generic argument of a function or an operator, and
+    /// not of a struct.
+    fn argument_of_a_call(&self, node: Use) -> bool {
+        self.holds(node) == Holds::GenericArguments
+            && self
+                .parent_use(node)
+                .and_then(|callee| self.callable_named(callee))
+                .is_some()
+    }
+
     /// CTRL-12, CTRL-16 and GEN-8: the first binding of an enclosing `for`,
     /// or of a list's loop form, can acquire a constant when the body types
     /// its iterable: a field's name, or a range's value.
@@ -2053,6 +2063,15 @@ impl Reader<'_> {
             }
         }
         self.note_held(node, expected);
+        // GEN-8c: what a constant may be computed by may stand in its place
+        // where a call gives the argument (owner's answer O1, #2233).
+        let read = match read {
+            Err(Fault::NotConstant) if self.argument_of_a_call(node) => {
+                let used = (self.owner, node);
+                self.constant_scope(|scope| crate::constant::computed(used, expected, scope))
+            }
+            read => read,
+        };
         let failed = (read.as_ref()).is_ok_and(Typed::evaluation_failed);
         let forwarded = expected
             .filter(|_| place.is_some())

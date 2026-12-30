@@ -740,6 +740,20 @@ impl<'a> Typer<'a> {
             }
         }
         let condition = checked_condition.unwrap_or_else(|| self.condition(&condition));
+        self.runtime_conditional(node, condition, branches, place)
+    }
+
+    /// The `if` whose condition selects no arm here: both are read.
+    // `conditional` recurs through the arms it selects or defers, which need
+    // none of this state. Keep it out of that frame.
+    #[inline(never)]
+    fn runtime_conditional(
+        &mut self,
+        node: &SourceUse,
+        condition: Expr,
+        (then, otherwise): (&SourceUse, Option<&SourceUse>),
+        (expected, value_use, fit): (Option<&Type>, ValueUse, ExpressionFit),
+    ) -> (Expr, Outcome, Use) {
         // CTRL-1: "A wiring-time condition chooses which branch to
         // compose. A temporal condition in composition selects a child
         // graph at runtime."
@@ -782,16 +796,16 @@ impl<'a> Typer<'a> {
             _ => None,
         };
         let by_place = branch_needs_context;
-        let (then, other) = match &otherwise {
-            None => (self.branch(&then, expected, value_use, in_then, fit), None),
-            Some(otherwise) if !told && by_place(&then) && !by_place(otherwise) => {
+        let (then, other) = match otherwise {
+            None => (self.branch(then, expected, value_use, in_then, fit), None),
+            Some(otherwise) if !told && by_place(then) && !by_place(otherwise) => {
                 let other = self.branch(otherwise, expected, value_use, in_else, fit);
-                let hint = from_other(&other.outcome, &then);
-                let then = self.branch(&then, hint.as_ref().or(expected), value_use, in_then, fit);
+                let hint = from_other(&other.outcome, then);
+                let then = self.branch(then, hint.as_ref().or(expected), value_use, in_then, fit);
                 (then, Some(other))
             }
             Some(otherwise) => {
-                let then = self.branch(&then, expected, value_use, in_then, fit);
+                let then = self.branch(then, expected, value_use, in_then, fit);
                 let hint = if !told && by_place(otherwise) {
                     from_other(&then.outcome, otherwise)
                 } else {
@@ -809,35 +823,28 @@ impl<'a> Typer<'a> {
         };
         self.flow.leave_runtime_branch(outer);
         self.join_conditional(
-            at,
+            node.at(),
             &then,
             other.as_ref(),
             &before,
             before_returned,
             &when_false,
         );
-        let (value, outcome) = self.joined_branches(
-            at,
-            (condition, selects),
-            (then, other),
-            expected,
-            (value_use, fit),
-        );
-        (value, outcome, node.used)
+        let place = (expected, value_use, fit);
+        self.joined_arms(node, condition, (then, other), place, selects)
     }
 
-    /// The value of an `if` whose branches are both read, and what it comes to
-    /// (CTRL-10, CTRL-13). Kept out of line: an `if` within an `if` reads its
-    /// branches with no room for this on the stack.
+    /// CTRL-10, CTRL-13: the `if` its two arms make, once both are read.
+    // Apart from the reading, so that its state is not on the stack then.
     #[inline(never)]
-    fn joined_branches(
+    fn joined_arms(
         &mut self,
-        at: Location,
-        (condition, selects): (Expr, ValueCategory),
+        node: &SourceUse,
+        condition: Expr,
         (mut then, mut other): (Branch, Option<Branch>),
-        expected: Option<&Type>,
-        (value_use, fit): (ValueUse, ExpressionFit),
-    ) -> (Expr, Outcome) {
+        (expected, value_use, fit): (Option<&Type>, ValueUse, ExpressionFit),
+        selects: ValueCategory,
+    ) -> (Expr, Outcome, Use) {
         let told = expected.is_some_and(|expected| !no_context(expected));
         let any = expected.is_some_and(|expected| *expected == Type::Scalar(Scalar::Any));
         let fixed_place = any && value_use.is_used()
@@ -923,12 +930,12 @@ impl<'a> Typer<'a> {
         // widened at the branch's value.
         if matches!(ty, Type::Nullable(_)) {
             if matches!(then.outcome, Outcome::Value(_)) {
-                widen_tail(&mut then.value, &ty);
+                widen_tail(self.env.program, &mut then.value, &ty);
             }
             if let Some(other) = &mut other
                 && matches!(other.outcome, Outcome::Value(_))
             {
-                widen_tail(&mut other.value, &ty);
+                widen_tail(self.env.program, &mut other.value, &ty);
             }
         }
         // CTRL-10: record the surviving branch from the same outcomes
@@ -953,11 +960,12 @@ impl<'a> Typer<'a> {
             Expr {
                 kind,
                 ty,
-                at,
+                at: node.at(),
                 category: ValueCategory::Unsettled,
                 widened: false,
             },
             outcome,
+            node.used,
         )
     }
 
