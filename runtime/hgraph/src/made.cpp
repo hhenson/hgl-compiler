@@ -78,11 +78,23 @@ struct MadeListKeyed {
     }
 };
 
-/// MAP-6, MAP-10: bring `target` in step with a map's result over positions.
+/// SET-1, IDX-7: an invalid child can still own keys or list positions.
+void clear_child(const hgraph::TSOutputView& child) {
+    keyed_detail::withdraw_entry(child);
+    keyed_detail::drop_left_parts(child);
+    clear_vacant_sizes(child);
+}
+
+/// MAP-6, MAP-10, IDX-7: copy a mapped or assigned list with its positions.
 void publish_positions(const hgraph::TSOutputView& target, const hgraph::TSInputView& children) {
     const auto size = children.data_view().indexed_child_count();
-    if (children.valid() || size == 0) {
+    if (children.valid()) {
         keyed_detail::forward_map_entry(target, children);
+    } else if (size == 0) {
+        // Returning to a gap also discards positions retained by an
+        // already invalid list from the previous producer.
+        clear_child(target);
+        return;
     } else {
         // TYPE-16, SET-1: a list has its positions where none holds a value, as
         // each lost its own or has only the keys of a dictionary in it.
@@ -182,13 +194,6 @@ void publish_made_entries(const hgraph::TSOutputView& target, const hgraph::TSIn
 }
 
 namespace {
-/// SET-1, IDX-7: an invalid child can still own keys or list positions.
-void clear_child(const hgraph::TSOutputView& child) {
-    keyed_detail::withdraw_entry(child);
-    keyed_detail::drop_left_parts(child);
-    clear_vacant_sizes(child);
-}
-
 /// IDX-7: switching producers needs a sample even when the new producer is
 /// silent. A continuing producer gives only its changes (TIME-7, SET-1).
 void write_child(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, bool switched) {

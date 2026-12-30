@@ -161,6 +161,14 @@ fn nested_last(groups: list<list<i64>>, xs: list<i64>, extra: i64) -> i64 {
     return last(outer[0], extra)[0]
 }
 
+# IDX-7: moving away restores the original gap, which has no last position.
+fn switched_last(groups: list<list<i64>>, i: i64, xs: list<i64>, extra: i64) -> i64 {
+    var outer = groups
+    outer[2] = [extra]
+    outer[i] = xs
+    return last(outer[0], extra)[0]
+}
+
 # IDX-7: a gap between the original and the extension holds no value.
 fn gap(row: list<i64>, index: i64, value: i64) -> i64 => placed(row, index, value)[1]
 
@@ -173,6 +181,14 @@ test growing_positions {
     assert eval nested_last(
         groups: [[[1], [2]]], xs: [[1], delta<list<i64>>(removed: {0,})], extra: [9, 10],
     ) == [9, 10]
+    assert eval switched_last(
+        groups: [[]], i: [0, _], xs: [[1], delta<list<i64>>(removed: {0,})], extra: [9, 10],
+    ) == [9, 10]
+    assert raises("value.index_out_of_range") {
+        eval switched_last(
+            groups: [[]], i: [0, _, 1], xs: [[1], delta<list<i64>>(removed: {0,}), _], extra: [9, 10, 11],
+        )
+    }
     assert raises("value.index_out_of_range") { eval last(row: [[]], value: [9]) }
 }
 
