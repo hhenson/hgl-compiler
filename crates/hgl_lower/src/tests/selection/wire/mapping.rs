@@ -516,9 +516,12 @@ fn told(all: set<i64>, wanted: set<str>) { map(after, all, wanted) }
         ("told", "whole key set", false),
     ] {
         let run = At::new(&program, graph, 0).lower(0).steps;
-        let [.., Step::KeyedMap(map)] = run.as_slice() else {
-            panic!("{graph}: {run:?}")
-        };
+        // A returned map is followed by the step that names it the result.
+        let map = run.iter().find_map(|step| match step {
+            Step::KeyedMap(map) => Some(map),
+            _ => None,
+        });
+        let map = map.unwrap_or_else(|| panic!("{graph}: {run:?}"));
         assert!(!map.positional, "{graph}");
         assert_eq!(map.keys.is_some(), keys, "{graph}");
         let given: Vec<_> = map
