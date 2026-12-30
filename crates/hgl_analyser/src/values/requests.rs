@@ -722,7 +722,10 @@ impl<'a> Typer<'a> {
         let mut fixed = supplied.clone();
         for argument in given {
             if argument.explicit.is_none()
-                && (argument.by_place || argument.by_function || literal_input(&argument.value))
+                && (argument.by_place
+                    || argument.alone.is_some()
+                    || argument.by_function
+                    || literal_input(&argument.value))
                 && let Some(index) = argument.key.public_parameter(public)
             {
                 fixed[index] = None;
@@ -1284,7 +1287,7 @@ impl<'a> Typer<'a> {
             return true;
         }
         let mark = self.mark();
-        let value = if argument.retried {
+        let value = if argument.retried || argument.alone.is_some() {
             self.read_source_with_fit(
                 argument.source(),
                 argument_place(ty, argument.source()),

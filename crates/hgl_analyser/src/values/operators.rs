@@ -10,7 +10,7 @@ use super::braces::{
 use super::call_terms::{OperatorOptions, options_of};
 use super::candidates::{
     Chosen, DependentCallback, DictionaryFallback, Given, Key, Settled, contains_sequence,
-    typed_by_place, unreadable,
+    typed_by_place, undecided, unreadable,
 };
 use super::modes::Modes;
 use super::requests::{
@@ -351,7 +351,9 @@ impl<'a> Typer<'a> {
                 !given.by_function
                     && !self.forwarded_function(given)
                     && self.listed_value(&given.value).is_none()
-                    && if given.by_place {
+                    // GEN-2e: so is a constructor whose field waits for the
+                    // candidate alone, `Box(value: .buy)`.
+                    && if given.by_place || undecided(given) {
                         self.contextual_operator_argument_pending(&given.value, false)
                     } else {
                         !whole(given.ty())
@@ -2213,6 +2215,7 @@ impl<'a> Typer<'a> {
                         node: Some(node),
                         value: replayed.arguments[position].value.clone(),
                         by_place,
+                        alone: None,
                         by_function,
                         type_evidence: true,
                         gives_on: None,
@@ -2267,6 +2270,7 @@ impl<'a> Typer<'a> {
                         node: Some(node),
                         value,
                         by_place: false,
+                        alone: None,
                         by_function: by_function || open_callback,
                         type_evidence: true,
                         gives_on: None,
@@ -2292,6 +2296,7 @@ impl<'a> Typer<'a> {
                             widened: false,
                         },
                         by_place: false,
+                        alone: None,
                         by_function: true,
                         type_evidence: true,
                         gives_on: None,
@@ -2326,20 +2331,10 @@ impl<'a> Typer<'a> {
                     // FN-8 and FN-17: an entry of a pack declared for a
                     // function goes to that function's own parameters,
                     // one of which may take a function.
+                    let value = Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at());
                     Given {
-                        constant: None,
-                        key,
-                        value: Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at()),
                         node: Some(node),
-                        by_place: false,
-                        by_function: false,
-                        type_evidence: true,
-                        gives_on: None,
-                        dependent_callback: None,
-                        explicit: None,
-                        retried: false,
-                        spelled: None,
-                        symbolic_place: None,
+                        ..Given::witness(key, value)
                     }
                 } else {
                     let hint = written_branch_collection(self, public, said, &key, &node);
@@ -2641,16 +2636,6 @@ impl<'a> Typer<'a> {
             Some((ty, fit)) => self.read_source_with_fit(&node, Some(ty), fit),
             None => self.read_source(&node, Some(&Type::Unknown)),
         };
-        // GEN-2e, GEN-5h: a constructor without written generic arguments
-        // can take the type of its fields from a candidate's input.
-        by_place |= hint.is_none()
-            && matches!(
-                value.kind,
-                ExprKind::Construct {
-                    infer_types: true,
-                    ..
-                }
-            );
         // GEN-2, GEN-5: a nested call whose result nothing but its place
         // says, and which reported nothing, is read as the type the
         // candidate's input fixes, as a literal is.
@@ -2670,6 +2655,10 @@ impl<'a> Typer<'a> {
         let retried = by_place
             && self.results.diagnostics.len() == mark.results.diagnostics
             && self.may_reread();
+        let clean = self.results.diagnostics.len() == mark.results.diagnostics;
+        let alone = (clean && !by_place && hint.is_none())
+            .then(|| self.alone(&node, &value))
+            .flatten();
         if retried {
             self.take_back(mark, true);
         }
@@ -2677,6 +2666,7 @@ impl<'a> Typer<'a> {
             constant: None,
             key,
             by_place,
+            alone,
             by_function: false,
             type_evidence: true,
             gives_on: None,
@@ -2772,7 +2762,7 @@ impl<'a> Typer<'a> {
                     );
                 }
             } else {
-                let value = if argument.retried {
+                let value = if argument.retried || argument.alone.is_some() {
                     self.read_source_with_fit(
                         argument.source(),
                         argument_place(&ty, argument.source()),
@@ -3496,7 +3486,9 @@ impl<'a> Typer<'a> {
 
     /// Reads an argument before its place takes its form.
     pub(super) fn argument_read(&mut self, given: Given, ty: &Type) -> Expr {
-        if given.retried {
+        if given.retried
+            || given.alone.is_some() && (undecided(&given) || !self.admits(ty, given.ty()))
+        {
             match argument_place(given.reread_place(ty), given.source()) {
                 Some(ty) => self.committed_expression(given.source(), ty),
                 None => self.read_source(given.source(), None),

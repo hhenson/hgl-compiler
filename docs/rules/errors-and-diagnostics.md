@@ -27,8 +27,9 @@ analyser: partial
   alongside the pack before checking the constraint (GEN-2b, GEN-7, GEN-10).
   A direct constructor reports `result.context_type` if an ordinary type
   parameter remains unconstrained.
-  An inferred type pack that needs the constructor to supply its entry type
-  remains unresolved at the call (`generic.unresolved`, GEN-8).
+  The payload of a direct constructor decides a type pack that its side
+  names, `ok((1, 2))` for a `result<tuple<...Ps>, str>` (GEN-2b). A pack on
+  the other side remains unresolved (`generic.unresolved`, GEN-8).
 - Left: when inference leaves a generic call unresolved, the call can still
   report `generic.unresolved` for contexts outside these direct arguments.
 

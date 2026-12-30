@@ -3,6 +3,7 @@
 //! does (GEN-5 R1 and R3). And whether a candidate its `requires` excludes
 //! counts at R3 (GEN-5j).
 
+use super::adapting::WrittenTypes;
 use super::*;
 use crate::body::terms::{Primitive, TypeConstructor};
 use crate::values::fit::{arithmetic, negated};
@@ -31,111 +32,162 @@ pub(super) fn widens_default_literals(public: &ConstantValue, fitted: &ConstantV
 }
 
 /// True when an integer literal was widened among the entries of a
-/// sequence or a tuple written out, at any depth. A literal widened
-/// inside a call by name among the entries is that call's, and is not
-/// counted; one widened under a symbol that is core's own arithmetic
-/// is.
-pub(super) fn widens_an_entry(value: &Expr) -> bool {
-    match &value.kind {
-        // A whole nullable boxed as any is no numeric widening (TYPE-8).
-        ExprKind::Widen(_) => value.ty == Type::Scalar(Scalar::F64),
-        // CTRL-10, ERR-12: taking the payload of a nullable conditional
-        // still counts any literal widened while fitting its branches.
-        ExprKind::NullRead { value, .. } => widens_an_entry(value),
-        ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
-            entries.iter().any(widens_an_entry)
+/// sequence or a tuple written out, or the arguments of a constructor or a
+/// function's call that takes its generic arguments from its place, at any
+/// depth. A literal widened inside another call by name among the entries is
+/// that call's, and is not counted; one widened under a symbol that is
+/// core's own arithmetic is. `value` is what `node` was read as.
+///
+/// `first` is its first reading, with nothing expected of it. A literal of
+/// an argument that is an `f64` there too, as one beside an empty list in a
+/// `tuple<list<A>, f64>` field, is widened by the field and not by the
+/// candidate (GEN-5h.2, #4394).
+pub(super) fn widens_an_entry(
+    program: &Program,
+    node: &SourceUse,
+    first: Option<&Expr>,
+    value: &Expr,
+) -> bool {
+    let types = WrittenTypes::new(node);
+    let entries = Widening {
+        program,
+        types: &types,
+        in_argument: false,
+    };
+    entries.found(first, value)
+}
+
+/// The walk of [`widens_an_entry`] through both readings.
+#[derive(Clone, Copy)]
+struct Widening<'w, 'n> {
+    program: &'w Program,
+    /// What the calls and callbacks write of their own types.
+    types: &'w WrittenTypes<'n>,
+    /// Whether the value is an argument of a constructor or a call, or a part
+    /// of one.
+    in_argument: bool,
+}
+
+impl Widening<'_, '_> {
+    fn found(self, first: Option<&Expr>, value: &Expr) -> bool {
+        // ERR-12: fitting may introduce a read around the conditional.
+        if let Some(ExprKind::NullRead { value: first, .. }) = first.map(|first| &first.kind) {
+            return self.found(Some(first), value);
         }
-        // Either side of a pair: `["a": 1]` where an `f64` is asked for.
-        ExprKind::Pairs(entries) => entries
-            .iter()
-            .any(|(key, value)| widens_an_entry(key) || widens_an_entry(value)),
-        // The value of a block, and of each branch of an `if`.
-        ExprKind::Block { .. } | ExprKind::If { .. } => value
-            .kind
-            .branch_values()
-            .is_some_and(|values| values.into_iter().any(widens_an_entry)),
-        // A symbol among the entries is read with the entry's type as
-        // its place, so that core's own arithmetic over literals may
-        // widen them: the `1` of `[-1]`, the `1` and `2` of `[1 + 2]`,
-        // where an `f64` is asked for. That is the entry's widening.
-        _ => {
-            negated(value).is_some_and(widens_an_entry)
-                || arithmetic(value)
-                    .is_some_and(|(_, left, right)| widens_an_entry(left) || widens_an_entry(right))
+        let float = Type::Scalar(Scalar::F64);
+        match &value.kind {
+            // A whole nullable boxed as any is no numeric widening (TYPE-8).
+            ExprKind::Widen(_) => {
+                let before = first.is_some_and(|first| {
+                    matches!(first.kind, ExprKind::Widen(_)) && first.ty == float
+                });
+                value.ty == float && !(self.in_argument && before)
+            }
+            // CTRL-10, ERR-12: taking the payload of a nullable conditional
+            // still counts any literal widened while fitting its branches.
+            ExprKind::NullRead { value, .. } => self.found(first, value),
+            ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
+                let first = match first.map(|first| &first.kind) {
+                    Some(ExprKind::Sequence(first) | ExprKind::Tuple(first)) => {
+                        first.iter().collect()
+                    }
+                    _ => Vec::new(),
+                };
+                self.any_found(first, entries.iter().collect())
+            }
+            ExprKind::Construct { .. }
+            | ExprKind::Call {
+                callee: Callee::Function { .. },
+                ..
+            } => {
+                let first = first.and_then(|first| same_callee(first, value));
+                let entries = Self {
+                    in_argument: true,
+                    ..self
+                };
+                let mut arguments =
+                    super::adapting::placed_arguments(self.program, self.types, value);
+                arguments.any(|(index, argument)| {
+                    let first = first.and_then(|first| first.get(index));
+                    entries.found(first.map(|first| &first.value), argument)
+                }) && !self.types.generics(value.at)
+            }
+            // Either side of a pair: `["a": 1]` where an `f64` is asked for.
+            // EXPR-9: its place can turn a sequence of tuples into pairs.
+            ExprKind::Pairs(_) => {
+                let sides = |value| {
+                    dictionary_entries(value)
+                        .flat_map(|(key, value)| [key, value])
+                        .collect()
+                };
+                let first = first.filter(|first| {
+                    matches!(first.kind, ExprKind::Pairs(_) | ExprKind::Sequence(_))
+                });
+                self.any_found(first.map(sides).unwrap_or_default(), sides(value))
+            }
+            // The value of a block, and of each branch of an `if`.
+            ExprKind::Block { .. } | ExprKind::If { .. } => {
+                let first = first.and_then(|first| first.kind.branch_values());
+                let values = value.kind.branch_values().unwrap_or_default();
+                self.any_found(first.unwrap_or_default(), values)
+            }
+            // A symbol among the entries is read with the entry's type as
+            // its place, so that core's own arithmetic over literals may
+            // widen them: the `1` of `[-1]`, the `1` and `2` of `[1 + 2]`,
+            // where an `f64` is asked for. That is the entry's widening.
+            _ => {
+                if let Some(value) = negated(value) {
+                    return self.found(first.and_then(negated), value);
+                }
+                arithmetic(value).is_some_and(|(_, left, right)| {
+                    let first = first.and_then(arithmetic);
+                    let first = first.map(|(_, left, right)| vec![left, right]);
+                    self.any_found(first.unwrap_or_default(), vec![left, right])
+                })
+            }
         }
+    }
+
+    /// The same for any of `values`, each beside its own first reading where
+    /// `first` has as many.
+    fn any_found(self, first: Vec<&Expr>, values: Vec<&Expr>) -> bool {
+        let alike = first.len() == values.len();
+        (values.into_iter().enumerate())
+            .any(|(index, value)| self.found(alike.then(|| first[index]), value))
     }
 }
 
-/// GEN-5h.2: a constructor takes its contextual fields from the candidate.
-/// Compare the two readings at each literal. Settling an empty list in
-/// one tuple slot says nothing about a fixed float in another (#4394).
-pub(super) fn widens_constructor_fields(original: &Expr, fitted: &Expr) -> bool {
-    widens_in_constructor(original, fitted, false)
-}
-
-fn widens_in_constructor(original: &Expr, fitted: &Expr, in_field: bool) -> bool {
-    let compare = |old: &Expr, new: &Expr| widens_in_constructor(old, new, in_field);
-    match (&original.kind, &fitted.kind) {
-        // ERR-12: fitting may introduce a read around the conditional.
-        (ExprKind::NullRead { value, .. }, _) => compare(value, fitted),
-        (_, ExprKind::NullRead { value, .. }) => compare(original, value),
-        (ExprKind::Tuple(old), ExprKind::Tuple(new))
-        | (ExprKind::Sequence(old), ExprKind::Sequence(new)) => {
-            old.iter().zip(new).any(|(old, new)| compare(old, new))
-        }
-        // EXPR-9: a dictionary place can turn a sequence of tuples
-        // into pairs. Compare the same keys and values in both readings.
-        (ExprKind::Sequence(_) | ExprKind::Pairs(_), ExprKind::Pairs(_)) => {
-            dictionary_entries(original)
-                .zip(dictionary_entries(fitted))
-                .any(|((key, value), (new_key, new_value))| {
-                    compare(key, new_key) || compare(value, new_value)
-                })
-        }
-        // CTRL-10: only the value tails have the place of the whole.
-        (_, ExprKind::Block { .. } | ExprKind::If { .. }) => original
-            .kind
-            .branch_values()
-            .zip(fitted.kind.branch_values())
-            .is_some_and(|(old, new)| old.into_iter().zip(new).any(|(a, b)| compare(a, b))),
-        // EXPR-9, CTRL-10: a dictionary or a list containing a block can
-        // reread entries with its own inferred type. That supplies an
-        // expected struct and clears infer_types even in the first reading.
-        // Compare the same declaration's fields in either case. Explicit
-        // type arguments give the same widenings in both readings.
+/// The arguments of `first`, where it makes the struct or calls the function
+/// that `value` does, with as many.
+fn same_callee<'e>(first: &'e Expr, value: &Expr) -> Option<&'e [hir::Argument]> {
+    let (arguments, given) = match (&first.kind, &value.kind) {
         (
             ExprKind::Construct {
                 module,
                 declaration,
-                arguments: old,
+                arguments,
                 ..
             },
             ExprKind::Construct {
-                module: new_module,
-                declaration: new_declaration,
-                arguments: new,
+                module: own_module,
+                declaration: own,
+                arguments: given,
                 ..
             },
-        ) => {
-            (module, declaration) == (new_module, new_declaration)
-                && old.iter().zip(new).any(|(old, new)| {
-                    old.parameter == new.parameter
-                        && widens_in_constructor(&old.value, &new.value, true)
-                })
-        }
-        // As in widens_an_entry, core arithmetic shares the literal's
-        // place. A call by name settles its own operands.
-        _ if in_field => {
-            if let Some((a, b)) = negated(original).zip(negated(fitted)) {
-                return compare(a, b);
-            }
-            if let Some(((_, a, b), (_, x, y))) = arithmetic(original).zip(arithmetic(fitted)) {
-                return compare(a, x) || compare(b, y);
-            }
-            widens_an_entry(fitted) && !widens_an_entry(original)
-        }
-        _ => false,
-    }
+        ) if (module, declaration) == (own_module, own) => (arguments, given),
+        (
+            ExprKind::Call {
+                callee, arguments, ..
+            },
+            ExprKind::Call {
+                callee: own,
+                arguments: given,
+                ..
+            },
+        ) if callee.declaration() == own.declaration() => (arguments, given),
+        _ => return None,
+    };
+    (arguments.len() == given.len()).then_some(arguments)
 }
 
 /// GEN-5h.4 (R7) in a value written out: keep in `widest` the candidates
@@ -479,8 +531,10 @@ impl<'a> Typer<'a> {
                 && is_integer_literal(&argument.value)
             {
                 widest.retain(|&index| types[index].is_some_and(accepts_float));
-            } else if argument.by_place && argument.explicit.is_none() {
-                // GEN-5h.2,4: each entry of a value written out is a place.
+            } else if (argument.by_place || argument.alone.is_some()) && argument.explicit.is_none()
+            {
+                // GEN-5h.2,4: each entry of a value written out is a place, and
+                // each field of a constructor that takes its type from there.
                 let types: Option<Vec<&Type>> = types.into_iter().collect();
                 if !types.is_some_and(|types| {
                     retain_float_entries(

@@ -28,6 +28,8 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+mod adapting;
+pub(super) use adapting::undecided;
 mod binding;
 mod defaults;
 pub(super) use defaults::{
@@ -2934,14 +2936,18 @@ impl<'a> Typer<'a> {
                     sequence_readings::compatible(self.env.program, given, public, ty)
                 }) && self.fits_argument_place(given, ty, widening)
             }
-            _ => self.typed_argument_admits(
-                given,
-                place,
-                ty,
-                (widening, converting),
-                value_candidate,
-                constant,
-            ),
+            _ if !widening && adapting::widened(given, ty) => false,
+            _ if undecided(given) => self.adapted_argument_admits(given, ty, widening),
+            _ => {
+                self.typed_argument_admits(
+                    given,
+                    place,
+                    ty,
+                    (widening, converting),
+                    value_candidate,
+                    constant,
+                ) || self.adapted_argument_admits(given, ty, widening)
+            }
         }
     }
 
@@ -3013,10 +3019,9 @@ impl<'a> Typer<'a> {
             return false;
         };
         let node = source.view();
-        self.fits_literal(source, ty, widening, |read| {
-            (widening || !literals::widens_constructor_fields(&given.value, read))
-                && (!super::braces::contains_braced_literal(node)
-                    || super::braces::keeps_struct_fields(node, &given.value, read))
+        self.fits_literal(source, Some(&given.value), ty, widening, |read| {
+            !super::braces::contains_braced_literal(node)
+                || super::braces::keeps_struct_fields(node, &given.value, read)
         })
     }
 
@@ -3030,12 +3035,15 @@ impl<'a> Typer<'a> {
     /// The expression has been read once already, with nothing expected
     /// of it, so a reading here changes nothing but the diagnostics.
     pub(super) fn fits_place(&mut self, node: &SourceUse, ty: &Type, widening: bool) -> bool {
-        self.fits_literal(node, ty, widening, |_| true)
+        self.fits_literal(node, None, ty, widening, |_| true)
     }
 
+    /// The same, where `first` is its first reading and `preserves` judges
+    /// this one.
     fn fits_literal(
         &mut self,
         node: &SourceUse,
+        first: Option<&Expr>,
         ty: &Type,
         widening: bool,
         preserves: impl FnOnce(&Expr) -> bool,
@@ -3054,7 +3062,8 @@ impl<'a> Typer<'a> {
             self.fit(value, ty, "its place")
         };
         let fits = self.take_back(mark, false) && clean;
-        fits && (widening || !literals::widens_an_entry(&value)) && preserves(&value)
+        fits && (widening || !literals::widens_an_entry(self.env.program, node, first, &value))
+            && preserves(&value)
     }
 
     /// GEN-6 and FN-17: resolve the candidate's function templates from
@@ -3430,6 +3439,7 @@ impl<'a> Typer<'a> {
                     given.explicit = Some(projected);
                 }
                 given.spelled = given.spelled.as_ref().map(in_place);
+                given.alone = given.alone.as_ref().map(in_place);
                 // Without the instance's own value, retain the reading made
                 // in the generic body and substitute its argument's type.
                 given.gives_on = given.function_parameter();

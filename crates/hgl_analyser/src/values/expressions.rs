@@ -390,40 +390,7 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
                 ..
-            } if !node.view().keyed() => {
-                let reported = self.results.diagnostics.len();
-                let context =
-                    not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || no_context(ty));
-                // EXPR-9: infer the member type only for an unresolved set.
-                // An explicit `set<any>` still gives its entries their type.
-                let read_as = match context {
-                    Some(Type::Set(element)) if **element == Type::Unknown => Some(&Type::Unknown),
-                    other => other,
-                };
-                let (kind, ty) = self.sequence(node, read_as, fit);
-                let ty = match ty {
-                    Type::List { element, .. } => {
-                        let waiting = self.modes.graph()
-                            && matches!(&*element, Type::Nullable(inner) if **inner == Type::Unknown);
-                        let set = Type::Set(element);
-                        if let ExprKind::Sequence(entries) = &kind {
-                            self.check_collection_constants(
-                                node.view().entries(),
-                                entries.iter(),
-                                &set,
-                            );
-                        }
-                        // ERR-9, GEN-7: the application checks a contextual
-                        // key, and graph replay checks an unsettled one.
-                        if !matches!(context, Some(Type::Set(_))) && !waiting {
-                            self.check_inferred_key(&set, node);
-                        }
-                        set
-                    }
-                    other => other,
-                };
-                self.written_identity(node, expected, (kind, ty), reported)
-            }
+            } if !node.view().keyed() => self.set_literal(node, expected, fit),
             _ if node.view().keyed() => {
                 let reported = self.results.diagnostics.len();
                 let literal = self.keyed_literal(node, not_null(expected), fit);
@@ -497,24 +464,7 @@ impl<'a> Typer<'a> {
             // The function itself "is no value" (FN-17): what accepts one,
             // a parameter that takes a function or a direct call, reads it
             // before this.
-            Term::Lambda { .. } => {
-                let parameters = self.anonymous_parameters(node);
-                let result = self.anonymous_result(node).unwrap_or(Type::Unknown);
-                self.anonymous_body(node, parameters, &result);
-                // FN-10: the parser has reported a bare operand.
-                if self.modes.holding_function() != Some(at) && !node.bare_operand() {
-                    self.results.diagnostics.emit(error(
-                        Category::Type,
-                        codes::FUNCTION_VALUE,
-                        at,
-                        "an anonymous function cannot be read as a value: call it, or give it \
-                         to a parameter that takes a function"
-                            .to_string(),
-                        "FN-17",
-                    ));
-                }
-                (ExprKind::Unread, Type::Unknown)
-            }
+            Term::Lambda { .. } => self.anonymous_value(node, at),
             Term::Apply {
                 head: Head::Identity(CoreName::GetItem),
                 ..
@@ -539,43 +489,7 @@ impl<'a> Typer<'a> {
             }
             // A block or an `if` whose value is used.
             _ if node.block() || node.conditional() => {
-                let (value, outcome, source) =
-                    self.flow_for_expression(node, expected, value_use, fit);
-                // CTRL-10: "A block whose last statement is an
-                // expression has that expression's value and type; any
-                // other block has none."
-                if value_use == ValueUse::Required && matches!(outcome, Some(Outcome::Nothing)) {
-                    self.results.diagnostics.emit(error(
-                        Category::Type,
-                        codes::TYPE_MISMATCH,
-                        at,
-                        "this has no value: a block's value is its last statement, when that \
-                         is an expression"
-                            .to_string(),
-                        "CTRL-10",
-                    ));
-                }
-                // TYPE-14: what is null alone is of the type its place
-                // expects, and rejects where nothing gives it one.
-                if matches!(outcome, Some(Outcome::Null)) {
-                    let mut value = value;
-                    match expected {
-                        // An `any` place makes it an `any?` (TYPE-8), and a
-                        // type not known leaves it unknown.
-                        Some(expected) => value.ty = nullable(expected.clone()),
-                        None => self.results.diagnostics.emit(error(
-                            Category::Type,
-                            codes::NULL_CONTEXT,
-                            at,
-                            "this is null when its condition does not hold, and nothing here \
-                             gives that a type: write the type"
-                                .to_string(),
-                            "TYPE-14",
-                        )),
-                    }
-                    return (value, source);
-                }
-                return (value, source);
+                return self.flow_value(node, expected, value_use, fit);
             }
             _ => (ExprKind::Unread, Type::Unknown),
         };
@@ -633,6 +547,114 @@ impl<'a> Typer<'a> {
             return (self.child_read(node.view(), value), node.used);
         }
         (value, node.used)
+    }
+
+    /// EXPR-9: a set written out. Out of line, as [`Typer::flow_value`] is.
+    #[inline(never)]
+    fn set_literal(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        fit: ExpressionFit,
+    ) -> (ExprKind, Type) {
+        let reported = self.results.diagnostics.len();
+        let context = not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || no_context(ty));
+        // EXPR-9: infer the member type only for an unresolved set.
+        // An explicit `set<any>` still gives its entries their type.
+        let read_as = match context {
+            Some(Type::Set(element)) if **element == Type::Unknown => Some(&Type::Unknown),
+            other => other,
+        };
+        let (kind, ty) = self.sequence(node, read_as, fit);
+        let ty = match ty {
+            Type::List { element, .. } => {
+                let waiting = self.modes.graph()
+                    && matches!(&*element, Type::Nullable(inner) if **inner == Type::Unknown);
+                let set = Type::Set(element);
+                if let ExprKind::Sequence(entries) = &kind {
+                    self.check_collection_constants(node.view().entries(), entries.iter(), &set);
+                }
+                // ERR-9, GEN-7: the application checks a contextual
+                // key, and graph replay checks an unsettled one.
+                if !matches!(context, Some(Type::Set(_))) && !waiting {
+                    self.check_inferred_key(&set, node);
+                }
+                set
+            }
+            other => other,
+        };
+        self.written_identity(node, expected, (kind, ty), reported)
+    }
+
+    /// FN-17: an anonymous function read as a value. Out of line, as
+    /// [`Typer::flow_value`] is.
+    #[inline(never)]
+    fn anonymous_value(&mut self, node: &SourceUse, at: Location) -> (ExprKind, Type) {
+        let parameters = self.anonymous_parameters(node);
+        let result = self.anonymous_result(node).unwrap_or(Type::Unknown);
+        self.anonymous_body(node, parameters, &result);
+        // FN-10: the parser has reported a bare operand.
+        if self.modes.holding_function() != Some(at) && !node.bare_operand() {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::FUNCTION_VALUE,
+                at,
+                "an anonymous function cannot be read as a value: call it, or give it \
+                 to a parameter that takes a function"
+                    .to_string(),
+                "FN-17",
+            ));
+        }
+        (ExprKind::Unread, Type::Unknown)
+    }
+
+    /// A block or an `if` whose value is used. Out of line: reading
+    /// expressions recurses, and its frames stay small.
+    #[inline(never)]
+    fn flow_value(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        value_use: ValueUse,
+        fit: ExpressionFit,
+    ) -> (Expr, Use) {
+        let at = node.at();
+        let (value, outcome, source) = self.flow_for_expression(node, expected, value_use, fit);
+        // CTRL-10: "A block whose last statement is an
+        // expression has that expression's value and type; any
+        // other block has none."
+        if value_use == ValueUse::Required && matches!(outcome, Some(Outcome::Nothing)) {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                at,
+                "this has no value: a block's value is its last statement, when that \
+                 is an expression"
+                    .to_string(),
+                "CTRL-10",
+            ));
+        }
+        // TYPE-14: what is null alone is of the type its place
+        // expects, and rejects where nothing gives it one.
+        if matches!(outcome, Some(Outcome::Null)) {
+            let mut value = value;
+            match expected {
+                // An `any` place makes it an `any?` (TYPE-8), and a
+                // type not known leaves it unknown.
+                Some(expected) => value.ty = nullable(expected.clone()),
+                None => self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::NULL_CONTEXT,
+                    at,
+                    "this is null when its condition does not hold, and nothing here \
+                     gives that a type: write the type"
+                        .to_string(),
+                    "TYPE-14",
+                )),
+            }
+            return (value, source);
+        }
+        (value, source)
     }
 
     /// EXPR-34.9: a mutable binding can later hold another connection.
@@ -1634,13 +1656,14 @@ impl<'a> Typer<'a> {
                 module,
                 declaration,
                 arguments,
+                widths,
                 kind: crate::types::NamedKind::Struct,
                 ..
-            }) if !items.is_empty() => Some((module, declaration, arguments)),
+            }) if !items.is_empty() => Some((module, declaration, (arguments, widths))),
             _ => None,
         };
         self.results.record_capture_key(node.at(), schema.is_some());
-        if let Some((module, declaration, arguments)) = schema {
+        if let Some((module, declaration, (arguments, widths))) = schema {
             let declared = &self.env.program.modules[*module].declarations[*declaration];
             if let Some(name) = &self
                 .env
@@ -1654,7 +1677,7 @@ impl<'a> Typer<'a> {
                     node,
                     *module,
                     *declaration,
-                    Some(arguments.clone()),
+                    Some((arguments.clone(), widths.clone())),
                     true,
                 );
             }
@@ -2790,6 +2813,7 @@ impl<'a> Typer<'a> {
                 module,
                 declaration,
                 arguments,
+                widths,
                 ..
             }) if self.env.program.modules[*module].declarations[*declaration].kind
                 == DeclarationKind::Struct =>
@@ -2799,7 +2823,7 @@ impl<'a> Typer<'a> {
                     &list,
                     *module,
                     *declaration,
-                    Some(arguments.clone()),
+                    Some((arguments.clone(), widths.clone())),
                     true,
                 )
             }

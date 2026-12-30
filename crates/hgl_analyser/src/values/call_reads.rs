@@ -663,9 +663,10 @@ impl<'a> Typer<'a> {
                     module: expected_module,
                     declaration: expected_declaration,
                     arguments,
+                    widths,
                     ..
                 }) if (*expected_module, *expected_declaration) == (module, declaration) => {
-                    Some(arguments.clone())
+                    Some((arguments.clone(), widths.clone()))
                 }
                 _ => None,
             };
