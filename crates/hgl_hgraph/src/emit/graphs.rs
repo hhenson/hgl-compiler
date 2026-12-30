@@ -470,7 +470,7 @@ impl Emitter<'_> {
             channels = adaptor
                 .calls
                 .iter()
-                .map(|called| local_names.local(&body.locals, called.name))
+                .map(|called| (local_names.local(&body.locals, called.name), called.wake()))
                 .collect();
         }
         let outer = std::mem::replace(&mut self.called, channels);

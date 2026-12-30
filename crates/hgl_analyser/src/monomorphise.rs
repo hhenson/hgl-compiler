@@ -1052,10 +1052,30 @@ impl Monomorphised {
         callee: &Callee,
         arguments: &[Argument],
     ) -> Option<usize> {
-        let (module, declaration) = callee.declaration()?;
-        request_cost(program, (module, declaration), arguments, &self.limits).ok()?;
-        let key = call_key(program, callee, arguments)?;
-        self.by_key.get(&key).copied()
+        self.resolve_call(program, callee, arguments).ok()
+    }
+
+    /// The position of the instance that the call of `callee` with `arguments`
+    /// asks for ([`Monomorphised::find_call`]), or why it has none. The error
+    /// is `None` where the pass was never asked for it, as in a function that
+    /// is given to a call it does not follow into.
+    pub fn resolve_call(
+        &self,
+        program: &Program,
+        callee: &Callee,
+        arguments: &[Argument],
+    ) -> Result<usize, Option<Missing>> {
+        let declaration = callee.declaration().ok_or(None)?;
+        request_cost(program, declaration, arguments, &self.limits)
+            .map_err(|limit| Some(Missing::Limit(limit)))?;
+        let key = call_key(program, callee, arguments).ok_or(Some(Missing::Argument))?;
+        if let Some(&position) = self.by_key.get(&key) {
+            return Ok(position);
+        }
+        Err(match self.limited.get(&key) {
+            Some(&limit) => Some(Missing::Limit(limit)),
+            None => self.unfollowed.contains(&key).then_some(Missing::Followed),
+        })
     }
 
     /// What each table that can answer the call of `callee`, a dispatch or a
@@ -1087,26 +1107,8 @@ impl Monomorphised {
             .collect()
     }
 
-    /// Why the call of `callee` with `arguments` has no instance. `None`
-    /// where the pass was never asked for it, as in a function that is given
-    /// to a call it does not follow into.
-    pub fn missing(
-        &self,
-        program: &Program,
-        callee: &Callee,
-        arguments: &[Argument],
-    ) -> Option<Missing> {
-        if let Some(limit) = self.callable_limit(program, callee, arguments) {
-            return Some(Missing::Limit(limit));
-        }
-        let Some(key) = call_key(program, callee, arguments) else {
-            return Some(Missing::Argument);
-        };
-        self.unfollowed.contains(&key).then_some(Missing::Followed)
-    }
-
-    /// [`Monomorphised::missing`] of `callee` given as a function, where the
-    /// call that would ask for its instance is not known.
+    /// Why `callee`, given as a function, has no instance, where the call that
+    /// would ask for it is not known.
     pub fn missing_given(&self, program: &Program, callee: &Callee) -> Option<Missing> {
         (!crate::instance_set::whole_generics(program, callee)).then_some(Missing::Argument)
     }
@@ -1205,7 +1207,7 @@ pub struct CallableLimits {
 }
 
 /// Which limit prevented the target from writing an instance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CallableLimit {
     /// The request would copy too many nodes to specialize its body.
     Size,

@@ -30,17 +30,27 @@ expected output.
 ## What a document shows
 
 1. **Commands and output.** A `console` fence holds `$ hgl ARGS` lines,
-   each followed by the standard output it prints, exactly. A `? N` line
+   each followed by the standard output it prints. A `? N` line
    straight after the command says it exits with status N; with none, it
    exits with 0. The arguments are split as a POSIX shell splits them.
    Each command runs with the built `hgl`, in a copy of the source
    directory: the checkout is not written.
+
+   In an example's README, a line containing only `...` stands for zero
+   or more whole lines of output. The lines shown still match in order,
+   and the exit status is checked separately. For an example's `hgl test`
+   run, show a few cases, including a passing executable case. Put `...`
+   before, between and after the shown cases so added cases and totals
+   can fall in those gaps.
 
    An example's README leaves out the line number of a rejection case, which
    `hgl test` prints: it shows `FILE NAME` for `FILE:LINE NAME`, as in
    `passed   rejection   ./generic_stats.hgl const fn mixed_currencies`. So
    moving a declaration changes no README. Release notes show the output
    exactly, line numbers included.
+
+   This transcript shows the exit status and summary when no target is
+   given.
 
    ````markdown
    ```console

@@ -659,28 +659,11 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.positions::a_position_nets_its_fills
+...
 passed   executable  examples.positions::a_fill_changes_one_entry
-passed   executable  examples.positions::exposure_needs_a_position_and_a_price
-passed   executable  examples.positions::a_trial_price_follows_the_instrument
-passed   executable  examples.positions::an_instrument_without_a_price_leaves_the_book
-passed   executable  examples.positions::the_instruments_change_only_when_one_arrives
-passed   executable  examples.positions::the_last_fill_of_each_instrument_is_kept_whole
-passed   executable  examples.positions::each_last_fill_uses_the_same_reference
-passed   executable  examples.positions::each_side_of_the_market_keeps_its_own_total
-passed   executable  examples.positions::buys_and_sales_reconcile_to_the_close
-passed   executable  examples.positions::lots_need_a_nonzero_size
-passed   executable  examples.positions::both_scenarios_start_at_the_same_balance
-passed   executable  examples.positions::configured_fees_are_charged_per_lot
-passed   executable  examples.positions::each_sale_leaves_one_lot_fewer
-passed   executable  examples.positions::the_first_short_position_ends_the_search
-passed   executable  examples.positions::a_flat_position_has_no_exposure
-passed   executable  examples.positions::a_snapshot_arrives_whole
-passed   executable  examples.positions::a_snapshot_projects_to_reporting_rows
-passed   executable  examples.positions::a_returning_price_starts_a_new_session
-passed   executable  examples.positions::a_feed_switch_keeps_an_uninterrupted_session
-rejection cases: 0 passed, 0 failed
-executable cases: 20 passed, 0 failed, 0 not run
+...
 ```
 
 Run the application. It prints each publication of the entry's result

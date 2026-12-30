@@ -444,8 +444,24 @@ class hgraph::Port<S> {
     [[nodiscard]] WiringPortRef erased() const { return declared_; }
     [[nodiscard]] operator WiringPortRef() const { return declared_; }
 
+    /// CTRL-1, TIME-9a.1: the declared fields have boundary slots already.
+    /// Capture the concrete source only if a composed branch needs it.
+    /// Copies of a binding share that capture.
+    void defer_own(std::function<WiringPortRef()> capture) {
+        deferred_ = std::make_shared<Deferred>(Deferred{std::move(capture), {}});
+    }
+
     /// The connection given.
-    [[nodiscard]] const WiringPortRef& own() const { return own_ ? *own_ : declared_; }
+    [[nodiscard]] const WiringPortRef& own() const {
+        if (deferred_) {
+            if (!deferred_->source) {
+                deferred_->source = deferred_->capture();
+                deferred_->capture = {};
+            }
+            return *deferred_->source;
+        }
+        return own_ ? *own_ : declared_;
+    }
     /// The connection given, and what is known of it.
     [[nodiscard]] hglrt::GivenSource given() const { return {own(), facts_}; }
     [[nodiscard]] const hglrt::detail::GivenFactsRef& facts() const { return facts_; }
@@ -457,6 +473,7 @@ class hgraph::Port<S> {
     /// TIME-9a.1: keep the ordinary reader for the declared view. A
     /// member write, cast or whole read also needs the concrete fields.
     void set_selected(hglrt::GivenSource selected) {
+        deferred_.reset();
         own_ = std::move(selected.source);
         facts_ = std::move(selected.facts);
     }
@@ -490,6 +507,12 @@ class hgraph::Port<S> {
 
     static const TSValueTypeMetaData* meta() { return schema_descriptor<S>::ts_meta(); }
 
+    struct Deferred {
+        std::function<WiringPortRef()> capture;
+        std::optional<WiringPortRef> source;
+    };
+
+    std::shared_ptr<Deferred> deferred_;
     Wiring* wiring_{nullptr};
     WiringPortRef declared_{};
     std::optional<WiringPortRef> own_{};

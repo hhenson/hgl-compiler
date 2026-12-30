@@ -785,7 +785,8 @@ impl Emitter<'_> {
             })
             .collect();
         // SVC-13: the children that hold a client of a service.
-        let holds = self.holds(at, &[ChildKind::If, ChildKind::Switch]);
+        let kinds = &[ChildKind::If, ChildKind::Switch];
+        let holds = self.holds(at, kinds);
         if given && holds.any() {
             return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
         }
@@ -926,13 +927,14 @@ impl Emitter<'_> {
                     "{}:{what} on line {line}:branch {position}",
                     program.modules[self.module].path
                 ));
+                let later = self.holds_with_inputs(at, kinds, Some(&branch.inputs));
                 let compose = composer(
                     &graph,
                     &signature,
                     &origins,
                     Some("shaped_.shapes"),
                     given,
-                    &holds,
+                    &later,
                 );
                 // CTRL-13, FN-9: hgraph composes this branch once it is
                 // selected, so its boundary says before that its terminal may

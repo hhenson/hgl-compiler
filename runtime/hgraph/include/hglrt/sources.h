@@ -10,6 +10,7 @@
 
 #include <hglrt/calls.h>
 #include <hglrt/capabilities.h>
+#include <hglrt/collections.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
 #include <hglrt/given.h>
@@ -34,6 +35,19 @@ namespace hglrt {
 
 namespace detail {
 
+struct constant_error_tag {};
+struct unknown_identity_tag {};
+
+template <class T>
+struct trait_base<constant_error_tag, T> : std::bool_constant<std::is_same_v<T, error>> {};
+
+template <class T>
+struct trait_base<unknown_identity_tag, T> : std::bool_constant<std::is_same_v<T, any> || abstract_value<T>> {};
+
+/// Walk the stored types, including fields of recursive structs (ERR-4).
+template <class T>
+inline constexpr bool constant_holds_error = trait_reach<true>(&trait_node_holder<constant_error_tag, T>::value);
+
 template <class T>
 struct native_constant_impl : std::false_type {};
 
@@ -41,15 +55,15 @@ struct native_constant_impl : std::false_type {};
 /// (hgraph#2000) and that is made of leaves, of bundled structs hgraph packs
 /// whole (`store_as_bundle`, hgraph#1834), of such tuples and fixed lists and
 /// of nullables of those (nullables.h): a constant of it is configured as
-/// itself. FN-3 sharing is independent of this choice. An empty one stays
-/// opaque, as does one with a nullable of a
-/// bundled struct, which is an atomic.
+/// itself. Empty values and nullables of bundled structs stay opaque.
+/// FN-3 sharing compares both forms by identity, including signed zeros
+/// and error provenance (NUM-2, ERR-4).
 template <class T>
-inline constexpr bool native_constant = native_constant_impl<T>::value;
+inline constexpr bool native_constant = native_constant_impl<T>::value && !constant_holds_error<T>;
 
 template <class T>
 struct native_constant_part
-    : std::bool_constant<native_leaf<T> || store_as_bundle<T> || native_constant<T>> {};
+    : std::bool_constant<native_leaf<T> || store_as_bundle<T> || native_constant_impl<T>::value> {};
 template <class T>
 struct native_constant_part<std::optional<T>> : native_constant_impl<T> {};
 
@@ -69,10 +83,14 @@ struct Constant {
     static constexpr bool schedule_on_start = true;
 
     static constexpr bool atomic = std::is_same_v<Schema, hgraph::TS<T>>;
-    // A value published through its parts is configured whole (FN-1):
-    // natively where hgraph holds it (`native_constant`, hgraph#2000).
-    static constexpr bool direct = atomic || detail::native_constant<T>;
-    using Storage = std::conditional_t<direct, T, configured<T>>;
+    // Use the SDK identity wrapper for statically known error payloads.
+    // Shared lookup also inspects values boxed in any or abstract structs.
+    static constexpr bool identified_storage =
+        detail::constant_holds_error<T> &&
+        !detail::trait_reach<true>(&detail::trait_node_holder<detail::unknown_identity_tag, T>::value);
+    static constexpr bool direct = !identified_storage && (atomic || detail::native_constant<T>);
+    using Storage = std::conditional_t<direct, T,
+                                       std::conditional_t<identified_storage, identified<T>, configured<T>>>;
 
     static void eval(hgraph::Scalar<"value", Storage> value, hgraph::Out<Schema> out) {
         if constexpr (direct) {
@@ -92,7 +110,7 @@ hgraph::Port<Schema> constant(hgraph::Wiring& wiring, const T& value) {
     if constexpr (Node::direct) {
         return shared_node<Node>(wiring, value);
     } else {
-        auto made = shared_node<Node>(wiring, configured<T>{value});
+        auto made = shared_node<Node>(wiring, typename Node::Storage{value});
         // TIME-9a.1: empty literals and zero-iteration lists have no prior
         // producers. A moving write can supply the only concrete struct.
         if constexpr (detail::holds_abstract<Schema> && (detail::is_list<T>::value || detail::is_dict<T>::value)) {

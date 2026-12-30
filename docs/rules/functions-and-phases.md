@@ -7,6 +7,7 @@
 analyser: partial
 
 - A value function's parameters and result, and a `const` parameter, are ordinary value types; each signature recorded; a value function holds no `state`, `cache`, `inject`, `start`, `when` or `stop`
+- A named parameter or result with a window in an instantiated own, inherited or nested field outside a `delta` argument rejects with `type.not_ordinary` (TYPE-12).
 - A value function cannot `yield` (FN-2, SOURCE-1), with `yield.outside_source`.
 - A parameter of a capability's type, and `endpoint<T>` in a native value function, are admitted (TIME-8, TYPE-12)
 - A `const fn` parameter marked `ref` is `ref.position` (FN-16)
@@ -579,7 +580,7 @@ analyser: partial
 - The instance resolves the key of a deferred `all_valid` guard before judging a read of an immediate child of the entry (GEN-7, TIME-1).
 - Reads an entry by the name of a constant range in each of its passes (CTRL-16, #1277). Keeps an entry read pending when its constant key needs a module constant the compiler has not evaluated (UNIT-13). C++ declines the pending read.
 - Resolves spreads of parameter packs when the enclosing callable is instantiated. Written arguments bind first, then named entries, then positional entries fill the remaining parameter slots in order.
-- Equal outside calls can reuse a completed forwarding walk. Each discovered instance still carries the path from its own outside call (GEN-7p). The unit tests in `values/forwarded_packs.rs` count repeated visits and check the reports at two equal failing calls.
+- Equal outside calls can reuse a completed forwarding walk. Each discovered instance still carries the path from its own outside call (GEN-7p). The unit tests in `values/forwarding_walk.rs` count repeated visits and check the reports at two equal failing calls.
 - A `const` parameter written among a forwarding call's arguments is followed into the instance with the call's entries, and is an input of the instance only where its body reads it at compile time (FN-1, FMT-3). A forwarding body that comes back on its own path with other entries takes the parameter as read there (GEN-13). What a function parameter is given goes to a plain parameter of its template and is no compile-time read (FN-17). A conditional input past the 64 KiB text budget ends the analyser's walk; lowering treats it as before.
 - Checks function, operator and static callback arguments with the ordinary call diagnostics (EXPR-2) and uses the names written by a callback template (FN-17).
 - A forwarded name that binds a generic value parameter or a selecting operator option reports `generic.argument_constant` at the runtime entry (GEN-6, GEN-8). Generic value names take priority over a callee's ordinary named pack.

@@ -17,6 +17,7 @@
 #include <hgraph/types/generated.h>
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -96,10 +97,17 @@ class GivenBranches {
         std::string label;
     };
 
+    // SVC-23, SVC-39: forwarding an input into a nested selection
+    // must not itself force the outer branch to capture it.
+    struct Input {
+        std::function<hgraph::WiringPortRef()> own;
+        detail::GivenFactsRef facts;
+    };
+
     template <class P>
-    static GivenSource given(const hgraph::Port<P>& input) {
+    static Input given(const hgraph::Port<P>& input) {
         if constexpr (detail::holds_abstract<P>) {
-            return input.given();
+            return {[input] { return input.own(); }, input.facts()};
         } else {
             return {};
         }
@@ -128,8 +136,11 @@ class GivenBranches {
                     const detail::Reach reach = [child = made.child.get()](const hgraph::WiringPortRef& part) {
                         return child->capture_outer_source(part);
                     };
-                    return P{*made.child, GivenSource{detail::within_child(*made.child, input.source, boundary, schema),
-                                                      detail::reached(input.facts, reach)}};
+                    P port{*made.child, GivenSource{boundary, detail::reached(input.facts, reach)}};
+                    port.defer_own([child = made.child.get(), own = input.own, boundary, schema] {
+                        return detail::within_child(*child, own(), boundary, schema);
+                    });
+                    return port;
                 } else {
                     return P{*made.child, std::move(boundary)};
                 }
@@ -264,7 +275,7 @@ class GivenBranches {
 
     hgraph::Wiring& wiring_;
     BranchInputs shaped_;
-    std::vector<GivenSource> given_;
+    std::vector<Input> given_;
     std::vector<Open> open_;
     std::optional<Open> fallback_;
     /// The struct of what the branches give, and that struct where each gives

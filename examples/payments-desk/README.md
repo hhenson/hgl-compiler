@@ -187,25 +187,27 @@ eval day(amounts: [("EUR", 200), ("CHF", 100), ("USD", 400)])
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.payments_desk::a_preloaded_table
+...
 passed   executable  examples.payments_desk::a_payment_is_priced_and_reserved
-passed   executable  examples.payments_desk::cash_runs_out
-passed   executable  examples.payments_desk::a_treasury_that_does_not_answer
-passed   executable  examples.payments_desk::the_books_add_up_what_was_not_paid
-rejection cases: 0 passed, 0 failed
-executable cases: 5 passed, 0 failed, 0 not run
+...
 ```
 
 The application makes a payment each second. The third needs 525 cents, and
 450 are left:
 
 ```console
-$ hgl run .
+$ hgl run . --optimise full
 1970-01-01T00:00:01.000004Z  delta<dict<str, str>>(updated: ["EUR": "reserved 325, 675 left"], removed: [])
 1970-01-01T00:00:02.000004Z  delta<dict<str, str>>(updated: ["CHF": "reserved 225, 450 left"], removed: [])
 1970-01-01T00:00:03.000004Z  delta<dict<str, str>>(updated: ["USD": "not paid: treasury.short"], removed: [])
 ran examples.payments_desk.backtest on hgraph: 3 publications
 ```
+
+The application normally uses `normal` optimisation. The command above
+selects `full`. Use `hgl test . --target hgraph --optimise normal` to run the
+tests with the application's usual optimisation level.
 
 ### Left out
 

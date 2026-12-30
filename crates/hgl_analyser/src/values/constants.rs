@@ -26,7 +26,7 @@ use super::forms::atomic_payload;
 use super::operands::{Read, SourceUse, written_generic_default};
 use super::pack_lengths::{exact_tuple_length, resolved_tuple_position, tuple_element};
 use super::{PackInputs, PackTypes, Typer};
-use crate::constant::{Constants, Fault, Refused, Scope, Typed};
+use crate::constant::{ConstantLiterals, Constants, Fault, Refused, Scope, Typed};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{DefaultExpr, Expr, ExprKind, Form, Value, ValueCategory};
 use crate::program::{Binding, Declaration, Program};
@@ -1392,4 +1392,273 @@ pub(super) fn enum_argument_error(name: &str, ty: &Type, at: Location) -> Diagno
         ),
         "TYPE-7",
     )
+}
+
+/// The expression that reads a constant supplied to a generic value parameter.
+#[ext(ConstantExpressions)]
+impl Program {
+    /// A constant a generic value parameter is given, `value` of type
+    /// `ty`, as the expression that reads it, written at `at`: `None`
+    /// for one whose value is not held. A list, string set and tuple
+    /// have each element as its own expression.
+    pub(crate) fn constant(
+        &self,
+        value: &ConstantValue,
+        ty: &Type,
+        at: Location,
+    ) -> Option<ExprKind> {
+        // UNIT-13: retain the declaration's type when reading a name,
+        // field or entry. TYPE-14, GEN-8: a payload becomes a nullable
+        // value at the generic parameter's type.
+        let read = match value {
+            ConstantValue::Named { .. }
+            | ConstantValue::Field(..)
+            | ConstantValue::Entry(..)
+            | ConstantValue::Octets { .. } => Some(self.declared_constant(value, at)?),
+            _ => None,
+        };
+        if let Type::Nullable(payload) = ty {
+            let inner = match read {
+                Some(read) if read.ty == *ty => return Some(read.kind),
+                Some(read) if read.ty == **payload => read,
+                Some(_) => return None,
+                None if matches!(value, ConstantValue::Null) => Expr {
+                    kind: ExprKind::Literal(Value::Null),
+                    ty: ty.clone(),
+                    at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                },
+                None => Expr {
+                    kind: self.constant(value, payload, at)?,
+                    ty: (**payload).clone(),
+                    at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                },
+            };
+            return Some(ExprKind::NullableValue(Box::new(inner)));
+        }
+        if let Some(read) = read {
+            return (read.ty == *ty).then_some(read.kind);
+        }
+        let of = ty;
+        // A constant under `any`, an element of a `list<any>`, says its
+        // own type: a member its enum, and a list's or a tuple's
+        // elements are each an `any` in turn.
+        let any = matches!(of, Type::Scalar(Scalar::Any));
+        let element = |value: &ConstantValue, ty: &Type| -> Option<Expr> {
+            Some(Expr {
+                kind: self.constant(value, ty, at)?,
+                ty: ty.clone(),
+                at,
+                category: ValueCategory::Unsettled,
+                widened: false,
+            })
+        };
+        match value {
+            // TYPE-7: a member is known by its name, and the enum is
+            // the parameter's type.
+            ConstantValue::Member(named) => {
+                let (module, declaration) = match of {
+                    Type::Named {
+                        module,
+                        declaration,
+                        ..
+                    } => (module, declaration),
+                    _ if any => {
+                        let (module, declaration) = &named.of.as_ref()?.declared;
+                        (module, declaration)
+                    }
+                    _ => return None,
+                };
+                let Some(Detail::Enum(read)) = self.modules.get(*module)?.details.get(*declaration)
+                else {
+                    return None;
+                };
+                let member = read
+                    .members
+                    .iter()
+                    .position(|member| member.name == named.name)?;
+                Some(ExprKind::EnumMember {
+                    module: *module,
+                    declaration: *declaration,
+                    member,
+                })
+            }
+            ConstantValue::List(values) => {
+                let of = match of {
+                    Type::List { element, .. } => element.as_ref(),
+                    _ if any => of,
+                    _ => return None,
+                };
+                values
+                    .iter()
+                    .map(|value| element(value, of))
+                    .collect::<Option<Vec<Expr>>>()
+                    .map(ExprKind::Sequence)
+            }
+            ConstantValue::StringSet(_) | ConstantValue::Set(_, _) | ConstantValue::Dict(_, _) => {
+                self.keyed_constant(value, of, at)
+            }
+            ConstantValue::Tuple(values) => {
+                let anys;
+                let elements = match of {
+                    Type::Tuple(elements) => elements,
+                    _ if any => {
+                        anys = vec![of.clone(); values.len()];
+                        &anys
+                    }
+                    _ => return None,
+                };
+                if elements.len() != values.len() {
+                    return None;
+                }
+                values
+                    .iter()
+                    .zip(elements)
+                    .map(|(value, of)| element(value, of))
+                    .collect::<Option<Vec<Expr>>>()
+                    .map(ExprKind::Tuple)
+            }
+            // A literal's value: an integer, a float, a string.
+            value => value.literal().map(ExprKind::Literal),
+        }
+    }
+
+    /// [`Self::constant`] of a set or a dictionary (EXPR-9): its members, or
+    /// its entries, each as a value of what `of` says of it.
+    pub(crate) fn keyed_constant(
+        &self,
+        value: &ConstantValue,
+        of: &Type,
+        at: Location,
+    ) -> Option<ExprKind> {
+        let part = |value: &ConstantValue, ty: &Type| -> Option<Expr> {
+            Some(Expr {
+                kind: self.constant(value, ty, at)?,
+                ty: ty.clone(),
+                at,
+                category: ValueCategory::Unsettled,
+                widened: false,
+            })
+        };
+        // Under `any`, each part says its own type.
+        let other = matches!(of, Type::Scalar(Scalar::Any)).then_some(of);
+        value.collection(of, other, &part)
+    }
+
+    /// The expression, at `at`, that reads a constant held by its name
+    /// (UNIT-13), or a field or an entry of one: `settings`, `outer.inner`,
+    /// `DATA[0]`. `None` for any other, and for one that is no compile-time
+    /// constant (LEX-12).
+    pub(crate) fn declared_constant(&self, value: &ConstantValue, at: Location) -> Option<Expr> {
+        let (kind, ty) = match value {
+            ConstantValue::Octets { read, .. } => return self.declared_constant(read, at),
+            ConstantValue::Named {
+                module,
+                declaration,
+                offset_left_out: false,
+            } => {
+                let Detail::Constant(ty) = self.modules.get(*module)?.details.get(*declaration)?
+                else {
+                    return None;
+                };
+                let (module, declaration) = (*module, *declaration);
+                (
+                    ExprKind::Constant {
+                        module,
+                        declaration,
+                    },
+                    ty.clone(),
+                )
+            }
+            ConstantValue::Field(of, name) => {
+                let base = self.declared_constant(of, at)?;
+                // TYPE-2: a property of a date that a call computes.
+                if let Type::Scalar(scalar) = base.ty {
+                    let (member, property) = scalar.property(name)?;
+                    let base = Box::new(base);
+                    return Some(Expr {
+                        kind: ExprKind::Field { base, member },
+                        ty: property.ty(),
+                        at,
+                        category: ValueCategory::Unsettled,
+                        widened: false,
+                    });
+                }
+                let Type::Named {
+                    module,
+                    declaration,
+                    ..
+                } = &base.ty
+                else {
+                    return None;
+                };
+                let Detail::Struct(read) = self.modules.get(*module)?.details.get(*declaration)?
+                else {
+                    return None;
+                };
+                let member = read.members.iter().position(|field| field.name == *name)?;
+                let ty = self.field_types(&base.ty)?.get(member)?.clone();
+                let base = Box::new(base);
+                (ExprKind::Field { base, member }, ty)
+            }
+            // EXPR-7: the value it is read from is not worked out, so an
+            // index outside it fails where the read is evaluated.
+            ConstantValue::Entry(of, key) => {
+                let base = self.declared_constant(of, at)?;
+                let (index, ty) = self.declared_entry(&base.ty, key, at)?;
+                let (base, index) = (Box::new(base), Box::new(index));
+                (ExprKind::Index { base, index }, ty)
+            }
+            _ => return None,
+        };
+        Some(Expr {
+            kind,
+            ty,
+            at,
+            category: ValueCategory::Unsettled,
+            widened: false,
+        })
+    }
+
+    /// The index or key `key` of a constant of type `of`, written at `at`,
+    /// and the type of the entry there (EXPR-7). A position of a tuple is
+    /// given from its start.
+    pub(crate) fn declared_entry(
+        &self,
+        of: &Type,
+        key: &ConstantValue,
+        at: Location,
+    ) -> Option<(Expr, Type)> {
+        let whole = Type::Scalar(Scalar::I64);
+        let from_start;
+        let mut key = key;
+        let (key_type, entry) = match of {
+            Type::List { element, .. } => (&whole, (**element).clone()),
+            Type::Scalar(Scalar::Str) => (&whole, of.clone()),
+            Type::Scalar(Scalar::Bytes) => (&whole, whole.clone()),
+            Type::Dict { key, value } => (key.as_ref(), (**value).clone()),
+            // The position selects the element's type.
+            Type::Tuple(elements) => {
+                let ConstantValue::Int(index) = *key else {
+                    return None;
+                };
+                let position = crate::constant::position(index, elements.len())?;
+                from_start = ConstantValue::Int(i64::try_from(position).ok()?);
+                key = &from_start;
+                (&whole, elements[position].clone())
+            }
+            _ => return None,
+        };
+        let key = Expr {
+            kind: self.constant(key, key_type, at)?,
+            ty: key_type.clone(),
+            at,
+            category: ValueCategory::Unsettled,
+            widened: false,
+        };
+        Some((key, entry))
+    }
 }

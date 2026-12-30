@@ -362,7 +362,7 @@ fn a_path_not_worked_out_and_not_reached_is_admitted() {
 /// A module whose `N` and `M` are constants that lowering does not work out.
 /// A graph or an adaptor called with `N` has an instance, which reads it, and
 /// one called with `N + 1` has none (GEN-2, UNIT-13).
-const UNMADE: &str = r#"module m
+pub(super) const UNMADE: &str = r#"module m
 const fn same<T>(value: T) -> T => value
 const N: i64 = same(2)
 const M: i64 = same(3)
@@ -1420,6 +1420,97 @@ fn row(items: dict<str, i64>) { map(told<i64>, items) }
         );
         assert_eq!(failed("    bind journal\n"), Vec::<String>::new(), "{call}");
     }
+}
+
+/// The printed services of `text`, a module `m` that lowers.
+fn dumped(text: &str) -> String {
+    let (sources, program) = analysed(&[("m.hgl", text)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    printed(&sources, &lowered)
+}
+
+/// The lines of `dump` for the body `name` of module `m`, where it has any.
+fn section<'d>(dump: &'d str, name: &str) -> Option<&'d str> {
+    let (_, after) = dump.split_once(&format!("--- body m::{name}\n"))?;
+    after.split("--- ").next()
+}
+
+/// SVC-9, #1997: an adaptor that no run binds is printed, in a program that
+/// names no instance.
+#[test]
+fn an_adaptor_with_no_instance_named_is_printed() {
+    let dump = dumped(
+        "module m
+subscribe quotes(symbol: str) -> f64
+fn all(keys: set<str>) -> dict<str, f64> { when { } }
+adaptor fix serves quotes { quotes = all(quotes.keys) }
+",
+    );
+    assert!(dump.starts_with("=== services 0\n"), "{dump}");
+    let fix = section(&dump, "fix").unwrap_or_else(|| panic!("the body of fix: {dump}"));
+    assert!(
+        fix.contains("  reads m::quotes.keys `quotes.keys`"),
+        "{fix}"
+    );
+    assert!(fix.contains("  assigns Service m::quotes "), "{fix}");
+}
+
+/// SVC-3 item 2, UNIT-13: a body whose one call names no instance that is
+/// known is printed with what is not known, and so is a call of it.
+#[test]
+fn a_call_that_names_no_known_instance_is_printed() {
+    let run = "fn entry(s: str) -> f64 => quotes(s)
+test t {
+    bind fix
+    let seen = eval entry([\"x\"])
+}
+";
+    let dump = dumped(&format!(
+        "{UNREAD}fn mixed(s: str) -> f64 => quotes(s) + deep(s)\n{run}"
+    ));
+    let deep = section(&dump, "deep").unwrap_or_else(|| panic!("the body of deep: {dump}"));
+    assert!(deep.contains("  path not known `VENUE`"), "{deep}");
+    let mixed = section(&dump, "mixed").unwrap_or_else(|| panic!("the body of mixed: {dump}"));
+    assert!(mixed.contains("  client of #"), "{mixed}");
+    assert_eq!(mixed.matches("  composes m::deep `deep(s)`").count(), 1);
+    // A helper that reaches no service has nothing to print.
+    assert!(section(&dump, "once").is_none(), "{dump}");
+
+    let dump = dumped(&format!("{UNMADE}{run}"));
+    let picked = section(&dump, "picked").unwrap_or_else(|| panic!("the body of picked: {dump}"));
+    assert!(
+        picked.contains("  no instance of m::times (Argument) `times<N + 1>(s)`"),
+        "{picked}"
+    );
+}
+
+/// GEN-39c, GEN-40: what each run chooses for a mesh or a dispatch is no
+/// unknown of a body. One with no more than such a call is not printed among
+/// the services, and a program with no more has none to print.
+#[test]
+fn a_choice_of_each_run_is_not_printed_as_unknown() {
+    let choices = "mesh price(id: str) -> result<f64, error> => ok(1.0)
+fn read(o: result<f64, error>) -> f64 { when valid(o) { return 1.0 } }
+fn asks(s: str) -> f64 => read(price(s))
+abstract struct Shape { id: str }
+struct Round : Shape {}
+dispatch worth(what: atomic<Shape>) -> f64
+impl fn worth(what: atomic<Round>) -> f64 => 1.0
+fn weighs(what: atomic<Shape>) -> f64 => worth(what)
+";
+    let dump = dumped(&format!("{UNREAD}{choices}"));
+    assert!(section(&dump, "deep").is_some(), "{dump}");
+    for name in ["asks", "weighs"] {
+        assert!(section(&dump, name).is_none(), "{name}: {dump}");
+    }
+
+    let text = format!("module m\n{choices}");
+    planned(&[("m.hgl", &text)], |lowered| {
+        let printed = crate::print::lowered(lowered);
+        assert!(!printed.contains("=== services"), "{printed}");
+    });
 }
 
 /// MESH-8 item 3, SVC-11 item 7. An instance that cannot be made

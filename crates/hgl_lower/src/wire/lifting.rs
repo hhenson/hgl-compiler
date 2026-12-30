@@ -2,7 +2,7 @@
 //! Lowering settles the parameters, admission and the ordinary call
 //! evaluated by the node. The target supplies the physical ports.
 
-use super::calls::{Order, default_operand};
+use super::calls::{Order, default_operand, held_defaults};
 use super::reads::{null_test, reader_chain};
 use super::{
     Builder, Call, Input, Operand, Read, ReadKind, Run, Unwritten, Wired, anonymous_arguments,
@@ -137,6 +137,19 @@ pub(crate) fn lifted(
     run
 }
 
+/// What [`Builder::lift`] is given.
+struct Lifting<'e> {
+    value: &'e Expr,
+    at: Location,
+    given: &'e [(usize, Option<Type>)],
+    defaults: &'e [usize],
+    result: Option<&'e Type>,
+    publication: Option<&'e Expr>,
+    /// The values of the first arguments, where the call has a stand-in for
+    /// each.
+    parts: &'e [&'e Expr],
+}
+
 impl Builder<'_, '_> {
     /// Lifts the call `value`, which is `at`: where its expression is, but
     /// for a captured call, which is where its callable is named (ERR-17.3).
@@ -149,6 +162,46 @@ impl Builder<'_, '_> {
         result: Option<&Type>,
         publication: Option<&Expr>,
     ) -> Result<Operand, Unwritten> {
+        self.lifted_call(Lifting {
+            value,
+            at,
+            given,
+            defaults,
+            result,
+            publication,
+            parts: &[],
+        })
+    }
+
+    /// Lifts the call `value`, made for a form that is written as none. Each
+    /// of its arguments stands in for the one of `parts` at its place, so that
+    /// no part is copied: it may hold any number of such forms.
+    pub(super) fn lift_parts(
+        &mut self,
+        value: &Expr,
+        parts: &[&Expr],
+    ) -> Result<Operand, Unwritten> {
+        self.lifted_call(Lifting {
+            value,
+            at: value.at,
+            given: &[],
+            defaults: &[],
+            result: Some(&value.ty),
+            publication: None,
+            parts,
+        })
+    }
+
+    fn lifted_call(&mut self, lifting: Lifting<'_>) -> Result<Operand, Unwritten> {
+        let Lifting {
+            value,
+            at,
+            given,
+            defaults,
+            result,
+            publication,
+            parts,
+        } = lifting;
         let program = self.site.program;
         let unknown = || Unwritten::new(at, &reasons::LIFT_CALL);
         let ExprKind::Call {
@@ -226,7 +279,7 @@ impl Builder<'_, '_> {
             .cloned()
             .collect();
         for (position, argument) in arguments.iter().enumerate() {
-            let arg = &argument.value;
+            let arg = parts.get(position).copied().unwrap_or(&argument.value);
             let supplied = given.iter().position(|(pos, _)| *pos == position);
             // EXPR-2, FN-17: count even a static callback in the conservative
             // failure tally, though it supplies no runtime slot.
@@ -358,6 +411,7 @@ impl Builder<'_, '_> {
         }
         // FN-3, FN-6: a nullable default, even a literal null, is
         // configuration just like the same value supplied explicitly.
+        let held = held_defaults(defaults);
         for (index, parameter) in signature.parameters.iter().enumerate() {
             if inputs[index].is_some() || matches!(parameter.ty, Type::Function(_)) {
                 continue;
@@ -372,7 +426,7 @@ impl Builder<'_, '_> {
                 Some(LeftOut::Null) => (taken.ty.clone(), configuration(Operand::Null {})),
                 Some(LeftOut::Default(default)) => {
                     let ty = scalar_type(&taken.ty, &default);
-                    let input = if let Some(slot) = defaults.iter().position(|p| *p == declared) {
+                    let input = if let Some(&slot) = held.get(&declared) {
                         let mut input = configuration(Operand::Input {
                             index: given.len() + slot,
                         });

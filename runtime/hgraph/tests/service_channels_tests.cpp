@@ -8,6 +8,8 @@
 #include <functional>
 #include <memory>
 #include <source_location>
+#include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -73,6 +75,42 @@ TEST_CASE("an adaptor sends what it works out from what a call in a child gives 
                   services::send_beside<Integer, Integer>(wiring, wire,
                                                           hgraph::wire<Sum>(wiring, on, heard));
               }) == Ran{{"0: sent 1", "1: sent 6", "3: sent 7"}, 4});
+}
+
+/// The one subscription joins once. Its first nonempty change dates delivery.
+struct Joined {
+    static constexpr auto name = "test::joined";
+
+    static void eval(hgraph::In<"keys", hgraph::TSS<i64>> keys, hgraph::Out<Integer> out) {
+        out.set(static_cast<i64>(hglrt::fn_delta_value(keys).added.size()));
+    }
+};
+
+TEST_CASE("a send beside the child counts for subscription timing (SVC-23, SVC-40 item 6)") {
+    const auto observed = [](bool send_keys) {
+        return run<Integer, Integer>(
+            [](Wiring& wiring, const auto&) {
+                services::serve_channel<Integer, Integer>(wiring, wire, hglrt::never<Integer>(wiring));
+            },
+            [=](Wiring& wiring, const auto&) {
+                constexpr std::string_view name = "test::quotes";
+                const auto keys = services::open_wired_subscribe<i64, Integer>(wiring, name, false);
+                services::begin_adaptor({name});
+                const auto joined = hgraph::wire<Joined>(wiring, keys);
+                say(wiring, "joined", joined);
+                const auto on = replayed(wiring, Dense<i64>{1});
+                services::send_beside<Integer, Integer>(wiring, wire, send_keys ? joined : on);
+                // Neither the selector nor the explicit boundary takes keys.
+                const auto heard = selected<TakesOnly, Integer>(wiring, on, on);
+                services::serve_subscribe<i64, Integer>(wiring, name, hgraph::wire<Books>(wiring, heard));
+                services::end_adaptor(wiring);
+                services::subscribe<i64, Integer>(wiring, name, on);
+                services::check_cycles();
+                services::close(wiring, name);
+            });
+    };
+    CHECK(observed(false).lines == std::vector<std::string>{"0: joined 1"});
+    CHECK(observed(true).lines == std::vector<std::string>{"0: joined 0", "1: joined 1"});
 }
 
 /// The forms of SVC-16's table over 1, 2 and 3, assigned at 0, 1 and 2 with the
