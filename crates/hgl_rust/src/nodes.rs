@@ -15,6 +15,7 @@ use crate::graphs::{Piece, indent, scalar_type, unsupported};
 use crate::names::{self, ProgramNames};
 use crate::program::place;
 
+mod format;
 mod functions;
 mod values;
 pub(crate) use functions::{expression, function};
