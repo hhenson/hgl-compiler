@@ -39,7 +39,7 @@ use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Publication};
 use hgl_analyser::{NamedKind, Program, Scalar, Type};
 use hgl_lower::endpoints::{Root, path};
 use hgl_lower::nodes::When;
-use hgl_lower::types::fields_of;
+use hgl_lower::types::{fields_of, has_key_parts, key_by};
 use hgl_lower::writes::stages_writes;
 
 use super::Emitter;
@@ -62,6 +62,7 @@ pub(super) struct Keyed;
 /// key are never null"): a scalar, but `timezone`, `zoned_time` and `any`,
 /// an enum, a struct hgraph holds as a bundle, a tuple or a growing list of
 /// such, and the id of a client or of a request of a service (CSVC-6).
+/// A key with parts is held as one opaque value, whatever is in it (TYPE-25).
 fn key(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let program = emitter.program;
     keyable(program, ty, &mut |key| bundled(program, key).is_some()).then_some(())?;
@@ -73,6 +74,7 @@ fn key(emitter: &mut Emitter, ty: &Type) -> Option<String> {
 /// part of that check keeps its bound of the depth (TYPE-6).
 pub(super) fn keyable(program: &Program, ty: &Type, held: &mut dyn FnMut(&Type) -> bool) -> bool {
     match ty {
+        ty if has_key_parts(ty) => key_by(program, ty).is_some(),
         Type::Scalar(scalar) => {
             !matches!(scalar, Scalar::Timezone | Scalar::ZonedTime | Scalar::Any)
         }
@@ -106,8 +108,9 @@ pub(super) fn key_connection(program: &Program, ty: &Type) -> Option<Type> {
 /// The atomic of `key`, a dictionary's key, where its own temporal form has
 /// parts: a struct's, a tuple's or a list's (TYPE-9).
 pub(super) fn whole_key(program: &Program, key: &Type) -> Option<Type> {
-    (matches!(key, Type::Tuple(_) | Type::List { .. }) || bundled(program, key).is_some())
-        .then(|| Type::Atomic(Box::new(key.clone())))
+    (!has_key_parts(key)
+        && (matches!(key, Type::Tuple(_) | Type::List { .. }) || bundled(program, key).is_some()))
+    .then(|| Type::Atomic(Box::new(key.clone())))
 }
 
 /// True where a connection of `ty` has a dictionary in it, at any depth, whose
@@ -200,6 +203,9 @@ fn schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
             Some(format!("::hgraph::TSS<{}>", emitter.named_type(element)?))
         }
         Type::Set(element) => Some(format!("::hgraph::TSS<{}>", key(emitter, element)?)),
+        // TIME-9a.1: what each entry of such a dictionary was given is found by
+        // the plain value of its key, which a key with parts is not.
+        Type::Dict { key, value } if has_key_parts(key) && emitter.keeps_given(value) => None,
         Type::Dict { key: keys, value } if entry_form(value) => {
             let keys = key(emitter, keys)?;
             let value = emitter.temporal_schema_of(value)?;
@@ -261,7 +267,10 @@ impl Family for Keyed {
         // Restoring an empty nested entry can tick (#1070). Sets and atomic
         // dictionaries needed staging up to hgraph 0.9.36 (hgraph#2188,
         // hgraph#2198, hgraph#2199) and keep it.
-        let direct = matches!(ty, Type::Dict { value, .. } if matches!(**value, Type::Scalar(_)));
+        // TYPE-25.5: one whose key has parts is staged, which keeps the value
+        // that last brought a key.
+        let direct = matches!(ty, Type::Dict { key, value }
+            if matches!(**value, Type::Scalar(_)) && !has_key_parts(key));
         if direct
             || !staged_shape(ty)
             || context

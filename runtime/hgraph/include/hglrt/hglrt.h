@@ -47,6 +47,7 @@
 #include <hglrt/given_branches.h>
 #include <hglrt/keyed.h>
 #include <hglrt/key_forwards.h>
+#include <hglrt/key_parts.h>
 #include <hglrt/key_sets.h>
 #include <hglrt/key_ticks.h>
 #include <hglrt/list_endpoints.h>

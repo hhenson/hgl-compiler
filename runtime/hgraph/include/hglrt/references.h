@@ -331,7 +331,15 @@ struct leaf_schema<hgraph::TS<T>> : std::true_type {};
 template <class Dictionary, class Key, class Out>
 void select_entry(Dictionary& dictionary, const Key& key, EntryWatch& pending, const Out& out) {
     using S = schema_of<Key>;
-    if constexpr (detail::leaf_schema<S>::value) {
+    using K = typename Dictionary::key_type;
+    if constexpr (is_keyed<K>::value && !std::is_same_v<S, hgraph::TS<K>>) {
+        // TYPE-25.4: any value of a key with parts finds its entry.
+        hgraph::Value wanted;
+        if (auto held = whole<S>::read(key); held.has_value()) {
+            wanted = hgraph::Value{K{*std::move(held)}};
+        }
+        detail::select_entry<K>(dictionary, wanted.view(), pending, out);
+    } else if constexpr (detail::leaf_schema<S>::value) {
         detail::select_entry<typename Dictionary::key_type>(
             dictionary, key.valid() ? key.base().value() : hgraph::ValueView{}, pending, out);
     } else {

@@ -977,6 +977,18 @@ analyser: partial
 - A struct argument that its struct uses in a key, the `Bond with key {.id}` of a `Bucket` with a field `items: set<T>`, gives a call's T its parts, after a plain argument too. A struct that does not use it is the plain one in an operator's result as in a function's (conditions 7 and 8, GEN-2b.8, #4432). A listed result whose key names a part that the type lacks is passed over (condition 3, GEN-1a.3, GEN-5c.5). Tests: `types::a_struct_holding_a_key_decides_its_parts`, `types::an_impossible_key_is_no_listed_result`.
 - EXPR-9, EXPR-22 and TYPE-16h compare constant keys by their declared parts, including nested fields, null paths, constructor defaults and the type that an `any` contains (TYPE-8). A mesh's key without `type` can warn `mesh.key_struct` (GEN-40).
 
-hgraph: planned
+lowering: done
 
-- Compare and hash by the selected parts, retain the first value, and carry those rules through deltas, traces and subscriptions (#3966).
+- Resolves the parts of a key to the places of their fields, through a tuple, a list, a nullable, a dictionary and a `result` (`hgl_lower::types::key_by`). A literal whose keys go by parts has no known number of members.
+
+hgraph: partial
+
+- A key with parts is the whole value, compared and hashed by those parts alone (`hglrt::keyed`, `key_parts.h`). The `==` of the struct does not change. A loop, a callback's key and a client's argument have the plain value.
+- Sets, dictionaries, their deltas and traces keep the first value of a key while it is there. An evaluation that takes a key out and brings it back leaves the value held before it (condition 5).
+- A joined map takes the key of a child from the first split argument that has it as the child starts (core's MAP-5). Clients of a `subscribe` share a stream by the parts (SVC-5). Tests: `examples.key_parts`, `examples.key_places` and `demo.selected_keys` of the fixtures, `key_parts_tests.cpp`.
+- Left: a generic struct whose parameter comes with a key's parts (condition 8, #4433), and a dictionary with such a key whose values have a plain abstract struct in them (TIME-9a). Both are refused as a type that is not written.
+
+hgl-rust: partial
+
+- The engine's table keeps the value that brought a key whose equality leaves some of it out, as conditions 4 and 5 say.
+- Left: emission. The target writes no set or dictionary with a struct as its key.

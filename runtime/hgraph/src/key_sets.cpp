@@ -5,6 +5,7 @@
 #include <hgraph/types/subgraph_wiring.h>
 #include <hgraph/types/time_series/ts_delta.h>
 
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -31,19 +32,14 @@ namespace hglrt {
 namespace {
 
 // A set of its own that holds the members of `keys` and publishes a change of
-// membership alone, also where `keys` comes to be another set.
-template <hgraph::fixed_string Name>
-struct MembershipAlone {
-    using Keys = hgraph::TSS<hgraph::ScalarVar<"K">>;
-    static constexpr const char* name = Name.value;
-
-    static void eval(hgraph::In<"keys", Keys, hgraph::InputValidity::Unchecked> keys,
-                     hgraph::Out<Keys> out) {
-        const hgraph::TSSInputView& now_held = keys;
-        const hgraph::TSSOutputView& held = out;
+// membership alone, also where `keys` comes to be another set. `enters` gives
+// the value held for a key that comes. One that stays keeps its value.
+struct FollowMembers {
+    template <class Enters>
+    static void run(const hgraph::TSSInputView& now_held, const hgraph::TSSOutputView& held, Enters enters) {
         if (!now_held.valid()) {
             if (held.valid()) {
-                static_cast<void>(out.base().begin_mutation(held.evaluation_time()).invalidate());
+                static_cast<void>(held.base().begin_mutation(held.evaluation_time()).invalidate());
             }
             return;
         }
@@ -61,7 +57,7 @@ struct MembershipAlone {
             }
             for (const auto& key : now_held.values()) {
                 if (!mutation.contains(key)) {
-                    static_cast<void>(mutation.add(key));
+                    enters(mutation, key);
                 }
             }
             if (first) {
@@ -78,9 +74,49 @@ struct MembershipAlone {
         }
         for (const auto& key : now_held.added()) {
             if (now_held.contains(key) && !mutation.contains(key)) {
-                static_cast<void>(mutation.add(key));
+                enters(mutation, key);
             }
         }
+    }
+};
+
+template <hgraph::fixed_string Name>
+struct MembershipAlone {
+    using Keys = hgraph::TSS<hgraph::ScalarVar<"K">>;
+    static constexpr const char* name = Name.value;
+
+    static void eval(hgraph::In<"keys", Keys, hgraph::InputValidity::Unchecked> keys,
+                     hgraph::Out<Keys> out) {
+        FollowMembers::run(keys, out, [](auto& mutation, const auto& key) {
+            static_cast<void>(mutation.add(key));
+        });
+    }
+};
+
+// MAP-5, TYPE-25: the same keys, each as `split` holds it when it enters, or as
+// `keys` does where `split` has not the key. A chain of these, the last split
+// first, adds a key in one cycle throughout, so the first split's value wins.
+struct SplitKeyValues {
+    using Key = hgraph::ScalarVar<"K">;
+    using Keys = hgraph::TSS<Key>;
+    using Dictionary = hgraph::TSD<Key, hgraph::TsVar<"V">>;
+    static constexpr auto name = "hgl.map_split_key_values";
+
+    static void eval(hgraph::In<"keys", Keys, hgraph::InputValidity::Unchecked> keys,
+                     hgraph::In<"split", Dictionary, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked> split,
+                     hgraph::Out<Keys> out) {
+        const hgraph::TSDInputView& entries = split;
+        FollowMembers::run(keys, out, [&](auto& mutation, const hgraph::ValueView& key) {
+            // SET-1: a map's result can hold a key and no value.
+            if (!entries.empty() && entries.contains(key)) {
+                const auto data = entries.base().data_view().as_dict();
+                const hgraph::Value held{data.key_at_slot(entries.find_slot(key))};
+                static_cast<void>(mutation.add(held.view()));
+            } else {
+                static_cast<void>(mutation.add(key));
+            }
+        });
     }
 };
 
@@ -354,6 +390,18 @@ hgraph::WiringPortRef joined_map_keys(
             : hgraph::wire<JoinSplitKeys<false>>(wiring, keys, next);
     }
     return keys.erased();
+}
+
+hgraph::WiringPortRef first_split_keys(
+    hgraph::Wiring& wiring,
+    const hgraph::WiringPortRef& keys,
+    std::initializer_list<hgraph::WiringPortRef> dictionaries
+) {
+    hgraph::Port<void> chosen{wiring, keys};
+    for (auto dictionary = std::rbegin(dictionaries); dictionary != std::rend(dictionaries); ++dictionary) {
+        chosen = hgraph::wire<SplitKeyValues>(wiring, chosen, hgraph::Port<void>{wiring, *dictionary});
+    }
+    return chosen.erased();
 }
 
 } // namespace hglrt

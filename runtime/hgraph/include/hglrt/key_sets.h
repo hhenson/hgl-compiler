@@ -6,6 +6,7 @@
 #include <hgraph/types/generated.h>
 
 #include <cstddef>
+#include <initializer_list>
 #include <span>
 #include <type_traits>
 
@@ -34,6 +35,16 @@ hgraph::WiringPortRef joined_map_keys(
     std::span<const hgraph::WiringPortRef> inputs,
     std::span<const std::size_t> split,
     MapKeyJoin join
+);
+
+/// MAP-5, TYPE-25: `keys`, a join of keys with parts, each the value that the
+/// first of `dictionaries` to have it holds as the key enters. They are the
+/// split arguments as the program gives them, in callback parameter order: a
+/// copy that `map_split` keeps can hold the key of a dictionary given before.
+hgraph::WiringPortRef first_split_keys(
+    hgraph::Wiring& wiring,
+    const hgraph::WiringPortRef& keys,
+    std::initializer_list<hgraph::WiringPortRef> dictionaries
 );
 
 namespace keyed_detail {

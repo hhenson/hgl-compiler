@@ -42,6 +42,7 @@
 #include <hglrt/endpoints.h>
 #include <hglrt/key_sets.h>
 #include <hglrt/key_forwards.h>
+#include <hglrt/key_parts.h>
 #include <hglrt/key_ticks.h>
 #include <hglrt/structs.h>
 #include <hglrt/traces.h>
@@ -625,6 +626,16 @@ struct Membership {
     bool current;
 };
 
+/// END-5, TYPE-25.5: `key` comes to a collection that had it neither before the
+/// evaluation nor until now, and is the value held from then on. The entry at
+/// `at` is of an equal key that came and went.
+template <class Held>
+typename Held::iterator brought(Held& held, typename Held::iterator at, const typename Held::key_type& key) {
+    auto entry = held.extract(at);
+    entry.key() = key;
+    return held.insert(std::move(entry)).position;
+}
+
 /// A scalar publication, including an equal value, stays in the batch.
 template <class S>
 struct KeyedWrites {
@@ -654,7 +665,11 @@ struct KeyedWrites<hgraph::TSS<K>> {
         const auto write = [&](const K& key, bool present) {
             const bool held = original.valid() && original.has_current_value() &&
                               original.as_set().contains(hgraph::Value{key}.view());
-            auto& member = members.try_emplace(key, Membership{held, held}).first->second;
+            auto [at, noted] = members.try_emplace(key, Membership{held, held});
+            if (!noted && present && !at->second.initial && !at->second.current) {
+                at = brought(members, at, key);
+            }
+            auto& member = at->second;
             const bool was = member.initial != member.current;
             member.current = present;
             const bool now = member.initial != member.current;
@@ -765,14 +780,18 @@ struct KeyedWrites<hgraph::TSD<K, V>> {
             return original.valid() ? original.as_dict().at(hgraph::Value{key}.view())
                                     : hgraph::TSDataView{};
         };
-        const auto entry_for = [&](const K& key, const hgraph::TSDataView& source) -> Entry& {
+        const auto entry_for = [&](const K& key, const hgraph::TSDataView& source, bool brings) -> Entry& {
             const bool held = source.valid();
-            return entries.try_emplace(key, Entry{
+            auto [at, noted] = entries.try_emplace(key, Entry{
                 {held, held}, held && source.has_current_value()
-            }).first->second;
+            });
+            if (!noted && brings && !at->second.member.initial && !at->second.member.current) {
+                at = brought(entries, at, key);
+            }
+            return at->second;
         };
         for (const auto& key : delta.removed) {
-            auto& entry = entry_for(key, initial(key));
+            auto& entry = entry_for(key, initial(key), false);
             entry.member.current = false;
             entry.withdrawn = entry.member.initial;
             entry.child = KeyedWrites<V>{};
@@ -780,7 +799,7 @@ struct KeyedWrites<hgraph::TSD<K, V>> {
         }
         for (const auto& [key, value] : delta.updated) {
             const auto source = initial(key);
-            auto& entry = entry_for(key, source);
+            auto& entry = entry_for(key, source, true);
             const auto child_source =
                 source.valid() && source.has_current_value() ? source.borrowed_ref() : hgraph::TSDataView{};
             if (entry.withdrawn) {
@@ -1313,6 +1332,59 @@ hgraph::Port<hgraph::TSD<K, V>> published_map_entries(
         .template as<hgraph::TSD<K, V>>();
 }
 
+// ---- A key with parts as a connection (TYPE-25.7) ----------------------------
+
+namespace keyed_detail {
+/// The node of `given_key`.
+template <class K, class Form>
+struct GivenKey {
+    static constexpr auto name = "hgl.given_key";
+
+    static void eval(hgraph::In<"key", hgraph::TS<K>> key, hgraph::Out<Form> out) {
+        const K held = checked_whole(key);
+        publisher<Form>::whole(out, plain(held), std::source_location::current());
+    }
+};
+
+/// The node of `key_port`.
+template <class K>
+struct KeyPort {
+    using Plain = hgraph::TS<plain_key_t<K>>;
+    static constexpr auto name = "hgl.key_port";
+
+    static void eval(hgraph::In<"given", Plain, hgraph::InputValidity::Unchecked> given,
+                     hgraph::Out<hgraph::TS<K>> out) {
+        auto held = whole<Plain>::read(given);
+        if (!held.has_value()) {
+            if (out.valid()) {
+                fn_invalidate(out);
+            }
+            return;
+        }
+        const K key{*std::move(held)};
+        if (!out.valid() || !(out.value().template checked_as<K>() == key)) {
+            out.set(key);
+        }
+    }
+};
+} // namespace keyed_detail
+
+/// MAP-9, TYPE-25.7: the connection, of the form `Form`, of the plain value that
+/// `key` holds: the key that hgraph gives a mapped child.
+template <class Form, class K>
+hgraph::Port<Form> given_key(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<K>>& key) {
+    return hgraph::wire<keyed_detail::GivenKey<K, Form>>(wiring, key);
+}
+
+/// SVC-5, TYPE-25: the connection of the key `K` that the plain value `given`
+/// is. It keeps the value that brought a key, and does not tick for another
+/// value of it.
+template <class K>
+hgraph::Port<hgraph::TS<K>> key_port(hgraph::Wiring& wiring,
+                                     const hgraph::Port<hgraph::TS<plain_key_t<K>>>& given) {
+    return hgraph::wire<keyed_detail::KeyPort<K>>(wiring, given);
+}
+
 // ---- A dictionary's entry (TIME-1, TIME-9, EXPR-7) -------------------------
 //
 // TIME-1: "A child of a collection (TIME-9), an element, a field or an
@@ -1366,8 +1438,8 @@ const E& checked_structure_view(const E& values, std::source_location where) {
 }
 
 /// What a loop over `values` binds in each pass where the whole has no value to
-/// read (TIME-9a.3): each entry of a dictionary, its key and the child itself,
-/// and each element of a list. "A key whose entry is not valid is left out ...
+/// read (TIME-9a.3): each entry of a dictionary, its key, without the key's parts
+/// (TYPE-25.7), and the child itself, and each element of a list. "A key whose entry is not valid is left out ...
 /// A list's position that has no value is counted, and a loop has a pass for it".
 template <class E>
 auto child_entries(const E& values) {
@@ -1380,12 +1452,12 @@ auto child_entries(const E& values) {
         return entries;
     } else {
         using K = typename keyed_form<schema_of<E>>::type::key_type;
-        std::vector<std::pair<K, decltype(keyed_child(values, std::declval<const K&>()))>> entries;
+        std::vector<std::pair<plain_key_t<K>, decltype(keyed_child(values, std::declval<const K&>()))>> entries;
         if (detail::present(values)) {
             for (const auto& [view, entry] : detail::viewed(values).items()) {
                 if (fn_valid(entry)) {
                     const K key = keyed_detail::key_of<K>(view);
-                    entries.emplace_back(key, keyed_child(values, key));
+                    entries.emplace_back(plain(key), keyed_child(values, key));
                 }
             }
         }

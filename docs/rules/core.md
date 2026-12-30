@@ -1637,6 +1637,7 @@ hgraph: partial
 
 - When `keys` is omitted or written as `null`, an inner join uses the intersection, an outer join uses the union, and a left join uses the first split dictionary in callback parameter order. An explicit nonnullable set takes precedence and has no children before it becomes valid.
 - A change of explicit set or split dictionary reconciles membership by key, independent of insertion order (#2061).
+- Where the key goes by parts of a struct (the language's TYPE-25), a child of a join has the value that the first split argument to have the key holds as the child starts, also after a switch of that argument. It keeps it (#3966).
 - Left: the forms the `lowering` entry reports.
 
 ## MAP-6
@@ -2176,9 +2177,10 @@ hgraph: planned
 
 ## COLL-11
 
-hgraph: planned
+hgraph: partial
 
-- Keep the first value of a key in a set and a dictionary, and compare a key by its declared parts (#3966).
+- A set and a dictionary keep the first value of a key and compare a key by its declared parts, in literals, `has`, `remove`, an index and an assignment (#3966). Tests: `demo.selected_keys`, `key_parts_tests.cpp`.
+- Left: `+` and `-` of two collections, and `make_set_` and `make_dict_` called by name, are not tested with such keys.
 
 ## LIFT-1
 

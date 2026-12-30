@@ -3,6 +3,7 @@
 use hgl_analyser::Type;
 use hgl_analyser::hir::{Expr, ExprKind, LocalId};
 use hgl_diagnostics::Location;
+use hgl_lower::types::has_key_parts;
 
 use crate::emit::Emitter;
 use crate::emit::calls::{changes, may_fail};
@@ -277,6 +278,8 @@ impl Emitter<'_> {
         indent: &str,
         write: impl FnOnce(&mut Self, &mut Scope) -> String,
     ) -> Option<String> {
+        // TYPE-25.7: a loop binds the plain value that a key with parts holds.
+        let parts = matches!(ty, Type::Set(key) | Type::Dict { key, .. } if has_key_parts(key));
         let (whole, binding) = match (ty, names) {
             (Type::List { element, .. }, [name]) => {
                 let element = self.written_type(element, at)?;
@@ -288,7 +291,7 @@ impl Emitter<'_> {
             }
             (Type::Set(element), [name]) => {
                 let whole = self.written_type(ty, at)?;
-                let element = self.written_type(element, at)?;
+                let element = self.written_type(&element.without_key_parts(), at)?;
                 (whole, format!("[[maybe_unused]] const {element}& {name}"))
             }
             (Type::Dict { .. }, [key, value]) => (
@@ -308,6 +311,10 @@ impl Emitter<'_> {
             (format!("const {whole} {held} = {items};\n{indent}"), held)
         } else {
             (String::new(), items)
+        };
+        let over = match parts {
+            true => format!("::{}::plain_keys({over})", runtime::NAMESPACE),
+            false => over,
         };
         Some(format!("{setup}for ({binding} : {over})\n{indent}{{"))
     }

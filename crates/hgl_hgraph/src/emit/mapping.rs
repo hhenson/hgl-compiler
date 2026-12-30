@@ -5,6 +5,7 @@
 use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::services::ChildKind;
+use hgl_lower::types::has_key_parts;
 use hgl_lower::wire::{KeyedMap, MapSource, Parent};
 
 use super::Emitter;
@@ -52,6 +53,8 @@ impl Emitter<'_> {
         let mut captures = Vec::new();
         let mut key_parameter = None;
         let mut split = Vec::new();
+        // The split arguments as given, ahead of the copies their children read.
+        let mut originals = Vec::new();
         let mut given = Vec::new();
         // The designations of inputs on both routes follow every other
         // input: each one's port, its parameter and what the call is given.
@@ -105,6 +108,15 @@ impl Emitter<'_> {
             // MAP-9: hgraph gives the key on one endpoint. A key that has
             // parts is taken as an atomic, and given on by its parts.
             if matches!(input.source, MapSource::Key)
+                && let Some(key) = key_of(map).filter(|key| has_key_parts(key))
+            {
+                // TYPE-25.7: the callback has the plain value that the key holds.
+                let Some(held) = self.temporal_schema(key, at) else {
+                    return "0".to_string();
+                };
+                parameter = format!("::hgraph::Port<{held}> {child_name}");
+                read = format!("::hglrt::given_key<{schema}>({WIRING}, {child_name})");
+            } else if matches!(input.source, MapSource::Key)
                 && let Some(whole) = super::keyed::whole_key(self.program, ty)
             {
                 let Some(held) = self.temporal_schema(&whole, at) else {
@@ -148,6 +160,7 @@ impl Emitter<'_> {
                     };
                     if split_source {
                         split.push(input_ports.len());
+                        originals.push(format!("{}.erased()", parent_name(source.position)));
                         // MAP-2, MAP-5, TIME-10: infer keys and bind children
                         // from the same stable dictionary for each split.
                         if split_refs.contains(&position) {
@@ -297,7 +310,17 @@ impl Emitter<'_> {
             } else {
                 "::hglrt::MapKeyJoin::Inner".to_string()
             };
-            format!("::hglrt::joined_map_keys({WIRING}, {name}inputs_, {name}split_, {join})")
+            let keys =
+                format!("::hglrt::joined_map_keys({WIRING}, {name}inputs_, {name}split_, {join})");
+            // TYPE-25: values of one key can differ, and the first split argument
+            // that has the key as its child starts gives the child's.
+            match key_of(map).is_some_and(has_key_parts) {
+                true => format!(
+                    "::hglrt::first_split_keys({WIRING}, {keys}, {{{}}})",
+                    originals.join(", ")
+                ),
+                false => keys,
+            }
         };
         // EXPR-2: keys and join are held at their written positions too.
         parents.sort_by_key(|(arg, _, _)| arg.position);
@@ -397,20 +420,36 @@ impl Emitter<'_> {
     }
 }
 
+/// The key type of the first split dictionary (MAP-4). `None` by position.
+fn split_key(map: &KeyedMap) -> Option<&Type> {
+    map.inputs.iter().find_map(|input| match &input.source {
+        MapSource::Split(Parent { binding, .. }) => match binding.ty.omission_removed() {
+            Type::Dict { key, .. } => Some(&**key),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// The key type of a map (MAP-4): that of `keys`, where given, and otherwise
+/// that of the first split dictionary. `None` by position.
+fn key_of(map: &KeyedMap) -> Option<&Type> {
+    match &map.keys {
+        Some(keys) => match keys.binding.ty.omission_removed() {
+            Type::Set(element) => Some(element),
+            _ => None,
+        },
+        None => split_key(map),
+    }
+}
+
 /// The type of a map of children that each give `::hglrt::services::Nothing`, a
 /// `TS<bool>`: by position, or by the key of a split dictionary (MAP-4).
 fn nothing_of(map: &KeyedMap) -> Type {
     let nothing = Box::new(Type::Scalar(Scalar::Bool));
-    let key = map.inputs.iter().find_map(|input| match &input.source {
-        MapSource::Split(Parent { binding, .. }) => match &binding.ty {
-            Type::Dict { key, .. } => Some(key.clone()),
-            _ => None,
-        },
-        _ => None,
-    });
-    match key {
+    match split_key(map) {
         Some(key) => Type::Dict {
-            key,
+            key: Box::new(key.clone()),
             value: nothing,
         },
         None => Type::List {

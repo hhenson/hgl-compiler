@@ -434,12 +434,25 @@ void write_position(const hgraph::TSOutputView& target, const hgraph::TSInputVie
                     std::optional<i64> index, std::optional<i64>& previous, const hgraph::TSInputView& part,
                     Caller site);
 
+/// What names a part of `S` in a write whose selector is of `Key`: the value it
+/// gives, or the key of a dictionary that goes by its parts (TYPE-25).
+template <class S, class Key>
+struct written_key {
+    using type = schema_value_t<Key>;
+};
+template <class T, class By, class V, class Key>
+struct written_key<hgraph::TSD<keyed<T, By>, V>, Key> {
+    using type = keyed<T, By>;
+};
+template <class S, class Key>
+using written_key_t = typename written_key<S, Key>::type;
+
 /// The saved key is the only state. The value at the old key comes from
 /// this cycle's input, including changes masked by the previous write.
 template <class S, class Key>
 struct IndexedWrite {
     using V = part_schema_t<S>;
-    using K = schema_value_t<Key>;
+    using K = written_key_t<S, Key>;
     using Saved = configured<std::optional<K>>;
     static constexpr auto name = "hgl.indexed_write";
 
@@ -455,7 +468,7 @@ struct IndexedWrite {
                      hgraph::In<"part", V, hgraph::InputValidity::Unchecked> part,
                      hgraph::Scalar<"site", Caller> site, hgraph::State<Saved> saved, hgraph::Out<S> out) {
         auto& previous = saved.modify().held;
-        auto current = whole<Key>::read(key);
+        std::optional<K> current = whole<Key>::read(key);
         if constexpr (list_schema<S>::value) {
             write_position(out.base(), original.base(), current, previous, part.base(), site.value());
         } else {
@@ -502,8 +515,9 @@ struct ActiveWrite {
                      hgraph::In<"prior", Flag, hgraph::InputValidity::Unchecked> prior,
                      hgraph::Scalar<"site", Caller> site, hgraph::Scalar<"next_site", Caller> next_site,
                      hgraph::Out<Flag> out) {
-        auto current = whole<Key>::read(key);
-        auto other = whole<Key>::read(next);
+        using K = written_key_t<S, Key>;
+        std::optional<K> current = whole<Key>::read(key);
+        std::optional<K> other = whole<Key>::read(next);
         if constexpr (list_schema<S>::value) {
             current = write_index(current, original.base().data_view().indexed_child_count(), site.value());
             const auto count = later.base().data_view().indexed_child_count();

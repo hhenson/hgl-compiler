@@ -1,0 +1,79 @@
+module examples.key_parts
+
+abstract struct Instrument { id: str }
+
+struct Share : Instrument {}
+
+struct Option : Instrument { strike: f64 }
+
+const fn ids(a: Instrument, b: Instrument) -> i64 {
+    let found: set<Instrument with key {.id}> = {a, b}
+    return len(found)
+}
+
+const fn kinds(a: Instrument, b: Instrument) -> i64 {
+    let found: set<Instrument with key {type, .id}> = {a, b}
+    return len(found)
+}
+
+const fn booked(a: Option, b: Option) -> dict<Option with key {.id}, i64> {
+    var book: dict<Option with key {.id}, i64> = {a: 1}
+    book[b] = 2
+    return book
+}
+
+const fn strike_in(held: set<Option with key {.id}>) -> f64 {
+    for what in held { return what.strike }
+    return 0.0
+}
+
+const fn members<T>(values: set<T>) -> list<T> {
+    var found: list<T> = []
+    for value in values { append(found, value) }
+    return found
+}
+
+fn latest(what: atomic<Option>) -> set<Option with key {.id}> {
+    when { return {what,} }
+}
+
+fn strike_held(what: atomic<Option>) -> f64 => strike_in(latest(what))
+
+const fn whole(what: Option) -> i64 {
+    # expect-error(type, "key.unstable")
+    let found: set<Option> = {what,}
+    return len(found)
+}
+
+const fn struck(what: Option) -> i64 {
+    # expect-error(type, "key.unstable")
+    let found: set<Option with key {.id, .strike}> = {what,}
+    return len(found)
+}
+
+const fn retyped(held: set<Share with key {.id}>) -> set<Share> {
+    # expect-error(type, "type.mismatch")
+    return held
+}
+
+test key_parts {
+    let share = Share(id: "a")
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    let other = Option(id: "b", strike: 3.0)
+    assert low != high
+    assert ids(share, low) == 1
+    assert kinds(share, low) == 2
+    assert kinds(low, high) == 1
+    assert len(booked(low, high)) == 1
+    for what, count in booked(low, high) {
+        assert what == low
+        assert count == 2
+    }
+    let held: set<Option with key {.id}> = {low, high}
+    let listed: list<Option> = members(held)
+    assert listed == [low]
+    assert eval strike_held(what: [low, high, other, high]) == [1.0, _, 3.0, 2.0]
+}
+
+# eval-run: compiler, 1 test: The specification's module of TYPE-25, whose keys are this target's `hglrt::keyed` (#3966)

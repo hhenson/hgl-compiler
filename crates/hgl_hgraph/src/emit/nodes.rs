@@ -2194,6 +2194,7 @@ fn holds_abstract_in(
         | Type::Nullable(element)
         | Type::Delta(element)
         | Type::Atomic(element)
+        | Type::Keyed(element, _)
         | Type::RollingWindow { value: element, .. } => {
             holds_abstract_in(program, element, seen, expansions)
         }
@@ -2212,11 +2213,13 @@ fn holds_abstract_in(
 /// True where a value of `ty` holds an `f64`: is one, or holds one in a
 /// tuple, a list, a set, a dictionary, an optional, a result, a delta, or
 /// a field of a struct, visiting each applied named type once (NUM-2, TYPE-6).
+/// So is a key with parts taken, whose `==` leaves out what it is not
+/// compared by (TYPE-25.2): two configurations can hold other values of it.
 fn holds_f64(program: &hgl_analyser::Program, ty: &Type) -> bool {
     contains_leaf(program, ty, &mut Vec::new(), |leaf| {
         matches!(
             leaf,
-            Type::Scalar(hgl_analyser::Scalar::F64 | hgl_analyser::Scalar::Any)
+            Type::Scalar(hgl_analyser::Scalar::F64 | hgl_analyser::Scalar::Any) | Type::Keyed(..)
         )
     })
 }
@@ -2239,6 +2242,7 @@ fn contains_leaf(
         | Type::Nullable(element)
         | Type::Delta(element)
         | Type::Atomic(element)
+        | Type::Keyed(element, _)
         | Type::RollingWindow { value: element, .. } => {
             contains_leaf(program, element, seen, matches_leaf)
         }

@@ -1,0 +1,70 @@
+module examples.key_places
+
+struct Option {
+    id: str
+    strike: f64
+}
+
+struct Leg {
+    what: Option?
+    quantity: f64
+}
+
+const fn booked(desk: str, a: Option, b: Option) -> dict<tuple<str, Option with key {.id}>, i64> {
+    var book: dict<tuple<str, Option with key {.id}>, i64> = {(desk, a): 1}
+    book[(desk, b)] = 2
+    return book
+}
+
+const fn options_of<K, V>(book: dict<tuple<str, K>, V>) -> list<K> {
+    var found: list<K> = []
+    for key, value in book { append(found, key[1]) }
+    return found
+}
+
+const fn baskets(a: list<Option>, b: list<Option>) -> i64 {
+    let found: set<list<Option with key {.id}>> = {a, b}
+    return len(found)
+}
+
+const fn legs(a: Leg, b: Leg) -> i64 {
+    let found: set<Leg with key {.what.id}> = {a, b}
+    return len(found)
+}
+
+const fn paired(what: Option) -> i64 {
+    # expect-error(type, "key.unstable")
+    let found: set<tuple<str, Option>> = {("x", what),}
+    return len(found)
+}
+
+const fn by_option(leg: Leg) -> i64 {
+    # expect-error(type, "key.unstable")
+    let found: set<Leg with key {.what}> = {leg,}
+    return len(found)
+}
+
+const fn by_length(leg: Leg) -> i64 {
+    # expect-error(type, "key.form")
+    let found: set<Leg with key {.what.id.length}> = {leg,}
+    return len(found)
+}
+
+test key_places {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    let other = Option(id: "b", strike: 3.0)
+    assert len(booked("x", low, high)) == 1
+    assert len(booked("x", low, other)) == 2
+    for key, count in booked("x", low, high) {
+        assert key == ("x", low)
+        assert count == 2
+    }
+    assert options_of(booked("x", low, high)) == [low]
+    assert baskets([low, other], [high, other]) == 1
+    assert baskets([low, other], [other, low]) == 2
+    let bare = Leg(what: null, quantity: 1.0)
+    assert legs(Leg(what: low, quantity: 1.0), Leg(what: high, quantity: 2.0)) == 1
+    assert legs(Leg(what: low, quantity: 1.0), bare) == 2
+    assert legs(bare, Leg(what: null, quantity: 2.0)) == 1
+}

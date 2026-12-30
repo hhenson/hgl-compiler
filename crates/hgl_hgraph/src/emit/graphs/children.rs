@@ -49,7 +49,11 @@ impl Slot {
             } => {
                 // GEN-21e.2: descend with the same reader as a bracket expression.
                 let (node, _) = match collection.as_ref() {
-                    Type::Dict { key, .. } => emitter.selected_entry(*at, collection, (key, *at)),
+                    // TYPE-25.7: a connection gives the plain value of a key.
+                    Type::Dict { key, .. } => {
+                        let key = key.without_key_parts();
+                        emitter.selected_entry(*at, collection, (&key, *at))
+                    }
                     _ => {
                         let index = Type::Scalar(Scalar::I64);
                         emitter.selected_element(*at, collection, &index, *at)
@@ -199,9 +203,11 @@ impl Printer<'_> {
                 }
                 Follow::Key => {
                     let node = match parent {
-                        Type::Dict { key: named, .. } => {
-                            emitter.selected_entry(at, parent, (&**named, *key_at))
-                        }
+                        Type::Dict { key: named, .. } => emitter.selected_entry(
+                            at,
+                            parent,
+                            (&named.without_key_parts(), *key_at),
+                        ),
                         _ => None,
                     };
                     let Some(node) = node else {

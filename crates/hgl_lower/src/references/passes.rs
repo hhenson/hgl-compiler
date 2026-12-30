@@ -76,17 +76,23 @@ pub(crate) fn pass_count(
     bound: &dyn Fn(&Expr) -> Option<i64>,
     identity: &dyn Fn(&Expr) -> Option<String>,
 ) -> Option<PassCount> {
+    // TYPE-25: values that differ can be one key with parts.
+    let known = |key: &Type| {
+        let parts = crate::types::has_key_parts(key);
+        move |entry: &Expr| if parts { None } else { identity(entry) }
+    };
     match &sequence.kind {
         ExprKind::Range { lower, upper } => range_count(lower, upper, bound),
         // EXPR-9: the checked collection type distinguishes keyed
         // collections from lists, including lists of pairs.
         ExprKind::Sequence(entries) => Some(match &sequence.ty {
-            Type::Set(member) => PassCount::keyed(entries.iter().map(identity), member),
+            Type::Set(member) => PassCount::keyed(entries.iter().map(known(member)), member),
             _ => PassCount::exact(entries.len() as u64),
         }),
         ExprKind::Pairs(entries) => Some(match &sequence.ty {
             Type::Dict { key, .. } => {
-                PassCount::keyed(entries.iter().map(|(key, _)| identity(key)), key)
+                let known = known(key);
+                PassCount::keyed(entries.iter().map(|(key, _)| known(key)), key)
             }
             _ => PassCount::exact(entries.len() as u64),
         }),

@@ -69,6 +69,7 @@ impl Emitter<'_> {
             | Type::Set(inner)
             | Type::Delta(inner)
             | Type::RollingWindow { value: inner, .. }
+            | Type::Keyed(inner, _)
             | Type::Atomic(inner) => self.unprovided(inner),
             Type::Dict { key, value }
             | Type::Result {

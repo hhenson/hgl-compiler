@@ -86,7 +86,7 @@ lowering: done
 hgraph: partial
 
 - Shares one stream across clients with equal keys on an instance. A key may be an id, a struct, a tuple or a growing list, which a client gives as a connection of its parts and the instance takes whole.
-- Sharing by the key's declared parts, without a new tick for changes outside them, remains pending (condition 2, TYPE-25, #3966).
+- Clients share a stream by the key's declared parts. A change of the argument outside them moves no client and gives no tick (condition 2, TYPE-25, #3966).
 
 hgl-rust: partial
 

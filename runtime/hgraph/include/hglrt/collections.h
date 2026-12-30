@@ -23,6 +23,9 @@
 // members in order, from which its hash and its identity as a key are made.
 // A value of an abstract struct holds any struct that inherits from it
 // (TYPE-3); the compiler writes its class over `held_value` and `held_as`.
+//
+// A key that names its parts, `Option with key {.id}` (TYPE-25), is a type of
+// its own, `keyed` (key_parts.h), whose `==` and hash are of those parts.
 #pragma once
 
 #include <hglrt/any.h>
