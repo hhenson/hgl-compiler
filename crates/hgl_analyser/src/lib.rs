@@ -110,6 +110,7 @@ mod cycles;
 mod declared;
 pub mod denied;
 mod documentation;
+mod expected_calls;
 pub mod formatting;
 mod forms;
 mod instance;

@@ -649,9 +649,19 @@ impl Emitter<'_> {
         text.push_str(&format!("{indent}return {value};\n"));
     }
 
-    fn reserve_local(&mut self, scope: &Scope, local: LocalId, indent: &str, text: &mut String) {
+    // TST-16. An optional recording needs its origin even when declared
+    // before the assignment that supplies it.
+    fn local_storage_type(&mut self, scope: &Scope, local: LocalId) -> Option<String> {
         let declared = &scope.body.locals[local];
-        if let Some(ty) = self.written_type(&declared.ty, declared.at) {
+        self.storage_type(&declared.ty, declared.at, |plan| {
+            plan.trace_origin(local, &scope.body.locals)
+                .into_iter()
+                .collect()
+        })
+    }
+
+    fn reserve_local(&mut self, scope: &Scope, local: LocalId, indent: &str, text: &mut String) {
+        if let Some(ty) = self.local_storage_type(scope, local) {
             text.push_str(&format!(
                 "{indent}[[maybe_unused]] {ty} {}{{}};\n",
                 scope.local(local)
@@ -674,7 +684,7 @@ impl Emitter<'_> {
             return;
         }
         let written = self.code_value(scope, value);
-        let Some(ty) = self.written_type(&declared.ty, declared.at) else {
+        let Some(ty) = self.local_storage_type(scope, local) else {
             return;
         };
         let name = scope.local(local);
