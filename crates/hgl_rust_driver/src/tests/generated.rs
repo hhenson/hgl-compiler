@@ -318,7 +318,11 @@ fn a_trailing_loop_after_return_compiles_and_matches_hgraph() {
 fn recorded(file: &Path, directory: &Path) -> (Vec<CaseOutcome>, String) {
     let args = arguments(file, &directory.join("w"));
     let (sources, prepared) = Checked::prepare(&args);
-    let output = transpiled(&prepared.program.unwrap(), &mut Diagnostics::new());
+    let Some(program) = prepared.program else {
+        let _ = print_report(&sources, &prepared.report, None);
+        panic!("could not check {}", file.display());
+    };
+    let output = transpiled(&program, &mut Diagnostics::new());
     let tests: Vec<_> = prepared
         .report
         .cases
@@ -557,7 +561,7 @@ const fn below(outcome: CmpResult) -> bool => outcome == CmpResult.less
 fn less(a: i64, b: i64) -> bool => below(a <=> b)
 fn quotient(x: i64, y: i64) -> f64 => x /{zero: .fail} y
 const fn checked(x: i64, y: i64 = 0) -> f64 => x /{zero: .fail} y
-const fn bad(n: i64 = 1 // 0) -> i64 => n
+const fn bad(n: i64 = 1 // choose<i64>(0)) -> i64 => n
 const fn guarded(value: i64, step: i64 = bad()) -> i64 => value + step
 
 test defaults {

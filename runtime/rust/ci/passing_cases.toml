@@ -1,5 +1,6 @@
 # Add each new core pass in the change that earns it.
 passing = [
+    "conformance.default_closure.reader::an_imported_default_keeps_its_closure",
     "conformance.doc_only_documented.provider::total_fee#example-1",
     "conformance.language.accepted::a_blank_line_of_a_text_block_is_empty",
     "conformance.language.accepted::a_block_comment_ends_at_the_first_closer",
@@ -21,6 +22,8 @@ passing = [
     "conformance.language.accepted::a_float_literal_is_the_nearest_f64",
     "conformance.language.accepted::a_float_literal_may_round_to_zero_or_to_a_subnormal",
     "conformance.language.accepted::a_flush_closing_delimiter_removes_no_indentation",
+    "conformance.language.accepted::a_full_comparison_continues_a_line",
+    "conformance.language.accepted::a_full_comparison_is_one_token",
     "conformance.language.accepted::a_function_parameter_is_called_by_name_and_given_on",
     "conformance.language.accepted::a_function_type_matches_by_position_and_the_names_it_writes",
     "conformance.language.accepted::a_given_option_admits_the_candidate_that_takes_the_integer_as_an_i64",
@@ -154,7 +157,12 @@ passing = [
     "conformance.runtime::retained_value_is_read_without_a_new_tick",
     "conformance.runtime::second_helpers",
     "conformance.runtime::silence_preserves_validity",
+    "conformance.runtime::the_boolean_forms_are_lifted_calls_in_a_graph",
     "conformance.runtime::zero_policies_hold_as_operands_change",
+    "core_conformance.abs_always_less::abs_ignores_an_order_that_always_holds",
+    "core_conformance.abs_never_less::abs_ignores_an_order_that_never_holds",
+    "core_conformance::a_chain_is_lifted_over_its_connections",
+    "core_conformance::a_tolerance_grants_no_ordering_law",
     "core_conformance::abs_drops_the_sign",
     "core_conformance::abs_stands_beside_the_option_abs",
     "core_conformance::all_silent_input_is_empty",
