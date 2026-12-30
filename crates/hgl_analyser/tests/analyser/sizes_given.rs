@@ -830,6 +830,48 @@ fn a_call_written_in_a_size_is_rejected_at_the_size() {
     );
 }
 
+/// GEN-17, UNIT-13, TYPE-10, TYPE-11: a pack-key predicate can select a
+/// constant entry for a list size and for either window extent.
+#[test]
+fn a_size_can_test_for_a_pack_key() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: 2, false: 4}\n",
+        "const fn width<...Ps>(xs: ...Ps) -> i64 {\n",
+        "    let row: list<i64, WIDTHS[FIRST in arg_keys(Ps)]>? = null\n",
+        "    return 0\n}\n",
+        "fn windows<...Ps>(xs: ...Ps) -> rolling_window<i64, WIDTHS[FIRST in arg_keys(Ps)], WIDTHS[FIRST in arg_keys(Ps)]> {\n",
+        "    when { return 1 }\n}\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// UNIT-13, TYPE-5, TYPE-10, TYPE-11: braces with a struct schema write a
+/// construction. Dictionary braces and an operator on a named constant
+/// still give sizes.
+#[test]
+fn a_brace_construction_written_in_a_size_is_rejected_at_the_size() {
+    let checked = module(concat!(
+        "struct Point { x: i64 }\n",
+        "impl const fn add_(p: Point, k: i64) -> i64 => p.x + k\n",
+        "fn listed(xs: list<i64, ({x: 2} + 1)>) {}\n",
+        "fn windowed(w: rolling_window<i64, ({x: 3} + 1), ({x: 1} + 1)>) {}\n",
+        "const POINT: Point = {x: 2}\n",
+        "fn named(xs: list<i64, (POINT + 1)>) {}\n",
+        "fn dictionary(xs: list<i64, ({0: 3}[0])>) {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:25 type/list.size TYPE-10",
+            "m.hgl:5:36 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:5:50 type/rolling_window.size_kind TYPE-11",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// UNIT-13, TYPE-18: a named constant that a call gives is a size, as an
 /// operator on constants and an entry of one are, and the `type(e)` that
 /// says which entry calls nothing.

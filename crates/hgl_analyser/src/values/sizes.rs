@@ -19,19 +19,19 @@ use super::modes::Modes;
 use super::operands::Read;
 use super::typer::absent_type_argument;
 use crate::body::{
-    OwnerId, OwnerRole, Slot, Term, Use,
+    OwnerId, OwnerRole, Slot, Term, Use, WrittenForm,
     terms::{Aggregate, CoreName, Head, Literal, Operand, Primitive, ReadMode, TypeConstructor},
     walk,
 };
 use crate::values::tables::BranchTables;
 use crate::values::written::OperandUses;
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{Typer, inference::mentions};
 use crate::constant::Fault as ConstantFault;
 use crate::declared::substitute_within;
-use crate::hir::ValueCategory;
+use crate::hir::{Expr, ExprKind, ValueCategory};
 use crate::program::Program;
 use crate::type_facts::symbolic;
 use crate::type_parts::too_large;
@@ -275,7 +275,7 @@ impl<'a> Typer<'a> {
         };
         let count = Type::Scalar(Scalar::I64);
         let Some(ResolvedSize::Evaluated(ty)) =
-            self.resolve_size_expression(size, Some(&count), in_header)
+            self.resolve_size_expression(size, Some(&count), in_header, codes::LIST_SIZE)
         else {
             return;
         };
@@ -298,10 +298,11 @@ impl<'a> Typer<'a> {
         // A missing maximum leaves a written minimum to be judged by itself.
         let max_node = sizes.next().flatten();
         let min_node = sizes.next().flatten();
-        let max_resolved =
-            max_node.and_then(|max| self.resolve_size_expression(max, None, in_header));
-        let min_resolved =
-            min_node.and_then(|min| self.resolve_size_expression(min, None, in_header));
+        let mut resolve = |size| {
+            self.resolve_size_expression(size, None, in_header, codes::ROLLING_WINDOW_SIZE_KIND)
+        };
+        let max_resolved = max_node.and_then(&mut resolve);
+        let min_resolved = min_node.and_then(resolve);
 
         let check_kind = |this: &mut Self,
                           size_node: Written<'_>,
@@ -384,6 +385,7 @@ impl<'a> Typer<'a> {
         size: Written<'_>,
         expected: Option<&Type>,
         in_header: bool,
+        code: &'static str,
     ) -> Option<ResolvedSize> {
         // TYPE-7, TYPE-10, TYPE-11: a bare implied member has no receiver,
         // and a bracket literal has no independent collection type.
@@ -406,16 +408,16 @@ impl<'a> Typer<'a> {
         if size.null() || (contextual && size.used.at == size.body().term_site(size.used.term)) {
             return None;
         }
-        match self.typed_value(size, expected) {
+        let braces = size_brace_sites(size);
+        let constant = match self.typed_value(size, expected) {
             Err(ConstantFault::Reported) => return None,
-            Ok(read) => {
-                if !read.defers_to_expected_operator(expected)
-                    && let Some(ty) = read.ty()
-                {
-                    return Some(ResolvedSize::Constant(ty.clone()));
-                }
-            }
-            Err(_) => {}
+            Ok(read) if !read.defers_to_expected_operator(expected) => read.ty().cloned(),
+            _ => None,
+        };
+        if braces.is_empty()
+            && let Some(ty) = &constant
+        {
+            return Some(ResolvedSize::Constant(ty.clone()));
         }
         let evaluate = |this: &mut Self, place: Option<&Type>| {
             let mark = this.mark();
@@ -451,17 +453,13 @@ impl<'a> Typer<'a> {
             self.take_back(mark, false);
             return None;
         }
-        // A type annotation is no runtime read: the connection is taken
-        // back either way. Its type still tells TYPE-11 the kind of a
-        // size the constant reader could not value.
-        if is_connection {
-            let clean = self.take_back(mark, false);
-            return clean.then_some(ResolvedSize::Connection(expr.ty));
-        }
         // If expecting a specific count type rejected an expression that has a
         // clean non-count candidate (such as Core's `date + tenor -> date`),
         // re-evaluate without expectation so TYPE-10 can report the wrong kind.
-        if self.results.diagnostics.len() > mark.results.diagnostics && expected.is_some() {
+        if !is_connection
+            && self.results.diagnostics.len() > mark.results.diagnostics
+            && expected.is_some()
+        {
             self.take_back(mark, false);
             let fallback = evaluate(self, None);
             if fallback.2 || fallback.3 {
@@ -471,15 +469,46 @@ impl<'a> Typer<'a> {
             mark = fallback.0;
             expr = fallback.1;
         }
-        let clean = self.results.diagnostics.len() == mark.results.diagnostics;
-        self.selection.restore_unsettled(mark.selection);
-        self.restore_type_queries(mark.type_queries);
-        self.results.discard_size_read(&mark.results);
-        self.restore_read(&mut mark, false);
+        // Take back a connection read. Its type still tells TYPE-11
+        // the kind of the size.
+        let clean = if is_connection {
+            self.take_back(mark, false)
+        } else {
+            let clean = self.results.diagnostics.len() == mark.results.diagnostics;
+            self.selection.restore_unsettled(mark.selection);
+            self.restore_type_queries(mark.type_queries);
+            self.results.discard_size_read(&mark.results);
+            self.restore_read(&mut mark, false);
+            clean
+        };
         if !clean {
             return None;
         }
-        Some(ResolvedSize::Evaluated(expr.ty))
+        if constructs_in_size(&expr, &braces) {
+            let (rule, kind) = if code == codes::LIST_SIZE {
+                ("TYPE-10", "a list's size is a compile-time count")
+            } else {
+                (
+                    "TYPE-11",
+                    "a window's size is a compile-time tick count or duration",
+                )
+            };
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                code,
+                size.at(),
+                format!("{kind}, and this has a construction in it"),
+                rule,
+            ));
+            return None;
+        }
+        Some(if let Some(ty) = constant {
+            ResolvedSize::Constant(ty)
+        } else if is_connection {
+            ResolvedSize::Connection(expr.ty)
+        } else {
+            ResolvedSize::Evaluated(expr.ty)
+        })
     }
 
     /// TYPE-10 and TIME-2: an annotation in a graph cannot take a
@@ -527,7 +556,9 @@ impl<'a> Typer<'a> {
             if category == ValueCategory::Unsettled {
                 self.results.defer_list_size();
             }
-            if category == ValueCategory::Connection {
+            if category == ValueCategory::Connection
+                && !constructs_in_size(&value, &size_brace_sites(size))
+            {
                 self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::LIST_SIZE,
@@ -540,6 +571,32 @@ impl<'a> Typer<'a> {
         }
         false
     }
+}
+
+/// UNIT-13: keyed braces in the evaluated part of a size may stand for
+/// struct constructions or dictionaries (TYPE-5).
+fn size_brace_sites(size: Written<'_>) -> HashSet<Location> {
+    let body = size.body();
+    let file = size.at().file;
+    crate::read::evaluated_size_terms(body, size.used)
+        .filter_map(|term| {
+            let origin = body.origin(body.term_site(term));
+            (origin.form == WrittenForm::Keyed).then_some(Location::new(file, origin.span))
+        })
+        .collect()
+}
+
+/// UNIT-13: match resolved constructions to evaluated braces written in
+/// the size. The typed expression also holds operands supplied by defaults.
+fn constructs_in_size(expr: &Expr, braces: &HashSet<Location>) -> bool {
+    if braces.is_empty() {
+        return false;
+    }
+    let mut found = false;
+    expr.walk(&mut |part| {
+        found |= matches!(part.kind, ExprKind::Construct { .. }) && braces.contains(&part.at);
+    });
+    found
 }
 
 /// How deep the fields of the structs a type applies are followed. A
