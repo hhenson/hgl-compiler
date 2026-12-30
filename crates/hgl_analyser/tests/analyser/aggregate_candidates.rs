@@ -1230,3 +1230,198 @@ const fn calls(n: i64) {
         .collect();
     assert_eq!(labels, ["label(tuple<f64, f64>)"; 3]);
 }
+
+/// GEN-5l, GEN-5d, TYPE-16, ERR-2 (#4502): the delta of a nullable result
+/// widens a tag, and its payload is compared under the delta too.
+#[test]
+fn a_nullable_delta_widens_a_tagged_value() {
+    let checked = module(
+        r#"abstract struct Base { count: i64 }
+abstract struct Near : Base {}
+struct Leaf : Near {}
+
+operator passed<T>(item: T) -> str
+impl const fn passed<V>(item: result<V, error>) -> str => "exact"
+impl const fn passed(item: delta<result<i64, error>?>) -> str => "delta"
+
+operator failed<T>(item: T) -> str
+impl const fn failed<V>(item: result<str, V>) -> str => "exact"
+impl const fn failed(item: delta<result<str, i64>?>) -> str => "delta"
+
+operator only<T>(item: T) -> str
+impl const fn only(item: delta<result<i64, error>?>) -> str => "delta"
+
+operator inner<T>(item: T) -> str
+impl const fn inner(item: delta<result<str, i64?>?>) -> str => "nullable"
+impl const fn inner(item: delta<result<str, i64>?>) -> str => "exact"
+
+operator parent<T>(item: T) -> str
+impl const fn parent(item: delta<result<Base, error>?>) -> str => "base"
+impl const fn parent(item: delta<result<Near, error>?>) -> str => "near"
+
+const fn calls(held: result<i64, error>) {
+    let a = passed(ok(1))
+    let b = failed(err(1))
+    let c = passed({ ok(1) })
+    let d = passed(held)
+    let e = only(ok(1))
+    let f = inner(err(1))
+    let g = parent(ok(Leaf(count: 1)))
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        [
+            "passed(result<V, error>)",
+            "failed(result<str, V>)",
+            "passed(result<V, error>)",
+            "passed(result<V, error>)",
+            "only(delta<result<i64, error>?>)",
+            "inner(delta<result<str, i64>?>)",
+            "parent(delta<result<Near, error>?>)",
+        ]
+    );
+}
+
+/// CTRL-10, GEN-5l, GEN-41, ERR-2 (#4502): a block and an `if` pass their
+/// place to a tag, whose payload is compared as that of a direct one is.
+#[test]
+fn tagged_payloads_are_compared_through_value_tails() {
+    let checked = module(
+        r#"enum Side { buy, sell }
+abstract struct Base { count: i64 }
+abstract struct Near : Base {}
+struct Leaf : Near {}
+
+operator failed<T, U>(item: T, other: U) -> str
+impl const fn failed<S>(item: result<S, i64>, other: S) -> str => "exact"
+impl const fn failed(item: result<str, i64?>, other: str) -> str => "nullable"
+
+operator passed<T, U>(item: T, other: U) -> str
+impl const fn passed<S>(item: result<i64, S>, other: S) -> str => "exact"
+impl const fn passed(item: result<i64?, str>, other: str) -> str => "nullable"
+
+operator shade<T>(item: T) -> str
+impl const fn shade(item: result<str, Side?>) -> str => "nullable"
+impl const fn shade(item: result<str, Side>) -> str => "exact"
+
+operator parent<T>(item: T) -> str
+impl const fn parent(item: result<Base, error>) -> str => "base"
+impl const fn parent(item: result<Near, error>) -> str => "near"
+
+const fn failures(c: bool) {
+    let a = failed(err(1), "a")
+    let b = failed({ err(1) }, "a")
+    let d = failed(if c { err(1) } else { err(2) }, "a")
+    let e = failed(if true { err(1) } else { err(2) }, "a")
+    let f = failed({ if c { err(1) } else { ok("b") } }, "a")
+}
+const fn successes(c: bool) {
+    let a = passed(ok(1), "a")
+    let b = passed({ ok(1) }, "a")
+    let d = passed(if c { ok(1) } else { ok(2) }, "a")
+    let e = passed(if c { ok(1) } else { err("b") }, "a")
+}
+const fn members(c: bool) {
+    let a = shade(err(.buy))
+    let b = shade({ err(.buy) })
+    let d = shade(if c { err(.buy) } else { err(.sell) })
+}
+const fn parents(c: bool) {
+    let a = parent({ ok(Leaf(count: 1)) })
+    let b = parent(if c { ok(Leaf(count: 1)) } else { ok(Leaf(count: 2)) })
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "failures"),
+        ["failed(result<S, i64>, S)"; 5]
+    );
+    assert_eq!(
+        selected(&checked, "successes"),
+        ["passed(result<i64, S>, S)"; 4]
+    );
+    assert_eq!(
+        selected(&checked, "members"),
+        ["shade(result<str, Side>)"; 3]
+    );
+    assert_eq!(
+        selected(&checked, "parents"),
+        ["parent(result<Near, error>)"; 2]
+    );
+}
+
+/// GEN-41, GEN-5e, ERR-2 (#4502): a tag in a list, a set or a dictionary
+/// supplies its payload to R6, whichever entry holds it. The nearer parent
+/// wins, and a better match at the other parameter makes the call ambiguous.
+#[test]
+fn tagged_entries_supply_the_nearer_parent() {
+    let leaf = "Leaf(count: 1)";
+    for (tag, other) in [("ok", "err"), ("err", "ok")] {
+        let result = |parent: &str| match tag {
+            "ok" => format!("result<{parent}, str>"),
+            _ => format!("result<str, {parent}>"),
+        };
+        for (before, calls) in [
+            (
+                "list<",
+                [
+                    format!("[{tag}({leaf})]"),
+                    format!("[{other}(\"no\"), {tag}({leaf})]"),
+                ],
+            ),
+            (
+                "set<",
+                [
+                    format!("{{{tag}({leaf}),}}"),
+                    format!("{{{other}(\"no\"), {tag}({leaf})}}"),
+                ],
+            ),
+            (
+                "dict<str, ",
+                [
+                    format!("{{\"a\": {tag}({leaf})}}"),
+                    format!("{{\"a\": {other}(\"no\"), \"b\": {tag}({leaf})}}"),
+                ],
+            ),
+        ] {
+            let base = format!("{before}{}>", result("Base"));
+            let near = format!("{before}{}>", result("Near"));
+            for call in calls {
+                let source = format!(
+                    r#"abstract struct Base {{ count: i64 }}
+abstract struct Near : Base {{}}
+struct Leaf : Near {{}}
+
+operator nearer<A>(items: A) -> str
+impl const fn nearer(items: {base}) -> str => "base"
+impl const fn nearer(items: {near}) -> str => "near"
+
+operator crossed<A, B>(items: A, tag: B) -> str
+impl const fn crossed(items: {base}, tag: i64) -> str => "base"
+impl const fn crossed<U>(items: {near}, tag: U) -> str => "near"
+
+const fn control() -> str => nearer({call})
+"#
+                );
+                let checked = module(&source);
+                assert!(!checked.rejected, "{source}\n{}", checked.report);
+                assert_eq!(
+                    selected(&checked, "control"),
+                    [format!("nearer({near})")],
+                    "{source}"
+                );
+                let source = format!("{source}const fn call() -> str => crossed({call}, 0)\n");
+                let checked = module(&source);
+                assert_eq!(checked.findings.len(), 1, "{source}\n{}", checked.report);
+                assert_eq!(
+                    checked.findings[0].code, "operator/operator.ambiguous",
+                    "{source}"
+                );
+            }
+        }
+    }
+}

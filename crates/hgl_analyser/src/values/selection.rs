@@ -21,6 +21,8 @@ use crate::types::{
     Type,
 };
 
+use super::shared_packs::dictionary_entries;
+
 /// A value candidate of an operator: the positions of its module and of
 /// its declaration there, and its signature.
 pub(super) type Candidate<'a> = (usize, usize, &'a Signature);
@@ -500,10 +502,16 @@ fn supplied_as<'a>(mut supplied: &'a Type, shape: &Type) -> Option<&'a Type> {
     Some(supplied)
 }
 
-/// The original argument at a parameter or a written aggregate's entry.
+/// The original argument at a parameter, or what a written aggregate gives
+/// at one part of its type: each of its entries there.
+pub(super) struct Supplied<'a>(Vec<Witness<'a>>);
+
+/// One value that a call supplies. Its type is `None` where nothing tells it:
+/// a written `ok(...)` or `err(...)` has none before its place gives it one,
+/// and so has a collection or a block of them (ERR-2).
 #[derive(Clone, Copy)]
-pub(super) struct Supplied<'a> {
-    ty: &'a Type,
+struct Witness<'a> {
+    ty: Option<&'a Type>,
     value: Option<&'a Expr>,
 }
 
@@ -511,6 +519,22 @@ impl<'a> Supplied<'a> {
     /// GEN-41: a written null or empty collection supplies no struct to
     /// widen, even when the call gives the literal a complete type.
     pub(super) fn of(ty: &'a Type, value: &'a Expr) -> Option<Self> {
+        Some(Self(vec![Witness::of(Some(ty), value)?]))
+    }
+
+    /// The type and any original expression at a component of the
+    /// supplied value. A collection needs an entry to witness a widening.
+    fn part(&self, shape: &Type, index: usize) -> Option<Self> {
+        let mut parts = Vec::new();
+        for witness in &self.0 {
+            witness.part(shape, index, &mut parts);
+        }
+        (!parts.is_empty()).then_some(Self(parts))
+    }
+}
+
+impl<'a> Witness<'a> {
+    fn of(ty: Option<&'a Type>, value: &'a Expr) -> Option<Self> {
         match &value.kind {
             ExprKind::Literal(Value::Null) => return None,
             ExprKind::Sequence(entries) if entries.is_empty() => return None,
@@ -523,30 +547,68 @@ impl<'a> Supplied<'a> {
         })
     }
 
-    /// The type and any original expression at a component of the
-    /// supplied value. A collection needs an entry to witness a widening.
-    fn part(self, shape: &Type, index: usize) -> Option<Self> {
-        // ERR-2, GEN-41: a written tag supplies a value on just one side.
-        // The payload can have a known struct before the result has a type.
-        if let (Type::Result { .. }, Some(ExprKind::Tagged { success, payload })) =
-            (shape, self.value.map(|value| &value.kind))
-        {
-            let side = usize::from(!*success);
-            return (index == side)
-                .then(|| Self::of(&payload.ty, payload))
-                .flatten();
-        }
-        let ty = type_part(supplied_as(self.ty, shape)?, index)?;
-        match self.value.map(|value| &value.kind) {
-            Some(ExprKind::Tuple(entries)) => Self::of(ty, entries.get(index)?),
-            Some(ExprKind::Sequence(entries)) => {
-                entries.iter().find_map(|entry| Self::of(ty, entry))
+    /// Adds what this value supplies at the component `index` of `shape`.
+    fn part(self, shape: &Type, index: usize, parts: &mut Vec<Self>) {
+        let ty = self
+            .ty
+            .and_then(|ty| type_part(supplied_as(ty, shape)?, index))
+            .filter(|ty| !matches!(ty, Type::Unknown));
+        let written = self.value.map(|value| (value, &value.kind));
+        let entries: Vec<&'a Expr> = match (shape, written) {
+            // ERR-2, GEN-41: a written tag supplies a value on just one side.
+            // The payload can have a known struct before the result has a type.
+            (Type::Result { .. }, Some((_, ExprKind::Tagged { success, payload }))) => {
+                if index == usize::from(!*success) {
+                    parts.extend(Self::of(Some(&payload.ty), payload));
+                }
+                return;
             }
-            Some(ExprKind::Pairs(entries)) => entries
-                .iter()
-                .find_map(|(key, value)| Self::of(ty, if index == 0 { key } else { value })),
-            _ => Some(Self { ty, value: None }),
-        }
+            (Type::Tuple(_), Some((_, ExprKind::Tuple(entries)))) => {
+                entries.get(index).into_iter().collect()
+            }
+            (Type::List { .. } | Type::Set(_), Some((_, ExprKind::Sequence(entries)))) => {
+                entries.iter().collect()
+            }
+            // EXPR-9: with no type yet, a dictionary can be a sequence of pairs.
+            (Type::Dict { .. }, Some((value, kind)))
+                if matches!(kind, ExprKind::Pairs(_))
+                    || ty.is_none() && matches!(kind, ExprKind::Sequence(_)) =>
+            {
+                dictionary_entries(value)
+                    .map(|(key, value)| if index == 0 { key } else { value })
+                    .collect()
+            }
+            // TYPE-16: a value written where a nullable's delta is expected
+            // is read as what is under the delta.
+            (Type::Delta(_), Some((value, _))) if ty.is_none() => vec![value],
+            // CTRL-10: a block and an `if` supply the values they come to.
+            (_, Some((_, kind)))
+                if ty.is_none()
+                    && let Some(values) = kind.branch_values() =>
+            {
+                for branch in values {
+                    if let Some(branch) = Self::of(None, branch) {
+                        branch.part(shape, index, parts);
+                    }
+                }
+                return;
+            }
+            _ => {
+                parts.extend(ty.map(|ty| Self {
+                    ty: Some(ty),
+                    value: None,
+                }));
+                return;
+            }
+        };
+        // One entry stands for the type they share. The others tell only what
+        // is under a tag, which the type of the whole does not: in
+        // `[err(e), ok(leaf)]` the second alone supplies a success.
+        let mut entries = entries
+            .into_iter()
+            .filter_map(|entry| Self::of(None, entry));
+        parts.extend(entries.next().map(|first| Self { ty, ..first }));
+        parts.extend(entries);
     }
 }
 
@@ -557,7 +619,7 @@ fn parent_specificity(
     parent_order: &ParentOrder<'_>,
     left: RankingType<'_>,
     right: RankingType<'_>,
-    supplied: Option<Supplied<'_>>,
+    supplied: Option<&Supplied<'_>>,
 ) -> Option<Specific> {
     let is_struct = |ty: &Type| {
         matches!(
@@ -581,12 +643,11 @@ fn parent_specificity(
         (left_type, right_type) if is_struct(left_type) && is_struct(right_type) => (left, right),
         _ => return None,
     };
-    let left_taken = left.taken?;
-    let inherited = parent_order(
-        supplied_as(supplied?.ty, left_taken)?,
-        left_taken,
-        right.taken?,
-    )?;
+    let (left_taken, right_taken) = (left.taken?, right.taken?);
+    let inherited = supplied?.0.iter().find_map(|witness| {
+        let supplied = supplied_as(witness.ty?, left_taken)?;
+        parent_order(supplied, left_taken, right_taken)
+    })?;
     Some(match (mentions_any(left.ty), mentions_any(right.ty)) {
         (false, true) => Specific::More,
         (true, false) => Specific::Less,
@@ -624,7 +685,7 @@ fn specificity(
     right: RankingType<'_>,
     occurrences: &Occurrences,
     parent_order: &ParentOrder<'_>,
-    supplied: Option<Supplied<'_>>,
+    supplied: Option<&Supplied<'_>>,
 ) -> Specific {
     let all = |pairs: &mut dyn Iterator<Item = Specific>| pairs.fold(Specific::Same, Specific::and);
     let supplied_part = |index| {
@@ -641,7 +702,7 @@ fn specificity(
             right.child(r, index),
             occurrences,
             parent_order,
-            supplied_part(index),
+            supplied_part(index).as_ref(),
         )
     };
     // GEN-12a.4, GEN-12b.2: unequal fixed values tie in specificity,
@@ -759,7 +820,8 @@ fn specificity(
                     .zip(right.tuple_children(right_elements))
                     .enumerate()
                     .map(|(index, (left, right))| {
-                        specificity(left, right, occurrences, parent_order, supplied_part(index))
+                        let supplied = supplied_part(index);
+                        specificity(left, right, occurrences, parent_order, supplied.as_ref())
                     })),
             }
         }
@@ -1182,7 +1244,7 @@ pub(super) fn outranks<'a>(
                 },
                 &occurrences,
                 parent_order,
-                supplied(better_index, worse_index),
+                supplied(better_index, worse_index).as_ref(),
             ))
         })
         .fold(Specific::Same, Specific::and);
