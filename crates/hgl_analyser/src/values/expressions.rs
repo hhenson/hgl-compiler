@@ -65,9 +65,10 @@ impl ExpressionFit {
             {
                 None
             }
-            Self::InputPattern | Self::ListParameter | Self::LiftedParameter => {
-                fitted_input_pattern(supplied, expected)
-            }
+            Self::InputPattern
+            | Self::OperatorInput(_)
+            | Self::ListParameter
+            | Self::LiftedParameter => fitted_input_pattern(supplied, expected),
         }
     }
 }
@@ -1499,7 +1500,7 @@ impl<'a> Typer<'a> {
             // The base of a child, and an endpoint that is named, keep the
             // types of their parts, which are endpoints themselves.
             if self.modes.naming() == Some(at) || self.continues_chain(node.view(), &ty) {
-                hook_payload_type(&ty)
+                hook_payload_type(super::held::omission_removed(self.env.program, &ty))
             } else {
                 held_type(self.env.program, self.omission_removed(&ty))
             }
@@ -1843,7 +1844,42 @@ impl<'a> Typer<'a> {
             return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
         }
         let pattern_type = fit.input_type(&value, expected);
-        self.fit(value, pattern_type.as_ref().unwrap_or(expected), place)
+        self.with_input_fit_report(fit, |typer| {
+            typer.fit(value, pattern_type.as_ref().unwrap_or(expected), place)
+        })
+    }
+
+    /// GEN-2b: label errors from the fit operation itself. Reading the
+    /// expression takes place before this boundary.
+    pub(super) fn with_input_fit_report<R>(
+        &mut self,
+        fit: ExpressionFit,
+        read: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let from = self.results.diagnostics.len();
+        let value = read(self);
+        if let ExpressionFit::OperatorInput(at) = fit
+            && self.results.diagnostics.len() != from
+        {
+            let reports = self.results.diagnostics.as_slice()[from..].to_vec();
+            self.results.drop_diagnostics(from);
+            for report in reports {
+                let report = if report.code.as_str() == codes::TYPE_MISMATCH {
+                    error(
+                        Category::Operator,
+                        codes::OPERATOR_NO_CANDIDATE,
+                        at,
+                        "no candidate fits the written operator input type".to_string(),
+                        "GEN-5",
+                    )
+                    .with_related(report.primary, report.message)
+                } else {
+                    report
+                };
+                self.results.diagnostics.emit(report);
+            }
+        }
+        value
     }
 
     /// EXPR-9, EXPR-17: how many entries the dictionary literal `node`
@@ -2095,7 +2131,9 @@ impl<'a> Typer<'a> {
                 size: Some(size), ..
             } = expected
             {
-                self.check_count(node.at(), elements.len(), (size, expected));
+                self.with_input_fit_report(fit, |typer| {
+                    typer.check_count(node.at(), elements.len(), (size, expected));
+                });
             }
             // GEN-7: a list keeps its `null` for the instance too.
             if let Type::List { size, .. } = expected
@@ -2592,7 +2630,10 @@ impl<'a> Typer<'a> {
         }
         let ty = self.written_type_at(node.owner, node.used)?.into_owned();
         let properties = match &ty {
-            Type::Delta(of) => self.env.program.delta_properties(of),
+            Type::Delta(of) => {
+                self.defer_optional_delta(of, Some((node.owner, node.used)), node.at());
+                self.env.program.delta_properties(of)
+            }
             _ => None,
         };
         let Some(properties) = properties else {

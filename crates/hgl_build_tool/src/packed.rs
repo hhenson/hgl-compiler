@@ -169,10 +169,20 @@ fn run_job(
     let mut command = match job {
         Job::Harness(mode) => {
             let harness = standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
-            let (jobs, threads) = if mode == "--remaining-documents" {
-                (1, 1)
-            } else if mode.starts_with("--remaining-") {
-                (jobs, jobs.min(3))
+            let (jobs, threads) = if mode.starts_with("--remaining-") {
+                let threads_var = if mode == "--remaining-documents" {
+                    "HGL_SDK_DOCUMENT_THREADS"
+                } else {
+                    "HGL_SDK_CASE_THREADS"
+                };
+                let threads = env::var(threads_var)?
+                    .parse::<std::num::NonZeroUsize>()?
+                    .get()
+                    .min(jobs);
+                let native_jobs = env::var("HGL_SDK_NATIVE_JOBS")?
+                    .parse::<std::num::NonZeroUsize>()?
+                    .get();
+                (jobs.min(threads.saturating_mul(native_jobs)), threads)
             } else if mode == "--integration" {
                 (jobs, 1)
             } else if cfg!(target_os = "macos") {

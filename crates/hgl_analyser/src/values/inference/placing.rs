@@ -17,10 +17,10 @@ use crate::types::{
 };
 use crate::values::dependent_packs::PackTypes;
 use crate::values::fit::{NullReturns, display_sized_type, not_null, placed, whole};
-use crate::values::held::{publications, takes_ticks, trace_input_type};
+use crate::values::held::{input_marks_omission, publications, settled_input_type, takes_ticks};
 use crate::values::operands::{SourceOperands, takes_its_type, written_null};
 use crate::values::shared_packs::{PartialGiven, forwards_caller_pack};
-use crate::values::slots::{Assigned, Slot, Takes, marks_omission, takes_any_size};
+use crate::values::slots::{Assigned, Slot, Takes, takes_any_size};
 use crate::values::unification::{has_tuple_equation, tuple_pack_bindings};
 use crate::values::{SourceUse, Typer};
 use crate::{codes, error};
@@ -230,8 +230,11 @@ impl<'a> Typer<'a> {
         let written_here = places
             .written_pack
             .is_some_and(|(written, _)| declared.type_pack == Some(written));
-        let any_size =
-            declared.any_size || written_here && written_type.as_ref().is_some_and(takes_any_size);
+        // FN-17: a callback's declared inputs supply leading pack types.
+        // Keep their unsized list admission in value and const parameters.
+        let any_size = declared.any_size
+            || (written_here || declared.listed || declared.constant)
+                && written_type.as_ref().is_some_and(takes_any_size);
         let slot = Slot {
             ty,
             any_size,
@@ -428,6 +431,7 @@ impl<'a> Typer<'a> {
         let Assigned {
             pack, value: node, ..
         } = &placing.assigned[position];
+        let program = self.env.program;
         let mut resolved_type = |ty| {
             let ty = placing
                 .pack_types
@@ -466,13 +470,10 @@ impl<'a> Typer<'a> {
         // UNIT-8, TYPE-9, TST-5: substitute the parameter type first to
         // distinguish ordinary null from omission. A reflected window's
         // trace cell then has only the arrival type (GEN-17b).
-        if may_omit
-            && whole(&ty)
-            && (marks_omission(&ty) || ty.trace_payload().as_ref().is_some_and(marks_omission))
-        {
+        if may_omit && whole(&ty) && input_marks_omission(program, &ty) {
             return None;
         }
-        let ty = if form_trace { trace_input_type(ty) } else { ty };
+        let ty = settled_input_type(program, ty, form_trace);
         // ERR-2, GEN-10: retain the selected payload even if a
         // missing pack prevents projecting the complete result.
         if placing.generic_body
@@ -631,13 +632,6 @@ impl<'a> Typer<'a> {
             pack: None,
             value,
         };
-        // GEN-7l: a retained input will bypass argument() below.
-        if let Some(value) = &value
-            && !unfitted
-            && forwarded.is_none()
-        {
-            self.check_constant_input(node, value, slot, takes);
-        }
         match value {
             Some(value) if forwarded.is_some() => {
                 given(self.fit_argument(value, slot, traced, takes))

@@ -39,12 +39,15 @@ fn a_struct_holds_a_dictionary_and_a_set_in_their_own_forms() {
 
 /// FN-1, #2834: a struct is its node's configuration as hgraph's bundle, but
 /// one that holds a result at any depth is wrapped: hgraph has no hash of it.
+/// With an error in the result, it is compared by identity (ERR-4).
 #[test]
 fn a_struct_that_holds_a_result_is_a_wrapped_configuration() {
     let emitted = emit(&[(
         "m.hgl",
         concat!(
             "module m\n",
+            "struct Code { rows: dict<str, result<i64, str>>\n    n: i64 }\n",
+            "fn code(x: i64, const d: Code) -> i64 { when { return x + d.n } }\n",
             "struct Plain { rows: dict<str, i64>\n    n: i64 }\n",
             "struct Rows { rows: dict<str, result<i64, error>>\n    n: i64 }\n",
             "struct Deep { rows: list<Rows>\n    n: i64 }\n",
@@ -62,8 +65,9 @@ fn a_struct_that_holds_a_result_is_a_wrapped_configuration() {
         .collect();
     for written in [
         "::hgraph::Scalar<\"a\", ::hgl::",
-        "::hgraph::Scalar<\"b\", ::hglrt::configured<::hgl::",
-        "::hgraph::Scalar<\"c\", ::hglrt::configured<::hgl::",
+        "::hgraph::Scalar<\"b\", ::hglrt::identified<::hgl::",
+        "::hgraph::Scalar<\"c\", ::hglrt::identified<::hgl::",
+        "::hgraph::Scalar<\"d\", ::hglrt::configured<::hgl::",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }

@@ -221,13 +221,13 @@ name = "sdk-remaining"
 on = ["train"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && ./run-linux-sdk-suite remaining"
 platforms = ["linux"]
-env = { HGL_AI_RETRY_PROGRAMS = "1" }
+env = { HGL_AI_RETRY_PROGRAMS = "1", HGL_SDK_CASE_THREADS = "3", HGL_SDK_DOCUMENT_THREADS = "1", HGL_SDK_NATIVE_JOBS = "8" }
 cargo_group = "sdk"
 parallel_safe = true
-# The measured configuration uses three native jobs. Document cases use only one.
+# Budget for the three case slots with up to eight native jobs each.
 memory_per_job_mib = 1280
-job_budget_mib = 3840
-memcap_gb = 40
+job_budget_mib = 30720
+memcap_gb = 36
 time = "90m"
 parser = "cargo"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
