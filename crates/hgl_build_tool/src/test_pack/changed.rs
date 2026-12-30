@@ -30,6 +30,7 @@ enum Plan {
     Compared {
         cases: Vec<(usize, String)>,
         deferred_harnesses: Vec<String>,
+        unexamined_harnesses: usize,
     },
 }
 
@@ -234,12 +235,13 @@ fn pack_cases_for_diff(
     let discovery_end = start + DISCOVERY_BUDGET;
     let mut plan = Vec::new();
     let mut deferred_harnesses = Vec::new();
+    let mut unexamined_harnesses = 0;
     for (index, program) in pack.programs.iter().enumerate() {
         if files.is_empty() || program.kind == "doc" || !program.crate_dir.starts_with("crates") {
             continue;
         }
         if Instant::now() >= discovery_end {
-            deferred_harnesses.push(program.id());
+            unexamined_harnesses += 1;
             continue;
         }
         // A source path in a compiled descriptor must contain the file name.
@@ -271,6 +273,7 @@ fn pack_cases_for_diff(
     Plan::Compared {
         cases: plan,
         deferred_harnesses,
+        unexamined_harnesses,
     }
     .write(tree)
 }
@@ -289,12 +292,18 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
         Plan::Compared {
             cases,
             deferred_harnesses,
+            unexamined_harnesses,
         } => {
             for harness in &deferred_harnesses {
                 println!("{harness}: its tests were not listed before the discovery deadline");
             }
+            if unexamined_harnesses != 0 {
+                println!(
+                    "Discovery budget exhausted with {unexamined_harnesses} test programs unexamined"
+                );
+            }
             if cases.is_empty() {
-                if deferred_harnesses.is_empty() {
+                if deferred_harnesses.is_empty() && unexamined_harnesses == 0 {
                     println!("No changed Rust tests");
                 }
                 return Ok(0);
@@ -425,6 +434,7 @@ mod tests {
             Plan::Compared {
                 cases: Vec::new(),
                 deferred_harnesses: Vec::new(),
+                unexamined_harnesses: 0,
             }
         );
         assert_eq!(run(root.path(), &pack)?, 0);
@@ -465,6 +475,7 @@ mod tests {
             Plan::Compared {
                 cases: vec![(0, "test_pack::changed::fixture::selected".into())],
                 deferred_harnesses: Vec::new(),
+                unexamined_harnesses: 0,
             }
         );
         assert_eq!(run(&root, &pack)?, 0);
