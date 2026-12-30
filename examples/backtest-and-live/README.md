@@ -31,7 +31,9 @@ editing the application file.
 - `inject clock` for the cycle's evaluation time
   ([CAP-3][core-capabilities], [CAP-8][core-capabilities]).
 - Opening hours by a zone's wall clock, with no offset written
-  ([LEX-11][source-text], [LEX-12][source-text]).
+  ([LEX-11][source-text], [LEX-12][source-text]), and the `hour` and
+  `minute` of a time read on that clock ([TYPE-2][types],
+  [IDX-8][core-members]).
 - Formatting blotter lines with `format` ([FMT-1][core-formatting],
   [FMT-2][core-formatting], [FMT-5][core-formatting],
   [FMT-6][core-formatting]).
@@ -238,6 +240,18 @@ The clocks go back on 25 October, so `@2026-10-25T01:30[Europe/London]`
 occurs twice. The first is taken, and the run's log warns with
 `date_time.offset_chosen`; writing the offset says which is meant.
 
+A `zoned_datetime` gives its parts by its own zone's clock
+([TYPE-2][types], [IDX-8][core-members]), so the hours hold on any day:
+
+```hgl
+/** The minutes from midnight to `at`, by its own zone's clock. */
+const fn minute_of_day(at: zoned_datetime) -> i64 => at.hour * 60 + at.minute
+
+/** Whether the desk is open at `now`, a time in London. */
+const fn in_hours(now: zoned_datetime) -> bool =>
+    minute_of_day(now) >= minute_of_day(opens) && minute_of_day(now) < minute_of_day(closes)
+```
+
 A simulation cannot show the session on the host clock. An integration test
 can: it writes `run` where a test writes `eval`, and runs in real time
 ([TST-17][tests], [RUN-3][execution]). A trace given to a value function is
@@ -329,8 +343,9 @@ passed   executable  examples.backtest_and_live::a_heartbeat_lasts_as_long_as_th
 passed   executable  examples.backtest_and_live::an_empty_store_fails_at_start
 passed   executable  examples.backtest_and_live::a_selected_quote_reads_the_run_store
 passed   executable  examples.backtest_and_live::the_desk_keeps_londons_hours
+passed   executable  examples.backtest_and_live::the_desk_is_open_in_londons_hours
 rejection cases: 0 passed, 0 failed
-executable cases: 7 passed, 0 failed, 0 not run
+executable cases: 8 passed, 0 failed, 0 not run
 ```
 
 `--integration` adds the integration test, which takes about a second of
@@ -345,9 +360,10 @@ passed   executable  examples.backtest_and_live::a_heartbeat_lasts_as_long_as_th
 passed   executable  examples.backtest_and_live::an_empty_store_fails_at_start
 passed   executable  examples.backtest_and_live::a_selected_quote_reads_the_run_store
 passed   executable  examples.backtest_and_live::the_desk_keeps_londons_hours
+passed   executable  examples.backtest_and_live::the_desk_is_open_in_londons_hours
 passed   executable  examples.backtest_and_live::the_session_quotes_on_the_host_clock
 rejection cases: 0 passed, 0 failed
-executable cases: 8 passed, 0 failed, 0 not run
+executable cases: 9 passed, 0 failed, 0 not run
 ```
 
 `debug_print` ([DBG-1][core-debugging]) helps while a strategy is written,
@@ -406,6 +422,7 @@ $ hgl run . --application examples.backtest_and_live.live
 ran examples.backtest_and_live.live on hgraph: 3 publications
 ```
 
+[types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [source-text]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-text.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
@@ -418,4 +435,5 @@ ran examples.backtest_and_live.live on hgraph: 3 publications
 [core-collections]: https://github.com/hhenson/hgl_core/blob/main/spec/collection-operations.md
 [core-debugging]: https://github.com/hhenson/hgl_core/blob/main/spec/diagnostics.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
+[core-members]: https://github.com/hhenson/hgl_core/blob/main/spec/indexing-and-members.md
 [core-formatting]: https://github.com/hhenson/hgl_core/blob/main/spec/formatting.md

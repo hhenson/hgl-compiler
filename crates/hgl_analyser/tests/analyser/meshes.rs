@@ -4,6 +4,31 @@
 use crate::common::{check, marked};
 use hgl_analyser::DeclarationKind;
 
+/// GEN-7, MESH-9: only the temporal implementation makes the option a connection.
+#[test]
+fn configured_callback_checks_the_selected_implementation() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+operator rate_of<T>(seed: T) -> f64
+impl fn rate_of(seed: i64) -> f64 {
+    when { return 1.5 }
+}
+impl const fn rate_of(seed: str) -> f64 => 2.0
+mesh price{rate: f64 = 0.0}(id: str) -> result<f64, error> => ok(rate)
+fn ask_once(f: fn(str) -> result<f64, error>, id: str) -> result<f64, error> => f(id)
+fn quote<T>(const seed: T, id: str) -> result<f64, error>
+    requires rate_of(T) -> f64
+{
+    let r = rate_of(seed)
+    return ask_once(price{rate: r}, id)
+}
+export fn fixed(id: str) -> result<f64, error> => quote("a", id)
+export fn live(id: str) -> result<f64, error> => quote(1, id) #! phase/connection.as_constant MESH-9
+"#,
+    )]);
+}
+
 /// MESH-1.1–2: even an unused signature must have a key and a fallible result.
 #[test]
 fn declarations_and_instantiated_keys() {

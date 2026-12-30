@@ -1,5 +1,7 @@
 module sheet.tests
 
+use sheet.nodes::{costed}
+
 fn doubled(value: i64) -> i64 => value * 2
 fn positive(value: i64) -> i64 {
     when value > 0 { return value }
@@ -11,7 +13,8 @@ export fn beats() -> i64 {
     yield 1s: 1
     yield 1s: 2
 }
-const fn ticks(seen: list<tuple<datetime, i64>>) -> i64 {
+operator ticks(seen: list<tuple<datetime, i64>>) -> i64
+impl const fn ticks(seen: list<tuple<datetime, i64>>) -> i64 {
     var number = 0
     for cell in seen { number += 1 }
     return number
@@ -118,4 +121,10 @@ test run_failure {
 
 test failures {
     assert raises("numeric.division_by_zero") { let bad = 1 // 0 }
+}
+
+test trace_storage {
+    let seen = eval doubled(value: [7])
+    # expect-error(type, "trace.escape")
+    let stored = [seen]
 }

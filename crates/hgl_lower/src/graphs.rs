@@ -14,7 +14,7 @@ use crate::wire::{ProgramId, programs};
 use hgl_analyser::LayoutChecks;
 use hgl_analyser::hir::{
     Argument, Body, Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node,
-    Stmt, ValueCategory, walk_block_nodes_if, walk_statement_nodes,
+    Stmt, Value, ValueCategory, walk_block_nodes_if, walk_statement_nodes,
 };
 use hgl_analyser::{
     Detail, Injectable, LocalKind, Phase, Program, Scalar, Type, dispatch_choices,
@@ -25,7 +25,7 @@ use hgl_diagnostics::Location;
 /// EXPR-6: a scalar binary expression evaluates its right operand on every
 /// path unless its left operand can short-circuit it.
 pub fn always_evaluates_right(operator: hgl_analyser::hir::BinaryOperator, left: &Expr) -> bool {
-    use hgl_analyser::hir::{BinaryOperator, Value};
+    use hgl_analyser::hir::BinaryOperator;
     match operator {
         BinaryOperator::And => matches!(left.kind, ExprKind::Literal(Value::Bool(true))),
         BinaryOperator::Or => matches!(left.kind, ExprKind::Literal(Value::Bool(false))),
@@ -562,7 +562,8 @@ pub fn returning(value: Option<&Expr>) -> bool {
 
 /// The statements that give what `value`, a block or an `if`, gives,
 /// as a function's do: each value a branch ends with is the function's
-/// `return`. `None` where a branch has no value to give.
+/// `return`. An ordinary `if` with no `else` returns null where its condition
+/// does not hold (CTRL-10). `None` where a branch has no value to give.
 pub fn value_statements(value: &Expr) -> Option<Vec<Stmt>> {
     match &value.kind {
         ExprKind::Block {
@@ -576,9 +577,24 @@ pub fn value_statements(value: &Expr) -> Option<Vec<Stmt>> {
         ExprKind::If {
             condition,
             then,
-            otherwise: Some(otherwise),
+            otherwise,
             ..
         } => {
+            let null = match otherwise {
+                Some(_) => None,
+                // CTRL-13: a connection never ticks there, and is no null.
+                None if value.is_connection() || !matches!(value.ty, Type::Nullable(_)) => {
+                    return None;
+                }
+                None => Some(Expr {
+                    kind: ExprKind::Literal(Value::Null),
+                    ty: value.ty.clone(),
+                    at: value.at,
+                    category: ValueCategory::Value,
+                    widened: false,
+                }),
+            };
+            let otherwise = otherwise.as_deref().or(null.as_ref())?;
             let branch = |branch: &Expr| -> Option<Box<Expr>> {
                 Some(Box::new(Expr {
                     kind: ExprKind::Block {
@@ -604,10 +620,7 @@ pub fn value_statements(value: &Expr) -> Option<Vec<Stmt>> {
                 widened: false,
             })])
         }
-        ExprKind::Block { value: None, .. }
-        | ExprKind::If {
-            otherwise: None, ..
-        } => None,
+        ExprKind::Block { value: None, .. } => None,
         _ => Some(vec![Stmt::Return {
             value: Some(value.clone()),
             at: value.at,
