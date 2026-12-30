@@ -131,7 +131,13 @@ fn discover(
         command
             .current_dir(&krate)
             .env("RUSTC_BOOTSTRAP", "1")
-            .args(["-Z", "unstable-options", "--list", "--format=json", "--exact"])
+            .args([
+                "-Z",
+                "unstable-options",
+                "--list",
+                "--format=json",
+                "--exact",
+            ])
             .args(ignored.flat_map(|name| ["--skip", name])),
         deadline,
     )?;
