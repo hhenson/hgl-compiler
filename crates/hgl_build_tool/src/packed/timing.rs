@@ -120,6 +120,7 @@ pub(super) fn report(
     mut out: impl Write,
 ) -> io::Result<()> {
     let mut totals = Totals::default();
+    let mut hits = 0usize;
     let mut runtime_builds = 0;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -131,7 +132,9 @@ pub(super) fn report(
             }
         };
         for line in records.lines() {
-            if line == "runtime-build" {
+            if line == "hit" {
+                hits += 1;
+            } else if line == "runtime-build" {
                 runtime_builds += 1;
             } else if let Some(warning) = line.strip_prefix("warning\t") {
                 writeln!(out, "SDK timing: {warning}")?;
@@ -147,6 +150,14 @@ pub(super) fn report(
         }
     }
     writeln!(out, "\nDriver runtime library builds: {runtime_builds}")?;
+    // Ninja records an edge for a restored object too. Keep its time in
+    // the table, and report the actual compile count separately.
+    let units = totals.counts[2];
+    if let Some(compiled) = units.checked_sub(hits) {
+        writeln!(out, "SDK units compiled: {compiled}, restored: {hits}")?;
+    } else {
+        writeln!(out, "SDK timing: incomplete unit counts")?;
+    }
     let wall = totals.wall(start, elapsed.as_millis());
     writeln!(
         out,
