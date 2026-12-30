@@ -15,7 +15,8 @@ use crate::declared::{agree, mentions};
 use crate::hir::{self, Callee, Expr, ExprKind, Stmt};
 use crate::program::Program;
 use crate::program_tables::Given;
-use crate::types::{Argument, Detail, FunctionType, GenericParameter, Scalar, Type};
+use crate::type_facts::mentions_where;
+use crate::types::{Argument, Constant, Detail, FunctionType, GenericParameter, Scalar, Type};
 use crate::values::fit::{not_null, open, whole};
 use crate::values::operands::{SourceOperands, has_ordered_block};
 use crate::values::shared_packs::{is_pack, with_written_packs};
@@ -72,7 +73,22 @@ impl Typer<'_> {
             // One that can never be is not read: along a chain of calls
             // each reading would read all those inside it again.
             && !(settled(self.env.program, &given.value) && apart(alone, ty))
+            && !(whole(alone) && self.awaits_probed_call(alone, ty))
             && self.fits_argument_place(given, ty, widening)
+    }
+
+    /// FN-4, FN-17: whether a value of type `alone` differs from `ty` where
+    /// that names what a call whose role is being probed has yet to decide.
+    /// The probe reads a callback under the template as it is declared, so the
+    /// `n` of `ap(fn(n) => n + ap(..., 1), 1)` is of the `T` of `ap` there. The
+    /// inner call, an `i64` alone, is not read again as that `T`: the reading
+    /// would tell nothing of the role, and each level of nested callbacks would
+    /// read all those inside it again (#4508). A parameter of the declaration
+    /// being read is left to the ordinary reading (GEN-7).
+    fn awaits_probed_call(&self, alone: &Type, ty: &Type) -> bool {
+        let own = &self.env.signature.generics;
+        self.selection.probing_pair_role > 0
+            && differs_where(alone, ty, &|at| own.iter().all(|generic| generic.at != at))
     }
 
     /// `operand` of an `==` beside one of type `other`. TYPE-14, OPS-2: beside
@@ -580,6 +596,83 @@ fn apart(alone: &Type, place: &Type) -> bool {
     }
 }
 
+/// Whether a part of `place` that is not the same in `alone` names a parameter
+/// that `named` holds of. The `T` that a `Pair<T, i64>` and a `Pair<T, f64>`
+/// share is no such part: only the literal beside it is read otherwise there.
+fn differs_where(alone: &Type, place: &Type, named: &dyn Fn(Location) -> bool) -> bool {
+    if agree(alone, place) {
+        return false;
+    }
+    let part = |alone: &Type, place: &Type| differs_where(alone, place, named);
+    let constant =
+        |alone: &Constant, place: &Constant| alone != place && place.value.names_where(named);
+    match (alone, place) {
+        (Type::Nullable(alone), Type::Nullable(place))
+        | (Type::Atomic(alone), Type::Atomic(place))
+        | (Type::Delta(alone), Type::Delta(place)) => part(alone, place),
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: place_value,
+                error: place_error,
+            },
+        ) => part(value, place_value) || part(error, place_error),
+        (Type::Nullable(alone), place) => part(alone, place),
+        // A plain value stands in each of these as what it holds.
+        (alone, Type::Nullable(place) | Type::Atomic(place) | Type::Delta(place))
+        | (alone, Type::Result { value: place, .. }) => part(alone, place),
+        (
+            Type::List { element, size },
+            Type::List {
+                element: place_element,
+                size: Some(place_size),
+            },
+        ) => {
+            let sizes = match size {
+                Some(size) => constant(size, place_size),
+                None => place_size.value.names_where(named),
+            };
+            sizes || part(element, place_element)
+        }
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                widths,
+                ..
+            },
+            Type::Named {
+                module: place_module,
+                declaration: place_declaration,
+                arguments: place_arguments,
+                widths: place_widths,
+                ..
+            },
+        ) => {
+            if (module, declaration, widths) == (place_module, place_declaration, place_widths)
+                && arguments.len() == place_arguments.len()
+            {
+                let mut pairs = arguments.iter().zip(place_arguments);
+                return pairs.any(|pair| match pair {
+                    (Argument::Type(alone), Argument::Type(place)) => part(alone, place),
+                    (Argument::Constant(alone), Argument::Constant(place)) => {
+                        constant(alone, place)
+                    }
+                    _ => false,
+                });
+            }
+            // A parent orders its arguments in its own way, so only a
+            // parameter that `alone` does not name is known to differ.
+            mentions_where(place, &|at| named(at) && !mentions(alone, &[at]))
+        }
+        _ => match parts_alike(alone, place) {
+            Some(parts) => parts.into_iter().any(|(alone, place)| part(alone, place)),
+            None => mentions_where(place, named),
+        },
+    }
+}
+
 /// GEN-5l (R5): whether an argument of type `alone`, read again as `place`,
 /// is widened there. Its integer literals taken as `f64` are no widening:
 /// R3 has settled those. `None` where `alone` is not known.
@@ -615,4 +708,77 @@ fn literals_alone(alone: &Type, place: &Type) -> bool {
         || parts_alike(alone, place).is_some_and(|parts| {
             (parts.into_iter()).all(|(alone, place)| literals_alone(alone, place))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_source::{SourceMap, Span};
+
+    use super::*;
+    use crate::types::{ConstantValue, NamedKind};
+
+    /// FN-4, GEN-5h: only a part that differs keeps an argument from being read
+    /// again while a role is probed, whether a type or a constant is awaited.
+    #[test]
+    fn an_awaited_parameter_counts_where_the_types_differ() {
+        let file = SourceMap::new()
+            .add("m.hgl", "T N")
+            .expect("a short source is taken");
+        let at = |start| Location::new(file, Span::new(start, start + 1));
+        let (integer, float) = (|| Type::Scalar(Scalar::I64), || Type::Scalar(Scalar::F64));
+        let awaited = || Type::Parameter {
+            name: "T".to_string(),
+            at: at(0),
+        };
+        let named = |declaration, arguments: [Type; 2]| Type::Named {
+            widths: None,
+            name: "Pair".to_string(),
+            module: 0,
+            declaration,
+            arguments: arguments.map(Argument::Type).into(),
+            kind: NamedKind::Struct,
+        };
+        let pair = |first, second| named(0, [first, second]);
+        let list = |value| Type::List {
+            element: Box::new(integer()),
+            size: Some(Constant {
+                text: String::new(),
+                value,
+            }),
+        };
+        let size = || ConstantValue::Parameter {
+            name: "N".to_string(),
+            at: at(2),
+        };
+        for (alone, place, expected) in [
+            (integer(), awaited(), true),
+            (integer(), Type::Nullable(Box::new(awaited())), true),
+            (pair(awaited(), integer()), pair(awaited(), float()), false),
+            (
+                pair(awaited(), integer()),
+                Type::Atomic(Box::new(pair(awaited(), float()))),
+                false,
+            ),
+            (pair(awaited(), integer()), pair(awaited(), awaited()), true),
+            (
+                pair(awaited(), integer()),
+                named(1, [float(), awaited()]),
+                false,
+            ),
+            (
+                pair(integer(), integer()),
+                named(1, [float(), awaited()]),
+                true,
+            ),
+            (list(ConstantValue::Int(2)), list(size()), true),
+            (list(size()), list(size()), false),
+        ] {
+            assert_eq!(
+                differs_where(&alone, &place, &|_| true),
+                expected,
+                "{alone} at {place}"
+            );
+            assert!(!differs_where(&alone, &place, &|_| false));
+        }
+    }
 }
