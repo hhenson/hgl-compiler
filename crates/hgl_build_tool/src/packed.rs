@@ -293,14 +293,35 @@ fn sdk_plan_runs_core_and_docs_before_the_harness() {
     assert_eq!(ids(Suite::Integration, true, false), ["sdk:integration"]);
 }
 
+/// The steps of `tests.toml`, for the tests of how the gate is split.
+#[cfg(test)]
+struct TesterSteps(Vec<toml::Value>);
+
+#[cfg(test)]
+impl TesterSteps {
+    fn read() -> Self {
+        let mut tests: toml::Table = toml::from_str(include_str!("../../../tests.toml")).unwrap();
+        match tests.remove("step") {
+            Some(toml::Value::Array(steps)) => Self(steps),
+            _ => panic!("tests.toml has no steps"),
+        }
+    }
+
+    fn named(&self, name: &str) -> &toml::Value {
+        self.0
+            .iter()
+            .find(|step| step["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("missing {name}"))
+    }
+}
+
 /// #4451: independent steps on each platform must cover the whole reported gate.
 #[test]
 fn split_steps_cover_the_packed_gate() {
     use clap::ValueEnum;
     use std::collections::HashSet;
 
-    let tests: toml::Value = toml::from_str(include_str!("../../../tests.toml")).unwrap();
-    let steps = tests["step"].as_array().unwrap();
+    let steps = TesterSteps::read();
     let mut expected: Vec<_> = sdk_plan(Suite::Gate, false, true)
         .into_iter()
         .map(Job::id)
@@ -311,24 +332,22 @@ fn split_steps_cover_the_packed_gate() {
         let mut cargo_groups = HashSet::new();
         for (suffix, peer) in [("core", "sdk"), ("sdk", "core")] {
             let name = format!("{prefix}gate-{suffix}");
-            let step = steps
-                .iter()
-                .find(|step| step["name"].as_str() == Some(name.as_str()))
-                .unwrap_or_else(|| panic!("missing {name}"));
+            let step = steps.named(&name);
             let cargo_group = step["cargo_group"].as_str().unwrap();
             assert!(
                 cargo_groups.insert(cargo_group),
                 "{name} shares cargo_group {cargo_group} with the other gate step"
             );
-            let peer_need = format!("step:{prefix}gate-{peer}");
-            assert!(
-                !step["needs"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|need| need.as_str() == Some(peer_need.as_str())),
-                "{name} depends on {peer_need}"
-            );
+            // #4499: waiting for `test` made the split gate longer than the whole.
+            let needs = step["needs"].as_array().unwrap();
+            for other in [format!("step:{prefix}gate-{peer}"), "step:test".into()] {
+                assert!(
+                    !needs
+                        .iter()
+                        .any(|need| need.as_str() == Some(other.as_str())),
+                    "{name} depends on {other}"
+                );
+            }
             let platforms = step["platforms"].as_array().unwrap();
             assert_eq!(platforms.len(), 1, "{name} platforms");
             assert_eq!(platforms[0].as_str(), Some(platform), "{name} platform");
@@ -351,6 +370,38 @@ fn split_steps_cover_the_packed_gate() {
         // Compare sorted lists so a duplicate group also fails the check.
         groups.sort();
         assert_eq!(groups, expected, "{platform} gate groups");
+    }
+}
+
+/// #4532: the integration programs run beside the end of the SDK half. They
+/// take the place of the Core half, so they wait for it and ask for no more.
+#[test]
+fn integration_waits_for_the_core_half_alone() {
+    let steps = TesterSteps::read();
+    for prefix in ["", "macos-"] {
+        let step = steps.named(&format!("{prefix}sdk-integration"));
+        let core = steps.named(&format!("{prefix}gate-core"));
+        let sdk = steps.named(&format!("{prefix}gate-sdk"));
+        let gates: Vec<_> = step["needs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|need| need.as_str())
+            .filter(|need| need.starts_with("step:") && *need != "step:check-lists")
+            .collect();
+        assert_eq!(gates, [format!("step:{prefix}gate-core")]);
+        // As for the two halves: steps of one cargo group are not side by side.
+        assert_ne!(
+            step["cargo_group"].as_str().unwrap(),
+            sdk["cargo_group"].as_str().unwrap(),
+            "{prefix}sdk-integration shares its cargo_group with the SDK half"
+        );
+        for grant in ["job_budget_mib", "memcap_gb"] {
+            assert!(
+                step[grant].as_integer().unwrap() <= core[grant].as_integer().unwrap(),
+                "{prefix}sdk-integration has a larger {grant} than the Core half"
+            );
+        }
     }
 }
 

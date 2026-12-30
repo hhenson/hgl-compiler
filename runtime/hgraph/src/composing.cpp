@@ -139,6 +139,12 @@ void check_graph_body(std::source_location where) {
 
 namespace detail {
 
+CountedAfresh::CountedAfresh() : around_(std::exchange(wiring_graphs, {})) {}
+
+CountedAfresh::~CountedAfresh() {
+    wiring_graphs = std::move(around_);
+}
+
 std::vector<std::string_view> graphs_being_wired() {
     return wiring_graphs;
 }

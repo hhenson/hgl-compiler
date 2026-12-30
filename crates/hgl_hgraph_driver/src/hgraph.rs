@@ -43,6 +43,7 @@ use hgl_driver::launch::{
 };
 use hgl_driver::progress::{self, Phase};
 use hgl_driver::record::RecordFile;
+use hgl_driver::report::Warnings;
 use hgl_driver::target::{Optimisation, PrepareArgs};
 use hgl_driver::tree::{SourcePath, SourceTrees, TreeKind};
 use providers::{Files, Providers};
@@ -523,13 +524,20 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     let Some(program) = prepared.program else {
         return super::print_report(&sources, &prepared.report, None);
     };
-    let warnings = hgl_driver::report::Warnings::new(&sources, &prepared.report.surviving);
-    if let Err(status) = warnings.show() {
-        return status;
-    }
+    // ERR-10, MESH-10: lowering has warnings too, also of a selection that
+    // no target runs.
+    let warn = |analysed: &Diagnostics| {
+        let (limits, passes) = (hgl_hgraph::CALLABLE_LIMITS, hgl_hgraph::RETURNING_PASSES);
+        Warnings::checked(&sources, &program, analysed, limits, passes).show()
+    };
     if (arguments.keep.is_none() || selection.rejections_only)
-        && let Some(shown) =
-            hgl_driver::report::checked_selection(&sources, &mut prepared.report, selection, json)
+        && let Some(shown) = hgl_driver::report::checked_selection(
+            &sources,
+            &mut prepared.report,
+            selection,
+            json,
+            warn,
+        )
     {
         return write_record(record, &[], shown);
     }
@@ -558,7 +566,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         }
         names
     });
-    let mut unwritten = Diagnostics::new();
+    let mut diagnostics = prepared.report.surviving.clone();
     let file_name = |at: Location| sources.file(at.file).name().to_string();
     progress::begin(Phase::Lowering);
     // The lowered program holds every specialised body; it is dropped once
@@ -567,26 +575,31 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         root: &|at: Location| providers::root(&trees, at),
         header: &providers::committed,
     };
-    let output = {
+    let (output, warnings) = {
         let lowered = hgl_lower::lower(
             &program,
             hgl_hgraph::CALLABLE_LIMITS,
             hgl_hgraph::RETURNING_PASSES,
-            &mut unwritten,
+            &mut diagnostics,
         );
+        let warnings = Warnings::lowered(&sources, &diagnostics);
         let entries = named
             .as_ref()
             .map_or(hgl_hgraph::Entries::All, hgl_hgraph::Entries::Named);
-        hgl_hgraph::transpile_project(
+        let output = hgl_hgraph::transpile_project(
             &lowered,
             &|at, line| Some((file_name(at), line)),
             kept,
             entries,
             false,
             &|at| library_source(&trees, at),
-            &mut unwritten,
-        )
+            &mut diagnostics,
+        );
+        (output, warnings)
     };
+    if let Err(status) = warnings.show() {
+        return status;
+    }
     let providers = Providers::new(&output, &sources, &trees);
     let written = Written { output, providers };
     let output = &written.output;

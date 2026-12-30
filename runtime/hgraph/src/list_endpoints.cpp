@@ -60,7 +60,9 @@ void remember_position(const hgraph::TSOutputView& storage, std::size_t index, b
         positions->first_dropped = index;
     }
     if (!positions->before.contains(index)) {
-        positions->before.emplace(index, holds_value(storage.indexed_child_at(index)));
+        const auto child = storage.indexed_child_at(index);
+        // END-7: hgraph calls a dictionary valid whatever its entries hold.
+        positions->before.emplace(index, detail::holds_entry_value(child.data_view()));
     }
 }
 
@@ -439,7 +441,9 @@ void detail::renewed(const hgraph::TSOutputView& part) {
 
 void detail::withdraw_leaving(const hgraph::TSOutputView& child) {
     // hgraph's clear reaches the entries, positions and fields of `child` at
-    // every depth, and wakes the readers of each.
+    // every depth, and wakes the readers of each. A reader of the dictionary
+    // asks what the lists of a removed entry held (TIME-3, TIME-7).
+    remember_lists_before_clear(child);
     clear_silent_dictionaries(child);
     if (child.valid()) {
         withdraw(child);
@@ -474,11 +478,21 @@ bool detail::pending_removal(const hgraph::TSOutputView& child) {
 
 void detail::writing_position(const hgraph::TSOutputView& list, std::size_t index, PositionWrite action) {
     const auto kind = list.schema()->element_ts()->kind;
-    if (!ListGrowth::tracks_positions(kind)) {
-        return;
-    }
     const auto storage = hgraph::resolve_forwarding_source(list.borrowed_ref());
     if (!storage.bound() || storage.forwarding()) {
+        return;
+    }
+    // CTRL-13.2: a reader that leaves the list in this cycle never held what is
+    // written to a position with no value, unless the position lost one earlier
+    // in the cycle. `list_before` leaves out what the list grew by.
+    const auto& data = storage.data_view();
+    if (!list.schema()->is_unbounded_tsl() ||
+        index < data.as_list().previous_size(storage.evaluation_time())) {
+        if (const auto part = storage.indexed_child_at(index); !holds_value(part) && !lost_value(part)) {
+            remember_vacant(part);
+        }
+    }
+    if (!ListGrowth::tracks_positions(kind)) {
         return;
     }
     remember_position(storage, index);
@@ -556,11 +570,20 @@ void detail::remember_list_value(const hgraph::TSOutputView& list) {
     }
 }
 
+void detail::remember_dictionary_value(const hgraph::TSOutputView& dictionary) {
+    const auto owner = hgraph::resolve_forwarding_source(dictionary.borrowed_ref());
+    if (owner.bound() && !owner.forwarding()) {
+        ListGrowth::record(owner.data_view(), dictionary.evaluation_time());
+    }
+}
+
 void detail::remember_lists_before_clear(const hgraph::TSOutputView& target) {
     const auto* schema = target.schema();
     if (schema->is_unbounded_tsl()) {
         // Clearing a growing list drops its slots. Its own storage survives.
         remember_list_value(target);
+    } else if (schema->kind == hgraph::TSTypeKind::TSD) {
+        remember_dictionary_value(target);
     } else if (is_fixed_composite(target) && can_drop(*schema)) {
         const auto count = target.data_view().indexed_child_count();
         for (std::size_t index = 0; index < count; ++index) {
@@ -591,6 +614,7 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
     // what moved.
     const bool moved = source.delta_is_sampled_rebind();
     if (schema->kind == hgraph::TSTypeKind::TSD) {
+        remember_dictionary_value(target);
         const auto held = target.as_dict();
         const auto input = source.as_dict();
         if (moved) {
@@ -623,6 +647,10 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
     for (std::size_t index = 0; index < both; ++index) {
         const auto child = source.indexed_child_at(index);
         if (moved || child.modified() || child.delta_is_sampled_rebind()) {
+            if (schema->kind == hgraph::TSTypeKind::TSL) {
+                // TYPE-16: the copy can take the position's last value.
+                writing_position(target, index, PositionWrite::Invalidate);
+            }
             withdraw_lost(target.indexed_child_at(index), child);
         }
     }

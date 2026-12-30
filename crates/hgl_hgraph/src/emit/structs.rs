@@ -92,6 +92,41 @@ pub(super) fn bundled(program: &Program, ty: &Type) -> Option<(usize, usize)> {
     bundles(program, ty, 0, &mut Vec::new()).then_some((*module, *declaration))
 }
 
+/// True where hgraph holds a value of the concrete struct `ty` whole, as the
+/// leaf of an abstract parent, though it is not [`bundled`]: a field of it is an
+/// atomic that no bundle has a schema for, an optional or a collection among
+/// them, `on: atomic<Instrument?>`. `bundle_traits` writes the bundle of a
+/// struct with a parent all the same, that field as one opaque value
+/// (`hglrt::configured`), so an `atomic<S>` of it is one endpoint too (TYPE-3,
+/// TYPE-9). It has no form as a plain connection, whose fields are children.
+pub(super) fn carried(program: &Program, ty: &Type) -> bool {
+    let Type::Named {
+        module,
+        declaration,
+        kind: NamedKind::Struct,
+        ..
+    } = ty
+    else {
+        return false;
+    };
+    let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
+        return false;
+    };
+    let whole =
+        |field: &Type| matches!(field, Type::Atomic(_)) && cpp_type(program, field).is_some();
+    !read.parents.is_empty()
+        && read.generics.is_empty()
+        && !inherited(program, *module, *declaration)
+        && cpp_type(program, ty).is_some()
+        && super::composites::has_delta(program, ty)
+        && nominal_parents(program, &read.parents).is_some()
+        && fields_of(program, ty).is_some_and(|fields| {
+            fields.iter().all(|(_, field)| {
+                bundle_field(program, field, 0, &mut Vec::new()).is_some() || whole(field)
+            })
+        })
+}
+
 /// True where `ty` is an abstract struct that hgraph can hold whole as an
 /// atomic value (`TS<S>`, TYPE-3, TYPE-6, TYPE-9, TYPE-16, TYPE-18): its C++
 /// class, `type_named`, and `delta_of<S>` layout are written, with every
@@ -646,7 +681,10 @@ fn form(emitter: &mut Emitter, ty: &Type) -> Option<Form> {
         // `UnNamedTSB` of no fields.
         Type::Tuple(_) => Some(Form::Tuple(emitter.named_type(ty)?)),
         Type::Atomic(payload) => {
-            if bundled(program, payload).is_none() && !abstract_atomic(program, payload) {
+            if bundled(program, payload).is_none()
+                && !abstract_atomic(program, payload)
+                && !carried(program, payload)
+            {
                 return None;
             }
             Some(Form::Atomic(emitter.named_type(payload)?))
@@ -1032,7 +1070,8 @@ pub(super) fn endpoint_type(
 
 /// True where `value` is a child of an input, below a list on its path:
 /// `quotes[0].bid`, `book.levels[1]` (TIME-1 admits that child alone). A
-/// direct element of the input, `parts[1]`, is the lists' family's.
+/// direct element of the input, `parts[1]`, is the lists' family's, and a
+/// child below a dictionary's entry the `keyed` family's.
 fn below_a_list(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
     let mut crosses = false;
     let mut part = value;

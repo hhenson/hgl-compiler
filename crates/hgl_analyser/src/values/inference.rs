@@ -2190,11 +2190,14 @@ impl<'a> Typer<'a> {
             (&learned.late, &learned.pending_values),
             &mut learned.found,
         );
+        // GEN-31: a requirement's sequence places arguments provisionally.
+        let placing_packs =
+            super::quantifiers::trial_packs(places.generics, &packs.bound, &learned.found);
         let mut placed = self.place_arguments(
             places,
             &mut given,
             &learned,
-            (&packs.bound, open_packs),
+            (&placing_packs, open_packs),
             &own,
             takes,
         );
@@ -2359,7 +2362,8 @@ impl<'a> Typer<'a> {
             || !(mentions(pattern, &unfound)
                 || mentions(pattern, &open_packs)
                 || widenable.is_some()
-                || places.has_open_key(pattern, &learned.found) && !typed_by_place(node))
+                || places.has_open_key(self.env.program, pattern, &learned.found)
+                    && !typed_by_place(node))
         {
             return;
         }
@@ -2694,9 +2698,17 @@ impl<'a> Typer<'a> {
         // constrain the result of the argument that can supply it.
         let input_waits = !self.env.signature.generics.is_empty() && waiting_for_part(self, value);
         let before: Vec<bool> = learned.found.iter().map(Option::is_some).collect();
-        if places.has_open_key(pattern, &learned.found) {
+        let program = self.env.program;
+        if places.has_open_key(program, pattern, &learned.found) {
             let fixed = &places.fixed_keys;
-            infer_key_parts(pattern, actual, generics, fixed, &mut learned.found);
+            infer_key_parts(
+                program,
+                pattern,
+                actual,
+                generics,
+                fixed,
+                &mut learned.found,
+            );
         }
         infer(pattern, actual, generics, &mut learned.found);
         for (index, was) in before.into_iter().enumerate() {
@@ -3673,12 +3685,12 @@ pub(super) struct Places<'s> {
 impl Places<'_> {
     /// TYPE-25.7: a collection can add parts to an already known
     /// struct, including one inside a tuple or list.
-    fn has_open_key(&self, pattern: &Type, found: &[Option<Argument>]) -> bool {
+    fn has_open_key(&self, program: &Program, pattern: &Type, found: &[Option<Argument>]) -> bool {
         self.generics.iter().zip(found).any(|(generic, given)| {
             matches!(given, Some(Argument::Type(ty))
                 if !self.fixed_keys.contains(&generic.at)
-                    && key_mentions(pattern, generic.at)
-                    && ty.any_part(&|ty| matches!(ty, Type::Named { kind: NamedKind::Struct, .. }), &|_| false))
+                    && ty.any_part(&|ty| matches!(ty, Type::Named { kind: NamedKind::Struct, .. }), &|_| false)
+                    && key_mentions(program, pattern, generic.at))
         })
     }
 }

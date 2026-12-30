@@ -323,6 +323,12 @@ pub(crate) fn resolve(
         })
 }
 
+/// COLL-1. Whether `id` is the `len` of a list, which has no row here: a window
+/// is counted where it is held (`nodes::lists`).
+pub(crate) fn is_list_length(id: OperationId) -> bool {
+    id.get().name == "len" && id.get().parameters == ["list<T>"]
+}
+
 /// NUM-11. Both signs of numeric zero are the default tolerance.
 pub(crate) fn zero_tolerance(literal: Option<Simple>) -> bool {
     matches!(literal, Some(Simple::Float(0.0) | Simple::Int(0)))

@@ -144,12 +144,7 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.options",
-        "TYPE-6: dispatch through cross-module recursive fields (#3865)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
-        "examples.recursive_entries",
-        "TYPE-6: recursion through a dictionary of atomic elements (#3865)",
+        "EXPR-7: `map` over a field read from an atomic struct (#3865)",
     ),
     (
         "hgl_core/spec/diagnostics.md",

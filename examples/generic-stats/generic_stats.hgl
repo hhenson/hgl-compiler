@@ -613,6 +613,17 @@ test publishes_the_named_field {
     assert eval observed_minor(sample: [Money(currency: "GBP", minor: 150)]) == [150]
 }
 
+/** No running totals yet, for readings that come in pairs. */
+operator opening_totals<Pair, Reading>(pair: Pair) -> list<Reading>
+    requires Pair == list<Reading, 2>
+impl const fn opening_totals<Pair, Reading>(pair: Pair) -> list<Reading> => []
+
+test a_pair_fixes_the_type_of_its_totals {
+    let pair: list<f64, 2> = [2.0, 5.0]
+    let totals = opening_totals(pair)
+    assert batch_total(totals) == 0.0
+}
+
 /** Whether the chosen field of an amount changed. */
 const fn amount_field_changed<const Key: str>(before: Money, after: Money) -> bool {
     for name, value in before {
@@ -707,4 +718,15 @@ test records_a_count_and_a_change_of_symbols {
     assert count.change == 3
     assert symbols.change.added == {"VOD.L",}
     assert symbols.change.removed == {"BP.L",}
+}
+
+/** The magnitude of any reading, whatever its kind. */
+fn reading_size(sample: atomic<Reading>) -> f64 => magnitude(sample)
+
+# GEN-39g. A gross is a dozen dozens, and each call takes one factor off.
+test a_scaled_reading_takes_every_factor {
+    let count = Count(unit: "lots", value: 3)
+    let dozens = Scaled(unit: "lots", factor: 12.0, source_reading: count)
+    let gross = Scaled(unit: "lots", factor: 12.0, source_reading: dozens)
+    assert eval reading_size(sample: [count, gross]) == [3.0, 432.0]
 }

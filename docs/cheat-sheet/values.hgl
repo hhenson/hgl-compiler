@@ -221,6 +221,12 @@ struct RecentPrices { prices: rolling_window<i64, 2> }
 # expect-error(type, "type.not_ordinary")
 native fn whole_recent(recent: atomic<RecentPrices>)
 
+# TYPE-12: a generic value function needs a whole value at its argument.
+const fn count_one<T>(x: T) -> i64 => 1
+# expect-error(type, "type.not_ordinary")
+fn count_recent(r: RecentPrices) -> i64 => count_one(r)
+fn count_prices(r: RecentPrices) -> i64 => count_one(r.prices)
+
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
 
@@ -525,7 +531,7 @@ test keys_with_parts {
     }
 }
 
-abstract struct Shape { area: f64 }
+export abstract struct Shape { area: f64 }
 struct Round : Shape { radius: f64 }
 
 # TYPE-3, TYPE-9

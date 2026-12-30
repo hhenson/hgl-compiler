@@ -100,9 +100,15 @@ impl Writer<'_> {
                 } => {
                     // TIME-7. The whole scalar is evaluated before it is written.
                     let value = self.value(value, depth);
+                    // TYPE-11, END-5. A value given to a window of a tick count
+                    // arrives there.
+                    let publish = if self.arrives { "arrive" } else { "write" };
                     // Finish the expression before borrowing the output for
                     // the write. A branch can publish and leave from inside it.
-                    let _ = writeln!(text, "{tab}let temp2 = {value};\n{tab}temp0.write(temp2);");
+                    let _ = writeln!(
+                        text,
+                        "{tab}let temp2 = {value};\n{tab}temp0.{publish}(temp2);"
+                    );
                 }
                 StatementKind::Leave => {
                     // FN-7. A bare return and a publishing return both leave.
@@ -308,8 +314,20 @@ impl Writer<'_> {
                 self.take(read, "value.null", at)
             }
             K::Ask(operation, inputs) => self.ask(*operation, inputs.as_deref(), at),
+            // GEN-6d, TYPE-14: a candidate supplying the plain scalar.
+            K::Convert(of) if matches!(intrinsic, Some(Repr::Optional(_))) => {
+                format!("Some({})", self.value(of, depth))
+            }
+            K::Convert(_) if matches!(value.ty, Type::Result { .. }) => {
+                self.missing(at, "a result or child payload")
+            }
             // TYPE-8. A boxed nullable has no scalar representation here.
-            K::Convert(_) if intrinsic.is_none() => self.missing(at, "a boxed nullable"),
+            K::Convert(_) if value.ty == Type::Scalar(Scalar::Any) => {
+                self.missing(at, "a boxed nullable")
+            }
+            K::Convert(_) if matches!(value.ty, Type::Nullable(_)) => {
+                self.missing(at, "a nullable with an unsupported payload type")
+            }
             K::Convert(of) => {
                 // EXPR-5, NUM-1. The numeric conversion widens to f64.
                 format!("({} as f64)", self.value(of, depth))
@@ -358,6 +376,7 @@ impl Writer<'_> {
             }
             K::Call(call) => self.call(call, value, depth),
             K::Typed(_) if let Some(plan) = &value.format => self.format(plan, at, depth),
+            K::Typed(_) if let Some(of) = &value.element => self.element(of, value, depth),
             K::Typed(_) if value.has_call_text() => {
                 self.missing(at, "a formatter with `Call.text`")
             }
@@ -399,6 +418,9 @@ impl Writer<'_> {
         }
         if let Some((_, _, stop)) = &call.stop {
             return self.missing(at, format_args!("the call of `{name}` ({stop:?})"));
+        }
+        if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_list_length(*id)) {
+            return self.length(call, depth);
         }
         if matches!(call.target, Ok(Target::Function(..)))
             && !natives::boolean_equality(program, module, declaration, &call.generics)
@@ -620,6 +642,9 @@ impl Writer<'_> {
     fn read(&mut self, local: LocalId, at: Location) -> String {
         match self.bindings[local].role {
             Role::Input | Role::Out => {
+                if let Some(list) = self.window_list(local, at) {
+                    return list;
+                }
                 let view = self.view(local);
                 let how = if scalar_type(&self.bindings[local].ty) == Some(crate::graphs::STR) {
                     "cloned"
@@ -662,6 +687,7 @@ impl Writer<'_> {
         let selected = locals.unwrap_or(&all);
         match operation {
             EndpointOperation::Valid => format!("({})", self.valid(selected)),
+            EndpointOperation::AllValid => self.all_valid(selected, at),
             EndpointOperation::Modified if locals == Some(&[]) => {
                 format!("!({})", self.modified(&all))
             }

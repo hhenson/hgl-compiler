@@ -19,6 +19,35 @@ pub(super) fn forwarded<'a>(
     })
 }
 
+/// A candidate with what a call gives it, where, and the result it asks for.
+pub(super) type CandidateCall<'c> = (
+    &'c Declaration,
+    &'c Signature,
+    &'c [Given],
+    &'c [Place],
+    &'c Wanted<'c>,
+);
+
+/// GEN-10c, GEN-31: binds the packs that an equality or a default gave
+/// after the inputs. The slot of a reflected pack is filled by then.
+pub(super) fn capture_solved(
+    typer: &Typer<'_>,
+    (_, signature, given, bound, wanted): CandidateCall<'_>,
+    found: &mut [Option<Argument>],
+    type_packs: &mut Vec<hir::TypePackArgument>,
+) -> Option<()> {
+    let enclosing = &typer.env.signature.generics;
+    for pack in super::super::inference::tuple_pack_bindings(&signature.generics, found, enclosing)
+    {
+        let spread = wanted.named_spread;
+        let pack = bind_tuple_pack(typer, signature, (given, bound), spread, false, pack)?;
+        type_packs.retain(|other| other.parameter != pack.parameter);
+        type_packs.push(pack);
+    }
+    type_packs.sort_by_key(|pack| pack.parameter);
+    Some(())
+}
+
 pub(super) fn bind_tuple_pack(
     typer: &Typer<'_>,
     signature: &Signature,

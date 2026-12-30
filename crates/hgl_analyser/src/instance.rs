@@ -125,6 +125,27 @@ impl InstanceArguments<'_> {
             ty.clone()
         }
     }
+
+    /// TYPE-25.7: `ty`, a generic argument or a type of a pack, as `place`
+    /// gives it. The parameter that takes it can stand in a key, so it keeps
+    /// the parts that an argument or a pack of the instance brings.
+    fn place_argument(&self, ty: &Type, place: impl Fn(&Type) -> Type) -> Type {
+        let keyed = |ty: &Type| ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false);
+        let brings_parts = self
+            .types
+            .iter()
+            .any(|(_, argument)| matches!(argument, Argument::Type(ty) if keyed(ty)))
+            || (self.type_packs.iter())
+                .flat_map(TypePackArgument::types_with_prefix)
+                .any(keyed);
+        if !brings_parts {
+            return place(ty);
+        }
+        match place(&Type::Set(Box::new(ty.clone()))) {
+            Type::Set(argument) => *argument,
+            _ => Type::Unknown,
+        }
+    }
 }
 
 /// Defaults with an instance's arguments in place.
@@ -824,14 +845,6 @@ impl Program {
                         self.place_required_arguments(callee, arguments, configuration, instance);
                     }
                 }
-                // GEN-6d, FN-17: materialize the promise at the callback
-                // invocation, once its implementation has replaced the parameter.
-                if callback
-                    && let Some(actual) = self.candidate_result(callee)
-                    && actual != placed_type
-                {
-                    wrap_callback_result(expression, actual);
-                }
             }
             ExprKind::DeferredBinary {
                 expected: Some(expected),
@@ -1069,6 +1082,7 @@ impl Program {
                     instance.packs.place_forwarded(pack);
                 }
             }
+            normalize_service(callee, self);
         }
     }
 }
@@ -1584,7 +1598,7 @@ fn place_callee(
         }
     };
     let place = |argument: &Argument| match argument {
-        Argument::Type(ty) => Argument::Type(place_type(ty)),
+        Argument::Type(ty) => Argument::Type(instance.place_argument(ty, place_type)),
         Argument::Constant(c) if matches!(c.value, ConstantValue::Parameter { .. }) => {
             placed(argument, instance.types)
         }
@@ -1598,7 +1612,7 @@ fn place_callee(
     };
     if let Callee::Function { type_packs, .. } | Callee::Candidate { type_packs, .. } = callee {
         for pack in type_packs {
-            pack.place_types(place_type);
+            pack.place_types(|ty| instance.place_argument(ty, place_type));
         }
     }
     if let Callee::Candidate {
@@ -1611,7 +1625,7 @@ fn place_callee(
     } = callee
     {
         for pack in operator_type_packs {
-            pack.place_types(place_type);
+            pack.place_types(|ty| instance.place_argument(ty, place_type));
         }
     }
     if let Callee::Candidate {
@@ -1686,6 +1700,23 @@ fn place_callee(
     }
 }
 
+/// TYPE-25.8: a service that a generic body calls, or gives as a function,
+/// keeps no part of a key that the body's argument brings and it does not use.
+/// Its packs hold the types that the body passes on by now (GEN-10).
+fn normalize_service(callee: &mut Callee, program: &Program) {
+    if let Callee::Function {
+        module,
+        declaration,
+        generics,
+        type_packs,
+        ..
+    } = callee
+        && crate::services::parameter_kind(program, (*module, *declaration)).is_some()
+    {
+        program.normalize_service_arguments((*module, *declaration), generics, type_packs);
+    }
+}
+
 /// Places the instance's arguments in an answer, using its caller's
 /// evidence for any requirement the enclosing declaration states (GEN-7).
 fn place_answer(answer: &mut Answer, instance: &InstanceArguments<'_>) {
@@ -1704,10 +1735,15 @@ fn place_answer(answer: &mut Answer, instance: &InstanceArguments<'_>) {
             ..
         } => {
             for argument in generics {
-                *argument = placed(argument, instance.types);
+                *argument = match &*argument {
+                    Argument::Type(ty) => {
+                        Argument::Type(instance.place_argument(ty, |ty| instance.project(ty)))
+                    }
+                    other => placed(other, instance.types),
+                };
             }
             for pack in type_packs {
-                pack.place_types(|ty| instance.project(ty));
+                pack.place_types(|ty| instance.place_argument(ty, |ty| instance.project(ty)));
                 instance.packs.place_forwarded(pack);
             }
             for own in requirements {
@@ -1715,35 +1751,5 @@ fn place_answer(answer: &mut Answer, instance: &InstanceArguments<'_>) {
             }
         }
         Answer::Unread => {}
-    }
-}
-
-/// GEN-6d: use the same success tag and TYPE-14 widening as a direct call.
-fn wrap_callback_result(expression: &mut Expr, actual: Type) {
-    let (target, nullable) = match &expression.ty {
-        Type::Nullable(inner) => (inner.as_ref(), true),
-        other => (other, false),
-    };
-    if nullable && target == &actual {
-        expression.ty = actual;
-        expression.widened = true;
-    } else if let Type::Result { value, error } = target
-        && **error == Type::Error
-        && (**value == actual || matches!(&**value, Type::Nullable(inner) if **inner == actual))
-    {
-        let widened = **value != actual;
-        expression.ty = target.clone();
-        let payload = Expr {
-            kind: std::mem::replace(&mut expression.kind, ExprKind::Literal(Value::Null)),
-            ty: actual,
-            widened,
-            at: expression.at,
-            category: expression.category,
-        };
-        expression.kind = ExprKind::Tagged {
-            success: true,
-            payload: Box::new(payload),
-        };
-        expression.widened |= nullable;
     }
 }

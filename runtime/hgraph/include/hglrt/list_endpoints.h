@@ -225,6 +225,11 @@ auto delta_taken(const P& child, taking mode) {
     }
 }
 
+/// A position whose delta can take its last value without clearing it: a list
+/// keeps what each such position held before the cycle (`position_values`).
+template <class S>
+concept tracked_position = has_parts<S> || sized_entries<S>;
+
 /// TIME-7, END-5: the first validity of each composite position touched
 /// this cycle. A dropped slot may no longer be addressable by the reader.
 using PositionValues = std::unordered_map<std::size_t, bool>;
@@ -330,11 +335,13 @@ struct endpoint_read<hgraph::TSL<C, N>> {
     /// size ... The delta read gives the new size where it moves, never a
     /// negative one, and on a shrink names the tail positions it drops in
     /// `removed`": hgraph's own delta of a `TSL`, each position's delta read
-    /// as its form reads one. On a sampled rebind (CTRL-2), the entering
-    /// reader observes the held state from nothing rather than the producer's
-    /// removals or size delta: a growing list reports its nonzero held size
-    /// (leaving an empty sample's size null), and both growing and fixed lists
-    /// report no removals.
+    /// as its form reads one. On a sampled rebind the producer's removals and
+    /// size delta are not the reader's. One that enters (CTRL-2) observes the
+    /// held state from nothing: a growing list reports its nonzero held size
+    /// (leaving an empty sample's size null), and no list reports a removal.
+    /// One that moved from another list (CTRL-13.2, CTRL-13.4) loses each
+    /// position that it held there and that has no value here, and is told the
+    /// size where it differs from the size it held.
     template <class E>
     static delta_type delta(const E& endpoint) {
         return delta(endpoint, detail::taking::kept);
@@ -343,12 +350,13 @@ struct endpoint_read<hgraph::TSL<C, N>> {
     /// The same delta where `mode` says the reader was given a list this
     /// cycle (TIME-10, TYPE-16e.1, END-3, END-10): a `ref` result, a temporal
     /// `if` or a projection that moves, which a list's reader learns from the
-    /// designation it also observes (`fn_delta_value` below). The reader then
-    /// holds nothing of the old list to lose: it observes the new one from
-    /// nothing, each position that holds a value updated, a row of a list of
-    /// lists as a whole, and none removed, and the removals of the list it was
-    /// given are that list's. A reader whose list stayed its own (`kept`) keeps
-    /// every removal, as the producers publish them.
+    /// designation it also observes (`fn_delta_value` below). Each position that
+    /// holds a value is updated, a row of a list of lists as a whole. A reader
+    /// that held another list (`switched`) lost each position that it held there
+    /// and that has no value here (CTRL-13.2). One that held none (`bound`) lost
+    /// nothing. The removals of the list it was given are that list's. A reader
+    /// whose list stayed its own (`kept`) keeps every removal, as the producers
+    /// publish them.
     template <class E>
     static delta_type delta(const E& endpoint, detail::taking mode) {
         const auto& view = detail::viewed(endpoint);
@@ -361,8 +369,15 @@ struct endpoint_read<hgraph::TSL<C, N>> {
                 }
             }
             if constexpr (Shape::growing) {
-                if (const std::size_t size = view.size(); size != 0) {
-                    change.size_modified = static_cast<i64>(size);
+                sampled(view, change);
+            } else if (mode == detail::taking::switched) {
+                moved_positions(view, change);
+                // A position that both lists take from one source did not move.
+                for (const std::size_t index : view.removed_positions()) {
+                    if (index < view.size() && !fn_valid(view[index]) &&
+                        detail::child_before_cycle(view, index) == detail::Before::Unmoved) {
+                        change.removed.insert(static_cast<i64>(index));
+                    }
                 }
             }
             return change;
@@ -378,23 +393,22 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         // CTRL-2, TYPE-16, END-3: output views have no input link.
         if constexpr (requires { view.base().delta_is_sampled_rebind(); }) {
             if (view.base().delta_is_sampled_rebind()) {
-                if constexpr (Shape::growing) {
-                    if (const std::size_t size = view.size(); size != 0) {
-                        change.size_modified = static_cast<i64>(size);
-                    }
-                }
+                sampled(view, change);
                 return change;
             }
         }
         for (const std::size_t index : view.removed_positions()) {
             // A list made of separate connections is given position by position.
-            if (index >= view.size() || !detail::newly_given_child(view, index)) {
+            if (index >= view.size() || detail::child_before_cycle(view, index) != detail::Before::Nothing) {
                 change.removed.insert(static_cast<i64>(index));
             }
         }
+        if constexpr (!Shape::growing) {
+            moved_positions(view, change);
+        }
         // TIME-7, END-5: a nested delta can lose the last value without
         // clearing the child. Conversely a clear can undo a transient write.
-        if constexpr (detail::has_parts<C>) {
+        if constexpr (detail::tracked_position<C>) {
             const auto* before = detail::position_values(view.base().data_view(), view.evaluation_time());
             if (before) {
                 for (const auto& [index, held] : *before) {
@@ -412,6 +426,41 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             }
         }
         return change;
+    }
+
+  private:
+    /// CTRL-2, CTRL-13: adds to `change`, the updates of a list that the reader
+    /// samples, what it lost and the size where that is news to it.
+    template <class View>
+    static void sampled(const View& view, delta_type& change) {
+        std::optional<detail::ListBefore> before;
+        if constexpr (requires { detail::list_before(view.base()); }) {
+            before = detail::list_before(view.base());
+        }
+        if (before.has_value()) {
+            for (const std::size_t index : before->held) {
+                if (index >= view.size() || !fn_valid(view[index])) {
+                    change.removed.insert(static_cast<i64>(index));
+                }
+            }
+        }
+        if constexpr (Shape::growing) {
+            const std::size_t held = before.has_value() ? before->size : 0;
+            if (const std::size_t size = view.size(); size != held) {
+                change.size_modified = static_cast<i64>(size);
+            }
+        }
+    }
+
+    /// CTRL-13.2: adds to `change` each position whose own source moved from one
+    /// that held a value to one that holds none. The new one may be quiet.
+    template <class View>
+    static void moved_positions(const View& view, delta_type& change) {
+        for (std::size_t index = 0; index < view.size(); ++index) {
+            if (!fn_valid(view[index]) && detail::child_before_cycle(view, index) == detail::Before::Held) {
+                change.removed.insert(static_cast<i64>(index));
+            }
+        }
     }
 };
 
@@ -612,7 +661,7 @@ void invalidate_at(const E& endpoint, std::span<const i64> path, std::vector<i64
                         if constexpr (list_schema<S>::growing) {
                             remember_list_value(endpoint.base());
                         }
-                        if constexpr (has_parts<schema_of<Part>>) {
+                        if constexpr (tracked_position<schema_of<Part>>) {
                             writing_position(endpoint.base(), static_cast<std::size_t>(position),
                                              PositionWrite::Invalidate);
                         }
@@ -671,11 +720,14 @@ void resized(const O& out, std::size_t size) {
     }
 }
 
-/// Record the position before descending into a composite write (END-5).
+/// Record the position before descending into a composite write (END-5), and
+/// before the first value of any other (CTRL-13.2).
 template <class O>
 auto written_position(const O& out, std::size_t index) {
     using C = typename list_schema<schema_of<O>>::element;
-    if constexpr (has_parts<C>) {
+    if constexpr (tracked_position<C>) {
+        writing_position(out.base(), index, PositionWrite::Supply);
+    } else if (!out.base().indexed_child_at(index).valid()) {
         writing_position(out.base(), index, PositionWrite::Supply);
     }
     return out[index];
@@ -796,7 +848,7 @@ struct publisher<hgraph::TSL<C, N>> {
                 if (!fn_valid(part)) {
                     continue;
                 }
-                if constexpr (detail::has_parts<C>) {
+                if constexpr (detail::tracked_position<C>) {
                     if (detail::removing_position(out.base(), static_cast<std::size_t>(index))) {
                         continue;
                     }

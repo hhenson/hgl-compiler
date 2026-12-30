@@ -20,7 +20,7 @@ use super::fit::{nullable, window_value};
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
 use crate::signals::is_signal;
-use crate::substitution::{WEIGHT, weight};
+use crate::substitution::{Specialization, WEIGHT, weight};
 use crate::type_facts::stays_atomic;
 use crate::type_values::TypeStorageLimit;
 
@@ -193,7 +193,7 @@ pub(super) fn listed_output(
     written: &Type,
     project: &impl Fn(&Type) -> Type,
 ) -> Result<Option<Type>, TypeStorageLimit> {
-    let ty = project(written);
+    let ty = program.normalize_keys(project(written));
     let limited = Cell::new(false);
     let non_ordinary_here = |ty: &Type| {
         non_ordinary(program, ty).unwrap_or_else(|_| {
@@ -207,10 +207,12 @@ pub(super) fn listed_output(
             non_ordinary_here(inner)
         }
         // TYPE-1, TYPE-14: a dictionary's value may be temporal, its key
-        // must be an ordinary, non-nullable, stable value.
+        // must be an ordinary, non-nullable, stable value. TYPE-25.3: a
+        // struct has each part that its key names.
         Type::Set(key) | Type::Dict { key, .. } => {
             non_ordinary_here(key)
                 || matches!(key.as_ref(), Type::Nullable(_))
+                || crate::key_types::has_invalid_parts(program, key)
                 || program.holds_unstable_float(key).unwrap_or_else(|_| {
                     limited.set(true);
                     true
@@ -394,6 +396,24 @@ pub(super) fn plain_struct(ty: &Type) -> bool {
     )
 }
 
+/// TIME-9a.3: these core calls can use the structure of a list or
+/// dictionary without taking an ordinary value from its children.
+pub(super) fn structure_only(
+    ty: &Type,
+    program: &Program,
+    (module, declaration): (usize, usize),
+) -> bool {
+    if program.core() != Some(module) {
+        return false;
+    }
+    let name = &program.modules[module].declarations[declaration].name;
+    match ty {
+        Type::Dict { .. } => matches!(name.as_str(), "len" | "keys" | "has"),
+        Type::List { .. } => name == "len",
+        _ => false,
+    }
+}
+
 /// TIME-9a.3: follow only endpoint children. A set member, a dictionary
 /// key, an atomic payload and a window entry are already whole values.
 pub(super) fn has_abstract_child(program: &Program, ty: &Type) -> bool {
@@ -427,6 +447,141 @@ pub(super) fn has_abstract_child(program: &Program, ty: &Type) -> bool {
         }
     }
     false
+}
+
+/// TIME-7, CTRL-10: a branch can have the type of its place even when
+/// one of its result paths would have to publish a child as its parent.
+fn changes_publication_type(value: &hir::Expr, place: &Type) -> bool {
+    if place != &value.ty && !matches!(place, Type::Nullable(inner) if **inner == value.ty) {
+        return true;
+    }
+    match &value.kind {
+        ExprKind::Widen(inner) => changes_publication_type(inner, place),
+        _ => value.kind.branch_values().is_some_and(|arms| {
+            arms.into_iter()
+                .any(|arm| changes_publication_type(arm, place))
+        }),
+    }
+}
+
+impl super::Typer<'_> {
+    /// TYPE-12, CTRL-10: a join or box can hide the actual child behind
+    /// its abstract parent or `any`. Follow only the paths giving the
+    /// value, and report once at the operand the consumer takes.
+    pub(super) fn reject_window_value(&mut self, value: &hir::Expr) -> bool {
+        self.reject_window_path(value, value.at)
+    }
+
+    fn reject_window_path(&mut self, value: &hir::Expr, at: Location) -> bool {
+        if value.ty == Type::Unknown {
+            return false;
+        }
+        if self.reject_window_read(&value.ty, at) {
+            return true;
+        }
+        // A graph can wire an entry as its abstract parent. Only when
+        // the enclosing literal is itself read whole do its entries need
+        // values. Do not inspect a projection's receiver or a call's inputs.
+        let mut reads = |entry: &hir::Expr| self.reject_window_path(entry, at);
+        match &value.kind {
+            ExprKind::Widen(inner)
+            | ExprKind::NullableValue(inner)
+            | ExprKind::NullRead { value: inner, .. } => reads(inner),
+            ExprKind::Construct { arguments, .. } => arguments.iter().any(|arg| reads(&arg.value)),
+            ExprKind::Tuple(parts) | ExprKind::Sequence(parts) => parts.iter().any(reads),
+            ExprKind::Pairs(parts) => parts.iter().any(|(key, value)| reads(key) || reads(value)),
+            ExprKind::ListComprehension { entry, .. } => reads(entry),
+            _ => value
+                .kind
+                .branch_values()
+                .is_some_and(|arms| arms.into_iter().any(reads)),
+        }
+    }
+
+    /// TYPE-12, TIME-7: a collection entry either supplies a value
+    /// or is written to a particular child of the result.
+    pub(super) fn reject_window_entry(&mut self, value: &hir::Expr, place: Option<&Type>) -> bool {
+        match place {
+            Some(place) => self.reject_window_publication(value, place),
+            None => self.reject_window_value(value),
+        }
+    }
+
+    /// TIME-7, TYPE-12: publishing a whole payload or boxing it as
+    /// `any` reads the value. A structural result can forward its children.
+    pub(super) fn reject_window_publication(&mut self, value: &hir::Expr, result: &Type) -> bool {
+        // TYPE-8, TYPE-14: both `any` and `any?` box an ordinary value.
+        let whole = matches!(
+            super::fit::not_null(Some(result)),
+            Some(Type::Atomic(_) | Type::Scalar(Scalar::Any))
+        );
+        // TIME-7, TYPE-9: compare the hook read with the place as the
+        // hook sees it. Atomic siblings have already become their payloads.
+        let changes_type = !self.modes.graph() && {
+            let place = ordinary_place(self.env.program, result);
+            changes_publication_type(value, &place)
+        };
+        (whole || changes_type) && self.reject_window_value(value)
+    }
+
+    /// TYPE-12: check the actual type at a place that takes a whole value.
+    /// An abstract parameter can hide a window in its child's fields.
+    pub(super) fn reject_window_read(&mut self, ty: &Type, at: Location) -> bool {
+        use hgl_diagnostics::Category;
+
+        if self.modes.type_query() {
+            return false;
+        }
+        // GEN-7: only an instance with a non-ordinary type argument
+        // can introduce a window field. This is the same condition that
+        // makes a nullable parameter mark omission (TYPE-12, TYPE-14).
+        if !self.env.signature.generics.is_empty()
+            && (self.modes.graph() || self.reads_children() || self.node_condition())
+            && names_parameter(ty)
+        {
+            let owner = self.env.declaration.typing_owner();
+            self.env.program.defer_omission_to_instances(
+                owner,
+                (owner, None),
+                crate::obligations::Entry::ValueCheck,
+                at,
+            );
+        }
+        // Most reads have no struct to instantiate.
+        if !ty.any_part(&plain_struct, &|_| false) {
+            return false;
+        }
+        let structure = match struct_with_a_window(self.env.program, ty) {
+            Ok(Some(structure)) => structure,
+            Ok(None) => return false,
+            Err(_) => {
+                self.results
+                    .diagnostics
+                    .emit(crate::key_types::storage_limit(at));
+                return true;
+            }
+        };
+        let what = if structure == *ty {
+            format!("`{ty}` has")
+        } else {
+            format!("`{ty}` holds `{structure}`, which has")
+        };
+        self.results.diagnostics.emit(
+            crate::error(
+                Category::Type,
+                crate::codes::TYPE_NOT_ORDINARY,
+                at,
+                format!(
+                    "{what} a window in a field, so this connection has no ordinary value to read"
+                ),
+                "TYPE-12",
+            )
+            .with_note(
+                "read a field by its own type, or pass the input on with `return` or `out =`",
+            ),
+        );
+        true
+    }
 }
 
 /// The first struct inside `ty` with a window in a field, at any depth but

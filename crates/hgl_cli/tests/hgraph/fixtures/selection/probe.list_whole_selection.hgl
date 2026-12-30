@@ -134,17 +134,18 @@ test first_row_keeps_loss_recording {
     ]) == [[8, 9], delta<list<i64, 2>>(removed: {1,})]
 }
 
+# CTRL-13.2: the reader held the ask of the list it leaves, and holds none after.
 test switch_from_a_held_ask {
     assert eval read([false, true], [[7, 9]],
-        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [(false, false), (true, false)]
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [(false, false), (true, true)]
 }
 test switch_from_a_held_ask_recording {
     assert eval pick([false, true], [[7, 9]],
-        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [[7, 9], delta<list<i64, 2>>(updated: {0: 8})]
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [[7, 9], delta<list<i64, 2>>(updated: {0: 8}, removed: {1,})]
 }
 test switch_onto_old_vacancy {
     assert eval read([false, true], [[7, 9], _, _],
-        [delta<list<i64, 2>>(updated: {0: 8}), _, _]) == [(false, false), (true, false)]
+        [delta<list<i64, 2>>(updated: {0: 8}), _, _]) == [(false, false), (true, true)]
 }
 
 fn pick_bid(go: bool, ref a: i64, ref b: i64) -> ref i64 {
@@ -210,11 +211,11 @@ test p2a_recording {
         == [[7, 6], delta<list<i64, 2>>(updated: {0: 8}, removed: {1,})]
 }
 test p2b_whole_switch_with_quiet_shared_bid {
-    assert eval shared_bid([false, true], [8, _], [7], [9, 0]) == [(false, false), (true, false)]
+    assert eval shared_bid([false, true], [8, _], [7], [9, 0]) == [(false, false), (true, true)]
 }
 test p2b_recording {
     assert eval shared_bid_rec([false, true], [8, _], [7], [9, 0])
-        == [delta<list<i64, 2>>(updated: {0: 8, 1: 7}), delta<list<i64, 2>>(updated: {0: 8})]
+        == [delta<list<i64, 2>>(updated: {0: 8, 1: 7}), delta<list<i64, 2>>(updated: {0: 8}, removed: {1,})]
 }
 
 fn last_row_report(rows: list<list<i64, 2>>) -> tuple<bool, bool> => report(rows[-1])
@@ -245,7 +246,7 @@ fn captured_switch(go: bool, sel: bool, a: list<i64, 2>, b: list<i64, 2>) -> tup
 }
 test captured_whole_switch_inside_a_branch {
     assert eval captured_switch([true, _], [false, true], [[7, 9]],
-        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [(false, false), (true, false)]
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [(false, false), (true, true)]
 }
 fn captured_kept(open: bool, go: bool, x: i64, a: i64, ask: i64) -> tuple<bool, bool> {
     let q: list<i64, 2> = [x, pick_bid(go, a, offer_until_zero(ask))]
@@ -267,7 +268,7 @@ fn captured_child(go: bool, sel: bool, a: list<i64, 2>, b: list<i64, 2>) -> i64 
     return if go { pick_child(q) } else { 0 }
 }
 test captured_child_designation_survives_a_whole_switch {
-    assert eval captured_child([true, _], [false, true], [[7, 9]],
+    assert eval captured_child([true, _], [false, true], [delta<list<i64, 2>>(updated: {0: 7})],
         [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [7, 8]
 }
 
@@ -466,8 +467,8 @@ fn stop_checked(q: list<i64, 2>) -> tuple<bool, bool> {
         if modified(q) {
             let last = delta_value(q)
             let held: dict<i64, i64> = {0: 8}
-            let none: set<i64> = {,}
-            let agreed: list<i64> = if last.updated == held && last.removed == none { [0] } else { [] }
+            let gone: set<i64> = {1,}
+            let agreed: list<i64> = if last.updated == held && last.removed == gone { [0] } else { [] }
             let checked = agreed[0]
         }
     }
@@ -478,7 +479,7 @@ fn shared_bid_stop(go: bool, x: i64, vacant: i64, ask: i64) -> tuple<bool, bool>
     return stop_checked(pick(go, left, right))
 }
 test a_stop_reads_the_quiet_bid_of_a_whole_switch {
-    assert eval shared_bid_stop([false, true], [8, _], [7], [9, 0]) == [(false, false), (true, false)]
+    assert eval shared_bid_stop([false, true], [8, _], [7], [9, 0]) == [(false, false), (true, true)]
 }
 
 fn shared_wins_quiet_projected(go: bool, x: i64, a: i64, b: i64) -> tuple<bool, bool, bool> {

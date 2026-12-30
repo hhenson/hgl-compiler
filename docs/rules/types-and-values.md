@@ -13,6 +13,7 @@ analyser: partial
 - Written entries, dictionary indexes and subscription arguments check for a concrete descendant that holds an `f64` before widening (#3878). A written key type warns when a known unstable descendant can occupy an abstract part. HGraph checks the concrete value at collection operations and when a subscription key ticks. Both reports suggest the parts that the key can go by, `Instrument with key {.id}` (TYPE-25), in a tuple and through a field too. A key with parts is asked only for those. The run-time failure names the struct and its field and suggests no parts yet (#4408). The written parts that a key can go by stay. For each struct in the key, a search adds at most eight more fields, the nearest first, and leaves out one that no path can lead through, such as a list of the abstract struct. Tests: `types::a_part_with_no_path_onward_gives_way_to_other_fields`, `types::a_suggestion_is_small_where_paths_double_at_each_level`, `types::an_unstable_key_suggests_its_parts`, `types::stable_parts_of_an_abstract_key_accept_an_unstable_struct`.
 - A generic field's set element or dictionary key is checked through nested applications, even when another argument is still free (TYPE-14, #3422).
 - So is one inside an `atomic` or a window, in a field and in a call's parameter or result (#2195). A set or a dictionary whose key settles only in a graph instance is checked there, inside a tuple and a pack's capture too (GEN-7, #2115). Tests: `types`.
+- A constant argument that selects a field's type, the `k` of `Pick<k, i64, f64>`, decides whether a key holds an `f64`, in a struct that passes it on and where the struct's type pack stands before it (GEN-10c, #3428, #3429). Two applications in one key are each checked, with a type parameter still free too. Tests: `types::a_constant_argument_selects_the_type_of_a_key`, `types::each_selected_member_of_a_tuple_key_is_checked`.
 - `is_contiguous` is the one member of a `bytes`, a `bool` that is read and never assigned: of a value, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (TYPE-24, #2824). Tests: `bytes_members`.
 - Left: Key, equality and ordering capabilities. Runtime `key.unstable` checks for boxed `any` are implemented by the hgraph runtime (see hgraph below, #367).
 
@@ -162,10 +163,11 @@ hgraph: partial
 
 ## TYPE-6
 
-analyser: partial
+analyser: done
 
-- No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant; a collection is admitted inside an `atomic<...>` only
-- Cycles through another module's struct inside an `atomic`, and unsized lists or dictionaries of atomic elements outside it, remain pending (#3865).
+- No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant
+- A collection on the path is inside an `atomic<...>`, or is an unsized list or a dictionary whose elements are each an `atomic<...>`: `dict<str, atomic<Folder>>`.
+- A recursive field names a struct of another module, by which it holds its own, inside an `atomic<...>` at every place. Such a field makes no field of another module recursive: each module's fields are judged without those of the others.
 
 lowering: partial
 
@@ -471,7 +473,8 @@ analyser: partial
 - A size is read by the one reader (`constant`) as an `i64`: a constant of a module, a field or an entry of one (FN-1), and a constant expression of those, is its value (UNIT-13); a list constant of another length than its place's size is of another type. A generic value parameter declared with no type is an `i64` in a size, so `N * 2` is one size wherever it is written
 - A list written out in a call gives the size `N` of a parameter's `list<T, N>` the number of its entries, at any depth of lists and tuples written out, for a function, a struct and an operator's candidate alike (`values::inference::counted`, EXPR-9, GEN-2). A list by name, of type `list<T>`, gives none
 - A size a generic value parameter gives is held where the parameter is given (`values::sizes`): by a struct application written in any type, a construction's and a parent's included, its argument written, defaulted, or worked out from a size expression, through the fields of the structs it applies; and by a call of a generic function, in its parameters and result. A negative count, or no count, is `list.size` there
-- A call or a construction written in a size, `list<i64, double(2)>`, is `list.size` at the size (UNIT-13, `read::writes_call`). A constant may hold what the call gives, `const D: i64 = double(2)` and `list<i64, D>`. A size can use `key in arg_keys(Ps)` as a predicate (GEN-17). The constant reader retains the predicate's pack binding and key while the pack is open, so repeated reads give the same size. A call inside `type(e)` is unevaluated (TYPE-18)
+- A call or a construction written in a size, `list<i64, double(2)>`, is `list.size` at the size, and an `if` written in one is `list.size` at the `if` (UNIT-13, `read::no_size_form`). A constant may hold what either gives, `const D: i64 = double(2)` and `list<i64, D>`. A size can use `key in arg_keys(Ps)` as a predicate (GEN-17). The constant reader retains the predicate's pack binding and key while the pack is open, so repeated reads give the same size. The tests can also be the parts of a tuple key. A call or an `if` inside `type(e)` is unevaluated (TYPE-18)
+- A struct field's size that tests for a key of the struct's pack is the one the application's types select, in the field's type and in the check where the application is written, through nested applications and a call's signature (`Program::placed`, `values::sizes`, GEN-17c, TYPE-4). A pack passed on, `Row<...Us>`, leaves the size open until it is supplied. An inherited field keeps what its parent's pack is given, `Base<...Us, ...Us>`, until the child's arguments tell the size (`PackPositions`). A pack passed on over a fixed parameter and the struct's own pack is judged in the instance (GEN-10d). An inherited field that such a parent leaves open is judged, and read, once the child's arguments apply the parent that has it again, on each path to the field (`Program::deferred_fields`). More than 512 applied parents on the paths to a size of one such field are `generic.instance_limit` (GEN-13). Each type that another path tells is judged too (`StructType::versions`). A size that the application tells before the pack is given is judged where the parent is written. A parameter behind a pack of an exact width takes the argument that stands there (`declared::Settled`). A call that settles one pack is held to that pack's sizes beside another that is still open
 - Failed arithmetic in a size such as `list<i64, 10 // 0>` reports `constant.failure` at the size. This also covers a missing entry such as `XS[2]` for a one-element list. When generic arguments cause the failure, including through a field of a named constant, the report points to the call or struct application that supplies them (ERR-9, GEN-7l, GEN-7p).
 - A size written in a generic callable's body, a local's `list<i64, N - 3>`, is held in each instance, and one that does not hold is `list.size` at the call written outside every generic body that makes it, naming each instance on the way (GEN-7, `values::sizes::instance_sizes`)
 - A literal for `list<T, N>` in a generic body needs a requirement that establishes its length, such as `requires N == 2` for two entries. Otherwise the literal gets `type.mismatch` at declaration (GEN-7 D1). A dependent parameter or field default is checked at the call or construction that omits it (UNIT-8).
@@ -540,7 +543,7 @@ analyser: partial
 - A generic hook applies the duration-window delta restriction when its instance supplies that input shape (GEN-7).
 - An omission-optional window parameter or field selects the list candidate
   of `len` in composition (TYPE-14, FN-12, GEN-5, #3257).
-- A written call gives `rolling_window.size_kind` at either extent or `list.size` at a list size (UNIT-13). The other extent still gets its bounds check. Pack-key predicates can select either extent's constant value (GEN-17).
+- A written call or `if` gives `rolling_window.size_kind` at either extent or `list.size` at a list size (UNIT-13). The other extent still gets its bounds check. Pack-key predicates can select either extent's constant value, in a struct's field too (GEN-17).
 - Left: A size stays unevaluated when the reader cannot follow its named constant's call (#240). A live connection of the agreed kind is accepted and remains nonconstant.
 
 lowering: partial
@@ -603,7 +606,13 @@ hgl-rust: partial
 - Hand-wired count and duration endpoints carry both bounds in the wire
   type. Readers borrow the held list oldest first under `all_valid` and
   read arrivals and departures separately (#3628, #3798). Duration inputs
-  require a stored value type. Window emission remains open.
+  require a stored value type.
+- Writes a window of a scalar, by count or by duration, as a node's result and
+  as its input, with the analysed bounds. A graph passes one on. A node reads the
+  held list whole, by index and by length, and fails with `value.unset_read`
+  below the minimum (#4507).
+- Left: windows of any other type, `CmpResult` among them, in a struct's field, given to a lifted call,
+  as an input or a result of an `eval`, and their arrival and removed value.
 
 ## TYPE-12
 
@@ -626,7 +635,8 @@ analyser: partial
 - A hook's value locals, a source's working `let`, `state` and `cache` reject a struct with a window in an own, inherited or nested field outside a `delta` (`type.not_ordinary`). This includes computed lets and instances whose input is a bare `T`. Inferred endpoint aliases keep the input or child, including a field selected through an alias of a homogeneous pack entry before fitting (ERR-14, FN-19, SOURCE-1, #2528, #3062).
 - For a window given as a generic argument, the ordinary field `value: T` holds the list even when another field uses `delta<T>`. The latter keeps the window's arrival type (TYPE-11, TYPE-16, #3062).
 - Written ordinary positions, including value signatures and atomic payloads, reject a named type with a window in an instantiated own, inherited or nested field outside a `delta` argument. An explicit atomic type argument counts where its parameter is used outside a delta (#2066).
-- Left: checking every read of such a struct as a whole value, including lifted calls, literal entries and loop items.
+- Value calls in graphs and hooks check the actual argument, including inferred packs and joins at an abstract parent or `any`. Ordinary hook literals, result payloads, atomic publications and `convert<list<Shape>>` also require whole values. A loop binds a child and checks it where a whole value is needed (TIME-9a). A dictionary, list or list comprehension published by `return` or `out =` writes each entry to its own place, including a constructed struct or a forwarded child (TIME-7). A graph wires struct, tuple, list, comprehension and ordinary-keyed dictionary entries as connections. Sets and dictionaries with connected keys take values whole (TYPE-5, EXPR-8, EXPR-9, EXPR-17, #4282). Tests: `window_values`.
+- Left: checking remaining whole-value reads, including conversions and implicit reads deferred to candidate or pack selection.
 
 lowering: partial
 
@@ -964,6 +974,7 @@ parser: done
 analyser: partial
 
 - Check repeated and overlapping parts, field paths, terminal field stability and collection identity. Loop bindings, dictionary indices and collection entries use ordinary values. Generic substitution carries parts through key positions (#3884).
+- A struct argument that its struct uses in a key, the `Bond with key {.id}` of a `Bucket` with a field `items: set<T>`, gives a call's T its parts, after a plain argument too. A struct that does not use it is the plain one in an operator's result as in a function's (conditions 7 and 8, GEN-2b.8, #4432). A listed result whose key names a part that the type lacks is passed over (condition 3, GEN-1a.3, GEN-5c.5). Tests: `types::a_struct_holding_a_key_decides_its_parts`, `types::an_impossible_key_is_no_listed_result`.
 - EXPR-9, EXPR-22 and TYPE-16h compare constant keys by their declared parts, including nested fields, null paths, constructor defaults and the type that an `any` contains (TYPE-8). A mesh's key without `type` can warn `mesh.key_struct` (GEN-40).
 
 hgraph: planned

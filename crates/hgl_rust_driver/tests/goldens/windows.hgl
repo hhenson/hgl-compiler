@@ -1,0 +1,100 @@
+module desk.windows
+
+const fn worth(price: f64, shares: i64) -> f64 => price * shares
+
+const fn alarm(price: f64, average: f64) -> str =>
+    if price - average > 3.0 { "ALARM" } else { "quiet" }
+
+# The desk of the videos: the average is of its own last three prices.
+fn last_three(price: f64) -> rolling_window<f64, 3> {
+    when { return price }
+}
+
+fn average(window: rolling_window<f64, 3>) -> f64 {
+    when all_valid(window) { return (window[0] + window[1] + window[2]) / 3.0 }
+}
+
+const fn screen(value: f64, alert: str) -> str => format("{} {}", value, alert)
+
+fn desk(price: f64, shares: i64) -> str {
+    let value = worth(price, shares)
+    let alert = alarm(price, average(last_three(price)))
+    return screen(value, alert)
+}
+
+test the_desk_averages_its_own_prices {
+    # At 4us the shares alone tick, and the average is the one held.
+    assert eval desk(
+        price:  [48.0, 50.0, 52.0, 57.0, _, 56.0],
+        shares: [100, _, _, _, 120, _],
+    ) == [_, _, "5200.0 quiet", "5700.0 ALARM", "6840.0 ALARM", "6720.0 quiet"]
+}
+
+fn pair(price: i64) -> rolling_window<i64, 2, 1> {
+    when { return price }
+}
+
+# TIME-9, END-9: valid from the first arrival, and all valid from the minimum.
+fn stage(probe: bool, window: rolling_window<f64, 3>) -> str {
+    when modified(probe) && valid([]) {
+        if all_valid(window) { return "ready" }
+        if valid(window) { return "filling" }
+        return "empty"
+    }
+}
+fn staged(probe: bool, price: f64) -> str => stage(probe, last_three(price))
+
+# EXPR-7, COLL-1: an index below zero counts from the end.
+fn spread(window: rolling_window<i64, 2, 1>) -> i64 {
+    when all_valid(window) { return 100 * len(window) + window[-1] - window[0] }
+}
+fn spreads(price: i64) -> i64 => spread(pair(price))
+
+# END-5: the last value that an evaluation gives is its one arrival.
+fn corrected(price: i64) -> rolling_window<i64, 2, 1> {
+    inject out
+    when {
+        out = price
+        return price * 10
+    }
+}
+fn corrections(price: i64) -> i64 => spread(corrected(price))
+
+test a_window_by_count {
+    assert eval staged(probe: [true, true, true, true], price: [_, 1.0, 2.0, 3.0]) == ["empty", "filling", "filling", "ready"]
+    assert eval spreads([4, 7, _, 9]) == [100, 203, _, 202]
+    assert eval corrections([4, 7, 9]) == [100, 230, 220]
+}
+
+fn recent(price: i64) -> rolling_window<i64, 2us, 0us> {
+    when { return price }
+}
+
+# TYPE-11, END-9: a value leaves one microsecond past its greatest age, and that is a tick.
+fn aged(window: rolling_window<i64, 2us, 0us>) -> i64 {
+    when modified(window) {
+        if all_valid(window) { return 100 * len(window) + window[0] }
+        return 0
+    }
+}
+fn ages(price: i64) -> i64 => aged(recent(price))
+
+test a_window_by_time {
+    assert eval ages([4, 7, _, 9]) == [104, 204, _, 207, 109, _, 0]
+}
+
+fn placed(window: rolling_window<i64, 2, 1>, place: i64) -> i64 {
+    when all_valid(window) { return window[place] }
+}
+fn places(price: i64, place: i64) -> i64 => placed(pair(price), place)
+fn early(window: rolling_window<f64, 3>) -> f64 { when { return window[0] } }
+fn too_early(price: f64) -> f64 => early(last_three(price))
+
+test a_read_that_fails {
+    assert eval places([4, 7], [0, 1, -2]) == [4, 7, 4]
+    assert raises("value.index_out_of_range") { eval places([4], [1]) }
+    assert raises("value.index_out_of_range") { eval places([4], [-2]) }
+    assert raises("value.unset_read") { eval too_early([1.0]) }
+}
+
+# eval-run: compiler, 4 tests: rolling windows between nodes, by one record for both targets

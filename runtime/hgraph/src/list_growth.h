@@ -1,5 +1,5 @@
-// The previous validity of lists, their composite positions and the parts
-// of structs and tuples in this cycle. The HGL writer records it before
+// The previous validity of lists and dictionaries, of the composite positions
+// of lists and of the parts of structs and tuples in this cycle. The HGL writer records it before
 // changing the list or giving a part its first value.
 #pragma once
 
@@ -21,9 +21,10 @@ class ListGrowth {
     ListGrowth(const ListGrowth&) = delete;
     ListGrowth& operator=(const ListGrowth&) = delete;
 
-    /// Records an owned growing list's validity before its first mutation.
+    /// Records the validity of an owned growing list or dictionary before its
+    /// first mutation.
     static void record(const hgraph::TSDataView& list, hgraph::DateTime now);
-    /// Reads that evidence for the same list in the same cycle, when known.
+    /// Reads that evidence for the same one in the same cycle, when known.
     [[nodiscard]] static std::optional<bool> was_valid(const hgraph::TSDataView& list, hgraph::DateTime now);
 
     /// TIME-7, END-5: readers check these rows for nested resizes, so writers

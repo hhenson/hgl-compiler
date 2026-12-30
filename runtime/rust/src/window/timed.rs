@@ -68,10 +68,11 @@ impl Wiring {
     /// TYPE-11, END-9. Each publication of `arrivals` adds one value.
     /// Withdrawal clears the window. A value leaves one microsecond past
     /// `MAX`, even if the supplier is silent. `MIN` is the required span.
+    /// Two windows of the same bounds over one connection share a node (FN-3).
     pub fn time_window<T: Stored + Value, const MAX: Time, const MIN: Time>(
         &mut self,
         arrivals: Wire<T>,
     ) -> Wire<TimeWindow<T, MAX, MIN>> {
-        self.node::<Timed<T, MAX, MIN>>((), (arrivals,))
+        self.written::<Timed<T, MAX, MIN>, _, _>((), (arrivals,), [arrivals.node()], [])
     }
 }
