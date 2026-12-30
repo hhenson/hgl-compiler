@@ -351,7 +351,7 @@ impl Emitter<'_> {
         // UNIT-12: `eval` names and labels its parameters as the body it
         // holds reads them, two that share a name apart (FN-14, #3053).
         let mut lifted_scope = Scope::cold(program, body);
-        for (id, ((_, input), (local, admit))) in order
+        for (id, ((slot, input), (local, admit))) in order
             .into_iter()
             .zip(body.locals.iter().zip(&lifted.admits))
             .enumerate()
@@ -454,7 +454,7 @@ impl Emitter<'_> {
                         port = Printer::hold(self, scope, "whole", "auto", port);
                         let held = HeldBack::of(self, id, &port, at, &indent);
                         admission.push_str(&held.admission);
-                        held_back.push(held);
+                        held_back.push((slot, held));
                     }
                     match given.get(id) {
                         Some(given) => given.wired(self, port, at),
@@ -483,11 +483,16 @@ impl Emitter<'_> {
                 argument
             });
         }
-        for held in held_back {
+        // FN-3, FN-11: only some arguments have an extra admission port.
+        // Keep those ports in written order for eval, but look them up in
+        // the same bound order as the whole values they accompany.
+        let mut held_slots = std::collections::BTreeMap::new();
+        for (slot, held) in held_back {
+            held_slots.insert(slot, parameters.len());
             parameters.push(held.parameter);
-            slots.push(slots.len());
             wired.push(held.port);
         }
+        slots.extend(held_slots.into_values());
         if let Some(result) = result {
             let schema = self.temporal_schema(result, at)?;
             parameters.push(format!("::hgraph::Out<{schema}> {OUT}"));

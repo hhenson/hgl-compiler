@@ -263,6 +263,23 @@ fn a_selection_says_what_it_selects_from_and_a_cast_waits_for_its_turn() {
     }
 }
 
+/// FN-3, FN-11: only the two whole inputs have admission ports. The
+/// lookup orders both groups by parameter, even with n written between them.
+#[test]
+fn whole_input_fallbacks_follow_their_bound_slots() {
+    let unit = written(concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "const fn read(n: i64, a: Shape?, b: Shape?) -> i64 {\n",
+        "    if a == null { return 0 }\n",
+        "    if b == null { return 1 }\n",
+        "    return n\n",
+        "}\n",
+        "fn reversed(x: Shape, y: Shape, n: i64) -> i64 => read(b: y, n: n, a: x)\n",
+    ));
+    assert!(unit.contains("slots{1, 2, 0, 4, 3}"), "{unit}");
+}
+
 /// TIME-9a, EXPR-34.9: what the target does not write of a plain abstract
 /// connection is reported where it is, and blocks its callers alone.
 #[test]
