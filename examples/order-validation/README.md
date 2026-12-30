@@ -65,7 +65,7 @@ export struct Order {
 }
 
 /** The size of one lot of each instrument we trade. */
-const lots: dict<str, i64> = ["AAPL": 100, "MSFT": 50]
+const lots: dict<str, i64> = {"AAPL": 100, "MSFT": 50}
 ```
 
 The codes of the module's own refusals are declared in one `errors` block

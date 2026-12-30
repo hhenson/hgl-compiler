@@ -11,7 +11,7 @@ pub use call::{
     Argument, Call, Calls, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass, Pending, Scoped,
     Source, Stop, Target, entries_list,
 };
-pub use function::{Check, Function, FunctionId, Functions, Raises};
+pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};
 pub use value::{
     Constant, Flow, Propagation, Selection, Taken, Tested, Value, ValueKind, Values, null_only,
     question, struct_operand,

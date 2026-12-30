@@ -27,16 +27,16 @@ fn scalar(value: i64) -> i64 {
 }
 
 test an_atomic_struct_with_a_set {
-    assert eval set_field(value: [WithSet(members: [1, 2]), WithSet(members: [])]) == [2, 0]
+    assert eval set_field(value: [WithSet(members: {1, 2}), WithSet(members: {,})]) == [2, 0]
 }
 test an_atomic_struct_with_a_dictionary {
-    assert eval dict_field(value: [WithDict(members: ["a": 1]), WithDict(members: ["b": 2])]) == [true, false]
+    assert eval dict_field(value: [WithDict(members: {"a": 1}), WithDict(members: {"b": 2})]) == [true, false]
 }
 test an_atomic_struct_with_a_list {
     assert eval list_field(basket: [Basket(members: [4, 5])]) == [4]
 }
 test an_atomic_struct_with_an_unsupported_dictionary {
-    assert eval pairs_field(value: [WithPairs(members: ["a": [(1, 2)]])]) == [true]
+    assert eval pairs_field(value: [WithPairs(members: {"a": [(1, 2)]})]) == [true]
 }
 test a_scalar_in_the_same_module {
     assert eval scalar(value: [7]) == [8]

@@ -168,7 +168,7 @@ Each order goes under its instrument, as a fill does in
 
 ```hgl
 export fn by_instrument(order: atomic<Order>) -> dict<str, atomic<Order>> {
-    when { return delta<dict<str, atomic<Order>>>(updated: [order.instrument: order]) }
+    when { return delta<dict<str, atomic<Order>>>(updated: {order.instrument: order}) }
 }
 ```
 

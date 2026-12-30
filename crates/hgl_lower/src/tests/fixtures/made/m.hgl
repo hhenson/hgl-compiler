@@ -13,7 +13,7 @@ fn nulled(bid: f64, ask: f64) -> Quote => Quote(bid: bid, ask: ask, note: null)
 
 # EXPR-8, EXPR-9: a tuple, and a dictionary whose keys are ordinary.
 fn pair(bid: f64, ask: f64) -> tuple<f64, f64> => (bid, ask)
-fn keyed(bid: f64) -> dict<str, f64> => ["bid": bid, "ask": 2.0]
+fn keyed(bid: f64) -> dict<str, f64> => {"bid": bid, "ask": 2.0}
 
 # EXPR-15, GEN-21e: an element of a fixed list is a place.
 fn element(source: list<f64, 2>, by: f64) -> list<f64, 2> {
@@ -31,4 +31,4 @@ fn added(source: list<f64, 2>, by: f64) -> list<f64, 2> {
 enum Side { buy, sell }
 fn side(n: i64) -> Side => Side(n)
 fn members(bid: i64, const seven: i64) -> set<i64> => {bid, seven, 7}
-fn named(name: str, bid: f64?) -> dict<str, f64?> => [name: bid]
+fn named(name: str, bid: f64?) -> dict<str, f64?> => {name: bid}

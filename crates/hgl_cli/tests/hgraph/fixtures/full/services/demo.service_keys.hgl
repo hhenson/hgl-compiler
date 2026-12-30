@@ -91,7 +91,7 @@ fn first(all: atomic<list<Asked>>) -> Asked {
 }
 fn outcome(key: tuple<requestor_id, request_id>, to: i64) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
     when modified(key, to) && all_valid(key) && valid(to) {
-        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(updated: [key: ok(to + 1)])
+        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(updated: {key: ok(to + 1)})
     }
 }
 fn split(one: Asked) -> dict<tuple<requestor_id, request_id>, result<i64, error>> => outcome(one.key, one.to)

@@ -24,7 +24,7 @@ operator pick<T>(x: T) -> str
 impl const fn pick(x: any) -> str => "any"
 impl const fn pick(x: set<i64>) -> str => "set"
 const fn member() -> str {
-    let members: set<i64> = [1, 2]
+    let members: set<i64> = {1, 2}
     return pick(members)
 }
 

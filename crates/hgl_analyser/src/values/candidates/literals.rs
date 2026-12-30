@@ -97,16 +97,31 @@ fn widens_in_constructor(original: &Expr, fitted: &Expr, in_field: bool) -> bool
             .branch_values()
             .zip(fitted.kind.branch_values())
             .is_some_and(|(old, new)| old.into_iter().zip(new).any(|(a, b)| compare(a, b))),
+        // EXPR-9, CTRL-10: a dictionary or a list containing a block can
+        // reread entries with its own inferred type. That supplies an
+        // expected struct and clears infer_types even in the first reading.
+        // Compare the same declaration's fields in either case. Explicit
+        // type arguments give the same widenings in both readings.
         (
             ExprKind::Construct {
-                infer_types: true,
+                module,
+                declaration,
                 arguments: old,
                 ..
             },
-            ExprKind::Construct { arguments: new, .. },
-        ) => old.iter().zip(new).any(|(old, new)| {
-            old.parameter == new.parameter && widens_in_constructor(&old.value, &new.value, true)
-        }),
+            ExprKind::Construct {
+                module: new_module,
+                declaration: new_declaration,
+                arguments: new,
+                ..
+            },
+        ) => {
+            (module, declaration) == (new_module, new_declaration)
+                && old.iter().zip(new).any(|(old, new)| {
+                    old.parameter == new.parameter
+                        && widens_in_constructor(&old.value, &new.value, true)
+                })
+        }
         // As in widens_an_entry, core arithmetic shares the literal's
         // place. A call by name settles its own operands.
         _ if in_field => {
@@ -148,9 +163,15 @@ fn retain_float_entries(
         } else if let Some(values) = value.kind.branch_values() {
             // CTRL-10: each branch has the place of the whole.
             open.extend(values.into_iter().map(|value| (value, operand)));
-        } else if let Some(inner) = negated(value) {
+        } else if value.ty == Type::Scalar(Scalar::I64)
+            && let Some(inner) = negated(value)
+        {
             open.push((inner, true));
-        } else if let Some((_, left, right)) = arithmetic(value) {
+        } else if value.ty == Type::Scalar(Scalar::I64)
+            && let Some((_, left, right)) = arithmetic(value)
+        {
+            // GEN-5h.4: only an integer expression can change reading here.
+            // For example, 1 / 2 already gives f64 with two i64 operands.
             open.extend([(left, true), (right, true)]);
         } else {
             match &value.kind {
