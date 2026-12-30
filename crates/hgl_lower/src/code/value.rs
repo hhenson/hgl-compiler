@@ -194,6 +194,18 @@ pub enum Constant {
 }
 
 impl Constant {
+    /// UNIT-13. Expose only decoded literals whose initializer cannot fail.
+    pub fn literal(program: &Program, module: usize, declaration: usize) -> Option<&Literal> {
+        if !Self::simple_initializer(program, module, declaration) {
+            return None;
+        }
+        let constant = program.modules[module].constants[declaration].as_ref()?;
+        match &constant.value.kind {
+            ExprKind::Literal(value) => Some(value),
+            _ => None,
+        }
+    }
+
     /// UNIT-13, LEX-12. Is the named initializer itself a literal
     /// requiring no run-time check?
     pub fn simple_initializer(program: &Program, module: usize, declaration: usize) -> bool {

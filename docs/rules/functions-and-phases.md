@@ -27,6 +27,10 @@ hgraph: partial
 - During composition a constant expression that reads no parameter and supplies a `const` argument is evaluated with each `bytes` in one block (TYPE-24, #3005). This includes a default converted from a fixed list and a scalar native call that leaves out an argument. Tested by `constant_arguments`.
 - Value calls and hooks use the same runtime scope (`bytes_in_blocks`). A fixed-list default converted to an unsized list in a value call still misses it (#3005).
 
+hgl-rust: partial
+
+- Writes scalar value functions and their concrete instances from lowered code, including checks, calls and local control flow. Typed leaves still block emission.
+
 ## FN-2
 
 analyser: done
@@ -39,7 +43,7 @@ hgl-rust: partial
 - Emits a piece and wiring function from the lowered node interface for
   scalar nodes, including generic instances and nodes with no result.
 - Written handlers emit supported scalar native operations and Boolean equality.
-- Left: other interfaces, hooks, storage and general HGL value calls in handlers.
+- Left: other interfaces, hooks, storage and non-scalar calls in handlers.
 
 ## FN-3
 
@@ -93,7 +97,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Within one graph, equal lifted scalar natives share the first call's output
+- Within one graph, equal lifted scalar calls share the first call's output
   before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,
   policy, endpoints in parameter order and scalar binding. The sign of zero
   counts and all NaNs match.
@@ -160,9 +164,15 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Supported scalar natives lift over active inputs, with at most one scalar
-  argument as configuration. Equal calls share a node (FN-3).
-- Left: lifted HGL bodies and inputs with fallbacks or delayed admission.
+- Scalar natives and concrete HGL functions lift over active inputs. Boolean
+  packs admit each connected operand. Equal calls share the first site (FN-3).
+- Omitted scalar defaults of lifted value functions run in their declaration
+  scope during composition. A fault stops composition through nested calls.
+  Omitted non-const temporal inputs still require a supported literal or a
+  silent connection.
+- After all required inputs are valid, missing connected inputs take their
+  defaults in written argument order (EXPR-2, FN-11). Delayed admission and
+  collection inputs remain unsupported.
 
 ## FN-7
 

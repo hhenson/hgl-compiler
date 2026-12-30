@@ -159,7 +159,7 @@ fn the_record_of_the_traces_is_hgraphs() {
 fn a_test_that_is_not_written_leaves_the_others_to_run() {
     let source = "module m\n\
         fn passed(x: i64) -> i64 => x\n\
-        fn more(x: i64) -> bool => x > 1\n\
+        fn more(x: i64) -> bool => if x > 1 { true } else { false }\n\
         test runs { eval passed(x: [_, 7]) }\n\
         test waits { eval more(x: [1]) }\n\
         test also_runs { eval passed(x: [8]) }\n";
@@ -320,7 +320,11 @@ fn a_trailing_loop_after_return_compiles_and_matches_hgraph() {
 fn recorded(file: &Path, directory: &Path) -> (Vec<CaseOutcome>, String) {
     let args = arguments(file, &directory.join("w"));
     let (sources, prepared) = Checked::prepare(&args);
-    let output = transpiled(&prepared.program.unwrap(), &mut Diagnostics::new());
+    let Some(program) = prepared.program else {
+        let _ = print_report(&sources, &prepared.report, None);
+        panic!("could not check {}", file.display());
+    };
+    let output = transpiled(&program, &mut Diagnostics::new());
     let tests: Vec<_> = prepared
         .report
         .cases
@@ -509,4 +513,117 @@ test different { assert eval flag([false, _, true]) != [true, _, false] }
         ),
         "{record}"
     );
+}
+
+/// FN-6, TST-4, TST-10, ERR-17.3. The operation inside the lifted
+/// function keeps its own line, including through a loop and a switch.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn scalar_value_functions_and_assertions() {
+    let source = include_str!("../../tests/goldens/desk.hgl");
+    let directory = scratch();
+    let file = directory.path().join("desk.hgl");
+    fs::write(
+        &file,
+        format!("{source}\ntest uncaught {{ eval count([0]) }}\n"),
+    )
+    .unwrap();
+    let (outcomes, record) = recorded(&file, directory.path());
+    assert_eq!(outcomes.len(), 5);
+    for outcome in &outcomes[..4] {
+        assert!(matches!(outcome, CaseOutcome::Passed), "{outcome:?}");
+    }
+    assert!(
+        said(&outcomes[4]).contains("desk.hgl:27: numeric.division_by_zero"),
+        "{:?}",
+        outcomes[4]
+    );
+    let expected = include_str!("../../tests/goldens/desk.txt").replacen(
+        "target hgraph",
+        "target hgl-rust",
+        1,
+    );
+    assert_eq!(record, expected);
+}
+
+/// UNIT-7, UNIT-8, FN-6, FN-11, OPS-3, OPS-5, NUM-12, ERR-17.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn scalar_defaults_packs_comparisons_and_policies() {
+    let source = r#"module m
+const fn choose<T>(fallback: T = 1) -> T => fallback
+const fn helper<T>() -> T => choose<T>()
+const fn with_default<T>(fallback: T = helper<T>()) -> T => fallback
+const fn offset(value: i64, step: i64 = 1 + 1) -> i64 => value + step
+fn shifted(value: i64) -> i64 => offset(value)
+fn three(a: bool, b: bool, c: bool) -> bool => a && b && c
+fn either(a: bool, b: bool) -> bool => any_(a, false, b)
+fn order(a: i64, b: i64) -> CmpResult => a <=> b
+const fn below(outcome: CmpResult) -> bool => outcome == CmpResult.less
+fn less(a: i64, b: i64) -> bool => below(a <=> b)
+fn quotient(x: i64, y: i64) -> f64 => x /{zero: .fail} y
+const fn checked(x: i64, y: i64 = 0) -> f64 => x /{zero: .fail} y
+const fn bad(n: i64 = 1 // choose<i64>(0)) -> i64 => n
+const fn guarded(value: i64, step: i64 = bad()) -> i64 => value + step
+const fn fitted<T>(value: T, fallback: T = 1) -> T => fallback
+fn widened(x: f64, y: f64) -> f64 => fitted<f64>(x, y)
+const fn overflow() -> i64 => 9223372036854775807 + choose<i64>(1)
+const fn ordered(tick: i64, left: i64 = overflow(), right: i64 = bad()) -> i64 => tick + left + right
+fn reversed(tick: i64, l: i64, r: i64) -> i64 => ordered(tick, right: r, left: l)
+fn inner(x: i64) -> i64 => guarded(x)
+fn outer(x: i64) -> i64 {
+    let first = inner(x)
+    return ordered(first)
+}
+
+test defaults {
+    assert with_default<i64>() == 1
+    assert eval offset(value: [1]) == [3]
+    assert eval shifted([1]) == [3]
+    assert eval offset([1, 2], [_, 5]) == [3, 7]
+    assert raises("numeric.division_by_zero") { assert bad() == 0 }
+    assert eval widened([2.0, 3.0], [_, 4.0]) == [1.0, 4.0]
+    assert raises("numeric.division_by_zero") { eval reversed([1, 2], [_, 3], [_, 4]) }
+    assert eval reversed([_, 2], [_, 3], [1, 4]) == [_, 9]
+    assert raises("numeric.division_by_zero") { eval outer([1]) }
+    assert eval guarded([1], [5]) == [6]
+    assert raises("numeric.division_by_zero") { eval guarded([1, 2], [_, 5]) }
+    assert raises("numeric.division_by_zero") { eval guarded(value: [1]) }
+}
+test operands {
+    assert eval three([false, _, true], [true, _, _], [_, true, _]) == [_, false, true]
+    assert eval either([true, false], [false, _]) == [true, false]
+    assert eval order([1, _, 3], [2, 1, _]) == [CmpResult.less, CmpResult.equivalent, CmpResult.greater]
+    assert eval less([1, 3], [2, _]) == [true, false]
+}
+test policies {
+    assert (1.0 /{zero: .nan} 0.0 <=> 0.0) == CmpResult.unordered
+    assert raises("numeric.division_by_zero") { assert checked(1) == 0.0 }
+    assert raises("numeric.division_by_zero") { eval quotient([3], [0]) }
+    assert eval quotient([3], [2]) == [1.5]
+}
+test uncaught_default { eval guarded(value: [1]) }
+test uncaught_policy { eval quotient([3], [0]) }
+"#;
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, text) = recorded(&file, directory.path());
+    assert_eq!(outcomes.len(), 5);
+    for outcome in &outcomes[..3] {
+        assert!(matches!(outcome, CaseOutcome::Passed), "{outcome:?}");
+    }
+    for (outcome, line) in outcomes[3..].iter().zip([14, 12]) {
+        assert!(
+            said(outcome).contains(&format!("m.hgl:{line}: numeric.division_by_zero")),
+            "{outcome:?}"
+        );
+    }
+    assert!(
+        text.contains(
+            "cell 0 CmpResult.less\ncell 1 CmpResult.equivalent\ncell 2 CmpResult.greater\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("broke numeric.division_by_zero"), "{text}");
 }
