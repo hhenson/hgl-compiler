@@ -545,7 +545,17 @@ impl Emitter<'_> {
                     } else {
                         "const auto"
                     };
-                    let base = self.expression(scope, base);
+                    let snapshot = held == "const auto"
+                        && base
+                            .local_read()
+                            .is_some_and(|local| scope.window_lists.contains(&local));
+                    let mut base = self.expression(scope, base);
+                    let held = if snapshot {
+                        base = format!("::{}::list_operand_snapshot({base})", runtime::NAMESPACE);
+                        "const auto&"
+                    } else {
+                        held
+                    };
                     let index = self.expression(scope, index);
                     scope.acted = true;
                     let list = names::temporary("list", self.temporary());

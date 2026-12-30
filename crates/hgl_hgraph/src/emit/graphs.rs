@@ -1499,7 +1499,12 @@ impl<'a> Printer<'a> {
             Called::Unwritten(function, graph) => {
                 let signature = anonymous_signature(function);
                 (
-                    emitter.anonymous_helper(function, &signature, Some((graph, used_split)))?,
+                    emitter.anonymous_helper(
+                        function,
+                        &signature,
+                        Some((graph, used_split)),
+                        &[],
+                    )?,
                     true,
                 )
             }

@@ -431,7 +431,7 @@ hgraph: partial
 
 - Builds growing and fixed ordinary lists (`emit/lists.rs`).
 - Writes the ordinary `list<T>` a loop gives over a count known only when building the graph, built while the graph is built, and the connected one, whose elements are the connections the passes give (`hglrt::made_list`, EXPR-9). With no pass it is the constant empty list.
-- Over an ordinary dictionary, binds the key and the value by one structured binding. Over a dictionary place the form visits in place, and holds a copy where its entry changes the place (CTRL-17).
+- Visits a stable list or dictionary place in place and holds a snapshot where its entry changes the place (CTRL-17). A dictionary binds its key and value by one structured binding.
 - Temporal conditionals and switches in an entry capture that pass's range binding or list child.
 - Cold constant initializers and field defaults keep their comprehension bindings. The target visits the source's extent and checks the count before constructing a fixed result.
 - At zero passes a constant publishes the empty temporal list once (TIME-7).
