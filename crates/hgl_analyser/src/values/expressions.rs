@@ -19,7 +19,6 @@ use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
 use crate::values::capabilities::KeyedFieldSource;
 use crate::values::deltas::DeltaProperties;
-use crate::values::evals::EvalSource;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
@@ -38,7 +37,7 @@ use hgl_diagnostics::{Category, Location};
 use super::control::{Outcome, ValueUse, branch_is_null, branch_takes_its_type};
 use super::fit::{
     accepts_float, field_value_type, fitted_input_pattern, hook_payload_type, is_atomic_field,
-    is_integer_literal, not_null, nullable, open, whole,
+    is_integer_literal, no_context, not_null, nullable, open, whole,
 };
 use super::held::{
     connection_in_ordinary, held_type, ordinary_place, plain_struct, struct_with_a_window,
@@ -372,6 +371,17 @@ impl<'a> Typer<'a> {
                 ..
             } => {
                 let reported = self.results.diagnostics.len();
+                // GEN-7d.2: a dependent list type supplies each entry's place.
+                let context = expected
+                    .filter(|ty| matches!(not_null(Some(ty)), Some(Type::Parameter { .. })))
+                    .and_then(|ty| self.symbolic_conversion_type(ty))
+                    .filter(|ty| {
+                        whole(ty) && matches!(not_null(Some(ty)), Some(Type::List { .. }))
+                    });
+                if context.is_some() {
+                    self.results.defer_type_fit();
+                }
+                let expected = context.as_ref().or(expected);
                 let literal = self.sequence(node, expected, fit);
                 self.written_identity(node, expected, literal, reported)
             }
@@ -381,7 +391,7 @@ impl<'a> Typer<'a> {
             } if !node.view().keyed() => {
                 let reported = self.results.diagnostics.len();
                 let context =
-                    not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || open(ty));
+                    not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || no_context(ty));
                 // EXPR-9: infer the member type only for an unresolved set.
                 // An explicit `set<any>` still gives its entries their type.
                 let read_as = match context {
@@ -561,6 +571,32 @@ impl<'a> Typer<'a> {
             }
             _ => (ExprKind::Unread, Type::Unknown),
         };
+        // TST-3: a collection cannot store a trace, even in an `any` entry.
+        let mut escaped = false;
+        let mut check_entry = |entry: &Expr| {
+            if matches!(entry.ty, Type::Trace { .. }) {
+                self.trace_storage(entry.at);
+                escaped = true;
+            }
+        };
+        match &kind {
+            ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => {
+                entries.iter().for_each(&mut check_entry);
+            }
+            ExprKind::Pairs(entries) => {
+                for (key, value) in entries {
+                    check_entry(key);
+                    check_entry(value);
+                }
+            }
+            ExprKind::ListComprehension { entry, .. } => check_entry(entry),
+            _ => {}
+        }
+        let (kind, ty) = if escaped {
+            (ExprKind::Unread, Type::Unknown)
+        } else {
+            (kind, ty)
+        };
         let kind = if self.in_composition() {
             self.cast_presence(kind)
         } else {
@@ -586,7 +622,7 @@ impl<'a> Typer<'a> {
                 && (matches!(value.kind, ExprKind::Index { .. })
                     || self.member_call(node.view()).is_some())
         {
-            return (self.child_read(node.view(), value, fit), node.used);
+            return (self.child_read(node.view(), value), node.used);
         }
         (value, node.used)
     }
@@ -874,13 +910,10 @@ impl<'a> Typer<'a> {
     /// every remaining choice is nullable. An empty or incomplete set of
     /// trials proves nothing.
     fn admits_null_literal(&self, expected: &Type) -> bool {
-        let Type::Parameter { at, .. } = expected else {
+        if !matches!(expected, Type::Parameter { .. }) {
             return matches!(expected, Type::Nullable(_));
-        };
-        let Some(trials) = self.flow.stated_trials(&[*at]) else {
-            return false;
-        };
-        Self::every_trial_type(&trials, *at, |ty| {
+        }
+        self.holds_as_listed([expected, expected], |ty, _| {
             matches!(ty.omission_removed(), Type::Nullable(_))
         })
     }
@@ -1292,7 +1325,6 @@ impl<'a> Typer<'a> {
                     category: ValueCategory::Unsettled,
                     widened: false,
                 },
-                ExpressionFit::Value,
             );
             // ERR-12 refines the value read by this alias. Where the
             // alias names its endpoint, ERR-14 still takes the locator.
@@ -1551,7 +1583,7 @@ impl<'a> Typer<'a> {
             .enumerate()
             .map(|(position, (entry, value))| Given::read(position, entry, value))
             .collect();
-        let place = expected.filter(|place| !open(place));
+        let place = expected.filter(|place| !no_context(place));
         let named = crate::selections::Form::Named;
         if observed {
             let seen = self.observed_apart(|typer| {
@@ -1644,7 +1676,7 @@ impl<'a> Typer<'a> {
         let known = [0, 1].map(|side| read[side].iter().map(|entry| &entry.ty).collect::<Vec<_>>());
         // EXPR-9: a key or a value that is a connection of `signal` rejects
         // where no other type is expected of it, as an entry of brackets does.
-        let misplaced = expected.is_some_and(|expected| !open(expected));
+        let misplaced = expected.is_some_and(|expected| !no_context(expected));
         if !misplaced && known.iter().flatten().any(|ty| is_signal(ty)) {
             let parts: Vec<_> = items.iter().flat_map(|pair| pair.entries()).collect();
             let parts: Vec<Expr> = parts
@@ -1776,6 +1808,11 @@ impl<'a> Typer<'a> {
     }
 
     fn check_inferred_key(&mut self, ty: &Type, node: &SourceUse) {
+        // TST-3 reports a trace at the entry before its key type matters.
+        if matches!(ty, Type::Set(key) | Type::Dict { key, .. } if matches!(**key, Type::Trace { .. }))
+        {
+            return;
+        }
         if crate::key_types::check_inferred_key(
             self.env.program,
             ty,
@@ -1795,6 +1832,10 @@ impl<'a> Typer<'a> {
         place: &str,
         fit: ExpressionFit,
     ) -> Expr {
+        if matches!(value.ty, Type::Trace { .. }) {
+            self.trace_storage(value.at);
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
+        }
         let pattern_type = fit.input_type(&value, expected);
         self.fit(value, pattern_type.as_ref().unwrap_or(expected), place)
     }
@@ -1905,7 +1946,7 @@ impl<'a> Typer<'a> {
             // A place whose type is known and is no dictionary is given
             // a dictionary of what is not known, which it reports as
             // none of what it expects.
-            (Some(expected), None) if !open(expected) => Type::Dict {
+            (Some(expected), None) if !no_context(expected) => Type::Dict {
                 key: Box::new(Type::Unknown),
                 value: Box::new(Type::Unknown),
             },
@@ -1925,11 +1966,11 @@ impl<'a> Typer<'a> {
         let items = node.entries();
         // True when nothing is expected of the tuple, which is not the
         // same as what is expected not being known.
-        let unexpected = expected.is_none();
+        let unexpected = not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any));
         // EXPR-8: where no type is expected of its entries, or what is
         // expected is not yet known (GEN-2), each entry would be its
         // position's type.
-        let entries_untyped = not_null(expected).is_none_or(open);
+        let entries_untyped = not_null(expected).is_none_or(no_context);
         let expected = match not_null(expected) {
             Some(Type::Tuple(expected)) if expected.len() == items.len() => Some(expected),
             _ => None,
@@ -1980,7 +2021,7 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         // True when nothing is expected of the sequence, which is not
         // the same as what is expected not being known.
-        let unexpected = expected.is_none();
+        let unexpected = not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any));
         let items = node.entries();
         // TST-5: where a trace is expected, the sequence is one
         // written out.
@@ -1991,24 +2032,12 @@ impl<'a> Typer<'a> {
         // traces; outside them a sequence is ordinary data and a
         // placeholder is not a value." Where what is expected is not
         // known, it may be a trace, and nothing is reported (ERR-9).
-        let mut holes = Vec::new();
-        for item in &items {
-            if item.direct() && item.view().pair() {
-                holes.extend(
-                    item.view()
-                        .entries()
-                        .map(Written::retain)
-                        .filter(SourceUse::hole),
-                );
-            } else if item.hole() {
-                holes.push(item.clone());
-            }
-        }
+        let holes = node.view().sequence_holes();
         if !holes.is_empty() {
-            if !expected.is_some_and(open) {
-                for hole in &holes {
+            if !matches!(expected, Some(Type::Unknown)) {
+                for hole in holes {
                     self.placeholder(
-                        hole,
+                        &hole.retain(),
                         "`_` is no value: it stands for no publication, in a trace of a test",
                         "EXPR-8",
                     );
@@ -2071,8 +2100,8 @@ impl<'a> Typer<'a> {
         // not known, which the place reports as no `i64`, and its
         // entries are not judged as well. A dictionary's entries are for
         // the pass that reads dictionaries.
-        let misplaced = expected
-            .is_some_and(|expected| !open(expected) && !matches!(expected, Type::Dict { .. }));
+        let misplaced =
+            expected.is_some_and(|ty| !no_context(ty) && !matches!(ty, Type::Dict { .. }));
         let unjudged = if misplaced {
             Type::List {
                 element: Box::new(Type::Unknown),
@@ -2087,10 +2116,10 @@ impl<'a> Typer<'a> {
         // Where what the place expects is not known, what an entry is
         // expected to be is not known either: the `[]` of `[[]]` is
         // then not reported.
-        let of_entry = if unexpected {
-            None
-        } else {
-            Some(&Type::Unknown)
+        let of_entry = match expected {
+            None => None,
+            Some(any @ Type::Scalar(Scalar::Any)) => Some(any),
+            Some(_) => Some(&Type::Unknown),
         };
         // A block among the entries may assign what another reads
         // (CTRL-10), and an entry that takes its type from its place is
@@ -2131,6 +2160,21 @@ impl<'a> Typer<'a> {
                 .collect();
             self.signal_entries(&elements, "an entry of a list", "EXPR-9");
             return (ExprKind::Sequence(elements), unjudged);
+        }
+        if read
+            .iter()
+            .flatten()
+            .any(|entry| matches!(entry.ty, Type::Trace { .. }))
+        {
+            let elements = items
+                .iter()
+                .enumerate()
+                .map(|(position, item)| match read[position].take() {
+                    Some(entry) if !ordered => entry,
+                    _ => self.expression(item, Some(&Type::Unknown)),
+                })
+                .collect();
+            return (ExprKind::Sequence(elements), Type::Unknown);
         }
         let known: Vec<&Type> = read.iter().flatten().map(|entry| &entry.ty).collect();
         // GEN-7, EXPR-9: an unfinished entry can change the sequence's
@@ -2516,9 +2560,9 @@ impl<'a> Typer<'a> {
     /// hhenson/hgl_spec#163, "`delta<T>(...)` for such a T rejects with
     /// `delta.argument_name`, the empty form included". Each property
     /// it names is reported, or the constructor where it names none. The
-    /// constructor of a delta not known yet, a generic parameter's, is
-    /// not read. `None` where the call constructs no delta: the caller
-    /// reads its arguments for what they report themselves.
+    /// constructor whose properties depend on a generic type is checked
+    /// in each instance (GEN-7). `None` where the call constructs no delta:
+    /// the caller reads its arguments for what they report themselves.
     pub(super) fn delta_constructor(&mut self, node: Written<'_>) -> Option<(ExprKind, Type)> {
         // TYPE-16, ERR-9: recovery inserts a missing positional input
         // when the entire argument list is absent. Only a written `()`
@@ -2529,23 +2573,29 @@ impl<'a> Typer<'a> {
         }) {
             return Some((ExprKind::Unread, Type::Unknown));
         }
-        let written = self.written_type_at(node.owner, node.used);
-        let properties = match written.as_deref() {
-            Some(Type::Delta(of)) => self.env.program.delta_properties(of),
+        let ty = self.written_type_at(node.owner, node.used)?.into_owned();
+        let properties = match &ty {
+            Type::Delta(of) => self.env.program.delta_properties(of),
             _ => None,
         };
-        if let Some(ty) = written.as_deref()
-            && !matches!(ty, Type::Delta(_))
-            && !open(ty)
-        {
-            let ty = ty.clone();
-            self.no_delta_constructor(node, &ty);
-            return None;
-        }
-        let (Some(ty), Some(properties)) = (written, properties) else {
+        let Some(properties) = properties else {
+            if matches!(ty, Type::Delta(_)) && crate::type_facts::names_parameter(&ty) {
+                self.leave_to_instances(node, node.at());
+                let (kind, _) = self.unread_call(&node.retain());
+                return Some((kind, ty));
+            }
+            if !matches!(ty, Type::Delta(_)) && !open(&ty) {
+                self.no_delta_constructor(node, &ty);
+            }
             return None;
         };
-        let ty = ty.into_owned();
+        if matches!(&ty, Type::Delta(of) if matches!(of.as_ref(), Type::Tuple(positions)
+        if positions.iter().all(|position| {
+            matches!(position, Type::Expansion { .. }) || self.is_pack_marker(position)
+        }))) {
+            // TYPE-16d, GEN-10: a pack can leave the tuple with no positions.
+            self.leave_to_instances(node, node.at());
+        }
         // TYPE-16/18: a delta of a Type-holding operand has been rejected
         // at the operand (`delta.unsupported_shape`). Its property types
         // cannot be used, so no argument is fitted against them: a type
@@ -2613,7 +2663,7 @@ impl<'a> Typer<'a> {
             });
             written.push((position, value, expected.clone()));
         }
-        self.delta_overlap(&ty, &written);
+        self.delta_overlap(node, &ty, &written);
         self.delta_lost_fields(node, &ty, &written, &arguments);
         self.delta_lost_positions(node, &ty, &written, &arguments);
         self.delta_bounds(node, &ty, &written);

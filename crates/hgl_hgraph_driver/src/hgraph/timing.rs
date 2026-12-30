@@ -23,14 +23,19 @@ impl Timing {
     }
 
     pub(super) fn ninja(self, path: &Path, before: &[u8], runtime: bool) {
-        self.write(|out| match fs::read(path) {
-            Ok(after) => {
-                if summarize(before, &after, runtime, self.start, &mut *out)? {
-                    writeln!(out, "warning\tincomplete Ninja log {}", path.display())?;
-                }
-                Ok(())
+        self.write(|out| {
+            if runtime {
+                writeln!(out, "runtime-build")?;
             }
-            Err(error) => writeln!(out, "warning\t{}: {error}", path.display()),
+            match fs::read(path) {
+                Ok(after) => {
+                    if summarize(before, &after, runtime, self.start, &mut *out)? {
+                        writeln!(out, "warning\tincomplete Ninja log {}", path.display())?;
+                    }
+                    Ok(())
+                }
+                Err(error) => writeln!(out, "warning\t{}: {error}", path.display()),
+            }
         });
     }
 

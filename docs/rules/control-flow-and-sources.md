@@ -93,7 +93,20 @@ hgraph: partial
   that moves) reports no removal it never held; a list that stays the reader's keeps its removals (#2169;
   TIME-10, TYPE-16, END-3). See TIME-10.
 - Mapping children start on entry (CTRL-7, MAP-7).
-- Left: several split growing lists (#370), and separate structural inputs (#2049).
+- A fixed list, a struct or a tuple made of separate connections is an input of
+  a branch at each position, at any depth, in a branch with no result and in one
+  composed as it is selected too (`hglrt::branch_inputs`, #2049; EXPR-9, EXPR-15).
+  One given to a `signal` keeps its positions (TYPE-12). So has a branch of a selection that
+  takes or gives a plain abstract struct (`GivenBranches`, TIME-9a.1). Tests:
+  `review.split_inputs`, `given.split`.
+- `removed` of a struct or a tuple in a growing list or a dictionary names a
+  part only where the reader held it before the cycle: not as a branch is entered or at
+  a first selection, nor after a move from a source that did not hold it, one that
+  publishes it in that cycle, itself or through a copy (a list or a dictionary made of
+  connections, a `map`'s result), included. A selection that samples the source its reader
+  has already keeps the removal (`newly_given` in `timing.cpp`, #2049; CTRL-13.2,
+  END-3). Tests: `review.split_inputs`. For what is left see CTRL-13.
+- Left: several split growing lists (#370).
 
 hgl-rust: partial
 
@@ -175,6 +188,8 @@ lowering: partial
   CTRL-14). Expansion stops at the budget of passes the target gives
   (`PASS_EXPANSION_LIMIT`). A pass counts once for each copy written: a guarded
   pass whose arms both continue writes the later passes in each (#1503, CTRL-15).
+  The report names the first loop whose range alone is past what is left of the
+  budget, and with none the first whose written copies exceed it (#1591).
 - In a graph with no result, a bare `return` in a branch of an `if` or a
   `switch` over a connection ends that branch. The other branches run their
   statements and then what follows, and the selection gives nothing (#1656).
@@ -322,11 +337,10 @@ lowering: partial
 
 hgraph: partial
 
-- Emits value blocks and typed `if`, including a nullable result for an omitted `else`.
+- Emits value blocks and typed `if`, including a nullable result for an omitted `else`,
+  also of an `else if` chain, of an inner `if` and at the end of a block (#2290).
   A block with a `let` and a value can be used as a call argument, a module initializer
   or a parameter default.
-- Left: a nested value conditional with an omitted inner `else` can be
-  rejected during emission (#2290).
 - A block or an `if` read as a value whose arm returns (CTRL-5) is written as
   statements before the statement that reads it (#1585).
 - In a graph, a block that gives a connection is its statements, written before
@@ -373,6 +387,10 @@ analyser: partial
 - In a hook a one-name loop over a struct input or a child of one reads none
   of its payload, so it needs no guard. Each field the body reads needs its
   own, and a two-name loop needs `all_valid` of what it runs over (TIME-1).
+  This includes list comprehensions and generic children such as
+  `rows[0]` where `rows: list<S, 2>` and `S in struct`. The field read
+  keeps its input as the endpoint root until the instance supplies the
+  field position (TIME-9, GEN-19b, #2400).
 - Left: checks that need the specific field name or type to supply a
   constant argument in the generic body (#373).
 
@@ -413,6 +431,10 @@ hgraph: partial
   structs, tuples and fixed lists, with the same sample (EXPR-7, #2631).
 - A result made in the branch passes its own first tick. The first arrival of
   such a window after a change of branch is left to #2176.
+- Left (#4161; CTRL-13.2, END-3): in the cycle that clears a field, a selected struct
+  names it in `removed` at a first selection, and a selected struct or fixed list after
+  a move from a source without the field, though the reader never held it. A move to a
+  list's row that lost a field in an earlier cycle does not name it.
 - Left: the forms the `lowering` entry reports.
 
 hgl-rust: partial

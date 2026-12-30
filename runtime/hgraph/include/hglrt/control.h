@@ -374,7 +374,7 @@ struct SelectedChildForward {
         }();
         if (source.valid()) {
             withdraw_lost(output, source.base());
-            hgraph::forward_delta(output, source.base());
+            forward_change(output, source.base());
         } else if (output.valid()) {
             static_cast<void>(output.begin_mutation(output.evaluation_time()).invalidate());
         }

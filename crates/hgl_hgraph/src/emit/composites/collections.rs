@@ -227,7 +227,7 @@ impl Emitter<'_> {
         let names: Vec<_> = bound.iter().map(|&local| scope.local(local)).collect();
         // TIME-9a.3: "What the loop binds for an entry, an element or a field
         // is the child itself".
-        if let Some(view) = self.structure_view(scope, sequence) {
+        if let Some(view) = self.structure_read_view(scope, sequence) {
             let binding = match (&sequence.ty, names.as_slice()) {
                 (Type::List { .. }, [name]) => name.clone(),
                 (Type::Dict { .. }, [key, value]) => format!("[{key}, {value}]"),

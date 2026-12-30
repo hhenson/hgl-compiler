@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use common::keyed::{Load, checked, every_key, moving, one_key};
-use common::selects::{Turn, chosen, chosen_inside, churn, owned};
+use common::selects::{Turn, chosen, chosen_by_name, chosen_inside, churn, owned};
 use common::waiting::{Alarmed, Wait, Waiter, Waiting, waiting};
 use common::{Alone, Program, START, Ticking, Ticks, every};
 use counting::{Counts, counts};
@@ -641,6 +641,26 @@ fn members_that_select_allocate_nothing_once_they_have_grown() {
         walk(&mut run, cycles);
         let made = counted(|| walk(&mut run, cycles));
         assert_eq!(made, ((), NOTHING), "{who:?} and {d:?}");
+        run.end().expect("it stops");
+    }
+}
+
+/// The same for keys of text, short and long. What the members want stays, as a
+/// text that a node makes has an allocation of its own.
+#[test]
+fn members_that_select_by_text_allocate_nothing_once_they_have_grown() {
+    let (members, cycles) = if cfg!(miri) { (3, 12) } else { (100, 1000) };
+    for d in [Turn::Each, Turn::All, Turn::Moves] {
+        let mut wiring = Wiring::new();
+        let who = churn(&mut wiring, members, members, Turn::Quiet);
+        let entries = churn(&mut wiring, members, i64::MAX, d);
+        // One more than there are at a time, for a key that comes as another goes.
+        let made = chosen_by_name(&mut wiring, who, entries, members + 1);
+        wiring.result(made);
+        let plan = Arc::new(wiring.plan());
+        let mut run = Run::start(&plan, START, FOREVER).expect("it starts");
+        walk(&mut run, cycles);
+        assert_eq!(counted(|| walk(&mut run, cycles)), ((), NOTHING), "{d:?}");
         run.end().expect("it stops");
     }
 }

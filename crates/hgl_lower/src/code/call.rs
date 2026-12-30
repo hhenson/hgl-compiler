@@ -204,7 +204,7 @@ pub enum Pass {
     Entries,
     /// FN-15: the place itself, looked up after the last argument.
     Place {
-        /// An index of it is evaluated in turn, before the next argument.
+        /// Stage its indices in argument order and defer lookup until the call.
         indexed: bool,
         /// Another argument reads the local that the place is in.
         beside: bool,
@@ -281,10 +281,16 @@ impl Call {
             return Hold::AsValue;
         }
         let steps = self.arguments.iter().any(|argument| {
+            // GEN-20g, EXPR-18: a compound operand checks its nullable
+            // receiver after the right operand has been evaluated.
             matches!(
                 argument.pass,
                 Pass::CopyBack | Pass::Place { indexed: true, .. }
-            )
+            ) || (argument.last
+                && argument
+                    .value
+                    .expression()
+                    .is_some_and(Expr::has_nullable_receiver))
         });
         let fallible = self.arguments.iter().filter(|argument| argument.fails());
         if copied || steps || fallible.count() > 1 {
@@ -713,7 +719,9 @@ impl Values<'_> {
                     Pass::CopyBack
                 } else {
                     Pass::Place {
-                        indexed: call.changing || self.reads.indexed_may_fail(expr),
+                        indexed: call.changing
+                            || expr.has_nullable_receiver()
+                            || self.reads.indexed_may_fail(expr),
                         beside: root.is_some_and(|root| {
                             runtime_arguments(arguments).any(|(_, other)| {
                                 !std::ptr::eq(other, argument) && reads_local(&other.value, root)

@@ -234,6 +234,7 @@ fn nominal_parents(program: &Program, parents: &[Type]) -> Option<Vec<Type>> {
     let mut pending = parents.iter().rev().cloned().collect::<Vec<_>>();
     while let Some(parent) = pending.pop() {
         let Type::Named {
+            widths,
             module,
             declaration,
             arguments,
@@ -253,7 +254,12 @@ fn nominal_parents(program: &Program, parents: &[Type]) -> Option<Vec<Type>> {
             }
         } else {
             for above in read.parents.iter().rev() {
-                pending.push(program.checked_struct_type(read, arguments, above)?);
+                pending.push(program.checked_struct_type_in(
+                    read,
+                    arguments,
+                    widths.as_deref(),
+                    above,
+                )?);
             }
         }
     }
@@ -264,6 +270,7 @@ fn nominal_parents(program: &Program, parents: &[Type]) -> Option<Vec<Type>> {
 /// Project even an empty parent, with the same field forms as the child.
 fn held_parents(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let Type::Named {
+        widths,
         module,
         declaration,
         arguments,
@@ -278,7 +285,7 @@ fn held_parents(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     };
     let mut parents = Vec::new();
     for parent in nominal_parents(program, &read.parents)? {
-        let parent = program.checked_struct_type(read, arguments, &parent)?;
+        let parent = program.checked_struct_type_in(read, arguments, widths.as_deref(), &parent)?;
         let origin = emitter.named_type(&parent)?;
         let above = held_parents(emitter, &parent)?;
         let mut fields = String::new();
@@ -343,7 +350,7 @@ fn bundle_field(
         }
         // ERR-2, ERR-4: an error and a result are atomics of hgraph's, as
         // they are alone (`lifting`). Core's `response` holds one (CSVC-7).
-        Type::Error | Type::Result { .. } => cpp_type(program, ty),
+        Type::Delta(_) | Type::Error | Type::Result { .. } => cpp_type(program, ty),
         // TYPE-14: an optional struct field holds the struct's own schema,
         // or nothing, as hgraph's `Optional` of it (`std::optional<S>`), and
         // an optional error or result (ERR-15) the atomic it is.
@@ -351,6 +358,7 @@ fn bundle_field(
             if matches!(
                 **inner,
                 Type::Scalar(_)
+                    | Type::Delta(_)
                     | Type::Error
                     | Type::Result { .. }
                     | Type::Named {

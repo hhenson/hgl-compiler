@@ -61,6 +61,8 @@ pub(super) struct Flow {
     /// Inferred hook locals whose held value is non-nullable in at least
     /// one admitted instance (TYPE-14, GEN-7d).
     held_null_rejections: HashSet<Location>,
+    /// Hook bindings that read a value even when given an endpoint (ERR-14).
+    typed_lets: HashSet<Location>,
     /// The locals a capability has been bound to, each with the
     /// capability it is: `let bound = clock` (TIME-8: "Binding one to a
     /// `let` ... [is a use]"). The local is then the capability under
@@ -91,14 +93,8 @@ pub(super) struct Flow {
     pack_passes: Vec<(String, PackKey)>,
     /// CTRL-16 field names in the currently expanded struct loop passes.
     field_passes: Vec<(Location, Argument)>,
-    /// The loops being read over a value of a generic struct parameter
-    /// (CTRL-12, GEN-10): where each binds its field value, with the
-    /// type it loops over.
-    field_items: Vec<(Location, String, Type)>,
-    /// The same loops' name bindings (CTRL-15), each with the type it
-    /// loops over and the type of its field value where it binds one:
-    /// `getattr_(other, name)` reads the field the pass names (GEN-19).
-    field_names: Vec<(LocalId, Type, Option<Type>)>,
+    /// GEN-10h: the field selected by each pending struct loop.
+    fields: Vec<FieldBinding>,
     /// Packs bound by `let`. Only their individual entries reach lowering.
     bound_packs: HashMap<LocalId, BoundPack>,
     /// Guards and chosen sides of the active declaration admission reads.
@@ -121,6 +117,8 @@ pub(super) struct Flow {
     /// each group of related parameters (GEN-3b.5, GEN-7d). `Rc` shares one
     /// list between the copies of this state.
     stated_trials: Rc<[Vec<Trial>]>,
+    /// Exact type relationships used in declaration-time conversions (GEN-7d).
+    conversion_types: Rc<[(Location, Argument)]>,
     /// Whether it rules out every combination, so that what it lists
     /// authorizes nothing (GEN-3b.5).
     nothing_left: bool,
@@ -157,11 +155,40 @@ pub(super) enum StatedOf {
     Fields(Location),
 }
 
+/// CTRL-15, GEN-19b: the constant name and the optional second local
+/// select the same field type, including its finite bounds (GEN-10h).
+#[derive(Clone, PartialEq)]
+#[cfg_attr(debug_assertions, derive(Debug))]
+pub(super) struct FieldBinding {
+    /// The local holding the field name.
+    pub(super) name: LocalId,
+    /// The type of the struct being traversed.
+    pub(super) over: Type,
+    /// Identity of the field type, at the value binder or the sole name.
+    pub(super) at: Location,
+    /// How diagnostics display that type.
+    pub(super) label: String,
+    /// Types allowed by the enclosing positive bounds, if finite.
+    pub(super) choices: Option<Vec<Type>>,
+}
+
+impl FieldBinding {
+    /// The symbolic field type before a concrete pass.
+    pub(super) fn ty(&self) -> Type {
+        Type::Parameter {
+            at: self.at,
+            name: self.label.clone(),
+        }
+    }
+}
+
 /// Where the loops being read stand: [`Flow::leave_loop`] cuts back to it.
 pub(super) struct LoopMark {
     ranges: usize,
-    field_items: usize,
-    field_names: usize,
+    fields: usize,
+    stated_trials: Rc<[Vec<Trial>]>,
+    conversion_types: Rc<[(Location, Argument)]>,
+    nothing_left: bool,
 }
 
 /// What a read asks of its flow.
@@ -268,14 +295,9 @@ impl Flow {
         &self.field_passes
     }
 
-    /// The field value each generic field loop binds (CTRL-12, GEN-10).
-    pub(super) fn field_items(&self) -> &[(Location, String, Type)] {
-        &self.field_items
-    }
-
-    /// The field name each generic field loop binds (CTRL-15, GEN-19).
-    pub(super) fn field_names(&self) -> &[(LocalId, Type, Option<Type>)] {
-        &self.field_names
+    /// Pending field bindings, outermost first.
+    pub(super) fn fields(&self) -> &[FieldBinding] {
+        &self.fields
     }
 
     /// The packs bound by `let`.
@@ -331,6 +353,14 @@ impl Flow {
             );
         }
         all
+    }
+
+    /// Symbolic types for conversion checking, unless the bounds rule out every trial.
+    pub(super) fn conversion_types(&self) -> &[(Location, Argument)] {
+        if self.nothing_left {
+            return &[];
+        }
+        &self.conversion_types
     }
 
     /// Whether the `requires` rules out all that it lists (GEN-3b.5).
@@ -434,12 +464,23 @@ impl Flow {
         self.assigned = vec![true; self.locals.len()];
     }
 
+    /// ERR-14: a written type makes this binding a whole read.
+    pub(super) fn record_typed_let(&mut self, at: Location) {
+        self.typed_lets.insert(at);
+    }
+
+    /// The hook bindings with a written type, for the TIME-7 pass.
+    pub(super) fn typed_lets(&self) -> &HashSet<Location> {
+        &self.typed_lets
+    }
+
     /// Leaves every local out of scope (UNIT-7).
     pub(super) fn leave_locals_out(&mut self) {
         self.locals.clear();
         self.declared.clear();
         self.assigned.clear();
         self.held_null_rejections.clear();
+        self.typed_lets.clear();
     }
 
     /// Hands over the locals at the end of a read.
@@ -679,6 +720,11 @@ impl Flow {
         self.stated_trials = stated.unwrap_or_default().into();
     }
 
+    /// Sets the exact relationships used to check conversions (GEN-7d).
+    pub(super) fn state_conversion_types(&mut self, types: Vec<(Location, Argument)>) {
+        self.conversion_types = types.into();
+    }
+
     /// Enters the pass of a pack's `key`, which `name` reads as `bound`
     /// (FN-19, CTRL-16). Gives what [`Flow::leave_pack_pass`] takes.
     pub(super) fn enter_pack_pass(
@@ -714,8 +760,11 @@ impl Flow {
     pub(super) fn loop_mark(&self) -> LoopMark {
         LoopMark {
             ranges: self.unrolled_range_bindings.len(),
-            field_items: self.field_items.len(),
-            field_names: self.field_names.len(),
+            fields: self.fields.len(),
+            // Share the outer conversion bounds until a field loop replaces them.
+            stated_trials: Rc::clone(&self.stated_trials),
+            conversion_types: Rc::clone(&self.conversion_types),
+            nothing_left: self.nothing_left,
         }
     }
 
@@ -724,23 +773,25 @@ impl Flow {
         self.unrolled_range_bindings.extend_from_slice(names);
     }
 
-    /// Binds the field value of a loop over a generic struct: where it is
-    /// declared, its name, and the type looped over (CTRL-12, GEN-10).
-    pub(super) fn bind_field_item(&mut self, item: (Location, String, Type)) {
-        self.field_items.push(item);
+    /// Register a selection until the loop ends.
+    pub(super) fn bind_field(&mut self, field: FieldBinding) {
+        self.fields.push(field);
     }
 
-    /// Binds the field name of a loop over the generic struct `over`, with
-    /// the type of its field value where it binds one (CTRL-15, GEN-19).
-    pub(super) fn bind_field_name(&mut self, name: LocalId, over: Type, value: Option<Type>) {
-        self.field_names.push((name, over, value));
+    /// Keep the finite domain available to type checks below selection.
+    pub(super) fn set_field_choices(&mut self, choices: Vec<Type>) {
+        if let Some(field) = self.fields.last_mut() {
+            field.choices = Some(choices);
+        }
     }
 
     /// Leaves the loop entered at `outer`.
     pub(super) fn leave_loop(&mut self, outer: LoopMark) {
         self.unrolled_range_bindings.truncate(outer.ranges);
-        self.field_items.truncate(outer.field_items);
-        self.field_names.truncate(outer.field_names);
+        self.fields.truncate(outer.fields);
+        self.stated_trials = outer.stated_trials;
+        self.conversion_types = outer.conversion_types;
+        self.nothing_left = outer.nothing_left;
     }
 }
 

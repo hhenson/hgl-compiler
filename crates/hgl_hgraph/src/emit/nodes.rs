@@ -436,6 +436,7 @@ impl Emitter<'_> {
             } else if let Some(at) = instance.pack_use {
                 self.unsupported(at, "a read of a pack as a whole");
             } else {
+                let scope = std::mem::replace(&mut self.candidate_scope, instance.key().scope);
                 self.temporal_piece(
                     index,
                     phase,
@@ -443,6 +444,7 @@ impl Emitter<'_> {
                     &instance.signature,
                     &instance.body,
                 );
+                self.candidate_scope = scope;
             }
             let piece = self.close();
             self.instanced.push((index, instance.suffix.clone(), piece));
@@ -689,15 +691,17 @@ impl Emitter<'_> {
         // list with no valid position given another size (TIME-7), an input a
         // branch starts with that holds nothing (CTRL-2), an entry with no
         // value given for another (TIME-10). A line that reads an input, and
-        // a handler that asks for no publication, would run for it.
+        // a handler that does not first ask for a wake, would run for it.
+        let paused: Vec<_> = node
+            .inputs
+            .iter()
+            .filter(|input| input.paused)
+            .map(|input| input.local)
+            .collect();
         let runs_unasked = !evaluated.is_empty()
-            || running.iter().any(|handler| {
-                !handler
-                    .header
-                    .guards
-                    .iter()
-                    .any(|guard| matches!(guard, nodes::Guard::Modified(_)))
-            });
+            || running
+                .iter()
+                .any(|handler| !asks_for_a_wake(handler.header, &paused));
         // The inputs that can wake it, now or once a hook activates them.
         let waking: Vec<_> = node
             .inputs
@@ -2287,6 +2291,31 @@ pub(super) fn unique(
     text
 }
 
+/// Whether the guards of `handler` let nothing of it run in an evaluation
+/// that nothing woke (TIME-3). A `modified` selector does where it is tested
+/// before any other condition, which could fail, and names none of `paused`,
+/// the inputs a hook can passivate: such an input can publish and wake
+/// nothing (END-5). In a node with a timer the test of what woke it stands
+/// before both.
+fn asks_for_a_wake(handler: &nodes::Handler, paused: &[usize]) -> bool {
+    let mut woken = false;
+    for guard in &handler.guards {
+        match guard {
+            nodes::Guard::Woken(_) => woken = true,
+            nodes::Guard::Valid(_) => {}
+            nodes::Guard::Modified(named) => {
+                return woken || !named.iter().any(|local| paused.contains(local));
+            }
+            nodes::Guard::Holds(_) => {
+                if !woken {
+                    return false;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// The declarations, as `eval` is entered, that say which of the inputs
 /// `context.loses` lost its value in it (TIME-3, END-4).
 fn loss_watches(context: &Context, body: &Body) -> String {
@@ -2894,6 +2923,7 @@ mod tests {
             .position(|decl| decl.name == name)
             .expect(name);
         Type::Named {
+            widths: None,
             module: module_id,
             declaration,
             name: name.to_string(),

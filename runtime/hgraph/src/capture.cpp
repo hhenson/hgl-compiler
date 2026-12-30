@@ -116,6 +116,9 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
         if (run) {
             // The evaluation failure is caught. A stop failure now
             // starts a separate, escaping operation (ERR-17).
+            if (event) {
+                contain_evaluation_failure();
+            }
             run->pending.reset();
         }
         try {
@@ -184,7 +187,7 @@ struct CaptureResult {
         if (value.valid() && value.modified()) {
             if (value.schema()->kind == hgraph::TSTypeKind::TS ||
                 value.schema()->kind == hgraph::TSTypeKind::REF) {
-                hgraph::forward_delta(held, value);
+                forward_change(held, value);
             } else if (state.following) {
                 keyed_detail::forward_map_entry(held, value);
             } else {

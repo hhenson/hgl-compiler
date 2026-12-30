@@ -186,10 +186,20 @@ impl Emitter<'_> {
                         inputs.push_str(&format!("{indent}const auto {name} = {trace};\n"));
                         trace = name;
                     }
+                    let operation = if replayed.nullable_widening {
+                        let Some(delta) =
+                            self.written_type(&Type::delta(replayed.ty.clone()), replayed.at)
+                        else {
+                            return "0".to_string();
+                        };
+                        format!("replay_items_as<{delta}>")
+                    } else {
+                        "replay_items".to_string()
+                    };
                     let port = names::temporary("input", self.temporary());
                     ports.push_str(&preludes(scope, outer, &indent));
                     ports.push_str(&format!(
-                        "{indent}const ::hgraph::Port<{schema}> {port} = {replay}({WIRING}, {library}::replay_items({trace}, start_));\n"
+                        "{indent}const ::hgraph::Port<{schema}> {port} = {replay}({WIRING}, {library}::{operation}({trace}, start_));\n"
                     ));
                     given.push((index, port));
                 }

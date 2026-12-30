@@ -18,11 +18,20 @@ error make_error(std::string message, std::optional<std::string> code) {
 
 namespace {
 thread_local std::uint64_t raised = 0;
+thread_local std::uint64_t contained = 0;
 thread_local bool propagated_origin = false;
 } // namespace
 
 std::uint64_t failures_raised() noexcept {
     return raised;
+}
+
+std::uint64_t failures_interrupting_evaluation() noexcept {
+    return raised - contained;
+}
+
+void detail::contain_evaluation_failure() noexcept {
+    ++contained;
 }
 
 static void record_failure(bool propagated, Place place) noexcept {

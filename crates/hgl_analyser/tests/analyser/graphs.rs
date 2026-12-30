@@ -448,10 +448,10 @@ fn a_place_assigned_in_a_graph_rebinds_its_var() {
     assert_eq!(places, 3);
 }
 
-/// EXPR-15 and CTRL-14: an implicit nullable or result read still
-/// selects the write with every index along the place.
+/// EXPR-15 and CTRL-14: a write through a nullable checks every index
+/// along the place. GEN-20g: a result payload is read-only at either index.
 #[test]
-fn projected_writes_check_indices_below_implicit_reads() {
+fn projected_writes_check_nullable_indices_and_reject_result_payloads() {
     let checked = module(concat!(
         "struct Point { x: f64 }\n",
         "const fn maybe() -> list<Point?> => [Point(x: 1.0)]\n",
@@ -470,7 +470,8 @@ fn projected_writes_check_indices_below_implicit_reads() {
         checked.summary(),
         [
             "m.hgl:8:19 type/binding.category CTRL-14",
-            "m.hgl:11:17 type/binding.category CTRL-14",
+            "m.hgl:10:5 name/binding.immutable GEN-20g",
+            "m.hgl:11:5 name/binding.immutable GEN-20g",
         ],
         "{}",
         checked.report
@@ -795,7 +796,8 @@ fn a_generic_switch_with_value_parameter_labels_is_judged_after_placement() {
 
 /// FN-7, CTRL-14: a non-generic graph, or a `switch` on `any` or with
 /// non-coverable labels, has no instance that can prove coverage and
-/// reports `return.missing` at its declaration.
+/// reports `return.missing` at its declaration. CTRL-15, TYPE-8: the
+/// selector type `any` also rejects in both graphs, even with an integer label.
 #[test]
 fn a_non_generic_or_any_switch_does_not_defer_missing_return() {
     let checked = module(concat!(
@@ -819,7 +821,9 @@ fn a_non_generic_or_any_switch_does_not_defer_missing_return() {
         checked.summary(),
         [
             "m.hgl:2:4 type/return.missing FN-7",
+            "m.hgl:4:12 type/type.mismatch CTRL-15",
             "m.hgl:6:4 type/return.missing FN-7",
+            "m.hgl:8:12 type/type.mismatch CTRL-15",
             "m.hgl:13:4 type/return.missing FN-7",
         ],
         "{}",

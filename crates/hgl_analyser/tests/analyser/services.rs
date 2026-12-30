@@ -604,6 +604,24 @@ test evaluated {
 
 // ---- A service as a function (SVC-3a) ----
 
+/// GEN-7, SVC-3a, SVC-7: a request callback fixes its timeout when wired.
+#[test]
+fn request_callback_rejects_a_temporal_timeout_in_an_instance() {
+    clients(
+        r#"operator delay_of<T>(seed: T) -> duration
+impl fn delay_of(seed: i64) -> duration {
+    when { return 2s }
+}
+fn send_once(f: fn(i64) -> response<i64, i64>, v: i64) -> i64 => f(v).outcome
+fn timed<T>(const seed: T, v: i64) -> i64 requires delay_of(T) -> duration {
+    let wait = delay_of(seed)
+    return send_once(doubled{timeout: wait}, v)
+}
+export fn live(v: i64) -> i64 => timed(1, v) #! phase/connection.as_constant SVC-7
+"#,
+    );
+}
+
 /// SVC-3a items 1 to 3: a service "fits a function type (FN-17) and is
 /// given where a function is taken", by its name or with its options in
 /// braces after it.
@@ -643,7 +661,7 @@ fn given_e(ss: list<str>, p: str) -> list<f64> => map(quotes{path: p}, ss) #! ph
 fn given_f(vs: list<i64>) -> list<response<i64, i64>> => map(doubled{timeout: 0s}, vs) #! local:type/service.timeout SVC-7
 fn given_g(ss: list<str>) -> list<f64> => map(quotes{host: "x"}, ss) #! name/argument.unknown EXPR-2
 fn given_h(ss: list<str>) -> list<f64> => map(quotes{path: "x", path: "y"}, ss) #! name/argument.duplicate EXPR-2
-fn given_i(x: i64) -> f64 => counted(plain{n: 2}, x) #! local:type/service.reference SVC-3a
+fn given_i(x: i64) -> f64 => counted(plain{n: 2}, x) #! type/function.argument FN-17
 "#,
     );
 }
@@ -672,8 +690,8 @@ fn a_function_parameter_is_given_no_options() {
     clients(
         r#"fn take(f: fn() -> i64) -> i64 => f()
 fn plain(g: fn() -> i64) -> i64 => take(g)
-fn forward(g: fn() -> i64) -> i64 => take(g{path: "x"}) #! local:type/service.reference SVC-3a
-fn each(g: fn(i64) -> i64, xs: list<i64>) -> list<i64> => map(g{path: "x"}, xs) #! local:type/service.reference SVC-3a
+fn forward(g: fn() -> i64) -> i64 => take(g{path: "x"}) #! type/function.argument FN-17
+fn each(g: fn(i64) -> i64, xs: list<i64>) -> list<i64> => map(g{path: "x"}, xs) #! type/function.argument FN-17
 fn used() -> i64 => plain(limit)
 "#,
     );

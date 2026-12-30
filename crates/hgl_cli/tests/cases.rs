@@ -5,12 +5,16 @@
 
 mod common;
 
+#[allow(dead_code)]
+#[path = "common/cases.rs"]
+mod cases;
+
 use common::{argument, hgl, scratch, text, write};
 
 /// TST-12 to TST-15: match each fixture result to the runner's source
 /// inventory. These fixtures are outside the core gate's suites.
 fn check_rejections(root: &std::path::Path) {
-    use common::cases::{Suite, check_results};
+    use cases::{Suite, check_results};
 
     let json = root.join("results.json");
     let output = hgl(&[

@@ -27,7 +27,7 @@
 //! tuple's position, is not written yet.
 
 use hgl_analyser::hir::Expr;
-use hgl_analyser::{Argument, Detail, NamedKind, Program, Type};
+use hgl_analyser::{Argument, Detail, NamedKind, Program, ScalarProperty, Type};
 use hgl_lower::types::inherits;
 
 use super::Emitter;
@@ -413,7 +413,14 @@ fn takes(program: &Program, expected: &Type, ty: &Type) -> bool {
     }
 }
 
-/// `value.is_contiguous` of a `bytes` (TYPE-24).
-pub(super) fn contiguous(value: &str) -> String {
-    format!("({value}).is_contiguous()")
+/// The property of the scalar `ty` at `member`, read of `value`: `trade.year`
+/// (TYPE-2, core's IDX-8), or `is_contiguous` of a `bytes` (TYPE-24). `None`
+/// where `ty` is no scalar with such a property.
+pub(super) fn scalar_property(ty: &Type, member: usize, value: &str) -> Option<String> {
+    let property = ty.scalar_properties().get(member)?;
+    Some(match property {
+        ScalarProperty::IsContiguous => format!("({value}).is_contiguous()"),
+        // `temporal.h` names the function by the property.
+        part => format!("::{}::{}_of({value})", runtime::NAMESPACE, part.name()),
+    })
 }

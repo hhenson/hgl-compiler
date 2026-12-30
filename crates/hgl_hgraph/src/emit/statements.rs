@@ -401,7 +401,8 @@ impl Emitter<'_> {
                 if !self.check_any_conversion(&place.ty, value) {
                     return;
                 }
-                let holds = changes(value)
+                let holds = place.has_nullable_receiver()
+                    || changes(value)
                     || changes(place)
                     || (reads_an_element(place)
                         && (self.may_fail_here(value) || self.indexed_may_fail(place)));
@@ -937,6 +938,10 @@ impl Emitter<'_> {
                 }
                 _ => None,
             },
+            ExprKind::NullRead { value, raise, .. } => {
+                let written = self.place_held(scope, value, holds)?;
+                Some(self.nullable_place(*raise, &written, place.at))
+            }
             // EXPR-3: "a field, `point.x = 1`" (`composites`).
             ExprKind::Field { base, member } => {
                 let written = self.place_held(scope, base, holds)?;

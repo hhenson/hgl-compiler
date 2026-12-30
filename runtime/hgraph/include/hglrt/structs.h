@@ -368,7 +368,8 @@ struct schema_value<hgraph::UnNamedTSB<F...>> {
 /// struct or a tuple (TIME-1: "A child of a collection ... a field ... is an
 /// endpoint whether or not it is valid"): hgraph's view of that child, of
 /// the field's schema, which the natives of endpoints.h take as they take
-/// any endpoint.
+/// any endpoint. A writer takes a part of its output here before it writes to
+/// it, so this is where a scalar part with no value is noted as such (END-3).
 template <std::size_t I, class E>
 auto child(const E& view) {
     using S = schema_of<E>;
@@ -381,7 +382,13 @@ auto child(const E& view) {
         }
         return Child<V>{view.view().template field<name>()};
     } else {
-        return view.template field<name>();
+        auto part = view.template field<name>();
+        if constexpr (std::is_base_of_v<hgraph::TSOutputView, decltype(part)>) {
+            if (!part.valid()) {
+                detail::remember_vacant(part);
+            }
+        }
+        return part;
     }
 }
 
@@ -560,7 +567,7 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
                     if (detail::has_update(part)) {
                         change.*std::get<I>(detail::members_of<delta_type>) =
                             endpoint_read<schema_of<decltype(part)>>::delta(part);
-                    } else if (detail::lost(part)) {
+                    } else if (detail::lost(view, part, I)) {
                         change.removed_.emplace(detail::field_name<I, delta_type>);
                     }
                 }(),
@@ -641,7 +648,7 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
                         // TYPE-11: a window can tick with no arrival.
                         if (detail::has_update(part)) {
                             std::get<I>(change.updated) = endpoint_read<schema_of<decltype(part)>>::delta(part);
-                        } else if (detail::lost(part)) {
+                        } else if (detail::lost(view, part, I)) {
                             change.removed.insert(static_cast<i64>(I));
                         }
                     }(),

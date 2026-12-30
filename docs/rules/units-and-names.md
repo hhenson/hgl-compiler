@@ -46,6 +46,7 @@ analyser: done
 analyser: done
 
 - Duplicate functions of one role, parameters, parts and locals rejected
+- Repeated names in a written function type report `name.duplicate` at each repeat (FN-17).
 
 ## UNIT-6
 
@@ -80,6 +81,7 @@ analyser: partial
 - Required-constant failures in parameter and field defaults use `constant.failure` (ERR-9).
 - A default that generic arguments decide is judged where it is left out, with the arguments of that call or construction in place: a field's for its type and its value, a parameter's too. It is reported there, a `constant.failure` at the default. One that is given is not evaluated, so nothing is asked of it or of the calls it would make (TYPE-5). A fault the declaration has, or that no argument of an enclosing generic decides, is told once, where it is written (ERR-9, GEN-7a). Defaults whose instances never end are `generic.instance_limit` (GEN-13). Left: the value of a parameter's default that also makes a call its function's `requires` answers (GEN-16).
 - Omitted parameter defaults are checked against the concrete parameter type after generic selection, including in a call made by a generic body. Each omission resolves the operator requirements of helpers called in that default, including omissions in `expect` conditions (GEN-7r, FN-20). A named callback checks configuration defaults only after final selection. A provisional candidate may gain or lose a default. An inherited default uses the fitted public arguments, including defaulted values (GEN-6g, GEN-7e, FN-17, FN-18). An ordinary parameter's instance-only type mismatch points at its making call, identifies the concrete instances along the way, and keeps the ill-fitting default as a related location (GEN-7).
+- A named callback's omitted configuration makes the calls in its default with the callback's generic arguments. If a helper constructs an unknown enum member, the callback reference reports `member.unknown` (FN-17, FN-18, GEN-7l, TYPE-7, #2465, `generic_defaults::a_named_callback_makes_the_calls_of_its_configuration_default`).
 - An omitted default with a pack-key guard checks the selected arm using the call's concrete keys (CTRL-16). A standalone pack-key loop in the default is reread with those keys too, composing no passes for an empty pack and one per supplied key otherwise (GEN-7, GEN-17). Cycle checks still read dependencies in both written arms.
 - An aggregate literal default is reread against that concrete context, so its list and tuple elements take their expected types, including under a nullable. A named constant retains its already established type (EXPR-5). Generic field defaults use the applied field type through the same existing contextual read.
 - A field or parameter default that needs itself through omitted arguments reports `default.cycle` at its expression, also where a module constant reads it (#2799, `constants.rs`). Its dependency path follows checked calls, the `expect` conditions a call checks (FN-20), directly invoked anonymous functions, concrete forwarded packs and the static callables those bodies or conditions invoke (FN-17) (`cycles.rs`, `cycles/callbacks.rs`, tested in `expectations.rs` and `default_callbacks.rs`).
@@ -124,6 +126,7 @@ analyser: partial
 - A bare `arg_keys` call in a statement loop domain uses ordinary lookup, including through parentheses around the domain. An import alias reports `alias.unqualified` (UNIT-2). An absent name selects the pack-key form (CTRL-12, GEN-17).
 - An unqualified `scheduled()` keeps its wake selector meaning (TIME-9).
 - A function named `scheduled` reports `name.reserved` at the declaration. Reserving the name for other declaration kinds remains proposed (`UNIT-15`).
+- Functions and operators named `type` report `name.reserved` at the declaration. Constants, structs, enums and members may use the name (TYPE-18).
 
 ## UNIT-11
 
@@ -141,7 +144,8 @@ analyser: done
 - Locals, iteration bindings, parameters and generic parameters can hide a module declaration, a file import or a prelude name for the duration of their scope. Duplicate lexical bindings still report `name.duplicate`.
 - A function-typed binding that hides a function or operator reports `name.hides_function` at the binding. Calls use the binding. `@suppress_warning("name.hides_function")` suppresses the warning on its declaration (ERR-10).
 - A `let`, `var`, `state`, `cache` or `inject` that hides a module declaration, a file import or a prelude name reports `name.hides_declaration` at the binding, unless `name.hides_function` is its warning. Parameters, iteration bindings and generic parameters are not warned of. `@suppress_warning("name.hides_declaration")` acknowledges it (ERR-10).
-- Lexical bindings named `scheduled`, `modified` or `valid` reject. ERR-13's contextual names also reject. Module declaration and import collisions keep their existing checks.
+- Lexical bindings named `scheduled`, `modified` or `valid` reject. ERR-13's contextual names also reject. A function-typed parameter named `type` reports `name.duplicate`.
+- A named-test helper cannot take a name selectively imported or used as an import alias in any file of its module (TST-2).
 - Members, call labels, option names at a call and pack keys introduce no lexical binding.
 
 lowering: partial
@@ -221,6 +225,7 @@ hgraph: done
 
 ## UNIT-15
 
-analyser: unscheduled
+analyser: partial
 
-- Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+- An import alias named `scheduled` reports `name.duplicate`.
+- Left: the proposed reservation on other declaration kinds.

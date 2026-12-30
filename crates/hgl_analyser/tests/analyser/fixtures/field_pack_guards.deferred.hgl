@@ -184,6 +184,18 @@ const fn pack_before_field<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64 requ
     return 0
 }
 
+# EXPR-17, GEN-7j.2, GEN-10h: a deferred arm still checks a field
+# comprehension under the bounds of the declaration.
+const fn pack_before_entries<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64
+    requires each U in field_types(S) { U in {i64, f64} } {
+    if KEY in arg_keys(Ps) {
+        let allowed = [for name in row: getattr_(row, name) > 0]
+        # expect-error(operator, "operator.no_candidate")
+        let rejected = [for name, value in row: v < v]
+    }
+    return 0
+}
+
 # CTRL-12: the loop reads a binding that the arm itself makes.
 const fn pack_before_copied_field<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64 requires S in struct {
     if KEY in arg_keys(Ps) {

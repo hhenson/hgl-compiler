@@ -391,9 +391,10 @@ fn locked_release<'a>(lock: &'a Lock, name: &str) -> Option<(Release, &'a str)> 
 /// Stages a lock or manifest beside its destination so readers see a whole file.
 fn write_atomically(file: &Path, text: &str) -> io::Result<()> {
     let directory = file.parent().unwrap_or(Path::new("."));
-    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
-    staged.write_all(text.as_bytes())?;
-    if file.file_name().is_some_and(|name| name == MANIFEST_FILE) {
+    let is_manifest = file.file_name().is_some_and(|name| name == MANIFEST_FILE);
+    #[allow(unused_mut)]
+    let mut builder = tempfile::Builder::new();
+    let permissions = if is_manifest {
         // Persist replaces the directory entry itself, which would sever a link.
         let metadata = fs::symlink_metadata(file)?;
         if metadata.is_symlink() {
@@ -401,8 +402,31 @@ fn write_atomically(file: &Path, text: &str) -> io::Result<()> {
                 "cannot replace a symbolic link to a manifest",
             ));
         }
-        // Editing a shared manifest should keep its original permissions.
-        staged.as_file().set_permissions(metadata.permissions())?;
+        Some(metadata.permissions())
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let permissions = match fs::symlink_metadata(file) {
+                Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
+                Ok(_) => None,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            if permissions.is_none() {
+                // A new regular lock follows the same umask as other project files.
+                builder.permissions(fs::Permissions::from_mode(0o666));
+            }
+            permissions
+        }
+        #[cfg(not(unix))]
+        None
+    };
+    let mut staged = builder.tempfile_in(directory)?;
+    staged.write_all(text.as_bytes())?;
+    if let Some(permissions) = permissions {
+        staged.as_file().set_permissions(permissions)?;
     }
     staged.persist(file).map_err(|error| error.error)?;
     Ok(())

@@ -58,7 +58,7 @@ pub(crate) fn take_floats(statements: &mut [Stmt], floats: &mut Vec<Constant>) {
                 return;
             }
             ExprKind::Call { callee, .. } => callee,
-            ExprKind::StaticCallable(callee) => callee.as_mut(),
+            ExprKind::StaticCallable(callee) => std::sync::Arc::make_mut(callee),
             _ => return,
         };
         // The HIR walk follows call arguments, with anonymous bodies separate.

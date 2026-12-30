@@ -21,6 +21,14 @@ const fn side<T>(x: T) -> Side requires T is Side => x
 const fn nullable<T>(x: T) -> i64? requires T in {i64, i64?} => x
 const fn one<T>() -> T requires T in {i64, f64} => 1
 const fn listed<T, U>(x: T, u: U) -> list<i64> requires U in {i64} && T is list<U> => x
+const fn no_sample<P, T>(x: T) -> P requires P == T? => null
+const fn unchanged<P, T>(x: T) -> P requires P == T => x
+const fn some_sample<P, T>(x: T) -> P requires P == T? => x
+const fn batch<P, T>(x: T) -> P requires P == list<T> => [x]
+const fn optional_sample<P, T>(x: P, example: T) -> T? requires P == T? => x
+const fn empty_batch<P, T>(x: T) -> P? requires P == list<T> => []
+const fn paired<P, T, U>(x: tuple<T, i64>) -> P
+    requires P == tuple<T, U> && U in {i64, str} && !(U == str) => x
 fn wired<T>(x: atomic<Child<T>>) -> atomic<Base<i64>> requires T in {i64} => x
 fn seen(x: atomic<Child<i64>>) -> i64 {
     let base = wired(x)
@@ -46,5 +54,13 @@ test all {
     assert one<i64>() == 1
     assert one<f64>() / 2.0 == 0.5
     assert listed([7], 1) == [7]
+    assert no_sample<i64?, i64>(7) == null
+    assert unchanged<str, str>("sample") == "sample"
+    assert some_sample<i64?, i64>(7) == 7
+    assert batch<list<i64>, i64>(7) == [7]
+    assert optional_sample<i64?, i64>(none, 7) == null
+    let empty_list: list<i64> = []
+    assert empty_batch<list<i64>, i64>(7) == empty_list
+    assert paired<tuple<bool, i64>, bool, i64>((true, 7)) == (true, 7)
     assert eval seen(x: [child]) == [3]
 }
