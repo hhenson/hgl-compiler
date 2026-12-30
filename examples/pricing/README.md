@@ -407,27 +407,11 @@ file name or omit `--results-json results.json`.
 
 ```console
 $ hgl test . --target hgraph --results-json results.json
+...
 passed   executable  examples.pricing::a_value_function_is_called_with_values
+...
 passed   executable  examples.pricing::the_price_waits_for_both_sides
-passed   executable  examples.pricing::the_widest_spread_is_published_when_it_grows
-passed   executable  examples.pricing::the_midpoint_uses_both_sides_of_the_selected_venue
-passed   executable  examples.pricing::the_backup_fills_in_for_a_venue_with_no_price
-passed   executable  examples.pricing::a_quote_in_part_is_no_success_yet
-passed   executable  examples.pricing::the_opening_reference_publishes_once
-passed   executable  examples.pricing::an_unknown_reference_is_told_from_a_known_one
-passed   executable  examples.pricing::an_update_to_the_reference_pair_is_recognised
-passed   executable  examples.pricing::a_withdrawn_close_is_told_from_one_left_alone
-passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
-passed   executable  examples.pricing::marks_fed_one_by_one_are_shown_from_the_one_held
-passed   executable  examples.pricing::mark_updates_respect_the_published_depth
-passed   executable  examples.pricing::the_displayed_mark_follows_the_selection_and_the_depth
-passed   executable  examples.pricing::a_feed_quotes_whole_ticks
-passed   executable  examples.pricing::each_venue_counts_in_its_own_ticks
-passed   executable  examples.pricing::trades_and_indications_share_a_feed
-passed   executable  examples.pricing::shifted#example-1
-passed   executable  examples.pricing.gated_ticks::only_open_market_prices_publish
-rejection cases: 0 passed, 0 failed
-executable cases: 19 passed, 0 failed, 0 not run
+...
 ```
 
 Run the application. It prints each publication of the entry's result

@@ -470,10 +470,10 @@ struct impl_
         {
             if (::hglrt::checked_whole(flag_hgl))
             {
-                out_.set(::hglrt::designation(high_hgl));
+                out_.set(::hglrt::sample_parts(high_hgl));
                 return;
             }
-            out_.set(::hglrt::designation(low_hgl));
+            out_.set(::hglrt::sample_parts(low_hgl));
             return;
         }
     }

@@ -1,4 +1,5 @@
-// The children of a growing list and of a dictionary made of connections
+// Sampling a connection made of parts (FN-16), and the children of
+// a growing list and of a dictionary made of connections
 // (EXPR-9, EXPR-17), each in step with the connection it was given.
 // Indexed writes switch one child to the assigned connection (IDX-7).
 
@@ -7,11 +8,51 @@
 #include "map_entries.h"
 
 #include <hgraph/types/subgraph_wiring.h>
+#include <hgraph/types/time_series/ts_output/forwarding.h>
 
 #include <algorithm>
 #include <cstddef>
+#include <utility>
+#include <vector>
 
 namespace hglrt::detail {
+
+hgraph::TimeSeriesReference sample_parts(const hgraph::TimeSeriesReference& reference,
+                                         const hgraph::TSValueTypeMetaData* schema, hgraph::DateTime now) {
+    if (reference.is_non_peered()) {
+        const bool bundle = schema->kind == hgraph::TSTypeKind::TSB;
+        const auto count = bundle ? schema->field_count() : schema->fixed_size();
+        std::vector<hgraph::TimeSeriesReference> children;
+        children.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto* child = bundle ? schema->fields()[i].type : schema->element_ts();
+            children.push_back(sample_parts(reference[i], child, now));
+        }
+        return hgraph::TimeSeriesReference{std::move(children)};
+    }
+    if (!reference.is_peered()) {
+        return reference;
+    }
+    // FN-16: the ordinary view of a REF output forwards to its current
+    // endpoint. Save that endpoint even if it has yet to publish a value.
+    const auto target = reference.target_output().view(now);
+    if (!target.bound()) {
+        return hgraph::TimeSeriesReference::empty();
+    }
+    if (target.schema()->kind == hgraph::TSTypeKind::REF) {
+        return target.valid() ? target.value().checked_as<hgraph::TimeSeriesReference>()
+                              : hgraph::TimeSeriesReference::empty();
+    }
+    if (target.forwarding()) {
+        if (!target.forwarding_bound()) {
+            return hgraph::TimeSeriesReference::empty();
+        }
+        auto endpoint = target.forwarding_target().view(now);
+        return hgraph::TimeSeriesReference{endpoint};
+    }
+    return reference;
+}
+
 namespace {
 
 /// Whether `part` has something for its child: a change, the loss of its

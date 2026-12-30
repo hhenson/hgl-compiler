@@ -226,6 +226,9 @@ fn nested_parts(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<
 test saved_nested_part {
     assert eval nested_parts([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
         [_, (7, 7), (8, 11), (9, 12)]
+    # FN-16: a second write samples the ask, then follows its publications.
+    assert eval nested_parts([0, 1, 2, _, _], [7, _, 8, 9, 10], [7, _, 11, 12, 13], [_, true, _, true, _], [5]) ==
+        [_, (7, 7), (8, 11), (12, 12), (13, 13)]
 }
 
 fn pick_pair(side: i64, a: Pair, b: Pair) -> ref Pair {

@@ -134,6 +134,10 @@ struct referenced<hgraph::REF<S>> : std::true_type {
 template <class E>
 using referenced_t = typename referenced<schema_of<E>>::type;
 
+/// FN-16: sample the individual endpoints of a structural reference.
+hgraph::TimeSeriesReference sample_parts(const hgraph::TimeSeriesReference& reference,
+                                         const hgraph::TSValueTypeMetaData* schema, hgraph::DateTime now);
+
 /// An endpoint that holds a reference, or a child of one.
 template <class E>
 concept reference_endpoint = referenced<schema_of<E>>::value;
@@ -147,6 +151,19 @@ struct entries<hgraph::TSD<K, V>> : std::true_type {
 };
 
 } // namespace detail
+
+/// Returning a whole ref parameter samples its designation at the write.
+/// A single source already has that designation. A made connection keeps
+/// live links to its parts, which must be sampled separately (FN-16, TIME-10).
+template <class In>
+hgraph::TimeSeriesReference sample_parts(const In& input) {
+    auto reference = designation(input);
+    if (!reference.is_non_peered()) {
+        return reference;
+    }
+    return detail::sample_parts(reference, hgraph::schema_descriptor<detail::referenced_t<In>>::ts_meta(),
+                                input.base().evaluation_time());
+}
 
 /// A child, of schema `S`, of what the reference held by `E` designates. It
 /// is copied freely, and is used while the node's own `E` is there.

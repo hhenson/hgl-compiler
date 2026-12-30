@@ -2091,6 +2091,7 @@ fn references_are_written() {
         // FN-16: "Returning a whole `ref` parameter samples its current
         // designation when the `return` executes".
         "out_.set(::hglrt::designation(high_hgl));",
+        "out_.set(::hglrt::sample_parts(high_hgl));",
         // "a `ref` result is a connection of T to whoever reads it".
         "(wiring_, flag_hgl, ::hglrt::designated(wiring_, low_hgl), ::hglrt::designated(wiring_, high_hgl)).as<::hgraph::TS<::hgraph::Int>>()",
         // An input designated is given again, and followed.
