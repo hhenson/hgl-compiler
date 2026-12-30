@@ -243,10 +243,11 @@ lowering: done
 hgraph: partial
 
 - The host stops the failed part before its next sibling runs (TIME-2).
-  A selector in the enclosing graph starts a fresh part. Two distinct live switch branches share
-  one compiled graph so consecutive input ticks can each start a fresh part.
-  An ordinary argument restarts it on value ticks, not
-  on a move of the designation beside it (#2111)
+  A selector in the enclosing graph starts a fresh part as conditions 3 and
+  4 say. Two distinct live switch branches share one compiled graph so
+  consecutive input ticks can each start a fresh part. For condition 3, an
+  ordinary argument counts by its value ticks, not by a move of the
+  designation beside it (#2111)
   (`captured_reference.hgl`, `fixtures::captures`, TIME-10).
   A parent node retains both outputs. A feed that a map callback reads
   contributes a tick too (SVC-4).
