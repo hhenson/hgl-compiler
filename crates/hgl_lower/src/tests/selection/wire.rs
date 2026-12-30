@@ -1189,12 +1189,12 @@ struct Quote { bid: i64 }
 const fn positive(p: tuple<i64, i64>) -> bool => p[0] > 0
 fn field(q: Quote?) -> bool => q != null && q.bid > 3
 fn block_base(q: Quote?) -> bool => q != null && ({ q }).bid > 3
-fn chosen_base(q: Quote?, r: Quote?, c: bool) -> bool =>
+fn chosen_base(c: bool, q: Quote?, r: Quote?) -> bool =>
     q != null && (if c { r } else { q }).bid > 3
 fn negated(q: Quote?) -> bool => !(q == null) && q.bid > 3
 fn reversed(q: Quote?) -> bool => !(q != null) || q.bid > 3
 fn pair(x: i64?) -> bool => x != null && positive((x, 1))
-fn arm(x: i64?, c: bool) -> bool => x == null || (if c { x > 3 } else { false })
+fn arm(c: bool, x: i64?) -> bool => x == null || (if c { x > 3 } else { false })
 fn inside(x: i64?) -> bool => x != null && ({
     let greater = x > 3
     greater
@@ -1226,7 +1226,7 @@ fn a_guarded_operand_that_rebinds_is_refused() {
     let program = program(&[(
         "m.hgl",
         r#"module m
-fn change(x: i64?, c: i64) -> bool {
+fn change(c: i64, x: i64?) -> bool {
     var y = c
     return x != null && ({
         y = x + 1
