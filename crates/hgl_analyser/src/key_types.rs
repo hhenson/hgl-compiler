@@ -6,7 +6,7 @@
 //! call, construction, expression, and bounded GEN-7 instance passes in
 //! `values`.
 
-use crate::declared::MemberTypes;
+use crate::declared::{MemberTypes, parents_above};
 use easy_ext::ext;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -15,6 +15,10 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use crate::declared::{names_one_of, substitute_within};
 use crate::hir::walk_statements;
+use crate::layout_queries::{
+    AppliedStructs, LayoutChecks, body_types, field_and_parent_types, program_types,
+    signature_types,
+};
 use crate::pack_types::PackTypes;
 use crate::program_tables::FloatUse::{Update, Whole};
 use crate::program_tables::{FloatStorage, FloatUse, StoredFloats};
@@ -320,6 +324,615 @@ impl Program {
     pub(crate) fn holds_unstable_float(&self, ty: &Type) -> Result<bool, TypeStorageLimit> {
         let storage = self.float_key_storage.made_by(|| FloatStorage::new(self));
         storage.holds(self, ty)
+    }
+}
+
+/// TYPE-1: a key's concrete struct can be visible before it is widened. Of a
+/// struct with the parts of its key, only those are asked (TYPE-25).
+pub(crate) fn check_key_value(
+    program: &Program,
+    key: &Type,
+    value: &crate::hir::Expr,
+    rule: &'static str,
+    diagnostics: &mut Diagnostics,
+) {
+    check_key_part(program, key, (key, value), rule, diagnostics);
+}
+
+/// Checks `value` against `expected`, its place in the whole key type `key`.
+fn check_key_part(
+    program: &Program,
+    key: &Type,
+    (expected, value): (&Type, &crate::hir::Expr),
+    rule: &'static str,
+    diagnostics: &mut Diagnostics,
+) {
+    use crate::hir::ExprKind;
+
+    let mut check = |ty: &Type, part: &crate::hir::Expr| {
+        check_key_part(program, key, (ty, part), rule, diagnostics);
+    };
+    if let ExprKind::Widen(inner) = &value.kind {
+        check(expected, inner);
+        return;
+    }
+    let expected = crate::services::value_type(expected);
+    let actual = crate::services::value_type(&value.ty);
+    let expected = match expected {
+        Type::Nullable(inner) => inner.as_ref(),
+        other => other,
+    };
+    match (expected, &value.kind) {
+        (Type::Tuple(types), ExprKind::Tuple(entries)) => {
+            for (ty, entry) in types.iter().zip(entries) {
+                check(ty, entry);
+            }
+        }
+        (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(entries)) => {
+            for entry in entries {
+                check(element, entry);
+            }
+        }
+        (Type::List { element, .. }, ExprKind::ListComprehension { entry, .. }) => {
+            check(element, entry);
+        }
+        (Type::Dict { key, value }, ExprKind::Pairs(entries)) => {
+            for (index, entry) in entries {
+                check(key, index);
+                check(value, entry);
+            }
+        }
+        (Type::Result { value, error }, ExprKind::Tagged { success, payload }) => {
+            check(if *success { value } else { error }, payload);
+        }
+        (Type::Keyed(_, paths), ExprKind::Construct { arguments, .. }) => {
+            let fields = named_fields(program, actual);
+            for path in paths {
+                let mut names = path.splitn(3, '.').skip(1);
+                let Some(name) = names.next() else {
+                    continue;
+                };
+                let Some(index) = fields.iter().position(|(field, _)| *field == name) else {
+                    continue;
+                };
+                let Some(argument) = arguments.iter().find(|a| a.parameter == Some(index)) else {
+                    continue;
+                };
+                let field = &fields[index].1;
+                match names.next() {
+                    Some(rest) => {
+                        let field = field.without_key_parts();
+                        let rest = Type::Keyed(Box::new(field), vec![format!(".{rest}")]);
+                        check(&rest, &argument.value);
+                    }
+                    None => check(field, &argument.value),
+                }
+            }
+        }
+        (_, ExprKind::Construct { arguments, .. }) if expected == actual => {
+            if let Some(fields) = program.field_types(expected) {
+                for argument in arguments {
+                    if let Some(ty) = argument.parameter.and_then(|index| fields.get(index)) {
+                        check(ty, &argument.value);
+                    }
+                }
+            }
+        }
+        (_, kind) => {
+            if let Some(parts) = kind.branch_values() {
+                for part in parts {
+                    check(expected, part);
+                }
+                return;
+            }
+            let Some(field) = widened_float_field(program, expected, actual) else {
+                return;
+            };
+            report_unstable_struct(program, key, (value.at, actual, field), rule, diagnostics);
+        }
+    }
+}
+
+fn report_unstable_struct(
+    program: &Program,
+    key: &Type,
+    (at, actual, field): (Location, &Type, &str),
+    rule: &'static str,
+    diagnostics: &mut Diagnostics,
+) {
+    if !diagnostics.as_slice().iter().any(|report| {
+        report.primary == at
+            && report.code == hgl_diagnostics::Code::Catalogued(codes::KEY_UNSTABLE)
+    }) {
+        let report = error(
+            Category::Type,
+            codes::KEY_UNSTABLE,
+            at,
+            format!("`{actual}` holds an `f64` in `{actual}.{field}` and cannot be used as a key"),
+            rule,
+        );
+        diagnostics.emit(suggest_key_parts(program, key, report));
+    }
+}
+
+/// TYPE-1: adds the key type with the parts that it can go by, if it has any.
+fn suggest_key_parts(program: &Program, key: &Type, report: Diagnostic) -> Diagnostic {
+    match with_stable_parts(program, key) {
+        Some(parts) if parts != *key => {
+            report.with_note(format!("name the parts that the key goes by: `{parts}`"))
+        }
+        _ => report,
+    }
+}
+
+/// `key` with parts for each struct in it that goes by a whole abstract
+/// struct. `None` where such a struct has no part that a key can go by.
+fn with_stable_parts(program: &Program, key: &Type) -> Option<Type> {
+    let part = |ty: &Type| with_stable_parts(program, ty);
+    let boxed = |ty: &Type| part(ty).map(Box::new);
+    if let Type::Atomic(payload) = key {
+        return part(payload).map(Type::atomic);
+    }
+    if is_stable_part(program, key) {
+        return Some(key.clone());
+    }
+    Some(match key {
+        Type::Nullable(inner) => Type::Nullable(boxed(inner)?),
+        Type::Tuple(items) => Type::Tuple(items.iter().map(part).collect::<Option<_>>()?),
+        Type::List { element, size } => Type::List {
+            element: boxed(element)?,
+            size: size.clone(),
+        },
+        Type::Set(element) => Type::Set(boxed(element)?),
+        Type::Dict { key, value } => Type::Dict {
+            key: boxed(key)?,
+            value: boxed(value)?,
+        },
+        Type::Result { value, error } => Type::Result {
+            value: boxed(value)?,
+            error: boxed(error)?,
+        },
+        Type::Keyed(base, written) => {
+            let (mut paths, mut open) = (Vec::new(), Vec::new());
+            for path in written {
+                match selected_part(program, base, path) {
+                    Ok(Some(leaf)) if !is_stable_part(program, &leaf) => {
+                        open.push((path.clone(), leaf));
+                    }
+                    _ => paths.push(path.clone()),
+                }
+            }
+            paths.extend(stable_paths(program, open));
+            if !paths.iter().any(|path| path.starts_with('.')) {
+                // No written field leads to a part: the struct's others can.
+                paths.extend(stable_paths(
+                    program,
+                    vec![(String::new(), (**base).clone())],
+                ));
+            }
+            keyed_by(base, paths)?
+        }
+        Type::Named { .. } => keyed_by(
+            key,
+            stable_paths(program, vec![(String::new(), key.clone())]),
+        )?,
+        _ => return None,
+    })
+}
+
+/// `base` with the parts `paths`, where one of them is a field.
+fn keyed_by(base: &Type, paths: Vec<String>) -> Option<Type> {
+    paths
+        .iter()
+        .any(|path| path.starts_with('.'))
+        .then(|| Type::Keyed(Box::new(base.clone()), paths))
+}
+
+/// The most fields that a search for the parts of one key names.
+const SUGGESTED_PARTS: usize = 8;
+
+/// A field that a search for key parts has reached.
+struct ReachedField {
+    path: String,
+    /// The place of each step among its struct's fields.
+    order: Vec<usize>,
+    /// The structs that the path leads through.
+    through: Vec<(usize, usize)>,
+    ty: Type,
+}
+
+/// Paths below the places `open`, each a path and its type, that a key can go
+/// by: the shortest ones, in the order of the fields. A path leads through
+/// structs alone (TYPE-25.10), and through each once.
+///
+/// Two fields can share a struct at each of many levels, so there can be
+/// exponentially many paths. One struct type is opened as often as there are
+/// parts to name: if it has any below it, that is enough to find them.
+fn stable_paths(program: &Program, open: Vec<(String, Type)>) -> Vec<String> {
+    let mut pending: VecDeque<_> = open
+        .into_iter()
+        .enumerate()
+        .map(|(index, (path, ty))| ReachedField {
+            path,
+            order: vec![index],
+            through: Vec::new(),
+            ty,
+        })
+        .collect();
+    let mut opened: HashMap<String, usize> = HashMap::new();
+    let mut stable: HashMap<String, bool> = HashMap::new();
+    let mut found = Vec::new();
+    while let Some(at) = pending.pop_front() {
+        let ty = match &at.ty {
+            Type::Nullable(inner) => inner,
+            other => other,
+        };
+        let Type::Named {
+            module,
+            declaration,
+            kind: NamedKind::Struct,
+            ..
+        } = ty
+        else {
+            continue;
+        };
+        let id = (*module, *declaration);
+        if at.through.contains(&id) {
+            continue;
+        }
+        let times = opened.entry(type_key(ty)).or_default();
+        if *times == SUGGESTED_PARTS {
+            continue;
+        }
+        *times += 1;
+        for (index, (name, field)) in named_fields(program, ty).into_iter().enumerate() {
+            let path = format!("{}.{name}", at.path);
+            let mut order = at.order.clone();
+            order.push(index);
+            let is_stable = *stable
+                .entry(type_key(&field))
+                .or_insert_with(|| field != Type::Unknown && is_stable_part(program, &field));
+            if is_stable {
+                found.push((order, path));
+                if found.len() == SUGGESTED_PARTS {
+                    return in_field_order(found);
+                }
+                continue;
+            }
+            let mut through = at.through.clone();
+            through.push(id);
+            pending.push_back(ReachedField {
+                path,
+                order,
+                through,
+                ty: field,
+            });
+        }
+    }
+    in_field_order(found)
+}
+
+fn in_field_order(mut found: Vec<(Vec<usize>, String)>) -> Vec<String> {
+    found.sort();
+    found.into_iter().map(|(_, path)| path).collect()
+}
+
+fn type_key(ty: &Type) -> String {
+    ty.identity().unwrap_or_else(|| format!("{ty:?}"))
+}
+
+/// True where a key can go by a whole `ty`: it holds no `f64` and no abstract
+/// struct, whose value could hold one.
+fn is_stable_part(program: &Program, ty: &Type) -> bool {
+    matches!(program.holds_unstable_float(ty), Ok(false))
+        && find_whole_struct(program, ty, |part| match part {
+            Type::Named {
+                module,
+                declaration,
+                ..
+            } => is_abstract(program, (*module, *declaration)).then_some(()),
+            _ => None,
+        })
+        .is_none()
+}
+
+fn is_abstract(program: &Program, (module, declaration): (usize, usize)) -> bool {
+    let declared = &program.modules[module].declarations[declaration];
+    program
+        .body_tree
+        .owner(declared.typing_owner())
+        .declaration
+        .abstract_struct
+}
+
+/// The fields of the struct `ty`, each with its name.
+fn named_fields<'p>(program: &'p Program, ty: &Type) -> Vec<(&'p str, Type)> {
+    let Type::Named {
+        module,
+        declaration,
+        kind: NamedKind::Struct,
+        ..
+    } = ty
+    else {
+        return Vec::new();
+    };
+    let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
+        return Vec::new();
+    };
+    read.members
+        .iter()
+        .map(|member| member.name.as_str())
+        .zip(program.field_types(ty).unwrap_or_default())
+        .collect()
+}
+
+/// What `find` gives for the first struct by the whole of which a key `key`
+/// goes, at any depth. Of a struct with the parts of its key, those are
+/// searched (TYPE-25).
+fn find_whole_struct<R>(
+    program: &Program,
+    key: &Type,
+    mut find: impl FnMut(&Type) -> Option<R>,
+) -> Option<R> {
+    let mut seen = Vec::new();
+    let mut pending = vec![(key.clone(), Whole)];
+    while let Some((ty, usage)) = pending.pop() {
+        if seen.contains(&(ty.clone(), usage)) || seen.len() >= crate::INSTANCES {
+            continue;
+        }
+        match &ty {
+            Type::Keyed(base, paths) => {
+                for path in paths {
+                    if let Ok(Some(leaf)) = selected_part(program, base, path) {
+                        pending.push((leaf, Whole));
+                    }
+                }
+            }
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                if let Some(found) = find(&ty) {
+                    return Some(found);
+                }
+                if let Some(fields) = program.field_types(&ty) {
+                    pending.extend(fields.into_iter().map(|field| (field, usage)));
+                }
+            }
+            _ => {}
+        }
+        stored_parts(&ty, usage, |part, used| pending.push((part.clone(), used)));
+        seen.push((ty, usage));
+    }
+    None
+}
+
+/// Find the first field that makes the concrete structure unstable.
+fn float_field<'p>(program: &'p Program, ty: &Type) -> Option<&'p str> {
+    named_fields(program, ty)
+        .into_iter()
+        .find(|(_, ty)| matches!(program.holds_unstable_float(ty), Ok(true)))
+        .map(|(name, _)| name)
+}
+
+fn has_key_parent(program: &Program, ty: &Type, keys: &[Type]) -> bool {
+    let mut found = false;
+    parents_above(program, ty, &mut |parent| {
+        found = parent.is_some_and(|parent| keys.contains(parent));
+        !found
+    });
+    found
+}
+
+fn widened_float_field<'p>(
+    program: &'p Program,
+    expected: &Type,
+    actual: &Type,
+) -> Option<&'p str> {
+    if expected == actual
+        || !matches!(
+            expected,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        )
+    {
+        return None;
+    }
+    let field = float_field(program, actual)?;
+    has_key_parent(program, actual, std::slice::from_ref(expected)).then_some(field)
+}
+
+/// TYPE-1 and GEN-39f: a written key can name an abstract type before the
+/// concrete applications used by the program have been inferred.
+pub(crate) fn warn_unstable_keys(program: &Program, diagnostics: &mut Diagnostics) {
+    // Without a struct in any written key, there is no warning site.
+    let could_warn = |key: &Type| {
+        key.any_part(
+            &|part| {
+                matches!(
+                    part,
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+                )
+            },
+            &|_| false,
+        )
+    };
+    let has_site = program.modules.iter().enumerate().any(|(module, unit)| {
+        unit.key_type_inputs
+            .iter()
+            .any(|input| could_warn(&input.ty))
+            || unit.declarations.iter().enumerate().any(|(index, _)| {
+                let id = (module, index);
+                crate::services::kind_of(program, id) == Some(crate::InterfaceKind::Subscribe)
+                    && crate::services::signature_of(program, id)
+                        .and_then(crate::services::sent)
+                        .is_some_and(|parameter| could_warn(&parameter.ty))
+            })
+    });
+    if !has_site {
+        return;
+    }
+    let descendants = stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || {
+        unstable_descendants(program)
+    });
+    if descendants.is_empty() {
+        return;
+    }
+    for (module, unit) in program.modules.iter().enumerate() {
+        for input in &unit.key_type_inputs {
+            warn_unstable_struct(program, &input.ty, input.at, &descendants, diagnostics);
+        }
+        for (index, declaration) in unit.declarations.iter().enumerate() {
+            let id = (module, index);
+            if crate::services::kind_of(program, id) != Some(crate::InterfaceKind::Subscribe) {
+                continue;
+            }
+            let Some(parameter) =
+                crate::services::signature_of(program, id).and_then(crate::services::sent)
+            else {
+                continue;
+            };
+            let body = program.body_tree.owner(declaration.typing_owner());
+            let at = body
+                .declaration
+                .parameters
+                .first()
+                .and_then(|binder| binder.annotation)
+                .map_or(parameter.at, |ty| {
+                    Location::new(declaration.at.file, body.origin(ty.at).span)
+                });
+            warn_unstable_struct(program, &parameter.ty, at, &descendants, diagnostics);
+        }
+    }
+}
+
+/// One concrete floating-point witness per applied abstract parent.
+fn unstable_descendants(program: &Program) -> HashMap<String, (Type, &str)> {
+    let candidates: HashSet<_> = program
+        .modules
+        .iter()
+        .enumerate()
+        .flat_map(|(module, unit)| {
+            unit.details
+                .iter()
+                .enumerate()
+                .filter_map(move |(index, detail)| {
+                    let Detail::Struct(read) = detail else {
+                        return None;
+                    };
+                    let declared = &unit.declarations[index];
+                    (!read.parents.is_empty()
+                        && !declared.test_only
+                        && !is_abstract(program, (module, index)))
+                    .then_some((module, index))
+                })
+        })
+        .collect();
+    if candidates.is_empty() {
+        return HashMap::new();
+    }
+
+    let mut known = Vec::new();
+    let mut seen = HashSet::new();
+    let mut applications = AppliedStructs::default();
+    let mut collect = |root: &Type| {
+        applications.visit(
+            program,
+            root,
+            &mut |ty| {
+                if let Type::Named {
+                    module,
+                    declaration,
+                    ..
+                } = ty
+                    && candidates.contains(&(*module, *declaration))
+                    && let Some(identity) = ty.identity()
+                    && seen.insert(identity)
+                {
+                    known.push(ty.clone());
+                }
+            },
+            &mut |read, arguments, widths| {
+                program
+                    .project_stored(read, arguments, widths, field_and_parent_types(read))
+                    .flatten()
+                    .collect()
+            },
+        );
+    };
+    let mut ordered: Vec<_> = candidates.iter().copied().collect();
+    ordered.sort_unstable();
+    for (module, index) in ordered {
+        let unit = &program.modules[module];
+        if let Detail::Struct(read) = &unit.details[index]
+            && read.generics.is_empty()
+        {
+            collect(&Type::Named {
+                module,
+                declaration: index,
+                widths: None,
+                name: unit.declarations[index].name.clone(),
+                kind: NamedKind::Struct,
+                arguments: Vec::new(),
+            });
+        }
+    }
+    program_types(program, &mut collect);
+    for instance in program.instances().instances() {
+        signature_types(instance.signature(), &mut collect);
+        body_types(instance.body(), &mut collect);
+    }
+
+    let mut descendants = HashMap::new();
+    for concrete in known {
+        if !matches!(program.holds_unstable_float(&concrete), Ok(true)) {
+            continue;
+        }
+        let Some(field) = float_field(program, &concrete) else {
+            continue;
+        };
+        parents_above(program, &concrete, &mut |parent| {
+            if let Some(identity) = parent.and_then(Type::identity) {
+                descendants
+                    .entry(identity)
+                    .or_insert_with(|| (concrete.clone(), field));
+            }
+            true
+        });
+    }
+    descendants
+}
+
+fn warn_unstable_struct(
+    program: &Program,
+    key: &Type,
+    at: Location,
+    descendants: &HashMap<String, (Type, &str)>,
+    diagnostics: &mut Diagnostics,
+) {
+    if !matches!(program.holds_unstable_float(key), Ok(false)) {
+        return;
+    }
+    let known = find_whole_struct(program, crate::services::value_type(key), |part| {
+        part.identity().and_then(|id| descendants.get(&id))
+    });
+    if let Some((concrete, field)) = known {
+        let key_type = crate::services::value_type(key);
+        let report = Diagnostic::warning(
+            Category::Type,
+            hgl_diagnostics::Code::Catalogued(codes::KEY_UNSTABLE_STRUCT),
+            at,
+            format!(
+                "`{concrete}` holds an `f64` in `{concrete}.{field}` and will fail as a key of type `{key_type}`"
+            ),
+        )
+        .with_rule("TYPE-1");
+        diagnostics.defer_warning(suggest_key_parts(program, key, report));
     }
 }
 
