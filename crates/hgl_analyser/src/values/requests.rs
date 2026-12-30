@@ -18,7 +18,7 @@ use super::operands::argument_place;
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::reports::ResultOrigins;
-use super::requirements::{result_sets, trial_arguments};
+use super::requirements::{intersect_results, result_sets, trial_arguments};
 use super::shared_packs::with_written_packs;
 use super::slots::Takes;
 use super::unification::{
@@ -1005,7 +1005,7 @@ impl<'a> Typer<'a> {
             |typer, requirement| {
                 let wanted = Wanted {
                     place: request.place.as_ref(),
-                    among: request.among.clone(),
+                    among: intersect_results(request.result_sets.iter().cloned()),
                     explicit_result: said,
                     lifted: None,
                     said: None,
