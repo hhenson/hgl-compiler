@@ -427,7 +427,7 @@ passed   executable  examples.pricing::trades_and_indications_share_a_feed
 passed   executable  examples.pricing::shifted#example-1
 passed   executable  examples.pricing.gated_ticks::only_open_market_prices_publish
 rejection cases: 0 passed, 0 failed
-executable cases: 18 passed, 0 failed, 0 not run
+executable cases: 19 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
