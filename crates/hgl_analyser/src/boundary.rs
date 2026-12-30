@@ -263,7 +263,8 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("signatures.rs", 3),
     ("signatures/native.rs", 1),
     // Slice 4 (#1440).
-    ("read.rs", 1),
+    // GEN-17: the synthetic domain call shares the origin of a pack-key test.
+    ("read.rs", 2),
     ("read/applications.rs", 3),
     ("read/declarations.rs", 2),
     ("read/forms.rs", 2),

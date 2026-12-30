@@ -19,7 +19,7 @@ use super::modes::Modes;
 use super::operands::Read;
 use super::typer::absent_type_argument;
 use crate::body::{
-    OwnerId, OwnerRole, Slot, Term, Use, WrittenForm,
+    OwnerId, OwnerRole, Slot, Term, Use,
     terms::{Aggregate, CoreName, Head, Literal, Operand, Primitive, ReadMode, TypeConstructor},
     walk,
 };
@@ -577,12 +577,15 @@ impl<'a> Typer<'a> {
 /// struct constructions or dictionaries (TYPE-5).
 fn size_brace_sites(size: Written<'_>) -> HashSet<Location> {
     let body = size.body();
-    let file = size.at().file;
     crate::read::evaluated_size_terms(body, size.used)
-        .filter_map(|term| {
-            let origin = body.origin(body.term_site(term));
-            (origin.form == WrittenForm::Keyed).then_some(Location::new(file, origin.span))
+        .map(|term| {
+            size.to(Use {
+                term,
+                at: body.term_site(term),
+            })
         })
+        .filter(|part| part.keyed())
+        .map(Written::at)
         .collect()
 }
 
