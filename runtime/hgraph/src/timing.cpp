@@ -199,14 +199,17 @@ detail::ListGrowth::Positions* detail::ListGrowth::positions(const hgraph::TSDat
 }
 
 void detail::ListGrowth::record(const hgraph::TSDataView& list, hgraph::DateTime now) {
-    if (list_growth == nullptr || list.as_list().structural_delta(now).time == now ||
-        list.tracking().cleared_at(now)) {
+    // END-4, END-5: if the first observation came after a write, leave
+    // the prior validity unknown for the reader's loss check.
+    if (list_growth == nullptr || list.last_modified_time() == now ||
+        list.as_list().structural_delta(now).time == now || list.tracking().cleared_at(now)) {
         return;
     }
     list_growth->begin_cycle(now);
-    // Keep the first observation: a clear and subsequent growth can both
-    // reach the list after hgraph discards the clear's structural delta.
-    list_growth->lists_.try_emplace(list.data(), list.last_modified_time() < now && holds_value(list));
+    // Keep the first observation even if the writer visits several positions.
+    if (!list_growth->lists_.contains(list.data())) {
+        list_growth->lists_.emplace(list.data(), holds_value(list));
+    }
 }
 
 std::optional<bool> detail::ListGrowth::was_valid(const hgraph::TSDataView& list, hgraph::DateTime now) {
@@ -249,6 +252,9 @@ void detail::remember_vacant_parts(const hgraph::TSOutputView& target, const hgr
         return;
     case hgraph::TSTypeKind::TSB:
     case hgraph::TSTypeKind::TSL: {
+        if (target.schema()->is_unbounded_tsl()) {
+            remember_list_value(target);
+        }
         // A position the target has not yet is new to its readers too.
         const auto count =
             std::min(source.data_view().indexed_child_count(), target.data_view().indexed_child_count());

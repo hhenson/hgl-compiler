@@ -781,6 +781,9 @@ enum class WindowReset { All, Withdrawn, Handover };
 /// Discard retained samples without publishing a change to the parent.
 void clear_windows(const hgraph::TSOutputView& target, WindowReset reset);
 
+/// TIME-3, END-4, END-5: save a growing list's validity before its first write.
+void remember_list_value(const hgraph::TSOutputView& list);
+
 /// TIME-3, TIME-7, END-7: keep the validity of any list whose storage
 /// survives this clear and may be resized later in the same cycle.
 void remember_lists_before_clear(const hgraph::TSOutputView& target);

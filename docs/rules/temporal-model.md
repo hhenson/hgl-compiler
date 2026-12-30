@@ -124,6 +124,8 @@ hgraph: partial
   check and `modified` follow nested parts for a publication or loss,
   including inside a growing list of structs, tuples or lists.
   A resize of a vacant list alone supplies neither (TIME-7, END-5, #4407).
+  A write followed by a clear in one evaluation loses a value only if
+  the list held one before the first write (END-4, END-5).
 - A struct, a tuple or a list of them with no valid part has no value (END-7),
   though hgraph reports one as modified, or as held before, once a write reached
   it. Resizing a list in it, clearing it, or a switch from it to another with no
