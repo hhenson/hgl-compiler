@@ -917,6 +917,18 @@ impl<'a> Typer<'a> {
         type_packs: &[hir::TypePackArgument],
         laws: &[LawAnswer],
     ) -> bool {
+        self.check_pack_requirements(at, callee, (generics, type_packs), laws, |_, report| report)
+    }
+
+    /// Check a pack requirement with the call site's reporter for a false condition.
+    pub(super) fn check_pack_requirements(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        laws: &[LawAnswer],
+        rejected: impl FnOnce(&mut Self, Diagnostic) -> Diagnostic,
+    ) -> bool {
         if type_packs
             .iter()
             .any(|pack| pack.forwarded_from.is_some() && !pack.holds_its_source())
@@ -970,7 +982,7 @@ impl<'a> Typer<'a> {
                 self.leave_provisional(provisional, &condition, at);
                 return true;
             }
-            Some(false) => unmet(program, callee, at, &condition),
+            Some(false) => rejected(self, unmet(program, callee, at, &condition)),
             None if passes_on(generics, &own)
                 || reflects(generics, &own)
                 || packs_pass_on(type_packs, &own) =>
@@ -992,36 +1004,20 @@ impl<'a> Typer<'a> {
                 untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN)
             }
             None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
-            None => untold_with_reason(
-                program,
-                callee,
-                at,
-                &condition,
-                "this compiler cannot judge the condition for these type packs",
-            ),
+            None => self
+                .unresolved_reflected_result(at, callee, generics)
+                .unwrap_or_else(|| {
+                    untold_with_reason(
+                        program,
+                        callee,
+                        at,
+                        &condition,
+                        "this compiler cannot judge the condition for these type packs",
+                    )
+                }),
         };
         self.reject(report, callee, generics, type_packs);
         true
-    }
-
-    /// Reports `report`, which rejects the call or application of
-    /// `callee` given `generics` and `type_packs` (GEN-3), and records the
-    /// rejection: the instance walks leave the call out by this decision,
-    /// made with every fact the call gave, its static functions' laws
-    /// among them (GEN-18), and do not judge it again (ERR-9).
-    fn reject(
-        &mut self,
-        report: Diagnostic,
-        callee: (usize, usize),
-        generics: &[Argument],
-        type_packs: &[hir::TypePackArgument],
-    ) {
-        self.record_rejected(report.primary, callee, generics, type_packs);
-        if report.code == Code::Catalogued(codes::REQUIRES_UNMET) {
-            self.report_branch_admission(report);
-        } else {
-            self.results.diagnostics.emit(report);
-        }
     }
 
     /// GEN-10, ERR-9: an existential known to be false rejects the call
@@ -4645,24 +4641,12 @@ pub(super) fn given_law_unmet(
     if !given || item.requirement(program).is_none() {
         return None;
     }
-    let empty = Signature {
-        generics: Vec::new(),
-        parameters: Vec::new(),
-        result: None,
-        reference: false,
-    };
-    let (written, applications) = super::tables(unit);
-    let selecting = RefCell::new(Vec::new());
-    let found = super::Tables {
-        annotations: &written,
-        applications: &applications,
-        selecting: &selecting,
-    };
-    let env =
-        super::Env::new(program, unit, item, &empty, found).with_test_candidates(test_candidates);
+    let readers = super::tables::BareReaders::new(program, unit);
     // What the reading itself reports has been told where `f` was given.
     let mut unread = Diagnostics::new();
-    let mut typer = Typer::from_env(env, found.selecting, &mut unread);
+    let scope =
+        test_candidates.or_else(|| crate::TestCandidateScope::of(program, unit, item.test_only));
+    let mut typer = readers.scoped_reader(item, scope, &mut unread);
     let laws = typer.function_laws(target, arguments);
     if laws.is_empty() {
         return None;

@@ -308,6 +308,8 @@ hgraph: partial
   result compares its tags, then the active value or error. Each compared type is one
   helper, written once, and whether its parts declare one is found in one walk; a fixed-size list part is given to an unsized list parameter as a
   list (TYPE-10). Example: `examples/generic-stats` (`Quote`).
+- Boxing into `any` refuses a struct whose selected program equality would
+  be bypassed by the erased box's comparison (TYPE-8, #2083).
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 
@@ -1154,6 +1156,11 @@ hgraph: done
 - Supplies the evaluation clock and its four distinct observations, including the cycle
   interval.
 
+hgl-rust: partial
+
+- The hand-wired engine checks `clock.now` against the datetime domain (TYPE-2).
+  Emitting clock reads remains open.
+
 ## CAP-4
 
 analyser: done
@@ -1172,6 +1179,11 @@ hgraph: done
   evaluation when asked at the current time in `start`. Logs the node's
   display name and the requested time on its first drop, then counts later
   drops at stop (TIME-8).
+
+hgl-rust: partial
+
+- A dated wall-clock request checks the clock and the resulting wake before
+  replacing a pending wake (TYPE-2). Emitting scheduler calls remains open.
 
 ## CAP-5
 
@@ -1270,6 +1282,12 @@ hgraph: planned
 - The meanings of the clock's, the scheduler's and the logger's members are the engine's, reached
   through the SDK as CAP-2 to CAP-5 write them. Nothing here cites or checks them yet: the
   examples of core's comments run them once examples run as tests (#458).
+
+hgl-rust: partial
+
+- The engine reads UTC in real time and adds elapsed cycle time in simulation.
+  UTC fractions before 1970 round down to the preceding microsecond.
+  See `graph::given` and `given::tests`. Generated capability access remains open.
 
 ## CAP-9
 

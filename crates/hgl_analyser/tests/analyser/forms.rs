@@ -1941,3 +1941,17 @@ fn an_equality_with_a_zero_leaves_a_result_of_two_identities() {
         .collect();
     assert_eq!(places, expected, "{text}\n{}", checked.report);
 }
+
+/// GEN-23: a configuration parameter that is present must keep its `const`.
+#[test]
+fn a_temporal_candidate_keeps_the_const_on_its_configuration() {
+    let checked = module(concat!(
+        "operator g{const b: i64 = 1}(a: i64) -> i64\n",
+        "impl fn g{b: i64 = 1}(a: i64) -> i64 => a",
+    ));
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "operator/impl.parameter");
+    assert_eq!(finding.primary, "b");
+}

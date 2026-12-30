@@ -3898,3 +3898,26 @@ impl const fn p<const z: i64>(v: i64) -> i64 requires z in {2, 3} => 2";
     let disjoint = module(&text.replace("{2, 3}", "{3, 4}"));
     assert!(disjoint.findings.is_empty(), "{}", disjoint.report);
 }
+
+/// GEN-5: a value candidate and a temporal candidate can tie in a graph.
+#[test]
+fn a_mixed_role_tie_describes_both_as_candidates() {
+    let checked = module(
+        r#"operator g<T>(value: T) -> str
+@suppress_warning("operator.candidates_tie")
+impl const fn g(value: tuple<i64?, i64>) -> str => "value"
+@suppress_warning("operator.candidates_tie")
+impl fn g(value: tuple<i64, i64?>) -> str => "graph"
+export fn exact() -> str => g((1, 2))"#,
+    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "operator/operator.ambiguous");
+    assert_eq!(finding.primary, "g");
+    assert!(
+        finding.message.starts_with("2 candidates of operator"),
+        "{}",
+        checked.report
+    );
+}
