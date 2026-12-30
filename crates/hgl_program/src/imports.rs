@@ -34,9 +34,10 @@ pub fn resolve_except(
         }
         check_imported_names(program, index, diagnostics);
         check_names_in_files(&program.modules[index], diagnostics);
-        check_declarations_against_imports(&program.modules[index], diagnostics);
+        let import_conflicts =
+            check_declarations_against_imports(&program.modules[index], diagnostics);
         check_names_against_prelude(program, index, diagnostics);
-        crate::declare::bind_test_declarations(program, index, diagnostics);
+        crate::declare::bind_test_declarations(program, index, &import_conflicts, diagnostics);
         bind_implementations(program, index, diagnostics);
     }
     let graph = import_graph(program);
@@ -164,6 +165,16 @@ fn check_names_in_files(module: &Module, diagnostics: &mut Diagnostics) {
     for file in &module.files {
         let mut first: HashMap<&str, Location> = HashMap::new();
         for import in &file.imports {
+            // UNIT-15: an alias cannot take the name of the activation form.
+            if import.kind == ImportKind::Alias && import.name == "scheduled" {
+                diagnostics.emit(error(
+                    Category::Name,
+                    codes::NAME_DUPLICATE,
+                    import.at,
+                    "the alias `scheduled` takes the name of an activation form".to_string(),
+                    "UNIT-15",
+                ));
+            }
             match first.get(import.name.as_str()) {
                 Some(&earlier) => diagnostics.emit(
                     error(
@@ -185,8 +196,12 @@ fn check_names_in_files(module: &Module, diagnostics: &mut Diagnostics) {
 
 /// UNIT-12: "A declaration takes no name its module imports", in any of
 /// the module's files. The declaration is the one reported, wherever the
-/// import stands.
-fn check_declarations_against_imports(module: &Module, diagnostics: &mut Diagnostics) {
+/// import stands. Returns conflicting named-test declarations so their
+/// test scopes can omit them.
+fn check_declarations_against_imports(
+    module: &Module,
+    diagnostics: &mut Diagnostics,
+) -> HashSet<usize> {
     // Each imported name, with the first place it is imported.
     let mut imported: HashMap<&str, Location> = HashMap::new();
     for file in &module.files {
@@ -194,13 +209,17 @@ fn check_declarations_against_imports(module: &Module, diagnostics: &mut Diagnos
             imported.entry(&import.name).or_insert(import.at);
         }
     }
-    for declaration in &module.declarations {
-        if declaration.test_owner.is_some() || !declaration.kind.binds_name() {
+    let mut test_conflicts = HashSet::new();
+    for (position, declaration) in module.declarations.iter().enumerate() {
+        if !declaration.kind.binds_name() {
             continue;
         }
         let Some(&import) = imported.get(declaration.name.as_str()) else {
             continue;
         };
+        if declaration.test_owner.is_some() {
+            test_conflicts.insert(position);
+        }
         let rule = if declaration.test_only {
             "TST-2"
         } else {
@@ -220,6 +239,7 @@ fn check_declarations_against_imports(module: &Module, diagnostics: &mut Diagnos
             .with_related(import, "imported here"),
         );
     }
+    test_conflicts
 }
 
 /// UNIT-12: "outside core's mandatory module neither a declaration nor
