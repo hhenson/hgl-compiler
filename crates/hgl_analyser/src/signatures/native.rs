@@ -519,7 +519,7 @@ enum Constraint<'a> {
 }
 
 struct ValueConstraint {
-    // None means no value of the subject type can equal this box.
+    // None means no value of the subject type can equal this operand.
     tested: Option<ConstantValue>,
     offered: Offer,
 }
@@ -532,7 +532,10 @@ impl ValueConstraint {
     ) -> Option<bool> {
         let (value, other) = match (&self.tested, &other.tested) {
             (None, None) => return Some(true),
-            (Some(value), None) | (None, Some(value)) => return value.key().map(|_| false),
+            (Some(value), None) | (None, Some(value)) => {
+                return matches!(value, ConstantValue::Int(_) | ConstantValue::Float(_))
+                    .then_some(false);
+            }
             (Some(value), Some(other)) => (value, other.substituted(&rename)),
         };
         if value.same(&other) == Some(true) {
@@ -810,20 +813,37 @@ fn value_constraint(
     } else {
         Offer::Unavailable
     };
-    // TYPE-8: comparison with a box boxes the numeric subject at its
-    // declared type. Only a matching tag can test the payload numerically.
-    let tested = read.tested_against(expected)?;
-    let tested = match tested {
-        ConstantValue::Boxed(tag, value, false)
-            if matches!(expected, Type::Scalar(Scalar::I64 | Scalar::F64))
-                && tag.identity().is_some()
-                && value.key().is_some() =>
-        {
-            (tag.as_ref() == expected).then_some(*value)
-        }
-        value => Some(value),
-    };
+    let tested = subject_value(expected, read.tested_against(expected)?);
     Some(ValueConstraint { tested, offered })
+}
+
+/// TYPE-8, NUM-2, NUM-5: find the numeric subject value that can equal
+/// this operand. Leave symbolic operands for comparison after renaming.
+fn subject_value(expected: &Type, operand: ConstantValue) -> Option<ConstantValue> {
+    use ConstantValue as V;
+    let Type::Scalar(subject @ (Scalar::I64 | Scalar::F64)) = expected else {
+        return Some(operand);
+    };
+    let value = match operand {
+        V::Boxed(tag, value, false) if tag.identity().is_some() && value.key().is_some() => {
+            (tag.as_ref() == expected).then_some(*value)?
+        }
+        value => value,
+    };
+    // A cast only proposes a candidate. Exact equality rejects rounding,
+    // saturation at the i64 bounds, and NaN.
+    #[allow(clippy::cast_possible_truncation)]
+    let candidate = match (subject, &value) {
+        (Scalar::I64, V::Float(real)) => V::Int(*real as i64),
+        (Scalar::F64, V::Int(whole)) => V::Float(*whole as f64),
+        (Scalar::F64, V::Float(real)) if real.is_nan() => return None,
+        _ => return Some(value),
+    };
+    matches!(
+        constant::combined(BinaryOperator::Equal, &candidate, &value),
+        V::Bool(true)
+    )
+    .then_some(candidate)
 }
 
 /// UNIT-10: preserve lexical bindings when comparing deferred constraints.

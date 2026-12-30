@@ -1518,6 +1518,12 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
                 "native const fn mixed_match<const N: i64>() -> i64 requires N != I\n",
                 "native const fn mixed_float<const N: f64>() -> i64 requires N != 1\n",
                 "native const fn wrong_tag<const N: i64>() -> i64 requires N != F\n",
+                "native const fn fraction<const N: i64>() -> i64 requires N != F\n",
+                "native const fn beyond<const N: i64>() -> i64 requires N != F\n",
+                "native const fn unordered<const N: i64>() -> i64 requires N != F\n",
+                "native const fn inexact<const N: f64>() -> i64 requires N != I\n",
+                "native const fn exact<const N: f64>() -> i64 requires N != I\n",
+                "native const fn nan_float<const N: f64>() -> i64 requires N != I\n",
             ),
         ),
         (
@@ -1542,6 +1548,12 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
                 "native const fn mixed_match<const N: i64>() -> i64 requires N != 1 {}\n",
                 "native const fn mixed_float<const N: f64>() -> i64 requires F != N {}\n",
                 "native const fn wrong_tag<const N: i64>() -> i64 requires N != 1.0 {}\n",
+                "native const fn fraction<const N: i64>() -> i64 requires N != 1.5 {}\n",
+                "native const fn beyond<const N: i64>() -> i64 requires N != 9223372036854775808.0 {}\n",
+                "native const fn unordered<const N: i64>() -> i64 requires N != 0.0 / 0.0 {}\n",
+                "native const fn inexact<const N: f64>() -> i64 requires N != 9007199254740993 {}\n",
+                "native const fn exact<const N: f64>() -> i64 requires N != 9007199254740992 {}\n",
+                "native const fn nan_float<const N: f64>() -> i64 requires N != 0.0 / 0.0 {}\n",
             ),
         ),
     ]);
@@ -1558,6 +1570,7 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
             "provider.hgl:11:17 name/native.signature NATIVE-2",
             "provider.hgl:14:17 name/native.signature NATIVE-2",
             "provider.hgl:17:17 name/native.signature NATIVE-2",
+            "provider.hgl:22:17 name/native.signature NATIVE-2",
         ],
         "{}",
         checked.report
