@@ -934,7 +934,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:300 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -964,7 +964,7 @@ passed   executable  examples.generic_stats::an_audit_row_passes_a_check_of_its_
 passed   executable  examples.generic_stats::reads_a_fill_side_member
 passed   executable  examples.generic_stats::records_a_count_and_a_change_of_symbols
 rejection cases: 1 passed, 0 failed
-executable cases: 25 passed, 0 failed, 0 not run
+executable cases: 27 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

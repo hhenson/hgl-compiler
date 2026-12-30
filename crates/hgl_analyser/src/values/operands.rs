@@ -919,8 +919,10 @@ impl Typer<'_> {
     }
 
     /// The same with the fit of the operand around it, as a part of a
-    /// literal is read. Every written expression is read again through
-    /// here (R1, EXPR-5).
+    /// literal is read. Retained operands and literal parts are read again
+    /// through here (R1, EXPR-5). A caller that also needs the source
+    /// occurrence calls [`Typer::expression_with_fit`] itself, as
+    /// `enum_from` does.
     pub(super) fn read_source_with_fit(
         &mut self,
         node: &SourceUse,

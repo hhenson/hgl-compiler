@@ -42,7 +42,9 @@ use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 /// [`Typer::output_requested`].
 pub(super) struct Requested {
     /// The operator's result with what is known of its generic
-    /// parameters in place, when the call says something of it.
+    /// parameters in place, when the call says something of it. For a
+    /// reflected call it is the result projected through `type_packs`,
+    /// where the result names a pack member or a newly bound generic.
     pub(super) place: Option<Type>,
     /// The types the operator's own requirement admits for its result.
     pub(super) among: Option<Vec<Type>>,
@@ -56,7 +58,9 @@ pub(super) struct Requested {
     /// GEN-8d: bindings supplied by reflected requirements that the
     /// candidate signature alone cannot reconstruct for the public guard.
     reflected_bindings: Vec<usize>,
-    /// Public keyed packs resolved by the same callback trial (GEN-6, GEN-17).
+    /// Public keyed packs resolved by the same callback trial (GEN-6, GEN-17),
+    /// in the order of their generic parameters. Empty for a call that
+    /// reflects none.
     pub(super) type_packs: Vec<hir::TypePackArgument>,
     /// Failure to specialize or fit a default the call takes (GEN-8, GEN-13).
     pub(super) unfit: Option<Unfit>,
@@ -743,9 +747,17 @@ impl<'a> Typer<'a> {
     }
 
     /// Binds the packs that the functions given to the operator reflect, and the
-    /// result they project (FN-8, GEN-17). `Err` holds the positions of
-    /// the functions that still fit, where a pack a function reflects is at
-    /// fault; it is empty for any other reason.
+    /// result they project (FN-8, GEN-17). Before any candidate is read it
+    /// checks that the functions, tuples and values sharing a pack agree on
+    /// its keys and types, that each key the signature writes is in its pack
+    /// (GEN-17b), and that the operator's `requires` holds for the packs.
+    /// `Ok` holds the request, with the packs in `type_packs`; an `unfit`
+    /// default in it is the caller's to report.
+    ///
+    /// `Err(fitting)` holds the positions in `given` of the callbacks still
+    /// eligible for their own checks: where the pack of one callback is at
+    /// fault, those whose packs hold without it. It is empty for any other
+    /// failure.
     pub(super) fn reflected_operator_call(
         &mut self,
         (operator, public, dependent): (OperatorRef, &Signature, Option<usize>),

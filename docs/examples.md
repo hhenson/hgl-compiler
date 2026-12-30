@@ -36,6 +36,12 @@ expected output.
    Each command runs with the built `hgl`, in a copy of the source
    directory: the checkout is not written.
 
+   An example's README leaves out the line number of a rejection case, which
+   `hgl test` prints: it shows `FILE NAME` for `FILE:LINE NAME`, as in
+   `passed   rejection   ./generic_stats.hgl const fn mixed_currencies`. So
+   moving a declaration changes no README. Release notes show the output
+   exactly, line numbers included.
+
    ````markdown
    ```console
    $ hgl test .
@@ -95,8 +101,9 @@ where it runs no test, as with no target it runs none. A rejection case
 
 - `cargo test --workspace` checks items 2 to 7 for every checked document
   in `crates/hgl_cli/tests/documents.rs` without a C++ SDK.
-  It also checks that each rejection case item 1 lists as `FILE:LINE NAME`
-  is one the runner finds in the sources, at that line and by that name.
+  It also checks that each rejection case item 1 lists is one the runner
+  finds in the sources: by file and name in an example's README, and at its
+  line too in release notes.
   `every_checked_document_has_an_ignored_test`, in the `hgraph` test
   program but not ignored, checks that each document has a test there that
   the program lists as ignored.
