@@ -20,7 +20,7 @@ use super::fit::{nullable, window_value};
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
 use crate::signals::is_signal;
-use crate::substitution::{WEIGHT, weight};
+use crate::substitution::{Specialization, WEIGHT, weight};
 use crate::type_facts::stays_atomic;
 use crate::type_values::TypeStorageLimit;
 
@@ -193,7 +193,7 @@ pub(super) fn listed_output(
     written: &Type,
     project: &impl Fn(&Type) -> Type,
 ) -> Result<Option<Type>, TypeStorageLimit> {
-    let ty = project(written);
+    let ty = program.normalize_keys(project(written));
     let limited = Cell::new(false);
     let non_ordinary_here = |ty: &Type| {
         non_ordinary(program, ty).unwrap_or_else(|_| {
@@ -207,10 +207,12 @@ pub(super) fn listed_output(
             non_ordinary_here(inner)
         }
         // TYPE-1, TYPE-14: a dictionary's value may be temporal, its key
-        // must be an ordinary, non-nullable, stable value.
+        // must be an ordinary, non-nullable, stable value. TYPE-25.3: a
+        // struct has each part that its key names.
         Type::Set(key) | Type::Dict { key, .. } => {
             non_ordinary_here(key)
                 || matches!(key.as_ref(), Type::Nullable(_))
+                || crate::key_types::has_invalid_parts(program, key)
                 || program.holds_unstable_float(key).unwrap_or_else(|_| {
                     limited.set(true);
                     true

@@ -20,7 +20,8 @@ use super::requirements::{intersect_results, result_sets, trial_arguments};
 use super::shared_packs::with_written_packs;
 use super::slots::Takes;
 use super::unification::{
-    bare_parameter, has_tuple_equation, infer, settle_tuple_inputs, type_pack,
+    already_found, bare_parameter, has_tuple_equation, infer, infer_key_parts, settle_tuple_inputs,
+    type_pack,
 };
 use super::{SourceUse, Typer};
 use crate::body::TokenSite;
@@ -29,6 +30,7 @@ use crate::declared::{agree, substitute_within};
 use crate::hir::{Expr, ExprKind};
 use crate::program::OperatorRef;
 use crate::program_tables::{LiftedPlace, ReflectedCall};
+use crate::substitution::Specialization;
 use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
 use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
@@ -183,7 +185,7 @@ pub(super) enum PlaceBinding {
 
 /// What `arguments` put in place of the `generics` in a type, but for a type
 /// pack, which is no one type (GEN-10).
-fn ordinary_arguments<'a>(
+pub(super) fn ordinary_arguments<'a>(
     generics: &[GenericParameter],
     arguments: &'a [Argument],
 ) -> Vec<(Location, &'a Argument)> {
@@ -195,7 +197,7 @@ fn ordinary_arguments<'a>(
 
 /// The type packs that `requested` gives, each with its types. A pack the
 /// call writes, or its place gives, is held as a tuple of them (GEN-8b).
-fn written_packs(
+pub(super) fn written_packs(
     generics: &[GenericParameter],
     requested: &[Option<Argument>],
 ) -> Vec<(Location, Vec<Type>)> {
@@ -268,6 +270,8 @@ impl<'a> Typer<'a> {
         // The generic parameters an argument decided: what the call
         // writes, or its place expects, is not widened (GEN-2).
         let mut by_argument = vec![false; public.generics.len()];
+        let generics = &public.generics;
+        let fixed = already_found(generics, found);
         for (parameter, actual) in public.parameters.iter().zip(supplied) {
             let Some(actual) = *actual else {
                 continue;
@@ -281,7 +285,10 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let before: Vec<bool> = found.iter().map(Option::is_some).collect();
-            infer(&parameter.ty, actual, &public.generics, found);
+            // GEN-2b.8: one argument leaves the parts of a key open for another.
+            let pattern = &parameter.ty;
+            infer_key_parts(self.env.program, pattern, actual, generics, &fixed, found);
+            infer(pattern, actual, generics, found);
             for (generic, was) in before.into_iter().enumerate() {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
@@ -611,7 +618,7 @@ impl<'a> Typer<'a> {
                     .as_ref()
                     .map(|result| {
                         let result = with_written_packs(result, &output_map, &written_packs);
-                        placed(result, &own_generics)
+                        placed(program.normalize_keys(result), &own_generics)
                     })
                     .filter(|requested| !matches!(requested, Type::Unknown))
             })
