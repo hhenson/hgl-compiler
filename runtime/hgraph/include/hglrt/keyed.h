@@ -846,11 +846,21 @@ auto added_entry(const O& out, const typename O::key_type& key) {
     return child;
 }
 
+/// Before a write to the dictionary `out`: keep whether it was valid, where an
+/// entry can come with only the size of a list (TIME-3, TIME-7).
+template <class O>
+void remember_validity(const O& out) {
+    if constexpr (detail::can_resize<schema_of<O>>) {
+        detail::remember_dictionary_value(out.base());
+    }
+}
+
 /// Publish `delta` to a dictionary whose entries publish by their parts
 /// (`published_by_parts`): each removal, then each entry's own delta through
 /// its form's publisher (TIME-7, TYPE-16).
 template <class O>
 void publish_entries(const O& out, const endpoint_delta_t<O>& delta, std::source_location where) {
+    remember_validity(out);
     for (const auto& key : delta.removed) {
         // HGL ignores a removal that names a key the dictionary does not hold.
         detail::withdraw_leaving_key(out.base(), hgraph::Value{key}.view());
@@ -870,6 +880,7 @@ template <class O>
 void publish_entries(const O& out, const typename keyed_form<schema_of<O>>::type& value,
                      std::source_location where) {
     using K = typename O::key_type;
+    remember_validity(out);
     if (value.empty() && !out.valid()) {
         touch_dictionary(out);
     }
@@ -939,6 +950,7 @@ void withdraw_left_out(const hgraph::TSOutputView& out, const T& value) {
 /// key (EXPR-3).
 template <class O>
 auto out_entry(const O& out, const typename O::key_type& key) {
+    keyed_detail::remember_validity(out);
     return keyed_detail::added_entry(out, key);
 }
 

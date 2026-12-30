@@ -8,6 +8,7 @@
 
 #include <hgraph/types/time_series/ts_data/dict_view.h>
 #include <hgraph/types/time_series/ts_data/indexed_view.h>
+#include <hgraph/types/time_series/ts_data/ops.h>
 #include <hgraph/types/time_series/ts_delta.h>
 #include <hgraph/types/time_series/ts_input/detail.h>
 #include <hgraph/types/time_series/ts_input/target_link.h>
@@ -102,6 +103,56 @@ std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime n
     return had;
 }
 
+/// Whether a part lost its value in the cycle `now`, `had` saying whether it
+/// held one before. A clear can discard the slots that would have proved a
+/// loss. An unbound part with no data supplies no evidence of one.
+bool lost_value(const hgraph::TSDataView& part, std::optional<bool> had, hgraph::DateTime now) {
+    return had == true || (!had.has_value() && part.valid() && part.tracking().cleared_at(now));
+}
+
+/// TIME-3, TIME-7: whether the entry at `slot`, which hgraph lists as removed,
+/// held a value. hgraph lists a struct, a tuple or a list that a write reached,
+/// one with a list that has only a size among them. The slot keeps its child
+/// until the cycle ends.
+bool lost_entry(const hgraph::TSDDataView& entries, std::size_t slot, hgraph::DateTime now) {
+    if (!entries.slot_occupied(slot)) {
+        return true;
+    }
+    const auto part = entries.at_slot(slot);
+    if (!part.valid() || part.ops().is_target_link) {
+        // A link does not say what its source held.
+        return true;
+    }
+    const auto kind = part.schema()->kind;
+    if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL) {
+        return true;
+    }
+    return holds_value(part) || lost_value(part, had_value(part, now, false), now);
+}
+
+/// Whether the dictionary `data`, in which no entry gained or lost a value,
+/// ticks for its own validity: it was not valid before the cycle, or its last
+/// keys left and it is empty now (END-7). Without the writer's record, one
+/// whose every key came in the cycle is taken for new.
+bool became_valid(const hgraph::TSDataView& data, hgraph::DateTime now) {
+    const auto entries = data.as_dict();
+    if (entries.empty()) {
+        return true;
+    }
+    if (const auto held = detail::ListGrowth::was_valid(data, now)) {
+        return !*held;
+    }
+    if (entries.next_membership_removed_slot() != hgraph::TS_DATA_NO_CHILD_ID) {
+        return false;
+    }
+    std::size_t added = 0;
+    for (auto slot = entries.next_membership_added_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+         slot = entries.next_membership_added_slot(slot)) {
+        ++added;
+    }
+    return added == entries.size();
+}
+
 /// END-5, END-7: a child with no value can still be allocated to keep
 /// vacant list sizes. Its parent ticks only if the child held a value.
 template <class View>
@@ -115,9 +166,7 @@ bool lost_part(const View& child) {
             return had_value(part, now, false);
         }
     }();
-    // A clear can discard the slots that would have proved a loss.
-    // An unbound part with no data supplies no evidence of one.
-    return lost == true || (!lost.has_value() && part.valid() && part.tracking().cleared_at(now));
+    return lost_value(part, lost, now);
 }
 
 /// TIME-7, END-5, END-7: a write reached this valid endpoint. A held
@@ -135,17 +184,35 @@ bool changed(const View& view) {
     if (schema->kind == hgraph::TSTypeKind::TSD) {
         // TIME-7, END-5: a value can come or go while its key stays.
         // Check the value delta, then only the entries written this cycle.
+        // TIME-3: a key can also come or go with no value, or with only the
+        // size of a list, so ask each entry that hgraph lists.
         const auto data = view.data_view().as_dict();
         const auto now = view.evaluation_time();
-        if (data.structural_delta_current(now)) {
-            const auto added = data.added_keys();
-            const auto removed = data.removed_keys();
-            if (added.begin() != added.end() || removed.begin() != removed.end()) {
-                return true;
+        const bool structural = data.structural_delta_current(now);
+        bool listed = false;
+        if (structural) {
+            for (auto slot = data.next_added_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+                 slot = data.next_added_slot(slot)) {
+                if (!data.slot_occupied(slot)) {
+                    return true;
+                }
+                if (const auto part = data.at_slot(slot); !part.valid() || holds_value(part)) {
+                    return true;
+                }
+                listed = true;
             }
+            for (auto slot = data.next_removed_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+                 slot = data.next_removed_slot(slot)) {
+                if (lost_entry(data, slot, now)) {
+                    return true;
+                }
+                listed = true;
+            }
+            listed = listed || data.next_membership_added_slot() != hgraph::TS_DATA_NO_CHILD_ID ||
+                     data.next_membership_removed_slot() != hgraph::TS_DATA_NO_CHILD_ID;
         }
         // A dictionary can publish on its own, including its first empty value.
-        if (!data.modified(now) || data.next_modified_slot() == hgraph::TS_DATA_NO_CHILD_ID) {
+        if (!data.modified(now) || (!listed && data.next_modified_slot() == hgraph::TS_DATA_NO_CHILD_ID)) {
             return true;
         }
         const auto entries = view.as_dict();
@@ -158,7 +225,7 @@ bool changed(const View& view) {
                 }
             }
         }
-        return false;
+        return structural && became_valid(view.data_view(), now);
     }
     if (schema->kind != hgraph::TSTypeKind::TSB && schema->kind != hgraph::TSTypeKind::TSL) {
         return true;
@@ -210,6 +277,23 @@ bool changed(const View& view) {
 
 } // namespace
 
+bool detail::holds_entry_value(const hgraph::TSDataView& dictionary) {
+    if (!holds_value(dictionary)) {
+        return false;
+    }
+    const auto entries = dictionary.as_dict();
+    if (entries.empty()) {
+        return true;
+    }
+    for (const auto& entry : entries.values()) {
+        const bool nested = entry.valid() && entry.schema()->kind == hgraph::TSTypeKind::TSD;
+        if (nested ? holds_entry_value(entry) : holds_value(entry)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool detail::published_change(const hgraph::TSInputView& view) { return changed(view); }
 bool detail::published_change(const hgraph::TSOutputView& view) { return changed(view); }
 
@@ -242,8 +326,13 @@ detail::ListGrowth::Positions* detail::ListGrowth::positions(const hgraph::TSDat
 void detail::ListGrowth::record(const hgraph::TSDataView& list, hgraph::DateTime now) {
     // END-4, END-5: if the first observation came after a write, leave
     // the prior validity unknown for the reader's loss check.
-    if (list_growth == nullptr || list.last_modified_time() == now ||
-        list.as_list().structural_delta(now).time == now || list.tracking().cleared_at(now)) {
+    if (list_growth == nullptr || list.last_modified_time() == now || list.tracking().cleared_at(now)) {
+        return;
+    }
+    const bool restructured = list.schema()->kind == hgraph::TSTypeKind::TSD
+                                  ? list.as_dict().structural_delta_current(now)
+                                  : list.as_list().structural_delta(now).time == now;
+    if (restructured) {
         return;
     }
     list_growth->begin_cycle(now);
@@ -307,6 +396,7 @@ void detail::remember_vacant_parts(const hgraph::TSOutputView& target, const hgr
         return;
     }
     case hgraph::TSTypeKind::TSD: {
+        remember_dictionary_value(target);
         const auto entries = target.as_dict();
         const auto parts = source.as_dict();
         const auto remember = [&](const auto& items) {

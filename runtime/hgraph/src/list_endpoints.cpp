@@ -60,7 +60,11 @@ void remember_position(const hgraph::TSOutputView& storage, std::size_t index, b
         positions->first_dropped = index;
     }
     if (!positions->before.contains(index)) {
-        positions->before.emplace(index, holds_value(storage.indexed_child_at(index)));
+        const auto child = storage.indexed_child_at(index);
+        // END-7: hgraph calls a dictionary valid whatever its entries hold.
+        positions->before.emplace(index, kind == hgraph::TSTypeKind::TSD
+                                             ? detail::holds_entry_value(child.data_view())
+                                             : holds_value(child));
     }
 }
 
@@ -439,7 +443,9 @@ void detail::renewed(const hgraph::TSOutputView& part) {
 
 void detail::withdraw_leaving(const hgraph::TSOutputView& child) {
     // hgraph's clear reaches the entries, positions and fields of `child` at
-    // every depth, and wakes the readers of each.
+    // every depth, and wakes the readers of each. A reader of the dictionary
+    // asks what the lists of a removed entry held (TIME-3, TIME-7).
+    remember_lists_before_clear(child);
     clear_silent_dictionaries(child);
     if (child.valid()) {
         withdraw(child);
@@ -553,6 +559,13 @@ void detail::remember_list_value(const hgraph::TSOutputView& list) {
     const auto owner = hgraph::resolve_forwarding_source(list.borrowed_ref());
     if (owner.bound() && !owner.forwarding()) {
         ListGrowth::record(owner.data_view(), list.evaluation_time());
+    }
+}
+
+void detail::remember_dictionary_value(const hgraph::TSOutputView& dictionary) {
+    const auto owner = hgraph::resolve_forwarding_source(dictionary.borrowed_ref());
+    if (owner.bound() && !owner.forwarding()) {
+        ListGrowth::record(owner.data_view(), dictionary.evaluation_time());
     }
 }
 

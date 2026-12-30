@@ -225,6 +225,27 @@ auto delta_taken(const P& child, taking mode) {
     }
 }
 
+/// Whether `S` is a dictionary whose entries can have a size and no value.
+template <class S>
+inline constexpr bool sized_entries = false;
+template <class K, class V>
+inline constexpr bool sized_entries<hgraph::TSD<K, V>> = can_resize<V>;
+
+/// A position whose delta can take its last value without clearing it: a list
+/// keeps what each such position held before the cycle (`position_values`).
+template <class S>
+concept tracked_position = has_parts<S> || sized_entries<S>;
+
+/// Whether the position `child`, of the form `C`, holds a value (END-7).
+template <class C, class P>
+bool position_valid(const P& child) {
+    if constexpr (sized_entries<C>) {
+        return fn_valid(child) && holds_entry_value(viewed(child).base().data_view());
+    } else {
+        return fn_valid(child);
+    }
+}
+
 /// TIME-7, END-5: the first validity of each composite position touched
 /// this cycle. A dropped slot may no longer be addressable by the reader.
 using PositionValues = std::unordered_map<std::size_t, bool>;
@@ -370,8 +391,10 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         for (const auto& [index, element] : view.modified_items()) {
             static_cast<void>(element);
             const auto child = view[index];
-            // TYPE-11: a window can tick with no arrival.
-            if (detail::has_update(child)) {
+            // TYPE-11: a window can tick with no arrival. TIME-7: a dictionary
+            // that ticks for its last value is removed, and not updated.
+            if (detail::has_update(child) &&
+                (!detail::sized_entries<C> || detail::position_valid<C>(child))) {
                 change.updated.emplace(static_cast<i64>(index), endpoint_read<C>::delta(child));
             }
         }
@@ -394,11 +417,11 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         }
         // TIME-7, END-5: a nested delta can lose the last value without
         // clearing the child. Conversely a clear can undo a transient write.
-        if constexpr (detail::has_parts<C>) {
+        if constexpr (detail::tracked_position<C>) {
             const auto* before = detail::position_values(view.base().data_view(), view.evaluation_time());
             if (before) {
                 for (const auto& [index, held] : *before) {
-                    if (held && (index >= view.size() || !fn_valid(view[index]))) {
+                    if (held && (index >= view.size() || !detail::position_valid<C>(view[index]))) {
                         change.removed.insert(static_cast<i64>(index));
                     } else {
                         change.removed.erase(static_cast<i64>(index));
@@ -612,7 +635,7 @@ void invalidate_at(const E& endpoint, std::span<const i64> path, std::vector<i64
                         if constexpr (list_schema<S>::growing) {
                             remember_list_value(endpoint.base());
                         }
-                        if constexpr (has_parts<schema_of<Part>>) {
+                        if constexpr (tracked_position<schema_of<Part>>) {
                             writing_position(endpoint.base(), static_cast<std::size_t>(position),
                                              PositionWrite::Invalidate);
                         }
@@ -675,7 +698,7 @@ void resized(const O& out, std::size_t size) {
 template <class O>
 auto written_position(const O& out, std::size_t index) {
     using C = typename list_schema<schema_of<O>>::element;
-    if constexpr (has_parts<C>) {
+    if constexpr (tracked_position<C>) {
         writing_position(out.base(), index, PositionWrite::Supply);
     }
     return out[index];
@@ -796,7 +819,7 @@ struct publisher<hgraph::TSL<C, N>> {
                 if (!fn_valid(part)) {
                     continue;
                 }
-                if constexpr (detail::has_parts<C>) {
+                if constexpr (detail::tracked_position<C>) {
                     if (detail::removing_position(out.base(), static_cast<std::size_t>(index))) {
                         continue;
                     }

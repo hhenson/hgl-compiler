@@ -1,0 +1,165 @@
+module demo.sized_entries
+# eval-run: compiler, 11 tests: how the runtime reads hgraph's added and removed keys, whose slots can hold only the size of a list (#4518)
+
+# TYPE-16: a list can have a size and hold no value. hgraph keeps a slot for
+# it, and lists the key of that slot as added or removed.
+struct Sides {
+    bid: list<i64>
+    ask: list<i64>
+}
+
+fn book_wake(book: dict<str, Sides>) -> bool { when { return modified(book) } }
+fn key_count(book: dict<str, Sides>) -> i64 { when { return len(book) } }
+
+# TIME-3, TIME-7, END-2: no value came with "b", so nothing changed.
+test wakes {
+    assert eval book_wake(book: [
+        {"a": Sides(bid: [], ask: [10])},
+        delta<dict<str, Sides>>(updated: {
+            "b": delta<Sides>(bid: delta<list<i64>>(size_modified: 2)),
+        }),
+    ]) == [true, _]
+}
+test counts {
+    assert eval key_count(book: [
+        {"a": Sides(bid: [], ask: [10])},
+        delta<dict<str, Sides>>(updated: {
+            "b": delta<Sides>(bid: delta<list<i64>>(size_modified: 2)),
+        }),
+    ]) == [1, _]
+}
+
+# TIME-3, END-5: the first value under such a key is a change.
+test a_sized_key_is_filled {
+    assert eval book_wake(book: [
+        {"a": Sides(bid: [], ask: [10])},
+        delta<dict<str, Sides>>(updated: {"b": delta<Sides>(bid: delta<list<i64>>(size_modified: 2))}),
+        delta<dict<str, Sides>>(updated: {"b": delta<Sides>(bid: delta<list<i64>>(updated: {0: 1}))}),
+    ]) == [true, _, true]
+}
+
+# A key with a value beside one without is a change.
+test a_value_beside_a_sized_key {
+    assert eval book_wake(book: [
+        {"a": Sides(bid: [], ask: [10])},
+        delta<dict<str, Sides>>(updated: {
+            "b": delta<Sides>(bid: delta<list<i64>>(size_modified: 2)),
+            "c": delta<Sides>(ask: delta<list<i64>>(updated: {0: 7})),
+        }),
+    ]) == [true, true]
+}
+
+# TIME-3, TIME-7: "b" loses its last value, which is a change. Its key then
+# leaves with none. A key that leaves with a value is a change.
+test a_vacant_key_leaves {
+    assert eval book_wake(book: [
+        {"a": Sides(bid: [], ask: [10]), "b": Sides(bid: [], ask: [7])},
+        delta<dict<str, Sides>>(updated: {"b": delta<Sides>(
+            bid: delta<list<i64>>(size_modified: 2),
+            ask: delta<list<i64>>(removed: {0,}),
+        )}),
+        delta<dict<str, Sides>>(removed: {"b",}),
+    ]) == [true, true, _]
+}
+test a_key_leaves_with_its_value {
+    assert eval book_wake(book: [
+        {"a": Sides(bid: [], ask: [10]), "b": Sides(bid: [], ask: [7])},
+        delta<dict<str, Sides>>(removed: {"b",}),
+    ]) == [true, true]
+}
+
+# The same where the entry is itself the list.
+fn rows_wake(rows: dict<str, list<i64>>) -> bool { when { return modified(rows) } }
+test a_list_entry_comes_and_goes {
+    assert eval rows_wake(rows: [
+        {"a": [1], "b": [2]},
+        delta<dict<str, list<i64>>>(updated: {"b": delta<list<i64>>(removed: {0,})}),
+        delta<dict<str, list<i64>>>(removed: {"b",}),
+        delta<dict<str, list<i64>>>(updated: {"c": delta<list<i64>>(size_modified: 2)}),
+    ]) == [true, true, _, _]
+}
+
+# TIME-7, END-5: the value was held before the evaluation that took it and
+# then the key, or that removed the key and gave it again with a size alone.
+fn closing(step: i64) -> dict<str, Sides> {
+    inject out
+    when {
+        if step == 0 { out = {"a": Sides(bid: [], ask: [10]), "b": Sides(bid: [], ask: [7])} }
+        if step == 1 {
+            out = delta<dict<str, Sides>>(updated: {"b": delta<Sides>(
+                bid: delta<list<i64>>(size_modified: 2),
+                ask: delta<list<i64>>(removed: {0,}),
+            )})
+            out = delta<dict<str, Sides>>(removed: {"b",})
+        }
+        if step == 2 {
+            out = delta<dict<str, Sides>>(removed: {"b",})
+            out = delta<dict<str, Sides>>(updated: {"b": delta<Sides>(bid: delta<list<i64>>(size_modified: 2))})
+        }
+    }
+}
+fn closing_wake(step: i64) -> bool => book_wake(closing(step))
+test a_loss_and_its_key_in_one_evaluation {
+    assert eval closing_wake(step: [0, 1]) == [true, true]
+    assert eval closing_wake(step: [0, 2]) == [true, true]
+}
+
+# TYPE-16, END-3, END-7: a position whose dictionary lost its last value is
+# removed, as one that holds the struct itself is, and has no update.
+fn gone(books: list<dict<str, Sides>>) -> bool {
+    when { return has(delta_value(books).removed, 0) }
+}
+fn plain_gone(books: list<Sides>) -> bool {
+    when { return has(delta_value(books).removed, 0) }
+}
+test drops {
+    assert eval gone(books: [
+        [{"a": Sides(bid: [], ask: [7])}, {"b": Sides(bid: [8], ask: [9])}],
+        delta<list<dict<str, Sides>>>(updated: {
+            0: delta<dict<str, Sides>>(updated: {
+                "a": delta<Sides>(
+                    bid: delta<list<i64>>(size_modified: 2),
+                    ask: delta<list<i64>>(removed: {0,}),
+                ),
+            }),
+        }),
+    ]) == [false, true]
+}
+test drops_without_the_dictionary {
+    assert eval plain_gone(books: [
+        [Sides(bid: [], ask: [7]), Sides(bid: [8], ask: [9])],
+        delta<list<Sides>>(updated: {
+            0: delta<Sides>(
+                bid: delta<list<i64>>(size_modified: 2),
+                ask: delta<list<i64>>(removed: {0,}),
+            ),
+        }),
+    ]) == [false, true]
+}
+
+# TIME-3, END-4: a position that lost its last value has none to lose again.
+fn shelf(step: i64) -> list<dict<str, Sides>> {
+    inject out
+    when {
+        if step == 0 { out = [{"a": Sides(bid: [], ask: [7])}, {"b": Sides(bid: [8], ask: [9])}] }
+        if step == 1 {
+            out = delta<list<dict<str, Sides>>>(updated: {
+                0: delta<dict<str, Sides>>(updated: {"a": delta<Sides>(
+                    bid: delta<list<i64>>(size_modified: 2),
+                    ask: delta<list<i64>>(removed: {0,}),
+                )}),
+            })
+        }
+        if step == 2 { invalidate(out[0]) }
+    }
+}
+fn no_update(books: list<dict<str, Sides>>) -> bool {
+    when { return delta_value(books).updated == {:} }
+}
+fn shelf_gone(step: i64) -> bool => gone(shelf(step))
+fn shelf_no_update(step: i64) -> bool => no_update(shelf(step))
+test a_vacant_position_is_cleared {
+    assert eval shelf_gone(step: [0, 1, 2]) == [false, true, _]
+    assert eval shelf_gone(step: [0, 2]) == [false, true]
+    assert eval shelf_no_update(step: [0, 1]) == [false, true]
+}
