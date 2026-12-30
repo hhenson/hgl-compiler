@@ -1,0 +1,124 @@
+//! FN-1, TST-4. Ordinary code shares the node handler expression writer.
+use super::{Writer, values::Repr};
+use crate::{
+    graphs::Piece,
+    names::{self, ProgramNames},
+    program::place,
+};
+use hgl_lower::{
+    Lowered,
+    code::{Function, Value},
+    instances::Instance,
+    nodes::Local,
+};
+use std::fmt::Write as _;
+
+impl<'a> Writer<'a> {
+    fn ordinary(
+        lowered: &'a Lowered<'a>,
+        names: &'a ProgramNames,
+        module: usize,
+        bindings: &'a [Local],
+    ) -> Self {
+        Self {
+            lowered,
+            names,
+            module,
+            bindings,
+            result: None,
+            node: None,
+            locals: names::locals(bindings.iter().map(|l| l.name.as_str())),
+            piece: Piece::default(),
+        }
+    }
+}
+
+/// Write one concrete lowered value function, with its own failure sites.
+pub(crate) fn function(
+    lowered: &Lowered,
+    names: &ProgramNames,
+    function: &Function,
+    instance: Option<&Instance>,
+) -> Piece {
+    let id = function.of.declaration;
+    let mut writer = Writer::ordinary(lowered, names, id.0, &function.locals);
+    let name = names.function(id, instance);
+    let mut params = Vec::new();
+    if function.locals.len() < function.parameters {
+        return Piece::left_out(
+            function.at,
+            "a value function with incomplete parameter bindings",
+        );
+    }
+    for (local, binding) in function.locals.iter().take(function.parameters).enumerate() {
+        let Some(ty) = Repr::of(&binding.ty) else {
+            return Piece::left_out(
+                function.at,
+                format!("the parameter type `{}` of `{name}`", binding.ty),
+            );
+        };
+        params.push(format!("mut {}: {}", writer.locals[local], ty.text()));
+    }
+    let result = match &function.result {
+        Some(ty) => {
+            let Some(repr) = Repr::of(ty) else {
+                return Piece::left_out(function.at, format!("the result type `{ty}` of `{name}`"));
+            };
+            writer.result = Some(ty);
+            repr.text()
+        }
+        None => "()".into(),
+    };
+    let mut text = format!(
+        "#[allow(unused_parens, unused_braces)]\npub fn {name}({}) -> ::std::result::Result<{result}, ::hgl_engine::Fault> {{\n",
+        params.join(", ")
+    );
+    // FN-20. Check bindings have their own numbering.
+    if !function.checks.is_empty() {
+        writer.bindings = &function.checked;
+        writer.locals = names::locals(function.checked.iter().map(|l| l.name.as_str()));
+        for check in &function.checks {
+            let holds = writer.value(&check.holds, 1);
+            let at = place(lowered, id.0, check.at);
+            let _ = writeln!(
+                text,
+                "    if !({holds}) {{ return Err(::hgl_engine::Fault::new({:?}, {at})); }}",
+                check.code
+            );
+        }
+        writer.bindings = &function.locals;
+        writer.locals = names::locals(function.locals.iter().map(|l| l.name.as_str()));
+    }
+    text.push_str(&writer.block(&function.body, 1));
+    if function.result.is_none() {
+        text.push_str("    Ok(())\n");
+    }
+    text.push_str("}\n");
+    writer.piece.text = text;
+    writer.finish()
+}
+
+/// TST-4. Return the expression together with its dependencies and refusals.
+pub(crate) fn assertion(
+    lowered: &Lowered,
+    names: &ProgramNames,
+    module: usize,
+    locals: &[Local],
+    holds: &Value,
+) -> Piece {
+    let mut writer = Writer::ordinary(lowered, names, module, locals);
+    writer.piece.text = writer.value(holds, 2);
+    writer.finish()
+}
+
+impl Writer<'_> {
+    fn finish(mut self) -> Piece {
+        if self.piece.fails {
+            self.piece.engine.insert("Fault");
+        }
+        if self.piece.fails || self.piece.text.contains("crate::at(") {
+            self.piece.engine.insert("Place");
+        }
+        self.piece
+    }
+}

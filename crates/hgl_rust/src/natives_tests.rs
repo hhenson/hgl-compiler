@@ -380,18 +380,16 @@ fn f(x: i64, y: i64) -> i64 => sub_(rhs: y, lhs: x)
     });
 }
 
-/// EXPR-2, ERR-9: both options are unsupported. The first written wins.
+/// EXPR-2, NUM-11. Keep both options with their declared parameter.
 #[test]
-fn a_lifted_call_reports_the_first_written_refusal() {
-    let (_, said) = module(
+fn a_lifted_call_checks_both_tolerances() {
+    let (text, said) = module(
         "module m
 fn f(x: f64, y: f64) -> bool => eq_{rel: 0.1, abs: 0.5}(rhs: y, lhs: x)
 ",
     );
-    assert_eq!(
-        said,
-        ["2: the lifted call of `eq_` with a nondefault `rel`"]
-    );
+    assert!(said.is_empty(), "{said:?}");
+    assert!(text.contains("hgl_value_rules::compare::eq_f64("), "{text}");
 }
 
 /// A crate depends on the arithmetic where it names it, and has the function that
@@ -459,18 +457,6 @@ fn unsupported_calls_name_the_missing_type_or_candidate() {
             "a %{zero: .fail} b",
             "the lifted call of `mod_` with `zero: .fail`",
         ),
-        ("a + y", "the lifted call of `add_`"),
-        ("a * 2", "the lifted call of `mul_`"),
-        ("x > y", "the lifted call of `gt_`"),
-        (
-            "a =={abs: 0.5} b",
-            "the lifted call of `eq_` with a nondefault `abs`",
-        ),
-        (
-            "eq_{abs: 0.01}(a, b)",
-            "the lifted call of `eq_` with a nondefault `abs`",
-        ),
-        ("x > y && a > b", "the lifted call of `gt_`"),
     ];
     let mut source = String::from("module m\nconst Zero: ZeroPolicy = .nan\n");
     let mut add = |index: usize, call: &str| {

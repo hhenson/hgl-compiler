@@ -47,6 +47,8 @@ const WRITTEN: &[&str] = &[
     "Wiring",
     "at",
     "failed",
+    "settings_value",
+    "settings_key",
     "stored",
     "test",
     "tests",
@@ -134,7 +136,7 @@ pub(crate) fn type_name(name: &str) -> String {
 pub(crate) struct ProgramNames {
     /// The crate of each module.
     pub(crate) crates: Vec<String>,
-    /// The function of each temporal function, by its module and its place
+    /// The function of each function, by its module and its place
     /// there. Empty for any other declaration.
     functions: Vec<Vec<String>>,
     /// The name allocated for each lowered instance, by its position.
@@ -155,7 +157,11 @@ impl ProgramNames {
                     .declarations
                     .iter()
                     .map(|declared| {
-                        match declared.kind == DeclarationKind::Function(Role::Temporal) {
+                        match matches!(
+                            declared.kind,
+                            DeclarationKind::Function(_)
+                                | DeclarationKind::Implementation(Role::Value, _)
+                        ) {
                             true => names.give(&declared.name),
                             false => String::new(),
                         }
@@ -178,6 +184,21 @@ impl ProgramNames {
             functions,
             instances,
         }
+    }
+
+    /// UNIT-12. Qualify calls even inside the generated tests module.
+    pub(crate) fn path(
+        &self,
+        caller: usize,
+        id: (usize, usize),
+        instance: Option<&Instance>,
+    ) -> String {
+        let root = if caller == id.0 {
+            "crate".into()
+        } else {
+            format!("::{}", self.crates[id.0])
+        };
+        format!("{root}::{}", self.function(id, instance))
     }
 
     /// The wiring function of a declaration or its concrete instance.

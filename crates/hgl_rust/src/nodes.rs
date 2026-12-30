@@ -15,7 +15,9 @@ use crate::graphs::{Piece, indent, scalar_type, unsupported};
 use crate::names::{self, ProgramNames};
 use crate::program::place;
 
+mod functions;
 mod values;
+pub(crate) use functions::{assertion, function};
 
 /// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
 pub(crate) fn write(
@@ -33,7 +35,11 @@ pub(crate) fn write(
     let signature = instance.map_or(signature, |instance| &instance.signature);
     let mut writer = Writer {
         lowered,
-        node,
+        node: Some(node),
+        module,
+        names,
+        bindings: &node.locals,
+        result: None,
         locals: names::locals(node.locals.iter().map(|local| local.name.as_str())),
         piece: Piece::default(),
     };
@@ -44,6 +50,9 @@ pub(crate) fn write(
     for &local in &node.settings {
         let parameter = &signature.parameters[local];
         let ty = writer.scalar(&node.locals[local].ty, parameter.at, "setting");
+        if ty == crate::graphs::STR {
+            writer.decline(parameter.at, "a text setting in a written node");
+        }
         let name = &writer.locals[local];
         parameters[local] = format!("{name}: {ty}");
         settings.push((local, ty));
@@ -198,7 +207,11 @@ fn tuple<T: Display>(items: impl Iterator<Item = T>) -> String {
 
 struct Writer<'a> {
     lowered: &'a Lowered<'a>,
-    node: &'a Node,
+    node: Option<&'a Node>,
+    bindings: &'a [hgl_lower::nodes::Local],
+    result: Option<&'a Type>,
+    module: usize,
+    names: &'a ProgramNames,
     locals: Vec<String>,
     piece: Piece,
 }
@@ -217,41 +230,38 @@ impl Writer<'_> {
 
     /// Report unsupported interface features without consulting typed bodies.
     fn refuse_interface(&mut self) {
-        for cell in &self.node.cells {
+        let node = self.node.expect("node context");
+        for cell in &node.cells {
             let kind = match cell.kept {
                 Kept::State => "state",
                 Kept::Cache => "cache",
             };
             self.decline(
                 cell.at,
-                format_args!("the `{kind}` cell `{}`", self.node.locals[cell.local].name),
+                format_args!("the `{kind}` cell `{}`", self.bindings[cell.local].name),
             );
         }
-        for supplied in &self.node.injected {
-            let form = if self
-                .node
-                .timer
-                .is_some_and(|(_, local)| local == supplied.local)
-            {
+        for supplied in &node.injected {
+            let form = if node.timer.is_some_and(|(_, local)| local == supplied.local) {
                 "timer"
             } else {
                 "capability"
             };
             self.decline(
                 supplied.at,
-                format_args!("the {form} `{}`", self.node.locals[supplied.local].name),
+                format_args!("the {form} `{}`", self.bindings[supplied.local].name),
             );
         }
-        for check in &self.node.checks {
+        for check in &node.checks {
             self.decline(check.line.at, "an `expect` check");
         }
-        if let Some(start) = &self.node.start {
+        if let Some(start) = &node.start {
             self.decline(start.source.at, "a `start` hook");
         }
-        if let Some(stop) = &self.node.stop {
+        if let Some(stop) = &node.stop {
             self.decline(stop.source.at, "a `stop` hook");
         }
-        if let Some(refusal) = &self.node.refusal {
+        if let Some(refusal) = &node.refusal {
             let what = match refusal.reason {
                 Reason::Beside => "a mixed empty and nonempty modification selector",
                 Reason::Statement => "an unlowered node statement",
@@ -299,8 +309,8 @@ impl Writer<'_> {
     /// selection. In particular a default selector may run on an input
     /// loss, so it gets no extra modification test here.
     fn handlers(&mut self) -> String {
-        let required: Vec<_> = self
-            .node
+        let node = self.node.expect("node context");
+        let required: Vec<_> = node
             .inputs
             .iter()
             .filter_map(|input| (input.required == Demand::Valid).then_some(input.local))
@@ -310,7 +320,7 @@ impl Writer<'_> {
             let test = self.valid(&required);
             let _ = writeln!(text, "            if !({test}) {{ return Ok(()); }}");
         }
-        let Work::Handlers(handlers) = &self.node.work;
+        let Work::Handlers(handlers) = &node.work;
         for handler in handlers {
             self.handler(handler, &required, &mut text);
         }
@@ -345,7 +355,7 @@ impl Writer<'_> {
     }
 
     fn view(&self, local: LocalId) -> &str {
-        if self.node.locals[local].role == Role::Out {
+        if self.bindings[local].role == Role::Out {
             "temp0"
         } else {
             &self.locals[local]
@@ -379,7 +389,7 @@ impl Writer<'_> {
 
     /// ERR-17.3. Attach the read's place to an execution error.
     fn take(&self, value: String, code: &str, at: Location) -> String {
-        let place = place(self.lowered, self.node.of.declaration.0, at);
-        format!("({value}).ok_or_else(|| Fault::new({code:?}, {place}))?")
+        let place = place(self.lowered, self.module, at);
+        format!("({value}).ok_or_else(|| ::hgl_engine::Fault::new({code:?}, {place}))?")
     }
 }

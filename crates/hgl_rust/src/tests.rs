@@ -118,29 +118,35 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
         let index = |path| lowered.program.module_index(path).unwrap();
         let (common, scalar) = (index("bench.common"), index("bench.scalar"));
 
-        // As if the nodes were written: every function of a graph, and the tests.
+        // The golden hand-wires the lifted piece. Compare the unchanged
+        // graph callers and test bodies, and check the new dependency itself.
         let made = pieces(lowered, &names, scalar);
-        let graphs: Vec<_> = made.declarations.iter().collect();
-        let graphs: Vec<_> = graphs
-            .into_iter()
-            .filter(|made| !made.text.is_empty())
+        let graphs: Vec<_> = made
+            .declarations
+            .iter()
+            .filter(|piece| !piece.text.is_empty())
             .collect();
-        assert_eq!(graphs.len(), 3);
+        assert_eq!(graphs.len(), 4);
+        assert!(graphs[0].text.contains("fn step("));
+        assert!(graphs[1].text.contains("crate::step("));
         let tests: Vec<&TestPiece> = made.tests.iter().collect();
         let (file, used) = krate(lowered, &names, scalar, &graphs, &tests);
         assert_eq!(file.path, "crates/bench_scalar/src/lib.rs");
-        // The nodes use `hgl_value_rules` as well.
-        assert_eq!(used.uses, ["bench_common", "hgl_engine", "hgl_test_host"]);
+        assert_eq!(
+            used.uses,
+            [
+                "bench_common",
+                "hgl_engine",
+                "hgl_test_host",
+                "hgl_value_rules"
+            ]
+        );
         let expected = golden(&file.path);
-        let mut rest = expected.as_str();
-        for part in file.text.split("\n\n") {
-            // The golden's nodes take more names of the engine.
-            if part.starts_with("use hgl_engine::") {
-                assert_eq!(part, "use hgl_engine::{Wire, Wiring};");
-                continue;
-            }
-            let at = rest.find(part);
-            rest = &rest[at.unwrap_or_else(|| panic!("not in the golden:\n{part}"))..];
+        for graph in &graphs[2..] {
+            assert!(expected.contains(&graph.text), "{}", graph.text);
+        }
+        for test in &tests {
+            assert!(expected.contains(&test.piece.text), "{}", test.piece.text);
         }
 
         // Of the other module a node alone is there: the head is the same.
@@ -159,19 +165,10 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
         assert_eq!(file.text, golden(&file.path));
         assert_eq!(used.uses, ["bench_scalar", "hgl_test_host"]);
     });
-    // On its own the program reaches its nodes, and nothing of it is written.
+    // Only the independent functions are emitted.
     let (output, said) = written(&files);
-    assert!(output.files.is_empty() && output.crates.is_empty());
-    assert_eq!(
-        said,
-        [
-            "5: the node `ticks`",
-            "14: the value function `mixed`",
-            "18: the `state` cell `sum`",
-            "6: the value function `step`",
-            "10: the lifted call of `step`",
-        ]
-    );
+    assert_eq!(output.files.len(), 2);
+    assert_eq!(said, ["5: the node `ticks`", "18: the `state` cell `sum`",]);
     // What a function names is looked at in the order of the modules, and the
     // module of `ticks` is the first.
     for test in &output.tests {
@@ -336,25 +333,20 @@ fn what_reaches_a_form_left_out_is_left_out() {
     let blocked: Vec<_> = blocked.iter().map(Option::as_deref).collect();
     assert_eq!(
         blocked,
-        [
-            Some("2: the node `ticks`"),
-            None,
-            Some("12: an `assert` of an ordinary value"),
-            None,
-            None,
-        ]
+        [Some("2: the node `ticks`"), None, None, None, None,]
     );
     let (output, said) = written(&[("m.hgl", source)]);
-    assert_eq!(said[..2], ["2: the node `ticks`", "5: the type `str`"]);
+    assert_eq!(said, ["2: the node `ticks`"]);
     let text = &output.files[0].text;
     let functions = text.matches("fn ").count();
-    // `kept`, `quiet`, the bounded eval's `at` helper and three tests.
-    assert_eq!(functions, 6, "{text}");
+    // `text`, `kept`, `quiet`, the bounded eval’s `at` helper and four tests.
+    assert_eq!(functions, 8, "{text}");
     assert!(text.contains("\nfn kept(") && text.contains("\npub fn quiet("));
-    // The `main` runs those three alone.
-    assert_eq!(output.files[1].text.matches("Test {").count(), 3);
+    // The `main` runs those four alone.
+    assert_eq!(output.files[1].text.matches("Test {").count(), 4);
     for test in [
         "::m::tests::runs",
+        "::m::tests::asserts",
         "::m::tests::given",
         "::m::tests::bounded",
     ] {
@@ -462,14 +454,7 @@ test checking { assert true }
 test raising { assert raises(\"numeric.out_of_range\") { assert true } }
 ",
     );
-    assert_eq!(
-        said,
-        [
-            "3: a `let` statement in a test",
-            "5: an `assert` of an ordinary value",
-            "6: an `assert` of an ordinary value",
-        ]
-    );
+    assert_eq!(said, ["3: a `let` statement in a test",]);
 }
 
 /// EXPR-2: what the arguments wire is wired in the order written, and each
@@ -596,9 +581,10 @@ fn a_crate_names_what_it_uses() {
     assert!(!text.contains("Place"), "{text}");
     assert!(!text.contains("some"), "{text}");
 
-    // Nothing of a module that is all left out, and no program with no test.
+    // An ordinary function needs no executable when there are no tests.
     let (output, _) = written(&[("m.hgl", "module m\nconst fn one() -> i64 => 1\n")]);
-    assert!(output.files.is_empty() && output.crates.is_empty());
+    assert_eq!(output.files.len(), 1);
+    assert!(output.files[0].text.contains("fn one("));
 }
 
 /// Every other form is declined by name, where it stands, and nothing of its
@@ -634,7 +620,6 @@ fn instance(value: i64) -> i64 => generic(value)
         said,
         [
             "3: an `expect` line",
-            "8: the lifted call of `gt_`",
             "9: an `if` over a connection",
             "11: the field `x: list<i64>` of the struct `Point`",
             "13: an ordinary statement in a graph",
@@ -777,10 +762,6 @@ fn a_trace_of_another_form_is_named() {
             "eval passed(x: eval passed(x: [1]))",
             "a trace that is not written out",
         ),
-        (
-            "eval price(x: [1.5])",
-            "the record of a result of type `f64`",
-        ),
         ("eval price(x: [1])", "a cell of a trace that is no literal"),
         ("eval maybe(x: [null])", "the type `i64?`"),
         (
@@ -788,10 +769,6 @@ fn a_trace_of_another_form_is_named() {
             "a nonliteral `length` bound",
         ),
         ("let seen = eval passed([1])", "a `let` of a trace"),
-        (
-            "assert eval price([1.5]) == [1.5]",
-            "the record of a result of type `f64`",
-        ),
         (
             "assert eval passed([1]) == [N]",
             "a cell of a trace that is no literal",
@@ -914,21 +891,18 @@ fn with_var(x: i64) -> i64 {
         [
             "2: the type `i64?` of the input `maybe`",
             "5: a `ref` result",
-            "12: the `Target::Function` call of `gt_` (`>`)",
+            "13: a `stop` hook",
             "19: a `Typed` statement",
         ]
     );
     let report = output.tests[0].blocked.as_ref().unwrap();
-    assert_eq!(
-        report.unsupported_form.as_deref(),
-        Some("the `Target::Function` call of `gt_` (`>`)")
-    );
+    assert_eq!(report.unsupported_form.as_deref(), Some("a `stop` hook"));
     assert!(output.files.is_empty());
 }
 
-/// OPS-12, NUM-11. Diagnostics name the unwritten comparison and tolerance.
+/// OPS-12, NUM-11. A comparison and a custom tolerance in handlers.
 #[test]
-fn written_nodes_name_unsupported_comparisons() {
+fn written_nodes_emit_comparisons() {
     let (_, said) = module(
         "module m
 fn ordered(x: i64) -> i64 {
@@ -942,13 +916,7 @@ fn close(x: f64, y: f64) -> bool {
 }
 ",
     );
-    assert_eq!(
-        said,
-        [
-            "4: the `Target::Function` call of `gt_` (`>`)",
-            "9: the operation `eq_` with a nondefault `rel`",
-        ],
-    );
+    assert!(said.is_empty(), "{said:?}");
 }
 
 /// FN-8, NATIVE-7. An unsupported pack can expand past the declaration's slots.
@@ -1066,4 +1034,28 @@ fn chosen(live: bool, id: str) -> result<f64, error> =>
             );
         }
     });
+}
+
+/// FN-1, FN-6, CTRL-6, CTRL-12, TST-4, ERR-17.3. The same source is
+/// compiled and recorded by the driver's generated workspace test.
+#[test]
+fn scalar_functions_and_tests_are_reachable() {
+    let source = include_str!("../../hgl_rust_driver/tests/goldens/desk.hgl");
+    let (output, said) = written(&[("desk.hgl", source)]);
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(output.tests.len(), 4);
+    for test in output.tests {
+        assert!(test.blocked.is_none(), "{:?}", test.blocked);
+    }
+    let desk = &output.files[0].text;
+    for part in [
+        "test.check(",
+        "crate::alarm(",
+        "crate::worth(",
+        "match n",
+        "crate::at(27)",
+        "::hgl_engine::types::Str",
+    ] {
+        assert!(desk.contains(part), "{part}\n{desk}");
+    }
 }

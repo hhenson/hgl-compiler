@@ -221,3 +221,29 @@ fn engine_order_on_the_sdk() {
     // MAP-7's 42 in map_ends::stop_finds_a_new_split_before_gather.
     assert_eq!(text(&split.stdout), "run 7\nstop absent\n");
 }
+
+/// FN-6, TST-4, ERR-17. Same record as the generated Rust runner.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn scalar_value_functions_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = workspace().join("crates/hgl_rust_driver/tests/goldens");
+    let source = fs::read_to_string(root.join("desk.hgl")).unwrap();
+    let directory = scratch("records_desk");
+    let file = write(
+        &directory,
+        "desk.hgl",
+        &format!("{source}\ntest uncaught {{ eval count([0]) }}\n"),
+    );
+    let record = directory.join("record.txt");
+    let output = record_on_sdk(&file, &record);
+    let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("desk.hgl:27:"), "{said}");
+    assert_eq!(
+        fs::read_to_string(record).unwrap(),
+        fs::read_to_string(root.join("desk.txt")).unwrap()
+    );
+}

@@ -16,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use hgl_analyser::{Detail, NamedKind, Program, Scalar, Type};
+use hgl_analyser::{Detail, NamedKind, Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::choice::Choice;
 use hgl_lower::runs::{Replayed, Trace};
@@ -45,14 +45,6 @@ pub(super) fn struct_of(ty: &Type) -> Option<&Type> {
     };
     let kind = NamedKind::Struct;
     matches!(ty, Type::Named { kind: named, .. } if *named == kind).then_some(ty)
-}
-
-/// The Rust of a field that is one wire.
-fn leaf_type(ty: &Type) -> Option<&'static str> {
-    match ty {
-        Type::Scalar(Scalar::Str) => Some("::hgl_engine::types::Str"),
-        _ => scalar_type(ty),
-    }
 }
 
 /// Why a connection of the struct at `declaration` is not written, if it is
@@ -85,7 +77,7 @@ fn first_uncarried(
             kind: NamedKind::Struct,
             ..
         } => first_uncarried(program, (*module, *declaration), seen),
-        ty if leaf_type(ty).is_some() => None,
+        ty if scalar_type(ty).is_some() => None,
         ty => Some(format!(
             "the field `{}: {ty}` of the struct `{name}`",
             member.name
@@ -186,7 +178,7 @@ impl Writer<'_> {
                     let name = self.member(parent, *index);
                     return Ok(match struct_of(ty) {
                         Some(_) => format!("{of}.struct_field({name:?})"),
-                        None => format!("{of}.field::<{}>({name:?})", self.leaf(ty, at)),
+                        None => format!("{of}.field::<{}>({name:?})", self.scalar(ty, at)),
                     });
                 }
                 _ => return Err("a part of a connection"),
@@ -221,11 +213,6 @@ impl Writer<'_> {
     fn member(&self, ty: &Type, index: usize) -> String {
         let field = field_of(self.lowered.program, ty, index);
         field.expect("the analyser found the field").name.clone()
-    }
-
-    /// The Rust of the type of a field that is one wire.
-    fn leaf(&mut self, ty: &Type, at: Location) -> &'static str {
-        leaf_type(ty).unwrap_or_else(|| self.scalar(ty, at))
     }
 
     /// EXPR-34.9: `of as ty`, which fails the build where the answer is open.
@@ -287,7 +274,7 @@ impl Writer<'_> {
             self.carries(held, at);
             return format!("{WIRE}::default()");
         }
-        format!("wiring.replay::<{}>(vec![])", self.leaf(ty, at))
+        format!("wiring.replay::<{}>(vec![])", self.scalar(ty, at))
     }
 
     /// FN-3: an ordinary value as a connection publishes once, at the start.
@@ -298,6 +285,16 @@ impl Writer<'_> {
         at: Location,
     ) -> Result<String, &'static str> {
         const ORDINARY: &str = "an ordinary value as a connection";
+        let literal = match value {
+            Operand::Value { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
+            Operand::Default { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
+            _ => None,
+        };
+        if let Some(value) = literal.and_then(super::scalar_literal)
+            && let Some(ty) = scalar_type(ty)
+        {
+            return Ok(format!("wiring.replay::<{ty}>(vec![(0, {value})])"));
+        }
         let given = value.fitted_literal().or_else(|| value.simple());
         if struct_of(ty).is_some() {
             return match given {
@@ -512,7 +509,7 @@ impl Writer<'_> {
                         cells.push(format!("({time}, {value})"));
                     }
                 }
-                let leaf = self.leaf(&ty, at);
+                let leaf = self.scalar(&ty, at);
                 format!("wiring.replay::<{leaf}>(vec![{}])", cells.join(", "))
             };
             path.pop();

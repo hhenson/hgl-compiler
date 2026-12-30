@@ -33,9 +33,7 @@
 //! - A test has no time limit here. The driver starts one that has a limit in
 //!   a process of its own, and ends that (TST-17).
 //!
-//! A cell is written for a result of a type that is [`Recorded`]: `i64` and
-//! `bool`. The text of other types is not there yet (slice V2 of
-//! `docs/design/hgl-rust/PLAN.md`).
+//! Scalar records use nested text, including quotes on strings.
 
 #![forbid(unsafe_code)]
 
@@ -71,17 +69,31 @@ pub trait Recorded: Stored + PartialEq {
     fn text(&self) -> String;
 }
 
-impl Recorded for i64 {
-    fn text(&self) -> String {
-        self.to_string()
-    }
-}
+use hgl_engine::types::Str;
+use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
 
-impl Recorded for bool {
-    fn text(&self) -> String {
-        self.to_string()
-    }
+macro_rules! recorded {
+    ($($ty:ty),*) => {$(
+        impl Recorded for $ty {
+            fn text(&self) -> String {
+                let mut out = String::new();
+                hgl_engine::types::Value::write_text(self, &mut out, true);
+                out
+            }
+        }
+    )*};
 }
+recorded!(
+    i64,
+    bool,
+    f64,
+    Str,
+    Date,
+    DateTime,
+    CivilDateTime,
+    ClockTime,
+    Duration
+);
 
 impl Recorded for () {
     fn text(&self) -> String {
@@ -224,7 +236,7 @@ impl Running<'_> {
             simulate_with(&Arc::new(wiring.plan()), bounds, |time, run| {
                 if let Some(value) = publication::<T>(run) {
                     if self.recording {
-                        self.record("cell", &format!("{time} {}", value.text()));
+                        self.record("cell", &format!("{time} {}", escaped(&value.text())));
                     }
                     if mismatch.is_none()
                         && let Some(trace) = &mut expected

@@ -222,8 +222,11 @@ pub(crate) fn pieces(lowered: &Lowered, names: &ProgramNames, module: usize) -> 
                     .declared(module, declaration)
                     .iter()
                     .filter(|_| {
-                        unit.declarations[declaration].kind
-                            == DeclarationKind::Function(Role::Temporal)
+                        matches!(
+                            unit.declarations[declaration].kind,
+                            DeclarationKind::Function(_)
+                                | DeclarationKind::Implementation(Role::Value, _)
+                        )
                     })
                     .map(|instance| {
                         let piece = declared(lowered, names, (module, declaration), Some(instance));
@@ -246,9 +249,30 @@ fn declared(
     let unit = &lowered.program.modules[module];
     let written = &unit.declarations[declaration];
     let named = |kind: &str| Piece::left_out(written.at, format!("the {kind} `{}`", written.name));
-    // MESH-1: the ask, if any, reports the unsupported operation.
-    if written.kind == DeclarationKind::Mesh {
+    // MESH-1. The ask reports the unsupported operation. TYPE-7 and
+    // UNIT-13. Member indices and simple constants are written at their uses.
+    if matches!(written.kind, DeclarationKind::Mesh | DeclarationKind::Enum)
+        || (written.kind == DeclarationKind::Constant
+            && hgl_lower::code::Constant::simple_initializer(lowered.program, module, declaration))
+    {
         return Piece::default();
+    }
+    if matches!(
+        written.kind,
+        DeclarationKind::Function(Role::Value) | DeclarationKind::Implementation(Role::Value, _)
+    ) {
+        let suffix = instance.map(|i| i.suffix.as_str());
+        if let Some(function) = lowered.functions.get((module, declaration), suffix) {
+            return nodes::function(lowered, names, function, instance);
+        }
+        if instance.is_none()
+            && lowered
+                .instances
+                .instanced(lowered.program, module, declaration)
+        {
+            return Piece::default();
+        }
+        return named("value function");
     }
     let phase = match (written.kind, unit.phases[declaration]) {
         (DeclarationKind::Function(Role::Temporal), Some(phase @ (Phase::Node | Phase::Graph))) => {
@@ -267,7 +291,7 @@ fn declared(
         return named("temporal function");
     };
     if let Some(instance) = instance {
-        // GEN-2: only the engine's three scalar types can specialize a Rust
+        // GEN-2: only the engine's scalar types can specialize a Rust
         // function here. A program type could require a reverse crate dependency.
         let key = instance.key();
         let types = key.generics.iter().flat_map(|generic| match generic {
@@ -279,7 +303,20 @@ fn declared(
         if let Some(ty) = types
             .chain(arguments)
             .filter_map(TypeKey::whole)
-            .find(|ty| !matches!(*ty, "i64" | "f64" | "bool"))
+            .find(|ty| {
+                !matches!(
+                    *ty,
+                    "i64"
+                        | "f64"
+                        | "bool"
+                        | "str"
+                        | "date"
+                        | "time"
+                        | "duration"
+                        | "datetime"
+                        | "civil_datetime"
+                )
+            })
         {
             return Piece::left_out(
                 written.at,
@@ -455,7 +492,8 @@ pub(crate) fn krate(
         text.push_str("}\n");
     }
     uses.insert(ENGINE.name.to_string());
-    if pieces().any(|piece| piece.rules || piece.fails) {
+    if pieces().any(|piece| piece.rules || piece.fails || piece.text.contains("hgl_value_rules::"))
+    {
         uses.insert(VALUE_RULES.name.to_string());
     }
     if !tests.is_empty() {

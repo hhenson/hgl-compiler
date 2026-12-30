@@ -6,13 +6,9 @@
 //! one executable that runs the program's tests. Building and running belong
 //! to the adjacent `hgl_rust_driver`, which also writes the manifests.
 //!
-//! **What it writes** is slices R2.1 to R2.4 and R2.6 of the plan
-//! (`docs/design/hgl-rust/PLAN.md`): a crate for each module, the functions of
-//! its graphs, and tests with bare runs, literal trace comparisons and
-//! `assert raises`. Graphs and basic written nodes use `i64`, `bool` and
-//! `f64`. In a graph, core's native arithmetic between connections is a node
-//! for each call. Unsupported pieces are reported where they stand, and
-//! left out with what calls them.
+//! Graphs, scalar value functions, basic written nodes, ordinary assertions,
+//! literal trace comparisons and `assert raises` share the same scalar rules.
+//! Unsupported pieces are reported where they stand and left out with their callers.
 //!
 //! - `names`: the Rust names of crates, functions, tests and locals.
 //! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call

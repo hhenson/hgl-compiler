@@ -57,7 +57,7 @@ analyser: partial
 
 hgl-rust: partial
 
-- Executes statements in order through the first failure. Ordinary value code remains unsupported.
+- Executes statements in order through the first failure. Ordinary assertions run in order. Test bindings remain unsupported.
 
 ## TST-4
 
@@ -82,7 +82,7 @@ runner: planned
 
 hgl-rust: partial
 
-- Compares an eval with a literal trace by exact time, presence and data for `i64` and `bool`, reporting the first difference. Other results, comparisons between runs and tolerances remain unsupported.
+- Compares an eval with a literal trace by exact time, presence and data for numeric, Boolean, text and unzoned temporal scalars, reporting the first difference. Other results, comparisons between runs and tolerances remain unsupported.
 
 ## TST-5
 
@@ -227,7 +227,7 @@ runner: planned
 
 hgl-rust: partial
 
-- Runs a block once and accepts only a matching execution code after successful cleanup. Ordinary value statements remain unsupported.
+- Runs a block once and accepts only a matching execution code after successful cleanup. A fault inside an ordinary assertion can match. Test bindings remain unsupported.
 
 ## TST-11
 

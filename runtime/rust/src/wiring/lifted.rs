@@ -74,7 +74,60 @@ impl Scalar for f64 {
     }
 }
 
+use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
+
+impl Scalar for Date {
+    fn bits(&self) -> u64 {
+        i64::from(self.days()).cast_unsigned()
+    }
+}
+macro_rules! micros {
+    ($($ty:ty),*) => {$(
+        impl Scalar for $ty {
+            fn bits(&self) -> u64 { self.micros().cast_unsigned() }
+        }
+    )*};
+}
+micros!(Time, DateTime, CivilDateTime, Duration);
+
 impl Wiring {
+    /// FN-3, FN-6. A lifted function shares by concrete name, binding shape,
+    /// endpoints and settings. Keep text in the key so hash collisions are harmless.
+    pub fn value_call<P: Piece, K: Eq + std::hash::Hash + 'static, const I: usize>(
+        &mut self,
+        function: &'static str,
+        consts: P::Consts,
+        inputs: <P::In as Inputs>::Wires,
+        endpoints: [NodeId; I],
+        settings: K,
+    ) -> Wire<P::Out>
+    where
+        P::In: 'static,
+    {
+        type Calls<K, const I: usize> = HashMap<(&'static str, [u32; I], K), u32>;
+        let key = (
+            function,
+            endpoints.map(|node| node.of(self.layout.id())),
+            settings,
+        );
+        let kind = TypeId::of::<(Calls<K, I>, P::In, P::Out)>();
+        let calls = self
+            .written
+            .entry(kind)
+            .or_insert_with(|| Box::new(Calls::<K, I>::new()));
+        if let Some(&index) = calls.downcast_ref::<Calls<K, I>>().unwrap().get(&key) {
+            return self.wire(index);
+        }
+        let wire = self.node::<P>(consts, inputs);
+        self.written
+            .get_mut(&kind)
+            .unwrap()
+            .downcast_mut::<Calls<K, I>>()
+            .unwrap()
+            .insert(key, wire.node.index);
+        wire
+    }
+
     /// Wires a generated scalar node, sharing equal calls (FN-3). The
     /// generated code gives the same endpoints as `inputs` in port order,
     /// and the identity bits of every field of `consts` in parameter order.

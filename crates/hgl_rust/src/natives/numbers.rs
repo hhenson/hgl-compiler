@@ -74,6 +74,8 @@ pub(super) const WRITTEN: &[Native] = &[
     Native::new("convert", &["str"], "f64", "hgl_value_rules::convert::str_to_f64(&value)").with_policy(Invalid(Some("fail"))).raises(),
     Native::new("convert", &["str"], "result<bool, error>", "hgl_value_rules::convert::str_to_bool(&value)").with_policy(Invalid(Some("error"))),
     Native::new("convert", &["str"], "bool", "hgl_value_rules::convert::str_to_bool(&value)").with_policy(Invalid(Some("fail"))).raises(),
+    Native::new("compare_", &["T", "T"], "CmpResult", "hgl_value_rules::compare::CmpResult::from_order(lhs.partial_cmp(&rhs))"),
+    Native::new("eq_", &["i64", "f64", "f64", "f64"], "bool", "hgl_value_rules::compare::i64_f64(lhs, rhs) == hgl_value_rules::compare::CmpResult::Equivalent"),
     // NUM-4, NUM-11: exact equality is the zero-tolerance case.
     Native::new("eq_", &["i64", "i64", "f64", "f64"], "bool", "lhs == rhs"),
     Native::new("eq_", &["f64", "f64", "f64", "f64"], "bool", "lhs == rhs"),
@@ -81,19 +83,12 @@ pub(super) const WRITTEN: &[Native] = &[
 ];
 
 #[cfg(test)]
-const TOLERANCE: &str = "Configuration binding and numeric.invalid_tolerance in Rust (#3274, R2.5)";
-#[cfg(test)]
-const SHARED_ORDER: &str = "Generic scalar comparison and enum results (R2.7, #3279, #3280)";
-#[cfg(test)]
 const BOOLEAN_PACK: &str = "Lifted Boolean argument packs (R2.7, #3103)";
 
 /// The declarations waiting for Rust bodies.
 #[cfg(test)]
 #[rustfmt::skip]
 pub(super) const DEFERRED: &[super::Deferred] = &[
-    ("native impl const fn eq_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: f64) -> bool", TOLERANCE),
-    (r#"native impl const fn compare_<T>(lhs: T, rhs: T) -> CmpResult
-    requires T in {i64, f64, str, bool, date, time, datetime, civil_datetime, duration}"#, SHARED_ORDER),
     ("native impl const fn all_(values: ...bool) -> bool", BOOLEAN_PACK),
     ("native impl const fn any_(values: ...bool) -> bool", BOOLEAN_PACK),
 ];

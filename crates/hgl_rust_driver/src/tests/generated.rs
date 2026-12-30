@@ -157,7 +157,7 @@ fn the_record_of_the_traces_is_hgraphs() {
 fn a_test_that_is_not_written_leaves_the_others_to_run() {
     let source = "module m\n\
         fn passed(x: i64) -> i64 => x\n\
-        fn more(x: i64) -> bool => x > 1\n\
+        fn more(x: i64) -> bool => if x > 1 { true } else { false }\n\
         test runs { eval passed(x: [_, 7]) }\n\
         test waits { eval more(x: [1]) }\n\
         test also_runs { eval passed(x: [8]) }\n";
@@ -507,4 +507,35 @@ test different { assert eval flag([false, _, true]) != [true, _, false] }
         ),
         "{record}"
     );
+}
+
+/// FN-6, TST-4, TST-10, ERR-17.3. The operation inside the lifted
+/// function keeps its own line, including through a loop and a switch.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn scalar_value_functions_and_assertions() {
+    let source = include_str!("../../tests/goldens/desk.hgl");
+    let directory = scratch();
+    let file = directory.path().join("desk.hgl");
+    fs::write(
+        &file,
+        format!("{source}\ntest uncaught {{ eval count([0]) }}\n"),
+    )
+    .unwrap();
+    let (outcomes, record) = recorded(&file, directory.path());
+    assert_eq!(outcomes.len(), 5);
+    for outcome in &outcomes[..4] {
+        assert!(matches!(outcome, CaseOutcome::Passed), "{outcome:?}");
+    }
+    assert!(
+        said(&outcomes[4]).contains("desk.hgl:27: numeric.division_by_zero"),
+        "{:?}",
+        outcomes[4]
+    );
+    let expected = include_str!("../../tests/goldens/desk.txt").replacen(
+        "target hgraph",
+        "target hgl-rust",
+        1,
+    );
+    assert_eq!(record, expected);
 }

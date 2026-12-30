@@ -69,7 +69,15 @@ macro_rules! given {
         unsafe impl $of for $name {}
     )*};
 }
-given!(Stored: (), bool, i64, f64);
+use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
+
+// TYPE-2. Calendar values contain only an integer.
+given!(Stored: (), bool, i64, f64, Date, DateTime, CivilDateTime, Time, Duration);
+impl crate::mesh::Moving for Date {}
+impl crate::mesh::Moving for DateTime {}
+impl crate::mesh::Moving for CivilDateTime {}
+impl crate::mesh::Moving for Time {}
+impl crate::mesh::Moving for Duration {}
 impl crate::mesh::Moving for () {}
 impl crate::mesh::Moving for bool {}
 impl crate::mesh::Moving for i64 {}

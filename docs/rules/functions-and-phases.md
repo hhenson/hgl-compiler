@@ -26,6 +26,10 @@ hgraph: partial
 - During composition a constant expression that reads no parameter and supplies a `const` argument is evaluated with each `bytes` in one block (TYPE-24, #3005). This includes a default converted from a fixed list and a scalar native call that leaves out an argument. Tested by `constant_arguments`.
 - Value calls and hooks use the same runtime scope (`bytes_in_blocks`). A fixed-list default converted to an unsized list in a value call still misses it (#3005).
 
+hgl-rust: partial
+
+- Writes scalar value functions and their concrete instances from lowered code, including checks, calls and local control flow. Typed leaves still block emission.
+
 ## FN-2
 
 analyser: done
@@ -38,7 +42,7 @@ hgl-rust: partial
 - Emits a piece and wiring function from the lowered node interface for
   scalar nodes, including generic instances and nodes with no result.
 - Written handlers emit supported scalar native operations and Boolean equality.
-- Left: other interfaces, hooks, storage and general HGL value calls in handlers.
+- Left: other interfaces, hooks, storage and non-scalar calls in handlers.
 
 ## FN-3
 
@@ -92,7 +96,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Within one graph, equal lifted scalar natives share the first call's output
+- Within one graph, equal lifted scalar calls share the first call's output
   before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,
   policy, endpoints in parameter order and scalar binding. The sign of zero
   counts and all NaNs match.
@@ -161,7 +165,8 @@ hgl-rust: partial
 
 - Supported scalar natives lift over active inputs, with at most one scalar
   argument as configuration. Equal calls share a node (FN-3).
-- Left: lifted HGL bodies and inputs with fallbacks or delayed admission.
+- Lifted scalar HGL functions use the concrete function with the given settings and current input values. Equal calls share the first site.
+- Left: delayed admission, nonliteral defaults and collection inputs.
 
 ## FN-7
 

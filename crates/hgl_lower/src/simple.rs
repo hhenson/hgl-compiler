@@ -194,3 +194,15 @@ pub(crate) fn fitted_literal(value: &Expr) -> Option<Simple> {
     }
     literal(value)
 }
+
+/// LEX-8, LEX-11. Other scalar literals, borrowing the decoded text or calendar parts.
+pub fn scalar_literal(expr: &Expr) -> Option<&Value> {
+    match &expr.kind {
+        ExprKind::Literal(value @ (Value::Str(_) | Value::Temporal(_) | Value::Duration(_)))
+            if !expr.widened =>
+        {
+            Some(value)
+        }
+        _ => None,
+    }
+}

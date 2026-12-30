@@ -3,8 +3,8 @@
 
 use std::fmt::Write as _;
 
+use hgl_analyser::Type;
 use hgl_analyser::hir::Cell;
-use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::runs::{
     Field, Given, Mode, Other, Replayed, RunPlan, Side, TestPlan, TestStatement, Trace,
@@ -39,6 +39,12 @@ impl Writer<'_> {
         );
         for (number, &at) in (1..).zip(&plan.statements) {
             self.action(index, plan, at, number, 2);
+        }
+        if !self.nodes.is_empty() {
+            let start = self.piece.text.find('\n').unwrap() + 1;
+            self.piece
+                .text
+                .insert_str(start, &format!("        use super::*;\n{}", self.nodes));
         }
         self.piece.text.push_str("        Ok(())\n    }\n");
         self.piece
@@ -89,8 +95,26 @@ impl Writer<'_> {
                 return;
             }
             TestStatement::Let { .. } => return self.decline(at, "a `let` of a trace"),
-            TestStatement::Assert { .. } => {
-                return self.decline(at, "an `assert` of an ordinary value");
+            TestStatement::Assert { holds } => {
+                let value = crate::nodes::assertion(
+                    self.lowered,
+                    self.names,
+                    self.module,
+                    &plan.locals,
+                    holds,
+                );
+                self.piece.engine.extend(value.engine);
+                self.piece.rules |= value.rules;
+                self.piece.fails |= value.fails;
+                self.piece.reach.uses.extend(value.reach.uses);
+                self.piece.reach.broken = value.reach.broken;
+                let pad = indent(depth);
+                let _ = writeln!(
+                    self.piece.text,
+                    "{pad}test.check({statement}, || Ok({}))?;",
+                    value.text
+                );
+                return;
             }
             TestStatement::Other(reason) => {
                 return self.decline(
@@ -271,8 +295,13 @@ impl Writer<'_> {
             let value = match simple::literal(published) {
                 Some(value) => self.value(Some(value), published.at),
                 None => {
-                    self.decline(published.at, "a cell of a trace that is no literal");
-                    continue;
+                    let Some(text) =
+                        simple::scalar_literal(published).and_then(super::scalar_literal)
+                    else {
+                        self.decline(published.at, "a cell of a trace that is no literal");
+                        continue;
+                    };
+                    text
                 }
             };
             written.push(format!("({time}, {value})"));
@@ -304,14 +333,11 @@ impl Writer<'_> {
     }
 
     /// The Rust of the type of a result that is recorded, one whose text the test
-    /// host writes. That of an `f64` comes with slice V2.
+    /// host writes.
     fn recorded(&mut self, ty: &Type, at: Location) -> &'static str {
-        match ty {
-            Type::Scalar(Scalar::I64 | Scalar::Bool) => self.scalar(ty, at),
-            _ => {
-                self.decline(at, format!("the record of a result of type `{ty}`"));
-                "()"
-            }
-        }
+        super::scalar_type(ty).unwrap_or_else(|| {
+            self.decline(at, format!("the record of a result of type `{ty}`"));
+            "()"
+        })
     }
 }
