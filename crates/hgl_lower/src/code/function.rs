@@ -147,6 +147,11 @@ impl Functions {
                     let copies = Copies::of(program, concrete.body);
                     let calls = Calls::of(instances, operations, &copies, &pending);
                     let lower = Lower::of(program, &concrete, Returns::Gives, calls);
+                    let plans = crate::optimise::Optimisations::of(concrete.body);
+                    let lower = Lower {
+                        optimisations: Some(&plans),
+                        ..lower
+                    };
                     let checks = concrete.expectations;
                     functions.push(Function::lower(of, written.at, &lower, checks));
                 }
@@ -182,7 +187,9 @@ impl Function {
             // the statements of a body do.
             let body = lines.as_body();
             let copies = Copies::of(lower.program, &body);
+            let plans = crate::optimise::Optimisations::of(&body);
             let guard = Lower {
+                optimisations: Some(&plans),
                 body: &body,
                 copies: &copies,
                 ..*lower

@@ -239,6 +239,7 @@ analyser: partial
 
 lowering: partial
 
+- A value function's `Switch` records the selector, ordered labels, escaping case bindings (UNIT-12) and the default, coverage or failure at the switch (#4426).
 - A `switch` over a connection is lowered to a selection with a branch for each case and
   for `default` (`hgl_lower::selection`). Where the resolved labels cover the `bool` or
   enum selector, a missing `default` cannot fail (`graphs::switch_cases_cover`).
@@ -393,6 +394,11 @@ analyser: partial
   field position (TIME-9, GEN-19b, #2400).
 - Left: checks that need the specific field name or type to supply a
   constant argument in the generic body (#373).
+
+lowering: partial
+
+- Value functions keep the test and body of `While` and the bindings, sequence and body of `For` (#4426). `Over` records both range bounds or the collection. `Bind::Copy` requests a snapshot (CTRL-17). Tested in the `functions` golden and `tests/golden.rs`.
+- Left: loops in hooks stay typed.
 
 hgraph: partial
 

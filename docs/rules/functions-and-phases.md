@@ -188,7 +188,8 @@ lowering: partial
 
 - A written handler leaves after a publishing return. A bare return leaves without publishing (#3296).
 - A value function's `return` is `Give`, with its value or none (#3782). Tested in the golden `functions` and `tests/check.rs`.
-- Left: a `return` inside a value function's loop, `switch` or bare block, and the body of a function written in place, stay typed (#3782).
+- Loops and switch arms in value functions also use `Give`. Calls in statement position use `Do`, which records whether to discard a result (#4426).
+- Left: a `return` in a standalone typed block and the body of a function written in place stay typed.
 - Lowers a graph's bindings, assignments and returns; a call standing alone can give a result that is ignored (`hgl_lower::wire`).
 - Left: a `return` with a value where a graph gives none is reported (`WIRE_RETURN`).
 
