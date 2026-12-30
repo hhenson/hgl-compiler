@@ -6,9 +6,6 @@
 //! subprocess tests here use `cfg` so `--ignored` selects only SDK tests.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
 
-#[path = "../../hgl_analyser/tests/analyser/common/mod.rs"]
-mod spec_examples;
-
 #[path = "hgraph/application_candidates.rs"]
 mod application_candidates;
 #[path = "hgraph/application_output.rs"]
@@ -48,6 +45,8 @@ mod elements;
 #[cfg(unix)]
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
+#[path = "hgraph/failure_places.rs"]
+mod failure_places;
 /// Installs a test-specific Ninja wrapper and prepares a CLI command to use it.
 #[cfg(unix)]
 fn hgl_with_ninja_wrapper(root: &std::path::Path, script: &str) -> Command {
@@ -1272,21 +1271,7 @@ fn first_failure_places_on_the_sdk() {
         return;
     }
     let root = scratch("failure-places");
-    // ERR-17.1-2: run the pinned rank example without catching the failures.
-    let example = spec_examples::example_modules()
-        .into_iter()
-        .find(|sample| {
-            sample
-                .text
-                .trim_start()
-                .starts_with("module examples.first_failure\n")
-        })
-        .expect("the first failure example")
-        .text;
-    let rank =
-        &example[example.find("fn pass(").unwrap()..example.find("test first_failure").unwrap()];
-    let fixture = include_str!("fixtures/audit.failure_places.hgl")
-        .replace("# Insert the rank example here.", rank);
+    let fixture = failure_places::source();
     let file = write(&root, "src/audit.failure_places.hgl", &fixture);
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
