@@ -415,22 +415,6 @@ impl Emitter<'_> {
         let plan = self.runs.test(self.module, self.test?)?;
         let ty = match opposite {
             Side::Eval(at) => {
-                // CTRL-12, TYPE-18: use the same inner expression as the
-                // eval writer so the lookup selects this field's copy.
-                let source = match source {
-                    Node::Expression(mut value) => {
-                        while let ExprKind::Block {
-                            statements,
-                            value: Some(inner),
-                        } = &value.kind
-                            && statements.is_empty()
-                        {
-                            value = inner;
-                        }
-                        Node::Expression(value)
-                    }
-                    source => source,
-                };
                 let run = plan.eval_in(*at, source)?.as_ref().ok()?;
                 &run.record.as_ref()?.ty
             }
