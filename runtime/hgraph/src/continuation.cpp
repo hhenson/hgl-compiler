@@ -28,6 +28,10 @@ thread_local detail::CallFrame* frame = nullptr;
 
 /// Whether the order of the two calls can show.
 bool order_shows(const detail::CallMade& made, WiredCall call, std::string_view key) {
+    // A table that is opened shows nowhere, and what its layouts call is not kept here.
+    if (made.call == WiredCall::layouts || call == WiredCall::layouts) {
+        return false;
+    }
     const auto of_store = [](WiredCall one) { return one <= WiredCall::put; };
     if (of_store(made.call) && of_store(call)) {
         return made.key == key && (made.call == WiredCall::put || call == WiredCall::put);
@@ -89,6 +93,16 @@ void detail::keep_call(WiredCall call, std::string_view key, const std::any& giv
     if (frame != nullptr) {
         frame->log->calls.push_back({call, std::string{key}, given});
     }
+}
+
+detail::WiredApart::WiredApart()
+    : selection_(std::exchange(selection, nullptr)), frame_(std::exchange(frame, nullptr)),
+      continues_(std::exchange(wiring_continues, false)) {}
+
+detail::WiredApart::~WiredApart() {
+    selection = selection_;
+    frame = frame_;
+    wiring_continues = continues_;
 }
 
 std::vector<std::shared_ptr<detail::JoinedStruct>>& detail::joined_bindings(std::size_t id) {
