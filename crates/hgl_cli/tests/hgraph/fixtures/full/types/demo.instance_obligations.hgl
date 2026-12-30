@@ -35,3 +35,14 @@ test two_results {
     assert product([1.5, 2.0]) == 8.75
     assert product([3, 4]) == 20
 }
+
+# GEN-6d, GEN-7a, EXPR-7: the declared result of the required operator
+# supplies the field type, and the instance uses its selected candidate.
+struct Point { x: i64 }
+operator as_point<T>(value: T) -> Point
+impl const fn as_point(value: i64) -> Point => Point(x: value)
+const fn read<T>(value: T) -> i64 requires as_point(T) => as_point(value).x
+
+test required_result_field {
+    assert read(7) == 7
+}

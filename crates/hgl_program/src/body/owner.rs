@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use hgl_source::{FileId, Span};
 
-use super::origin::{Origin, OriginId, TokenSite};
+use super::origin::{Origin, OriginId, TokenRole, TokenSite};
 use super::sites::SiteIndex;
 use super::terms::{Binder, Term, Use};
 
@@ -183,6 +183,8 @@ pub struct SourceOwner {
 #[derive(Debug, Clone, Default)]
 pub(super) struct ComparisonOrder {
     pub(super) ranges: Vec<std::ops::Range<u32>>,
+    /// Commas exposed by a comparison that replaces one entry with several.
+    pub(super) separators: Vec<(TokenRole, TokenSite)>,
 }
 
 impl ComparisonOrder {
@@ -196,7 +198,7 @@ impl ComparisonOrder {
         }
     }
 
-    pub(super) fn ids(&self) -> impl Iterator<Item = OriginId> + '_ {
+    pub(super) fn ids(&self) -> impl DoubleEndedIterator<Item = OriginId> + '_ {
         self.ranges
             .iter()
             .flat_map(|range| range.clone().map(OriginId))
@@ -315,6 +317,27 @@ impl OwnerBody {
     /// The use written at this exact site, including an erased wrapper.
     pub fn use_at(&self, at: OriginId) -> Option<Use> {
         self.uses.get(at.index()).copied().flatten()
+    }
+
+    /// GEN-14: the arms and replacement inputs of a list entry choice.
+    pub(crate) fn entry_choice(
+        &self,
+        id: super::terms::TermId,
+    ) -> Option<(&[super::terms::Arm], &[super::terms::Input])> {
+        use super::terms::{Head, Primitive, Term};
+        let Term::Select { arms, .. } = self.term(id) else {
+            return None;
+        };
+        let [_, comparison] = arms.as_slice() else {
+            return None;
+        };
+        match self.term(comparison.body.term) {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Entries),
+                inputs,
+            } => Some((arms, inputs)),
+            _ => None,
+        }
     }
 
     /// The term `id`.

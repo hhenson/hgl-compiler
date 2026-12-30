@@ -33,6 +33,8 @@ function compares two values of any struct field by field.
   ([GEN-4][generics], [GEN-5][generics]).
 - A callback, `neg_`, selected when a generic graph supplies the input
   type ([GEN-7][generics], [FN-17][functions]).
+- In `positive_fills`, the callback returns the fill count or null.
+  Its two returns give `transform` an `i64?` result ([FN-17c][functions], [CTRL-10][control]).
 - The helper `latest<C>` reads the last element of a list with
   `getitem_(batch, -1)`, even though the module declares a generic candidate
   that returns zero ([GEN-7][generics], [GEN-19][generics]).
@@ -54,8 +56,13 @@ function compares two values of any struct field by field.
   with `requires N != 0` ([GEN-13][generics], [TYPE-10][types],
   [GEN-3][generics], [GEN-7][generics], [CTRL-12][control],
   [NUM-1][core-numeric]).
+- The helper `start_batch` wraps a first reading in a list whose element type
+  is the reading's type ([GEN-7d][generics]).
 - Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
   body then takes as one ([GEN-3][generics], [GEN-7][generics]).
+- `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
+  lets it call `reduce(add_, fills)` without a start value. The example
+  supplies the batch size with `fill_total<3>` ([GEN-7b][generics]).
 - An `observations` candidate counts a Boolean flag. Its requirement
   `T == delta<strip_null(bool?)>` accepts `bool`, the delta type of the
   non-null flag ([GEN-3d][generics], [TYPE-16a][types]).
@@ -826,6 +833,8 @@ test a_forward_trade_alone_has_months {
 To reverse a fill, `reverse_fills` passes `neg_` to `transform`. For an
 integer batch number, the `active_batch` node makes `lots` a connection
 of integers. The graph instance can then choose integer negation.
+For a fixed list of fills, each call can give both types explicitly
+([GEN-14][generics]).
 
 ```hgl
 operator active_batch<T>(batch: T) -> bool
@@ -834,12 +843,34 @@ impl fn active_batch(batch: i64) -> bool { when { return batch > 0 } }
 
 const fn transform<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
 
+const fn positive_fills(fills: i64) -> i64? {
+    let count = transform(fn(n) {
+        if n > 0 { return n }
+        return null
+    }, fills)
+    return count
+}
+
+test only_positive_fills_have_a_count {
+    assert positive_fills(3) == 3
+    assert positive_fills(0) == null
+}
+
 fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
     let lots = if active_batch(batch) { fills }
     return transform(neg_, lots)
 }
 
 test reverse_active_fills {
+    # GEN-14. Each pair of type arguments belongs to one fill.
+    let reversed = [
+        transform<i64, i64>(neg_, 5), transform<i64, i64>(neg_, 2),
+        transform<i64, i64>(neg_, 7), transform<i64, i64>(neg_, 1),
+        transform<i64, i64>(neg_, 6), transform<i64, i64>(neg_, 4),
+        transform<i64, i64>(neg_, 8), transform<i64, i64>(neg_, 3),
+        transform<i64, i64>(neg_, 9),
+    ]
+    assert reversed == [-5, -2, -7, -1, -6, -4, -8, -3, -9]
     assert eval reverse_fills(batch: 1, fills: 5) == [-5]
 }
 ```
@@ -911,11 +942,12 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:291 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:300 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
 passed   executable  examples.generic_stats::mean_of_fixed_size_lists
+passed   executable  examples.generic_stats::totals_of_nonempty_batches
 passed   executable  examples.generic_stats::batch_totals_accept_missing_readings
 passed   executable  examples.generic_stats::changed_fields_compares_each_field_by_name
 passed   executable  examples.generic_stats::an_audit_row_is_held_in_a_struct
@@ -929,7 +961,9 @@ passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type
 passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
 passed   executable  examples.generic_stats::forward_trades_go_to_the_forwards_desk
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
+passed   executable  examples.generic_stats::only_positive_fills_have_a_count
 passed   executable  examples.generic_stats::reverse_active_fills
+passed   executable  examples.generic_stats::begins_batches_with_the_first_reading
 passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
 passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_publish_the_primary
 passed   executable  examples.generic_stats::publishes_the_named_field

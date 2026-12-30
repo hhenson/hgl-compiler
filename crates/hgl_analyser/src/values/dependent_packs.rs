@@ -1131,7 +1131,7 @@ pub(super) fn specialize_named_pack(callback: &mut Expr, pack: Option<TypePackAr
         return;
     };
     let (Callee::Function { type_packs, .. } | Callee::Candidate { type_packs, .. }) =
-        callee.as_mut()
+        std::sync::Arc::make_mut(callee)
     else {
         return;
     };

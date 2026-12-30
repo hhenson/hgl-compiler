@@ -195,11 +195,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.assignment_through",
-        "GEN-20g, FN-15: a place reached through a `T?` given to a `var` parameter (#2589)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_value_given",
         "GEN-8c, UNIT-13: a call on constants given to a generic value parameter (#2414)",
     ),
@@ -227,11 +222,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/tests-and-eval.md",
         "examples.trace_tolerance",
         "TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
-        "examples.date_parts",
-        "TYPE-2, GEN-19, IDX-8: the date and clock properties (#2499)",
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",

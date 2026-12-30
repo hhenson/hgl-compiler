@@ -1,5 +1,6 @@
-// The previous validity of lists and their composite positions in this cycle.
-// The HGL writer records it before growing the list or clearing its storage.
+// The previous validity of lists, their composite positions and the parts
+// of structs and tuples in this cycle. The HGL writer records it before growing
+// the list, clearing its storage or giving a part its first value.
 #pragma once
 
 #include <hgraph/types/time_series/ts_data/base_view.h>
@@ -7,6 +8,7 @@
 #include <cstddef>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace hglrt::detail {
 
@@ -28,12 +30,19 @@ class ListGrowth {
     using Positions = std::unordered_map<std::size_t, bool>;
     static Positions* positions(const hgraph::TSDataView& list, hgraph::DateTime now, bool create);
 
+    /// END-3: records that `part`, which holds no value, held none before the cycle
+    /// `now` either, unless it was cleared in it. hgraph keeps the time of a part's
+    /// last publication alone, so its first one cannot be told afterwards.
+    static void record_vacant(const hgraph::TSDataView& part, hgraph::DateTime now);
+    [[nodiscard]] static bool was_vacant(const hgraph::TSDataView& part, hgraph::DateTime now);
+
   private:
     void begin_cycle(hgraph::DateTime now);
     std::unordered_map<const void*, Positions> positions_;
     ListGrowth* previous_;
     hgraph::DateTime time_{hgraph::MIN_DT};
     std::unordered_map<const void*, bool> lists_;
+    std::unordered_set<const void*> vacant_;
 };
 
 } // namespace hglrt::detail
