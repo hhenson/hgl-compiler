@@ -328,6 +328,24 @@ hgraph::Port<V> selected_of(const hgraph::Port<S>& whole, const Select& select) 
     }
     return made;
 }
+
+/// IDX-7, TIME-10: a fixed key or position can disappear when a write
+/// withdraws. Sample its concrete fields only while the reader designates it.
+template <class S, class K, class Select>
+hgraph::Port<part_schema_t<S>> fixed_part(const hgraph::Port<S>& collection, const K& key, const Select& select) {
+    using V = part_schema_t<S>;
+    if (auto given = given_at(collection, key)) {
+        if constexpr (plain_abstract<V>) {
+            if (collection.facts()->lookup && given->own().schema != hgraph::schema_descriptor<V>::ts_meta()) {
+                hgraph::Port<V> reader = select();
+                follow_selected(reader, given->given());
+                return reader;
+            }
+        }
+        return *given;
+    }
+    return select();
+}
 } // namespace detail
 
 /// `xs[index]` in a graph of a growing list whose elements have a plain abstract
@@ -342,10 +360,7 @@ hgraph::Port<V> given_element(const hgraph::Port<hgraph::TSL<V>>& values, const 
     if (index == nullptr || moves(source, *index)) {
         return values.facts()->open_parts ? select() : detail::selected_from<V>(values, selector, select);
     }
-    if (auto given = detail::given_at(values, *index)) {
-        return *given;
-    }
-    return select();
+    return detail::fixed_part(values, *index, select);
 }
 
 /// `book[key]` in a graph of a dictionary whose entries have a plain abstract
@@ -361,18 +376,7 @@ hgraph::Port<V> given_entry(const hgraph::Port<hgraph::TSD<K, V>>& book, const h
     if (key == nullptr || source == IndexSource::moving) {
         return book.facts()->open_parts ? select() : detail::selected_from<V>(book, selector, select);
     }
-    if (auto given = detail::given_at(book, *key)) {
-        if constexpr (detail::plain_abstract<V>) {
-            // IDX-7: even a fixed lookup can name a temporary entry.
-            if (book.facts()->lookup && given->own().schema != hgraph::schema_descriptor<V>::ts_meta()) {
-                hgraph::Port<V> reader = select();
-                detail::follow_selected(reader, given->given());
-                return reader;
-            }
-        }
-        return *given;
-    }
-    return select();
+    return detail::fixed_part(book, *key, select);
 }
 
 namespace detail {
@@ -608,7 +612,7 @@ hgraph::Port<S> replaced_index(const hgraph::Port<S>& original, const hgraph::Po
     return made;
 }
 
-/// GEN-21e.2: read a parent needed for a nested write.
+/// GEN-21e.2, TIME-10: read a bracket selection, including a parent of a nested write.
 template <class Reader, class S, class Key>
 hgraph::Port<detail::part_schema_t<S>> indexed_child(const hgraph::Port<S>& original, const hgraph::Port<Key>& key,
                                                    const schema_value_t<Key>* ordinary, IndexSource source) {

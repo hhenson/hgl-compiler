@@ -21,7 +21,7 @@ use crate::hir::{
     NodeMut, Run, Stmt, Value, ValueCategory, walk_statement_nodes, walk_statement_nodes_mut,
     walk_statements_mut,
 };
-use crate::program::{DeclarationKind, LocalKind, Program, Role};
+use crate::program::{DeclarationKind, INTERFACE_PATH, LocalKind, Program, Role};
 use crate::types::{Argument, Constant, ConstantValue, Detail, Scalar, Type};
 use crate::{codes, error};
 
@@ -435,6 +435,27 @@ pub(super) fn assignment_category(
     )
 }
 
+/// SVC-3a, MESH-9: a configured function fixes its options at wiring time,
+/// including when only a generic instance reveals a connection (GEN-7).
+pub(super) fn reference_connection(name: &str, mesh: bool, word: &str, at: Location) -> Diagnostic {
+    error(
+        Category::Phase,
+        codes::CONNECTION_AS_CONSTANT,
+        at,
+        format!(
+            "the option `{word}` of `{name}` is fixed when the graph is built, and this \
+             is a connection"
+        ),
+        if mesh {
+            "MESH-9"
+        } else if word == INTERFACE_PATH {
+            "SVC-3"
+        } else {
+            "SVC-7"
+        },
+    )
+}
+
 /// FN-3: checks the const inputs of a call using its current graph categories.
 fn check_const_arguments(
     program: &Program,
@@ -442,6 +463,30 @@ fn check_const_arguments(
     kind: &ExprKind,
     diagnostics: &mut Diagnostics,
 ) {
+    // GEN-7, SVC-3a, MESH-9: check each option at its source. The copies
+    // passed as hidden arguments have no slot in the declared signature.
+    if let ExprKind::StaticCallable(callee) = kind
+        && let Callee::Function {
+            module,
+            declaration,
+            options: Some(options),
+            ..
+        } = &**callee
+    {
+        let target = &program.modules[*module].declarations[*declaration];
+        let mesh = target.kind == DeclarationKind::Mesh;
+        let mut check = |name: &str, option: &Expr| {
+            if category(program, locals, option) == ValueCategory::Connection {
+                diagnostics.emit(reference_connection(&target.name, mesh, name, option.at));
+            }
+        };
+        if let Some(timeout) = &options.timeout {
+            check(crate::program::REQUEST_TIMEOUT, timeout);
+        }
+        for (name, option) in &options.mesh {
+            check(name, option);
+        }
+    }
     // ERR-8: repeat the check when a generic instance settles the category.
     if let ExprKind::Capture {
         restart: Some(option),
@@ -1686,8 +1731,8 @@ fn settled_type(
         ExprKind::Field { base, member } => match &base.ty {
             Type::Atomic(of) => Type::atomic(program.field_types(of)?.get(*member)?.clone()),
             Type::Delta(of) => program.delta_properties(of)?.into_iter().nth(*member)?.1,
-            // TYPE-24: `is_contiguous`.
-            Type::Scalar(Scalar::Bytes) => Type::Scalar(Scalar::Bool),
+            // TYPE-2, TYPE-24: a property of a scalar.
+            Type::Scalar(scalar) => scalar.properties().get(*member)?.ty(),
             ty => {
                 let field = program.field_types(ty)?.get(*member)?.clone();
                 let held = held_type(program, &field);

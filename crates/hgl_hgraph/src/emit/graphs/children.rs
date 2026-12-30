@@ -128,14 +128,31 @@ impl Printer<'_> {
             }
             Selector::At { index, save_parent } => {
                 let port = self.projection_parent(emitter, scope, of);
-                if wire.sequenced || *save_parent {
+                // TIME-10: even a literal position can disappear when a growing
+                // list shrinks. Its concrete fields follow the bracket reader.
+                let followed = !fixed_list(parent) && emitter.keeps_given(parent);
+                if wire.sequenced || *save_parent || followed {
                     let held = Self::hold(emitter, scope, "list", "auto", port);
                     let index = emitter.ordinary(scope, index);
-                    let at = Self::hold(emitter, scope, "index", "::hgraph::Int", index);
-                    let child = format!("::{ns}::element_port({held}, {at})");
+                    let index = Self::hold(emitter, scope, "index", "::hgraph::Int", index);
+                    let slot = if followed {
+                        let ty = Type::Scalar(Scalar::I64);
+                        let key = emitter.temporal_constant(&ty, &index, at);
+                        let key = Self::hold(emitter, scope, "selector", "auto", key);
+                        Slot::Indexed {
+                            args: format!("{key}, &{index}, ::{ns}::IndexSource::fixed"),
+                            collection: Box::new(parent.clone()),
+                            at,
+                        }
+                    } else {
+                        Slot::Element(index)
+                    };
+                    let Some(child) = slot.read(emitter, &held) else {
+                        return emitter.missing_reason(at, &WIRE_CHILD);
+                    };
                     // GEN-21e.3: the write back is at the same parent and key.
                     if *save_parent {
-                        self.saved.save(held, Slot::Element(at));
+                        self.saved.save(held, slot);
                     }
                     return child;
                 }

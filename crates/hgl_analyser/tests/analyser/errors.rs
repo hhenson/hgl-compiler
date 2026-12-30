@@ -274,6 +274,37 @@ fn a_read_only_place_is_reported_once_however_it_is_reached() {
     );
 }
 
+/// GEN-20g, FN-15: implicit result reads cannot be used as writable places.
+#[test]
+fn result_receivers_are_read_only() {
+    let checked = module(
+        r#"struct P { x: i64 }
+const fn bump(var n: i64) { n += 1 }
+const fn index(r: result<list<i64>, error>) {
+    var n = r
+    n[0] = 9
+    bump(n[0])
+}
+const fn field(r: result<P, str>) {
+    var n = r
+    n.x += 9
+    bump(n.x)
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:5 name/binding.immutable GEN-20g",
+            "m.hgl:7:10 name/binding.immutable GEN-20g",
+            "m.hgl:11:5 name/binding.immutable GEN-20g",
+            "m.hgl:12:10 name/binding.immutable GEN-20g",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// TYPE-13: "Result and error envelopes are ordinary atomic values;
 /// their tag/refinement rules govern payload access. Silence,
 /// invalidity, null absence, and an error outcome are distinct." Each

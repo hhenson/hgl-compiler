@@ -172,6 +172,12 @@ fn written_position_radius(i: i64, first: Round, second: Round) -> f64 {
     return radius(row[i])
 }
 
+fn temporary_position_radius(first: Round, second: Round) -> f64 {
+    var row: list<Shape> = [first, first]
+    row[2] = second
+    return radius(row[2])
+}
+
 # IDX-6, IDX-7: compare a live read with an earlier live write.
 fn written_length(i: i64, at: i64, first: Round, second: Round) -> i64 {
     var shapes: list<Shape> = [first, first]
@@ -340,6 +346,14 @@ test live_selection_after_writes {
     assert eval temporary_radius(
         key: ["y"], first: [a], second: [delta<Round>(radius: 5.0), delta<Round>(name: "b")],
     ) == [_, 5.0]
+    # IDX-7, TIME-10: the position disappears on shrink and samples
+    # the latest radius when the declared field extends the row again.
+    assert eval temporary_position_radius(
+        first: [a], second: [
+            delta<Round>(radius: 5.0), delta<Round>(name: "b"), delta<Round>(removed: ["name"]),
+            delta<Round>(radius: 6.0), delta<Round>(name: "c"),
+        ],
+    ) == [_, 5.0, _, _, 6.0]
     # The original owns x even while the replacement has no declared value.
     assert eval written_radius(key: ["x"], first: [a], second: [delta<Round>(radius: 5.0)]) == [5.0]
     assert eval selected_length(i: [-3, -1], first: [a], second: [b]) == [_, 1]

@@ -59,6 +59,7 @@ sdk_tests! {
     the_rolling_average_example_runs_as_shown: "examples/rolling-average/README.md";
     the_positions_example_runs_as_shown: "examples/positions/README.md";
     the_order_validation_example_runs_as_shown: "examples/order-validation/README.md";
+    the_order_side_replay_example_runs_as_shown: "examples/order-side-replay/README.md";
     the_order_lifecycle_example_runs_as_shown: "examples/order-lifecycle/README.md";
     the_generic_stats_example_runs_as_shown: "examples/generic-stats/README.md";
     the_native_symbols_example_runs_as_shown: "examples/native-symbols/README.md";
@@ -67,6 +68,7 @@ sdk_tests! {
     the_payments_desk_example_runs_as_shown: "examples/payments-desk/README.md";
     the_weather_station_example_runs_as_shown: "examples/weather-station/README.md";
     the_message_frames_example_runs_as_shown: "examples/message-frames/README.md";
+    the_settlement_dates_example_runs_as_shown: "examples/settlement-dates/README.md";
     the_venue_link_example_runs_as_shown: "examples/venue-link/README.md";
     the_2026_12_1_release_note_runs_as_shown: "docs/releases/2026.12.1.md";
     the_2026_12_2_release_note_runs_as_shown: "docs/releases/2026.12.2.md";

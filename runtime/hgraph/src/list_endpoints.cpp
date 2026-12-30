@@ -145,6 +145,29 @@ bool has_dictionary(const hgraph::TSValueTypeMetaData& schema) {
     }
 }
 
+/// TIME-7, END-5. A vacant list still has an addressable extent. Shrink
+/// the owned storage without publishing a child modification to its parent.
+/// The SDK retains truncated slots for the rest of the cycle (TIME-10).
+void clear_silent_sizes(const hgraph::TSOutputView& part) {
+    const auto* schema = part.schema();
+    if (schema->kind != hgraph::TSTypeKind::TSL && schema->kind != hgraph::TSTypeKind::TSB) {
+        return;
+    }
+    const auto size = part.data_view().indexed_child_count();
+    for (std::size_t index = 0; index < size; ++index) {
+        clear_silent_sizes(part.indexed_child_at(index));
+    }
+    if (!schema->is_unbounded_tsl() || size == 0 || part.valid()) {
+        return;
+    }
+    const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
+    if (owner.bound() && !owner.forwarding()) {
+        const auto& data = owner.data_view();
+        const auto& ops = static_cast<const hgraph::IndexedTSDataOps&>(data.ops());
+        ops.resize_impl(ops.context, data.mutable_data(), 0, part.evaluation_time());
+    }
+}
+
 /// Clears any silent keys and key set on a dictionary (at any depth) that
 /// holds no valid value, where hgraph's `invalidate` skips its contents
 /// (SET-1, MAP-1, TIME-10, END-10).
@@ -158,8 +181,14 @@ void clear_silent_dictionaries(const hgraph::TSOutputView& part) {
         const bool silent = !part.valid();
         std::vector<hgraph::Value> keys;
         for (const auto key : entries.keys()) {
-            clear_silent_dictionaries(entries.at(key));
+            const auto entry = entries.at(key);
+            clear_silent_dictionaries(entry);
             if (silent) {
+                // TIME-10, END-10, TYPE-16. A saved reference can read this
+                // slot until cycle end. Clear vacant sizes and warming windows
+                // while the entry is still reachable through the dictionary.
+                detail::clear_windows(entry, detail::WindowReset::Withdrawn);
+                clear_silent_sizes(entry);
                 keys.emplace_back(key);
             }
         }
