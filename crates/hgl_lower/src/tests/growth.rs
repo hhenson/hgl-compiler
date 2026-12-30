@@ -8,7 +8,7 @@ use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Diagnostics;
 
 use super::service_plans::{LIMITS, UNMADE, failures};
-use super::{PASSES, program};
+use super::{PASSES, on_sized_stack, program};
 use crate::reasons;
 use crate::runs::{Given, RunPlan, wired};
 use crate::selection::{Site, Step};
@@ -347,7 +347,7 @@ fn assignments_are_read_in_one_pass() {
 /// place.
 #[test]
 fn calls_at_other_places_are_not_compared() {
-    linear(Work::CallCompared, false, |calls| {
+    let source = |calls: usize| {
         let lets = each(calls, "\n", |index| format!("    let v{index} = a()"));
         let sum = each(calls, " + ", |index| format!("v{index}"));
         format!(
@@ -364,7 +364,9 @@ test t {{
 }}
 "
         )
-    });
+    };
+    // The count is kept for each thread, so `linear` runs whole on this one.
+    on_sized_stack(|| linear(Work::CallCompared, false, source));
 }
 
 /// SVC-11 item 7: each client that an eval reaches is looked for once, and so
