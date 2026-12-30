@@ -982,7 +982,7 @@ struct RestoreOnlyRow {
 using EmptyTuples = hgraph::TSL<hgraph::UnNamedTSB<>>;
 
 TEST_CASE_TEMPLATE("restoring the only empty row ticks the list alone (TIME-7, END-5)", S,
-                   EmptyRows, GrowingRows, EmptyTuples, Groups, Books) {
+                   EmptyRows, GrowingRows, EmptyTuples, Groups, Books, ListBooks) {
     const auto& changes = changes_of<S, RestoreOnlyRow<S>>(Dense<i64>{0, 1});
     REQUIRE(changes.size() == 2);
     CHECK(changes.front().updated.contains(0));

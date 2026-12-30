@@ -106,12 +106,21 @@ struct Watch {
     static void eval(hgraph::In<"value", S> input) { values.push_back(hglrt::checked_whole(input)); }
 };
 
-TEST_CASE("GEN-39e.4-5: a default reads the same concrete source through its parent") {
+// GEN-39e.4 checks the designated endpoint after reference binding.
+template <class Given, class Taken>
+struct SameSource {
+    static constexpr auto name = "test::same_dispatch_source";
+    static void eval(hgraph::In<"given", hgraph::REF<Given>> given, hgraph::In<"taken", hgraph::REF<Taken>> taken) {
+        CHECK(given.value().target_output().same_as(taken.value().target_output()));
+    }
+};
+
+TEST_CASE("GEN-39e.4-5: a plain default reads concrete publications through its parent") {
     Watch<TS<Instrument>>::values.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
         const auto source = hgraph::wire<Shares>(wiring, replayed(wiring, {3, 7}));
         const auto parent = hglrt::dispatch_input<TS<Instrument>>(wiring, source);
-        CHECK(parent.node() == source.node());
+        CHECK(parent.node() == hglrt::atomic_parent<TS<Instrument>>(wiring, source).node());
         hgraph::wire<Watch<TS<Instrument>>>(wiring, parent);
     });
     CHECK(Watch<TS<Instrument>>::values == std::vector<Instrument>{Share{3}, Share{7}});
@@ -125,7 +134,7 @@ TEST_CASE("GEN-39e.4, FN-9, TYPE-14: a child reads and returns its polymorphic s
         const auto shares = hgraph::wire<Shares>(wiring, replayed(wiring, {5, 8}));
         const auto source = hglrt::atomic_parent<TS<Instrument>>(wiring, shares);
         const auto leaf = hglrt::dispatch_input<TS<Share>>(wiring, source);
-        CHECK(leaf.node() == source.node());
+        hgraph::wire<SameSource<TS<Instrument>, TS<Share>>>(wiring, source, leaf);
         hgraph::wire<Watch<TS<Share>>>(wiring, hglrt::selected_child_result(wiring, leaf));
         hgraph::wire<Watch<Maybe>>(wiring, hglrt::selected_child_result(wiring, leaf.as<Maybe>()));
     });

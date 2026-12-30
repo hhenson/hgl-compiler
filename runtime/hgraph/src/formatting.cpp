@@ -1,4 +1,5 @@
 #include <hglrt/formatting.h>
+#include <hglrt/continuation.h>
 
 #include <hglrt/conversions.h>
 
@@ -61,7 +62,9 @@ void append_fraction(str& text, std::uint64_t microseconds, unsigned precision) 
 } // namespace
 
 datetime format_wall_time() {
-    return std::chrono::floor<duration>(hgraph::engine_clock::now());
+    return detail::wired_call(WiredCall::clock, {}, [] {
+        return std::chrono::floor<duration>(hgraph::engine_clock::now());
+    });
 }
 
 FormatClock format_clock(date value) {

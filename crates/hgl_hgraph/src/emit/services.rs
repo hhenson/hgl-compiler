@@ -11,7 +11,7 @@
 //! | `limit()` (SVC-4) | `::hglrt::services::Feed<S>{"m::limit"}(wiring_)` |
 //! | `scaled(key)` (SVC-5, SVC-37) | `::hglrt::services::Subscribe<K, S, selected_00_>{"m::scaled"}(wiring_, key)`, where the node `selected_00_` is that of `dictionary[key]` (`references`) |
 //! | `doubled{timeout: 2s}(value)` (SVC-6, SVC-7) | `::hglrt::services::Request<R, Req, Resp>{"m::doubled"}(wiring_, timeout, value)` |
-//! | An `if`, a `switch`, a `for`, a `map`, a `capture` or a `reduce` that holds a client at any depth | its node named by `::hglrt::services::holding(wiring_, port, {"m::doubled"})`; one with no result is given one that never ticks (`::hglrt::services::Sink`) and `holding_sink` reads it; one composed while the run is under way is composed by `::hglrt::services::deferred_composer` |
+//! | An `if`, a `switch`, a `for`, a `map`, a `capture` or a `reduce` that holds a client at any depth | its node named by `::hglrt::services::holding(wiring_, port, {"m::doubled"})`; one with no result is given one that never ticks (`::hglrt::services::Sink`) and `holding_sink` reads it |
 //! | `bind desk{level: 1}` (SVC-11) | in each run of the test or the application, before its bounds: `const T option_00_ = 1;` |
 //! | A run whose plan has services | in its entry: `const ::hglrt::services::Composing services_;`, each instance opened, each adaptor's graph composed, the entry's call, and each instance closed |
 //!
@@ -135,16 +135,6 @@ impl Holds {
 
     fn list(&self) -> String {
         self.names.join(", ")
-    }
-
-    /// What the composer of a child built while the run is under way is
-    /// given after the child: what it may hold, as nothing says before
-    /// which an ordinary value in it chooses (CTRL-15).
-    pub(super) fn later(&self) -> String {
-        match self.any() {
-            true => format!(", {{{}}}", self.list()),
-            false => String::new(),
-        }
     }
 }
 
@@ -330,17 +320,6 @@ impl<'a> Emitter<'a> {
     /// The instances whose clients, or whose channel calls, stand in the
     /// child that the construct at `at` makes in the body being written.
     pub(super) fn holds(&mut self, at: Location, kinds: &[ChildKind]) -> Holds {
-        self.holds_with_inputs(at, kinds, None)
-    }
-
-    /// SVC-40: a deferred arm can hold only channel sites whose wake
-    /// it takes. Its siblings can settle their own choices in wiring.
-    pub(super) fn holds_with_inputs(
-        &mut self,
-        at: Location,
-        kinds: &[ChildKind],
-        inputs: Option<&[usize]>,
-    ) -> Holds {
         let Some(sites) = self.sites else {
             return Holds::default();
         };
@@ -358,10 +337,7 @@ impl<'a> Emitter<'a> {
             .map(|number| self.service_name(number))
             .collect();
         // SVC-40: an adaptor's graph is given the name of what it calls.
-        for (place, (call, (name, wake))) in sites.channels.iter().zip(&self.called).enumerate() {
-            if inputs.is_some_and(|inputs| !inputs.contains(wake)) {
-                continue;
-            }
+        for (place, (call, name)) in sites.channels.iter().zip(&self.called).enumerate() {
             let within = std::iter::successors(call.child, |&child| sites.children[child].parent);
             if !within.into_iter().any(made) {
                 continue;

@@ -30,15 +30,17 @@ fn switch_by_implementation_and_plain_call() {
     for test in [
         "switches",
         "plain_parent",
+        "abstract_parent",
         "state_goes_on",
         "before_a_value",
         "loss_stops_the_child",
     ] {
         assert_eq!(emitted.blocked(test), None);
     }
-    let plain = emitted.module_cpp("demo-dispatch_default");
-    assert!(plain.contains("::hglrt::dispatch_input<"));
-    assert!(!plain.contains("::hglrt::switch_<"));
+    let defaults = emitted.module_cpp("demo-dispatch_default");
+    assert!(defaults.contains("::hglrt::dispatch_input<"));
+    // GEN-39e.5: only the abstract argument selects at run time.
+    assert_eq!(defaults.matches("::hglrt::switch_<").count(), 1);
     let price = emitted.module_cpp("demo-dispatch");
     assert!(price.contains("impl.unmatched"));
     assert!(price.contains("leaf_->bundle_local_name()"));
@@ -174,7 +176,7 @@ test names { assert eval book(what: [Share(id: "a")], other: [Share(id: "b")]) =
 }
 
 /// GEN-39e.7, FN-3, FN-9: only the second program's enclosing branch
-/// can call a sink or fail while being composed.
+/// can call a sink. Both programs compose their branches before the run.
 #[test]
 fn an_enclosing_selection_uses_the_entrys_effects() {
     let code = super::module(
@@ -204,7 +206,7 @@ test with_one {
         code.matches("::hglrt::keep(wiring_, selected_);").count(),
         2
     );
-    assert_eq!(code.matches("::compile_deferred_branch<").count(), 2);
+    assert!(code.contains("::hglrt::compile_branch<"));
 }
 
 /// GEN-6, GEN-39b: the switch adapts a plain success.

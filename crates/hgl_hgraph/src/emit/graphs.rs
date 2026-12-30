@@ -484,7 +484,7 @@ impl Emitter<'_> {
             channels = adaptor
                 .calls
                 .iter()
-                .map(|called| (local_names.local(&body.locals, called.name), called.wake()))
+                .map(|called| local_names.local(&body.locals, called.name))
                 .collect();
         }
         let outer = std::mem::replace(&mut self.called, channels);
@@ -798,9 +798,9 @@ impl Emitter<'_> {
         } = ports;
         let indent = INDENT.repeat(depth);
         let port = if let Some(context) = &self.temporal
-            && (context.selection_branch || context.owns_result)
+            && context.selection_branch
         {
-            self.selection_result(WIRING, port, context.result.as_ref(), context.owns_result)
+            self.selection_result(WIRING, port, context.result.as_ref())
         } else {
             port
         };
@@ -826,18 +826,10 @@ impl Emitter<'_> {
         wiring: &str,
         port: String,
         result: Option<&Type>,
-        deferred: bool,
     ) -> String {
-        // FN-9: a deferred child must own its terminal, including
-        // when forwarding a boundary port. TYPE-14, CTRL-2: so does a
-        // branch whose result is a `T?` connection, as hgraph 0.9.36
-        // checked a switch branch's physical terminal against the
-        // switch's output, not a widened view of a `T` producer
-        // (hgraph#2189). The view may be in a called graph, so every
-        // such branch owns its terminal, not only one that widens.
-        let port = if deferred
-            || result.is_some_and(|ty| matches!(ty.omission_removed(), Type::Nullable(_)))
-        {
+        // TYPE-14, CTRL-2: a widened port can still have a non-nullable
+        // producer. Give the switch a terminal of its own type (hgraph#2189).
+        let port = if result.is_some_and(|ty| matches!(ty.omission_removed(), Type::Nullable(_))) {
             format!("::hglrt::selected_child_result({wiring}, {port})")
         } else if result.is_some_and(|ty| holds_dictionary(self.program, ty)) {
             // SET-1, CTRL-2: the branch before it may have left keys.
@@ -845,20 +837,15 @@ impl Emitter<'_> {
         } else {
             port
         };
-        if deferred {
-            port
-        } else {
-            format!("::hglrt::branch_result({wiring}, {port})")
-        }
+        format!("::hglrt::branch_result({wiring}, {port})")
     }
 
     /// CTRL-13: `port`, the result of the graph being written, given on to the
     /// selection around where that graph is a branch. The `if` it may be the
-    /// value of has its samples pass there. A deferred branch's result is a
-    /// node of its own, which publishes them (FN-9).
+    /// value of has its samples pass there.
     pub(super) fn branch_result(&self, port: String) -> String {
         match &self.temporal {
-            Some(context) if context.selection_branch && !context.owns_result => {
+            Some(context) if context.selection_branch => {
                 format!("::hglrt::branch_result({WIRING}, {port})")
             }
             _ => port,

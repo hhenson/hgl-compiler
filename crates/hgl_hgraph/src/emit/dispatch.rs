@@ -3,11 +3,11 @@
 //! Each child calls its own implementation in that implementation's order.
 
 use hgl_analyser::Type;
-use hgl_lower::selection::{Built, Graph};
+use hgl_lower::selection::Graph;
 use hgl_lower::services::BodyId;
 use hgl_lower::wire::{Call, Dispatched, Plan};
 
-use super::{Emitter, configuration, control, names, nodes::ResultForm, reasons};
+use super::{Emitter, configuration, names, nodes::ResultForm, reasons};
 
 /// The outer wiring parameters and the corresponding child boundary.
 /// HGraph takes all connections first, followed by scalar captures.
@@ -45,14 +45,6 @@ impl Emitter<'_> {
     pub(super) fn holds_sink_for(&self, graph: &Graph) -> bool {
         self.view
             .map_or(graph.holds_sink, |view| graph.holds_sink_for(view))
-    }
-
-    /// GEN-39e.7, FN-9: only a reachable failure delays composition.
-    pub(super) fn deferred(&self, built: &Built) -> bool {
-        self.view.map_or_else(
-            || built.on_activation(),
-            |view| built.on_activation_in(view),
-        )
     }
 
     /// The graph's local wiring function, or the entry's namespace helper.
@@ -206,10 +198,8 @@ impl Emitter<'_> {
                 "{}:{}:{number}",
                 self.program.modules[self.module].path, name
             ));
-            // FN-9, ERR-5: use the same live composition boundary as CTRL-2.
-            let deferred = self.deferred(&arm.built);
             let output = if let Some(ty) = result {
-                self.selection_result("wiring_", invoke, Some(ty), deferred)
+                self.selection_result("wiring_", invoke, Some(ty))
             } else {
                 invoke
             };
@@ -228,21 +218,10 @@ impl Emitter<'_> {
             } else {
                 branch
             };
-            let compiled = if deferred {
-                let compose = control::composer(
-                    &branch,
-                    &label,
-                    Some("shaped_.shapes"),
-                    given.iter().cloned(),
-                    &holds,
-                );
-                format!(
-                    "{{}}, false, ::hglrt::branch_boundary(::hgraph::boundary_of<{branch}>(), shaped_), {compose}, {label}"
-                )
-            } else {
-                let configs: String = given.iter().map(|value| format!(", {value}")).collect();
-                format!("::hglrt::compile_branch<{branch}>(wiring_, shaped_.shapes{configs})")
-            };
+            // GEN-39e.7, FN-3: compose each reachable child once during wiring.
+            let configs: String = given.iter().map(|value| format!(", {value}")).collect();
+            let compiled =
+                format!("::hglrt::compile_branch<{branch}>(wiring_, shaped_.shapes{configs})");
             body.push_str(&format!("        branches_.push_back(::hgraph::SwitchBranchGraph{{::hgraph::Value{{::hgraph::Int{{{number}}}}}, {compiled}}});\n"));
         }
         if !plain {

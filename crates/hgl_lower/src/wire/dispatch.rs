@@ -22,10 +22,8 @@ use hgl_diagnostics::Location;
 
 use super::calls::Placed;
 use super::{Builder, Call, Held, Input, Operand, Step, Unwritten, Wire, Wired};
-use crate::graphs::implementation_built;
 use crate::packs::{Captures, Slot, expanded};
 use crate::reasons;
-use crate::selection::Built;
 
 /// A program that is run: the application or the tested module and, for a
 /// named test, its position there ([`hgl_analyser::DispatchTable::program`]).
@@ -84,6 +82,8 @@ impl Dispatched {
 ///   (GEN-39e.1), and another number starts its own fresh in that cycle
 ///   (GEN-39e.2);
 /// * without a value no graph runs, and the result is not valid (GEN-39e.3).
+///
+/// Wiring evaluates the graph of each arm once, before the run (FN-3).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Plan {
@@ -139,9 +139,6 @@ pub struct Arm {
     pub inputs: Vec<ArmInput>,
     /// The type it gives, which the call gives as the dispatch's (GEN-39a.4).
     pub result: Option<Type>,
-    /// GEN-39e.7: what happens when its graph is built, as for a branch of a
-    /// `switch` ([`Branch::built`](crate::selection::Branch::built)).
-    pub built: Built,
 }
 
 impl Call {
@@ -232,11 +229,10 @@ impl Builder<'_, '_> {
         let given = given.as_ref().clone();
         let mut plans = Vec::new();
         for choice in dispatch_choices(program, callee, arguments) {
-            let given = (arguments, choice.programs.as_slice());
             let arms = choice
                 .arms
                 .iter()
-                .map(|arm| self.arm(expr.at, at, arm, &public, given))
+                .map(|arm| self.arm(at, arm, &public, arguments))
                 .collect::<Result<Vec<_>, _>>()?;
             plans.push(Plan {
                 programs: choice.programs,
@@ -275,11 +271,10 @@ impl Builder<'_, '_> {
     /// The implementation `found` as this call would run it.
     fn arm(
         &self,
-        site: Location,
         at: Location,
         found: &DispatchArm,
         public: &Public,
-        (arguments, programs): (&[Argument], &[ProgramId]),
+        arguments: &[Argument],
     ) -> Result<Arm, Unwritten> {
         let program = self.site.program;
         let instances = self.site.instances;
@@ -320,13 +315,6 @@ impl Builder<'_, '_> {
             instance: instance.map(|item| item.position),
             inputs,
             result: signature.result.clone(),
-            built: implementation_built(
-                program,
-                instances,
-                (&found.callee, arguments.as_slice()),
-                site,
-                programs,
-            ),
         })
     }
 }

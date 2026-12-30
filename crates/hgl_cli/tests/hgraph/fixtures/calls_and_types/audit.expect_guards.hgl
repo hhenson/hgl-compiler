@@ -370,8 +370,11 @@ test a_graph_checks_its_lines_where_it_is_built {
     assert raises("numeric.out_of_range") { eval built_by(price: [1.0], n: 0.0) }
 }
 
-test a_graph_in_a_branch_checks_its_lines_where_selected {
-    assert eval built_when(open: [false], x: [2.0], n: 0.0) == [2.0]
+# FN-3, RUN-4: in wiring, whether or not the branch is selected.
+test a_graph_in_a_branch_checks_its_lines_in_wiring {
+    assert raises("numeric.out_of_range") {
+        eval built_when(open: [false], x: [2.0], n: 0.0)
+    }
     assert raises("numeric.out_of_range") {
         eval built_when(open: [true], x: [2.0], n: 0.0)
     }
