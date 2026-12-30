@@ -94,7 +94,9 @@ pub(super) fn each_holds(
         };
         let mut held = Some(!existential);
         for ty in &types {
-            match type_pass(&body, of, scope, keys, (bound, ty), None) {
+            match after_unresolved(Some(scope), held.is_none(), || {
+                type_pass(&body, of, scope, keys, (bound, ty), None)
+            }) {
                 Some(value) if value == existential => return Some(value),
                 Some(_) => {}
                 None => held = None,
@@ -119,11 +121,14 @@ pub(super) fn each_holds(
             continue;
         }
         let entry = pack_at.map(|pack| (pack, position));
-        match type_pass(&body, of, scope, keys, (bound, ty), entry) {
+        let optional = source.is_some() && bounds.is_none_or(|(minimum, _)| minimum == 0);
+        match after_unresolved(Some(scope), held.is_none() || optional, || {
+            type_pass(&body, of, scope, keys, (bound, ty), entry)
+        }) {
             Some(value) if value == existential => {
                 // A decisive any-true or each-false answer needs an
                 // actual element. A symbolic pack may still be empty.
-                if source.is_some() && bounds.is_none_or(|(minimum, _)| minimum == 0) {
+                if optional {
                     held = None;
                 } else {
                     return Some(value);
@@ -219,13 +224,16 @@ fn keys_hold(
             annotation: &annotation,
             ..*of
         };
-        let checked = holds_with_packs(&body, &here, Some(scope), &nested);
+        let empty = |at| (scope.caller_pack)(at).lengths().0 == 0;
+        let optional = !pack.keys_from_arguments && source.is_some_and(empty);
+        let checked = after_unresolved(Some(scope), held.is_none() || optional, || {
+            holds_with_packs(&body, &here, Some(scope), &nested)
+        });
         nested.pop();
         match checked {
             // As for a type: it needs an entry, which a pack may not have.
             Some(value) if value == existential => {
-                let empty = |at| (scope.caller_pack)(at).lengths().0 == 0;
-                if pack.keys_from_arguments || !source.is_some_and(empty) {
+                if !optional {
                     return Some(value);
                 }
                 held = None;

@@ -13,6 +13,7 @@ use hgl_analyser::denied::Denied;
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_driver::cases::Action;
 use hgl_driver::report::Warnings;
+use hgl_driver::target::Optimisation;
 use hgl_driver::tree::{SourcePath, SourceTrees};
 use hgl_hgraph::provider::ProviderFiles;
 use hgl_runner::Selection;
@@ -34,6 +35,7 @@ pub(super) struct BuildRequest<'a> {
     roots: &'a [SourcePath],
     keep: Option<&'a Path>,
     debug: bool,
+    optimisation: Optimisation,
     tests: bool,
     compile_commands: bool,
     clean: bool,
@@ -67,6 +69,7 @@ impl<'a> BuildRequest<'a> {
             roots: &arguments.roots,
             keep: arguments.out.as_deref(),
             debug: arguments.debug,
+            optimisation: arguments.optimisation,
             tests: arguments.tests,
             compile_commands: arguments.compile_commands,
             clean,
@@ -89,6 +92,7 @@ impl<'a> BuildRequest<'a> {
             roots: &arguments.roots,
             keep: arguments.keep.as_deref(),
             debug: false,
+            optimisation: arguments.optimisation,
             tests: true,
             compile_commands: false,
             clean: false,
@@ -116,8 +120,13 @@ impl<'a> BuildRequest<'a> {
 
     /// Hold the same lock from discovery through cleanup and publication.
     pub(super) fn lock(&self) -> Result<super::Workspace, String> {
-        let mut workspace =
-            super::Workspace::open(self.keep, self.roots, &super::build::cache()?, self.debug)?;
+        let mut workspace = super::Workspace::open(
+            self.keep,
+            self.roots,
+            &super::build::cache()?,
+            self.debug,
+            self.optimisation,
+        )?;
         // A clean retires both inventories. Select production for runs
         // before discovery or SDK failure can withdraw the wrong stamp.
         if !self.clean
@@ -178,6 +187,7 @@ impl<'a> BuildRequest<'a> {
             workspace,
             paths,
             self.debug,
+            self.optimisation,
             self.clean,
             self.jobs,
             self.no_pch,
@@ -526,6 +536,7 @@ pub(super) fn run(arguments: &RunArgs) -> ExitCode {
         roots: &arguments.roots,
         keep: arguments.keep.as_deref(),
         debug: arguments.debug_build.is_some(),
+        optimisation: arguments.optimisation,
         tests: false,
         compile_commands: false,
         clean: false,
@@ -599,12 +610,14 @@ fn legacy_debug(
         request.roots,
         &super::build::cache().map_err(build_error)?,
         true,
+        request.optimisation,
     )
     .map_err(build_error)?;
     let mut session = BuildSession::open(
         workspace,
         inputs.trees.paths(),
         true,
+        request.optimisation,
         false,
         request.jobs,
         request.no_pch,
@@ -831,6 +844,7 @@ mod tests {
                 compile_commands: false,
                 out: None,
                 debug: false,
+                optimisation: Optimisation::Normal,
                 format: BuildFormat::Text,
                 application: None,
                 arguments: vec![],
@@ -843,6 +857,7 @@ mod tests {
             let test = TestArgs {
                 roots: vec![],
                 debug_build: None,
+                optimisation: Optimisation::None,
                 keep: None,
                 record: None,
                 results_json: None,

@@ -4,6 +4,7 @@
 #[path = "rebuild_inputs.rs"]
 mod rebuild_inputs;
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, FileTimes};
 use std::io::Read as _;
@@ -209,7 +210,16 @@ fn clean_rebuilds_the_workspace_and_removes_retired_units() {
     // Run real test and application hosts so recorded result files exist before retiring them.
     success(
         ninja
-            .hgl(&["test", &sources, "--target", "hgraph", "--keep", &workspace])
+            .hgl(&[
+                "test",
+                &sources,
+                "--target",
+                "hgraph",
+                "--keep",
+                &workspace,
+                "--optimise",
+                "normal",
+            ])
             .output()
             .unwrap(),
     );
@@ -430,7 +440,16 @@ fn clean_requires_recorded_provenance_for_optional_workspace_files() {
     // while a user-edited recorded result is preserved.
     success(
         ninja
-            .hgl(&["test", &sources, "--target", "hgraph", "--keep", &workspace])
+            .hgl(&[
+                "test",
+                &sources,
+                "--target",
+                "hgraph",
+                "--keep",
+                &workspace,
+                "--optimise",
+                "normal",
+            ])
             .output()
             .unwrap(),
     );
@@ -2421,7 +2440,15 @@ fn a_test_waits_for_its_workspaces_build() {
     let ninja = NinjaTrace::new(&root);
     let workspace = argument(&ninja.workspace);
     let mut build = ninja
-        .hgl(&["build", &source, "--out", &workspace, "--tests"])
+        .hgl(&[
+            "build",
+            &source,
+            "--out",
+            &workspace,
+            "--tests",
+            "--optimise",
+            "none",
+        ])
         .env("HGL_TEST_BUILD_DELAY", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -3090,4 +3117,135 @@ fn packed_objects_match_uncached_builds() {
         assert_eq!(entries(), plain.len());
         assert!(plain == cold && plain == warm, "different {name} objects");
     }
+}
+
+/// Confirms the effective optimisation flag for every exported command.
+fn assert_optimisation_commands(built: &Value, defaults: &str, effective: &str) {
+    let database: Value = serde_json::from_str(
+        &fs::read_to_string(built["compileCommands"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+    let commands = database.as_array().unwrap();
+    assert!(!commands.is_empty());
+    for entry in commands {
+        let command = entry["command"].as_str().unwrap();
+        let mut words = command.split_whitespace();
+        assert!(words.any(|word| word == defaults), "{command}");
+        assert!(words.any(|word| word == "-ffp-contract=off"), "{command}");
+        assert_eq!(
+            command
+                .split_whitespace()
+                .rfind(|word| word.starts_with("-O")),
+            Some(effective),
+            "{command}"
+        );
+    }
+}
+
+/// #4445: the levels keep independent builds and publish the same values.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn native_optimisation_levels_preserve_results_and_reuse() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("native-optimisation");
+    let source = write(
+        &root,
+        "calc.hgl",
+        r#"module demo.optimisation
+
+fn work(x: f64) -> f64 {
+    when modified(x) {
+        return x * 0.5 + 0.25
+    }
+}
+
+test calculation {
+    assert eval work(x: [2.0, 4.0]) == [1.25, 2.25]
+}
+"#,
+    );
+    let record = argument(&root.join("record.txt"));
+    let invoke = |args: &[&str]| success(hgl_in(args, &[], &["HGL_CPP_FLAGS", "HGL_PACKED_CXX"]));
+    let build = |level: &str| -> Value {
+        let mut args = vec![
+            "build",
+            source.as_str(),
+            "--tests",
+            "--format",
+            "json",
+            "--compile-commands",
+        ];
+        if level != "normal" {
+            args.extend(["--optimise", level]);
+        }
+        serde_json::from_str(&invoke(&args)).unwrap()
+    };
+    let mut workspaces = BTreeMap::new();
+    let mut first_record = None;
+    for (level, flag) in [("none", "-O0"), ("normal", "-O2"), ("full", "-O3")] {
+        let built = build(level);
+        assert_eq!(built["reused"], false);
+        let workspace = built["workspace"].as_str().unwrap().to_owned();
+        assert!(!workspaces.values().any(|other| other == &workspace));
+        workspaces.insert(level, workspace);
+        assert_optimisation_commands(&built, flag, flag);
+
+        let mut args = vec![
+            "test",
+            source.as_str(),
+            "--target",
+            "hgraph",
+            "--record",
+            &record,
+        ];
+        if level != "none" {
+            args.extend(["--optimise", level]);
+        }
+        let output = hgl_in(
+            &args,
+            &[(super::common::PROGRESS, "json")],
+            &["HGL_CPP_FLAGS", "HGL_PACKED_CXX"],
+        );
+        let summary = text(&output.stderr)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|event| event["event"] == "summary");
+        success(output);
+        assert_eq!(summary.unwrap()["buildReused"], true);
+        let recorded = fs::read_to_string(&record).unwrap();
+        assert!(recorded.lines().any(|line| line.starts_with("cell ")));
+        assert_eq!(
+            first_record
+                .get_or_insert_with(|| recorded.clone())
+                .as_str(),
+            recorded
+        );
+    }
+    for (level, workspace) in workspaces {
+        let again = build(level);
+        assert_eq!(again["workspace"].as_str(), Some(workspace.as_str()));
+        assert_eq!(again["reused"], true);
+    }
+
+    let source = write(&root, "override.hgl", CALC);
+    let built = hgl_in(
+        &[
+            "build",
+            &source,
+            "--optimise",
+            "full",
+            "--format",
+            "json",
+            "--compile-commands",
+        ],
+        &[("HGL_CPP_FLAGS", "-O1")],
+        &["HGL_PACKED_CXX"],
+    );
+    assert_optimisation_commands(
+        &serde_json::from_str(&success(built)).unwrap(),
+        "-O3",
+        "-O1",
+    );
 }

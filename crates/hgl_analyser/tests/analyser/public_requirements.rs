@@ -262,15 +262,21 @@ fn an_operators_failed_quantifier_leaves_the_literal_an_i64() {
         );
         refused(&text, NO_CANDIDATE);
     }
-    // The same of a quantifier over a struct's fields.
-    refused(
-        "struct Row {\n    a: f64\n}\n\
-         operator q<T>(x: T) -> i64 requires each F in field_types(Row) { F == T }\n\
-         impl const fn q<T>(x: T) -> i64 => 1\n\
-         impl const fn q(x: f64) -> i64 => 2\n\
-         const fn u() -> i64 => q(1)\n",
-        NO_CANDIDATE,
-    );
+    // GEN-5j: the public quantifier fails for i64 in both cases.
+    // Only the candidate's own type exclusion permits widening.
+    let fields = |guard: &str| {
+        format!(
+            "struct Row {{\n    a: f64\n}}\n\
+             operator q<T>(x: T) -> i64 requires each F in field_types(Row) {{ F == T }}\n\
+             impl const fn q<T>(x: T) -> i64 {guard} => 1\n\
+             impl const fn q(x: f64) -> i64 => 2\n\
+             const fn u() -> i64 => q(1)\n"
+        )
+    };
+    refused(&fields(""), NO_CANDIDATE);
+    let checked = module(&fields("requires T != i64"));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(selected(&checked, "u"), ["q(f64)"], "{}", checked.report);
     // One that turns on an option too leaves the literal an `i64` (GEN-5j).
     refused(
         "struct Row {\n    a: f64\n}\n\

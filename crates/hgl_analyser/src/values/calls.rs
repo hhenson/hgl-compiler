@@ -6,8 +6,10 @@
 //! [`super::operators`].
 
 use super::arguments::{applies, given_none};
-use super::held::{connection_in_ordinary, ordinary_place};
-use super::held::{holds_trace, null_is_omission};
+use super::held::{
+    connection_in_ordinary, holds_trace, null_is_omission, ordinary_place,
+    written_struct_with_a_window,
+};
 use super::operands::{generic_default, has_ordered_block};
 use super::shared_packs::{
     bind_packs, contextual_inputs, forwards_caller_pack, is_pack, packed_value_pattern,
@@ -1711,25 +1713,25 @@ impl<'a> Typer<'a> {
                     .any(unfit)
                     .then_some("FN-1")
             } else {
-                signature
-                    .parameters
-                    .iter()
-                    .find_map(|parameter| {
-                        if parameter.constant && unfit(&parameter.ty) {
-                            Some("GEN-1a, FN-1")
-                        } else {
-                            nested_ordinary_position_rejection(
-                                &parameter.ty,
-                                !parameter.constant && parameter.pack.is_none(),
-                                &unfit,
-                            )
-                        }
-                    })
-                    .or_else(|| {
-                        signature.result.iter().find_map(|result| {
-                            nested_ordinary_position_rejection(result, false, &unfit)
-                        })
-                    })
+                temporal_ordinary_position_rejection(signature, &unfit)
+            };
+            // A value result has no held-value conversion. Check its
+            // instantiated fields even when it takes no connections.
+            let rule = if rule.is_none()
+                && value
+                && let Some(result) = signature.result.as_ref().and_then(substitute)
+            {
+                match written_struct_with_a_window(program, &result) {
+                    Ok(window) => window.map(|_| "FN-1"),
+                    Err(_) => {
+                        self.results
+                            .diagnostics
+                            .emit(crate::key_types::storage_limit(at));
+                        return;
+                    }
+                }
+            } else {
+                rule
             };
             let Some(rule) = rule else {
                 // GEN-1a, FN-16: the mark applies to the whole resolved
@@ -4534,6 +4536,34 @@ impl<'a> Typer<'a> {
         self.set_reported_aside(from, &mut fields, &mut Vec::new());
         fields
     }
+}
+
+/// GEN-1a: a temporal signature still requires ordinary types in const
+/// inputs and in positions constrained by nested type constructors.
+fn temporal_ordinary_position_rejection(
+    signature: &Signature,
+    unfit: &impl Fn(&Type) -> bool,
+) -> Option<&'static str> {
+    signature
+        .parameters
+        .iter()
+        .find_map(|parameter| {
+            if parameter.constant && unfit(&parameter.ty) {
+                Some("GEN-1a, FN-1")
+            } else {
+                nested_ordinary_position_rejection(
+                    &parameter.ty,
+                    !parameter.constant && parameter.pack.is_none(),
+                    unfit,
+                )
+            }
+        })
+        .or_else(|| {
+            signature
+                .result
+                .iter()
+                .find_map(|result| nested_ordinary_position_rejection(result, false, unfit))
+        })
 }
 
 /// GEN-1a: test the parts of a temporal signature type that require an

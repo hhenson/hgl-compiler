@@ -18,15 +18,19 @@ use super::{Builder, Operand, Unwritten};
 /// The parameters of the value function, one for each part that is given
 /// when the node is made or by a connection.
 #[derive(Default)]
-struct Parts {
+struct Parts<'e> {
     locals: Vec<Local>,
+    /// A stand-in for each of `given`, with its type and its place.
     arguments: Vec<Argument>,
+    /// The parts themselves. A copy of each would copy what it holds once
+    /// for each form around it.
+    given: Vec<&'e Expr>,
 }
 
-impl Parts {
+impl<'e> Parts<'e> {
     /// `value` as the function's body reads it: the parameter of type `ty`
     /// that takes it, or the literal it is.
-    fn part(&mut self, value: &Expr, ty: &Type) -> Expr {
+    fn part(&mut self, value: &'e Expr, ty: &Type) -> Expr {
         if matches!(
             value.kind,
             ExprKind::Literal(
@@ -46,8 +50,13 @@ impl Parts {
         self.arguments.push(Argument {
             parameter: Some(index),
             pack: None,
-            value: value.clone(),
+            value: Expr {
+                kind: ExprKind::Literal(Value::Null),
+                ty: value.ty.clone(),
+                ..*value
+            },
         });
+        self.given.push(value);
         Expr {
             kind: ExprKind::Local(index),
             ty: ty.clone(),
@@ -161,6 +170,6 @@ impl Builder<'_, '_> {
             category: value.category,
             widened: false,
         };
-        Some(self.lift(&call, call.at, &[], &[], Some(&value.ty), None))
+        Some(self.lift_parts(&call, &parts.given))
     }
 }
