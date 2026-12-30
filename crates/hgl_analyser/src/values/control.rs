@@ -737,6 +737,21 @@ impl<'a> Typer<'a> {
             }
         }
         let condition = checked_condition.unwrap_or_else(|| self.condition(&condition));
+        self.conditional_in_place(condition, (then, otherwise), node, place)
+    }
+
+    /// CTRL-10, CTRL-13: an `if` that keeps its branches where it is
+    /// written. Its state stays off the stack of an `if` that defers its
+    /// arms to the instance, since a chain of pack guards nests those.
+    #[inline(never)]
+    fn conditional_in_place(
+        &mut self,
+        condition: Expr,
+        (then, otherwise): (SourceUse, Option<SourceUse>),
+        node: &SourceUse,
+        (expected, value_use, fit): (Option<&Type>, ValueUse, ExpressionFit),
+    ) -> (Expr, Outcome, Use) {
+        let at = node.at();
         // CTRL-1: "A wiring-time condition chooses which branch to
         // compose. A temporal condition in composition selects a child
         // graph at runtime."
@@ -779,7 +794,7 @@ impl<'a> Typer<'a> {
             _ => None,
         };
         let by_place = branch_needs_context;
-        let (mut then, mut other) = match &otherwise {
+        let (then, other) = match &otherwise {
             None => (self.branch(&then, expected, value_use, in_then, fit), None),
             Some(otherwise) if !told && by_place(&then) && !by_place(otherwise) => {
                 let other = self.branch(otherwise, expected, value_use, in_else, fit);
@@ -816,6 +831,27 @@ impl<'a> Typer<'a> {
 
         let fixed_place = any && value_use.is_used()
             || told && !self.keep_branch_input(fit, expected, &then, other.as_ref());
+        let arms = (then, other);
+        self.joined_conditional(
+            node,
+            (condition, selects),
+            arms,
+            (expected, value_use),
+            fixed_place,
+        )
+    }
+
+    /// CTRL-10, CTRL-13: the value and type of an `if` whose branches are
+    /// read. `fixed_place` says that the place alone gives its type.
+    fn joined_conditional(
+        &mut self,
+        node: &SourceUse,
+        (condition, selects): (Expr, ValueCategory),
+        (mut then, mut other): (Branch, Option<Branch>),
+        (expected, value_use): (Option<&Type>, ValueUse),
+        fixed_place: bool,
+    ) -> (Expr, Outcome, Use) {
+        let any = expected.is_some_and(|expected| *expected == Type::Scalar(Scalar::Any));
         // CTRL-10, TYPE-8: box the selected arm before adding the missing
         // path. The enclosing place reads the resulting optional box.
         // TYPE-14, ERR-9: a rejected null has no type to box. Preserve
@@ -927,7 +963,7 @@ impl<'a> Typer<'a> {
             Expr {
                 kind,
                 ty,
-                at,
+                at: node.at(),
                 category: ValueCategory::Unsettled,
                 widened: false,
             },
@@ -2100,9 +2136,9 @@ impl<'a> Typer<'a> {
                 .into_iter()
                 .map(|ty| {
                     if reads {
-                        held_type(self.env.program, ty)
+                        held_type(self.env.program, ty).without_key_parts()
                     } else {
-                        ty.clone()
+                        ty.without_key_parts()
                     }
                 })
                 .collect();
@@ -2280,11 +2316,8 @@ impl<'a> Typer<'a> {
                         ));
                     } else if let Ok(value) = &read
                         && !crate::constant::worked_out(value)
-                        && crate::constant::reads_left_out_offset(
-                            self.env.program,
-                            (written.owner, written.used),
-                            &crate::constant::Followed::default(),
-                        )
+                        && (self.constants)
+                            .reads_left_out(self.env.program, (written.owner, written.used))
                     {
                         // LEX-12: a constant computed from a zoned datetime
                         // with no offset "is worked out as the program runs".

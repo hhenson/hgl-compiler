@@ -59,7 +59,7 @@ fn a_filter_of_a_nullable_dictionary_is_not_written_yet() {
         "module demo.filters\n",
         "fn held(p: dict<str, i64>?) -> dict<str, i64> => not_null(p)\n",
         "test dictionary {\n",
-        "    assert eval held([[\"a\": 1]]) == [[\"a\": 1]]\n",
+        "    assert eval held([{\"a\": 1}]) == [{\"a\": 1}]\n",
         "}\n",
     ));
     let blocked = emitted

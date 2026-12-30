@@ -700,6 +700,17 @@ impl<'a> Typer<'a> {
     /// inherits from is expected; or a generic parameter that the `requires`
     /// says is such a struct (GEN-7d).
     pub(super) fn admits(&self, expected: &Type, ty: &Type) -> bool {
+        // SVC-42, GEN-40: the declaration has the key's parts. A client
+        // supplies the ordinary payload, or the `result` that is its own
+        // atomic (TYPE-9), without those parts.
+        if matches!(expected, Type::Atomic(_) | Type::Result { .. })
+            && expected.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false)
+        {
+            let plain = expected.without_declared_key();
+            if plain != *expected {
+                return self.admits(&plain, ty);
+            }
+        }
         // TYPE-8, EXPR-5: boxing widens in one direction only. An any?
         // must first be read at an any place (ERR-12). A different
         // nullable can itself be the exact contained type (GEN-5k).
@@ -1556,9 +1567,9 @@ pub(super) fn hook_payload_type(ty: &Type) -> Type {
 /// and an optional `atomic<V>?` field holds `V?`.
 pub(super) fn field_value_type(ty: &Type) -> Type {
     match ty {
-        Type::Atomic(payload) => payload.as_ref().clone(),
+        Type::Atomic(payload) => payload.without_key_parts(),
         Type::Nullable(inner) => match inner.as_ref() {
-            Type::Atomic(payload) => nullable(payload.as_ref().clone()),
+            Type::Atomic(payload) => nullable(payload.without_key_parts()),
             _ => ty.clone(),
         },
         _ => ty.clone(),
@@ -2706,7 +2717,12 @@ pub(super) fn function_type(signature: &Signature, value: bool) -> FunctionType 
             .parameters
             .iter()
             .cloned()
-            .map(FunctionParameter::Declared)
+            .map(|mut parameter| {
+                // SVC-42: clients supply the payload, the declaration
+                // alone chooses the subscription's sharing key.
+                parameter.ty = parameter.ty.without_declared_key();
+                FunctionParameter::Declared(parameter)
+            })
             .collect(),
         named_pack: None,
         result: signature.result.clone(),

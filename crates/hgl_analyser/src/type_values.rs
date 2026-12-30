@@ -409,6 +409,7 @@ impl StoredTypes {
             | Type::Endpoint(element)
             | Type::Trace { cell: element, .. }
             | Type::RollingWindow { value: element, .. }
+            | Type::Keyed(element, _)
             | Type::StripNull(element)
             | Type::Expansion {
                 pattern: element, ..
