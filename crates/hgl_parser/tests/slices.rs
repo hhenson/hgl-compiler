@@ -205,6 +205,43 @@ fn what_stands_before_a_double_colon_in_brackets_decides() {
 }
 
 #[test]
+fn a_double_colon_in_the_step_qualifies_a_name() {
+    // EXPR-35, UNIT-2: no `::` of the slice's can follow its step, so there
+    // `a::b` is a name whatever `a` is, and the analyser judges the alias.
+    for (text, expected) in [
+        ("xs[::nothing::step]", ["xs", "-", "-", "nothing::step"]),
+        ("xs[a::nothing::step]", ["xs", "a", "-", "nothing::step"]),
+        ("xs[0:1:nothing::step]", ["xs", "0", "1", "nothing::step"]),
+        ("xs[0::1 + a::b * 2]", ["xs", "0", "-", "1 + a::b * 2"]),
+        (
+            "xs[::Box<nothing::T>(1)]",
+            ["xs", "-", "-", "Box<nothing::T>(1)"],
+        ),
+    ] {
+        assert_eq!(parts(text), expected, "`{text}`");
+        let outcome = accepted(Entry::Statements, text);
+        assert!(outcome.outline().contains("QualifiedName"), "`{text}`");
+    }
+    // Brackets within the step begin again.
+    assert_eq!(
+        slices(&accepted(Entry::Statements, "xs[::ys[a::b]]")),
+        [["xs", "-", "-", "ys[a::b]"], ["ys", "a", "-", "b"]]
+    );
+    // GEN-14: the step of a slice that a comparison exposes is read alike.
+    let result = accepted(Entry::Statements, "xs[a<b::c<nothing::T>(1)>(d)]");
+    let run = result
+        .tree
+        .descendants()
+        .find(|node| node.kind() == SyntaxKind::UndecidedConstructor)
+        .expect("an undecided run");
+    let fork = result.comparisons.fork(&run).expect("a fork");
+    assert_eq!(
+        format!("Fragment[ExprStmt[{}]]", outline(&fork.comparison)),
+        accepted(Entry::Statements, "xs[a < b::c<nothing::T>(1) > (d)]").outline(),
+    );
+}
+
+#[test]
 fn a_delimiter_in_the_brackets_ends_the_reading_as_a_slice() {
     // EXPR-35, condition 9: "outside any parentheses, brackets or braces
     // within them". There `a::b` is a name whatever `a` is (UNIT-2).
@@ -394,9 +431,13 @@ fn a_run_of_angles_is_a_slice_where_its_double_colon_is() {
             .ancestors()
             .find(|node| node.kind() == SyntaxKind::SliceExpr)
             .expect("enclosing slice");
+        // Written directly in a step, `q<r::s>(t)` splits nothing and stays
+        // undecided. The fork took it from a begin, where it is restricted.
         assert_eq!(
             format!("Fragment[ExprStmt[{}]]", outline(&full_slice)),
-            accepted(Entry::Statements, spaced_after_second).outline(),
+            accepted(Entry::Statements, spaced_after_second)
+                .outline()
+                .replace("UndecidedConstructor", "TypedConstructor"),
             "`{text}` after second fork"
         );
     }
@@ -729,6 +770,7 @@ fn a_slice_has_at_most_three_parts() {
         ("xs[a:b:c:d]", 9, ":"),
         ("xs[a::b:c]", 8, ":"),
         ("xs[a:b::c]", 7, "::"),
+        ("xs[0:1:a:b]", 9, ":"),
         ("xs[:::]", 6, ":"),
     ] {
         let (found, report) = rejected(text);

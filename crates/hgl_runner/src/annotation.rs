@@ -117,16 +117,12 @@ pub(crate) fn read(
 
     // TST-12: an annotation "applies to the next physical source line
     // that is not itself an annotation, so several may precede one line".
-    let annotated: Vec<usize> = found.iter().map(|(line, ..)| *line).collect();
+    let targets = target_lines(found.iter().map(|(line, ..)| *line));
     let documented = documented_comments(source, root);
     let regions = match_regions(source, root, &documented.by_span);
     let lines = source.line_count() as usize;
     let mut expectations = Vec::new();
-    for (line, category, code, at) in found {
-        let mut target = line + 1;
-        while annotated.contains(&target) {
-            target += 1;
-        }
+    for ((_, category, code, at), target) in found.into_iter().zip(targets) {
         if target >= lines {
             problems.push(Problem::at(
                 at,
@@ -151,6 +147,36 @@ pub(crate) fn read(
         });
     }
     (expectations, regions)
+}
+
+/// For each of `annotated`, the line after the block of consecutive
+/// annotation lines it is in (TST-12). `annotated` ascends: an annotation
+/// stands alone on its line.
+///
+/// Read from the last line back, so an annotation directly before another
+/// takes its target and no block is walked twice.
+fn target_lines(annotated: impl DoubleEndedIterator<Item = usize>) -> Vec<usize> {
+    let mut targets = Vec::new();
+    // The annotation line after the one being read, with its target.
+    let mut following: Option<(usize, usize)> = None;
+    for line in annotated.rev() {
+        #[cfg(test)]
+        TARGET_LOOKUPS.set(TARGET_LOOKUPS.get() + 1);
+        let target = match following {
+            Some((next, target)) if next == line + 1 => target,
+            _ => line + 1,
+        };
+        following = Some((line, target));
+        targets.push(target);
+    }
+    targets.reverse();
+    targets
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Lines [`target_lines`] looks at to find what annotations apply to.
+    static TARGET_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The 0-based line a diagnostic whose primary location starts at byte
@@ -419,6 +445,66 @@ fn classify(comment: &str) -> Comment {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Parsed;
+    use crate::{Selection, run};
+
+    /// TST-12: annotations on consecutive lines share the line after the
+    /// last of them, and a line between two blocks parts them.
+    #[test]
+    fn each_block_of_annotations_has_one_target() {
+        assert!(target_lines(std::iter::empty()).is_empty());
+        assert_eq!(
+            target_lines([1, 2, 3, 5, 8, 9].into_iter()),
+            [4, 4, 4, 6, 10, 10]
+        );
+    }
+
+    /// TST-12, TST-14: a block of annotations is resolved in work linear
+    /// in its length, also in a run whose path filter selects no case.
+    #[test]
+    fn a_block_of_annotations_is_resolved_in_linear_work() {
+        for count in [64, 128] {
+            let text = format!(
+                "module m\n{}const fn bad() -> i64 => \"text\"\n",
+                "# expect-error(type, \"type.mismatch\")\n".repeat(count)
+            );
+            let parsed = Parsed::of(&text);
+            let file = &parsed.files[0];
+            let source = parsed.sources.file(file.file);
+
+            let mut problems = Vec::new();
+            TARGET_LOOKUPS.set(0);
+            let (expectations, _) = read(source, file.file, &file.root, &mut problems);
+            assert_eq!(TARGET_LOOKUPS.get(), count);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(expectations.len(), count);
+            for (index, expectation) in expectations.iter().enumerate() {
+                // In source order: the first annotation is on line 2.
+                assert_eq!(source.line_index(expectation.at.span.start), index + 1);
+                assert_eq!(expectation.category, Category::Type);
+                assert_eq!(expectation.code, "type.mismatch");
+                // Counted from 0: line `count + 2` of the file.
+                assert_eq!(expectation.line + 1, count + 2);
+            }
+
+            let nothing = Selection {
+                source_files: Some(std::collections::HashSet::new()),
+                ..Selection::default()
+            };
+            TARGET_LOOKUPS.set(0);
+            let report = run(
+                &parsed.sources,
+                &parsed.files,
+                &parsed.front_end,
+                &nothing,
+                None,
+            );
+            assert_eq!(TARGET_LOOKUPS.get(), count);
+            assert!(report.problems.is_empty(), "{:?}", report.problems);
+            assert!(report.surviving.is_empty(), "{:?}", report.surviving);
+            assert!(report.cases.is_empty(), "{:?}", report.cases);
+        }
+    }
 
     /// The reason a comment is invalid, without the words around it.
     fn reason(comment: &str) -> String {

@@ -628,8 +628,9 @@ fn invalid(items: list<i64, 2>) -> i64 => choose(true, identity, items)
 "#,
     )]);
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].primary, "choose");
     assert_eq!(
-        checked.findings[0].code, "constraint/requires.unmet",
+        checked.findings[0].code, "operator/operator.no_candidate",
         "{}",
         checked.report
     );

@@ -37,6 +37,8 @@ pub struct Host<'a> {
     /// The executable of the tests that were built under a stem
     /// ([`NativeTest::stem`]).
     pub executable: &'a (dyn Fn(&str) -> PathBuf + Sync),
+    /// Whether the host enforces TST-17 limits passed as `NAME@MICROSECONDS`.
+    pub enforces_time_limits: bool,
     /// A variable of the executables' environment and its value, where they
     /// need one to find their libraries.
     pub libraries: Option<(&'static str, OsString)>,
@@ -358,11 +360,20 @@ fn launch_one(
     if let Some((variable, value)) = &host.libraries {
         command.env(variable, value);
     }
-    command
-        .args(recording.then_some("--record"))
-        .arg(&results)
-        .args(launch.tests.iter().map(|(_, identity, _)| identity));
-    let (finished, timed_out) = match finish(&mut command, launch.limit, stop) {
+    command.args(recording.then_some("--record")).arg(&results);
+    let host_limit = launch.limit.filter(|_| host.enforces_time_limits);
+    for (_, identity, _) in &launch.tests {
+        match host_limit {
+            Some(limit) => command.arg(format!("{identity}@{}", limit.as_micros())),
+            None => command.arg(identity),
+        };
+    }
+    // TST-17: allow the host's five-second grace period plus time to
+    // start the executable and write its result before the driver kills it.
+    let watchdog = host_limit
+        .map(|limit| limit.saturating_add(Duration::from_secs(10)))
+        .or(launch.limit);
+    let (finished, timed_out) = match finish(&mut command, watchdog, stop) {
         Ok(finished) => finished,
         Err(error) => {
             return all(format!(

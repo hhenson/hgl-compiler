@@ -21,6 +21,8 @@ and not the whole book each time.
 - A dictionary written one entry at a time with a delta,
   `delta<dict<str, i64>>(updated: ...)` ([TYPE-16][types],
   [TIME-7][temporal]).
+- A position-book change carried whole to another node as
+  `delta<dict<str, i64>>` ([TYPE-16][types]).
 - A child graph for each key with `map`, each with its own `state`
   ([MAP-1][core-mapping], [MAP-2][core-mapping], [MAP-7][core-mapping],
   [TIME-5][temporal], [TIME-6][temporal]).
@@ -128,7 +130,8 @@ That is the value a reader holds. What a reader is given each cycle is
 the change: a cell written as a delta is compared with what its cycle
 published, and one written as a value with what the result then holds
 ([TST-5][tests]). A fill changes one entry, and the others are not
-published again:
+published again. The test also passes each position-book change through
+a node whose output carries the whole delta ([TYPE-16][types]):
 
 ```hgl
 test a_fill_changes_one_entry {
@@ -140,6 +143,13 @@ test a_fill_changes_one_entry {
         delta<dict<str, i64>>(updated: {"AAPL": 100}),
         delta<dict<str, i64>>(updated: {"MSFT": 50}),
         delta<dict<str, i64>>(updated: {"AAPL": 60}),
+    ]
+    assert eval position_change(book: [
+        {"AAPL": 100},
+        delta<dict<str, i64>>(updated: {"MSFT": 50}),
+    ]) == [
+        delta<dict<str, i64>>(updated: {"AAPL": 100}),
+        delta<dict<str, i64>>(updated: {"MSFT": 50}),
     ]
 }
 ```
@@ -325,6 +335,13 @@ test each_side_of_the_market_keeps_its_own_total {
 The book has no total. Summing a dictionary's entries is
 `reduce(add_, exposures, 0.0)`, which the hgraph target does not write
 yet (hgl-compiler#370).
+
+For a feed that assigns each venue a position in a growing list of
+prices, the element type matters ([RED-2][core-mapping]). In a
+`list<f64?>`, an ordered fold can count a published null as a venue
+that declined to quote. It skips a venue whose position has no value.
+Counting gaps too, by passing a `list<f64>` to a combiner that takes
+`f64?`, needs the temporal declarations in hgl_core#871.
 
 Two sources replay the streams, one value a second apart
 ([SOURCE-1][sources], [SOURCE-2][sources]). The price feed yields

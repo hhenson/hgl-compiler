@@ -46,6 +46,9 @@ const fn digits(total: i64, item: i64) -> i64 => total * 10 + item
 fn added(items: list<i64, 3>) -> i64 => reduce(add_, items)
 fn stated(items: list<i64, 3>) -> i64 => reduce{associative: true}(plus, items)
 fn in_order(items: list<i64>) -> i64 => reduce(digits, items, 0)
+const fn digit_or_five(total: i64, item: i64?) -> i64 =>
+    total * 10 + (if item == null { 5 } else { item })
+fn held_digits(items: list<i64?>) -> i64 => reduce(digit_or_five, items, 1)
 fn of_none(items: list<i64, 0>) -> i64 => reduce(add_, items)
 fn of_none_from(items: list<i64, 0>, base: i64) -> i64 => reduce(add_, items, base)
 
@@ -53,6 +56,12 @@ test reductions {
     assert eval added(items: [[1, 2, 3]]) == [6]
     assert eval stated(items: [[1, 2, 3]]) == [6]
     assert eval in_order(items: [[1, 2, 3]]) == [123]
+    # RED-2, RED-5: a held null counts as a digit, a gap is skipped.
+    assert eval held_digits(items: [
+        delta<list<i64?>>(updated: {0: 2, 1: delta<i64?>()}),
+        delta<list<i64?>>(removed: {1,}),
+        delta<list<i64?>>(updated: {1: delta<i64?>()}),
+    ]) == [125, 12, 125]
     assert eval of_none(items: [[]]) == [_]
     assert eval of_none_from(items: [[]], base: [5, 7]) == [5, 7]
 }

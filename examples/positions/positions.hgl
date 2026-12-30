@@ -34,6 +34,11 @@ export fn exposures(fill: atomic<Fill>, prices: dict<str, f64>) -> dict<str, f64
 /** The instruments filled. */
 export fn instruments(fill: atomic<Fill>) -> set<str> => keys(positions(fill))
 
+/** Each change to the position book, carried whole to a downstream consumer. */
+fn position_change(book: dict<str, i64>) -> delta<dict<str, i64>> {
+    when modified(book) { return delta_value(book) }
+}
+
 /** Each of `fills` in turn, `every` apart. */
 export fn fill_feed(const fills: list<Fill>, const every: duration = 1s) -> atomic<Fill> {
     for fill in fills {
@@ -76,6 +81,13 @@ test a_fill_changes_one_entry {
         delta<dict<str, i64>>(updated: {"AAPL": 100}),
         delta<dict<str, i64>>(updated: {"MSFT": 50}),
         delta<dict<str, i64>>(updated: {"AAPL": 60}),
+    ]
+    assert eval position_change(book: [
+        {"AAPL": 100},
+        delta<dict<str, i64>>(updated: {"MSFT": 50}),
+    ]) == [
+        delta<dict<str, i64>>(updated: {"AAPL": 100}),
+        delta<dict<str, i64>>(updated: {"MSFT": 50}),
     ]
 }
 

@@ -1,5 +1,5 @@
 module demo.wake_guard
-# eval-run: compiler, 119 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089, #2899)
+# eval-run: compiler, 124 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089, #2852, #2899)
 
 # TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
 # loss or a due timer. hgraph also evaluates it for a list with no value given
@@ -621,5 +621,49 @@ test fixed_empty_lost { assert eval empties(xs: [[[]], delta<list<list<i64, 0>>>
 test fixed_empty_loss_checked {
     assert raises("list.closed") {
         let trace = eval checked_empties(xs: [[[]], delta<list<list<i64, 0>>>(removed: {0,})], permit: [1, 0])
+    }
+}
+
+# TIME-3, END-5: a `modified` selector alone does not say what woke the node.
+# An input it names can publish while passive, and a conjunct before it can fail.
+fn once(a: i64, xs: list<i64>) -> bool {
+    when modified(a, xs) && valid([]) {
+        passivate(a)
+        return true
+    }
+}
+test a_passive_tick_beside_a_resize_is_no_wake {
+    assert eval once(a: [1, 2, _], xs: [_, delta<list<i64>>(size_modified: 2), [3]]) == [true, _, true]
+}
+fn once_within(a: i64, xs: list<i64>) -> bool {
+    when modified(a, xs) && valid([]) {
+        return (fn() {
+            passivate(a)
+            return true
+        })()
+    }
+}
+test a_tick_passivated_in_a_function_is_no_wake {
+    assert eval once_within(a: [1, 2, _], xs: [_, delta<list<i64>>(size_modified: 2), [3]]) == [true, _, true]
+}
+fn published(a: i64, xs: list<i64>) -> tuple<bool, bool> {
+    when modified(a, xs) && valid([]) {
+        passivate(a)
+        return (modified(a), modified(xs))
+    }
+}
+test a_passive_tick_is_seen_beside_a_wake {
+    assert eval published(a: [1, 2, 3], xs: [_, delta<list<i64>>(size_modified: 2), [3]])
+        == [(true, false), _, (true, true)]
+}
+fn shared(xs: list<i64>, n: i64) -> bool {
+    when valid(n) && 12 // n > 0 && modified(xs) { return true }
+}
+test a_conjunct_before_the_selector_is_not_reached {
+    assert eval shared(xs: [_, delta<list<i64>>(size_modified: 2), [3]], n: [0, _, 1]) == [_, _, true]
+}
+test a_loss_reaches_a_conjunct_before_the_selector {
+    assert raises("numeric.division_by_zero") {
+        let trace = eval shared(xs: [[1], delta<list<i64>>(removed: {0,})], n: [1, 0])
     }
 }

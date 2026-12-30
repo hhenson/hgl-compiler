@@ -1095,6 +1095,9 @@ on an enclosing generic parameter or requirement await GEN-7 reporting.
 This includes bare callbacks whose FN-17 template depends on that parameter.
 Where selection stops early, a separate reader checks remaining candidates
 for payload and literal fits without spending the caller's reread allowance.
+A generic default is read privately with its declared type. An operator that
+takes no candidate there reads its operands again in the places that type gives
+them, so a closed part keeps its request while an open one awaits its instance.
 The results mark truncates observations on rollback. A pure cached reading
 and a retained dependent callback replay their observations with their
 typed expressions. FMT-5 conversions and OPS-12 comparison defaults carry
