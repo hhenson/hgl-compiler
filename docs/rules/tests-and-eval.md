@@ -140,6 +140,10 @@ hgraph: partial
 - A written dense or timed expectation for a function returning a dictionary,
   list or set delta holds the delta itself in each publication cell (TYPE-16,
   #4386). A dense `_` remains a gap.
+- For a result of type `delta<V?>` or `delta<atomic<S?>>`, an expected
+  `null` cell holds a published delta with an empty payload. A dense `_`
+  matches silence. Payload cells that require conversion to the result
+  delta remain unsupported (TST-6, TYPE-16, #4442).
 
 ## TST-6
 

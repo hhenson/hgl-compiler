@@ -110,7 +110,7 @@ struct Report {
 }
 
 fn report_origin(pair: tuple<Report, i64>) -> str {
-    when all_valid(pair) { return origin(pair[0].failure) }
+    when valid(pair[0].failure) { return origin(pair[0].failure) }
 }
 
 fn report_origins(const first: error, const second: error) -> tuple<str, str> {
