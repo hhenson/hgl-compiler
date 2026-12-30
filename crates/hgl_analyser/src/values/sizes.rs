@@ -1050,10 +1050,9 @@ fn fault_in(
                 if let Type::RollingWindow {
                     maximum, minimum, ..
                 } = &holder
+                    && let Some(problem) = window_problem((maximum, minimum.as_ref()), named)
                 {
-                    if let Some(problem) = window_problem((maximum, minimum.as_ref()), named) {
-                        return Some(fault(holder, problem));
-                    }
+                    return Some(fault(holder, problem));
                 }
             }
         }
