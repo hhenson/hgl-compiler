@@ -696,6 +696,31 @@ fn boxing_cannot_change_a_collection_or_type_a_bare_null() {
     );
 }
 
+/// TYPE-3, TYPE-8, GEN-13: braces can box entries in a default, but a
+/// named collection keeps the types of its members, keys and values.
+#[test]
+fn named_collection_defaults_keep_their_entry_types() {
+    expect(
+        concat!(
+            "const NUMBERS: set<i64> = {1,}\n",
+            "const INDEX: dict<i64, i64> = {1: 2}\n",
+            "const MISSING: dict<str, any?> = {\"a\": null}\n",
+            "const fn members<const S: set<any> = NUMBERS>() -> i64 => 1\n",
+            "const fn keys<const D: dict<any, i64> = INDEX>() -> i64 => 1\n",
+            "const fn values<const D: dict<str, any> = MISSING>() -> i64 => 1\n",
+        ),
+        &["5 type.mismatch", "6 type.mismatch", "7 type.mismatch"],
+    );
+    expect(
+        concat!(
+            "const fn members<const S: set<any> = {1,}>() -> i64 => 1\n",
+            "const fn keys<const D: dict<any, i64> = {1: 2}>() -> i64 => 1\n",
+            "const fn values<const D: dict<str, any> = {\"a\": 2}>() -> i64 => 1\n",
+        ),
+        &[],
+    );
+}
+
 /// TYPE-14, EXPR-6: the two generic calls may both be absent. Their payload
 /// types cannot settle the comparison before the calls run.
 #[test]

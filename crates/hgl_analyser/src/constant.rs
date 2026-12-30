@@ -1070,14 +1070,14 @@ fn fits_part(ty: &Type, expected: &Type) -> bool {
         }
         // A set's and a dictionary's types can name a parameter the call
         // has yet to give a type: `dict<str, T>` (GEN-13a).
-        (Type::Set(left), Type::Set(right)) => fits(left, right),
+        (Type::Set(left), Type::Set(right)) => fits_part(left, right),
         (
             Type::Dict { key, value },
             Type::Dict {
                 key: other_key,
                 value: other_value,
             },
-        ) => fits(key, other_key) && fits(value, other_value),
+        ) => fits_part(key, other_key) && fits_part(value, other_value),
         (Type::Tuple(left), Type::Tuple(right)) => {
             left.len() == right.len()
                 && left
