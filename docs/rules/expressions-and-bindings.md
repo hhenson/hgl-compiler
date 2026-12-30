@@ -154,15 +154,16 @@ analyser: partial
 lowering: partial
 
 - Hook values keep `Not`, `And` and `Or` with their conditional operands (#3556).
-- Declines a composed Boolean guard followed by an independent read of the same nullable connection, including chains grouped with the same connective (ERR-12, `LIFT_GUARD`, #4317). A temporal `if` supplies separate branches.
-- Left: that composed guard (#4317).
+- A composed null test that guards a later read of the same nullable connection uses temporal selection. The selected arm supplies the remaining operands or the connective's short-circuit value, including in chains grouped with the same connective (ERR-12, CTRL-2, CTRL-13, #4317).
+- Left: guarding reads in the statements of a Boolean operand's block and carrying null-test facts across mixed connectives.
 
 hgraph: partial
 
 - Value code and hooks use short-circuit Boolean expressions in operand order, including
   guarding a payload read.
-- A Boolean call over connections wires every connected operand as an input (FN-6, FN-11).
-- Left: the forms the `lowering` entry reports.
+- A guarded Boolean chain runs the nullable read in its selected child graph. Tested in `demo.nullable_payloads` (ERR-12, CTRL-2, #4317).
+- Other Boolean calls over connections wire every connected operand as an input (FN-6, FN-11).
+- Left: the block and mixed-connective guards listed under lowering.
 
 hgl-rust: partial
 
@@ -270,7 +271,7 @@ analyser: partial
 - Brackets given to a function's parameter or a struct's field of `set<T>` or `dict<K, V>`, at any depth of its type, are that set or dictionary, and their entries say what `T`, `K` and `V` are (GEN-2, #1317, #1318). Empty brackets, `{:}` and `{,}` leave nested collection types to nonempty entries or branches beside them, in either order (#3080, #4068). Brackets with no entries reject there too where the call is an operand, as in `in_list([]) == 1` (#729). In a generic graph brackets with an entry that settles late are read so in the instance (GEN-7, #2641). Left: an operator's candidate (#1316). Tests: `generic_arguments`, `late_arguments`.
 - Bracketed colon entries in an ordinary list abbreviate ordered tuples, including repeated first elements. A dictionary context reads each key and value as its declared type.
 - Braces give a set or dictionary its kind. Their contents and the surrounding type determine the member, key and value types. An empty set or dictionary requires these types from its context.
-- A generic call reports an invalid collection key once, including when a nested brace literal already reported the same fault in its argument. A braced dictionary in an incompatible pack position reports the type mismatch (ERR-9, GEN-7).
+- A generic call reports an invalid collection key once, including when a nested brace literal already reported the same fault in its argument. Unary and binary operators wait for graph entries that determine a braced collection's type. Deferred calls and constructors identify the argument with the faulty key. Each report covers one matching literal, even when two literals in a tuple have the same key error. A braced dictionary in an incompatible pack position reports the type mismatch (ERR-9, GEN-7).
 - A keyed brace can construct a known concrete struct with bare field names, with the same field defaults, validation and written evaluation order as a named construction. A dictionary evaluates bare keys as expressions.
 - A named function's empty sequence argument takes the parameter type when another argument supplies the missing type in a graph instance (GEN-2, GEN-7).
 - An inline operator argument uses a list reading before an admitted set reading (GEN-5). The public parameter can supply a set directly, including through a written type argument.

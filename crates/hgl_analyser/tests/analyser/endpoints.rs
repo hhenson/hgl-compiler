@@ -563,7 +563,9 @@ native const fn inspect<...As, ...Ks>(
 ) -> i64
     requires each k in arg_keys(As) { As[k] == i64 }
           && each k in arg_keys(Ks) { Ks[k] == str }
-fn pass<...As, ...Ks>(args: ...As, kwargs: ...{Ks}) -> i64 {
+fn pass<...As, ...Ks>(args: ...As, kwargs: ...{Ks}) -> i64
+    requires each k in arg_keys(As) { As[k] == i64 }
+          && each k in arg_keys(Ks) { Ks[k] == str } {
     when valid([]) { return inspect("quote", ...args, ...kwargs) }
 }
 fn both(a: i64, b: str) -> i64 {
@@ -577,6 +579,19 @@ fn empty(a: i64) -> i64 => pass()
     let wrong = module(&source.replace("bid: b", "bid: a"));
     assert_eq!(wrong.findings.len(), 1, "{}", wrong.report);
     assert_eq!(wrong.findings[0].code, "constraint/requires.unmet");
+    // GEN-7c: `pass` states what `inspect` requires of each pack (#2367).
+    let stated = "requires each k in arg_keys(As) { As[k] == i64 }
+          && each k in arg_keys(Ks) { Ks[k] == str } {";
+    for partly in [
+        "{",
+        "requires each k in arg_keys(As) { As[k] == i64 } {",
+        "requires each k in arg_keys(Ks) { Ks[k] == str } {",
+    ] {
+        let source = source.replace(stated, partly);
+        let unstated = module(&source);
+        assert_eq!(unstated.findings.len(), 1, "{source}: {}", unstated.report);
+        assert_eq!(unstated.findings[0].code, "constraint/requires.unmet");
+    }
 }
 
 #[test]

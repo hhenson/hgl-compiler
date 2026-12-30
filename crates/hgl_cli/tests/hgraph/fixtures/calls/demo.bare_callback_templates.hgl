@@ -163,7 +163,7 @@ test partial_callback_results {
 
 # GEN-3. Positive equalities determine compound result parts and the membership’s key type.
 test positive_callback_equalities {
-    assert eval dictionary_kept_whole(d: [["a": 3]]) == [3]
+    assert eval dictionary_kept_whole(d: [{"a": 3}]) == [3]
     assert eval compound_tuple_result(v: [("ok", 7)]) == [7]
     assert eval compound_list_result(xs: [[4, 5]]) == [4]
 }

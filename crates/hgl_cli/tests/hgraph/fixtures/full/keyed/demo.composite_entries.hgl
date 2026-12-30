@@ -15,19 +15,19 @@ fn quotes(step: i64) -> dict<str, Quote> {
     inject out
     when {
         # Whole.
-        if step == 0 { out = ["a": Quote(bid: 1, size: 2)] }
+        if step == 0 { out = {"a": Quote(bid: 1, size: 2)} }
         # One field of one entry.
-        if step == 1 { out = delta<dict<str, Quote>>(updated: ["a": delta<Quote>(size: 5)]) }
+        if step == 1 { out = delta<dict<str, Quote>>(updated: {"a": delta<Quote>(size: 5)}) }
         # A new entry, given in part.
-        if step == 2 { out = delta<dict<str, Quote>>(updated: ["b": delta<Quote>(bid: 7)]) }
+        if step == 2 { out = delta<dict<str, Quote>>(updated: {"b": delta<Quote>(bid: 7)}) }
         # Removed and given again in one evaluation: a new entry (TIME-7).
         if step == 3 {
-            out = delta<dict<str, Quote>>(removed: ["a"])
-            out = delta<dict<str, Quote>>(updated: ["a": delta<Quote>(bid: 9)])
+            out = delta<dict<str, Quote>>(removed: {"a",})
+            out = delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 9)})
         }
         # Whole: `b` goes, and the same value again ticks.
-        if step == 4 { out = ["a": Quote(bid: 9, size: 9)] }
-        if step == 5 { out = delta<dict<str, Quote>>(removed: ["zzz"]) }
+        if step == 4 { out = {"a": Quote(bid: 9, size: 9)} }
+        if step == 5 { out = delta<dict<str, Quote>>(removed: {"zzz",}) }
         if step == 6 { out = {:} }
     }
 }
@@ -93,13 +93,13 @@ fn child(step: i64) -> i64 => quotes(step)["a"].size
 test struct_child { assert eval child(step: [0, 2, 1]) == [2, _, 5] }
 const fn worth(quote: Quote) -> i64 => quote.bid * quote.size
 fn worths(step: i64) -> dict<str, i64> => map(worth, quotes(step))
-test struct_mapped { assert eval worths(step: [0, 1]) == [["a": 2], ["a": 5]] }
+test struct_mapped { assert eval worths(step: [0, 1]) == [{"a": 2}, {"a": 5}] }
 fn as_is(book: dict<str, Quote>) -> dict<str, Quote> => book
 test struct_traced {
-    assert eval as_is(book: [["a": Quote(bid: 1, size: 2)], delta<dict<str, Quote>>(updated: ["a": delta<Quote>(size: 4)])]) ==
-        [["a": Quote(bid: 1, size: 2)], delta<dict<str, Quote>>(updated: ["a": delta<Quote>(size: 4)])]
+    assert eval as_is(book: [{"a": Quote(bid: 1, size: 2)}, delta<dict<str, Quote>>(updated: {"a": delta<Quote>(size: 4)})]) ==
+        [{"a": Quote(bid: 1, size: 2)}, delta<dict<str, Quote>>(updated: {"a": delta<Quote>(size: 4)})]
 }
-fn constant_book() -> dict<str, Quote> => ["a": Quote(bid: 3, size: 4)]
+fn constant_book() -> dict<str, Quote> => {"a": Quote(bid: 3, size: 4)}
 fn from_constant() -> i64 => total(constant_book())
 test struct_constant { assert eval from_constant() == [12] }
 
@@ -108,21 +108,21 @@ test struct_constant { assert eval from_constant() == [12] }
 fn rows(step: i64) -> dict<str, list<i64>> {
     inject out
     when {
-        if step == 0 { out = ["a": [1, 2, 3]] }
+        if step == 0 { out = {"a": [1, 2, 3]} }
         # A position, and one past the end, which extends the list.
-        if step == 1 { out = delta<dict<str, list<i64>>>(updated: ["a": delta<list<i64>>(updated: [1: 20, 3: 40])]) }
+        if step == 1 { out = delta<dict<str, list<i64>>>(updated: {"a": delta<list<i64>>(updated: {1: 20, 3: 40})}) }
         # Smaller by two (TYPE-16).
-        if step == 2 { out = delta<dict<str, list<i64>>>(updated: ["a": delta<list<i64>>(size_modified: -2)]) }
-        if step == 3 { out = delta<dict<str, list<i64>>>(updated: ["a": delta<list<i64>>(size_modified: 1)]) }
+        if step == 2 { out = delta<dict<str, list<i64>>>(updated: {"a": delta<list<i64>>(size_modified: -2)}) }
+        if step == 3 { out = delta<dict<str, list<i64>>>(updated: {"a": delta<list<i64>>(size_modified: 1)}) }
         # A new entry, given in part: the positions before it hold nothing.
-        if step == 4 { out = delta<dict<str, list<i64>>>(updated: ["b": delta<list<i64>>(updated: [1: 5])]) }
+        if step == 4 { out = delta<dict<str, list<i64>>>(updated: {"b": delta<list<i64>>(updated: {1: 5})}) }
         if step == 5 {
-            out = delta<dict<str, list<i64>>>(removed: ["a"])
-            out = delta<dict<str, list<i64>>>(updated: ["a": delta<list<i64>>(updated: [0: 9])])
+            out = delta<dict<str, list<i64>>>(removed: {"a",})
+            out = delta<dict<str, list<i64>>>(updated: {"a": delta<list<i64>>(updated: {0: 9})})
         }
-        if step == 6 { out = ["a": [7]] }
-        if step == 7 { out = ["a": []] }
-        if step == 8 { out = delta<dict<str, list<i64>>>(updated: ["a": delta<list<i64>>(updated: [step - 9: 5])]) }
+        if step == 6 { out = {"a": [7]} }
+        if step == 7 { out = {"a": []} }
+        if step == 8 { out = delta<dict<str, list<i64>>>(updated: {"a": delta<list<i64>>(updated: {step - 9: 5})}) }
     }
 }
 # A dictionary promises no order (CTRL-12).
@@ -181,8 +181,8 @@ fn graph_position(step: i64) -> i64 => rows(step)["a"][1]
 test list_graph_position { assert eval graph_position(step: [0, 1]) == [2, 20] }
 fn rows_as_is(rows: dict<str, list<i64>>) -> dict<str, list<i64>> => rows
 test list_traced {
-    assert eval rows_as_is(rows: [["a": [1, 2]], ["a": [1]], ["b": []]]) ==
-        [["a": [1, 2]], delta<dict<str, list<i64>>>(updated: ["a": delta<list<i64>>(updated: [0: 1], removed: [1], size_modified: 1)]), ["b": []]]
+    assert eval rows_as_is(rows: [{"a": [1, 2]}, {"a": [1]}, {"b": []}]) ==
+        [{"a": [1, 2]}, delta<dict<str, list<i64>>>(updated: {"a": delta<list<i64>>(updated: {0: 1}, removed: {1,}, size_modified: 1)}), {"b": []}]
 }
 
 # eval-run: compiler, 27 tests: Hgraph keyed writes of a struct or a list entry through its own form's publisher, not hgraph's delta of the dictionary, and views of an entry's parts #2708

@@ -873,12 +873,12 @@ fn the_name_of_a_built_in_type_is_reserved() {
     // `delta` begins a delta constructor in an expression, and takes
     // one type.
     assert_eq!(
-        statements("delta<set<i64>>(added: [1])"),
+        statements("delta<set<i64>>(added: {1,})"),
         "ExprStmt[DeltaConstructor[\"delta\" GenericArgs[\"<\" SetType[\"set\" \"<\" ScalarType[\"i64\"] \">\"] \">\"] \
-         ArgList[\"(\" Arg[\"added\" \":\" SequenceExpr[\"[\" Literal[\"1\"] \"]\"]] \")\"]]]"
+         ArgList[\"(\" Arg[\"added\" \":\" SetExpr[\"{\" Literal[\"1\"] \",\" \"}\"]] \")\"]]]"
     );
     assert_eq!(
-        rejected(Entry::Statements, "delta<i64, f64>(added: [1])"),
+        rejected(Entry::Statements, "delta<i64, f64>(added: {1,})"),
         ["- 1:10: expected `>`, found `,`"]
     );
 }
@@ -4451,5 +4451,38 @@ fn broken_angle_types_leave_outer_closers_and_parameters() {
             Entry::Declarations,
             &format!("fn f(x: {complete}, y: i64) {{}}"),
         );
+    }
+}
+
+/// TYPE-25.9, GEN-2b, GEN-40, SVC-42. A key can occupy a nested value position.
+#[test]
+fn key_parts_follow_only_key_positions_and_generic_arguments() {
+    let tree =
+        declarations("fn prices(x: dict<tuple<str, Bond? with key {type, .what.id,}>, i64>) {}");
+    assert!(tree.contains("KeyedType[NullableType[NamedType"));
+    declarations("fn f(x: set<list<result<dict<i64, Bond with key {.type}>, error>>>) {}");
+    declarations("subscribe prices(key: atomic<Bond> with key {.id}) -> i64");
+    declarations("mesh price(key: atomic<Bond> with key {type, .id}) -> result<f64, error>");
+    // GEN-40: a candidate, a dispatch and a mesh's option do not take the parts.
+    for head in [
+        "impl fn price(key: atomic<Bond> with key {.id})",
+        "dispatch price(key: atomic<Bond> with key {.id})",
+        "mesh price{by: Bond with key {.id}}(key: str)",
+    ] {
+        rejected(
+            Entry::Declarations,
+            &format!("{head} -> result<f64, error>"),
+        );
+    }
+    statements("let listed = members<Bond with key {.id}>(held)");
+    for ty in [
+        "Bond with key {.id}",
+        "list<tuple<str, Bond with key {.id}>>",
+        "dict<i64, Bond with key {.id}>",
+        "set<Bond with key {}>",
+        "set<Bond with key {id}>",
+        "set<Bond with key {.what.}>",
+    ] {
+        rejected(Entry::Declarations, &format!("fn f(x: {ty}) {{}}"));
     }
 }

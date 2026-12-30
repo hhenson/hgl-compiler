@@ -1,0 +1,686 @@
+//! What a callee requires of a call that gives a pack on (GEN-7c). The call
+//! waits for the pack's entries (FN-19): which parameter each is bound to,
+//! and whether it fits. What the callee's `requires` asks does not wait: the
+//! body states enough where it is declared, or the call rejects there.
+//!
+//! [`crate::values::calls`] asks this for each call it leaves to the instances.
+
+use crate::Module;
+use crate::body::terms::Predicate;
+use crate::body::{Site, TokenSite};
+use crate::declared::names_parameter;
+use crate::hir::{Expr, PackKey, TypePackArgument};
+use crate::laws::Law;
+use crate::program::Role;
+use crate::types::{
+    Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, Pack, Signature, Type,
+};
+use crate::values::dependent_packs::{
+    WrittenEntries, dependent_slot, given_generic, names_pack, pack_and_callback,
+};
+use crate::values::fit::whole;
+use crate::values::inference::{mentions, unsaid};
+use crate::values::law_calls::{unstated_note, verdicts};
+use crate::values::operands::{DeclarationOperands, SourceOperands, generic_default};
+use crate::values::pack_entries::spread_operands;
+use crate::values::quantifiers::positive_anys;
+use crate::values::requirements::{LawAnswer, conjoined_terms, only_names, without_empty};
+use crate::values::shared_packs::waiting_for_part;
+use crate::values::slots::Takes;
+use crate::values::unification::{infer, infer_from_place, type_pack};
+use crate::values::{SourceUse, Typer};
+use hgl_diagnostics::Location;
+use std::collections::HashSet;
+
+/// What the call says of the callee before the pack's entries are known.
+pub(super) struct Pending {
+    pub(super) generics: Vec<Argument>,
+    pub(super) type_packs: Vec<TypePackArgument>,
+    /// The generic parameters of the callee it leaves unsaid.
+    pub(super) open: Vec<Location>,
+    /// Which it leaves to a default that asks a law of the body's own function,
+    /// which the body does not state, by position.
+    unstated: Vec<usize>,
+    /// What is found of each generic parameter, and what is left for it.
+    pub(super) found: Vec<Option<Argument>>,
+    pub(super) unwritten: Unwritten,
+}
+
+/// What a call leaves out of the callee's generic parameters (GEN-2d).
+pub(super) struct Unwritten {
+    /// The default of each that nothing else can say.
+    pub(super) defaults: Vec<Option<Constant>>,
+    /// Those that an entry, an argument or the place may still say.
+    pub(super) awaited: HashSet<Location>,
+    /// Those that only a witness among the entries can bind (GEN-10b).
+    pub(super) witnessed: Vec<usize>,
+}
+
+/// The call whose `requires` is judged, and what is known of the laws it asks.
+pub(super) struct Asked<'q> {
+    pub(super) at: Location,
+    pub(super) callee: (usize, usize),
+    pub(super) signature: &'q Signature,
+    pub(super) condition: &'q SourceUse,
+    pub(super) laws: Vec<LawAnswer>,
+    /// Those of a function that the call does not settle, the instance's.
+    pub(super) unread: Vec<Site>,
+}
+
+/// The arguments that `found` gives, with an unknown one for each generic
+/// parameter it has none for, and those parameters. A pack is said by `packs`.
+pub(super) fn said(
+    signature: &Signature,
+    found: &[Option<Argument>],
+    packs: &[TypePackArgument],
+) -> (Vec<Argument>, Vec<Location>) {
+    let mut open = Vec::new();
+    let arguments = (signature.generics.iter().zip(found).enumerate())
+        .map(|(slot, (generic, found))| {
+            let said = match found {
+                _ if matches!(generic.kind, GenericKind::Pack { .. }) => {
+                    packs.iter().any(|pack| pack.parameter == slot)
+                }
+                Some(Argument::Type(ty)) => whole(ty),
+                Some(Argument::Constant(constant)) => {
+                    !crate::constant::contains_unknown(&constant.value)
+                }
+                Some(Argument::NoResult) => true,
+                None => false,
+            };
+            if !said {
+                open.push(generic.at);
+            }
+            found.clone().unwrap_or_else(|| match generic.kind {
+                GenericKind::Value(_) => Argument::Constant(unsaid()),
+                _ => Argument::Type(Type::Unknown),
+            })
+        })
+        .collect();
+    (arguments, open)
+}
+
+/// One pack of the body, given on whole.
+struct GivenOn {
+    kind: Pack,
+    /// The type pack its entries' types are, with its name.
+    types: Option<(Location, String)>,
+}
+
+/// What a call writes for one parameter of its callee.
+enum WrittenInput {
+    /// The body's own function parameter, whose laws the body states or not.
+    Own(usize),
+    /// Another value, as the call reads it.
+    Value(Box<Expr>),
+}
+
+/// The callee's pack at `slot` that has the entries `written`, each with its name
+/// where it has one, and then those of the body's packs `sources`. `named` is
+/// whether the keys of those are names, which they keep (GEN-17a).
+fn given_pack(
+    slot: usize,
+    written: Vec<(Option<PackKey>, Type)>,
+    sources: Vec<(Location, String)>,
+    named: bool,
+) -> TypePackArgument {
+    let tuple_sources: Vec<_> = sources.iter().map(|(at, _)| *at).collect();
+    let markers = (sources.into_iter()).map(|(at, name)| (None, Type::Parameter { name, at }));
+    let entries = (written.into_iter().chain(markers).enumerate())
+        .map(|(index, (key, ty))| (key.unwrap_or(PackKey::Position(index)), ty))
+        .collect();
+    let mut pack = TypePackArgument::keyed(slot, entries);
+    pack.forwarded_from = tuple_sources.first().copied();
+    pack.keys_forwarded = named && tuple_sources.len() == 1;
+    pack.tuple_sources = tuple_sources;
+    pack
+}
+
+impl Typer<'_> {
+    /// GEN-7c, GEN-18b, FN-19b: the `requires` of `callee`, named `name`, at a
+    /// call whose arguments `list` give a pack of the body on, and the laws its
+    /// defaults ask.
+    pub(in crate::values) fn pending_call_requires(
+        &mut self,
+        name: &TokenSite,
+        callee: (usize, usize),
+        list: &SourceUse,
+        (given, expected): (Option<&CallArguments>, Option<&Type>),
+    ) {
+        let program = self.env.program;
+        let unit = &program.modules[callee.0];
+        let Detail::Callable(signature) = &unit.details[callee.1] else {
+            return;
+        };
+        let declared = &unit.declarations[callee.1];
+        let condition = declared.requirement(program);
+        let default = |index: usize| {
+            let generic = &signature.generics[index];
+            Some((generic, generic_default(program, declared, generic)?))
+        };
+        if condition.is_none() && (0..signature.generics.len()).all(|one| default(one).is_none()) {
+            return;
+        }
+        let at = list.at();
+        let entries = self.written_entries(unit, signature, list);
+        let inputs: Vec<_> = (entries.inputs.iter())
+            .map(|value| self.written_input(value.as_ref()?))
+            .collect();
+        let call = self.pending_arguments(
+            (callee, signature),
+            list,
+            (&entries, &inputs),
+            (given, expected),
+        );
+        // GEN-18b, condition 5: no entry gives such a law a value.
+        if !call.unstated.is_empty() {
+            let left: Vec<_> = call
+                .unstated
+                .iter()
+                .filter_map(|&one| default(one))
+                .collect();
+            let names: Vec<_> = left
+                .iter()
+                .map(|(generic, _)| generic.name.as_str())
+                .collect();
+            let notes = left
+                .iter()
+                .map(|(generic, law)| unstated_note(&generic.name, law));
+            self.report_unresolved(name, &names, notes.collect());
+            return;
+        }
+        let Some(condition) = condition else {
+            return;
+        };
+        let laws = verdicts(&condition, &|node| {
+            self.law_answer(callee, signature, node, &|typer, slot, law| {
+                typer.pending_law(law, inputs[slot].as_ref())
+            })
+        });
+        // A law of a function that the call does not settle here is the
+        // instance's to read.
+        let unread: Vec<_> = verdicts(&condition, &|node| {
+            self.law_answer(callee, signature, node, &|_, slot, _| {
+                Some(matches!(inputs[slot], Some(WrittenInput::Own(_))))
+            })
+        })
+        .into_iter()
+        .zip(&laws)
+        .filter(|((_, own), (_, answer))| *own == Some(false) && answer.is_none())
+        .map(|((site, _), _)| site)
+        .collect();
+        let asked = Asked {
+            at,
+            callee,
+            signature,
+            condition: &condition,
+            laws,
+            unread,
+        };
+        if call.unwritten.witnessed.is_empty() {
+            self.judge_pending(&asked, (&call.generics, &call.type_packs, &call.open), &[]);
+        } else {
+            self.judge_witnessed(&asked, &call);
+        }
+    }
+
+    /// GEN-7c: judges each conjunct by what it names. One of a parameter in
+    /// `open`, which only an entry can say, is the instance's. One of a parameter
+    /// in `searched`, some of `open`, is not judged yet.
+    pub(super) fn judge_pending(
+        &mut self,
+        asked: &Asked<'_>,
+        (generics, packs, open): (&[Argument], &[TypePackArgument], &[Location]),
+        searched: &[Location],
+    ) {
+        let program = self.env.program;
+        let (at, callee) = (asked.at, asked.callee);
+        let mut left = Vec::new();
+        conjoined_terms(
+            asked.condition,
+            &|term| term.predicate() != Some(Predicate::And),
+            &mut left,
+        );
+        left.retain(|part| {
+            (part.generic_reads(program)).any(|at| open.contains(&at))
+                || part
+                    .operations()
+                    .any(|node| asked.unread.contains(&node.site()))
+        });
+        // GEN-10a: an `any` has no witness in an empty pack, whatever it binds.
+        let empty = |at| self.given_pack(at).fewest == 0;
+        let emptied: Vec<_> = (packs.iter())
+            .map(|pack| without_empty(pack, &empty).unwrap_or_else(|| pack.clone()))
+            .collect();
+        for part in &left {
+            if (part.generic_reads(program)).any(|at| searched.contains(&at)) {
+                continue;
+            }
+            // GEN-3: what is false whatever the entries are.
+            if self.condition_refuses(callee, (generics, packs), &asked.laws, part) {
+                self.reject_unmet(at, callee, (generics, packs), asked.condition);
+                return;
+            }
+            let laws = (&asked.laws[..], &[][..]);
+            if self.condition_part_holds(callee, (generics, &emptied), laws, part) == Some(false) {
+                let why = "a pack that this call gives on may have no entry";
+                self.reject_untold(at, callee, (generics, packs), (asked.condition, why));
+                return;
+            }
+        }
+        let laws: Vec<_> = (asked.laws.iter().copied())
+            .filter(|(site, _)| !asked.unread.contains(site))
+            .collect();
+        self.leaving_to_instance(left.iter().map(SourceUse::site).collect(), |typer| {
+            typer.pack_requires_met_with_laws(at, callee, generics, packs, &laws);
+        });
+    }
+
+    /// What `value`, written for a parameter, is. Nothing it reports is kept:
+    /// the call has read its arguments already.
+    fn written_input(&mut self, value: &SourceUse) -> Option<WrittenInput> {
+        if let Some(local) = self.source_local(&value.ungrouped())
+            && matches!(self.flow.locals()[local].ty, Type::Function(_))
+            && (self.env.signature.parameters.get(local))
+                .is_some_and(|parameter| parameter.at == self.flow.locals()[local].at)
+        {
+            return Some(WrittenInput::Own(local));
+        }
+        let mark = self.mark();
+        let read = self.read_source(value, None);
+        self.take_back(mark, false);
+        Some(WrittenInput::Value(Box::new(read)))
+    }
+
+    /// GEN-18b: what is known of `law` of the function `input`.
+    fn pending_law(&self, law: Law, input: Option<&WrittenInput>) -> Option<bool> {
+        match input? {
+            WrittenInput::Own(parameter) => self.stated_law(law, *parameter),
+            WrittenInput::Value(value) => self.law_value(law, value),
+        }
+    }
+
+    /// GEN-2: what the call says of each generic parameter: what it writes
+    /// after the name, the place of its result, its written arguments, then
+    /// the packs it gives on.
+    fn pending_arguments(
+        &mut self,
+        (callee, signature): ((usize, usize), &Signature),
+        list: &SourceUse,
+        (entries, inputs): (&WrittenEntries, &[Option<WrittenInput>]),
+        (given, expected): (Option<&CallArguments>, Option<&Type>),
+    ) -> Pending {
+        let generics = &signature.generics;
+        let is_pack = |slot: usize| matches!(generics[slot].kind, GenericKind::Pack { .. });
+        let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
+        let explicit = given.into_iter().flat_map(|given| &given.arguments);
+        for (slot, (_, argument)) in explicit.enumerate() {
+            if slot >= generics.len() || is_pack(slot) {
+                break;
+            }
+            found[slot] = Some(argument.clone());
+        }
+        let unit = &self.env.program.modules[callee.0];
+        let braces_only = pack_and_callback(unit, signature).is_some();
+        for (brace, name, value) in self.call_entries(list) {
+            let slot = name.as_ref().and_then(|name| {
+                given_generic(signature, (brace, name.text.as_ref()), braces_only)
+            });
+            let Some(slot) = slot else { continue };
+            let expected = match &generics[slot].kind {
+                GenericKind::Value(ty) if !names_parameter(ty) => Some(ty),
+                _ => None,
+            };
+            if let Ok(constant) = self.source_constant(&value, expected) {
+                found[slot] = Some(Argument::Constant(Constant {
+                    text: value.ungrouped().text().to_string(),
+                    value: constant,
+                }));
+            }
+        }
+        if let Some((result, expected)) = signature.result.as_ref().zip(expected) {
+            infer_from_place(result, expected, false, generics, &mut found);
+        }
+        let mut packs: Vec<Option<TypePackArgument>> = vec![None; generics.len()];
+        let inputs_of = |signature: &'_ Signature, pack| {
+            names_pack(signature.parameters.iter().map(|one| &one.ty), pack)
+        };
+        for (index, (parameter, input)) in signature.parameters.iter().zip(inputs).enumerate() {
+            let ty = match input {
+                Some(WrittenInput::Own(local)) => &self.flow.locals()[*local].ty,
+                Some(WrittenInput::Value(value)) => &value.ty,
+                None => continue,
+            };
+            infer(&parameter.ty, ty, generics, &mut found);
+            // GEN-17: a function parameter of the body reflects its pack.
+            if let (Type::Function(template), Type::Function(actual)) = (&parameter.ty, ty)
+                && let (Some(pack), Some(source)) = (&template.named_pack, &actual.named_pack)
+                && template.ordinary_parameters().count() == actual.ordinary_parameters().count()
+                && let Some(slot) = generics.iter().position(|generic| generic.at == pack.at)
+            {
+                // GEN-17a: of several functions that read a pack the first
+                // names its entries, in the callee and in the body.
+                let own = self.env.signature;
+                let named = matches!(input, Some(WrittenInput::Own(local))
+                    if inputs_of(own, source.at) == Some(*local)
+                        && !own.parameters[*local].has_default)
+                    && inputs_of(signature, pack.at) == Some(index);
+                packs[slot].get_or_insert_with(|| {
+                    given_pack(
+                        slot,
+                        Vec::new(),
+                        vec![(source.at, source.name.clone())],
+                        named,
+                    )
+                });
+            }
+        }
+        let role = unit.declarations[callee.1].kind.role();
+        self.bind_given_packs(
+            (unit, signature, role),
+            list,
+            entries,
+            (&mut found, &mut packs),
+        );
+        let reached = self.reached(signature, list, (entries, inputs), expected);
+        let (unwritten, unstated) =
+            self.settle_unwritten((callee, signature), inputs, reached, (&mut found, &packs));
+        let type_packs: Vec<_> = packs.into_iter().flatten().collect();
+        let (generics, open) = said(signature, &found, &type_packs);
+        Pending {
+            generics,
+            type_packs,
+            open,
+            unstated,
+            found,
+            unwritten,
+        }
+    }
+
+    /// GEN-8d: the types of the callee whose parts the call may still learn: of
+    /// a parameter that an entry can reach, of an argument that waits for an
+    /// instance, and of the result where its place settles late.
+    fn reached<'s>(
+        &self,
+        signature: &'s Signature,
+        list: &SourceUse,
+        (entries, inputs): (&WrittenEntries, &[Option<WrittenInput>]),
+        expected: Option<&Type>,
+    ) -> Vec<&'s Type> {
+        let kinds: Vec<_> = spread_operands(list)
+            .map(|spread| {
+                let local = self.source_local(&spread.ungrouped())?;
+                self.parameter_pack(self.pack_origin(local))?.pack
+            })
+            .collect();
+        // A pack the body made may hold either kind, and all that follows the
+        // function a pack is declared for goes to that pack (FN-18).
+        let gives = |kind: Pack| {
+            entries.functions_own || kinds.iter().any(|one| one.is_none_or(|one| one == kind))
+        };
+        let parameters = (signature.parameters.iter().zip(inputs))
+            .filter(|(parameter, input)| match (parameter.pack, input) {
+                (Some(Pack::Named), _) => gives(Pack::Named) || !entries.named_left.is_empty(),
+                (Some(Pack::Positional), _) => {
+                    gives(Pack::Positional) || !entries.positional_left.is_empty()
+                }
+                (None, Some(WrittenInput::Own(_))) => false,
+                (None, Some(WrittenInput::Value(value))) => {
+                    !self.env.signature.generics.is_empty() && waiting_for_part(self, value)
+                }
+                (None, None) => !entries.functions_own && !parameter.configuration,
+            })
+            .map(|(parameter, _)| &parameter.ty);
+        let late = expected.is_some_and(|place| self.place_settles_late(place));
+        parameters
+            .chain(signature.result.iter().filter(|_| late))
+            .collect()
+    }
+
+    /// GEN-2d: gives what the call leaves out its binding by the `requires`, or
+    /// else its default. What an entry, the place of the result or a witness
+    /// among the entries may still say is left open. Gives that, and those left
+    /// to a law that the body does not state. `reached` has the types that the
+    /// call may still learn a part of ([`Self::reached`]).
+    fn settle_unwritten(
+        &self,
+        (callee, signature): ((usize, usize), &Signature),
+        inputs: &[Option<WrittenInput>],
+        reached: Vec<&Type>,
+        (found, packs): (&mut [Option<Argument>], &[Option<TypePackArgument>]),
+    ) -> (Unwritten, Vec<usize>) {
+        let program = self.env.program;
+        let declared = &program.modules[callee.0].declarations[callee.1];
+        let generics = &signature.generics;
+        let is_pack = |slot: usize| matches!(generics[slot].kind, GenericKind::Pack { .. });
+        let bound: Vec<_> = (found.iter().zip(packs))
+            .map(|(found, pack)| found.is_some() || pack.is_some())
+            .collect();
+        // A pack that holds one of the body's is known, but not its entries.
+        let fixed: Vec<_> = (found.iter().zip(packs))
+            .map(|(found, pack)| match pack {
+                Some(pack) => pack.forwarded_from.is_none(),
+                None => found.is_some(),
+            })
+            .collect();
+        let mut known: Vec<_> = packs.iter().flatten().cloned().collect();
+        // GEN-17a: which name an entry of a pack given on has is not known, but
+        // that it is one, which no `i64` parameter takes and a `str` may.
+        for pack in &mut known {
+            if only_names(program, generics[pack.parameter].at) {
+                for key in &mut pack.keys {
+                    if matches!(key, PackKey::Position(_)) {
+                        *key = PackKey::Name(String::new());
+                    }
+                }
+            }
+        }
+        // GEN-3c, GEN-10b: an equality binds one side by the other, and an `any`
+        // of one, or of a set of types, by its witness. No other form binds.
+        let sources = self.binding_sources(declared, generics, (&bound, &fixed), found, &known);
+        // What an entry, an argument or the place may give, and what that and
+        // the known inputs may bind in turn.
+        let direct: Vec<_> = (0..generics.len())
+            .map(|slot| {
+                let named = || reached.iter().any(|ty| mentions(ty, &[generics[slot].at]));
+                !bound[slot] && (is_pack(slot) || named())
+            })
+            .collect();
+        let mut possible: Vec<_> = (0..generics.len())
+            .map(|slot| bound[slot] || direct[slot])
+            .collect();
+        let mut waits: Vec<_> = (0..generics.len())
+            .map(|slot| direct[slot] || is_pack(slot) && !fixed[slot])
+            .collect();
+        loop {
+            let next = sources
+                .iter()
+                .find(|(slot, needs)| !possible[*slot] && needs.iter().all(|&need| possible[need]));
+            let Some((slot, needs)) = next else { break };
+            possible[*slot] = true;
+            waits[*slot] = needs.iter().any(|&need| waits[need]);
+        }
+        let of = |slots: &dyn Fn(usize) -> bool| -> HashSet<Location> {
+            (0..generics.len())
+                .filter(|&slot| slots(slot))
+                .map(|slot| generics[slot].at)
+                .collect()
+        };
+        let awaited = of(&|slot| waits[slot] && !bound[slot]);
+        // GEN-10b: what each `any` that can bind names, where no entry of
+        // another place has a say in it.
+        let anys: Vec<Vec<Location>> = (positive_anys(program, declared).iter())
+            .map(|any| any.generic_reads(program).collect())
+            .filter(|reads: &Vec<_>| {
+                !(0..generics.len()).any(|slot| {
+                    direct[slot] && !is_pack(slot) && reads.contains(&generics[slot].at)
+                })
+            })
+            .collect();
+        let defaults: Vec<_> = (generics.iter().zip(&*found))
+            .map(|(generic, found)| {
+                let left = found.is_none() && !awaited.contains(&generic.at);
+                left.then(|| self.default_constant(declared, generic))?
+            })
+            .collect();
+        let settle = |found: &mut [Option<Argument>]| {
+            self.settle_omitted(declared, generics, &[], (&defaults, &awaited), found)
+        };
+        let omitted = settle(found);
+        self.apply_law_defaults(
+            callee,
+            signature,
+            &omitted.defaults(),
+            found,
+            &|typer, slot, law| typer.pending_law(law, inputs[slot].as_ref()),
+        );
+        let own = |slot: usize| matches!(inputs[slot], Some(WrittenInput::Own(_)));
+        let unstated = (omitted.defaults().into_iter())
+            .filter(|&index| {
+                self.law_default_unstated(callee, signature, index, &own, &|typer, slot, law| {
+                    typer.pending_law(law, inputs[slot].as_ref())
+                })
+            })
+            .collect();
+        // GEN-18: a law that is known now may complete what waited for it.
+        for (value, &resolved) in found.iter_mut().zip(&omitted.resolved) {
+            if resolved
+                && matches!(value, Some(Argument::Constant(constant))
+                    if crate::constant::contains_unknown(&constant.value))
+            {
+                *value = None;
+            }
+        }
+        settle(found);
+        let unwritten = Unwritten {
+            awaited: of(&|slot| direct[slot]),
+            witnessed: (0..generics.len())
+                .filter(|&slot| {
+                    let named = || anys.iter().any(|reads| reads.contains(&generics[slot].at));
+                    found[slot].is_none() && !bound[slot] && !direct[slot] && named()
+                })
+                .collect(),
+            defaults,
+        };
+        (unwritten, unstated)
+    }
+
+    /// FN-19b: a pack given on fills the fixed parameters the call leaves,
+    /// then the pack of its own kind, after the entries that the call writes.
+    fn bind_given_packs(
+        &mut self,
+        (unit, signature, role): (&Module, &Signature, Option<Role>),
+        list: &SourceUse,
+        entries: &WrittenEntries,
+        (found, packs): (&mut [Option<Argument>], &mut [Option<TypePackArgument>]),
+    ) {
+        let generics = &signature.generics;
+        let own = &self.env.signature.generics;
+        let mut spreads = Vec::new();
+        for spread in spread_operands(list) {
+            let Some(parameter) = self
+                .source_local(&spread.ungrouped())
+                .and_then(|local| self.parameter_pack(self.pack_origin(local)))
+            else {
+                // A pack the body made says nothing here.
+                return;
+            };
+            spreads.push(GivenOn {
+                kind: parameter.pack.unwrap_or(Pack::Positional),
+                types: type_pack(parameter, own).map(|slot| (own[slot].at, own[slot].name.clone())),
+            });
+        }
+        let dependent = dependent_slot(unit, signature);
+        let listed = matches!(role, Some(Role::Value));
+        // Whether an entry may have gone to a fixed parameter.
+        let mut fills = false;
+        let mut position = 0;
+        for (index, (parameter, value)) in
+            (signature.parameters.iter().zip(&entries.inputs)).enumerate()
+        {
+            let Some(kind) = parameter.pack else {
+                if value.is_some() || parameter.configuration || entries.functions_own {
+                    continue;
+                }
+                fills = true;
+                // GEN-17: the entry's type is the pack's, under its key.
+                let (source, key) = match &spreads[..] {
+                    [source] if source.kind == Pack::Positional => {
+                        position += 1;
+                        (source, ConstantValue::Int(position - 1))
+                    }
+                    [source] => (source, ConstantValue::Str(parameter.name.clone())),
+                    _ => continue,
+                };
+                if parameter.has_default {
+                    continue;
+                }
+                if let Some((pack, name)) = &source.types {
+                    let member = Type::PackMember {
+                        pack: *pack,
+                        name: name.clone(),
+                        key: Constant {
+                            text: key.key().unwrap_or_default(),
+                            value: key,
+                        },
+                        by_position: false,
+                        sequence: None,
+                    };
+                    infer(&parameter.ty, &member, generics, found);
+                }
+                continue;
+            };
+            let Some(slot) = type_pack(parameter, generics) else {
+                continue;
+            };
+            let named = kind == Pack::Named;
+            if fills {
+                continue;
+            }
+            // FN-18: the pack of a function takes entries with no name too. Which
+            // of its inputs each is only the function says.
+            let all = dependent == Some(index);
+            let unnamed = (entries.positional_left.iter())
+                .filter(|_| all || !named)
+                .map(|value| (None, value));
+            let left: Vec<_> = unnamed
+                .chain(
+                    (entries.named_left.iter())
+                        .filter(|_| named)
+                        .map(|(name, value)| (Some(name.clone()), value)),
+                )
+                .collect();
+            // TIME-9: what an endpoint carries is read with the call's inputs.
+            if !left.is_empty() && matches!(parameter.ty, Type::Endpoint(_)) {
+                continue;
+            }
+            let mut given = Vec::new();
+            for (name, value) in left {
+                let ty = match self.written_input(value) {
+                    Some(WrittenInput::Own(local)) => self.flow.locals()[local].ty.clone(),
+                    Some(WrittenInput::Value(value)) => {
+                        self.inferred_from(listed, &value, Takes::Parameters)
+                    }
+                    None => Type::Unknown,
+                };
+                given.push((name.map(PackKey::Name), ty));
+            }
+            // FN-19: the names of a pack bind before its positions.
+            let of = |kind: Pack| spreads.iter().filter(move |spread| spread.kind == kind);
+            let sources: Option<Vec<_>> = if all {
+                (of(Pack::Named).chain(of(Pack::Positional)))
+                    .map(|spread| spread.types.clone())
+                    .collect()
+            } else {
+                of(kind).map(|spread| spread.types.clone()).collect()
+            };
+            let keeps = named && !(all && of(Pack::Positional).next().is_some());
+            let Some(sources) = sources else { continue };
+            // One whose type the call does not say yet leaves the pack open.
+            if !given.iter().all(|(_, ty)| whole(ty)) {
+                continue;
+            }
+            packs[slot] = Some(given_pack(slot, given, sources, keeps));
+        }
+    }
+}

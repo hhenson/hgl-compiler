@@ -32,7 +32,7 @@ export const fn each_slot<...Ps, ...As, const key: str = "key", const index: str
     args: ...{As for f without key, index},
 ) -> i64 requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => 22
 
-export const fn each_given<...Ps, ...As, const given: set<str> = ["key", "index"]>(
+export const fn each_given<...Ps, ...As, const given: set<str> = {"key", "index"}>(
     f: const fn(...{Ps}) -> f64,
     args: ...{As for f without given},
 ) -> i64 requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => 23

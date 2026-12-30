@@ -835,10 +835,10 @@ struct Commands {{ asked: list<Asked> }}
 struct Event {{ asked: atomic<Asked> }}
 fn listed(all: atomic<list<Asked>>) -> atomic<Commands> {{ when {{ return Commands(asked: all) }} }}
 fn event(one: atomic<Asked>) -> dict<i64, Event> {{
-    when {{ return delta<dict<i64, Event>>(updated: [1: delta<Event>(asked: one)]) }}
+    when {{ return delta<dict<i64, Event>>(updated: {{1: delta<Event>(asked: one)}}) }}
 }}
 fn parts(one: atomic<Asked>) -> Asked {{ when {{ return one }} }}
-fn entry(one: atomic<Asked>) -> dict<i64, Asked> {{ when {{ return [1: one] }} }}
+fn entry(one: atomic<Asked>) -> dict<i64, Asked> {{ when {{ return {{1: one}} }} }}
 "
         )
     };
@@ -851,4 +851,69 @@ fn entry(one: atomic<Asked>) -> dict<i64, Asked> {{ when {{ return [1: one] }} }
             "::hgraph::Field<\"key\", {key}>, ::hgraph::Field<\"to\""
         )],
     );
+}
+
+/// TYPE-9, TYPE-14, CSVC-6: the optional is on Asked, with a required
+/// string, service ID or request key inside. The pair has a tuple delta.
+#[test]
+fn a_nullable_struct_holds_a_required_service_key_or_id() {
+    let seen = |key: &str| {
+        format!(
+            "struct Asked {{ key: {key} }}\n\
+             fn seen(one: Asked?) -> i64 {{ when {{ return 1 }} }}\n"
+        )
+    };
+    for key in [
+        "str",
+        "requestor_id",
+        "request_id",
+        "tuple<requestor_id, request_id>",
+    ] {
+        let text = written(&seen(key));
+        assert!(
+            text.contains("::hgraph::TS<::hgraph::Optional<::hgl::m_hgl::m_::Asked_hgl>>"),
+            "{key}"
+        );
+    }
+    for key in ["tuple<request_id, requestor_id>", "tuple<str, i64>"] {
+        let emitted = emit(&seen(key));
+        assert!(
+            emitted
+                .reported
+                .iter()
+                .any(|message| message.contains("temporal value of `Asked?`"))
+        );
+    }
+}
+
+/// TYPE-14, CSVC-6: admitting the required field of a nullable struct
+/// leaves the positions of a standalone nullable tuple restricted.
+#[test]
+fn a_nullable_tuple_of_service_ids_is_reported() {
+    let emitted =
+        emit("fn seen(one: tuple<request_id, requestor_id>?) -> i64 { when { return 1 } }\n");
+    assert_eq!(emitted.reported.len(), 1);
+    assert!(emitted.reported[0].contains("temporal value of `tuple<request_id, requestor_id>?`"));
+}
+
+/// CSVC-6, TYPE-14, TYPE-16: the SDK fixture routes a live reply through
+/// a nullable request built from a delta of its key and destination.
+#[test]
+fn a_nullable_request_key_round_trip_is_emitted() {
+    let source =
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/services/demo.service_keys.hgl");
+    let emitted = emit_with(
+        &[("demo.service_keys.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == hgl_hgraph::unit_path("demo.service_keys"))
+        .unwrap()
+        .text;
+    assert!(unit.contains("::hglrt::publish_nullable("), "{unit}");
+    assert!(unit.contains("::hglrt::nullable_payload("), "{unit}");
 }
