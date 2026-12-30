@@ -82,9 +82,11 @@ fn widens_in_constructor(original: &Expr, fitted: &Expr, in_field: bool) -> bool
         | (ExprKind::Sequence(old), ExprKind::Sequence(new)) => {
             old.iter().zip(new).any(|(old, new)| compare(old, new))
         }
-        (ExprKind::Pairs(old), ExprKind::Pairs(new)) => {
-            old.iter()
-                .zip(new)
+        // EXPR-9: a dictionary place can turn a sequence of tuples
+        // into pairs. Compare the same keys and values in both readings.
+        (ExprKind::Sequence(_) | ExprKind::Pairs(_), ExprKind::Pairs(_)) => {
+            dictionary_entries(original)
+                .zip(dictionary_entries(fitted))
                 .any(|((key, value), (new_key, new_value))| {
                     compare(key, new_key) || compare(value, new_value)
                 })

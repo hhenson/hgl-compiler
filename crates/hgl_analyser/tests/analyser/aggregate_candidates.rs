@@ -295,6 +295,30 @@ const fn calls(c: bool) {
     assert_eq!(selected(&checked, "calls"), ["classify(list<any>)"; 4]);
 }
 
+/// GEN-5h.2, EXPR-9, CTRL-10 (#4394): fitting square brackets to a
+/// dictionary changes how the pair is stored, but its value still
+/// needs a widening for the float candidate.
+#[test]
+fn r3_follows_constructor_fields_in_dictionary_values() {
+    let checked = module(
+        r#"struct Bounds<L, H> {
+    low: L
+    high: H
+}
+operator classify<T>(items: T) -> str
+impl const fn classify(items: dict<str, Bounds<f64, f64>>) -> str => "real"
+impl const fn classify(items: dict<str, any>) -> str => "any"
+
+const fn calls() {
+    let a = classify(["x": { Bounds(low: 1, high: 2) }])
+    let b = classify({"x": Bounds(low: 1, high: 2)})
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(selected(&checked, "calls"), ["classify(dict<str, any>)"; 2]);
+}
+
 /// GEN-5h.2,4: a constructor with inferred generics gives each field
 /// its own literal place (#2329).
 #[test]
