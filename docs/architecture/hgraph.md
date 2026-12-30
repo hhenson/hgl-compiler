@@ -841,6 +841,21 @@ variant. Compare user plus system CPU time including child processes.
 Ninja's log gives elapsed time per edge. Count compiled objects separately
 from PCH and link steps, including across the full SDK gate.
 
+The packed SDK gate shares generated objects across programs for one
+invocation (#4228). Full nightly runs leave sharing off. Set
+`HGL_SDK_OBJECTS=0` for a gate without sharing. The packed build tool
+locks each key until it can publish the object and Ninja dependency file
+together. The key covers the compiler, arguments, Apple SDK settings,
+source, transitive generated headers and any forced header and PCH.
+Module and type headers use quoted sibling names. Test entries usually
+include only the SDK's host header. Provider includes, debug builds and
+custom `HGL_CPP_FLAGS` bypass sharing.
+
+Compare complete gates from the same pack on the same host with fresh
+workspaces. Check each case outcome, read `SDK units compiled` and sum
+the user and system CPU seconds across SDK jobs. The Ninja table counts
+restored edges too. Its edge seconds include waits.
+
 `hgl build --compile-commands` writes `compile_commands.json` in the
 workspace using `ninja -t compdb` for its module, entry and provider rules.
 The version 1 JSON description includes its absolute path as
