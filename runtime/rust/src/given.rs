@@ -11,7 +11,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::failure::{Failure, Phase, caught};
 use crate::log::{Level, LogRecord};
-use crate::piece::{NodeDesc, Place};
+use crate::piece::{Fault, NodeDesc, Place};
 use crate::plan::Plan;
 use crate::store::Store;
 use crate::views::Time;
@@ -44,12 +44,29 @@ fn micros(time: std::time::Duration) -> Time {
     time.as_micros().try_into().unwrap_or(Time::MAX)
 }
 
+/// TYPE-2, CAP-8. Floor the signed time to whole microseconds, including
+/// the fraction just before the epoch.
+fn utc_micros(time: SystemTime) -> Time {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => micros(after),
+        Err(before) => {
+            let nanos = before.duration().as_nanos();
+            let whole = nanos.div_ceil(1000);
+            -Time::try_from(whole).unwrap_or(Time::MAX)
+        }
+    }
+}
+
+/// TYPE-2. A capability cannot publish an instant outside years 1 to 9999.
+pub(crate) fn datetime(time: Time, place: Place) -> Result<Time, Fault> {
+    hgl_value_rules::temporal::DateTime::from_micros(time)
+        .map(|_| time)
+        .ok_or(Fault::new("numeric.out_of_range", place))
+}
+
 impl HostClock for ComputerClock {
     fn utc(&self) -> Time {
-        match SystemTime::now().duration_since(UNIX_EPOCH) {
-            Ok(after) => micros(after),
-            Err(before) => -micros(before.duration()),
-        }
+        utc_micros(SystemTime::now())
     }
 
     fn steady(&self) -> Time {
@@ -224,10 +241,12 @@ impl<'c> Clock<'c> {
     /// The time on the wall clock. In a simulation it is the evaluation time and the
     /// [`cycle_time`](Self::cycle_time) (CAP-8). Each call reads the clock. The node says
     /// so in [`Piece::CLOCKED`](crate::Piece::CLOCKED), or this panics.
-    pub fn now(self) -> Time {
+    /// An estimate outside the datetime range fails at `place` (CAP-3, TYPE-2).
+    pub fn now(self, place: Place) -> Result<Time, Fault> {
         self.is_said();
         let wall_clock = self.given.wall_clock();
-        wall_clock.unwrap_or_else(|| self.now.saturating_add(self.cycle_time()))
+        let time = wall_clock.unwrap_or_else(|| self.now.saturating_add(self.cycle_time()));
+        datetime(time, place)
     }
 
     /// How long ago the cycle began, by the clock of the computer. It is never below
@@ -264,6 +283,18 @@ mod tests {
     use super::{Given, RunClock};
     use crate::common::{START, Ticking, every};
     use crate::{FOREVER, Instance, Sched, Wiring};
+
+    /// TYPE-2, CAP-8. A fraction before the epoch belongs to the preceding microsecond.
+    #[test]
+    fn utc_floors_before_the_epoch() {
+        use std::time::{Duration, UNIX_EPOCH};
+        for (nanos, expected) in [(1, -1), (1000, -1), (1001, -2)] {
+            assert_eq!(
+                super::utc_micros(UNIX_EPOCH - Duration::from_nanos(nanos)),
+                expected
+            );
+        }
+    }
 
     /// The clock that a run has by default is not read either, not even as it is made.
     #[test]

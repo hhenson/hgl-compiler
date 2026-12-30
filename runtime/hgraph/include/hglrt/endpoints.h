@@ -296,8 +296,9 @@ void publish(O&& out, const V& value, std::source_location where = std::source_l
         // nor, for a nullable V, its delta.
         publisher<S>::arrival(out, value);
     } else if constexpr (detail::is_optional<T>::value && detail::is_nullable_delta<Delta>::value) {
-        // TYPE-16: a composite payload's delta is a value where its nullable
-        // delta is expected. A payload or null publishes the optional whole.
+        // TYPE-16b: a nullable delta can itself be the ordinary payload.
+        // TYPE-16: only a distinct delta of the payload needs wrapping as
+        // a change. A payload or null publishes the optional whole.
         if constexpr (std::is_same_v<Given, typename Delta::delta_type> &&
                       !std::is_same_v<Given, typename Delta::payload_type>) {
             publisher<S>::change(out, Delta(value), where);

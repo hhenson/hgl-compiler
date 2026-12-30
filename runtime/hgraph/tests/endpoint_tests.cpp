@@ -161,6 +161,31 @@ TEST_CASE("a nullable scalar's published null is its delta, and no absent one (E
                            });
 }
 
+/// TYPE-16b, TYPE-15: a delta<i64?> carrying null is a present value of
+/// delta<i64?>?. Only a null of the outer optional clears that payload.
+struct PublishOptionalDelta {
+    static constexpr auto name = "test::publish_optional_delta";
+
+    static void eval(hgraph::In<"command", hgraph::TS<i64>> command,
+                     hgraph::Out<hgraph::TS<hgraph::Optional<NullableDelta>>> out) {
+        if (command.value() == 0) {
+            hglrt::publish(out, NullableDelta{});
+            const auto held = hglrt::checked_whole(out);
+            REQUIRE(held.has_value());
+            CHECK_FALSE(held->value.has_value());
+        } else {
+            hglrt::publish(out, std::nullopt);
+            CHECK_FALSE(hglrt::checked_whole(out).has_value());
+        }
+    }
+};
+
+TEST_CASE("a nullable delta can be the payload of a nullable endpoint (TYPE-16b, TYPE-15)") {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<PublishOptionalDelta>(wiring, replayed(wiring, Dense<i64>{0, 1}));
+    });
+}
+
 /// What `produce` saw of its own result after both its actions, where it
 /// took two.
 struct Produced {

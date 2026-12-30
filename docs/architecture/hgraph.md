@@ -373,11 +373,13 @@ header under `include/`, and core's enums its natives take where it
 declares an `enum class` of the name; and its test host,
 `hglrt::testing`. An executable is run as `EXE RESULTS NAME...`, and the
 results are `start N`, `passed N`, `failed N LINE TEXT` and `unloaded N
-TEXT` (`hglrt/host.h`), read by `hgraph/results.rs`, with LINE a line of
-the unit holding that test. The
-driver runs a test held to a time limit (TST-17) in a process of its
-own, which it ends at the limit; the host's own limit, `NAME@MICROSECONDS`,
-is not used yet.
+TEXT` (`hglrt/host.h`), read by `hgl_driver::results`, with LINE a line of
+the unit holding that test. The driver runs each time-limited test (TST-17)
+in its own process and passes `NAME@MICROSECONDS` to the host. The host
+times the test body and reports the last statement entered before the
+deadline, when there is one. The
+driver has a backstop at the limit plus ten seconds, allowing for the
+host's five-second grace period and process startup and reporting.
 
 ## Services
 
