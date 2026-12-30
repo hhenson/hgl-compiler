@@ -51,7 +51,8 @@ pub(crate) struct MatchRegion {
 pub struct Expectation {
     /// The category expected.
     pub category: Category,
-    /// The code expected. It is in the catalogue under that category.
+    /// The code expected. It is in the catalogue under that category, or,
+    /// under `constraint`, an accepted code of the module (TST-12).
     pub code: String,
     /// Where the annotation is written.
     pub at: Location,
@@ -363,6 +364,13 @@ fn after_gap(text: &str) -> &str {
     text.trim_start_matches([' ', '\t'])
 }
 
+/// True for an annotation whose code the catalogue does not list under its
+/// category: it is well formed only where the module accepts the code
+/// (TST-12, ERR-16), as one that an `expect` line lists (FN-20).
+pub(crate) fn listed_only(expectation: &Expectation) -> bool {
+    !catalogue::contains(expectation.category, &expectation.code)
+}
+
 /// Reads the text of one line comment against the `expect_error`
 /// production.
 fn classify(comment: &str) -> Comment {
@@ -430,11 +438,14 @@ fn classify(comment: &str) -> Comment {
         return invalid("nothing follows `)` on the line");
     }
 
-    // TST-12: "Category/code must be catalogued."
+    // TST-12: the code, "with its category, must be a row of the diagnostic
+    // catalog; with the category `constraint` it may also be any accepted
+    // code of the module (ERR-16)". Which those are the analysed program
+    // says ([`listed_only`]).
     let Some(category) = Category::from_name(category_text) else {
         return invalid(&format!("`{category_text}` is not a source category"));
     };
-    if !catalogue::contains(category, &code) {
+    if !catalogue::contains(category, &code) && category != Category::Constraint {
         return invalid(&format!(
             "the diagnostic catalogue has no `{code}` in category `{category_text}`"
         ));

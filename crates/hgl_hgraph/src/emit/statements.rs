@@ -384,7 +384,11 @@ impl Emitter<'_> {
             // read", so the value it starts with is never read.
             Stmt::Declare { local, value: None } => {
                 let declared = &body.locals[*local];
-                let Some(ty) = self.written_type(&declared.ty, declared.at) else {
+                let Some(ty) = self.storage_type(&declared.ty, declared.at, |plan| {
+                    plan.trace_origin(*local, &body.locals)
+                        .into_iter()
+                        .collect()
+                }) else {
                     return;
                 };
                 text.push_str(&format!(
@@ -657,7 +661,11 @@ impl Emitter<'_> {
             return;
         }
         let written = self.code_value(scope, value);
-        let Some(ty) = self.written_type(&declared.ty, declared.at) else {
+        let Some(ty) = self.storage_type(&declared.ty, declared.at, |plan| {
+            plan.trace_origin(local, &scope.body.locals)
+                .into_iter()
+                .collect()
+        }) else {
             return;
         };
         let name = scope.local(local);

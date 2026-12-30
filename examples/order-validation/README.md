@@ -36,7 +36,8 @@ alongside the accepted orders.
 - `expect` lines, what a value function expects of each call, checked
   before its body each time its lifted call is evaluated
   ([FN-20][functions]), in each instance of a generic function with the
-  instance's own operators ([GEN-2][generics], [GEN-7][generics]).
+  instance's own operators ([GEN-2][generics], [GEN-7][generics]). A call
+  whose constants break a line is rejected where it is compiled.
 - A Boolean policy over two checks: `&&` with an option that the module's own
   candidate of `and_` declares ([EXPR-10][expressions],
   [EXPR-20][expressions]).
@@ -332,6 +333,17 @@ test each_instance_checks_its_line {
 }
 ```
 
+Where a call gives a constant for everything a line reads, the line is
+checked as the program is compiled, and a call that could never pass is
+rejected there with the line's code ([FN-20][functions]). An
+`# expect-error` annotation can name that code ([TST-12][tests]). A trial
+order of 50 is below the minimum of 100:
+
+```hgl
+# expect-error(constraint, "order.minimum")
+const fn trial_size() -> i64 => at_least(50, 100)
+```
+
 How two checks combine can be a policy of the desk. The module declares its
 own candidate of `and_`, the operator of `&&`, with an option `lenient`, and
 gives the option in braces after the symbol ([EXPR-10][expressions]):
@@ -478,6 +490,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+passed   rejection   ./order_validation.hgl const fn trial_size
 passed   executable  examples.order_validation::a_refusal_is_a_value
 passed   executable  examples.order_validation::outcomes_are_published_as_data
 passed   executable  examples.order_validation::a_nullable_read_publishes_null
@@ -491,7 +504,7 @@ passed   executable  examples.order_validation::a_capture_keeps_the_stream_alive
 passed   executable  examples.order_validation::a_capture_reports_each_refusal
 passed   executable  examples.order_validation::a_capture_reads_both_sides_together
 passed   executable  examples.order_validation::a_branch_reads_a_refusal_from_before
-rejection cases: 0 passed, 0 failed
+rejection cases: 1 passed, 0 failed
 executable cases: 13 passed, 0 failed, 0 not run
 ```
 

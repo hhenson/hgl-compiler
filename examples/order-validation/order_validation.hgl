@@ -82,6 +82,9 @@ export const fn ticket(order: Order) -> str =>
 /** The ticket of each order, each evaluation checked by both instances of `at_least`. */
 export fn tickets(order: atomic<Order>) -> str => ticket(order)
 
+# expect-error(constraint, "order.minimum")
+const fn trial_size() -> i64 => at_least(50, 100)
+
 /** Both checks must pass, or one is enough where `lenient` is set. */
 impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool =>
     if lenient { lhs || rhs } else { lhs && rhs }
