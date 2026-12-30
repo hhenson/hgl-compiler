@@ -13,7 +13,6 @@ use super::read_state::{self, Expected};
 use super::readings::plain;
 use crate::RESULT_FORMS;
 use crate::hir;
-use crate::instance::InstanceReads;
 use crate::program::OperatorRef;
 use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
@@ -34,7 +33,8 @@ use crate::body::{
 };
 use hgl_diagnostics::{Category, Location};
 
-use super::control::{Outcome, ValueUse, branch_is_null, branch_takes_its_type};
+use super::constants::ConstantExpressions;
+use super::control::{Outcome, ValueUse};
 use super::fit::{
     accepts_float, field_value_type, fitted_input_pattern, hook_payload_type, is_atomic_field,
     is_integer_literal, no_context, not_null, nullable, open, whole,
@@ -43,7 +43,10 @@ use super::held::{
     connection_in_ordinary, held_type, ordinary_place, plain_struct, struct_with_a_window,
     trace_result,
 };
-use super::operands::{Read, branch_needs_context, contextual_leaf, takes_its_type, written_null};
+use super::operands::{
+    Read, branch_is_null, branch_needs_context, branch_takes_its_type, contextual_leaf,
+    takes_its_type, written_null,
+};
 use super::references::RefRead;
 use super::{Fact, Typer};
 use crate::hir::{

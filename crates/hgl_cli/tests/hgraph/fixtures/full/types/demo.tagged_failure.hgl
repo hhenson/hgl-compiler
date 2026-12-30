@@ -1,0 +1,17 @@
+module demo.tagged_failure
+
+# GEN-5h.2, ERR-2 (#4443): the result payload takes its literal place
+# from the candidate, including inside a written constructor or collection.
+struct Bounds<L, H> {
+    low: L
+    high: H
+}
+
+operator classify<T>(item: T) -> str
+impl const fn classify(item: result<str, Bounds<i64, i64>>) -> str => "other"
+impl const fn classify(item: result<str, Bounds<f64, f64>>) -> str => "real"
+
+test selects_by_payload_precision {
+    assert classify(err(Bounds(low: 1, high: 2))) == "other"
+    assert classify(err(Bounds(low: 1.0, high: 2.0))) == "real"
+}

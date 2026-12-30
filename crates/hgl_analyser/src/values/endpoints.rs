@@ -9,8 +9,6 @@ use super::arguments::endpoint_argument;
 use super::children::OwnTick;
 use super::modes::Modes;
 use crate::body::{Slot, TokenSite};
-use crate::values::control::StatementSource;
-use crate::values::node::NodeSource;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use easy_ext::ext;
@@ -32,6 +30,35 @@ use crate::types::{
 use crate::{codes, error};
 
 impl<'a> Typer<'a> {
+    /// A read of a temporal input's payload in a node.
+    ///
+    /// TIME-1: "A payload read requires admission/readability; metadata
+    /// may observe an invalid endpoint." The endpoint operations are
+    /// metadata, and are not read here (TIME-9): each takes the
+    /// endpoint and not its payload. A read is admitted where the
+    /// input is known to be valid, and nowhere else.
+    ///
+    /// TIME-4: "A payload read under manual admission must be dominated
+    /// by a successful guard": in a `when`, the input is one its header
+    /// admits, or a `valid(input)` holds where the read stands. TIME-5:
+    /// "State initializers cannot read current temporal inputs. `start`
+    /// reads no temporal input and gives none to an endpoint operation:
+    /// it runs before any has a value. `stop` reads a temporal input
+    /// under manual admission, as a `when` under `valid([])` does: no
+    /// header stands over it, so each payload read is dominated by a
+    /// guard".
+    pub(super) fn payload_read(&mut self, local: LocalId, at: Location) {
+        let whole = self.requires_whole_admission(&self.flow.locals()[local].ty);
+        self.input_read(local, at, whole);
+    }
+
+    /// END-3: a delta read needs the input's validity, but reads no
+    /// whole collection payload and needs no proof of a tick. The
+    /// selected place handles a cycle with no delta (ERR-14, ERR-15).
+    pub(super) fn delta_read(&mut self, local: LocalId, at: Location) {
+        self.input_read(local, at, false);
+    }
+
     /// True when the node being read injects its scheduler or its
     /// alarm, which `scheduled()` asks (TIME-9). Its declarations are
     /// read from its body, so that one written after the initialiser
