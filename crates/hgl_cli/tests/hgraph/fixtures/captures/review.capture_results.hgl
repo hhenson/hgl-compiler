@@ -120,7 +120,7 @@ test nested_captures {
 
 # A graph that reads the price in an ordinary node returns that node's own
 # connection, which a saved reader goes on following.
-fn copied(price: i64) -> i64 { when { return price } }
+fn copied(price: i64) -> i64 { when modified(price) { return price } }
 fn copied_quote(side: i64, bid: i64, ask: i64) -> i64 => copied(quote(side, bid, ask))
 
 fn copied_prices(side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
@@ -147,6 +147,59 @@ fn failed_prices(side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
 }
 
 test a_write_before_a_failure { assert eval failed_prices([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)] }
+
+# ERR-8.5 (#4492): an ordinary reader keeps following the outside endpoint,
+# even if the designation was written in the failing cycle.
+fn quote_then_fail_later(side: i64, bid: i64, ask: i64) -> ref i64 {
+    inject out
+    state share: i64 = 0
+    when modified(side) && valid([]) {
+        if side == 1 { out = bid }
+        if side == 2 { out = ask }
+        share = 10 // (side - 3)
+    }
+}
+
+fn later(side: i64, bid: i64, ask: i64) -> i64 {
+    let seen = capture{restart: false}(quote_then_fail_later, side, bid, ask)
+    return copied(seen.value)
+}
+
+fn later_restart(side: i64, bid: i64, ask: i64) -> i64 {
+    let seen = capture(quote_then_fail_later, side, bid, ask)
+    return copied(seen.value)
+}
+
+fn at_once(side: i64, bid: i64, ask: i64) -> i64 {
+    let seen = capture{restart: false}(quote_then_fail, side, bid, ask)
+    return copied(seen.value)
+}
+
+test no_failure { assert eval later([0, 1, 2, _, _], [7, _, 8, 9, 10], [7, _, 11, 12, 13]) == [_, 7, 11, 12, 13] }
+test failed_in_a_later_cycle { assert eval later([0, 1, 2, 3, _], [7, _, 8, 9, 10], [7, _, 11, 12, 13]) == [_, 7, 11, 12, 13] }
+test failed_in_a_later_cycle_restart { assert eval later_restart([0, 1, 2, 3, _], [7, _, 8, 9, 10], [7, _, 11, 12, 13]) == [_, 7, 11, 12, 13] }
+test failed_in_the_cycle_of_the_change { assert eval at_once([0, 1, 2, _, _], [7, _, 8, 9, 10], [7, _, 11, 12, 13]) == [_, 7, 11, 12, 13] }
+
+# ERR-8.5, CTRL-13: a silent successor leaves the ask in place. Its first
+# bid takes over even at the same price. Only the bid can tick from then on.
+test a_successor_takes_over {
+    assert eval later_restart([2, 3, 0, 1, _, _], [7, _, 12, _, _, 14], [10, _, 12, _, 13, _]) == [10, _, 12, 12, _, 14]
+}
+
+# EXPR-9, ERR-8.5: the saved tuple keeps the boundary's ordinary connection.
+fn save_prices(take: bool, ref pair: tuple<i64, i64>) -> ref tuple<i64, i64> {
+    when modified(take) { return pair }
+}
+
+fn stopped_parts(side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture{restart: false}(quote_then_fail, side, bid, ask)
+    let saved = save_prices(take, (bid, seen.value))
+    return report(saved[1], ask)
+}
+
+test a_saved_tuple_after_failure {
+    assert eval stopped_parts([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (11, 11), (12, 12)]
+}
 
 # TIME-10: no reference before the first write, one whose target has no price
 # yet, and none again after a withdrawal.
@@ -591,6 +644,16 @@ fn retired_own_price(probe: i64, side: i64, bid: i64, ask: i64) -> i64 {
     return price_at(probe, seen.value)
 }
 
+# ERR-8.5: the part's own endpoint freezes without a tick on failure.
+fn stopped_own(side: i64, bid: i64, ask: i64) -> i64 {
+    let seen = capture{restart: false}(own_quote, side, bid, ask)
+    return copied(seen.value)
+}
+
+test a_stopped_local_endpoint {
+    assert eval stopped_own([1, 2, _, _], [7, _, 8, 9], [11, _, 12, 13]) == [7, 11]
+}
+
 test a_removed_attempt_leaves_its_last_value { assert eval retired_own_price([_, _, 1], [2, 2], [7], [11]) == [_, _, 11] }
 
 # TIME-10: a `ref` parameter that holds no reference, returned, publishes the
@@ -671,4 +734,4 @@ fn saved_inside(show: bool, side: i64, bid: i64, ask: i64, take: bool) -> i64 {
 
 test a_reference_reader_inside { assert eval saved_inside([true], [1, _, 2, _], [7, _, 8, 9], [7, _, 11, 12], [true]) == [7, _, 8, 9] }
 
-# eval-run: compiler, 38 tests: the designation an Hgraph capture child returns beside its value, and a capture's connections as inputs of a switch branch (#2111, #2134)
+# eval-run: compiler, 45 tests: the designation an Hgraph capture child returns beside its value, and a capture's connections as inputs of a switch branch (#2111, #2134)

@@ -116,8 +116,9 @@ struct CaptureWiring {
 };
 
 // ERR-7, FN-16, TIME-10: `.value` is an output of the boundary's own, which
-// takes the samples of a selection (CTRL-13) and keeps the last value after the
-// part has stopped (ERR-8). Where the call may return a designation, and not only
+// takes the samples of a selection (CTRL-13). After failure it follows an
+// outside endpoint through the held reference until a successor supplies a
+// value (ERR-8.5). Where the call may return a designation, and not only
 // that of an ordinary argument, a node beside it publishes that one. A `ref`
 // input given `.value` takes it from there (`designated`), and an ordinary input
 // reads the output.

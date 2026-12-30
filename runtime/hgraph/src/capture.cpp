@@ -212,21 +212,19 @@ struct CaptureResult {
         const auto key = inputs.indexed_child_at(1);
         const auto selector = key.bound_output().owner_node();
         auto& attempt = Attempt::of(selector);
-        // Once the initial part has stopped, its host is never a source
-        // again, even when a later input wakes the old SDK boundary.
-        if (attempt.initial && attempt.ended && attempt.ended_at != now) {
-            return;
-        }
+        // A stopped host can still wake. Only the endpoint held outside
+        // the part can supply a change after its last cycle (ERR-8.5).
+        const bool stopped = attempt.ended && attempt.ended_at != now;
         const auto source = inputs.indexed_child_at(attempt.initial ? 0 : 2);
         const auto output = node.output(now);
         if (output.schema()->kind == hgraph::TSTypeKind::TS) {
-            if (source.valid() && source.modified()) {
+            if (!stopped && source.valid() && source.modified()) {
                 publish_error(output, source, key, now);
             }
             return;
         }
         const auto failure = source.indexed_child_at(1);
-        const bool failed = failure.valid() && failure.modified();
+        const bool failed = !stopped && failure.valid() && failure.modified();
         if (failed) {
             publish_error(output.indexed_child_at(1), failure, key, now);
         }
@@ -235,6 +233,21 @@ struct CaptureResult {
         }
         const auto value = source.indexed_child_at(0);
         const auto held = output.indexed_child_at(0);
+        // ERR-8.5, CTRL-13: after failure, follow the held endpoint
+        // until a successor publishes. Prefer the host's own sample when
+        // both routes tick, including in the cycle of the failure.
+        const bool waiting = !attempt.initial && !state.following;
+        const bool publishing = value.valid() && (starting || value.modified());
+        if (stopped || (attempt.holder && (failed || waiting) && !publishing)) {
+            if (attempt.holder) {
+                const auto observed = inputs.indexed_child_at(inputs.schema()->field_count() - 2);
+                if (observed.valid() && observed.modified()) {
+                    keyed_detail::forward_map_entry(held, observed);
+                }
+            }
+            state.following = false;
+            return;
+        }
         if (value.valid() && !value.modified() && starting) {
             keyed_detail::publish_map_entry(held, value);
             state.following = true;
@@ -638,22 +651,26 @@ hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortR
         schema = types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
                                      {"branch", inputs[2].schema}, {"keys", inputs[3].schema}});
     }
-    const std::size_t active = inputs.size();
     if (designation) {
-        // Not read here: a `ref` input given `.value` finds its source
-        // through this one (`captured_designation`).
+        // ERR-8.5: observe the endpoint in the enclosing graph. Keep the
+        // raw REF last for `ref` readers (captured_designation).
+        const auto* value = output->fields()[0].type;
+        inputs.push_back(hgraph::graph_wiring_detail::adapt_source_for_input(wiring, value, *designation));
         inputs.push_back(*designation);
         schema = moved ? types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
                                              {"branch", inputs[2].schema}, {"keys", inputs[3].schema},
-                                             {"designation", inputs[4].schema}})
+                                             {"observed", value}, {"designation", inputs[5].schema}})
                        : types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
-                                             {"branch", inputs[2].schema}, {"designation", inputs[3].schema}});
+                                             {"branch", inputs[2].schema}, {"observed", value},
+                                             {"designation", inputs[4].schema}});
     }
+    const auto active = inputs.size() - (designation ? 1 : 0);
     auto descriptor = cached_compute<CaptureResult>(result_name, schema, output, active);
     descriptor.callbacks.start = &CaptureResult::start;
+    auto builder = hgraph::NodeBuilder::from_descriptor(std::move(descriptor));
+    builder.input_endpoint(hgraph::graph_wiring_detail::input_endpoint_for_sources(schema, inputs));
     return hgraph::graph_wiring_detail::add_concrete_node(
-        wiring, typeid(CaptureResult), hgraph::NodeBuilder::from_descriptor(std::move(descriptor)),
-        inputs, hgraph::Value{});
+        wiring, typeid(CaptureResult), std::move(builder), inputs, hgraph::Value{});
 }
 
 const hgraph::WiringInstance* capture_host(const hgraph::WiringInstance* result, bool successor) {
