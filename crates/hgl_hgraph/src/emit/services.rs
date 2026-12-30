@@ -330,6 +330,17 @@ impl<'a> Emitter<'a> {
     /// The instances whose clients, or whose channel calls, stand in the
     /// child that the construct at `at` makes in the body being written.
     pub(super) fn holds(&mut self, at: Location, kinds: &[ChildKind]) -> Holds {
+        self.holds_with_inputs(at, kinds, None)
+    }
+
+    /// SVC-40: a deferred arm can hold only channel sites whose wake
+    /// it takes. Its siblings can settle their own choices in wiring.
+    pub(super) fn holds_with_inputs(
+        &mut self,
+        at: Location,
+        kinds: &[ChildKind],
+        inputs: Option<&[usize]>,
+    ) -> Holds {
         let Some(sites) = self.sites else {
             return Holds::default();
         };
@@ -347,7 +358,10 @@ impl<'a> Emitter<'a> {
             .map(|number| self.service_name(number))
             .collect();
         // SVC-40: an adaptor's graph is given the name of what it calls.
-        for (place, (call, name)) in sites.channels.iter().zip(&self.called).enumerate() {
+        for (place, (call, (name, wake))) in sites.channels.iter().zip(&self.called).enumerate() {
+            if inputs.is_some_and(|inputs| !inputs.contains(wake)) {
+                continue;
+            }
             let within = std::iter::successors(call.child, |&child| sites.children[child].parent);
             if !within.into_iter().any(made) {
                 continue;

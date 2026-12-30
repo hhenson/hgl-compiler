@@ -76,7 +76,7 @@ pub use unmade::{Unmade, WhyUnmade};
 
 use crate::calls::{LeftOut, left_out};
 use crate::instances::Instances;
-use admission::{Admission, Applications, Shared};
+use admission::{Admission, Applications, Shared, Told};
 use bodies::{Bodies, Table};
 
 /// The services of a program: its instances, what each body calls of
@@ -444,9 +444,10 @@ impl Services {
             wanted
         };
         let made = monomorphise_with(program, limits, &mut more, diagnostics);
+        let mut told = Told::of(diagnostics);
         for (run, admission) in runs {
             let Some(admission) = admission else { continue };
-            let plan = match admission.end(diagnostics) {
+            let plan = match admission.end(&mut told) {
                 Ok(Some(plan)) => plan,
                 Ok(None) => continue,
                 Err(report) => {

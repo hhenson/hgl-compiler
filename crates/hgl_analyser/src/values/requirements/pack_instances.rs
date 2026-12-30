@@ -20,7 +20,7 @@
 //! length at once.
 
 use super::pack_keys::{exact, takes_names};
-use super::{RequirementSource, Told};
+use super::{PredicateReads, RequirementSource, Told};
 use crate::declared::MemberTypes;
 use crate::hir::{PackKey, TypePackArgument};
 use crate::pack_types::pack_name;
@@ -80,6 +80,9 @@ pub(super) fn judged(
         return (names && judge_empty(place, judge) == Some(false)).then_some(None);
     }
     let Some(lengths) = lengths(program, condition, (generics, &varied), &sources, place) else {
+        if let Some(reads) = place.reads {
+            reads.incomplete.set(true);
+        }
         return Some(None);
     };
     let mut found: Option<Option<bool>> = None;
@@ -107,12 +110,17 @@ pub(super) fn judged(
             .collect();
         let fault = RefCell::new(None);
         let unvalued = Cell::new(None);
+        let trial = place.reads.map(|_| PredicateReads::default());
         let held = judge(&Told {
+            reads: trial.as_ref(),
             type_packs: &packs,
             member_fault: Some(&fault),
             unvalued: &unvalued,
             ..*place
         });
+        if let (Some(reads), Some(trial)) = (place.reads, trial) {
+            reads.lengths.borrow_mut().push(trial);
+        }
         if held.is_none() && unvalued.get().is_some() {
             place.unvalued.set(unvalued.get());
         }
@@ -128,9 +136,6 @@ pub(super) fn judged(
             Some(before) if before == held => held,
             Some(_) => None,
         });
-        if found == Some(None) && !all_miss {
-            return Some(None);
-        }
         // The next lengths, the last pack's first.
         let Some(next) = (0..now.len())
             .rev()
@@ -138,6 +143,12 @@ pub(super) fn judged(
         else {
             break;
         };
+        if found == Some(None) && !all_miss {
+            if let Some(reads) = place.reads {
+                reads.incomplete.set(true);
+            }
+            return Some(None);
+        }
         now[next].length += 1;
         for later in next + 1..now.len() {
             now[later].length = lengths[later].1;

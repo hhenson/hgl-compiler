@@ -220,7 +220,16 @@ fn another_number_of_jobs_builds_nothing_again() {
     let second = succeeded(&[&build[..], &["-j", "3"]].concat());
     assert!(second.starts_with("reused "), "{second}");
     succeeded(&[
-        "test", sources, "--target", "hgraph", "--keep", &workspace, "-j", "1",
+        "test",
+        sources,
+        "--target",
+        "hgraph",
+        "--keep",
+        &workspace,
+        "--optimise",
+        "normal",
+        "-j",
+        "1",
     ]);
     succeeded(&["run", sources, "--keep", &workspace, "-j", "4"]);
     assert_eq!(traced.calls(), Vec::<String>::new());

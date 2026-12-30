@@ -7,8 +7,12 @@ use crate::calls::runtime_arguments;
 use crate::instances::Instances;
 use hgl_analyser::hir::{Callee, Expr, ExprKind, NodeMut, Stmt, Value, walk_statement_nodes_mut};
 use hgl_analyser::{Constant, ConstantValue, Detail, Phase, Program, Type};
+use hgl_diagnostics::Location;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+
+use crate::numbered::Numbered;
+use crate::work::Work;
 
 type InstanceKey = (usize, usize, Option<String>);
 
@@ -24,8 +28,16 @@ pub(super) struct Variant {
 /// The full operand shape, with float literals compared as constants.
 #[derive(PartialEq)]
 struct Form {
+    at: Location,
     shape: Stmt,
     floats: Vec<Constant>,
+}
+
+impl Variant {
+    /// Where each operand is written. Two that differ there are not equal.
+    fn places(&self) -> Vec<Location> {
+        self.forms.iter().map(|form| form.at).collect()
+    }
 }
 
 impl Form {
@@ -34,7 +46,8 @@ impl Form {
         let mut floats = Vec::new();
         // The mutable HIR walk starts at a slice of statements.
         take_floats(std::slice::from_mut(&mut shape), &mut floats);
-        Self { shape, floats }
+        let at = value.at;
+        Self { at, shape, floats }
     }
 }
 
@@ -76,7 +89,7 @@ pub(crate) fn take_floats(statements: &mut [Stmt], floats: &mut Vec<Constant>) {
 pub struct Collector {
     // Wiring sites share the collector. Borrow it only while numbering a
     // call, so its arguments and anonymous graph can register calls too.
-    variants: RefCell<BTreeMap<InstanceKey, Vec<Variant>>>,
+    variants: RefCell<BTreeMap<InstanceKey, Numbered<Vec<Location>, Variant>>>,
 }
 
 impl Collector {
@@ -84,12 +97,7 @@ impl Collector {
     pub(super) fn register(&self, key: InstanceKey, wanted: Variant) -> usize {
         let mut table = self.variants.borrow_mut();
         let variants = table.entry(key).or_default();
-        if let Some(number) = variants.iter().position(|variant| *variant == wanted) {
-            return number;
-        }
-        let number = variants.len();
-        variants.push(wanted);
-        number
+        variants.number(wanted.places(), wanted, Work::VariantCompared)
     }
 
     /// After wiring, only the numbered reads are needed for node planning.
@@ -98,8 +106,9 @@ impl Collector {
             .variants
             .into_inner()
             .into_iter()
-            .map(|(key, variants)| {
-                let reads = variants.into_iter().map(|variant| variant.reads).collect();
+            .map(|(key, numbered)| {
+                let variants = numbered.into_values().into_iter();
+                let reads = variants.map(|variant| variant.reads).collect();
                 (key, reads)
             })
             .collect();

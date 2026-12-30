@@ -43,7 +43,7 @@ use hgl_driver::launch::{
 };
 use hgl_driver::progress::{self, Phase};
 use hgl_driver::record::RecordFile;
-use hgl_driver::target::PrepareArgs;
+use hgl_driver::target::{Optimisation, PrepareArgs};
 use hgl_driver::tree::{SourcePath, SourceTrees, TreeKind};
 use providers::{Files, Providers};
 
@@ -180,6 +180,7 @@ pub(super) struct BuildSession {
     toolchain: Toolchain,
     toolchain_key: String,
     debug: bool,
+    optimisation: Optimisation,
     jobs: Option<String>,
     /// Discovered paths for this invocation, including on a cache hit.
     inputs: SourceTrees,
@@ -212,10 +213,12 @@ pub(super) struct BuiltProgram {
 }
 
 impl BuildSession {
+    #[allow(clippy::too_many_arguments)]
     fn open(
         workspace: Workspace,
         paths: &[SourcePath],
         debug: bool,
+        optimisation: Optimisation,
         clean: bool,
         jobs: Option<NonZeroUsize>,
         no_pch: bool,
@@ -269,6 +272,7 @@ impl BuildSession {
             toolchain,
             toolchain_key,
             debug,
+            optimisation,
             jobs,
             inputs: SourceTrees::default(),
             files: Files::default(),
@@ -296,6 +300,7 @@ impl BuildSession {
                 &self.toolchain_key,
                 &self.workspace.cache,
                 self.debug,
+                self.optimisation,
                 replacements,
             )
         });
@@ -312,9 +317,11 @@ impl BuildSession {
         {
             return None;
         }
-        let description = self
-            .toolchain
-            .prepared(&self.workspace.cache, &self.toolchain_key)?;
+        let description = self.toolchain.prepared_program(
+            &self.workspace.cache,
+            &self.toolchain_key,
+            self.optimisation,
+        )?;
         progress::build_reused();
         Some(BuiltProgram {
             program: self.previous.take()?.stamp.program,
@@ -404,7 +411,13 @@ impl BuildSession {
             interrupt,
         );
         interrupt.check()?;
-        let description = description?;
+        let description = self.toolchain.optimised_description(
+            &self.workspace.cache,
+            &self.toolchain_key,
+            description?,
+            self.optimisation,
+            interrupt,
+        )?;
         self.workspace.write(
             output,
             &plan,

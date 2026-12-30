@@ -2,6 +2,8 @@
 //! A designation stays inside the producer. Its reader takes a connection
 //! of the selected type (FN-16, TIME-10).
 
+use std::collections::HashMap;
+
 use hgl_analyser::hir::{Expr, ExprKind, Raise, UnaryOperator, Value};
 use hgl_analyser::{ConstantValue, NamedKind, Program, Type};
 use hgl_diagnostics::Location;
@@ -15,6 +17,7 @@ use crate::reasons;
 use crate::selection::bind_expression;
 use crate::statement::{self, Ordinary};
 use crate::types::fixed_list_size;
+use crate::work::{Work, note};
 
 /// EXPR-7, TIME-9: how a child is identified in its parent.
 #[derive(Debug, Clone)]
@@ -273,23 +276,33 @@ fn null_is_left_out(ty: &Type) -> bool {
         if matches!(**payload, Type::Atomic(_) | Type::RollingWindow { .. } | Type::Signal))
 }
 
+/// The position that each constant met so far is, by its module and its
+/// place there. `None` for one that is no known position.
+pub(super) type Positions = HashMap<(usize, usize), Option<i64>>;
+
 /// EXPR-7, GEN-21: a known nonnegative position is independent of length.
-fn constant_index(program: &Program, value: &Expr) -> Option<i64> {
+fn constant_index(program: &Program, value: &Expr, known: &mut Positions) -> Option<i64> {
     match &value.kind {
         ExprKind::Literal(Value::Int(number)) => Some(*number),
         ExprKind::Constant {
             module,
             declaration,
         } => {
-            let constant = program.modules[*module]
-                .constants
-                .get(*declaration)?
-                .as_ref()?;
-            constant_index(program, &constant.value)
+            let constant = (*module, *declaration);
+            if let Some(&position) = known.get(&constant) {
+                return position;
+            }
+            note(Work::IndexConstant);
+            let declared = program.modules[*module].constants.get(*declaration);
+            let position = declared
+                .and_then(Option::as_ref)
+                .and_then(|constant| constant_index(program, &constant.value, known));
+            known.insert(constant, position);
+            position
         }
         _ => match value.kind.unary() {
             Some((UnaryOperator::Negate, operand)) => {
-                constant_index(program, operand)?.checked_neg()
+                constant_index(program, operand, known)?.checked_neg()
             }
             _ => None,
         },
@@ -298,11 +311,16 @@ fn constant_index(program: &Program, value: &Expr) -> Option<i64> {
 
 /// TIME-9a.1: a key can follow a changing entry even when the key
 /// itself is fixed. Only the latter determines the possible sources.
-fn index_source(program: &Program, parent: &Type, index: &Expr) -> IndexSource {
+fn index_source(
+    program: &Program,
+    parent: &Type,
+    index: &Expr,
+    known: &mut Positions,
+) -> IndexSource {
     if index.is_connection() {
         return IndexSource::Moving;
     }
-    let offset = constant_index(program, index);
+    let offset = constant_index(program, index, known);
     if !super::shape::moving_offset(parent.omission_removed(), offset) {
         IndexSource::Fixed
     } else if offset.is_some() {
@@ -335,7 +353,7 @@ impl Builder<'_, '_> {
             if !base.is_connection() {
                 return None;
             }
-            let source = index_source(self.site.program, &base.ty, index);
+            let source = index_source(self.site.program, &base.ty, index, &mut self.positions);
             let follow = match base.ty.omission_removed() {
                 Type::Dict { .. } => Some(Follow::Key),
                 Type::List { .. } if index.is_connection() => Some(Follow::Position),
@@ -419,13 +437,16 @@ impl Builder<'_, '_> {
             (ExprKind::Construct { arguments, .. }, _) => {
                 let fields = fields_of(self.site.program, &value.ty)?;
                 let mut members = Vec::with_capacity(fields.len());
+                let mut written = vec![false; fields.len()];
                 for argument in arguments {
                     let index = argument.parameter.filter(|&index| index < fields.len())?;
                     let from = self.part(&argument.value, &fields[index].1, &mut order);
+                    written[index] = true;
                     members.push(Member { index, from });
                 }
                 for (index, (field, ty)) in fields.iter().enumerate() {
-                    if !members.iter().any(|member| member.index == index) {
+                    note(Work::FieldLookup);
+                    if !written[index] {
                         let from = self.left_out_field(value, field, index, ty, &mut order);
                         members.push(Member { index, from });
                     }
@@ -590,7 +611,8 @@ impl Builder<'_, '_> {
                 let position = match level {
                     Level::Member(index) => Position::Member(*index),
                     Level::Indexed(index) => {
-                        let source = index_source(self.site.program, &parent.ty, index);
+                        let source =
+                            index_source(self.site.program, &parent.ty, index, &mut self.positions);
                         let key = if index.is_connection() {
                             self.port(index)
                         } else {

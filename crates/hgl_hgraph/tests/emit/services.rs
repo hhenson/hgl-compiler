@@ -613,6 +613,49 @@ fn plain() -> i64 => market::ticks()
     );
 }
 
+/// CTRL-1, ERR-5, SVC-40: the deferred composer names the channel
+/// only when its own branch can make the call. The host holds it either way.
+#[test]
+fn a_deferred_branch_names_only_its_own_channel_sites() {
+    let emit = |eager: &str, deferred: &str| {
+        written(&format!(
+            "{CHANNELS}adaptor mixed{{on: bool, by: i64 = 2}} serves market::heard {{
+    let x = market::ticks()
+    market::heard = if opened() {{
+        if on {{ {eager} }} else {{ 1 }}
+    }} else {{
+        if 6 / by > 2 {{ {deferred} }} else {{ 1 }}
+    }}
+}}
+test t {{
+    bind market::steady{{level: 1}}
+    bind mixed{{on: false}}
+    bind echo
+    bind opens
+    assert eval read() == []
+}}"
+        ))
+    };
+    let eager = emit("market::wire(x)", "x");
+    in_order(
+        &eager,
+        &[
+            "::hglrt::deferred_composer([",
+            "::hglrt::services::holding(wiring_, ",
+            "{wire_called_hgl});",
+        ],
+    );
+    let deferred = emit("x", "market::wire(x)");
+    in_order(
+        &deferred,
+        &[
+            "::hglrt::services::deferred_composer([",
+            "; }, {wire_called_hgl})",
+            "::hglrt::services::holding(wiring_, ",
+        ],
+    );
+}
+
 /// SVC-12: one graph may call two instances of a channel, in branches that
 /// the build chooses between: it is given each.
 #[test]

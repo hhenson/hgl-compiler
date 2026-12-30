@@ -83,6 +83,7 @@ pub mod graphs;
 pub mod instances;
 pub mod meshes;
 pub mod nodes;
+mod numbered;
 pub mod operations;
 pub mod optimise;
 mod packs;
@@ -100,6 +101,7 @@ pub mod statement;
 pub mod store;
 pub mod types;
 pub mod wire;
+mod work;
 pub mod writes;
 
 use hgl_analyser::{CallableLimits, Program};
