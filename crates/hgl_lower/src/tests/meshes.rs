@@ -15,7 +15,7 @@ use crate::Lowered;
 use crate::meshes::{Mesh, Stands};
 use crate::print;
 use crate::selection::Step;
-use crate::services::{AskSite, BodyId, Id};
+use crate::services::{AskSite, BodyId, Composition, Delivery, Id};
 use crate::statement::Statement;
 use crate::wire::{Ask, Operand, Wired};
 
@@ -187,6 +187,8 @@ test t { assert eval entry(id: ["a"]) == [_, ok(1.0)] }
         };
         assert!(own.in_line());
         assert!(!Stands::Outside.in_line());
+        assert_eq!(own.key_delivery(), Delivery::Direct);
+        assert_eq!(Stands::Outside.key_delivery(), Delivery::FedBack);
     });
 }
 
@@ -781,7 +783,8 @@ test t { assert eval echo(n: [3]) == [_, ok(3)] }
 
 /// GEN-39e.7, MESH-8: a run asks what the implementations that its call of a
 /// dispatch can take ask. A block that the argument's struct rules out asks
-/// nothing, and is nothing unknown where it has no instance.
+/// nothing, and is nothing unknown where it has no instance. Its feed
+/// also needs no binding (SVC-11 item 7).
 #[test]
 fn an_implementation_out_of_reach_asks_nothing() {
     for (generics, argument) in [("", "i64"), ("<T>", "T")] {
@@ -789,10 +792,11 @@ fn an_implementation_out_of_reach_asks_nothing() {
             r#"module m
 abstract struct Instrument {{ id: str }}
 struct Share: Instrument {{}}
+feed missing() -> str
 mesh price(id: str) -> result<f64, error> => ok(1.0)
 mesh other(id: str) -> result<f64, error> => ok(2.0)
 dispatch valued{generics}(what: atomic<Instrument>, v: {argument}, id: str)
-    -> result<f64, error> => other(id)
+    -> result<f64, error> => other(missing())
 impl fn valued{generics}(what: atomic<Share>, v: {argument}, id: str)
     -> result<f64, error> => price(id)
 fn a_share(what: atomic<Share>, v: i64, id: str) -> result<f64, error> => valued(what, v, id)
@@ -972,5 +976,125 @@ eval entry()
     assert!(
         !refused.iter().any(|one| one.starts_with("mesh.no_ask")),
         "{refused:?}"
+    );
+}
+
+/// MESH-8 item 3, GEN-40, SVC-11 item 7. The key supplied takes the
+/// default block. A different struct would use the feed through a graph.
+#[test]
+fn a_candidate_alone_needs_a_binding_only_when_the_mesh_is_called() {
+    for called in [false, true] {
+        for bound in [false, true] {
+            let result = if called { "price(what)" } else { "ok(0)" };
+            let bind = if bound { "bind fixed" } else { "" };
+            let text = format!(
+                r#"module m
+abstract struct Instrument {{ id: str }}
+struct Share : Instrument {{}}
+struct Future : Instrument {{}}
+feed rate() -> i64
+adaptor fixed serves rate {{ rate = 1 }}
+fn current() -> i64 => rate()
+mesh price(what: atomic<Instrument>) -> result<i64, error> => ok(0)
+impl fn price(what: atomic<Future>) -> result<i64, error> => ok(current())
+fn entry(what: atomic<Instrument>) -> result<i64, error> => {result}
+test t {{
+    {bind}
+    assert eval entry(what: [Share(id: "a")]) == [_, ok(0)]
+}}
+"#
+            );
+            if called && !bound {
+                let rejected = failures(&[("m.hgl", &text)]);
+                assert_eq!(rejected.len(), 1, "{rejected:?}");
+                assert!(
+                    rejected[0].starts_with("admission.not_bound SVC-11 `rate()`"),
+                    "{rejected:?}"
+                );
+            } else {
+                lowered(&text, |lowered| {
+                    if bound {
+                        let (_, _, plan) = lowered.services.plans().next().expect("bound");
+                        assert_eq!(plan.serving.values().next().expect("rate").called, called);
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// MESH-8 item 3, GEN-40. Generic arguments choose just one body.
+/// The unused default block must not add a client.
+#[test]
+fn a_replaced_mesh_default_does_not_need_its_service() {
+    let text = r#"module m
+feed missing() -> i64
+mesh quote<T>(id: T) -> result<i64, error> => ok(missing())
+impl fn quote(id: str) -> result<i64, error> => ok(1)
+fn entry(id: str) -> result<i64, error> => quote(id)
+test t { assert eval entry(id: ["a"]) == [_, ok(1)] }
+"#;
+    lowered(text, |lowered| {
+        let (_, _, plan) = lowered.services.plans().next().expect("one run");
+        assert!(plan.hosts[0].clients.is_empty());
+    });
+}
+
+/// MESH-8 items 2 and 4. A service lies between two hosts. Asking the
+/// first mesh in line joins them and closes a call cycle through the adaptor.
+#[test]
+fn an_adaptor_between_meshes_needs_two_hosts() {
+    let text = r#"module m
+subscribe own_of(id: str) -> f64
+mesh base(id: str) -> result<f64, error> => ok(1.0)
+mesh price(id: str) -> result<f64, error> => ok(own_of(id))
+fn owned(amount: result<f64, error>) -> dict<str, f64> {
+    when valid(amount) { return {:} }
+}
+adaptor quotes serves own_of { own_of = owned(base("a")) }
+fn entry(id: str) -> result<f64, error> => price(id)
+test t {
+    bind quotes
+    assert eval entry(id: ["a"]) == [_, ok(1.0)]
+}
+"#;
+    lowered(text, |lowered| {
+        let (_, _, plan) = lowered.services.plans().next().expect("one run");
+        let host = |name| Composition::Host(plan.host(id(lowered.program, name)).expect("host"));
+        assert_eq!(
+            plan.composition,
+            [host("base"), Composition::Adaptor(0), host("price")]
+        );
+    });
+    let joined = text.replace("=> ok(own_of(id))", "{ base(id)\n return ok(own_of(id)) }");
+    let direct = text.replace("owned(base(", "owned(price(");
+    for cycle in [joined, direct] {
+        let rejected = failures(&[("m.hgl", &cycle)]);
+        assert_eq!(rejected.len(), 1, "{rejected:?}");
+        assert!(
+            rejected[0].starts_with("admission.call_cycle SVC-39"),
+            "{rejected:?}"
+        );
+    }
+}
+
+/// GEN-39c, SVC-11. A dispatch needs the program's choice before we can
+/// decide whether it reaches a service. An unrelated feed requires no plan.
+#[test]
+fn a_dispatch_without_clients_leaves_no_service_plan() {
+    lowered(
+        r#"module m
+feed unused() -> i64
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+dispatch label(what: atomic<Instrument>) -> str
+impl fn label(what: atomic<Share>) -> str => what.id
+fn entry(what: atomic<Instrument>) -> str => label(what)
+test t { assert eval entry(what: [Share(id: "a")]) == ["a"] }
+"#,
+        |lowered| {
+            assert!(lowered.services.is_empty());
+            assert!(lowered.services.plans().next().is_none());
+        },
     );
 }

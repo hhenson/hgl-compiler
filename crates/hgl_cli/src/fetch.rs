@@ -1,7 +1,7 @@
 //! Library commands beside the compiler pipeline (LIB-10 to LIB-14).
 //! Read the options, ask hgl_fetch to do the work and print its progress.
 
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -74,7 +74,7 @@ fn execute(offline: bool, std_address: Option<String>, change: Option<Change>) -
         std_address,
         change,
         Cache::from_environment(),
-        io::stdout().lock(),
+        hgl_driver::stdout::lock(),
     )
 }
 
@@ -104,7 +104,7 @@ fn execute_from(
         std_address,
     };
     let mut report = |event: Event| match event {
-        Event::Library(line) => writeln!(stdout, "{line}").expect("write library progress"),
+        Event::Library(line) => hgl_driver::stdout::record(writeln!(stdout, "{line}")),
         Event::Warning(message) | Event::Waiting(message) => eprintln!("hgl: {message}"),
     };
     let result = match change {
@@ -117,7 +117,7 @@ fn execute_from(
                 // The lock is beside the manifest, as the example in
                 // LIB-10 shows it: its name says which file.
                 let name = outcome.lock.file_name().unwrap_or_default();
-                writeln!(stdout, "wrote {}", name.to_string_lossy()).expect("write lock progress");
+                hgl_driver::stdout::record(writeln!(stdout, "wrote {}", name.to_string_lossy()));
             }
             ExitCode::SUCCESS
         }

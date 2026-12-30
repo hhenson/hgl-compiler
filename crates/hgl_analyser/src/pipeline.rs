@@ -269,8 +269,8 @@ fn resolve_store(
             declare::declare(module, store, omitted, diagnostics);
         }
     }
-    imports::resolve_except(&mut program, diagnostics, resolved);
-    error_codes::check(&mut program, diagnostics);
+    let graph = imports::resolve_except(&mut program, diagnostics, resolved);
+    error_codes::check(&mut program, &graph, diagnostics);
     let before_bodies = diagnostics.len();
     resolve::resolve_except(&mut program, store, diagnostics, resolved);
     let prefix = installed.map_or(&[][..], |(_, core)| core.selected.owners.as_slice());
@@ -374,7 +374,7 @@ fn analyse_store(
     values::check_requirement_operands(&program, diagnostics);
     laws::check_properties(&program, store, diagnostics);
     signatures::check_shapes(&program, diagnostics, tests);
-    signatures::check_parameters(&program, store, diagnostics);
+    signatures::check_parameters(&program, store, values::native_relation, diagnostics);
     values::check_candidate_contracts(&program, diagnostics, tests);
     services::check(&program, store, diagnostics);
     documentation::check(&program, store, diagnostics);

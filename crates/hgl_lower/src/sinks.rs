@@ -296,7 +296,9 @@ impl<'p, 'd> Scan<'p, 'd> {
             Step::Reduction(reduction) => {
                 let mut found = false;
                 found |= self.mark_result(&mut reduction.list.binding.from);
-                found |= self.mark_result(&mut reduction.seed.binding.from);
+                if let Some(seed) = &mut reduction.seed {
+                    found |= self.mark_result(&mut seed.binding.from);
+                }
                 for capture in &mut reduction.captures {
                     found |= self.mark_result(&mut capture.from);
                 }

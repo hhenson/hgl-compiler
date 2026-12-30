@@ -2,6 +2,7 @@
 //! written member types and what a `requires` proves about them.
 
 use super::{argument, hgl_in, scratch, text, write};
+use std::path::Path;
 
 /// GEN-7, GEN-10 and GEN-17: evidence that leaves a member's type unknown
 /// does not prove the callee's requirement at the declaration.
@@ -159,16 +160,14 @@ fn a_computed_pack_spread_emits_selected_key_captures() {
     );
     let checked = hgl_in(&["check", &file], &[], &[]);
     assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stderr));
+    assert_hgraph_emits(&file, &root);
+}
+
+/// An accepted computed pack fixture must also emit for hgraph.
+fn assert_hgraph_emits(file: &str, root: &Path) {
     let out = root.join("out");
     let emitted = hgl_in(
-        &[
-            "emit",
-            &file,
-            "--target",
-            "hgraph",
-            "--out",
-            &argument(&out),
-        ],
+        &["emit", file, "--target", "hgraph", "--out", &argument(&out)],
         &[],
         &[],
     );
@@ -410,7 +409,49 @@ fn a_computed_pack_spread_rejects_invalid_declaration_uses() {
             "a pack loop needs `arg_keys` of a type pack",
         ),
     ];
-    for (index, (entry, code, message)) in cases.into_iter().enumerate() {
+    let guards = [
+        (
+            "const fn",
+            "one(...{for k in arg_keys(Ts): if pos(c) { 1 }})",
+        ),
+        (
+            "const fn",
+            "one(...{for k in arg_keys(Ts): if flag.on { 1 }})",
+        ),
+        (
+            "const fn",
+            "one(...{for k in arg_keys(Ts): if (if c > 0 { true } else { false }) { 1 }})",
+        ),
+        (
+            "const fn",
+            "{ let p = {for k in arg_keys(Ts): if flag.on { 1 }}\n return one(...p) }",
+        ),
+        (
+            "const fn",
+            "{ let p = {for k in arg_keys(Ts): if xs[k] > 0 { 1 }}\n return one(...p) }",
+        ),
+        ("fn", "one(...{for k in arg_keys(Ts): if xs[k] > 0 { 1 }})"),
+    ];
+    let cases = cases
+        .into_iter()
+        .map(|(entry, code, message)| {
+            (
+                "const fn g<...Ps>(f: const fn(...{Ps}) -> i64, b: bool, x: i64) -> i64"
+                    .to_string(),
+                entry,
+                code,
+                message,
+            )
+        })
+        .chain(guards.into_iter().map(|(role, entry)| {
+            (
+                format!("{role} g<...Ts>(c: i64, flag: Flag, xs: ...{{Ts}}) -> i64"),
+                entry,
+                "type/type.mismatch",
+                "a pack loop condition must be constant",
+            )
+        }));
+    for (index, (signature, entry, code, message)) in cases.enumerate() {
         let root = scratch(&format!("computed-pack-rejection-{index}"));
         let body = if entry.starts_with('{') { "" } else { "=> " };
         let file = write(
@@ -418,8 +459,11 @@ fn a_computed_pack_spread_rejects_invalid_declaration_uses() {
             "m.hgl",
             &format!(
                 "module m\n\
+                 struct Flag {{ on: bool }}\n\
+                 const fn one(a: i64 = 7) -> i64 => a\n\
+                 const fn pos(n: i64) -> bool => n > 0\n\
                  const fn pair(item: i64, other: i64) -> i64 => item + other\n\
-                 const fn g<...Ps>(f: const fn(...{{Ps}}) -> i64, b: bool, x: i64) -> i64 {body}{entry}\n"
+                 {signature} {body}{entry}\n"
             ),
         );
         let checked = hgl_in(&["check", &file], &[], &[]);
@@ -429,5 +473,53 @@ fn a_computed_pack_spread_rejects_invalid_declaration_uses() {
             stderr.contains(&format!("error[{code}]")) && stderr.contains(message),
             "{entry}\n{stderr}",
         );
+    }
+}
+
+/// CTRL-16 and FN-19: a concrete key selects the nested guard's arm.
+#[test]
+fn a_computed_pack_checks_only_the_selected_arm_of_a_nested_guard() {
+    let direct = r#"if k == "a" { c > 0 } else { true }"#;
+    let cases = [
+        ("a", direct, false),
+        ("b", direct, true),
+        ("b", r#"if k == "b" { true }"#, true),
+        (
+            "a",
+            r#"if !(if k == "a" { false } else { false }) { c > 0 } else { false }"#,
+            false,
+        ),
+        (
+            "b",
+            r#"if !(if k == "a" { true } else { true }) { c > 0 } else { true }"#,
+            true,
+        ),
+    ];
+    for (index, (key, guard, valid)) in cases.into_iter().enumerate() {
+        let root = scratch(&format!("computed-pack-nested-guard-{index}"));
+        let file = write(
+            &root,
+            "m.hgl",
+            &format!(
+                "module m\n\
+                 const fn one(b: i64 = 7) -> i64 => b\n\
+                 const fn g<...Ts>(c: i64, xs: ...{{Ts}}) -> i64 =>\n\
+                     one(...{{for k in arg_keys(Ts): if ({guard}) {{ 1 }}}})\n\
+                 const fn use_g(c: i64) -> i64 => g(c, {key}: 1)\n\
+                 test selected {{ assert use_g(0) == 1 }}\n"
+            ),
+        );
+        let checked = hgl_in(&["check", &file], &[], &[]);
+        let stderr = text(&checked.stderr);
+        assert_eq!(checked.status.code(), Some(i32::from(!valid)), "{stderr}");
+        if valid {
+            assert_hgraph_emits(&file, &root);
+        } else {
+            assert!(
+                stderr.contains("error[type/type.mismatch]")
+                    && stderr.contains("a pack loop condition must be a constant bool"),
+                "{stderr}",
+            );
+        }
     }
 }
