@@ -151,12 +151,9 @@ bool changed(const View& view) {
     if (count == 0 || (schema->is_unbounded_tsl() && data.as_list().previous_size(now) != count)) {
         return true;
     }
-    if (schema->kind == hgraph::TSTypeKind::TSL) {
-        const auto kind = schema->element_ts()->kind;
-        if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL &&
-            kind != hgraph::TSTypeKind::TSD) {
-            return true;
-        }
+    if (schema->kind == hgraph::TSTypeKind::TSL &&
+        !detail::ListGrowth::tracks_positions(schema->element_ts()->kind)) {
+        return true;
     }
     const auto* positions = schema->kind == hgraph::TSTypeKind::TSL
                                 ? detail::ListGrowth::positions(data, now, false)

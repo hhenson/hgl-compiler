@@ -1,5 +1,5 @@
 module demo.wake_guard
-# eval-run: compiler, 138 tests: how generated wake guards and modified reads filter hgraph writes that publish nothing (#2053, #2089, #2852, #2899, #2917, #4407)
+# eval-run: compiler, 143 tests: how generated wake guards and modified reads filter hgraph writes that publish nothing (#2053, #2089, #2852, #2899, #2917, #4407, #4469)
 
 # TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
 # loss or a due timer. hgraph also evaluates it for a list with no value given
