@@ -377,7 +377,8 @@ const ROUNDS: usize = 16;
 /// this base walk, whose starting body determines where recursion stops.
 #[derive(Default)]
 struct BaseWalk {
-    active: HashSet<BodyId>,
+    /// The innermost body owns the dispatch sites in this walk (GEN-39g).
+    active: Vec<BodyId>,
     helpers: HashMap<Visit, Option<Exit>>,
 }
 
@@ -504,7 +505,7 @@ impl<'a> Flows<'a> {
             }
             _ => Generics::default(),
         };
-        Some(summary(self.body(body, composed, given, active)))
+        Some(summary(self.body(body, composed, given, active, false)))
     }
 
     /// What the call of a run's entry does.
@@ -526,6 +527,7 @@ impl<'a> Flows<'a> {
         body: &'a Body,
         mut given: Vec<Given>,
         mut generics: Generics,
+        on_round: bool,
     ) -> Option<Exit> {
         if self.base.active.contains(&id) {
             return None;
@@ -563,7 +565,7 @@ impl<'a> Flows<'a> {
             return exit;
         }
         self.invocations.record(self.active.last(), &visit);
-        let result = self.resolve(&visit, body, given, generics);
+        let result = self.resolve(&visit, body, given, generics, on_round);
         self.invocations.returned(self.active.last(), &visit);
         result
     }
@@ -571,13 +573,13 @@ impl<'a> Flows<'a> {
     /// Follow calls through other bodies, cutting a return to any
     /// body already on this path even when the arguments have changed.
     fn base_paths(&mut self, id: BodyId, body: &'a Body, given: Vec<Given>) -> Option<Exit> {
-        self.base.active.insert(id);
+        self.base.active.push(id);
         #[cfg(test)]
         {
             self.walks += 1;
         }
         let exit = self.compose(body, given);
-        self.base.active.remove(&id);
+        self.base.active.pop();
         exit
     }
 
@@ -588,6 +590,7 @@ impl<'a> Flows<'a> {
         body: &'a Body,
         given: Vec<Given>,
         generics: Generics,
+        on_round: bool,
     ) -> Option<Exit> {
         // Repeating the same inputs reads the active walk's previous
         // round. Spending another level here would forget even a constant
@@ -599,7 +602,15 @@ impl<'a> Flows<'a> {
         {
             self.recursive = true;
             self.invocations.seen.get_mut(&visit.call).unwrap().height = KNOWN_DEPTH;
-            return self.round.get(&active.key).cloned().flatten();
+            // GEN-39g.6: a reference to a layout already being wired
+            // continues the path. Start with no effects and propagate
+            // its results and sends on subsequent passes. Ordinary graph
+            // recursion still needs a terminating path.
+            return self
+                .round
+                .get(&active.key)
+                .cloned()
+                .unwrap_or_else(|| on_round.then(Exit::default));
         }
         let mut key = Key {
             budget: self.invocations.budget(visit, &mut self.active),

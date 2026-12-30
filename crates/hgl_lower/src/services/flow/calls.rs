@@ -5,8 +5,8 @@ use hgl_analyser::hir::{
     AnonymousFunction, Argument, Callee, Expr, ExprKind, Form, LocalId, ValueCategory,
 };
 use hgl_analyser::{
-    DeclarationKind, Detail, DispatchChoice, InterfaceKind, Phase, Type, dispatch_choices,
-    dispatch_selector,
+    DeclarationKind, Detail, DispatchChoice, DispatchRound, InterfaceKind, Phase, Type,
+    dispatch_choices, dispatch_round, dispatch_selector,
 };
 use hgl_diagnostics::Location;
 
@@ -178,42 +178,61 @@ impl<'a> Flows<'a> {
         }
         if owner.declarations[declaration].kind == DeclarationKind::Dispatch {
             let choices = dispatch_choices(self.program, callee, arguments);
-            let choice = match self.view {
-                Some(view) => choices.iter().find(|one| one.programs.contains(&view)),
-                None if choices.len() > 1 => {
-                    let given = &given;
-                    let arms = choices.iter().map(|choice| -> Arm<'_, 'a> {
-                        Box::new(move |flows, path| {
-                            flows.dispatch(choice, callee, arguments, given, path)
-                        })
-                    });
-                    return self.choose(path, arms.collect());
+            if let Some(view) = self.view {
+                let choice = choices.iter().find(|one| one.programs.contains(&view));
+                return match choice {
+                    Some(choice) => self.dispatch(choice, (callee, at), arguments, &given, path),
+                    None => Shape::Leaf(all(&given).possible()),
+                };
+            }
+            // GEN-39g: programs with identical arms can differ on rounds.
+            let given = &given;
+            let mut arms: Vec<Arm<'_, 'a>> = Vec::new();
+            for choice in &choices {
+                for &view in &choice.programs {
+                    arms.push(Box::new(move |flows, path| {
+                        flows.view = Some(view);
+                        let result = flows.dispatch(choice, (callee, at), arguments, given, path);
+                        flows.view = None;
+                        result
+                    }));
                 }
-                None => choices.first(),
-            };
-            return match choice {
-                Some(choice) => self.dispatch(choice, callee, arguments, &given, path),
-                None => Shape::Leaf(all(&given).possible()),
+            }
+            return match arms.len() {
+                0 => Shape::Leaf(all(given).possible()),
+                1 => arms[0](self, path),
+                _ => self.choose(path, arms),
             };
         }
-        self.implementation(callee, arguments, given, path)
+        self.implementation(callee, arguments, given, false, path)
     }
 
-    /// GEN-39c.7, GEN-39e: a concrete selector makes a plain call. An
-    /// abstract one gates every reachable implementation, even a sole arm.
+    /// GEN-39e, GEN-39g.4: abstract selectors and calls on a round gate
+    /// every reachable implementation. Entering a round alone does not.
     fn dispatch(
         &mut self,
         choice: &DispatchChoice,
-        callee: &Callee,
+        (callee, at): (&Callee, Location),
         arguments: &[Argument],
         given: &[Given],
         path: &mut Path,
     ) -> Shape {
+        let body = self
+            .base
+            .active
+            .last()
+            .copied()
+            .or_else(|| self.active.last().map(|frame| frame.key.visit.call.body));
+        let caller = body.and_then(|id| crate::rounds::caller(self.program, self.instances, id));
+        let view = self.view.expect("dispatch program");
+        let on_round = dispatch_round(self.program, view, callee, caller.as_ref(), at)
+            == Some(DispatchRound::On);
         if let [only] = choice.arms.as_slice()
             && !choice.chooses
+            && !on_round
         {
             let inputs = only.arguments(arguments);
-            return self.implementation(&only.callee, &inputs, given.to_vec(), path);
+            return self.implementation(&only.callee, &inputs, given.to_vec(), false, path);
         }
         let (slot, _) = dispatch_selector(self.program, callee, arguments).expect("dispatch");
         let selector = arguments
@@ -230,7 +249,7 @@ impl<'a> Flows<'a> {
         let arms = choice.arms.iter().map(|arm| -> Arm<'_, 'a> {
             Box::new(move |flows, path| {
                 let inputs = arm.arguments(arguments);
-                flows.implementation(&arm.callee, &inputs, given.to_vec(), path)
+                flows.implementation(&arm.callee, &inputs, given.to_vec(), on_round, path)
             })
         });
         self.select(&selector, &all(given), path, arms.collect())
@@ -243,6 +262,7 @@ impl<'a> Flows<'a> {
         callee: &Callee,
         arguments: &[Argument],
         given: Vec<Given>,
+        on_round: bool,
         path: &mut Path,
     ) -> Shape {
         let (module, declaration) = callee.declaration().expect("resolved call");
@@ -328,7 +348,7 @@ impl<'a> Flows<'a> {
             })
         });
         let slots = slots.collect();
-        let exit = self.body(key, body, slots, generics);
+        let exit = self.body(key, body, slots, generics, on_round);
         enter(exit, self, path)
     }
 

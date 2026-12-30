@@ -440,6 +440,37 @@ impl fn send<T>(what: atomic<Share>, v: T) -> i64 => ask(echo_sent()).request
     check_client(client, &open, false);
 }
 
+/// GEN-39g.4, SVC-39: the inner selector gates even a constant request
+/// in a concrete arm. Its dependency reaches the send via the layout.
+#[test]
+fn a_concrete_call_on_a_round_gates_the_request() {
+    let template = "
+abstract struct Instrument { id: i64 }
+struct Note : Instrument { inner: atomic<Note?> = null }
+fn note(n: i64) -> atomic<Note> { when valid(n) { return Note(id: n) } }
+dispatch send(what: atomic<Instrument>) -> i64
+impl fn send(what: atomic<Note>) -> i64 {
+    BODY
+}
+";
+    let candidate = |body: &str| template.replace("BODY", body);
+    let helpers = candidate("return ask(1).request + send(not_null(what.inner))");
+    let client = "    return send(note(echo_sent()))";
+    check_client(client, &helpers, true);
+    check_client("    return send(note(y)) + echo_sent()", &helpers, false);
+
+    // GEN-39e.5: without the inner call the selector gates no send.
+    check_client(client, &candidate("return ask(1).request"), false);
+
+    // GEN-39g.4: the inner result is gated too. Discarding that result
+    // leaves the concrete call entering the round plain (GEN-39e.5).
+    let result = candidate("return send(not_null(what.inner))");
+    let client = "    return ask(send(note(echo_sent()))).request";
+    check_client(client, &result, true);
+    let ignored = candidate("send(not_null(what.inner))\n    return 1");
+    check_client(client, &ignored, false);
+}
+
 /// GEN-39d, GEN-39e.7, SVC-23: the same graph wires an extra arm only
 /// in the test that declares a concrete derivative. Only that arm reads n.
 #[test]

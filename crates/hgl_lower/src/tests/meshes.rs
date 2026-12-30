@@ -1075,7 +1075,18 @@ impl fn ask_price(what: atomic<Share>) -> result<f64, error> => base(what.id)
 adaptor quotes"#,
         )
         .replace("owned(base(\"a\"))", "owned(ask_price(make_share()))");
-    for separate in [text, &dispatched] {
+    // GEN-39g.6: the inner call refers back to this layout. There is
+    // no nonrecursive arm, but wiring still includes the outside ask.
+    let recursive = dispatched
+        .replace(
+            "Instrument {}",
+            "Instrument { inner: atomic<Share?> = null }",
+        )
+        .replace(
+            "=> base(what.id)",
+            "{\n    base(what.id)\n    return ask_price(not_null(what.inner))\n}",
+        );
+    for separate in [text, &dispatched, &recursive] {
         lowered(separate, |lowered| {
             let (_, _, plan) = lowered.services.plans().next().expect("one run");
             let host =
@@ -1094,7 +1105,8 @@ adaptor quotes"#,
     assert!(failures(&files).is_empty());
     assert!(reports(&files).is_empty());
 
-    for cycle in [joined, direct, candidate] {
+    let recursive_cycle = recursive.replace("base(what.id)", "price(what.id)");
+    for cycle in [joined, direct, candidate, recursive_cycle] {
         let files = [("m.hgl", cycle.as_str())];
         let rejected = failures(&files);
         assert_eq!(rejected, reports(&files));
