@@ -115,6 +115,29 @@ fn book(what: atomic<Instrument>, spot: f64) -> f64 => kept{tag: 1}(what, spot)
             "[5.0]",
             "a `any` across a dispatch on a round",
         ),
+        (
+            r#"dispatch near(what: atomic<Instrument>, const like: Instrument, spot: f64) -> f64 => spot
+fn book(what: atomic<Instrument>, spot: f64) -> f64 => near(what, Share(id: "z"), spot)
+"#,
+            "impl fn near(what: atomic<Lent>, const like: Instrument, spot: f64) -> f64 => near(not_null(what.on), like, spot)",
+            "spot: [5.0]",
+            "[5.0]",
+            "a `Instrument` across a dispatch on a round",
+        ),
+        (
+            r#"dispatch recent(what: atomic<Instrument>, reading: i64) -> rolling_window<i64, 2> {
+    when { return reading }
+}
+fn oldest(readings: rolling_window<i64, 2>) -> i64 {
+    when { if all_valid(readings) { return readings[0] } }
+}
+fn book(what: atomic<Instrument>, reading: i64) -> i64 => oldest(recent(what, reading))
+"#,
+            "impl fn recent(what: atomic<Lent>, reading: i64) -> rolling_window<i64, 2> => recent(not_null(what.on), reading)",
+            "reading: [3, 4]",
+            "[_, 3]",
+            "a `rolling_window<i64, 2>` across a dispatch on a round",
+        ),
     ];
     for (declared, candidate, input, output, expected) in cases {
         let source = format!(

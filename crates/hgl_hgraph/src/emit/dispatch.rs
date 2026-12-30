@@ -13,6 +13,7 @@ use hgl_lower::services::BodyId;
 use hgl_lower::wire::{Arm, Call, Dispatched, LAYOUTS, Plan};
 
 use super::lists::fixed_list;
+use super::windows::holds_window;
 use super::{Emitter, configuration, names, nodes, nodes::ResultForm, reasons};
 
 /// The outer wiring parameters and the corresponding child boundary.
@@ -353,7 +354,7 @@ impl Emitter<'_> {
                 dispatch
                     .result
                     .as_ref()
-                    .filter(|ty| holds_window(program, ty, &mut Vec::new())),
+                    .filter(|ty| holds_window(program, ty)),
             )
             .next()?;
         Some(self.missing_reason(at, reasons::with(&reasons::DISPATCH_ROUND_TYPE, &[refused])))
@@ -480,26 +481,5 @@ impl Emitter<'_> {
     }};
 "
         ))
-    }
-}
-
-/// True where a temporal value of `ty` has a window in it, at any depth
-/// (TYPE-11). An atomic is one whole value. `seen` has the structs walked.
-fn holds_window(program: &hgl_analyser::Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
-    match ty {
-        Type::RollingWindow { .. } => true,
-        Type::Nullable(part)
-        | Type::List { element: part, .. }
-        | Type::Dict { value: part, .. } => holds_window(program, part, seen),
-        Type::Tuple(parts) => parts.iter().any(|part| holds_window(program, part, seen)),
-        Type::Named { .. } if !seen.contains(ty) => {
-            seen.push(ty.clone());
-            hgl_lower::types::fields_of(program, ty).is_some_and(|fields| {
-                fields
-                    .iter()
-                    .any(|(_, part)| holds_window(program, part, seen))
-            })
-        }
-        _ => false,
     }
 }
