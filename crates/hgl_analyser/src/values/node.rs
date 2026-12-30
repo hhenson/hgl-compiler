@@ -3,12 +3,15 @@
 //! temporal inputs, and what the node publishes (FN-2, SOURCE-1, TIME-1,
 //! TIME-3, TIME-5, TIME-7). Part of the typing pass ([`super`]).
 
+use std::collections::HashMap;
+
 use super::SourceUse;
 use super::read_state::Step;
 use crate::body::{
     Slot, Term, TokenSite,
     terms::{Head, Hook as BodyHook, Operand, Policy, Primitive, Role},
 };
+use crate::declared::{same_type, substitute_within};
 use crate::layout_queries::LayoutChecks;
 use crate::values::control::StatementSource;
 use crate::values::operands::DeclarationOperands;
@@ -29,7 +32,7 @@ use crate::hir::{
     ValueCategory,
 };
 use crate::program::{Injectable, LocalKind};
-use crate::types::{Detail, Scalar, Type};
+use crate::types::{Argument, Detail, Scalar, Type};
 use crate::{codes, error, warning};
 
 impl<'a> Typer<'a> {
@@ -107,20 +110,42 @@ impl<'a> Typer<'a> {
             }
         }
         self.plain_cycle_reads(&statements);
-        // TIME-7, END-4: a write after an `invalidate` that the program shows.
+        // TIME-7, END-4: an instance may settle which positions overlap.
         if let (Some(out), Some(result)) = (self.flow.out(), &self.env.signature.result) {
+            // Keep type arguments until the pass has identified the
+            // declared endpoint. Value arguments already fix its shape.
+            let (values, types): (Vec<_>, Vec<_>) = self
+                .env
+                .instance()
+                .iter()
+                .map(|(at, arg)| (*at, arg))
+                .partition(|(_, arg)| matches!(arg, Argument::Constant(_)));
+            let inputs = self.invalidation_inputs(&values);
             let node = invalidated::Node {
                 fields: &|ty| self.env.program.field_types(ty),
                 locals: self.flow.locals(),
+                typed_lets: self.flow.typed_lets(),
                 out,
                 result,
                 reference: self.env.signature.reference,
-                inputs: self
-                    .temporal_inputs()
-                    .into_iter()
-                    .map(|local| (local, self.env.signature.parameters[local].ty.clone()))
-                    .collect(),
-                entry: &|read| self.packed_input(read),
+                inputs: &inputs,
+                relay_matches: &|input, place| {
+                    let input = if types.is_empty() {
+                        input
+                    } else {
+                        substitute_within(&input, &types)
+                    };
+                    // TIME-7: an unresolved element may still match, but it
+                    // cannot turn a list into an atomic list.
+                    let may_match = |ty: &Type| same_type(&input, ty) != Some(false);
+                    may_match(place)
+                        || matches!(place, Type::Nullable(payload) if may_match(payload))
+                },
+                entry: &|read| {
+                    self.pack_endpoint_selection(read)
+                        .and_then(|entry| inputs.get(&entry.pack).cloned())
+                        .or_else(|| self.packed_input(read))
+                },
                 constants: &self.delta_constants,
                 position: &|of, index| match self.step(of, index) {
                     Some(Step::Position(position) | Step::DependentPosition(position)) => {
@@ -141,6 +166,44 @@ impl<'a> Typer<'a> {
             locals: self.flow.take_locals(),
             statements,
         })
+    }
+
+    /// TIME-7, GEN-7q.5: keep ordinary type parameters symbolic throughout
+    /// an input, including its children and nullable payload. Substitute
+    /// value arguments and expand packs so list sizes and tuple positions
+    /// agree with the instance's result (TYPE-10, GEN-10, EXPR-7).
+    /// A heterogeneous argument pack has no common type here. Its selected
+    /// entry supplies the type instead (FN-19).
+    fn invalidation_inputs(&self, values: &[(Location, &Argument)]) -> HashMap<LocalId, Type> {
+        let declared = self.env.inputs.arguments.as_ref().and_then(|_| {
+            match self.env.module.details.get(self.env.declaration_index()?)? {
+                Detail::Callable(signature) => Some(signature),
+                _ => None,
+            }
+        });
+        let signature = declared.unwrap_or(self.env.signature);
+        self.temporal_inputs()
+            .into_iter()
+            .filter_map(|local| {
+                let input = &self.env.signature.parameters[local];
+                let parameter = signature
+                    .parameters
+                    .get(local)
+                    .filter(|p| p.at == input.at)
+                    .unwrap_or(input);
+                if parameter.type_pack(&signature.generics).is_some() {
+                    return None;
+                }
+                let ty = match self.env.inputs.type_packs {
+                    Some(packs) if !packs.bindings().is_empty() => packs
+                        .project(&parameter.ty, values)
+                        .unwrap_or(Type::Unknown),
+                    _ if !values.is_empty() => substitute_within(&parameter.ty, values),
+                    _ => parameter.ty.clone(),
+                };
+                Some((local, ty))
+            })
+            .collect()
     }
 
     /// The body of a source (SOURCE-1): "a node that produces its

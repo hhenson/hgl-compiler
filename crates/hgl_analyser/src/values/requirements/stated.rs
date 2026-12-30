@@ -879,12 +879,15 @@ impl Typer<'_> {
     /// conjuncts relate. Empty where it bounds none, or where a group has
     /// more than can be tried: that proves nothing. `None` where a group has
     /// no combination left.
-    pub(in crate::values) fn trials_stated(&self) -> Option<Vec<Vec<Trial>>> {
+    pub(super) fn trials_stated(
+        &self,
+        domains: &FiniteDomains,
+        symbolic: &[(Location, Argument)],
+    ) -> Option<Vec<Vec<Trial>>> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Some(Vec::new());
         };
-        let domains = self.conversion_domains();
-        if domains.contradictory() {
+        if domains.contradictory() || self.denies_symbolic_relation(&condition, symbolic) {
             return None;
         }
         let generics = &self.env.signature.generics;
@@ -901,7 +904,7 @@ impl Typer<'_> {
             let members: Vec<_> = memberships
                 .extract_if(.., |(of, _)| group.contains(of))
                 .collect();
-            let trials = self.admitted_trials(&domains, &members);
+            let trials = self.admitted_trials(domains, &members);
             if trials.is_empty() {
                 return None;
             }
@@ -909,6 +912,39 @@ impl Typer<'_> {
             groups.push(trials);
         }
         Some(if too_many { Vec::new() } else { groups })
+    }
+
+    /// GEN-3b.5, GEN-7d.1: a conjunct denying a known type equality or
+    /// membership rules out every combination, even without a finite domain.
+    fn denies_symbolic_relation(
+        &self,
+        condition: &SourceUse,
+        symbolic: &[(Location, Argument)],
+    ) -> bool {
+        if symbolic.is_empty() {
+            return false;
+        }
+        let mut negations = Vec::new();
+        conjoined_terms(
+            condition,
+            &|term| matches!(term.predicate(), Some(Predicate::Not | Predicate::NotEqual)),
+            &mut negations,
+        );
+        let map: Vec<_> = symbolic.iter().map(|(at, given)| (*at, given)).collect();
+        let project = |node: &SourceUse| {
+            let ty = self.env.written_of(node.owner, node.used)?;
+            let ty = strip_null_where_resolved(substitute_within(ty, &map));
+            whole(&ty).then_some(ty)
+        };
+        negations.iter().any(|term| {
+            if term.predicate() == Some(Predicate::Not) {
+                term.operand(Operand::Sole).is_some_and(|inner| {
+                    identity::one_type(&inner.condition_term(), project) == Some(true)
+                })
+            } else {
+                identity::one_type(term, project) == Some(false)
+            }
+        })
     }
 
     /// GEN-3e, GEN-7d: the structs that the `requires` of the declaration

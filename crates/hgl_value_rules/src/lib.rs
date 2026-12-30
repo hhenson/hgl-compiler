@@ -191,9 +191,8 @@ pub fn floor_divide_f64(left: f64, right: f64) -> f64 {
         // of either sign: each is its own floor.
         return left / right;
     }
-    // Worked out as CPython's `float_floor_div` does. Rust's `%` is IEEE's
-    // `fmod`, whose remainder is exact, so `left - remainder` is a multiple
-    // of `right`, and the quotient of the two is the floor or one above it.
+    // Rust's `%` gives the exact IEEE `fmod` remainder. NUM-1 rounds
+    // the subtraction and division to binary64 before the sign correction.
     let remainder = left % right;
     let mut whole = (left - remainder) / right;
     if remainder != 0.0 && (right < 0.0) != (remainder < 0.0) {
@@ -202,8 +201,8 @@ pub fn floor_divide_f64(left: f64, right: f64) -> f64 {
     if whole == 0.0 {
         return 0.0_f64.copysign(left / right);
     }
-    // The subtraction and the division each round, so `whole` may be a
-    // little off a whole number: the nearest one is meant.
+    // Round the estimate to the nearest whole number, with ties down.
+    // For large quotients this can give a neighbor of the exact floor.
     let floor = whole.floor();
     if whole - floor > 0.5 {
         floor + 1.0

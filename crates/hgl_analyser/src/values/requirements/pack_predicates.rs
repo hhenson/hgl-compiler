@@ -6,7 +6,7 @@
 use super::{conjoined_terms, pack_view};
 use crate::body::terms::CollectionMode;
 use crate::program::Binding;
-use crate::types::{Argument, Constant, Type};
+use crate::types::{Argument, Constant, GenericParameter, Type};
 use crate::values::operands::SourceOperands;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -52,24 +52,28 @@ impl Typer<'_> {
             .collect()
     }
 
-    pub(super) fn pack_predicate(&self, each: &SourceUse) -> Option<PackPredicate> {
-        let (view, name) = pack_view(each.iteration_domain()?)?;
-        let Binding::Local { at, .. } = self.binding(&name)? else {
-            return None;
-        };
-        if self.binding(&view).is_some()
-            || !self
-                .env
-                .signature
-                .generics
-                .iter()
-                .any(|generic| generic.at == *at)
-        {
+    /// The generic pack `name` that a built-in `view` ranges over (GEN-10).
+    pub(super) fn viewed_pack(
+        &self,
+        view: &SourceUse,
+        name: &SourceUse,
+    ) -> Option<&GenericParameter> {
+        if self.binding(view).is_some() {
             return None;
         }
+        let Binding::Local { at, .. } = self.binding(name)? else {
+            return None;
+        };
+        let generics = &self.env.signature.generics;
+        generics.iter().find(|generic| generic.at == *at)
+    }
+
+    pub(super) fn pack_predicate(&self, each: &SourceUse) -> Option<PackPredicate> {
+        let (view, name) = pack_view(each.iteration_domain()?)?;
+        let pack = self.viewed_pack(&view, &name)?;
         let bound = each.quantifier_name()?;
         Some(PackPredicate {
-            pack: *at,
+            pack: pack.at,
             bound: Location::new(self.env.file, bound.span),
             name: bound.text.to_string(),
             of_types: view.bare_name() == Some("types"),

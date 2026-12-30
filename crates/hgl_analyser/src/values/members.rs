@@ -44,6 +44,8 @@ use crate::{codes, error};
 pub(super) enum Projection {
     /// An element of a scalar or window.
     Element,
+    /// A property of a scalar (TYPE-2, TYPE-24).
+    Property,
     /// Tuple or fixed-list children, accessible through a nullable.
     Children,
     /// A slice lifted over the whole row.
@@ -393,23 +395,12 @@ impl Typer<'_> {
     }
 
     /// TIME-1: check the child when the projection ends.
-    pub(super) fn child_read(
-        &mut self,
-        node: Written<'_>,
-        value: Expr,
-        fit: ExpressionFit,
-    ) -> Expr {
+    pub(super) fn child_read(&mut self, node: Written<'_>, value: Expr) -> Expr {
         if !self.reads_children() || self.continues_chain(node, &value.ty) {
             return value;
         }
         let names_fields = self.names_fields(node, &value.ty);
-        self.read_child_leaf(
-            node,
-            value,
-            fit,
-            names_fields,
-            Self::requires_whole_admission,
-        )
+        self.read_child_leaf(node, value, names_fields, Self::requires_whole_admission)
     }
 
     /// FN-1: only a reread with substituted inputs can need the original
@@ -521,7 +512,12 @@ impl<'a> Typer<'a> {
                     variant_proven && self.category(&base) == ValueCategory::Unsettled
                 }
                 // ERR-15 cannot take an implicit success until its type settles.
-                Type::Result { .. } => !whole(ty),
+                Type::Result { .. } if !whole(ty) => true,
+                // GEN-19e, condition 3: a property of a wrapped scalar is
+                // read of an ordinary value, and rejects of a connection.
+                Type::Scalar(_) | Type::Nullable(_) | Type::Result { .. } => {
+                    self.wrapped_property_unsettled(&base, name)
+                }
                 // TYPE-4, TYPE-9, GEN-7: an `atomic<...>` struct field reads
                 // as its payload on an ordinary value and keeps `atomic<...>`
                 // on a connection; wait when the base's category is unsettled.
@@ -577,6 +573,18 @@ impl<'a> Typer<'a> {
             ));
         }
         resolved
+    }
+
+    /// True where `name` is a property of a scalar (TYPE-2, TYPE-24) under
+    /// the `T?` or the `result` that `base` is, in a graph that has yet to
+    /// settle whether `base` is a connection.
+    fn wrapped_property_unsettled(&self, base: &Expr, name: &str) -> bool {
+        matches!(base.ty, Type::Nullable(_) | Type::Result { .. })
+            && matches!(super::places::owner_shape(&base.ty),
+                Type::Scalar(scalar) if scalar.property(name).is_some())
+            && !self.env.testing()
+            && self.modes.hook().is_none()
+            && self.category(base) == ValueCategory::Unsettled
     }
 
     /// GEN-7 I9, TYPE-16a: record a hook's provisional optional delta
@@ -645,6 +653,9 @@ impl<'a> Typer<'a> {
             && self.category(base) == ValueCategory::Unsettled
             && not_null(Some(&base.ty)).is_some_and(|ty| self.struct_field_is_atomic(ty, name))
         {
+            return None;
+        }
+        if self.modes.graph() && self.wrapped_property_unsettled(base, name) {
             return None;
         }
         let origin = self
@@ -776,9 +787,11 @@ impl<'a> Typer<'a> {
                 _ => break,
             }
         }
-        // TYPE-24: `is_contiguous` is the one member of a `bytes`.
-        if base.ty == Type::Scalar(Scalar::Bytes) {
-            return self.bytes_member(base, name, at);
+        // TYPE-2, TYPE-24: a scalar with properties has no other member.
+        if let Type::Scalar(scalar) = base.ty
+            && !scalar.properties().is_empty()
+        {
+            return self.scalar_member(base, scalar, name, at, writing);
         }
         // TYPE-9: "`atomic<V>` stops expansion at a complete ordinary
         // V": an `atomic<Quote>` holds whole quotes, and its field is
@@ -909,24 +922,37 @@ impl<'a> Typer<'a> {
         (kind, ty)
     }
 
-    /// TYPE-24, condition 2: the member `name` of `base`, a `bytes`, which has
-    /// `is_contiguous` and no other.
-    fn bytes_member(&mut self, base: Expr, name: &str, at: Location) -> (ExprKind, Type) {
-        if name != crate::hir::IS_CONTIGUOUS {
+    /// The member `name` of `base`, a `scalar` that has properties: a date or
+    /// clock property (TYPE-2, core's IDX-8), or `is_contiguous` of a `bytes`
+    /// (TYPE-24, condition 2). GEN-19, condition 6: it has no other.
+    fn scalar_member(
+        &mut self,
+        base: Expr,
+        scalar: Scalar,
+        name: &str,
+        at: Location,
+        writing: bool,
+    ) -> (ExprKind, Type) {
+        let Some((member, property)) = scalar.property(name) else {
+            let rule = scalar.properties()[0].rule();
             self.results.diagnostics.emit(error(
                 Category::Name,
                 codes::MEMBER_UNKNOWN,
                 at,
-                format!("`bytes` has no property `{name}`"),
-                "TYPE-24",
+                format!("`{}` has no property `{name}`", scalar.as_str()),
+                rule,
             ));
             return (ExprKind::Unread, Type::Unknown);
+        };
+        // An assigned property is `binding.immutable` whatever holds it.
+        if !writing {
+            self.check_connection_read(&base, Projection::Property);
         }
         let kind = ExprKind::Field {
             base: Box::new(base),
-            member: 0,
+            member,
         };
-        (kind, Type::Scalar(Scalar::Bool))
+        (kind, property.ty())
     }
 
     /// GEN-19: ask the candidates of the call that a dot denotes.
@@ -1591,6 +1617,7 @@ impl<'a> Typer<'a> {
         }
         let (action, rule) = match projection {
             Projection::Element => ("an element is read from", "GEN-19"),
+            Projection::Property => ("a property is read from", "GEN-19"),
             Projection::Slice | Projection::Children => ("a slice is taken of", "GEN-21"),
         };
         self.results.diagnostics.emit(error(
@@ -1678,8 +1705,8 @@ pub(super) fn index_operand(ty: &Type) -> Option<(&Type, &'static str)> {
 }
 
 /// True when a value of `ty` has members that `value.member` reads: a
-/// struct's fields, a native type's properties, a result's payloads, an
-/// error's and its context's parts, and a delta's properties. An
+/// struct's fields, a native type's or a scalar's properties, a result's
+/// payloads, an error's and its context's parts, and a delta's properties. An
 /// `atomic<S>` under a `?` is an input that may be omitted, and is not
 /// one (TYPE-14).
 pub(super) fn has_members(ty: &Type) -> bool {
@@ -1688,10 +1715,9 @@ pub(super) fn has_members(ty: &Type) -> bool {
         Type::Named {
             kind: NamedKind::Struct | NamedKind::Native,
             ..
-        } | Type::Scalar(Scalar::Bytes)
-            | Type::Result { .. }
+        } | Type::Result { .. }
             | Type::Error
             | Type::ErrorContext
             | Type::Delta(_)
-    )
+    ) || !ty.scalar_properties().is_empty()
 }

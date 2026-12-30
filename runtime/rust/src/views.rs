@@ -484,6 +484,11 @@ impl<'c, T> Out<'c, T> {
         self.now
     }
 
+    /// Reads the stored value regardless of validity without starting an edit.
+    pub(crate) fn stored(&self) -> &T {
+        self.place.inside()
+    }
+
     /// What lies there, valid or not. Only the engine sees it.
     pub(crate) fn inside(&mut self) -> &mut T {
         // The first mutable access starts an in-place edit. A silent
