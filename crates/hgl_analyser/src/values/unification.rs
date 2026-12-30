@@ -21,25 +21,67 @@ pub(super) fn same_argument(one: &Argument, two: &Argument) -> Option<bool> {
 }
 
 /// GEN-2b.8: a position in a collection key decides even the absence
-/// of parts. A suffix on T supplies its own parts and leaves T plain.
-pub(super) fn key_mentions(pattern: &Type, at: Location) -> bool {
-    pattern.any_part(
-        &|part| match part {
-            Type::Set(key) | Type::Dict { key, .. } => key.any_part_within(
-                &|ty| matches!(ty, Type::Parameter { at: parameter, .. } if *parameter == at),
-                &|_| false,
-                &|ty| !matches!(ty, Type::Keyed(..) | Type::Named { .. }),
-            ),
-            _ => false,
-        },
-        &|_| false,
-    )
+/// of parts. A suffix on T supplies its own parts and leaves T plain. An
+/// argument of a struct stands in a key where the struct's own parameter
+/// does (TYPE-25.8): the T of a `Bucket<T>` with a field `items: set<T>`.
+pub(super) fn key_mentions(program: &Program, pattern: &Type, at: Location) -> bool {
+    in_key_position(program, pattern, at, false)
+}
+
+/// [`key_mentions`] of a part of a type, which stands in a key if `in_key`.
+fn in_key_position(program: &Program, pattern: &Type, at: Location, in_key: bool) -> bool {
+    let inside = |ty: &Type| in_key_position(program, ty, at, in_key);
+    match pattern {
+        Type::Parameter { at: parameter, .. } => in_key && *parameter == at,
+        Type::Set(key) => in_key_position(program, key, at, true),
+        Type::Dict { key, value } => in_key_position(program, key, at, true) || inside(value),
+        // The parts written replace those that the struct before them
+        // brings, and not those inside one of its own arguments.
+        Type::Keyed(base, _) => in_key_position(program, base, at, false),
+        Type::Named {
+            module,
+            declaration,
+            arguments,
+            widths,
+            ..
+        } => arguments.iter().enumerate().any(|(index, argument)| {
+            let Argument::Type(ty) = argument else {
+                return false;
+            };
+            if !mentions(ty, &[at]) {
+                return false;
+            }
+            let place = (index, arguments.len());
+            let keyed = program.argument_in_key((*module, *declaration), place, widths.as_deref());
+            in_key_position(program, ty, at, keyed)
+        }),
+        Type::Tuple(items) => items.iter().any(inside),
+        Type::PackMember { sequence, .. } => sequence.iter().flatten().any(inside),
+        Type::Function(function) => function.types().any(inside),
+        Type::Result { value, error } => inside(value) || inside(error),
+        Type::List { element: inner, .. }
+        | Type::Nullable(inner)
+        | Type::StripNull(inner)
+        | Type::Atomic(inner)
+        | Type::Delta(inner)
+        | Type::Endpoint(inner)
+        | Type::Trace { cell: inner, .. }
+        | Type::RollingWindow { value: inner, .. }
+        | Type::Expansion { pattern: inner, .. } => inside(inner),
+        Type::TypeValue
+        | Type::Scalar(_)
+        | Type::Signal
+        | Type::Error
+        | Type::ErrorContext
+        | Type::Unknown => false,
+    }
 }
 
 /// GEN-2b.8: a result such as list<Bond> fixes the value type, but
 /// set<T> can still supply the parts of Bond's key. Infer separately
 /// so a key never changes the underlying type or a fixed argument.
 pub(super) fn infer_key_parts(
+    program: &Program,
     pattern: &Type,
     actual: &Type,
     generics: &[GenericParameter],
@@ -54,13 +96,26 @@ pub(super) fn infer_key_parts(
     for (index, key) in keys.into_iter().enumerate() {
         if let (Some(Argument::Type(previous)), Some(Argument::Type(key))) = (&found[index], key)
             && !fixed.contains(&generics[index].at)
-            && key_mentions(pattern, generics[index].at)
+            && key_mentions(program, pattern, generics[index].at)
             && key != *previous
             && key.without_key_parts() == *previous
         {
             found[index] = Some(Argument::Type(key));
         }
     }
+}
+
+/// The parameters that `found` has an argument for: before any argument of
+/// the call is read, those that the call or its place decides (GEN-2b.8).
+pub(super) fn already_found(
+    generics: &[GenericParameter],
+    found: &[Option<Argument>],
+) -> Vec<Location> {
+    let known = generics.iter().zip(found);
+    known
+        .filter(|(_, argument)| argument.is_some())
+        .map(|(generic, _)| generic.at)
+        .collect()
 }
 
 /// Visit matching positions without letting an ordinary occurrence
@@ -107,11 +162,79 @@ fn collect_key_bindings(
         | (Type::Delta(item), Type::Delta(value)) => {
             collect_key_bindings(item, value, generics, found, in_key)
         }
+        // A `Bucket<T>` given where a `Bucket<T>?` is expected (TYPE-14).
+        (Type::Nullable(item), value) => collect_key_bindings(item, value, generics, found, in_key),
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                ..
+            },
+            Type::Named {
+                module: actual_module,
+                declaration: actual_declaration,
+                arguments: values,
+                ..
+            },
+        ) if (module, declaration) == (actual_module, actual_declaration) => {
+            let split = split_arguments(arguments, values, generics);
+            for (argument, value) in split.into_iter().flat_map(|split| split.pairs) {
+                if let (Argument::Type(item), Argument::Type(value)) = (argument, value) {
+                    // TYPE-25.8: an application keeps the parts only of an
+                    // argument that its struct uses in a key.
+                    let keyed = *value != value.without_key_parts();
+                    collect_key_bindings(item, value, generics, found, keyed);
+                }
+            }
+        }
+        // The written parts are the struct's own. A key inside one of its
+        // arguments still gives that argument's parameter its parts.
+        (Type::Keyed(item, wanted), Type::Keyed(value, parts)) if wanted == parts => {
+            collect_key_bindings(item, value, generics, found, false)
+        }
         (Type::Parameter { .. }, _) if in_key => {
             infer_with_parts(pattern, actual, generics, found, &mut |_, _| {})
         }
         _ => {}
     }
+}
+
+/// The arguments of two applications of one struct, by the place each has.
+struct SplitArguments<'t> {
+    /// Those that stand in one place, one for one.
+    pairs: Vec<(&'t Argument, &'t Argument)>,
+    /// From the first expansion of a pack to the last, and what those take.
+    middle: Option<(&'t [Argument], &'t [Argument])>,
+}
+
+/// GEN-31 (proposed): a struct's arguments that expand a pack are matched as
+/// a tuple's elements are. Those before the first expansion and after the
+/// last, a value among them, are matched one for one from the front and from
+/// the back. `None` where `actuals` are too few for those.
+fn split_arguments<'t>(
+    patterns: &'t [Argument],
+    actuals: &'t [Argument],
+    generics: &[GenericParameter],
+) -> Option<SplitArguments<'t>> {
+    let expands = |argument: &Argument| matches!(argument, Argument::Type(ty) if expanded_pack(ty, generics).is_some());
+    let (Some(first), Some(last)) = (
+        patterns.iter().position(expands),
+        patterns.iter().rposition(expands),
+    ) else {
+        return Some(SplitArguments {
+            pairs: patterns.iter().zip(actuals).collect(),
+            middle: None,
+        });
+    };
+    let after = &patterns[last + 1..];
+    let end = actuals.len().checked_sub(after.len());
+    let end = end.filter(|end| *end >= first)?;
+    let front = patterns[..first].iter().zip(actuals);
+    Some(SplitArguments {
+        pairs: front.chain(after.iter().zip(&actuals[end..])).collect(),
+        middle: Some((&patterns[first..=last], &actuals[first..end])),
+    })
 }
 
 /// Finds what generic parameters stand for from a field's type,
@@ -283,42 +406,16 @@ pub(super) fn infer_with_parts(
                 }
                 _ => {}
             };
-            // GEN-31 (proposed): a struct's arguments that expand a pack
-            // are matched as a tuple's elements are. Those before the
-            // first expansion and after the last, a value among them, are
-            // matched one for one from the front and from the back.
-            let expands = |argument: &Argument| matches!(argument, Argument::Type(ty) if expanded_pack(ty, generics).is_some());
-            if let (Some(first), Some(last)) = (
-                arguments.iter().position(expands),
-                arguments.iter().rposition(expands),
-            ) {
-                let after = arguments.len() - last - 1;
-                let Some(middle) = actual_arguments
-                    .len()
-                    .checked_sub(after)
-                    .filter(|end| *end >= first)
-                else {
-                    return;
-                };
-                for (pattern, actual) in arguments[..first].iter().zip(actual_arguments) {
-                    each(pattern, actual);
-                }
-                for (pattern, actual) in arguments[last + 1..]
-                    .iter()
-                    .zip(&actual_arguments[middle..])
-                {
-                    each(pattern, actual);
-                }
-                if let (Some(patterns), Some(actuals)) = (
-                    types_of(&arguments[first..=last]),
-                    types_of(&actual_arguments[first..middle]),
-                ) {
-                    infer_tuple(&patterns, &actuals, generics, found, partial);
-                }
+            let Some(split) = split_arguments(arguments, actual_arguments, generics) else {
                 return;
-            }
-            for (pattern, actual) in arguments.iter().zip(actual_arguments) {
+            };
+            for (pattern, actual) in split.pairs {
                 each(pattern, actual);
+            }
+            if let Some((patterns, actuals)) = split.middle
+                && let (Some(patterns), Some(actuals)) = (types_of(patterns), types_of(actuals))
+            {
+                infer_tuple(&patterns, &actuals, generics, found, partial);
             }
         }
         (Type::Tuple(patterns), Type::Tuple(actuals)) => {

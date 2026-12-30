@@ -22,6 +22,8 @@ mod captured_functions;
 #[allow(dead_code)]
 #[path = "common/cases.rs"]
 mod cases;
+#[path = "hgraph/changed_endpoint.rs"]
+mod changed_endpoint;
 #[path = "hgraph/channels.rs"]
 mod channels;
 #[allow(dead_code)]

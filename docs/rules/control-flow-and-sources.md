@@ -81,15 +81,15 @@ hgraph: partial
   even with a simultaneous arrival. The value includes that arrival,
   and a later arrival supplies a delta again (TYPE-11, ERR-14).
 - At branch entry (a sampled rebind, `delta_is_sampled_rebind()`), a list
-  reader omits the producer's prior removals and size delta: a growing list
+  reader that held no list omits the producer's prior removals and size delta: a growing list
   reports its nonzero held size (leaving an empty sample's size `null`), and
   both growing and fixed lists report no removals (`list_endpoints.h`,
   #1494; TYPE-16, END-3). Continuing readers keep the producer's delta.
   Verified on SDK 0.9.35 for the non-map cases; SDK 0.9.36 and map cases run
   on the builders (#1930).
 - A fixed list's reader given another list whole while it runs (a `ref` result, a temporal `if`, a projection
-  that moves) reports no removal it never held; a list that stays the reader's keeps its removals (#2169;
-  TIME-10, TYPE-16, END-3). See TIME-10.
+  that moves) reports each position it held and holds no more, and no removal it never held; a list that stays
+  the reader's keeps its removals (#2169, #3021; CTRL-13.2, TIME-10, TYPE-16, END-3). See TIME-10.
 - Mapping children start on entry (CTRL-7, MAP-7).
 - A fixed list, a struct or a tuple made of separate connections is an input of
   a branch at each position, at any depth, in a branch with no result too
@@ -102,7 +102,7 @@ hgraph: partial
   a first selection, nor after a move from a source that did not hold it, one that
   publishes it in that cycle, itself or through a copy (a list or a dictionary made of
   connections, a `map`'s result), included. A selection that samples the source its reader
-  has already keeps the removal (`newly_given` in `timing.cpp`, #2049; CTRL-13.2,
+  has already keeps the removal (`before_cycle` in `timing.cpp`, #2049; CTRL-13.2,
   END-3). Tests: `review.split_inputs`. For what is left see CTRL-13.
 - Left: several split growing lists (#370).
 
@@ -445,10 +445,17 @@ hgraph: partial
   structs, tuples and fixed lists, with the same sample (EXPR-7, #2631).
 - A result made in the branch passes its own first tick. The first arrival of
   such a window after a change of branch is left to #2176.
-- Left (#4161; CTRL-13.2, END-3): in the cycle that clears a field, a selected struct
-  names it in `removed` at a first selection, and a selected struct or fixed list after
-  a move from a source without the field, though the reader never held it. A move to a
-  list's row that lost a field in an earlier cycle does not name it.
+- A reader that moves (an `if`, a `ref` result, a key or an index) names in `removed` each field, tuple position
+  or list position that it held before the cycle and that has no value after it, a field that is a collection
+  included, and none that it never held, whatever either source does in that cycle, a first value that the
+  source left gets in it included (`remember_first_value`, `writing_position`). A growing list gives its
+  size where it differs from the size held (`before_cycle` and `list_before` in `timing.cpp`; #3021, #4161;
+  CTRL-13.2, CTRL-13.4, CTRL-13.6, END-3, TYPE-16i). Tests: `examples.changed_endpoint`, run from the
+  specification by `hgraph/changed_endpoint.rs`, `review.moved_readers`, `review.moved_collections`,
+  `list_replay_tests.cpp`, `publish_crossing_growing_lists_tests.cpp`.
+- Left: a sample of the growing list that the reader has already gives its size though it did not change, and
+  omits a removal of that cycle (CTRL-13.2, CTRL-13.4). A field with an output of its own that first publishes
+  in the cycle in which the reader leaves it counts as held (CTRL-13.6).
 - Left: the forms the `lowering` entry reports.
 
 hgl-rust: partial
