@@ -1435,13 +1435,13 @@ fn with_simplest_parts(
                 folded
             })
         }
-        ConstantValue::Entry(of, key, nullable) => {
+        ConstantValue::Entry(of, key, projection) => {
             let Some([of, key]) = simplest_pair(of, key, rules, room)? else {
                 return Ok(None);
             };
-            let folded = ConstantValue::entry_of(&of, &key, *nullable);
+            let folded = ConstantValue::entry_of(&of, &key, *projection);
             Some(if failed(&folded) {
-                ConstantValue::Entry(boxed(of), boxed(key), *nullable)
+                ConstantValue::Entry(boxed(of), boxed(key), *projection)
             } else {
                 folded
             })
@@ -1457,9 +1457,9 @@ fn with_simplest_parts(
                 folded
             })
         }
-        ConstantValue::Field(of, name, nullable) => {
+        ConstantValue::Field(of, name, projection) => {
             let of = simplest_within(of, rules, room)?;
-            of.map(|of| ConstantValue::Field(Box::new(of), name.clone(), *nullable))
+            of.map(|of| ConstantValue::Field(Box::new(of), name.clone(), *projection))
         }
         ConstantValue::Constructed { of, members, from } => {
             let Some(from) = simplest_within(from, rules, room)? else {
@@ -2030,7 +2030,7 @@ mod tests {
             // `xs[i + 0] == 1`, `xs[i + 1] == 1`, ...
             let read = |by| {
                 let key = sum(i.clone(), ConstantValue::Int(by));
-                ConstantValue::Entry(Box::new(xs.clone()), Box::new(key), false)
+                ConstantValue::Entry(Box::new(xs.clone()), Box::new(key), Default::default())
             };
             let mut equal: Vec<_> = (0..names).map(|by| (read(by), one.clone())).collect();
             // Other names of it: `y0 == xs`, `y1 == xs`, ...
@@ -2079,7 +2079,11 @@ mod tests {
     fn a_selected_part_costs_what_it_comes_to_in_either_order() {
         let (xs, k) = (parameter("xs", 0), parameter("k", 2));
         let zero = ConstantValue::Int(0);
-        let entry = ConstantValue::Entry(Box::new(xs.clone()), Box::new(zero.clone()), false);
+        let entry = ConstantValue::Entry(
+            Box::new(xs.clone()),
+            Box::new(zero.clone()),
+            Default::default(),
+        );
         let listed = |count| ConstantValue::List(vec![ConstantValue::Int(1); count]);
         let heavy = tag(xs.clone());
         let selected = member(&k, vec![heavy.clone(), heavy.clone()]);
@@ -2116,7 +2120,11 @@ mod tests {
         let unknown = parameter("i", 1);
         let known = ConstantValue::List(vec![ConstantValue::Int(1); 4_000]);
         let entry = |of: &ConstantValue| {
-            ConstantValue::Entry(Box::new(of.clone()), Box::new(unknown.clone()), false)
+            ConstantValue::Entry(
+                Box::new(of.clone()),
+                Box::new(unknown.clone()),
+                Default::default(),
+            )
         };
         let zero = ConstantValue::Int(0);
         let equal = vec![(xs.clone(), known.clone()), (k.clone(), zero.clone())];
@@ -2139,7 +2147,7 @@ mod tests {
             assert_eq!(equated.placed_in(&copies(&written, 3)), None);
         }
         // A known key keeps nothing of the list, however often it stands.
-        let first = ConstantValue::Entry(Box::new(xs), Box::new(zero), false);
+        let first = ConstantValue::Entry(Box::new(xs), Box::new(zero), Default::default());
         let selected = member(&first, vec![Type::Error, whole.clone()]);
         let written = Type::Tuple(vec![selected; 4_000]);
         let placed = Type::Tuple(vec![whole; 4_000]);

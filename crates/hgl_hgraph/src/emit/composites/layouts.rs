@@ -717,6 +717,9 @@ fn constant_argument(
         | ConstantValue::Boxed(..)
         | ConstantValue::BoxRead(..) => type_tag(program, value, queries),
         ConstantValue::Str(_) | ConstantValue::Duration(_) => value_tag(program, value),
+        // EXPR-7, GEN-5k: a field or entry declared as any already
+        // supplies a box. Its index may depend on the enclosing layout.
+        value if value.is_box_projection() => type_tag(program, value, queries),
         // UNIT-13: a call returning any already supplies a box.
         ConstantValue::Named { .. } if matches!(kind, GenericKind::Value(ty) if ty.is_any_box()) => {
             value_tag(program, value)
@@ -821,11 +824,13 @@ fn type_tag(
     value: &ConstantValue,
     queries: Option<&[ConstantValue]>,
 ) -> Option<String> {
-    // GEN-5k: a projected read of a present box can reduce to its name.
-    if matches!(
-        value,
-        ConstantValue::Boxed(..) | ConstantValue::BoxRead(..) | ConstantValue::Named { .. }
-    ) && let Some(tag) = value_tag(program, value)
+    // GEN-5k: a projected read can reduce to a name, field or entry.
+    if (value.is_box_projection()
+        || matches!(
+            value,
+            ConstantValue::Boxed(..) | ConstantValue::BoxRead(..) | ConstantValue::Named { .. }
+        ))
+        && let Some(tag) = value_tag(program, value)
     {
         return Some(tag);
     }
@@ -920,13 +925,14 @@ fn layout_queries(program: &Program, root: (usize, usize)) -> Vec<ConstantValue>
             visit_structs(ty, &mut |child, arguments| {
                 for argument in arguments {
                     if let GenericArgument::Constant(constant) = argument
-                        && matches!(
-                            constant.value,
-                            ConstantValue::Type(_)
-                                | ConstantValue::InstanceTypeQuery { .. }
-                                | ConstantValue::Boxed(..)
-                                | ConstantValue::BoxRead(..)
-                        )
+                        && (constant.value.is_box_projection()
+                            || matches!(
+                                constant.value,
+                                ConstantValue::Type(_)
+                                    | ConstantValue::InstanceTypeQuery { .. }
+                                    | ConstantValue::Boxed(..)
+                                    | ConstantValue::BoxRead(..)
+                            ))
                     {
                         record(constant.value.clone());
                     }

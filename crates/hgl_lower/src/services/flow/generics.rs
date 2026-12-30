@@ -347,7 +347,7 @@ mod tests {
             let generics = Generics {
                 arguments: vec![(at, argument(given))],
             };
-            let forwarded = V::Entry(parameter(), Box::new(V::Int(0)), false);
+            let forwarded = V::Entry(parameter(), Box::new(V::Int(0)), Default::default());
             assert!(matches!(
                 generics.resolve_constant(&forwarded),
                 Some(V::Bool(true))

@@ -423,6 +423,15 @@ impl ConstKey {
 }
 
 impl ConstantValue {
+    /// TYPE-8, EXPR-7: the projection supplies its own box even when
+    /// there is no conversion or required null read to mark it.
+    pub fn is_box_projection(&self) -> bool {
+        match self {
+            Self::Field(_, _, source) | Self::Entry(_, _, source) => source.boxed,
+            _ => false,
+        }
+    }
+
     /// TYPE-8, TYPE-14: a comparison whose boxes depend on a declaration
     /// can be named and evaluated even though its Boolean is still unknown.
     pub fn boxed_comparison(
@@ -435,6 +444,7 @@ impl ConstantValue {
         };
         let operand = |value: &Self| match value {
             Self::Boxed(..) | Self::BoxRead(..) | Self::Null => true,
+            value if value.is_box_projection() => true,
             Self::Named {
                 module,
                 declaration,

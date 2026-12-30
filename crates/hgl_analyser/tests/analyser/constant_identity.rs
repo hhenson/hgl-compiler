@@ -658,3 +658,23 @@ fn projected_boxes_keep_their_instance_after_lifting() {
         &[],
     );
 }
+
+/// TYPE-8, GEN-5k, EXPR-7: a projected any needs no new read after
+/// an optional container supplies the context.
+#[test]
+fn already_boxed_projections_keep_their_instance() {
+    expect(
+        concat!(
+            "struct Tag<const X: any> { v: i64 }\n",
+            "struct Holder { v: any }\n",
+            "const fn holder() -> Holder => Holder(v: 1)\n",
+            "const fn items() -> list<any> => [1]\n",
+            "const H: Holder = holder()\n",
+            "const XS: list<any> = items()\n",
+            "const VIA: list<any?> = [H.v, XS[0]]\n",
+            "const fn from_field(x: Tag<VIA[0]>) -> Tag<H.v> => x\n",
+            "const fn from_entry(x: Tag<VIA[1]>) -> Tag<XS[0]> => x\n",
+        ),
+        &[],
+    );
+}

@@ -268,13 +268,14 @@ pub(crate) fn box_value(ty: Box<Type>, value: ConstantValue, lifted: bool) -> Co
     // TYPE-14: only an unresolved lift can still yield an absent box.
     // A substitution can supply a known literal or a non-nullable name.
     let lifted = lifted
-        && matches!(
-            value,
-            ConstantValue::Named { nullable: true, .. }
-                | ConstantValue::Entry(_, _, true)
-                | ConstantValue::Field(_, _, true)
-                | ConstantValue::Parameter { .. }
-        );
+        && match &value {
+            ConstantValue::Named { nullable, .. } => *nullable,
+            ConstantValue::Entry(_, _, source) | ConstantValue::Field(_, _, source) => {
+                source.nullable
+            }
+            ConstantValue::Parameter { .. } => true,
+            _ => false,
+        };
     ConstantValue::Boxed(ty, Box::new(value), lifted)
 }
 
@@ -1893,6 +1894,9 @@ fn constant_expression(
             // it is no value a generic value argument may be given
             // (GEN-8), as the same expression written in place is not.
             Ok(ConstantValue::Unevaluated) => Ok(Typed::unevaluated(ty)),
+            // TYPE-8, GEN-5k: naming a projected box must preserve
+            // its source key and presence through optional conversions.
+            Ok(value) if value.is_box_projection() => Ok(Typed::of(value, ty)),
             // A part of a constant that a call computes: this one is
             // held by its name too.
             Ok(ConstantValue::Field(..) | ConstantValue::Entry(..)) => Ok(named(ty)),
@@ -3283,6 +3287,9 @@ pub(crate) fn box_read(required: bool, value: ConstantValue) -> ConstantValue {
     // Use the conversion recorded while its declared type was available.
     let present = match &value {
         ConstantValue::Named { nullable, .. } => !nullable,
+        ConstantValue::Entry(_, _, source) | ConstantValue::Field(_, _, source) => {
+            source.boxed && !source.nullable
+        }
         ConstantValue::Boxed(_, _, lifted) => !lifted,
         _ => false,
     };
@@ -4084,9 +4091,11 @@ impl ConstantValue {
             ConstantValue::RangeLength(lower, upper) => {
                 Self::range_length(part(lower), part(upper))
             }
-            ConstantValue::Field(of, name, nullable) => Self::field_of(&part(of), name, *nullable),
-            ConstantValue::Entry(of, key, nullable) => {
-                Self::entry_of(&part(of), &part(key), *nullable)
+            ConstantValue::Field(of, name, projection) => {
+                Self::field_of(&part(of), name, *projection)
+            }
+            ConstantValue::Entry(of, key, projection) => {
+                Self::entry_of(&part(of), &part(key), *projection)
             }
             // TYPE-7: one that names no member is rejected where it is
             // called, and has no value here.

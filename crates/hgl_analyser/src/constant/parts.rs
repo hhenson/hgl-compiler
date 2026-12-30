@@ -43,7 +43,7 @@ use crate::hir::BinaryOperator;
 use crate::octets::Octets;
 use crate::program::{Binding, LocalKind, Program};
 use crate::type_facts::{symbolic, temporal_type};
-use crate::types::{Scalar, ScalarProperty, Type};
+use crate::types::{ProjectionType, Scalar, ScalarProperty, Type};
 
 /// How deep one part's reading may lead to another's through the
 /// defaults of structs. The parts a constant's own expression reads are
@@ -216,15 +216,18 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         return Err(Fault::NotConstant);
     }
 
-    // EXPR-7, TYPE-14: only the final step can have a nullable result.
-    // Selecting a stored projection keeps its own flag, even when the
+    // EXPR-7, TYPE-14: only the final step can be nullable or boxed.
+    // Selecting a stored projection keeps its own type facts, even when the
     // containing list or tuple gave it a nullable place.
     let mut held = root.value.clone();
     for (index, step) in steps.iter().enumerate().rev() {
-        let nullable = index == 0 && matches!(ty, Type::Nullable(_));
+        let projection = ProjectionType {
+            nullable: index == 0 && matches!(ty, Type::Nullable(_)),
+            boxed: index == 0 && ty.is_any_box(),
+        };
         held = match step {
-            Step::Field(name) => ConstantValue::field_of(&held, name, nullable),
-            Step::Entry(key) => ConstantValue::entry_of(&held, &key.value, nullable),
+            Step::Field(name) => ConstantValue::field_of(&held, name, projection),
+            Step::Entry(key) => ConstantValue::entry_of(&held, &key.value, projection),
         };
     }
     let depth = scope.constants.depth.get();
@@ -240,9 +243,9 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         // GEN-8c: a generic argument says which entry this takes. What it is
         // taken from is known now, and an instance has only this value to
         // judge it by.
-        ConstantValue::Entry(of, key, nullable) => {
+        ConstantValue::Entry(of, key, projection) => {
             let of = known_base(at, scope).unwrap_or(*of);
-            ConstantValue::entry_of(&of, &key, nullable)
+            ConstantValue::entry_of(&of, &key, projection)
         }
         held => held,
     };
@@ -288,10 +291,10 @@ pub(super) fn read_out(
     let part = |value: &ConstantValue| read_out(value, program, constants);
     let boxed = |value: &ConstantValue| Box::new(part(value));
     let value = match value {
-        ConstantValue::Field(of, name, nullable) => {
-            ConstantValue::Field(boxed(of), name.clone(), *nullable)
+        ConstantValue::Field(of, name, projection) => {
+            ConstantValue::Field(boxed(of), name.clone(), *projection)
         }
-        ConstantValue::Entry(of, key, nullable) => {
+        ConstantValue::Entry(of, key, projection) => {
             // `BLOCKS[H.data[0] - 65]`: the entry is found by what its key
             // comes to. A key that fails is kept, and fails the read (ERR-9).
             let key = part(key);
@@ -299,7 +302,7 @@ pub(super) fn read_out(
                 true => key,
                 false => key.substituted(&|_| None),
             };
-            ConstantValue::Entry(boxed(of), Box::new(key), *nullable)
+            ConstantValue::Entry(boxed(of), Box::new(key), *projection)
         }
         ConstantValue::BoxRead(required, of) => return super::box_read(*required, part(of)),
         ConstantValue::Boxed(ty, of, lifted) => {
@@ -331,7 +334,7 @@ pub(super) fn read_out(
         Some(read) if read.failed => ConstantValue::Entry(
             Box::new(ConstantValue::List(Vec::new())),
             Box::new(ConstantValue::Int(0)),
-            false,
+            ProjectionType::default(),
         ),
         Some(read) => read.value,
         None => value,
@@ -1193,14 +1196,14 @@ impl ConstantValue {
     pub(crate) fn entry_of(
         of: &ConstantValue,
         key: &ConstantValue,
-        nullable: bool,
+        projection: ProjectionType,
     ) -> ConstantValue {
         match of.entry(key) {
             Selected::Value(value) => return value,
             Selected::Outside => return ConstantValue::Unevaluated,
             Selected::Untold => {}
         }
-        let read = || ConstantValue::Entry(Box::new(of.clone()), Box::new(key.clone()), nullable);
+        let read = || ConstantValue::Entry(Box::new(of.clone()), Box::new(key.clone()), projection);
         match (of, key) {
             (ConstantValue::Unknown, _) | (_, ConstantValue::Unknown) => ConstantValue::Unknown,
             (_, ConstantValue::Unevaluated) => ConstantValue::Unevaluated,
@@ -1215,15 +1218,19 @@ impl ConstantValue {
     }
 
     /// Evaluate a known date or clock property (TYPE-2). A deferred field
-    /// read keeps its declared nullability (EXPR-7, TYPE-14).
-    pub(crate) fn field_of(of: &ConstantValue, name: &str, nullable: bool) -> ConstantValue {
+    /// read keeps its declared box and nullability facts (EXPR-7, TYPE-14).
+    pub(crate) fn field_of(
+        of: &ConstantValue,
+        name: &str,
+        projection: ProjectionType,
+    ) -> ConstantValue {
         if let Some(value) = property_of(of, name) {
             return value;
         }
         match of {
             ConstantValue::Unknown => ConstantValue::Unknown,
             of if of.unsettled() => {
-                ConstantValue::Field(Box::new(of.clone()), name.to_string(), nullable)
+                ConstantValue::Field(Box::new(of.clone()), name.to_string(), projection)
             }
             _ => ConstantValue::Unevaluated,
         }
@@ -1268,8 +1275,11 @@ mod tests {
             name: name.to_string(),
             at,
         };
-        let read =
-            ConstantValue::entry_of(&parameter("S", text_at), &parameter("I", index_at), false);
+        let read = ConstantValue::entry_of(
+            &parameter("S", text_at),
+            &parameter("I", index_at),
+            ProjectionType::default(),
+        );
         let text = |at| (at == text_at).then(|| ConstantValue::Str("né".to_string()));
         let held = read.substituted(&text);
         assert!(!fails_when_given(&read, &text));

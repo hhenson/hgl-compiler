@@ -940,6 +940,16 @@ impl PartialEq for Constant {
 
 impl Eq for Constant {}
 
+/// EXPR-7, TYPE-8, TYPE-14: facts about a deferred field or entry
+/// before its enclosing expression supplies a wider type.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProjectionType {
+    /// The source can be absent.
+    pub nullable: bool,
+    /// The source already holds a box (`any` or `any?`).
+    pub boxed: bool,
+}
+
 /// What a compile-time constant comes to (GEN-8, UNIT-13): a value of
 /// the type its place gives it, held as that value and not as it is
 /// written. `1.0` and `1.00`, `"\u{61}"` and `"a"`, `60s` and `1m`,
@@ -1059,14 +1069,11 @@ pub enum ConstantValue {
     /// A field of a struct that has no value here: of a generic value
     /// parameter, `N.width`, or of a constant that a call computes
     /// (FN-1). It is one constant with the same field of the same.
-    /// The flag records the field's declared nullability before any
-    /// contextual widening (EXPR-7, TYPE-14).
-    Field(Box<ConstantValue>, String, bool),
+    Field(Box<ConstantValue>, String, ProjectionType),
     /// An entry at a constant index or key, `N[0]`, of what has no value
     /// here or at one that has none (FN-1). It is worked out once a
     /// parameter in it is given a value.
-    /// As for Field, the flag belongs to the original projection.
-    Entry(Box<ConstantValue>, Box<ConstantValue>, bool),
+    Entry(Box<ConstantValue>, Box<ConstantValue>, ProjectionType),
     /// A `bytes` whose octets are worked out: no literal writes one, so it
     /// is held as what names it, a constant or a part of one, with its
     /// octets beside it. An entry of it is known (EXPR-7), and everything

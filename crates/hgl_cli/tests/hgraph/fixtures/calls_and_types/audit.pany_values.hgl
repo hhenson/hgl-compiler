@@ -408,6 +408,28 @@ test projected_box_identity {
     assert raises("value.null") { relay_value<ABSENT_FIELD>() }
 }
 
+# TYPE-8, GEN-5k, EXPR-7: projected boxes keep their declaration keys.
+const VIA_BOXES: list<any?> = [CALLED_HOLDER.v, ITEMS[0], CALLED_HOLDER.o]
+const VIA_BOX_ALIAS: any? = VIA_BOXES[0]
+const fn round_trip(x: Tag<VIA_BOXES[0]>) -> Tag<CALLED_HOLDER.v> => x
+const fn round_trip_item(x: Tag<VIA_BOXES[1]>) -> Tag<ITEMS[0]> => x
+
+test projected_box_layouts {
+    let item = Tag<ITEMS[0]>(v: 1)
+    let member_tag = Tag<CALLED_HOLDER.v>(v: 2)
+    let optional = OptionalTag<CALLED_HOLDER.o>(v: 3)
+    assert item.v == 1
+    assert round_trip_item(item).v == 1
+    assert round_trip(member_tag).v == 2
+    assert optional.v == 3
+    assert type(member_tag) == type(Tag<VIA_BOXES[0]>(v: 2))
+    assert type(item) == type(Tag<VIA_BOXES[1]>(v: 1))
+    assert type(member_tag) == type(Tag<VIA_BOX_ALIAS>(v: 2))
+    assert get_flag<(VIA_BOXES[0] == VIA_BOXES[1])>()
+    assert get_flag<(VIA_BOXES[2] == null)>()
+    assert raises("value.null") { take_box<VIA_BOXES[2]>() }
+}
+
 test boxed_layout_arguments {
     let holder = TagHolder<1>(t: Tag<1>(v: 2))
     let called = Tag<CALLED>(v: 3)
