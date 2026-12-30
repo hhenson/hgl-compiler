@@ -1,0 +1,5 @@
+application examples.settlement_dates.replay
+
+use examples.settlement_dates::{replay_trades}
+
+eval replay_trades()

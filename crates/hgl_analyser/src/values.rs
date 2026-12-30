@@ -157,7 +157,7 @@ pub use dispatch::entry_name;
 mod instance_requests;
 // Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
 mod instantiations;
-pub(crate) use instantiations::{check_branch_keys, materialize as materialize_instantiations};
+pub(crate) use instantiations::materialize as materialize_instantiations;
 // What a value is in a graph: a connection or an ordinary value (FN-3, FN-6).
 mod law_calls;
 mod lifting;
@@ -236,7 +236,7 @@ pub use endpoints::EndpointShapes;
 pub(crate) use forwarded_packs::CallPackInputs;
 pub(crate) use inference::ContextualPacks;
 pub(crate) use instance_requests::InstanceRequests;
-pub(crate) use operands::DeclarationOperands;
+pub(crate) use operands::{DeclarationOperands, native_relation};
 pub use operator_defaults::ConfigurationDefaults;
 pub(crate) use operator_defaults::OperatorDefaultReads;
 pub use part_equalities::PartEqualities;
@@ -557,6 +557,7 @@ pub(crate) fn check(
                     header_signature,
                     found,
                     reports.filter(|reports| reports.every_call()),
+                    diagnostics,
                     |slot, value| {
                         headers.insert(((index, position), slot), value);
                     },
@@ -1593,7 +1594,7 @@ fn retry_module_patterns(
                 }
                 let callee = match &mut value.kind {
                     ExprKind::Call { callee, .. } => callee,
-                    ExprKind::StaticCallable(callee) => callee.as_mut(),
+                    ExprKind::StaticCallable(callee) => std::sync::Arc::make_mut(callee),
                     _ => return,
                 };
                 if let Callee::Anonymous(function) = callee {

@@ -7,7 +7,7 @@ use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path};
 
 use hgl_analyser::denied::Denied;
-use hgl_driver::cases::{Action, TestCase};
+use hgl_driver::cases::Action;
 use hgl_driver::tree::SourcePath;
 use hgl_runner::{CaseKind, Selection};
 use serde::{Deserialize, Serialize};
@@ -67,6 +67,10 @@ pub(super) struct Stamp {
     /// The manifest and generated files verified before a warm export.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     export_inputs: Vec<Artifact>,
+    /// NATIVE-7: a build without PCH observed the wrapper missing. An
+    /// older stamp cannot claim a file later created at that path.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    core_wrapper_removed: bool,
     /// Older stamps can still supply artifact digests. The compiler
     /// executable is part of the key, so they cannot give a cache hit.
     #[serde(default)]
@@ -84,6 +88,8 @@ struct StampRef<'a> {
     retained_artifacts: &'a [Artifact],
     #[serde(skip_serializing_if = "<[Artifact]>::is_empty")]
     export_inputs: &'a [Artifact],
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    core_wrapper_removed: bool,
     coverage: &'a Coverage,
     program: &'a Program,
 }
@@ -160,7 +166,12 @@ impl PreviousBuild {
     /// A recorded build wrote the fixed Core wrapper. An edit invalidates
     /// export reuse but does not turn this output into a provider input.
     pub(super) fn wrote_core_wrapper(&self) -> bool {
-        self.stamps().any(|stamp| stamp.core_wrapper().is_some())
+        self.stamp.core_wrapper().is_some()
+            || !self.stamp.core_wrapper_removed
+                && self
+                    .earlier
+                    .as_ref()
+                    .is_some_and(|stamp| stamp.core_wrapper().is_some())
     }
 
     /// A warm export needs the stamped manifest and its generated inputs.
@@ -190,9 +201,13 @@ impl PreviousBuild {
 
     /// The complete case inventory for an active snapshot, even if only
     /// some of its test executables were built.
-    pub(super) fn test_inventory(&self, key: &str) -> Option<&[TestCase]> {
+    pub(super) fn test_inventory(&self, key: &str) -> Option<&Program> {
         if self.active && self.stamp.key == key && self.stamp.has_case_sites() {
-            self.stamp.program.tests.as_deref()
+            self.stamp
+                .program
+                .tests
+                .as_ref()
+                .map(|_| &self.stamp.program)
         } else {
             None
         }
@@ -289,7 +304,8 @@ impl PreviousBuild {
             // is what prompted the rebuild. Provider discovery runs again
             // before generation, when only the previous stamp remains.
             let mut carried = false;
-            if build.stamp.core_wrapper().is_none()
+            if !build.stamp.core_wrapper_removed
+                && build.stamp.core_wrapper().is_none()
                 && let Some(wrapper) = earlier.retained_core_wrapper(workspace)
             {
                 merged_retained.push(wrapper);
@@ -309,6 +325,7 @@ impl PreviousBuild {
                     artifacts: &build.stamp.artifacts,
                     retained_artifacts: &merged_retained,
                     export_inputs: &build.stamp.export_inputs,
+                    core_wrapper_removed: build.stamp.core_wrapper_removed,
                     coverage: &build.stamp.coverage,
                     program: &build.stamp.program,
                 })
@@ -641,16 +658,22 @@ impl Stamp {
                 .collect::<Option<Vec<_>>>()
                 .unwrap_or_default();
         }
+        let mut core_wrapper_removed = false;
         if let Some(path) = core_wrapper {
             if export_inputs.is_empty() {
                 retained_artifacts.extend(Artifact::snapshot(&workspace.directory, path));
             }
-        } else if let Some(history) = history
-            && let Some(wrapper) = history
-                .stamps()
-                .find_map(|stamp| stamp.retained_core_wrapper(workspace))
-        {
-            retained_artifacts.push(wrapper);
+        } else if let Some(history) = history {
+            if history.wrote_core_wrapper()
+                && let Some(wrapper) = history
+                    .stamps()
+                    .find_map(|stamp| stamp.retained_core_wrapper(workspace))
+            {
+                retained_artifacts.push(wrapper);
+            } else {
+                core_wrapper_removed =
+                    history.wrote_core_wrapper() || history.stamp.core_wrapper_removed;
+            }
         }
         serde_json::to_string(&StampRef {
             version: VERSION,
@@ -658,6 +681,7 @@ impl Stamp {
             artifacts: &retained,
             retained_artifacts: &retained_artifacts,
             export_inputs: &export_inputs,
+            core_wrapper_removed,
             coverage,
             program,
         })
@@ -696,11 +720,13 @@ impl Stamp {
             artifacts: Vec::new(),
             retained_artifacts: Vec::new(),
             export_inputs: Vec::new(),
+            core_wrapper_removed: false,
             coverage: Coverage::Full,
             program: Program {
                 units: Vec::new(),
                 applications: Vec::new(),
                 tests: None,
+                warnings: Default::default(),
             },
         });
         let names: Vec<&str> = paths.iter().map(String::as_str).collect();
@@ -773,7 +799,8 @@ pub(super) fn key(
         hash.update(&(bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     };
-    add(b"hgl program build v1");
+    // Older builds have no saved warnings. Keep their artifact inventory.
+    add(b"hgl program build v2");
     add(env!("CARGO_PKG_VERSION").as_bytes());
     add(compiler()?.as_bytes());
     add(toolchain.as_bytes());
@@ -869,7 +896,14 @@ mod tests {
     #[test]
     fn partial_builds_retain_the_core_wrapper_across_edits() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
+        let root = &directory.path().join("build");
+        #[cfg(unix)]
+        let scan = {
+            let providers = directory.path().join("native/hgraph");
+            fs::create_dir_all(&providers).unwrap();
+            std::os::unix::fs::symlink("../../build", providers.join("up")).unwrap();
+            move || Files::read(BTreeSet::from([providers.clone()])).unwrap()
+        };
         let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
         let output = hgl_hgraph::Output {
             files: vec![],
@@ -883,6 +917,7 @@ mod tests {
             units: vec![],
             applications: vec![],
             tests: None,
+            warnings: Default::default(),
         };
         let save = |wrapper: Option<&str>| {
             let history = PreviousBuild::read(&workspace);
@@ -908,13 +943,30 @@ mod tests {
         fs::write(&path, super::super::build::core_wrapper_text()).unwrap();
         let first = save(Some(CORE_WRAPPER));
         assert!(first.wrote_core_wrapper());
+        #[cfg(unix)]
+        assert_eq!(scan().input_paths().count(), 0);
         fs::write(&path, "// edited\n").unwrap();
         PreviousBuild::invalidate(&workspace, Some(&first)).unwrap();
         let second = save(None);
         assert!(second.stamp.core_wrapper().is_some());
-        fs::remove_file(path).unwrap();
+        fs::remove_file(&path).unwrap();
         PreviousBuild::invalidate(&workspace, Some(&second)).unwrap();
-        assert!(save(None).stamp.core_wrapper().is_none());
+        let without_pch = save(None);
+        assert!(without_pch.stamp.core_wrapper().is_none());
+        // NATIVE-7: a provider link back to this workspace now exposes a
+        // handwritten input. The scan consults both stamps before generation.
+        fs::write(&path, "// handwritten\n").unwrap();
+        assert!(!without_pch.wrote_core_wrapper());
+        #[cfg(unix)]
+        assert_eq!(scan().input_paths().count(), 1);
+        PreviousBuild::invalidate(&workspace, Some(&without_pch)).unwrap();
+        assert!(
+            !PreviousBuild::read(&workspace)
+                .unwrap()
+                .wrote_core_wrapper()
+        );
+        #[cfg(unix)]
+        assert_eq!(scan().input_paths().count(), 1);
     }
 
     /// #3476: a replacement input may now name either valid stamp. Only

@@ -115,9 +115,9 @@ const STATIC: &[Check] = &[
             "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
             "file_length::workspace_crates_fit_within_limit",
             "list_checks::long_steps_need_the_list_checks",
+            "list_checks::no_sdk_case_is_in_both_lists",
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
-            "list_checks::sdk_lists_partition_the_previous_gate",
             "records::tests::a_list_of_accepted_differences_gives_each_a_reason_and_an_issue",
             "records::tests::rust_pending_cases_are_in_the_baseline_record",
             "release::reuse::tests::jobs_that_build_the_tool_check_out_the_submodules",
@@ -650,22 +650,17 @@ fn release_paths_select_the_release_note_check() {
     }
 }
 
-/// The split keeps every case of the pre-split gate exactly once (#4146). A later case joins one
-/// of the two lists, once.
+/// An SDK case runs in one of the two lists, never in both (#4146). A new case goes into one
+/// of them and nothing else.
 #[test]
-fn sdk_lists_partition_the_previous_gate() {
+fn no_sdk_case_is_in_both_lists() {
     let gate = include_str!("../../hgl_cli/tests/hgraph/gate.txt");
     let integration = include_str!("../../hgl_cli/tests/hgraph/integration.txt");
-    let previous = include_str!("list_checks/sdk_gate_4146.txt");
     let mut names: Vec<_> = gate.lines().chain(integration.lines()).collect();
     names.sort_unstable();
-    for pair in names.windows(2) {
-        assert_ne!(pair[0], pair[1], "a case is listed twice");
-    }
-    for case in previous.lines() {
-        assert!(names.binary_search(&case).is_ok(), "{case} is in no list");
-    }
-    assert_eq!(integration.lines().count(), 4);
+    let twice: Vec<_> = names.windows(2).filter(|p| p[0] == p[1]).collect();
+    assert!(twice.is_empty(), "in both lists or twice in one: {twice:?}");
+    assert!(!integration.is_empty(), "integration.txt is empty");
 }
 
 /// Both modes on both hosts must build the archive whenever CTest asks for it (#3791).

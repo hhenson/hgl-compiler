@@ -780,7 +780,7 @@ impl<'a> Typer<'a> {
             _ => None,
         };
         let by_place = branch_needs_context;
-        let (mut then, mut other) = match &otherwise {
+        let (then, other) = match &otherwise {
             None => (self.branch(&then, expected, value_use, in_then, fit), None),
             Some(otherwise) if !told && by_place(&then) && !by_place(otherwise) => {
                 let other = self.branch(otherwise, expected, value_use, in_else, fit);
@@ -814,7 +814,30 @@ impl<'a> Typer<'a> {
             before_returned,
             &when_false,
         );
+        let (value, outcome) = self.joined_branches(
+            at,
+            (condition, selects),
+            (then, other),
+            expected,
+            (value_use, fit),
+        );
+        (value, outcome, node.used)
+    }
 
+    /// The value of an `if` whose branches are both read, and what it comes to
+    /// (CTRL-10, CTRL-13). Kept out of line: an `if` within an `if` reads its
+    /// branches with no room for this on the stack.
+    #[inline(never)]
+    fn joined_branches(
+        &mut self,
+        at: Location,
+        (condition, selects): (Expr, ValueCategory),
+        (mut then, mut other): (Branch, Option<Branch>),
+        expected: Option<&Type>,
+        (value_use, fit): (ValueUse, ExpressionFit),
+    ) -> (Expr, Outcome) {
+        let told = expected.is_some_and(|expected| !no_context(expected));
+        let any = expected.is_some_and(|expected| *expected == Type::Scalar(Scalar::Any));
         let fixed_place = any && value_use.is_used()
             || told && !self.keep_branch_input(fit, expected, &then, other.as_ref());
         // CTRL-10, TYPE-8: box the selected arm before adding the missing
@@ -933,7 +956,6 @@ impl<'a> Typer<'a> {
                 widened: false,
             },
             outcome,
-            node.used,
         )
     }
 
@@ -1144,7 +1166,7 @@ impl<'a> Typer<'a> {
             });
             // GEN-10h, GEN-7d: declaration trials predate the field. Include
             // it for conversions, keeping exact `is` bounds out of operators.
-            self.flow.state_trials(self.trials_stated());
+            self.refresh_conversion_bounds();
             if let Some(choices) = self.finite_domains().parameter_choices(at) {
                 let types = choices
                     .iter()

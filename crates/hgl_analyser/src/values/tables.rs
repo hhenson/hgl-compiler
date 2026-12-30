@@ -88,19 +88,27 @@ impl<'a> BareReaders<'a> {
         declaration: &'r Declaration,
         diagnostics: &'r mut Diagnostics,
     ) -> super::Typer<'r> {
+        let scope = crate::TestCandidateScope::of(self.program, self.module, declaration.test_only);
+        self.scoped_reader(declaration, scope, diagnostics)
+    }
+
+    /// Start a bare reading in the supplied view of operator candidates.
+    pub(super) fn scoped_reader<'r>(
+        &'r self,
+        declaration: &'r Declaration,
+        test_candidates: Option<crate::TestCandidateScope>,
+        diagnostics: &'r mut Diagnostics,
+    ) -> super::Typer<'r> {
         let found = Tables {
             annotations: &self.annotations,
             applications: &self.applications,
             selecting: &self.selecting,
         };
-        super::Typer::bare(
-            self.program,
-            self.module,
-            declaration,
-            &self.empty,
-            found,
-            diagnostics,
-        )
+        let env = super::Env {
+            test_candidates,
+            ..super::Env::new(self.program, self.module, declaration, &self.empty, found)
+        };
+        super::Typer::from_env(env, found.selecting, diagnostics)
     }
 }
 

@@ -122,11 +122,25 @@ macOS verification jobs. Publishing requires a version tag push.
 Push the bare workspace version as a tag, such as `2026.12.1`. The tag run
 checks the version, stops if the version has no release note, and
 publishes the four archives and their checksums under the note.
-It reuses artifacts from a push to `main` for the same commit once all
-five release verifiers pass in the attempt that produced both live
-artifacts. Publication depends on those verifiers and can proceed while
-`hgraph-macos` is pending or after it fails. If no run has both verified
-artifacts available, the tag run builds and verifies both bundles.
+The tag run first looks for a push to `main` at the tagged commit. It can
+reuse that attempt while `hgraph-macos` is pending or after it fails.
+It also checks the latest 100 successful pushes to `main` in **Release
+bundles** for the same Git root tree, including submodule pins. Both paths
+require all five release verifiers to pass in the attempt that produced
+both live artifacts. Otherwise the tag run builds and verifies both bundles.
+A failed tree lookup skips that candidate. If the tag's tree is unavailable,
+the tag run builds fresh bundles.
+
+On reuse, `find-verified-run` records `tag-commit` and `build-commit` in
+the workflow step outputs. Publication checks the tag against the tagged
+checkout. The archives carry the workspace version and pinned hgraph revision.
+
+For publication (#4356), run `scripts/release-provenance.sh` after the tag
+and checksum checks. Publish its output as `hgl-VERSION-provenance.sha256`.
+The header names the tagged compiler commit and the commit that built the
+archives. On a fresh build both are the tagged commit. With all four archives
+in one directory, `sha256sum -c hgl-VERSION-provenance.sha256` checks them
+against the digests below the header.
 
 ## Check the cut's installed bundles
 
