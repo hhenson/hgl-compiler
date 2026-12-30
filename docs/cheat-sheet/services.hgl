@@ -43,8 +43,8 @@ fn order(symbol: str) -> i64 {
 fn at_b(symbol: str) -> i64 => price{path: "venue.b"}(symbol)
 
 test an_office {
-    bind office{prices: ["VOD.L": 70]}
-    bind office{prices: ["VOD.L": 71]} at "venue.b"
+    bind office{prices: {"VOD.L": 70}}
+    bind office{prices: {"VOD.L": 71}} at "venue.b"
     assert eval order(symbol: ["VOD.L"]) == [_, _, _, 25]
     assert eval at_b(symbol: ["VOD.L"]) == [_, 71]
 }
@@ -61,6 +61,14 @@ struct Event {
 }
 
 export publish audit(event: Event)
+
+# CSVC-6, TYPE-14: the request is optional and its key is required.
+struct Asked { key: tuple<requestor_id, request_id> }
+fn seen_request(one: Asked?) -> i64 { when { return 1 } }
+
+test a_missing_request {
+    assert eval seen_request(one: [null]) == [1]
+}
 
 fn heard(events: dict<requestor_id, Event>) {
     when { }

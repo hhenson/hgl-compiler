@@ -108,31 +108,31 @@ fn both_held(b: Both) -> str {
 
 test struct_list_and_window_input {
     assert eval both_delta(b: [
-        delta<Both>(items: delta<list<i64>>(updated: [0: 10], size_modified: 1), price: 1),
-        delta<Both>(items: delta<list<i64>>(updated: [1: 20], size_modified: 2), price: 2),
-        delta<Both>(items: delta<list<i64>>(removed: [1], size_modified: 1)),
+        delta<Both>(items: delta<list<i64>>(updated: {0: 10}, size_modified: 1), price: 1),
+        delta<Both>(items: delta<list<i64>>(updated: {1: 20}, size_modified: 2), price: 2),
+        delta<Both>(items: delta<list<i64>>(removed: {1,}, size_modified: 1)),
         delta<Both>(price: 3),
     ]) == [
-        delta<Both>(items: delta<list<i64>>(updated: [0: 10], size_modified: 1), price: 1),
-        delta<Both>(items: delta<list<i64>>(updated: [1: 20], size_modified: 2), price: 2),
-        delta<Both>(items: delta<list<i64>>(removed: [1], size_modified: 1)),
+        delta<Both>(items: delta<list<i64>>(updated: {0: 10}, size_modified: 1), price: 1),
+        delta<Both>(items: delta<list<i64>>(updated: {1: 20}, size_modified: 2), price: 2),
+        delta<Both>(items: delta<list<i64>>(removed: {1,}, size_modified: 1)),
         delta<Both>(price: 3),
     ]
     assert eval both_delta(b: [
-        0s: delta<Both>(items: delta<list<i64>>(updated: [0: 10], size_modified: 1), price: 1),
-        2us: delta<Both>(items: delta<list<i64>>(updated: [1: 20], size_modified: 2), price: 2),
-        4us: delta<Both>(items: delta<list<i64>>(removed: [1], size_modified: 1)),
+        0s: delta<Both>(items: delta<list<i64>>(updated: {0: 10}, size_modified: 1), price: 1),
+        2us: delta<Both>(items: delta<list<i64>>(updated: {1: 20}, size_modified: 2), price: 2),
+        4us: delta<Both>(items: delta<list<i64>>(removed: {1,}, size_modified: 1)),
         6us: delta<Both>(price: 3),
     ]) == [
-        0s: delta<Both>(items: delta<list<i64>>(updated: [0: 10], size_modified: 1), price: 1),
-        2us: delta<Both>(items: delta<list<i64>>(updated: [1: 20], size_modified: 2), price: 2),
-        4us: delta<Both>(items: delta<list<i64>>(removed: [1], size_modified: 1)),
+        0s: delta<Both>(items: delta<list<i64>>(updated: {0: 10}, size_modified: 1), price: 1),
+        2us: delta<Both>(items: delta<list<i64>>(updated: {1: 20}, size_modified: 2), price: 2),
+        4us: delta<Both>(items: delta<list<i64>>(removed: {1,}, size_modified: 1)),
         6us: delta<Both>(price: 3),
     ]
     assert eval both_held(b: [
-        delta<Both>(items: delta<list<i64>>(updated: [0: 10], size_modified: 1), price: 1),
-        delta<Both>(items: delta<list<i64>>(updated: [1: 20], size_modified: 2), price: 2),
-        delta<Both>(items: delta<list<i64>>(removed: [1], size_modified: 1)),
+        delta<Both>(items: delta<list<i64>>(updated: {0: 10}, size_modified: 1), price: 1),
+        delta<Both>(items: delta<list<i64>>(updated: {1: 20}, size_modified: 2), price: 2),
+        delta<Both>(items: delta<list<i64>>(removed: {1,}, size_modified: 1)),
         delta<Both>(price: 3),
     ]) == ["early", "early", "early", "([10], [1, 2, 3])"]
 }
@@ -141,7 +141,7 @@ test struct_list_and_window_input {
 # records each window's arrival, not a list's change, and its trace is read
 # from the store and written out with that delta (#2072).
 fn row(x: i64) -> list<rolling_window<i64, 2us, 0s>, 2> {
-    when { return delta<list<rolling_window<i64, 2us, 0s>, 2>>(updated: [0: x]) }
+    when { return delta<list<rolling_window<i64, 2us, 0s>, 2>>(updated: {0: x}) }
 }
 
 fn pair(x: i64) -> tuple<rolling_window<i64, 2us, 0s>, i64> {
@@ -158,11 +158,11 @@ test window_positions_stored {
 }
 
 fn counted(x: i64) -> list<rolling_window<i64, 3, 1>, 2> {
-    when { return delta<list<rolling_window<i64, 3, 1>, 2>>(updated: [0: x]) }
+    when { return delta<list<rolling_window<i64, 3, 1>, 2>>(updated: {0: x}) }
 }
 
 fn grown(x: i64) -> list<rolling_window<i64, 3, 1>> {
-    when { return delta<list<rolling_window<i64, 3, 1>>>(updated: [0: x], size_modified: 1) }
+    when { return delta<list<rolling_window<i64, 3, 1>>>(updated: {0: x}, size_modified: 1) }
 }
 
 fn paired(x: i64) -> tuple<rolling_window<i64, 3, 1>, i64> {
@@ -170,7 +170,7 @@ fn paired(x: i64) -> tuple<rolling_window<i64, 3, 1>, i64> {
 }
 
 const fn counted_first(items: list<tuple<datetime, delta<list<rolling_window<i64, 3, 1>, 2>>>>) -> bool {
-    return items[0] == (earliest_start, delta<list<rolling_window<i64, 3, 1>, 2>>(updated: [0: 7]))
+    return items[0] == (earliest_start, delta<list<rolling_window<i64, 3, 1>, 2>>(updated: {0: 7}))
 }
 
 const fn paired_first(items: list<tuple<datetime, delta<tuple<rolling_window<i64, 3, 1>, i64>>>>) -> bool {
@@ -182,11 +182,11 @@ test window_positions_written {
     let fixed = eval counted(x: [7, 8])
     assert counted_first(fixed)
     assert fixed == [
-        delta<list<rolling_window<i64, 3, 1>, 2>>(updated: [0: 7]),
-        delta<list<rolling_window<i64, 3, 1>, 2>>(updated: [0: 8]),
+        delta<list<rolling_window<i64, 3, 1>, 2>>(updated: {0: 7}),
+        delta<list<rolling_window<i64, 3, 1>, 2>>(updated: {0: 8}),
     ]
     assert eval grown(x: [7]) == [
-        delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1),
+        delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 7}, size_modified: 1),
     ]
     let first: delta<tuple<rolling_window<i64, 3, 1>, i64>> = (7, 7)
     let second: delta<tuple<rolling_window<i64, 3, 1>, i64>> = (8, 8)
@@ -220,8 +220,8 @@ fn head(r: tuple<rolling_window<i64, 3, 1>, i64>) -> str {
 
 test window_positions_replayed {
     assert eval front(r: [
-        delta<list<rolling_window<i64, 3, 1>, 2>>(updated: [0: 7]),
-        delta<list<rolling_window<i64, 3, 1>, 2>>(updated: [0: 8]),
+        delta<list<rolling_window<i64, 3, 1>, 2>>(updated: {0: 7}),
+        delta<list<rolling_window<i64, 3, 1>, 2>>(updated: {0: 8}),
     ]) == ["[7]", "[7, 8]"]
     let first: delta<tuple<rolling_window<i64, 3, 1>, i64>> = (7, 1)
     let second: delta<tuple<rolling_window<i64, 3, 1>, i64>> = (8, null)
@@ -255,22 +255,22 @@ test empty_windows_replayed {
     assert eval ticks(r: [[]]) == [1]
     assert eval none(r: [[]]) == [1]
     assert eval echo(r: [
-        delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1),
+        delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 7}, size_modified: 1),
         [],
-        delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 8], size_modified: 1),
+        delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 8}, size_modified: 1),
     ]) == [
-        delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1),
-        delta<list<rolling_window<i64, 3, 1>>>(removed: [0], size_modified: 0),
-        delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 8], size_modified: 1),
+        delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 7}, size_modified: 1),
+        delta<list<rolling_window<i64, 3, 1>>>(removed: {0,}, size_modified: 0),
+        delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 8}, size_modified: 1),
     ]
     let arrived: delta<tuple<list<rolling_window<i64, 3, 1>>, i64>> =
-        (delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1), 1)
+        (delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 7}, size_modified: 1), 1)
     let emptied: delta<tuple<list<rolling_window<i64, 3, 1>>, i64>> =
-        (delta<list<rolling_window<i64, 3, 1>>>(removed: [0], size_modified: 0), 3)
+        (delta<list<rolling_window<i64, 3, 1>>>(removed: {0,}, size_modified: 0), 3)
     assert eval echo_beside(r: [0s: arrived, 2us: ([], 3)]) == [0s: arrived, 2us: emptied]
     assert eval echo_keyed(d: [delta<dict<i64, rolling_window<i64, 3, 1>>>(updated: {1: 7}), {:}]) == [
         delta<dict<i64, rolling_window<i64, 3, 1>>>(updated: {1: 7}),
-        delta<dict<i64, rolling_window<i64, 3, 1>>>(removed: [1]),
+        delta<dict<i64, rolling_window<i64, 3, 1>>>(removed: {1,}),
     ]
 }
 # eval-run: compiler, 11 tests: Hgraph recording and store lookup of dictionary deltas with window arrivals #2034; runtime Publisher<T> replay of struct inputs with window and list fields #2041; list, fixed list and tuple window arrivals in recordings, written traces and replay, empty whole cells #2072

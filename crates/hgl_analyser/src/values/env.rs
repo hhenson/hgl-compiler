@@ -58,6 +58,9 @@ pub(super) struct InstanceInputs<'a> {
     pub(super) type_packs: Option<&'a PackTypes<'a>>,
     /// Compile-time callbacks available to forwarded calls.
     pub(super) pack_functions: &'a [(usize, Callee)],
+    /// A field's default read only for a constant key (EXPR-9). A key in it
+    /// reads no further default so, which could be this one again.
+    pub(super) key_default: bool,
 }
 
 /// The lexical and instance inputs shared by reference during a body read.

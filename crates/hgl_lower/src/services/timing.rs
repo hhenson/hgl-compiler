@@ -56,6 +56,8 @@ pub(super) fn settle(
     let refused = &mut services.refused;
     let runs = runs(program);
     let mut timed = |module: usize, test: Option<usize>, plan: &mut ServicePlan| {
+        timing.flows.set_view((module, test));
+        timing.whole.set_view((module, test));
         if let Some(run) = meshes.run((module, test), plan.at) {
             plan.hosts.clone_from(&run.groups);
         }

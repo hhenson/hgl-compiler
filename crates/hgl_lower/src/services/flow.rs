@@ -54,6 +54,7 @@ use hgl_diagnostics::Location;
 
 use super::{BodyId, Id};
 use crate::instances::Instances;
+use crate::meshes::View;
 
 mod calls;
 mod generics;
@@ -124,6 +125,8 @@ pub struct Summary {
 /// One set of facts a body is walked with.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Invocation {
+    /// GEN-39d: even a nested dispatch can change this body's summary.
+    view: Option<View>,
     body: BodyId,
     /// What reaches each parameter.
     given: Vec<Shape>,
@@ -161,6 +164,8 @@ struct Key {
 /// this frame can also share the search for their relevant budgets.
 struct Frame {
     key: Key,
+    /// Whether the call into this frame is on a dispatch round (GEN-39g).
+    on_round: bool,
     budgets: HashMap<Visit, (usize, Budget)>,
 }
 
@@ -374,7 +379,8 @@ const ROUNDS: usize = 16;
 /// this base walk, whose starting body determines where recursion stops.
 #[derive(Default)]
 struct BaseWalk {
-    active: HashSet<BodyId>,
+    /// The innermost body owns the dispatch sites in this walk (GEN-39g).
+    active: Vec<BodyId>,
     helpers: HashMap<Visit, Option<Exit>>,
 }
 
@@ -386,6 +392,7 @@ pub struct Flows<'a> {
     program: &'a Program,
     instances: &'a Instances,
     children: Children,
+    view: Option<View>,
     calls: Vec<ServiceCall>,
     /// The bodies whose walk is final. `None` for one that never ends.
     finished: HashMap<Key, Option<Exit>>,
@@ -416,6 +423,7 @@ impl<'a> Flows<'a> {
             program,
             instances,
             children,
+            view: None,
             calls: Vec::new(),
             finished: HashMap::new(),
             round: HashMap::new(),
@@ -427,6 +435,14 @@ impl<'a> Flows<'a> {
             changed: false,
             room: PASSES,
             generics: Generics::default(),
+        }
+    }
+
+    /// GEN-39d: use the dispatch tables of this application or test.
+    /// Without a view, programs are alternative wiring choices.
+    pub fn set_view(&mut self, view: View) {
+        if !self.program.dispatch_tables.is_empty() {
+            self.view = Some(view);
         }
     }
 
@@ -491,7 +507,7 @@ impl<'a> Flows<'a> {
             }
             _ => Generics::default(),
         };
-        Some(summary(self.body(body, composed, given, active)))
+        Some(summary(self.body(body, composed, given, active, false)))
     }
 
     /// What the call of a run's entry does.
@@ -513,6 +529,7 @@ impl<'a> Flows<'a> {
         body: &'a Body,
         mut given: Vec<Given>,
         mut generics: Generics,
+        on_round: bool,
     ) -> Option<Exit> {
         if self.base.active.contains(&id) {
             return None;
@@ -527,6 +544,7 @@ impl<'a> Flows<'a> {
         }
         let known = given.iter().enumerate();
         let call = Rc::new(Invocation {
+            view: self.view,
             body: id,
             given: given.iter().map(|given| given.shape.clone()).collect(),
             known: known
@@ -549,7 +567,7 @@ impl<'a> Flows<'a> {
             return exit;
         }
         self.invocations.record(self.active.last(), &visit);
-        let result = self.resolve(&visit, body, given, generics);
+        let result = self.resolve(&visit, body, given, generics, on_round);
         self.invocations.returned(self.active.last(), &visit);
         result
     }
@@ -557,13 +575,13 @@ impl<'a> Flows<'a> {
     /// Follow calls through other bodies, cutting a return to any
     /// body already on this path even when the arguments have changed.
     fn base_paths(&mut self, id: BodyId, body: &'a Body, given: Vec<Given>) -> Option<Exit> {
-        self.base.active.insert(id);
+        self.base.active.push(id);
         #[cfg(test)]
         {
             self.walks += 1;
         }
         let exit = self.compose(body, given);
-        self.base.active.remove(&id);
+        self.base.active.pop();
         exit
     }
 
@@ -574,18 +592,30 @@ impl<'a> Flows<'a> {
         body: &'a Body,
         given: Vec<Given>,
         generics: Generics,
+        on_round: bool,
     ) -> Option<Exit> {
         // Repeating the same inputs reads the active walk's previous
         // round. Spending another level here would forget even a constant
         // argument of a recursion whose length is unknown.
-        if let Some(active) = self
+        if let Some(start) = self
             .active
             .iter()
-            .find(|frame| frame.key.visit.call == visit.call)
+            .position(|frame| frame.key.visit.call == visit.call)
         {
             self.recursive = true;
             self.invocations.seen.get_mut(&visit.call).unwrap().height = KNOWN_DEPTH;
-            return self.round.get(&active.key).cloned().flatten();
+            // GEN-39g.6: a layout reference keeps wiring alive even if
+            // an ordinary helper is the first invocation to repeat. Count
+            // the closing call and the calls after the first invocation.
+            // The edge into that invocation lies outside the cycle.
+            return self
+                .round
+                .get(&self.active[start].key)
+                .cloned()
+                .unwrap_or_else(|| {
+                    let layout = on_round || self.active[start + 1..].iter().any(|f| f.on_round);
+                    layout.then(Exit::default)
+                });
         }
         let mut key = Key {
             budget: self.invocations.budget(visit, &mut self.active),
@@ -618,6 +648,7 @@ impl<'a> Flows<'a> {
             }
             self.active.push(Frame {
                 key: key.clone(),
+                on_round,
                 budgets: HashMap::new(),
             });
             #[cfg(test)]

@@ -65,9 +65,10 @@ impl ExpressionFit {
             {
                 None
             }
-            Self::InputPattern | Self::ListParameter | Self::LiftedParameter => {
-                fitted_input_pattern(supplied, expected)
-            }
+            Self::InputPattern
+            | Self::OperatorInput(_)
+            | Self::ListParameter
+            | Self::LiftedParameter => fitted_input_pattern(supplied, expected),
         }
     }
 }
@@ -404,7 +405,13 @@ impl<'a> Typer<'a> {
                         let waiting = self.modes.graph()
                             && matches!(&*element, Type::Nullable(inner) if **inner == Type::Unknown);
                         let set = Type::Set(element);
-                        self.check_collection_constants(node.view().entries(), &set);
+                        if let ExprKind::Sequence(entries) = &kind {
+                            self.check_collection_constants(
+                                node.view().entries(),
+                                entries.iter(),
+                                &set,
+                            );
+                        }
                         // ERR-9, GEN-7: the application checks a contextual
                         // key, and graph replay checks an unsettled one.
                         if !matches!(context, Some(Type::Set(_))) && !waiting {
@@ -1837,7 +1844,42 @@ impl<'a> Typer<'a> {
             return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
         }
         let pattern_type = fit.input_type(&value, expected);
-        self.fit(value, pattern_type.as_ref().unwrap_or(expected), place)
+        self.with_input_fit_report(fit, |typer| {
+            typer.fit(value, pattern_type.as_ref().unwrap_or(expected), place)
+        })
+    }
+
+    /// GEN-2b: label errors from the fit operation itself. Reading the
+    /// expression takes place before this boundary.
+    pub(super) fn with_input_fit_report<R>(
+        &mut self,
+        fit: ExpressionFit,
+        read: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let from = self.results.diagnostics.len();
+        let value = read(self);
+        if let ExpressionFit::OperatorInput(at) = fit
+            && self.results.diagnostics.len() != from
+        {
+            let reports = self.results.diagnostics.as_slice()[from..].to_vec();
+            self.results.drop_diagnostics(from);
+            for report in reports {
+                let report = if report.code.as_str() == codes::TYPE_MISMATCH {
+                    error(
+                        Category::Operator,
+                        codes::OPERATOR_NO_CANDIDATE,
+                        at,
+                        "no candidate fits the written operator input type".to_string(),
+                        "GEN-5",
+                    )
+                    .with_related(report.primary, report.message)
+                } else {
+                    report
+                };
+                self.results.diagnostics.emit(report);
+            }
+        }
+        value
     }
 
     /// EXPR-9, EXPR-17: how many entries the dictionary literal `node`
@@ -1873,6 +1915,8 @@ impl<'a> Typer<'a> {
             Some((key, value)) => (key, value),
             None => (&unknown, &unknown),
         };
+        let plain_key = key_type.without_key_parts();
+        let key_type = &plain_key;
         let mut key_null = false;
         let mut value_null = false;
         let entries: Vec<(Expr, Expr)> = items
@@ -1911,6 +1955,7 @@ impl<'a> Typer<'a> {
                     .filter_map(SourceUse::pair_key)
                     .collect::<Vec<_>>()
                     .into_iter(),
+                entries.iter().map(|(key, _)| key),
                 ty,
             );
         }
@@ -2062,6 +2107,14 @@ impl<'a> Typer<'a> {
             _ => None,
         };
         if let (Some(element), Some(expected)) = (element, expected) {
+            // TYPE-25.7: the collection keeps its key, entries are values.
+            let plain;
+            let element = if matches!(expected, Type::Set(_)) {
+                plain = element.without_key_parts();
+                &plain
+            } else {
+                element
+            };
             let elements: Vec<Expr> = items
                 .iter()
                 .map(|item| {
@@ -2071,14 +2124,16 @@ impl<'a> Typer<'a> {
                 .collect();
             if matches!(expected, Type::Set(_)) {
                 let entries: Vec<_> = items.iter().map(|item| item.view()).collect();
-                self.check_collection_constants(entries.into_iter(), expected);
+                self.check_collection_constants(entries.into_iter(), elements.iter(), expected);
             }
             // TYPE-10: "Size participates in identity."
             if let Type::List {
                 size: Some(size), ..
             } = expected
             {
-                self.check_count(node.at(), elements.len(), (size, expected));
+                self.with_input_fit_report(fit, |typer| {
+                    typer.check_count(node.at(), elements.len(), (size, expected));
+                });
             }
             // GEN-7: a list keeps its `null` for the instance too.
             if let Type::List { size, .. } = expected
@@ -2546,7 +2601,7 @@ impl<'a> Typer<'a> {
 }
 
 impl<'a> Typer<'a> {
-    /// `delta<set<i64>>(added: [1, 2], removed: [3])`: a delta made
+    /// `delta<set<i64>>(added: {1, 2}, removed: {3,})`: a delta made
     /// from its properties.
     ///
     /// TYPE-16: "One that is a type of its own is constructed by its
@@ -2663,7 +2718,7 @@ impl<'a> Typer<'a> {
             });
             written.push((position, value, expected.clone()));
         }
-        self.delta_overlap(node, &ty, &written);
+        self.delta_overlap(node, &ty, &written, &arguments);
         self.delta_lost_fields(node, &ty, &written, &arguments);
         self.delta_lost_positions(node, &ty, &written, &arguments);
         self.delta_bounds(node, &ty, &written);

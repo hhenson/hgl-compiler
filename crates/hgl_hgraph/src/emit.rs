@@ -99,9 +99,12 @@ mod windows;
 pub(crate) use apps::APPLICATION;
 pub(crate) use composites::{Layout, specialized_leaf};
 pub(crate) use names::{module_namespace, string, test_identifier, test_namespace, testing};
+pub(crate) use windows::add_window_overloads;
 
 /// What writing a module gave.
 pub(crate) struct Written {
+    /// Value functions called with a borrowed window in this module.
+    window_readers: windows::Readers,
     /// A piece for each declaration of the module, in the order
     /// declared.
     pub(crate) declarations: Vec<Piece>,
@@ -124,6 +127,8 @@ pub(crate) struct Written {
 /// named test.
 #[derive(Default)]
 pub(crate) struct Piece {
+    /// Alternate prototype and definition for a borrowed list argument.
+    window_overload: Option<Box<values::WindowOverload>>,
     /// What the module's header declares of it: a function's prototype.
     /// Empty for a piece that declares nothing, and for a test, which
     /// its entry unit declares.
@@ -159,6 +164,8 @@ pub(crate) struct Piece {
     /// Concrete applications of generic parents needed by this piece,
     /// even where the only publication is null (TYPE-3, TYPE-14).
     pub(crate) applied_parents: std::collections::BTreeMap<String, hgl_analyser::Type>,
+    /// TYPE-9: large temporal schemas this piece names, in dependency order.
+    pub(crate) schema_aliases: std::collections::BTreeMap<usize, std::sync::Arc<str>>,
     /// The modules whose own native functions it calls (NATIVE-7): its unit
     /// includes the header of each one's provider and is linked with it.
     pub(crate) natives: std::collections::BTreeSet<usize>,
@@ -200,8 +207,10 @@ pub(crate) fn module(
     let graphs = &lowered.graphs;
     let mut emitter = Emitter {
         program,
+        window_readers: windows::Readers::default(),
         module: index,
         abstract_structs: composites::abstract_structs(program),
+        struct_schemas: Vec::new(),
         provides,
         natives,
         equality,
@@ -268,6 +277,7 @@ pub(crate) fn module(
         .map(|(declaration, suffix, _)| (*declaration, suffix.clone()))
         .collect();
     Written {
+        window_readers: emitter.window_readers,
         declarations,
         tests,
         application,
@@ -278,12 +288,17 @@ pub(crate) fn module(
 
 /// Writes the pieces of one module.
 struct Emitter<'a> {
+    /// Overloads requested while writing calls, including across modules.
+    window_readers: windows::Readers,
     /// The program.
     program: &'a Program,
     /// The position of the module being written in `program.modules`.
     module: usize,
     /// Structs represented by an abstract class with indirect storage.
     abstract_structs: std::collections::HashSet<(usize, usize)>,
+    /// TYPE-9: completed temporal schemas by full struct application.
+    /// A shared child needs one expansion across the module's pieces.
+    struct_schemas: Vec<(hgl_analyser::Type, forms::StructSchema)>,
     /// Whether the runtime library defines a native, by its name.
     provides: &'a dyn Fn(&str) -> bool,
     /// The program's own native functions and their providers.

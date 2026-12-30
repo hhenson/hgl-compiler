@@ -115,7 +115,7 @@ fn own_constructs(body: &OwnerBody, roots: impl IntoIterator<Item = Use>) -> Vec
     // TST-1: a named helper function is an owner of its own. The parser
     // gave the recovered one no term but a gap, so only the node's
     // written form says it is that declaration.
-    written_short_of(body, roots, |form| form == WrittenForm::FnDecl)
+    written_short_of(body, roots, |_, form| form == WrittenForm::FnDecl)
         .into_iter()
         .filter(|construct| !construct.in_lambda)
         .collect()

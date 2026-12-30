@@ -102,7 +102,7 @@ test a_lost_field_clears_the_success {
         pulse: [1, 2, 3, 4],
         quote: [
             Quote(bid: 1.0, ask: 2.0),
-            delta<Quote>(removed: ["ask"]),
+            delta<Quote>(removed: {"ask",}),
             delta<Quote>(bid: 3.0),
             delta<Quote>(ask: 4.0),
         ],
