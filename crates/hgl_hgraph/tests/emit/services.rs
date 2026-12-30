@@ -226,32 +226,40 @@ test settled {
     assert!(text.contains("open_subscribe"));
 }
 
+/// What the target writes of an adaptor with `body`, in which the wiring-time
+/// value `on` chooses what the output reads of the subscribed keys (SVC-23).
+fn chosen_count(body: &str) -> String {
+    written(&format!(
+        "subscribe held(key: i64) -> i64
+feed observed_count() -> i64
+fn table() -> dict<i64, i64> {{ when {{ }} }}
+fn size(keys: set<i64>) -> i64 {{ when {{ }} }}
+fn enabled() -> bool {{ when {{ return true }} }}
+fn one() -> i64 {{ when {{ return 1 }} }}
+const fn deep(n: i64) -> bool {{
+    var i = 0
+    while i < n {{ i += 1 }}
+    return i > 2
+}}
+adaptor maybe{{on: bool}} serves held, observed_count {{
+{body}
+}}
+test selected {{
+    bind maybe{{on: deep(3)}}
+    assert eval observed_count() == [1]
+}}
+"
+    ))
+}
+
 /// CTRL-1, SVC-23: the ordinary arm alone reads the capture. Register
 /// it while composing the branch, before wiring the shared inputs.
 #[test]
 fn wiring_tracks_captures_used_by_an_ordinary_choice() {
-    let text = written(
-        "subscribe held(key: i64) -> i64
-feed observed_count() -> i64
-fn table() -> dict<i64, i64> { when { } }
-fn size(keys: set<i64>) -> i64 { when { } }
-fn enabled() -> bool { when { return true } }
-fn one() -> i64 { when { return 1 } }
-const fn deep(n: i64) -> bool {
-    var i = 0
-    while i < n { i += 1 }
-    return i > 2
-}
-adaptor maybe{on: bool} serves held, observed_count {
-    let n = size(held.keys)
+    let text = chosen_count(
+        "    let n = size(held.keys)
     held = table()
-    observed_count = if enabled() { if on { n } else { one() } } else { one() }
-}
-test selected {
-    bind maybe{on: deep(3)}
-    assert eval observed_count() == [1]
-}
-",
+    observed_count = if enabled() { if on { n } else { one() } } else { one() }",
     );
     in_order(
         &text,
@@ -262,6 +270,28 @@ test selected {
             "compile_branch<",
             "reads_.input(",
             "shaped_.sources[",
+        ],
+    );
+}
+
+/// ERR-7, SVC-23: a branch takes the connection it reads of a capture, and
+/// records that read as it does the read of any other input.
+#[test]
+fn wiring_tracks_a_captured_result_used_by_an_ordinary_choice() {
+    let text = chosen_count(
+        "    let seen = capture(size, held.keys)
+    held = table()
+    observed_count = if enabled() { if on { seen.value } else { one() } } else { one() }",
+    );
+    in_order(
+        &text,
+        &[
+            "SelectionReads::read(",
+            ", field_",
+            "SelectionReads reads_",
+            "compile_branch<",
+            "reads_.input(",
+            "shaped_.sources[0] = ::hglrt::never<",
         ],
     );
 }
