@@ -29,7 +29,7 @@ use crate::body::terms::{CoreName, Head, Operand, Primitive, Role as InputRole};
 use crate::body::walk::{own, written};
 use crate::body::{BodyStore, OwnerBody, OwnerId, Slot, Term, TokenRole, Use};
 use crate::constant::{Constants, Scope};
-use crate::declared::{agree_as_read, substitute_within};
+use crate::declared::{agree_as_read, lone_parameter, substitute_within};
 use crate::key_types;
 use crate::pack_types::PackTypes;
 use crate::program::{
@@ -143,18 +143,6 @@ pub(crate) fn settle(program: &mut Program) {
     }
     for ((module, index), place, ty) in settled {
         program.type_generic((module, index), place, ty);
-    }
-}
-
-/// Where the generic parameter is declared that `argument` names alone.
-pub(crate) fn lone_parameter(argument: &Argument) -> Option<Location> {
-    match argument {
-        Argument::Type(Type::Parameter { at, .. }) => Some(*at),
-        Argument::Constant(constant) => match &constant.value {
-            ConstantValue::Parameter { at, .. } => Some(*at),
-            _ => None,
-        },
-        _ => None,
     }
 }
 

@@ -11,6 +11,7 @@ analyser: partial
 - Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
 - Written entries, dictionary indexes and subscription arguments check for a concrete descendant that holds an `f64` before widening (#3878). A written key type warns when a known unstable descendant can occupy an abstract part. HGraph checks the concrete value at collection operations and when a subscription key ticks. Both reports suggest the parts that the key can go by, `Instrument with key {.id}` (TYPE-25), in a tuple and through a field too. A key with parts is asked only for those. The run-time failure names the struct and its field and suggests no parts yet (#4408). The written parts that a key can go by stay. For each struct in the key, a search adds at most eight more fields, the nearest first, and leaves out one that no path can lead through, such as a list of the abstract struct. Tests: `types::a_part_with_no_path_onward_gives_way_to_other_fields`, `types::a_suggestion_is_small_where_paths_double_at_each_level`, `types::an_unstable_key_suggests_its_parts`, `types::stable_parts_of_an_abstract_key_accept_an_unstable_struct`.
 - A generic field's set element or dictionary key is checked through nested applications, even when another argument is still free (TYPE-14, #3422).
+- So is one inside an `atomic` or a window, in a field and in a call's parameter or result (#2195). A set or a dictionary whose key settles only in a graph instance is checked there, inside a tuple and a pack's capture too (GEN-7, #2115). Tests: `types`.
 - `is_contiguous` is the one member of a `bytes`, a `bool` that is read and never assigned: of a value, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (TYPE-24, #2824). Tests: `bytes_members`.
 - Left: Key, equality and ordering capabilities. Runtime `key.unstable` checks for boxed `any` are implemented by the hgraph runtime (see hgraph below, #367).
 
@@ -242,7 +243,10 @@ analyser: partial
   default or generic argument that reads it (UNIT-13, UNIT-8, GEN-8).
   Constant arithmetic and ordering cannot use a box's numeric payload.
   Constant equality distinguishes absence from a boxed typed null and
-  compares contained types, as do duplicate key checks (EXPR-9).
+  compares contained types, as do duplicate key checks (EXPR-9). A box that
+  a value function computes keeps its contained type through parameters,
+  `let`s and results. A choice of boxes with different contained types that
+  waits for an instance has no known comparison (GEN-8).
   Generic boxing waits for atomic and delta types to settle (GEN-7).
 - Left: typing of `any` (`any? == any?`, `any? == any`,
   `list<any> == list<any>`, rejecting
@@ -628,6 +632,8 @@ analyser: partial
 
 - A generic hook reads the held value when substitution makes an input's `?` mark omission. An implicit read drops the omission marker and keeps any nullable atomic payload. A null test on a window below its minimum sees null (ERR-12, ERR-14, ERR-15, #3723).
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
+- Whether a `?` marks omission is read from the whole shape of the type, the fields of a struct at any depth among them: `list<Recent>?`, with a window in a field of `Recent`, is left out by a bare `null`, publishes no null, and has the delta of a `list<Recent>`. A generic input is judged once the call's arguments are known, written or inferred (TYPE-9, TYPE-12, TYPE-16a, TST-5, UNIT-8, #2064). A graph gives such a connection to a place with or without the `?` as it is: no null is read and nothing is widened (ERR-12). A generic graph's own forwarding is settled in each instance (GEN-7), and a `list<Recent, 2>?` is given where a `list<Recent>` is taken (TYPE-10). Tests: `omission_shapes`, and `omitted` in `hgl_lower`.
+- Left: a member, an index or a null test of an input whose `?` only a struct's fields show to mark omission still reads it as a nullable.
 - A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340), including through nested generic fields (#3422)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)
 - An atomic element that can normalize to an ordinary scalar leaves the enclosing nullable type intact until substitution. A hook reading such a list keeps its nullable value type, and a scalar-list connection widens where the concrete parameter asks for it. A finite membership, struct category or struct bound can prove that the suffix marks omission when reading a hook input, keying a dictionary or lifting a value call. A written null rejects where any admitted held shape of its inferred hook local is non-nullable (TYPE-9, GEN-3, GEN-7d, GEN-21a, FN-12, #3294).
@@ -767,6 +773,7 @@ analyser: partial
 
 - `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of a non-nullable atomic or a window (of a window of a nullable V, `delta<atomic<V>>`, which is `delta<V>` for a scalar V by TYPE-9), and a type of its own for a nullable, an `atomic<W?>`, a list, a set, a dictionary, a struct and a tuple with a position (`delta<tuple<>>` is `tuple<>`)
 - Proposed: a `Type`, or a tuple, collection, nullable or struct that stores one, has no delta (`delta.unsupported_shape`, TYPE-19). Original delta operands are retained until fields resolve, including applications that atomic, result or window normalization erases. Generic function and struct instances project those operands through the existing bounded GEN-7 traversal and reject forbidden substituted payloads. Ordinary struct layouts omit their auxiliary delta layout.
+- The `?` of an input that marks omission is no part of its `delta_value`, also where a struct's fields say so. A property of a generic `V?`'s delta is judged again in each instance, which may have no `value` (TYPE-14, GEN-7, #2064). Left: the `delta<V?>` that an instance forms from a written `delta<T?>` (#4197), and a property of a struct's own delta for a field `V?`, where V is non-ordinary by a part of it, or by a struct's fields (#4106): both keep the `?`.
 - A `signal` has none (`delta.unsupported_shape`); a `ref` parameter's `delta_value` is not read (`ref.read`, FN-16)
 - Each delta that is a type of its own has its properties: a set's `added` and `removed`, a list's `updated`, `removed` and `size_modified`, a dictionary's `updated` and `removed`, a nullable's `value` (`delta<V>?`), an `atomic<W?>`'s `value` (`W?`), a struct's one for each field and `removed` (`set<str>`), but where a field has that name, a tuple's `updated` (a tuple of each position's delta under a `?`) and `removed` (`set<i64>`); none is assigned (`binding.immutable`)
 - It is constructed by them, by name, each a value of the property's type; a name that is none and one given twice are rejected (`delta.argument_name`, `delta.duplicate_argument`)

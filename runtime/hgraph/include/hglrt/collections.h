@@ -32,6 +32,7 @@
 #include <hglrt/values.h>
 
 #include <algorithm>
+#include <cmath>
 #include <compare>
 #include <concepts>
 #include <cstddef>
@@ -779,6 +780,124 @@ struct value_form<T> {
         }
     }
 };
+
+namespace detail {
+/// Whether two sets, or two dictionaries, have the same members by `same`,
+/// an equivalence. `find` misses a key that holds a NaN, which equals no
+/// other, itself among them, so one set may hold several that match: those
+/// are counted on each side.
+template <class Members, class Same>
+bool same_members(const Members& lhs, const Members& rhs, Same same) {
+    return lhs.size() == rhs.size() && std::ranges::all_of(lhs, [&](const auto& member) {
+               const auto found = [&] {
+                   if constexpr (is_dict<Members>::value) {
+                       return rhs.find(member.first);
+                   } else {
+                       return rhs.find(member);
+                   }
+               }();
+               if (found != rhs.end()) {
+                   return same(member, *found);
+               }
+               const auto matches = [&](const auto& other) { return same(member, other); };
+               return std::ranges::count_if(lhs, matches) == std::ranges::count_if(rhs, matches);
+           });
+}
+} // namespace detail
+
+/// FN-3, ERR-4: true where two configurations cannot be told apart, at any
+/// depth. HGL's `==` leaves out an error's context and place and the sign of
+/// a zero, which a node given one configuration for the other would show. Any
+/// two NaNs match, though `==` has them differ. The compiler asks it of no type that can hold an `any` or an abstract struct.
+template <class T>
+bool same_identity(const T& lhs, const T& rhs) {
+    static_assert(!std::is_same_v<T, any> && !abstract_value<T>, "the held type is not known");
+    if constexpr (std::is_same_v<T, error>) {
+        const auto same_site = [](const std::source_location& a, const std::source_location& b) {
+            return a.line() == b.line() && a.column() == b.column() &&
+                   std::string_view{a.file_name()} == b.file_name();
+        };
+        const auto& a = lhs.context;
+        const auto& b = rhs.context;
+        return lhs == rhs && a.has_value() == b.has_value() &&
+               (!a || (a->node == b->node && a->phase == b->phase && a->evaluation_time == b->evaluation_time)) &&
+               same_site(lhs.place.where, rhs.place.where) &&
+               same_site(lhs.place.expectation, rhs.place.expectation);
+    } else if constexpr (std::is_same_v<T, f64>) {
+        return lhs == rhs ? std::signbit(lhs) == std::signbit(rhs) : lhs != lhs && rhs != rhs;
+    } else if constexpr (detail::is_tuple<T>::value) {
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return (::hglrt::same_identity(std::get<I>(lhs), std::get<I>(rhs)) && ...);
+        }(std::make_index_sequence<std::tuple_size_v<T>>{});
+    } else if constexpr (detail::is_optional<T>::value || detail::is_recursive<T>::value) {
+        return lhs.has_value() == rhs.has_value() &&
+               (!lhs.has_value() || ::hglrt::same_identity(*lhs, *rhs));
+    } else if constexpr (detail::is_list<T>::value || detail::is_fixed_list<T>::value) {
+        // The element type is named for `std::vector<bool>`, as in `hash_of`.
+        return std::equal(lhs.begin(), lhs.end(), rhs.begin(), rhs.end(),
+                          [](const typename T::value_type& a, const typename T::value_type& b) {
+                              return ::hglrt::same_identity(a, b);
+                          });
+    } else if constexpr (detail::is_set<T>::value) {
+        return detail::same_members(lhs, rhs, [](const auto& a, const auto& b) {
+            return ::hglrt::same_identity(a, b);
+        });
+    } else if constexpr (detail::is_dict<T>::value) {
+        return detail::same_members(lhs, rhs, [](const auto& a, const auto& b) {
+            return ::hglrt::same_identity(a.first, b.first) && ::hglrt::same_identity(a.second, b.second);
+        });
+    } else if constexpr (detail::is_nullable_delta<T>::value) {
+        return ::hglrt::same_identity(lhs.value, rhs.value);
+    } else if constexpr (detail::is_list_delta<T>::value) {
+        return lhs.removed == rhs.removed && lhs.size_modified == rhs.size_modified &&
+               std::equal(lhs.updated.begin(), lhs.updated.end(), rhs.updated.begin(), rhs.updated.end(),
+                          [](const auto& a, const auto& b) {
+                              return a.first == b.first && ::hglrt::same_identity(a.second, b.second);
+                          });
+    } else if constexpr (detail::is_tuple_delta<T>::value) {
+        return lhs.removed == rhs.removed && ::hglrt::same_identity(lhs.updated, rhs.updated);
+    } else if constexpr (detail::is_expected<T>::value) {
+        // A result (ERR-2), whose success may hold nothing.
+        if (lhs.has_value() != rhs.has_value()) {
+            return false;
+        }
+        if (!lhs.has_value()) {
+            return ::hglrt::same_identity(lhs.error(), rhs.error());
+        }
+        if constexpr (std::is_void_v<typename T::value_type>) {
+            return true;
+        } else {
+            return ::hglrt::same_identity(*lhs, *rhs);
+        }
+    } else if constexpr (written_struct<T>) {
+        if constexpr (struct_change<T>) {
+            if (!(lhs.removed_ == rhs.removed_)) {
+                return false;
+            }
+        }
+        return std::apply(
+            [&](const auto... member) { return (::hglrt::same_identity(lhs.*member, rhs.*member) && ...); },
+            fields<T>::members);
+    } else {
+        return lhs == rhs;
+    }
+}
+
+/// The comparison of `identified`: by `same_identity`.
+struct by_identity {
+    static constexpr std::string_view prefix = "hgl.identified.";
+
+    template <class T>
+    static bool same(const T& lhs, const T& rhs) {
+        return ::hglrt::same_identity(lhs, rhs);
+    }
+};
+
+/// `configured` of a value that holds an `error` at any depth (FN-1): hgraph
+/// shares a node between two calls only where their configurations are the
+/// same by `same_identity`. The value's own `==` stays HGL's (ERR-4).
+template <class T>
+using identified = configured<T, by_identity>;
 
 } // namespace hglrt
 

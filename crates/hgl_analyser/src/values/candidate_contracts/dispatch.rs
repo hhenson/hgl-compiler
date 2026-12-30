@@ -872,10 +872,18 @@ impl<'a> Sets<'a> {
             (self.own, self.signature)
         };
         let (program, constants) = (self.program, self.constants);
-        in_scope(program, owner, signature, arguments, constants, |scope| {
-            let told = |node: &SourceUse| declared_condition(scope, owner, arguments, node);
-            fixed_answer(program, signature, &told, &claim.node)
-        })
+        in_scope(
+            program,
+            owner,
+            signature,
+            (arguments, &[]),
+            constants,
+            |scope| {
+                let told =
+                    |node: &SourceUse| declared_condition(scope, owner, (arguments, &[]), node);
+                fixed_answer(program, signature, &told, &claim.node)
+            },
+        )
     }
 
     fn in_mesh<T>(&self, arguments: &[Argument], read: impl FnOnce(&Scope<'_>) -> T) -> T {
@@ -883,7 +891,7 @@ impl<'a> Sets<'a> {
             self.program,
             self.mesh,
             self.public,
-            arguments,
+            (arguments, &[]),
             self.constants,
             read,
         )

@@ -182,16 +182,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
     ),
     (
-        "hgl_spec/spec/language/functions-and-phases.md",
-        "examples.fixed_reads",
-        "FN-1, UNIT-13: a call, an `if` or a constructor on constants given to a `const` parameter (#2414)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.generic_value_given",
-        "GEN-8c, UNIT-13: a call on constants given to a generic value parameter (#2414)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_whole_read",
         "TIME-7, GEN-7q: an input returned to a result of its type passes on its delta (#2417)",
