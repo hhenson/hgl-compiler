@@ -1103,7 +1103,7 @@ version and the reason allows it.
 The checks of the lists that follow the specification's and Core's pins run
 the pinned cases, which takes minutes and which `cargo test` leaves to
 `nightly`. They run where what was committed, staged or edited since then
-touches `spec/` or a list those checks read, or with `--pins`. The tool takes
+touches `spec/`, a listed test helper or a list those checks read, or with `--pins`. The tool takes
 these paths from the `check-lists-pins` step in `tests.toml`. The analyser's
 two checks of Core's conformance packs take seconds and run every time, so a
 change that adds or removes a warning there fails at once. A change of the

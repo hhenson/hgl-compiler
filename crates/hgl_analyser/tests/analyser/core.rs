@@ -11,7 +11,6 @@ use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
 
 use common::{Checked, check, locals};
 use hgl_analyser::hir::{Callee, ExprKind, Stmt, ValueCategory};
@@ -1472,7 +1471,7 @@ test t { assert A == "first" }
 /// `hgl_analyser::CORE_FILES` lists it.
 #[test]
 fn the_core_supplied_is_every_file_of_the_pinned_core() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/hgl");
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/hgl");
     let mut pinned = BTreeMap::new();
     let mut directories = vec![root.clone()];
     while let Some(directory) = directories.pop() {

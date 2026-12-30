@@ -1443,7 +1443,9 @@ fn unsafe_stays_in_memory_and_stored() {
         return;
     }
 
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // Cargo and the packed runner both start in the crate directory.
+    // This test also ships in emitted workspaces without compiler test helpers.
+    assert!(Path::new("src/lib.rs").is_file(), "missing engine sources");
     let allowed = [
         "src/memory.rs",
         "src/memory/link.rs",
@@ -1452,13 +1454,12 @@ fn unsafe_stays_in_memory_and_stored() {
         "src/memory/tests.rs",
         "src/stored.rs",
     ];
-    let mut directories = vec![manifest.join("src")];
+    let mut directories = vec![Path::new("src").to_path_buf()];
     while let Some(directory) = directories.pop() {
         for entry in directory.read_dir().unwrap() {
             let entry = entry.unwrap();
             let path = entry.path();
-            let relative = path.strip_prefix(manifest).unwrap();
-            if allowed.iter().any(|file| relative == Path::new(file)) {
+            if allowed.iter().any(|file| path == Path::new(file)) {
                 continue;
             }
             if entry.file_type().unwrap().is_dir() {

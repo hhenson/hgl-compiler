@@ -12,6 +12,7 @@ serde.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+hgl_test_paths.workspace = true
 tempfile.workspace = true
 
 [lints]
