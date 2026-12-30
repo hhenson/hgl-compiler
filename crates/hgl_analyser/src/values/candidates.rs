@@ -1061,10 +1061,10 @@ impl<'a> Typer<'a> {
         // GEN-5, GEN-6: a complete fallible place may also receive a candidate
         // that guarantees its success. Infer each reading independently: the
         // same generic implementation may give a whole result in one instance
-        // and a plain value in another. FN-17 still requires an exact template.
+        // and a plain value in another. FN-17: keep the callback constraints
+        // for both readings and check the complete promise in fits_request.
         // Condition 6: a lifted value function is given the completed success.
-        if wanted.callback.is_none()
-            && let Some(result @ Type::Result { value, error }) = not_null(wanted.place)
+        if let Some(result @ Type::Result { value, error }) = not_null(wanted.place)
             && **error == Type::Error
             && (wanted.lifted.as_ref()).is_none_or(|lifted| {
                 self.result_passes(&lifted.place, result, options.requirement_probe)
@@ -1077,7 +1077,13 @@ impl<'a> Typer<'a> {
                 explicit_result: false,
                 lifted: None,
                 said: wanted.said,
-                callback: None,
+                callback: wanted.callback,
+            };
+            // A callback must also match any outer nullable in its template.
+            let success = if wanted.callback.is_some() {
+                wanted.place
+            } else {
+                Some(result)
             };
             admitted.include(self.admitted_result_form(
                 operator,
@@ -1085,7 +1091,7 @@ impl<'a> Typer<'a> {
                 given,
                 &payload,
                 (widening, forms, options),
-                Some(result),
+                success,
             ));
         }
         admitted
@@ -1647,7 +1653,7 @@ impl<'a> Typer<'a> {
         taken: &TakenCandidate<'a>,
     ) -> bool {
         let (given, bound) = (&*tried.given, &tried.bound[..]);
-        if let Some(result) = reading.success
+        if let Some(result) = not_null(reading.success)
             && !tried.candidate.kind.candidate().is_some_and(|(role, _)| {
                 guarantees_success(reading.public, &taken.signature, role, result)
             })
@@ -1666,7 +1672,10 @@ impl<'a> Typer<'a> {
         // FN-17: a function reference supplies a signature.
         // Contextual operand or result reads do not make it fit.
         reading.wanted.callback.as_ref().is_none_or(|callback| {
-            let promised = reading.wanted.place.and_then(|requested| {
+            // GEN-6d: the payload guides inference, but the receiver sees
+            // the full result even for a reflected pack (FN-17, FN-19).
+            let requested = reading.success.or(reading.wanted.place);
+            let promised = requested.and_then(|requested| {
                 callback_result(
                     reading.public,
                     &taken.signature,
@@ -1674,21 +1683,18 @@ impl<'a> Typer<'a> {
                     requested,
                 )
             });
-            callback.matches(
-                &taken.signature,
-                (given, bound),
-                reading.wanted.place,
-                promised.as_ref(),
-            ) && callback.receiver_admits(
-                self,
-                (reading.operator, reading.public),
-                promised,
-                (
-                    (tried.module, tried.declaration, &taken.signature),
-                    &taken.generics,
-                    &taken.type_packs,
-                ),
-            )
+            let result = promised.as_ref();
+            callback.matches(&taken.signature, (given, bound), requested, result)
+                && callback.receiver_admits(
+                    self,
+                    (reading.operator, reading.public),
+                    promised,
+                    (
+                        (tried.module, tried.declaration, &taken.signature),
+                        &taken.generics,
+                        &taken.type_packs,
+                    ),
+                )
         })
     }
 

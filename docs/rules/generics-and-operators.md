@@ -231,6 +231,7 @@ analyser: partial
 - A call of an operator that gives an argument whose own result only its place says, such as a nested `chosen()` of `operator chosen<R>() -> R`, reads that argument as the selected candidate's input type: a fixed `i64` input selects `chosen() -> i64` (GEN-2, GEN-5, #1016). Where two candidates tie or none fits the result, the call is rejected under GEN-5. Left: nested consumers inside membership-dependent generic bodies (#734).
 - A brace parameter the call leaves out takes the default the selected candidate writes, and the operator's only where that candidate writes none (GEN-6g, #1361).
 - Each value or temporal candidate supplies the function type of a fixed callback, including its phase (FN-17).
+- An operator callback keeps the result promised by its function type, including when it receives a forwarded pack. Lowering wraps a plain candidate result in the promised nullable or success inside the call's graph or value expression (GEN-6d, FN-17, FN-19, TYPE-14, ERR-7, MAP-1, RED-5, tested in `demo.callback_results.hgl`).
 - An option that selects is a generic value parameter, given by name or by its default, and the candidate's `requires` is checked against its value; one that does not select is a parameter, by name or position
 - An option's name is one kind across the operator's candidates in each view
   (TST-1). `check`, `test` and `build --tests` report `impl.option_kind` for
