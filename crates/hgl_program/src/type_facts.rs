@@ -13,7 +13,9 @@
 use hgl_diagnostics::Location;
 
 use crate::hir::{CalendarDate, ClockTime, Temporal, Tenor};
-use crate::types::{Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, ScalarProperty, Type,
+};
 
 // ---- Temporal values ----
 
@@ -354,6 +356,36 @@ pub fn same_temporal(left: &Temporal, right: &Temporal) -> Option<bool> {
 }
 
 impl Temporal {
+    /// The date or clock property `property` of this value (TYPE-2, core's
+    /// IDX-8): of a `datetime` in UTC, and of any other as it is written,
+    /// which for a `zoned_datetime` is its own zone's clock. `None` for a
+    /// property its type has not, and for every one of a `zoned_datetime`
+    /// that leaves out its offset, whose value is not known here (LEX-12).
+    pub fn property(&self, property: ScalarProperty) -> Option<i64> {
+        let ty = temporal_type(self);
+        if self.leaves_out_offset() || !ty.properties().contains(&property) {
+            return None;
+        }
+        let utc;
+        let parts = if ty == Scalar::Datetime {
+            utc = from_instant(instant(self)?);
+            &utc
+        } else {
+            self
+        };
+        let (date, time) = (parts.date, parts.time);
+        match property {
+            ScalarProperty::IsContiguous => None,
+            ScalarProperty::Year => date.map(|date| date.year.into()),
+            ScalarProperty::Month => date.map(|date| date.month.into()),
+            ScalarProperty::Day => date.map(|date| date.day.into()),
+            ScalarProperty::Hour => time.map(|time| time.hour.into()),
+            ScalarProperty::Minute => time.map(|time| time.minute.into()),
+            ScalarProperty::Second => time.map(|time| time.second.into()),
+            ScalarProperty::Microsecond => time.map(|time| time.microsecond.into()),
+        }
+    }
+
     /// A datetime literal's instant in microseconds from 1970-01-01T00:00Z
     /// (TYPE-2, LEX-11). The offset is part of the literal.
     pub fn epoch_micros(&self) -> Option<i64> {

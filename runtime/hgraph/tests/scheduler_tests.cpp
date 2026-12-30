@@ -8,6 +8,10 @@
 
 #include <hglrt/capabilities.h>
 
+#include <hgraph/runtime/executor.h>
+#include <hgraph/runtime/lifecycle_observer.h>
+#include <hgraph/types/subgraph_wiring.h>
+
 #include <doctest/doctest.h>
 #include <hgraph/types/generated.h>
 
@@ -140,6 +144,37 @@ void start_wakes(i64 case_, const hglrt::Scheduler& scheduler) {
         schedule_Scheduler_duration_str__bool(scheduler, 1us, "early", true);
         hglrt::schedule_Scheduler_datetime_str__bool(scheduler, scheduler.view().now() + 3us, "late", true);
         break;
+    case 14: // Two named wakes share a time with duplicate untagged requests.
+    case 15:
+        schedule_Scheduler_duration_str__bool(scheduler, 1us, "");
+        schedule_Scheduler_duration_str__bool(scheduler, 1us, "quote");
+        schedule_Scheduler_duration_str__bool(scheduler, 1us, std::nullopt, true);
+        hglrt::schedule_Scheduler_datetime_str__bool(scheduler, scheduler.view().now() + 1us);
+        fn_un_schedule(scheduler);
+        fn_un_schedule(scheduler, std::nullopt);
+        schedule_Scheduler_duration_str__bool(scheduler, 3us, case_ == 14 ? "" : "quote");
+        break;
+    case 16: // Cancel at 1us, with a tagged wake ahead of the untagged one.
+    case 17: // Cancel instead while delivering the tagged wake at 2us.
+        if (case_ == 16) {
+            schedule_Scheduler_duration_str__bool(scheduler, 1us, "cancel");
+        }
+        schedule_Scheduler_duration_str__bool(scheduler, 2us, "");
+        schedule_Scheduler_duration_str__bool(scheduler, 3us, std::nullopt, true);
+        schedule_Scheduler_duration_str__bool(scheduler, 4us);
+        break;
+    case 18:
+        schedule_Scheduler_duration_str__bool(scheduler, 0us);
+        fn_un_schedule(scheduler);
+        schedule_Scheduler_duration_str__bool(scheduler, 1us, "quote");
+        break;
+    case 19:
+        schedule_Scheduler_duration_str__bool(scheduler, 1us, "quote");
+        schedule_Scheduler_duration_str__bool(scheduler, 3us);
+        hglrt::schedule_Scheduler_datetime_str__bool(scheduler, scheduler.view().now() + 3us);
+        schedule_Scheduler_duration_str__bool(scheduler, 6us);
+        fn_un_schedule(scheduler);
+        break;
     default:
         break;
     }
@@ -152,13 +187,15 @@ void start_wakes(i64 case_, const hglrt::Scheduler& scheduler) {
 struct Wakes {
     static constexpr auto name = "test::wakes";
 
-    static void start(hgraph::Scalar<"case", i64> case_, hgraph::NodeScheduler view) {
-        start_wakes(case_.value(), made(view, Hook::start));
+    static void start(hgraph::Scalar<"case", i64> case_, hgraph::NodeScheduler view, hgraph::NodeView node) {
+        start_wakes(case_.value(), hglrt::Scheduler{view, Hook::start, {&node}});
     }
 
-    static void eval(hgraph::Scalar<"case", i64> case_, hgraph::NodeScheduler view, hgraph::DateTime now) {
-        const hglrt::Scheduler scheduler = made(view, Hook::evaluation);
-        if (case_.value() == 6 && now == run_start + 1us) {
+    static void eval(hgraph::Scalar<"case", i64> case_, hgraph::NodeScheduler view,
+                     hgraph::DateTime now, hgraph::NodeView node) {
+        const hglrt::Scheduler scheduler{view, Hook::evaluation, {&node}};
+        if (((case_.value() == 6 || case_.value() == 16) && now == run_start + 1us) ||
+            (case_.value() == 17 && now == run_start + 2us)) {
             hglrt::fn_un_schedule(scheduler);
         }
         if (case_.value() == 7 && now == run_start + 1us) {
@@ -213,6 +250,72 @@ TEST_CASE("a wake being delivered is pending no longer, and stays due (CAP-4, TI
     // the rest of that evaluation after `un_schedule` or `reset` in it".
     run_alone<Wakes>(7);
     CHECK(woken == std::vector<Woken>{{start + 1us, true, false, std::nullopt}});
+}
+
+TEST_CASE("bare cancellation preserves coincident named requests (CAP-4, CAP-8)") {
+    for (const i64 case_ : {14, 15}) {
+        run_alone<Wakes>(case_);
+        CHECK(woken == std::vector<Woken>{{start + 1us, true, true, start + 3us},
+                                          {start + 3us, true, false, std::nullopt}});
+    }
+    run_alone<Wakes>(18);
+    CHECK(woken == std::vector<Woken>{{start + 1us, true, false, std::nullopt}});
+}
+
+struct SelectedWakes {
+    static constexpr auto name = "test::selected_wakes";
+
+    static void compose(hgraph::Wiring& wiring) { hgraph::wire<Wakes>(wiring, i64{19}); }
+};
+
+TEST_CASE("bare cancellation and pending wakes are local to each branch entry (CAP-4, CAP-8, CTRL-2)") {
+    woken.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime from) {
+        const auto key = hgraph::wire<hglrt_test::Replay>(
+            wiring, hglrt::testing::replay_items(Dense<i64>{1, std::nullopt, 0, std::nullopt, 1}, from));
+        std::vector<hgraph::SwitchBranchGraph> branches;
+        branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<SelectedWakes>(wiring)});
+        auto idle = wiring.child_wiring();
+        branches.push_back({hgraph::Value{i64{0}}, std::move(idle).finish_subgraph(std::nullopt, {})});
+        hglrt::switch_<void>(wiring, key, {}, std::move(branches));
+    }, {.length = 11us});
+    CHECK(woken == std::vector<Woken>{{start + 1us, true, true, start + 6us},
+                                      {start + 5us, true, true, start + 10us},
+                                      {start + 10us, true, false, std::nullopt}});
+}
+
+struct WakeCycles final : hgraph::LifecycleObserver {
+    std::vector<datetime> times;
+
+    void on_before_graph_evaluation(const hgraph::GraphView& graph) override {
+        times.push_back(graph.evaluation_time());
+    }
+};
+
+TEST_CASE("bare cancellation skips tags and withdraws the untagged deadline (CAP-4, CAP-8, TIME-9)") {
+    for (const i64 case_ : {16, 17}) {
+        woken.clear();
+        hgraph::Wiring wiring;
+        hgraph::wire<Wakes>(wiring, case_);
+        WakeCycles cycles;
+        auto executor = hgraph::GraphExecutorBuilder{}
+                            .graph_builder(std::move(wiring).finish())
+                            .mode(hgraph::GraphExecutorMode::Simulation)
+                            .start_time(start)
+                            .end_time(start + 10us)
+                            .add_lifecycle_observer(&cycles)
+                            .make_executor();
+        executor.view().run();
+        if (case_ == 16) {
+            CHECK(woken == std::vector<Woken>{{start + 1us, true, true, start + 2us},
+                                              {start + 2us, true, true, start + 4us},
+                                              {start + 4us, true, false, std::nullopt}});
+        } else {
+            CHECK(woken == std::vector<Woken>{{start + 2us, true, true, start + 4us},
+                                              {start + 4us, true, false, std::nullopt}});
+        }
+        CHECK(std::ranges::find(cycles.times, start + 3us) == cycles.times.end());
+    }
 }
 
 TEST_CASE("a zero duration in start wakes the node's first evaluation (TIME-8, CAP-4)") {
