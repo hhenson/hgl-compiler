@@ -100,6 +100,7 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
 | `sized_by<twice_of(RUNGS)>(3)`, `stepped(3, step: twice_of(RUNGS))` | A `const fn` or an `if` of constants where a call needs a constant: a generic value argument, or a `const` parameter in value code or a hook | [GEN-8][gen], [FN-1][fn] |
+| `flag<(!(LEFT == RIGHT))>()` | A Boolean generic argument negates the comparison of two `any?` values. If both calls return `null`, the comparison is true and the flag is false | [EXPR-6][expr], [GEN-8][gen], [TYPE-14][types] |
 | `has_limit<3>()`, `has_limit<null>()` | A generic parameter declared `const limit: i64?` takes a payload or `null`. A comparison with `null` distinguishes them | [GEN-8][gen], [TYPE-14][types] |
 | `price_of<{"bid": 3, "ask": 4}>("ask")`, `levels<{1, 2}>()` | A dictionary or a set in braces is a constant for `const book: dict<str, i64>` or `const sizes: set<i64>`, by name too. `{1,}` is a set of one | [GEN-8][gen], [EXPR-9][expr] |
 | `struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }` | A default can name a later parameter. The bare type `W` resolves to `W<3, 2, 2>` | [GEN-2d][gen] |
