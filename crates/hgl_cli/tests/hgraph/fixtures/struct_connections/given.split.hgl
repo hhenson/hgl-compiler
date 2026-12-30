@@ -1,0 +1,173 @@
+module given.split
+
+# TIME-9a.1, CTRL-2, EXPR-9, EXPR-15 (#2049): a selection that takes a plain
+# abstract struct and a connection made of separate ones. Each branch has an
+# input at each position. With no such struct: `review.split_inputs`.
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: i64 }
+
+struct Pair {
+    left: i64
+    right: i64
+}
+
+struct Holder {
+    shape: Shape
+    size: i64
+}
+
+struct Loose {
+    left: i64
+    right: i64? = null
+}
+
+fn name(s: Shape) -> str {
+    when modified(s) && valid(s.name) { return s.name }
+}
+
+fn note(s: Shape, n: i64) -> i64 {
+    when modified(n) { return n }
+}
+
+fn second(v: list<i64, 2>) -> i64 {
+    when modified(v) && valid(v[1]) { return v[1] }
+}
+
+fn right(v: Pair) -> i64 {
+    when modified(v) && valid(v.right) { return v.right }
+}
+
+fn size_of(h: Holder) -> i64 {
+    when modified(h) && valid(h.size) { return h.size }
+}
+
+fn ticks(s: signal) -> i64 {
+    state n: i64 = 0
+    when modified(s) {
+        n += 1
+        return n
+    }
+}
+
+fn beside(open: bool, s: Shape, v: list<i64, 2>) -> i64 {
+    if open { note(s, second(v)) }
+}
+
+fn beside_split(open: bool, s: Round, a: i64, b: i64) -> i64 => beside(open, s, [a, b])
+
+test a_split_list {
+    assert eval beside_split(open: [false, true, _, _], s: [Round(name: "r", radius: 1)],
+        a: [1, _, 2, _], b: [7, _, _, 8]) == [_, 7, 7, 8]
+}
+
+fn beside_whole(open: bool, s: Round, v: list<i64, 2>) -> i64 => beside(open, s, v)
+
+# The control: one output gives the whole list.
+test a_list_of_one_output {
+    assert eval beside_whole(open: [false, true, _], s: [Round(name: "r", radius: 1)],
+        v: [[1, 7], _, [2, 8]]) == [_, 7, 8]
+}
+
+fn chosen(side: i64, s: Shape, v: Pair) -> i64 {
+    switch side {
+        case 1: return note(s, right(v))
+        default: return v.left
+    }
+}
+
+fn chosen_split(side: i64, s: Round, a: i64, b: i64) -> i64 =>
+    chosen(side, s, Pair(left: a, right: b))
+
+test a_split_struct_in_a_switch {
+    assert eval chosen_split(side: [1, 2, _, 1], s: [Round(name: "r", radius: 1)],
+        a: [3, _, 4, _], b: [7]) == [7, 3, 4, 7]
+}
+
+fn counted(open: bool, s: Shape, v: list<i64, 2>) -> i64 {
+    if open { note(s, ticks(v)) }
+}
+
+fn counted_split(open: bool, s: Round, a: i64, b: i64) -> i64 => counted(open, s, [a, b])
+
+# TYPE-12: a `signal` has no positions of its own.
+test a_split_list_given_to_a_signal {
+    assert eval counted_split(open: [true, _, _], s: [Round(name: "r", radius: 1)],
+        a: [1, 2, _], b: [_, _, 8]) == [1, 2, 3]
+}
+
+fn given_back(open: bool, s: Shape, v: Pair) -> i64 {
+    if open { return v.right }
+    return note(s, v.left)
+}
+
+fn given_back_split(open: bool, s: Round, a: i64, b: i64) -> i64 =>
+    given_back(open, s, Pair(left: a, right: b))
+
+test a_position_returned {
+    assert eval given_back_split(open: [true, _, false], s: [Round(name: "r", radius: 1)],
+        a: [3, _, 4], b: [7, 8, _]) == [7, 8, 4]
+}
+
+fn left_out(open: bool, v: Loose, s: Shape) -> i64? {
+    if open { return v.right }
+    return note(s, v.left)
+}
+
+fn left_out_split(open: bool, s: Round, n: i64) -> i64? => left_out(open, Loose(left: n), s)
+
+test a_position_with_no_source_never_ticks {
+    assert eval left_out_split(open: [true, false], s: [Round(name: "r", radius: 1)], n: [1]) ==
+        [_, 1]
+}
+
+fn held_size(open: bool, h: Holder) -> i64 {
+    if open { size_of(h) }
+}
+
+fn held_size_split(open: bool, s: Round, n: i64) -> i64 =>
+    held_size(open, Holder(shape: s, size: n))
+
+test a_split_struct_that_holds_one {
+    assert eval held_size_split(open: [false, true, _], s: [Round(name: "r", radius: 1)],
+        n: [5, _, 6]) == [_, 5, 6]
+}
+
+fn held_name(open: bool, h: Holder, s: Shape) -> str {
+    if open { name(h.shape) } else { name(s) }
+}
+
+fn held_name_split(open: bool, a: Round, b: Round, n: i64) -> str =>
+    held_name(open, Holder(shape: a, size: n), b)
+
+test the_one_a_split_struct_holds {
+    assert eval held_name_split(open: [true, false, _], a: [Round(name: "a", radius: 1)],
+        b: [Round(name: "b", radius: 1), _, Round(name: "c", radius: 1)], n: [1]) ==
+        ["a", "b", "c"]
+}
+
+fn held(open: bool, h: Holder, s: Shape) -> Shape {
+    if open { return h.shape }
+    return s
+}
+
+fn held_split(open: bool, a: Round, b: Round, n: i64) -> str =>
+    name(held(open, Holder(shape: a, size: n), b))
+
+test the_one_a_split_struct_holds_returned {
+    assert eval held_split(open: [true, false], a: [Round(name: "a", radius: 1)],
+        b: [Round(name: "b", radius: 1)], n: [1]) == ["a", "b"]
+}
+
+fn of_list(open: bool, v: list<Shape, 2>) -> str {
+    if open { name(v[1]) }
+}
+
+fn of_list_split(open: bool, a: Round, b: Round) -> str => of_list(open, [a, b])
+
+test a_split_list_of_them {
+    assert eval of_list_split(open: [false, true, _], a: [Round(name: "a", radius: 1)],
+        b: [Round(name: "b", radius: 1), _, Round(name: "c", radius: 1)]) == [_, "b", "c"]
+}
+# eval-run: compiler, 10 tests: the input shape `GivenBranches` gives hgraph's `switch_` and its child graphs for a connection made of separate ones #2049

@@ -18,6 +18,7 @@ use crate::{codes, error};
 
 use super::forms::index_collection;
 use super::forms::is_row;
+use super::places::owner_shape;
 use super::requirements::declared_condition;
 
 mod dispatch;
@@ -31,6 +32,7 @@ pub(crate) fn check_candidate_contracts(
 ) {
     dispatch::selectors(program, diagnostics);
     let constants = Constants::default();
+    let mut key_structs = dispatch::KeyStructs::default();
     for (index, module) in program.modules.iter().enumerate() {
         for (candidate, detail) in module.declarations.iter().zip(&module.details) {
             let (Some((role, Some(operator))), Detail::Callable(signature)) =
@@ -53,7 +55,7 @@ pub(crate) fn check_candidate_contracts(
             // GEN-39b, GEN-40: a dispatch and a mesh judge their candidates here.
             // The path of a mesh is no option of a candidate (MESH-9).
             let choice = dispatch::Choice::of(declared.kind);
-            let written = public.as_written();
+            let written = public.for_candidates();
             let public = &*written;
             if choice.is_some_and(|choice| !choice.is_formed(public)) {
                 continue;
@@ -68,6 +70,9 @@ pub(crate) fn check_candidate_contracts(
                     continue;
                 }
             };
+            if parents.is_some() {
+                key_structs.record(program, operator, candidate.at);
+            }
             if let Some(problem) = missing_modifier(public, signature) {
                 diagnostics.emit(problem);
                 continue;
@@ -150,6 +155,7 @@ pub(crate) fn check_candidate_contracts(
             }
         }
     }
+    key_structs.warn(program, diagnostics);
     ties::check(program, diagnostics, tests);
 }
 
@@ -275,13 +281,11 @@ fn in_scope<T>(
 /// `name` whose first parameter is a `first`, with the code and the rule
 /// that reject it: the type's members or its brackets are the language's
 /// own, or those of the T of a `T?` or a `result<T, E>` are, any number of
-/// them deep (GEN-19e). `None` for any other type, a type parameter alone
-/// among them, and for any other operator.
+/// them deep (GEN-19e). An `atomic<T>` is read as its T is (GEN-19,
+/// condition 6; GEN-19d, condition 1). `None` for any other type, a type
+/// parameter alone among them, and for any other operator.
 fn language_read(name: &str, first: &Type) -> Option<(&'static str, &'static str, String)> {
-    let mut read = first;
-    while let Type::Nullable(inner) | Type::Result { value: inner, .. } = read {
-        read = inner;
-    }
+    let read = owner_shape(first);
     match name {
         "getattr_" | "setattr_" if language_members(read) => Some((
             codes::IMPL_MEMBER,
@@ -322,7 +326,7 @@ fn language_members(ty: &Type) -> bool {
             kind: NamedKind::Struct | NamedKind::Native,
             ..
         } => true,
-        Type::Scalar(scalar) => super::places::scalar_has_members(*scalar),
+        Type::Scalar(scalar) => !scalar.properties().is_empty(),
         _ => false,
     }
 }

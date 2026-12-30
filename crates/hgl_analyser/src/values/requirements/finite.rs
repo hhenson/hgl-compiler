@@ -4,10 +4,10 @@
 
 use super::{
     Categories, MemberChoices, RequirementSource, StatedMemberTypes, StatedPackKey,
-    StatedPackMember, category_holds, implied_terms, pack_view, solving::resolved_argument,
-    strip_null_where_resolved,
+    StatedPackMember, category_holds, conjoined_relations, conjoined_terms, implied_terms,
+    pack_view, solving::resolved_argument, strip_null_where_resolved, type_tests,
 };
-use crate::body::terms::Predicate;
+use crate::body::terms::{CollectionMode, Predicate};
 use crate::constant::{ConstantSubstitution, QueryType};
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::hir::{Expr, LocalId};
@@ -23,6 +23,9 @@ use crate::values::read_flow::nullable_payload;
 use crate::values::{Fact, SourceUse, Written, operands::ungrouped};
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
+
+/// A stated relation and, inside an `each`, its binder and loop location.
+type DomainRelation = (SourceUse, Option<(Location, Location)>);
 
 impl Typer<'_> {
     /// ERR-12, TYPE-14: a guard proves presence only for a nullable value.
@@ -137,30 +140,81 @@ impl Typer<'_> {
         self.domains(true)
     }
 
+    /// Collect the implied relations and pair each quantified name with
+    /// the selected field it constrains (GEN-10h).
+    fn domain_relations(
+        &self,
+        condition: &SourceUse,
+        own: &mut Vec<Location>,
+    ) -> Vec<DomainRelation> {
+        let mut stated = Vec::new();
+        implied_terms(condition, true, &|term| term.relation(), &mut stated);
+        let mut relations: Vec<_> = stated.into_iter().map(|term| (term, None)).collect();
+        // GEN-10h: each loop selects its own field. Only positive universal
+        // bounds on this loop's subject constrain that selection.
+        for field in self.flow.fields() {
+            let Type::Parameter { at: subject, .. } = &field.over else {
+                continue;
+            };
+            for fact in self.field_conditions(condition, *subject) {
+                if !fact.term.relation() {
+                    continue;
+                }
+                let name = fact.at();
+                if !own.contains(&name) {
+                    own.push(name);
+                }
+                relations.push((fact.term, Some((name, field.at))));
+            }
+        }
+        relations
+    }
+
     fn domains(&self, exact: bool) -> FiniteDomains {
-        let mut domains = FiniteDomains::default();
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
-            return domains;
+            return FiniteDomains::default();
         };
-        let own: Vec<_> = self
-            .env
-            .signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .collect();
-        let mut relations = Vec::new();
-        implied_terms(&condition, true, &|term| term.relation(), &mut relations);
+        let mut domains = self.domains_in(&condition, exact, None);
+        // GEN-10h: the cached field bound and operator selection both
+        // consume these domains before a helper's combined trials.
+        for field in self.flow.fields() {
+            if let Some(index) = domains.group(&FiniteSlot::Parameter(field.at))
+                && let Some(choices) = &mut domains.groups[index].choices
+                && choices.len() <= crate::INSTANCES
+            {
+                choices.retain(|choice| self.admits_trial(&[(field.at, choice.clone())]));
+            }
+        }
+        domains
+    }
+
+    /// Read one condition. A disjunction branch supplies the pack bounds
+    /// it has already collected, so named keys use evidence from that branch.
+    fn domains_in(
+        &self,
+        condition: &SourceUse,
+        exact: bool,
+        members: Option<&[StatedPackMember]>,
+    ) -> FiniteDomains {
+        let mut domains = FiniteDomains::default();
+        let mut own = self.env.generic_locations();
+        let relations = self.domain_relations(condition, &mut own);
         let mut present = Vec::new();
         let mut dependent = Vec::new();
         // Each `T is S` whose S names a parameter: what is left for that one
         // tells whether S is an abstract struct.
         let mut open_exact: Vec<(Location, Type)> = Vec::new();
-        for relation in relations {
+        for (relation, field) in relations {
+            let named = |at: Location| match field {
+                Some((name, item)) if name == at => item,
+                _ => at,
+            };
             let is = relation.predicate() == Some(Predicate::Is);
             if (exact || !is)
-                && let Some((at, choices)) = self.stated_membership(&relation, &own, true)
+                && let Some((at, choices)) =
+                    self.stated_membership(&relation, &own, true, field.map(|(name, _)| name))
             {
+                let at = named(at);
                 if let (true, [Argument::Type(only)]) = (is, choices.as_slice()) {
                     if mentions(only, &own) {
                         open_exact.push((at, only.clone()));
@@ -210,7 +264,11 @@ impl Typer<'_> {
                         domains.restrict(slot, vec![Argument::Type(ty.clone())]);
                     }
                 };
-                match (FiniteSlot::from_type(left), FiniteSlot::from_type(right)) {
+                let slot = |ty: &Type| match FiniteSlot::from_type(ty) {
+                    Some(FiniteSlot::Parameter(at)) => Some(FiniteSlot::Parameter(named(at))),
+                    other => other,
+                };
+                match (slot(left), slot(right)) {
                     (Some(a), Some(b)) => domains.join(a, b),
                     // GEN-7d.1: `T == list<U>` says as much as `T in {list<U>}`.
                     (Some(FiniteSlot::Parameter(at)), None)
@@ -243,16 +301,25 @@ impl Typer<'_> {
             }
         }
         if !present.is_empty() {
-            self.apply_present_member_bounds(&mut domains, &present, &own);
+            let collected;
+            let members = match members {
+                Some(members) => members,
+                None => {
+                    collected = self.stated_pack_members();
+                    &collected
+                }
+            };
+            self.apply_present_member_bounds(&mut domains, &present, &own, members);
         }
         // GEN-3e.3: `T is U` leaves the types of U once each that is left is
         // known to be no abstract struct. One such bound can settle another.
         loop {
             let mut bounded = domains.clone();
+            self.bound_booleans(&mut bounded, &dependent);
             bounded.add_dependent_memberships(dependent.clone());
             let waiting = open_exact.len();
             open_exact.retain(|(at, only)| {
-                let alone = self.exact_as_left(&condition, &bounded, only);
+                let alone = self.exact_as_left(condition, &bounded, only);
                 if alone {
                     let only = Argument::Type(only.clone());
                     dependent.push((*at, vec![TypeAlternative::of(&only, &own)]));
@@ -306,6 +373,258 @@ impl Typer<'_> {
         }
     }
 
+    /// GEN-3, GEN-7c, condition 2: a `const t: bool` that an alternative names,
+    /// as `A in {Box<t>}` does, is `true` or `false` without a condition that
+    /// says so.
+    fn bound_booleans(
+        &self,
+        domains: &mut FiniteDomains,
+        dependent: &[(Location, Vec<TypeAlternative>)],
+    ) {
+        for generic in &self.env.signature.generics {
+            let named = || {
+                let mut alternatives = dependent.iter().flat_map(|(_, one)| one);
+                alternatives.any(|one| one.parameters().contains(&generic.at))
+            };
+            if generic.kind != GenericKind::Value(Type::Scalar(Scalar::Bool))
+                || !named()
+                || domains.parameter_choices(generic.at).is_some()
+            {
+                continue;
+            }
+            let values = [true, false].map(|value| {
+                Argument::Constant(Constant {
+                    text: value.to_string(),
+                    value: ConstantValue::Bool(value),
+                })
+            });
+            domains.restrict(FiniteSlot::Parameter(generic.at), values.to_vec());
+        }
+    }
+
+    /// Positive equality and membership constrain a GEN-17 member's
+    /// type. An `each` over the same pack's keys or types constrains every
+    /// member (GEN-10).
+    pub(super) fn stated_pack_members(&self) -> Vec<StatedPackMember> {
+        if !self
+            .env
+            .signature
+            .generics
+            .iter()
+            .any(|slot| matches!(slot.kind, GenericKind::Pack { .. }))
+        {
+            return Vec::new();
+        }
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return Vec::new();
+        };
+        self.pack_members_in(&condition)
+    }
+
+    /// GEN-7c: gather bounds that hold throughout a condition.
+    fn pack_members_in(&self, condition: &SourceUse) -> Vec<StatedPackMember> {
+        let mut terms = Vec::new();
+        conjoined_terms(
+            condition,
+            &|kind| {
+                kind.relation()
+                    || kind.quantifier() == Some(CollectionMode::All)
+                    || kind.predicate() == Some(Predicate::Or)
+            },
+            &mut terms,
+        );
+        let mut members = Vec::new();
+        for term in terms {
+            if term.predicate() == Some(Predicate::Or) {
+                if let Some((left, right)) = term.predicate_pair() {
+                    members.extend(self.either_pack_members(&left, &right));
+                }
+                continue;
+            }
+            if term.relation() {
+                members.extend(self.stated_member_bound(&term));
+                continue;
+            }
+            // An existential `any` never proves an arbitrary member's type.
+            let Some(bound) = term.quantifier_name() else {
+                continue;
+            };
+            let (Some((view, name)), Some(body)) = (
+                term.iteration_domain().and_then(pack_view),
+                term.iteration_body(),
+            ) else {
+                continue;
+            };
+            let of_types = view.bare_name() == Some("types");
+            if self.binding(&view).is_some() {
+                continue;
+            }
+            let Some(Binding::Local { at, .. }) = self.binding(&name) else {
+                continue;
+            };
+            let Some(pack) = self
+                .env
+                .signature
+                .generics
+                .iter()
+                .find(|generic| generic.at == *at)
+            else {
+                continue;
+            };
+            let bound = Location::new(self.env.file, bound.span);
+            let mut relations = Vec::new();
+            conjoined_relations(&body, &mut relations);
+            for relation in relations {
+                // GEN-10: the name bound over `types(Ts)` is each member's type.
+                if of_types {
+                    let types = self.stated_element_bound(&relation, bound);
+                    members.extend(types.map(|types| StatedPackMember {
+                        pack: pack.at,
+                        key: StatedPackKey::Every(bound),
+                        types,
+                    }));
+                    continue;
+                }
+                let Some(mut member) = self.stated_member_bound(&relation) else {
+                    continue;
+                };
+                if member.pack == pack.at
+                    && matches!(member.key, StatedPackKey::One(ref key) if matches!(key.value, ConstantValue::Parameter { at, .. } if at == bound))
+                {
+                    member.key = StatedPackKey::Every(bound);
+                    members.push(member);
+                }
+            }
+        }
+        members
+    }
+
+    /// GEN-3, GEN-7c, GEN-10: if both alternatives bound every member
+    /// of the same pack, each member must come from the union.
+    fn either_pack_members(&self, left: &SourceUse, right: &SourceUse) -> Vec<StatedPackMember> {
+        let left = self.closed_pack_bounds(left);
+        let right = self.closed_pack_bounds(right);
+        left.into_iter()
+            .filter_map(|(pack, key, mut types)| {
+                let (_, _, other) = right.iter().find(|(at, _, _)| *at == pack)?;
+                for ty in other {
+                    if !types.iter().any(|known| same_type(known, ty) == Some(true)) {
+                        types.push(ty.clone());
+                    }
+                }
+                Some(StatedPackMember {
+                    pack,
+                    key: StatedPackKey::Every(key),
+                    types: StatedMemberTypes::Alternatives(types),
+                })
+            })
+            .collect()
+    }
+
+    /// Resolve branch-local singleton bounds before joining the alternatives.
+    /// Closed types can be compared even when the quantified keys have
+    /// different binding sites.
+    fn closed_pack_bounds(&self, condition: &SourceUse) -> Vec<(Location, Location, Vec<Type>)> {
+        let members = self.pack_members_in(condition);
+        let domains = self.domains_in(condition, false, Some(&members));
+        let given: Vec<_> = domains
+            .parameter_memberships()
+            .filter_map(|(at, choices)| match choices {
+                [one @ Argument::Type(ty)] if type_tests::closed(ty) => Some((at, one)),
+                _ => None,
+            })
+            .collect();
+        let mut bounds: Vec<(Location, Location, Vec<Type>)> = Vec::new();
+        for member in members {
+            let StatedPackKey::Every(key) = member.key else {
+                continue;
+            };
+            let types: Vec<_> = member
+                .types
+                .values()
+                .iter()
+                .map(|ty| substitute_within(ty, &given))
+                .collect();
+            if !types
+                .iter()
+                .all(|ty| type_tests::closed(ty) && !self.names_a_pack(ty))
+            {
+                continue;
+            }
+            if let Some((_, _, known)) = bounds.iter_mut().find(|(pack, _, _)| *pack == member.pack)
+            {
+                known.retain(|ty| {
+                    types
+                        .iter()
+                        .any(|other| same_type(ty, other) != Some(false))
+                });
+            } else {
+                bounds.push((member.pack, key, types));
+            }
+        }
+        bounds
+    }
+
+    /// The member and type bound stated in one GEN-3 relation.
+    fn stated_member_bound(&self, relation: &SourceUse) -> Option<StatedPackMember> {
+        if relation.predicate() == Some(Predicate::Membership) {
+            return self.stated_member_membership(relation);
+        }
+        if relation.predicate() != Some(Predicate::Equal) {
+            return None;
+        }
+        let (left, right) = relation.predicate_pair()?;
+        let left = self.env.written_of(left.owner, left.used)?;
+        let right = self.env.written_of(right.owner, right.used)?;
+        // A relation to another member does not read either member's type.
+        let readable = |given| {
+            whole(given) && !given.any_part(&|ty| matches!(ty, Type::PackMember { .. }), &|_| false)
+        };
+        let (pack, key, given) = match (left, right) {
+            (Type::PackMember { pack, key, .. }, given) if readable(given) => (pack, key, given),
+            (given, Type::PackMember { pack, key, .. }) if readable(given) => (pack, key, given),
+            _ => return None,
+        };
+        Some(StatedPackMember {
+            pack: *pack,
+            key: StatedPackKey::One(key.clone()),
+            types: StatedMemberTypes::Equal(given.clone()),
+        })
+    }
+
+    /// The types one GEN-3 relation states for the name that a quantifier
+    /// over `types(Ts)` binds at `bound`: `T == i64`, `T in {i64, str}`.
+    fn stated_element_bound(
+        &self,
+        relation: &SourceUse,
+        bound: Location,
+    ) -> Option<StatedMemberTypes> {
+        let (left, right) = relation.predicate_pair()?;
+        let written = |node: &SourceUse| self.env.written_of(node.owner, node.used);
+        let element = |node: &SourceUse| matches!(written(node), Some(Type::Parameter { at, .. }) if *at == bound);
+        // A type that names a member, of this pack or another, reads neither.
+        let readable = |node: &SourceUse| {
+            written(node)
+                .filter(|ty| whole(ty) && !mentions(ty, &[bound]))
+                .filter(|ty| {
+                    !ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+                })
+                .cloned()
+        };
+        match relation.predicate()? {
+            Predicate::Equal if element(&left) => readable(&right).map(StatedMemberTypes::Equal),
+            Predicate::Equal if element(&right) => readable(&left).map(StatedMemberTypes::Equal),
+            Predicate::Membership if element(&left) && right.constraint_set() => {
+                let types: Vec<_> = right
+                    .parts()
+                    .map(|ty| readable(&ty))
+                    .collect::<Option<_>>()?;
+                (!types.is_empty()).then_some(StatedMemberTypes::Alternatives(types))
+            }
+            _ => None,
+        }
+    }
+
     /// A positive named key in arg_keys(Ps) guarantees that Ps[key] exists
     /// (GEN-17). The universal on its own also admits an empty pack.
     fn present_member(&self, left: &SourceUse, right: &SourceUse) -> Option<(Location, Constant)> {
@@ -341,8 +660,9 @@ impl Typer<'_> {
         domains: &mut FiniteDomains,
         present: &[(Location, Constant)],
         own: &[Location],
+        members: &[StatedPackMember],
     ) {
-        for member in self.stated_pack_members() {
+        for member in members {
             let StatedPackKey::Every(bound) = member.key else {
                 continue;
             };
@@ -548,6 +868,15 @@ impl TypeAlternative {
     }
 }
 
+/// GEN-3b: the subject and all parameters its alternatives depend on.
+fn membership_parameters(
+    subject: Location,
+    alternatives: &[TypeAlternative],
+) -> impl Iterator<Item = Location> + '_ {
+    let named = alternatives.iter().flat_map(TypeAlternative::parameters);
+    std::iter::once(subject).chain(named.copied())
+}
+
 /// `ty` with what `given` binds in place, read as a call of the declaration
 /// reads it (GEN-3).
 fn with_bound(ty: &Type, given: &[(Location, &Argument)]) -> Argument {
@@ -563,6 +892,48 @@ pub(in crate::values) struct FiniteDomains {
 }
 
 impl FiniteDomains {
+    /// GEN-7d.1, GEN-10h.1: keep exact type relationships for parameters
+    /// and selected fields even when there are no finite choices to enumerate.
+    pub(super) fn symbolic_types(&self, slots: &[(Location, &str)]) -> Vec<(Location, Argument)> {
+        let mut representatives = vec![None; self.groups.len()];
+        let mut shapes = vec![None; slots.len()];
+        for (slot, &(at, _)) in slots.iter().enumerate() {
+            if let Some(group) = self.group(&FiniteSlot::Parameter(at)) {
+                let first = *representatives[group].get_or_insert(slot);
+                let (representative, name) = slots[first];
+                if at != representative {
+                    shapes[slot] = Some(Argument::Type(Type::Parameter {
+                        name: name.to_owned(),
+                        at: representative,
+                    }));
+                }
+            }
+        }
+        for (at, alternatives) in &self.dependent {
+            let [TypeAlternative::Written(ty, _)] = alternatives.as_slice() else {
+                continue;
+            };
+            let Some(slot) = slots.iter().position(|(location, _)| location == at) else {
+                continue;
+            };
+            let slot = self
+                .group(&FiniteSlot::Parameter(*at))
+                .and_then(|group| representatives[group])
+                .unwrap_or(slot);
+            shapes[slot].get_or_insert_with(|| Argument::Type(ty.clone()));
+        }
+        let locations: Vec<_> = slots.iter().map(|&(at, _)| at).collect();
+        super::equated::resolve_nested_shapes(&locations, &mut shapes);
+        locations
+            .into_iter()
+            .zip(shapes)
+            .filter_map(|(at, shape)| match shape {
+                Some(Argument::Type(ty)) if whole(&ty) => Some((at, Argument::Type(ty))),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn group(&self, slot: &FiniteSlot) -> Option<usize> {
         self.groups
             .iter()
@@ -695,7 +1066,8 @@ impl FiniteDomains {
         required
     }
 
-    fn parameter_choices(&self, at: Location) -> Option<&[Argument]> {
+    /// Finite choices after intersecting the bounds on this slot.
+    pub(in crate::values) fn parameter_choices(&self, at: Location) -> Option<&[Argument]> {
         let index = self.group(&FiniteSlot::Parameter(at))?;
         self.groups[index].choices.as_deref()
     }
@@ -762,6 +1134,22 @@ impl FiniteDomains {
         self.groups
             .iter()
             .any(|domain| domain.choices.as_ref().is_some_and(Vec::is_empty))
+    }
+
+    /// GEN-10h, GEN-7d: a selected field has no generic read in the
+    /// declaration. Keep it in the same trial as the types that constrain it.
+    pub(super) fn link_trial_parameters(&self, links: &mut super::equated::ParameterLinks) {
+        for domain in &self.groups {
+            links.connect(domain.slots.iter().filter_map(|slot| match slot {
+                FiniteSlot::Parameter(at) => Some(*at),
+                FiniteSlot::Member(..) => None,
+            }));
+        }
+        // GEN-7d.1: `T == list<U>` relates the choices of T and U
+        // without putting the two types in the same equality class.
+        for (subject, alternatives) in &self.dependent {
+            links.connect(membership_parameters(*subject, alternatives));
+        }
     }
 
     /// The finite alternatives of each ordinary parameter relevant to a trial.
@@ -942,8 +1330,7 @@ impl FiniteDomains {
         loop {
             let before = hidden.len();
             for (subject, alternatives) in &self.dependent {
-                let named = alternatives.iter().flat_map(TypeAlternative::parameters);
-                let parameters = std::iter::once(*subject).chain(named.copied());
+                let parameters = membership_parameters(*subject, alternatives);
                 let finite_group = |at| {
                     let index = self.group(&FiniteSlot::Parameter(at))?;
                     let choices = self.groups[index].choices.as_deref()?;

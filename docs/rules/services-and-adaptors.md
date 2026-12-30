@@ -36,7 +36,7 @@ parser: done
 analyser: partial
 
 - Items 1, 2 and 5: identity is `(module, name)`; a call is a temporal function's, in composition only (`call.role`), with the option `path`, a compile-time constant (local `service.path`), which no interface declares; a key named `path` is given in parentheses and the option in braces (EXPR-10).
-- SVC-3a: a service fits a function type by its name or with its options, which each call of the function then has: the `path` is part of the instance of what takes it, and the `timeout` a value handed on with it; `const fn` is `type.mismatch`; a channel, and options on another function or on a function parameter, are the local `service.reference`.
+- SVC-3a: a service fits a function type by its name or with its options, which each call of the function then has: the `path` is part of the instance of what takes it, and the `timeout` a value handed on with it; `const fn` is `type.mismatch`; a channel reports the local `service.reference`; options on an ordinary function or function parameter report `function.argument`.
 - SVC-3b items 1, 3 and 7: generic calls, a `serves` with the adaptor's parameters or one instantiation, and `requires` at both (`requires.unmet`), an interface's with no generic parameter among them. What an interface's `requires` asks of an operator is left to each `bind` that writes the arguments (GEN-7r). A `serves` is held to what a call is of its type queries (TYPE-18), the `delta` operands (TYPE-16) and the pack members (GEN-17b) its arguments give.
 - SVC-3b item 8: a `bind` with generic arguments is checked where it is written, called or not (SVC-11).
 
@@ -76,7 +76,7 @@ hgl-rust: partial
 analyser: partial
 
 - Types a `subscribe` call as a connection of its result type, its key a temporal argument (SVC-42).
-- The key types that name parts remain pending (TYPE-25, #3884).
+- Subscription key types accept named parts (TYPE-25, #3884).
 
 lowering: done
 
@@ -85,7 +85,7 @@ lowering: done
 hgraph: partial
 
 - Shares one stream across clients with equal keys on an instance. A key may be an id, a struct, a tuple or a growing list, which a client gives as a connection of its parts and the instance takes whole.
-- Sharing by the key's declared parts, without a new tick for changes outside them, remains pending (condition 2, TYPE-25, #3884).
+- Sharing by the key's declared parts, without a new tick for changes outside them, remains pending (condition 2, TYPE-25, #3966).
 
 hgl-rust: partial
 
@@ -109,6 +109,7 @@ hgraph: done
 
 analyser: partial
 
+- SVC-3a, GEN-7. A request passed as a callback rejects a timeout that becomes a connection when an instance selects a temporal implementation (#4264).
 - Items 1 and 4: a call is `response<Req, Resp>`; a `request` declares `timeout: duration` with a default; a call's is fixed when the graph is built (`connection.as_constant`) and more than zero (local `service.timeout`), judged in the instance where a generic argument gives it, a declared default that a call or a reference leaves in place among them, worked out as a constant is (OPS-1).
 - Left: a `timeout` only the building of the graph gives, a `const` parameter's, fails the construction (stage 2). One whose value the analyser does not work out, the difference of two instants, is not judged (OPS-1).
 
@@ -180,12 +181,13 @@ analyser: partial
 lowering: partial
 
 - Items 1, 2 and 10: each run has its `bind`s in the order written, a graph for each whether or not anything calls it, and what serves each instance (`hgl_lower::services`).
-- Item 7: an instance called and not bound fails admission at the call (local `admission.not_bound`), in the entry's graph, in a child composed under way or in the body of a bound adaptor.
+- Item 7: an instance called and not bound fails admission at the call (local `admission.not_bound`), in the entry's graph, in a child composed under way, in a bound adaptor or in any implementation of a called mesh (MESH-8).
 - Item 7: admission reads the specialized callbacks of native `map` and `reduce` even for forms without a lowering adapter (CTRL-7, FN-17).
 - Item 7 with CTRL-1 and CTRL-15: service and channel admission follows the selected branch when the compiler can evaluate the ordinary selector, including through known immutable locals and inside anonymous graphs. The scan for an unmade graph follows these choices too. Choices that need wiring-time values are still checked conservatively.
 - Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
 - A run that binds at, or calls, a `path` whose constant the compiler does not work out fails (local `admission.path_unread`, UNIT-13).
 - A run that reaches a graph, or binds an adaptor, that has no instance and may call a service fails (local `admission.graph_unmade`): a value argument is worked out from such a constant, `N + 1`, or the target's limits decline it (FN-17).
+- Item 7: the same check covers unmade mesh and dispatch implementations. Inside a graph without an instance, the search includes candidate bodies. A dispatch alone needs no service plan if its choices reach no service or mesh and the run binds nothing.
 - `hgl check` gives these reports, and those of SVC-13, SVC-16, SVC-28 and SVC-35.
 
 hgraph: partial
@@ -328,7 +330,7 @@ hgraph: partial
 
 lowering: partial
 
-- Item 1: `services::flow` says which of the outputs an adaptor assigns depend on which of its inputs, through the graphs and the services it calls.
+- Item 1: `services::flow` says which of the outputs an adaptor assigns depend on which of its inputs, through the graphs and the services it calls. A mesh call carries dependence from key to result even when the member ignores its key.
 - Items 2 and 3: `Served::arrives` is fed back where an output of a service depends on the input. The result assigned for a served channel is not judged.
 - An unmade adaptor or graph retains conditions known from its generic arguments, including nested aggregates and value parameters whose type is inferred (EXPR-6, EXPR-7, GEN-8, GEN-13) and implicit null inputs (UNIT-8, GEN-6g). Tests: `service_timing`.
 - Left: a dependence that only the building of the graph decides (local `services.wired_timing`, #2592).
@@ -487,7 +489,7 @@ analyser: done
 lowering: partial
 
 - Items 1 to 3: a cycle of the connections of a whole run, the entry's and each bound adaptor's, fails admission (local `admission.connection_cycle`). A feedback, an arrival and a status are no steps.
-- Items 4 and 5: a cycle of calls among adaptors fails admission (local `admission.call_cycle`) unless each call on it is of a `request`.
+- Items 4 and 5: a cycle of calls among adaptors fails admission (local `admission.call_cycle`) unless each call on it is of a `request`. Joined meshes count as one adaptor that serves a `subscribe` to outside callers (MESH-8).
 - A cycle through an unmade pass-through graph can be certain where known generic arguments or omitted nullable inputs select its branch, as for SVC-23. Tests: `service_timing`.
 - Left: a cycle that only the building of a graph decides (local `services.wired_timing`, #2592), and an accepted run with a cycle only where a temporal child is ranked as one node (local `services.child_cycle`, #2601).
 
@@ -525,7 +527,7 @@ analyser: done
 analyser: partial
 
 - Items 1 to 6: `key.unstable`, `nullable.key` and `type.not_ordinary` for a key no set is written with, and the local `interface.parameter` otherwise, where it is declared and for each instantiation a call, a `serves` or a `bind` gives. A key past the type-size bound is `generic.instance_limit` (GEN-13).
-- Subscribe keys with named parts (TYPE-25, #3884) and checks for unstable whole abstract-struct keys (TYPE-1, #3878) remain pending.
+- Subscription keys check named parts (TYPE-25, #3884). Checks for unstable whole abstract-struct keys remain pending (TYPE-1, #3878).
 
 ## SVC-43
 

@@ -42,19 +42,19 @@ test an_earlier_index {
 # EXPR-2, FN-15: a key is evaluated before a later argument or the value, and
 # only the entry's lookup comes after them.
 test a_var_arguments_key {
-    var d: dict<Side, i64> = [.near: 1]
+    var d: dict<Side, i64> = {.near: 1}
     let z = 0
     let w = wire()
     bump(d[w.side], 1 // z)
 }
 test an_assigned_key {
-    var d: dict<Side, i64> = [.near: 1]
+    var d: dict<Side, i64> = {.near: 1}
     let z = 0
     let w = wire()
     d[w.side] = 1 // z
 }
 test a_compound_key {
-    var d: dict<Side, i64> = [.near: 1]
+    var d: dict<Side, i64> = {.near: 1}
     let z = 0
     let w = wire()
     d[w.side] += 1 // z

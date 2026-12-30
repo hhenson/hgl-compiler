@@ -57,6 +57,127 @@ export fn keep(flag: bool, ref low: i64) -> ref i64 {{
     }
 }
 
+/// TIME-3, END-5 (hgl-compiler#2852): a node asks what woke it before its
+/// handlers where a `modified` selector does not: one that names an input a
+/// hook passivates, itself or in an anonymous function, or that stands after
+/// a condition that can fail.
+#[test]
+fn a_modified_handler_that_can_run_unwoken_asks_for_a_wake() {
+    for (handler, asks) in [
+        ("when modified(xs) && valid([]) { return true }", false),
+        (
+            "when modified(xs) && valid(n) && 12 // n > 0 { return true }",
+            false,
+        ),
+        (
+            "when valid(n) && 12 // n > 0 && modified(xs) { return true }",
+            true,
+        ),
+        (
+            "when modified(n, xs) && valid([]) {\n        passivate(n)\n        return true\n    }",
+            true,
+        ),
+        (
+            "when modified(n, xs) && valid([]) {\n        return (fn() {\n            passivate(n)\n            return true\n        })()\n    }",
+            true,
+        ),
+        (
+            "when modified(xs) && valid([]) {\n        passivate(n)\n        return true\n    }",
+            false,
+        ),
+    ] {
+        let source =
+            format!("module m\nexport fn f(n: i64, xs: list<i64>) -> bool {{\n    {handler}\n}}\n");
+        let unit = keyed_unit(&source, handler);
+        assert_eq!(
+            unit.contains("if (!((::hglrt::fn_is_active("),
+            asks,
+            "{handler}\n{unit}"
+        );
+    }
+}
+
+/// TIME-3, END-5, FN-20 (#2917): a valid sibling admits the node even
+/// when a vacant list changes size. No loss record is needed for that test.
+#[test]
+fn a_valid_composite_can_leave_a_node_unwoken() {
+    for (ty, check, handler, needs_wake) in [
+        ("Sides", "", "when { return true }", true),
+        ("Sides", "", "when modified(x) { return true }", false),
+        (
+            "Sides",
+            "\n    expect n > 0 raises \"numeric.out_of_range\"",
+            "when modified(x) { return true }",
+            true,
+        ),
+        (
+            "tuple<list<i64>, list<i64>>",
+            "",
+            "when 12 // n > 0 && modified(x) { return true }",
+            true,
+        ),
+        (
+            "Sides",
+            "",
+            "when modified(n, x) {\n        passivate(n)\n        return true\n    }",
+            true,
+        ),
+        ("list<list<i64>, 2>", "", "when { return true }", true),
+        (
+            "Sides",
+            "",
+            "when 12 // n > 0 && modified(n) { return true }",
+            false,
+        ),
+        ("i64", "", "when { return true }", false),
+    ] {
+        let source = format!(
+            r#"module m
+struct Sides {{
+    bid: list<i64>
+    ask: list<i64>
+}}
+export fn f(n: i64, x: {ty}) -> bool{check}
+{{
+    {handler}
+}}
+"#
+        );
+        let unit = keyed_unit(&source, &source);
+        assert_eq!(
+            unit.contains("if (!((::hglrt::fn_is_active("),
+            needs_wake,
+            "{source}\n{unit}"
+        );
+        assert_eq!(
+            unit.contains("LossWatch"),
+            !check.is_empty(),
+            "{source}\n{unit}"
+        );
+    }
+}
+
+/// FN-16, END-5: a node that follows what its `ref` result designates asks
+/// whether each input is active where an anonymous function passivates one.
+#[test]
+fn a_followed_result_sees_activity_changed_in_a_function() {
+    let unit = keyed_unit(
+        r#"module m
+export fn pick(go: bool, a: i64) -> ref i64 {
+    when modified(go) {
+        let done = (fn() {
+            passivate(go)
+            return true
+        })()
+        return a
+    }
+}
+"#,
+        "pick",
+    );
+    assert!(unit.contains("::hglrt::fn_is_active(go_hgl)"), "{unit}");
+}
+
 /// Checks the first read node of `unit`: where it `clears`, it runs without a
 /// valid input, holds each text of `guard` and invalidates its output, and
 /// otherwise it does none of these. `case` names it in a failure.

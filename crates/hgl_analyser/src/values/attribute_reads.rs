@@ -18,7 +18,7 @@ use crate::body::terms::CoreName;
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{self, DeferredOperator, Expr, ExprKind, Local, Stmt};
 use crate::program::LocalKind;
-use crate::types::{Argument, CallArguments, Constant, ConstantValue, Scalar, Signature, Type};
+use crate::types::{Argument, CallArguments, Constant, ConstantValue, Signature, Type};
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
 
@@ -83,13 +83,8 @@ impl<'a> Typer<'a> {
         // CTRL-15, GEN-7: in a generic body the loop's passes are composed
         // only in each instance, which reads the name as its constant. Here
         // the read of the value looped over is that pass's field value.
-        let local = self.local_use(name.ungrouped())?;
-        let (over, item) = self
-            .flow
-            .field_names()
-            .iter()
-            .find(|(bound, ..)| *bound == local)
-            .map(|(_, over, item)| (over.clone(), item.clone()))?;
+        let (field, selector) = self.loop_field_selector(name)?;
+        let (over, item) = (field.over.clone(), field.ty());
         let base = self.expression_use(value, None);
         // GEN-8: each instance holds the second to its pass's field.
         let written = self.written_types(call, callee, public, generics);
@@ -99,11 +94,13 @@ impl<'a> Typer<'a> {
         }) {
             return Some((ExprKind::Unread, Type::Unknown));
         }
-        let ty = match item {
-            Some(item) if base.ty == over => item,
-            _ => Type::Unknown,
+        let ty = if base.ty == over {
+            self.membership_type(item)
+        } else {
+            Type::Unknown
         };
-        Some((ExprKind::Unread, ty))
+        let (kind, _) = self.awaited_member(base, name, selector);
+        Some((kind, ty))
     }
 
     /// IDX-1, GEN-7/8: apply the same owner and result checks at
@@ -348,8 +345,9 @@ impl<'a> Typer<'a> {
             self.written_mismatch(written, &base.ty, base.at);
             return false;
         }
-        super::members::index_operand(shape)
-            .is_none_or(|(expected, _)| self.check_written(index, expected, at))
+        super::members::index_operand(shape).is_none_or(|(expected, _)| {
+            self.check_written(index, &expected.without_key_parts(), at)
+        })
     }
 
     /// GEN-7/8: a member's phase or a tuple element's type can settle
@@ -578,7 +576,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-3, GEN-7: a generic parameter its requirement states is a
     /// struct, of either kind, or one of listed types that each have the
-    /// member: a struct, or a `bytes` (TYPE-24). `getattr_(p, "x")` and `p.x`
+    /// member: a struct, or a scalar with properties (TYPE-2, TYPE-24). `getattr_(p, "x")` and `p.x`
     /// of one are read in each instance. A parameter with no such requirement
     /// keeps the operator's candidates its requirement may state.
     fn generic_struct(&self, ty: &Type, name: &MemberName) -> bool {
@@ -604,7 +602,7 @@ impl<'a> Typer<'a> {
                     && !choices.is_empty()
                     && choices.iter().all(|choice| {
                         matches!(choice, Argument::Type(ty)
-                            if self.struct_member(ty, name) || bytes_member(ty, name))
+                            if self.struct_member(ty, name) || scalar_member(ty, name))
                     })
             })
     }
@@ -659,14 +657,13 @@ fn language_member(ty: &Type, name: &MemberName) -> bool {
     }
 }
 
-/// TYPE-24: true when `ty` is a `bytes` and `name` its one member, or one
-/// that only an instance names.
-fn bytes_member(ty: &Type, name: &MemberName) -> bool {
-    *ty == Type::Scalar(Scalar::Bytes)
-        && match name {
-            MemberName::Field(name) => name == hir::IS_CONTIGUOUS,
-            MemberName::Instance(_) => true,
-        }
+/// TYPE-2, TYPE-24: true when `ty` is a scalar with properties and `name` is
+/// one of them, or one that only an instance names.
+fn scalar_member(ty: &Type, name: &MemberName) -> bool {
+    ty.scalar_properties().iter().any(|property| match name {
+        MemberName::Field(name) => name == property.name(),
+        MemberName::Instance(_) => true,
+    })
 }
 
 /// GEN-7e: a wrapped parameter can gain members or brackets in an instance.

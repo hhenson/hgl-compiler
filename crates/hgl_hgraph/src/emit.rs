@@ -39,7 +39,7 @@
 //! lane adds its family as a module here and one entry in
 //! `forms::FAMILIES`.
 
-use hgl_analyser::{DeclarationKind, Program};
+use hgl_analyser::{DeclarationKind, EqualityLookup, Program, TestCandidateScope};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_lower::body::Graphs;
 use hgl_lower::code::Pending;
@@ -99,9 +99,12 @@ mod windows;
 pub(crate) use apps::APPLICATION;
 pub(crate) use composites::{Layout, specialized_leaf};
 pub(crate) use names::{module_namespace, string, test_identifier, test_namespace, testing};
+pub(crate) use windows::add_window_overloads;
 
 /// What writing a module gave.
 pub(crate) struct Written {
+    /// Value functions called with a borrowed window in this module.
+    window_readers: windows::Readers,
     /// A piece for each declaration of the module, in the order
     /// declared.
     pub(crate) declarations: Vec<Piece>,
@@ -124,6 +127,8 @@ pub(crate) struct Written {
 /// named test.
 #[derive(Default)]
 pub(crate) struct Piece {
+    /// Alternate prototype and definition for a borrowed list argument.
+    window_overload: Option<Box<values::WindowOverload>>,
     /// What the module's header declares of it: a function's prototype.
     /// Empty for a piece that declares nothing, and for a test, which
     /// its entry unit declares.
@@ -159,6 +164,8 @@ pub(crate) struct Piece {
     /// Concrete applications of generic parents needed by this piece,
     /// even where the only publication is null (TYPE-3, TYPE-14).
     pub(crate) applied_parents: std::collections::BTreeMap<String, hgl_analyser::Type>,
+    /// TYPE-9: large temporal schemas this piece names, in dependency order.
+    pub(crate) schema_aliases: std::collections::BTreeMap<usize, std::sync::Arc<str>>,
     /// The modules whose own native functions it calls (NATIVE-7): its unit
     /// includes the header of each one's provider and is linked with it.
     pub(crate) natives: std::collections::BTreeSet<usize>,
@@ -188,6 +195,7 @@ pub(crate) fn module(
     index: usize,
     provides: &dyn Fn(&str) -> bool,
     natives: &provider::Natives,
+    equality: &EqualityLookup<'_>,
     positions: crate::Positions<'_>,
     diagnostics: &mut Diagnostics,
 ) -> Written {
@@ -199,10 +207,13 @@ pub(crate) fn module(
     let graphs = &lowered.graphs;
     let mut emitter = Emitter {
         program,
+        window_readers: windows::Readers::default(),
         module: index,
         abstract_structs: composites::abstract_structs(program),
+        struct_schemas: Vec::new(),
         provides,
         natives,
+        equality,
         position: positions.source,
         debugger: positions.debugger,
         instances,
@@ -216,6 +227,7 @@ pub(crate) fn module(
         sites: None,
         called: Vec::new(),
         test: None,
+        candidate_scope: None,
         diagnostics,
         piece: Piece::default(),
         pending: Pending::default(),
@@ -229,18 +241,25 @@ pub(crate) fn module(
     let declared = &program.modules[index];
     let declarations = (0..declared.declarations.len())
         .map(|declaration| {
+            emitter.candidate_scope = TestCandidateScope::of(
+                program,
+                declared,
+                declared.declarations[declaration].test_only,
+            );
             emitter.declaration(declaration);
             emitter.close()
         })
         .collect();
     let tests = (0..declared.tests.len())
         .map(|test| {
+            emitter.candidate_scope = TestCandidateScope::of(program, declared, true);
             emitter.test(test);
             emitter.test = None;
             emitter.close()
         })
         .collect();
     // UNIT-14: "It holds what a module holds, and one run statement".
+    emitter.candidate_scope = TestCandidateScope::of(program, declared, false);
     let application = declared.application.then(|| {
         emitter.application();
         emitter.close()
@@ -257,6 +276,7 @@ pub(crate) fn module(
         .map(|(declaration, suffix, _)| (*declaration, suffix.clone()))
         .collect();
     Written {
+        window_readers: emitter.window_readers,
         declarations,
         tests,
         application,
@@ -267,16 +287,23 @@ pub(crate) fn module(
 
 /// Writes the pieces of one module.
 struct Emitter<'a> {
+    /// Overloads requested while writing calls, including across modules.
+    window_readers: windows::Readers,
     /// The program.
     program: &'a Program,
     /// The position of the module being written in `program.modules`.
     module: usize,
     /// Structs represented by an abstract class with indirect storage.
     abstract_structs: std::collections::HashSet<(usize, usize)>,
+    /// TYPE-9: completed temporal schemas by full struct application.
+    /// A shared child needs one expansion across the module's pieces.
+    struct_schemas: Vec<(hgl_analyser::Type, forms::StructSchema)>,
     /// Whether the runtime library defines a native, by its name.
     provides: &'a dyn Fn(&str) -> bool,
     /// The program's own native functions and their providers.
     natives: &'a provider::Natives,
+    /// Isolated lookup for equality of values put in an erased box.
+    equality: &'a EqualityLookup<'a>,
     /// The source position to show, where the driver gives one: the
     /// generated code then sets the HGL file and line of each statement
     /// with `#line` ([`Emitter::line_directive`]).
@@ -308,6 +335,8 @@ struct Emitter<'a> {
     called: Vec<String>,
     /// The position of the test being written, while one is.
     test: Option<usize>,
+    /// Candidate view in which the current declaration, instance or test was read.
+    candidate_scope: Option<TestCandidateScope>,
     /// Where what is not written yet is reported.
     diagnostics: &'a mut Diagnostics,
     /// The piece being written.

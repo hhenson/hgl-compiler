@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 
 use crate::Result;
 
+#[cfg(unix)]
+pub(super) mod objects;
 pub(crate) mod programs;
 mod timing;
 
@@ -44,11 +46,12 @@ pub(crate) mod children {
     }
 }
 
-/// Which ignored SDK cases to run alongside Core.
+/// Which ignored SDK cases to run from the test pack.
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum Suite {
     Gate,
     Full,
+    Integration,
 }
 
 #[derive(Clone, Copy)]
@@ -70,7 +73,7 @@ impl Job {
 
 fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
     let mut plan = Vec::new();
-    if !standalone {
+    if !standalone && !matches!(suite, Suite::Integration) {
         if report_enabled {
             plan.extend(crate::core_gate::modules().map(|m| Job::Core(Some(m))));
         } else {
@@ -86,6 +89,7 @@ fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
         }
         Suite::Gate => plan.push(Job::Harness("--gate")),
         Suite::Full => plan.push(Job::Harness("--full")),
+        Suite::Integration => plan.push(Job::Harness("--integration")),
     }
     plan
 }
@@ -101,9 +105,24 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
     let plan = sdk_plan(suite, standalone.is_some(), report.enabled);
     children::watch()?;
     let timings = tempfile::tempdir()?;
+    // Full (nightly) and custom flags (including sanitizers) bypass sharing.
+    let share = matches!(suite, Suite::Gate)
+        && env::var_os("HGL_CPP_FLAGS").is_none_or(|flags| flags.is_empty())
+        && env::var_os("HGL_SDK_OBJECTS").is_none_or(|value| value != "0");
+    let store = share.then(tempfile::tempdir).transpose()?;
     let clock = Instant::now();
     let start = timing::now();
-    let run = |job| run_job(job, jobs, root, standalone, &report, timings.path());
+    let run = |job| {
+        run_job(
+            job,
+            jobs,
+            root,
+            standalone,
+            &report,
+            timings.path(),
+            store.as_ref().map(tempfile::TempDir::path),
+        )
+    };
     let result = report.run(
         io::stdout(),
         &plan,
@@ -133,6 +152,7 @@ fn run_job(
     standalone: Option<&Path>,
     report: &programs::Report,
     timings: &Path,
+    store: Option<&Path>,
 ) -> Result<u8> {
     let hgl = root.join("target/debug/hgl");
     let core = root.join("spec/hgl_core");
@@ -143,7 +163,9 @@ fn run_job(
     let mut command = match job {
         Job::Harness(mode) => {
             let harness = standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
-            let threads = if cfg!(target_os = "macos") {
+            let threads = if mode == "--integration" {
+                1
+            } else if cfg!(target_os = "macos") {
                 jobs
             } else {
                 jobs.min(8)
@@ -180,6 +202,14 @@ fn run_job(
             command
         }
     };
+    command
+        .env_remove("HGL_PACKED_CXX")
+        .env_remove("HGL_PACKED_OBJECTS");
+    if let Some(store) = store {
+        command
+            .env("HGL_PACKED_CXX", env::current_exe()?)
+            .env("HGL_PACKED_OBJECTS", store);
+    }
     command
         .env("HGL_TEST_ROOT", root)
         .env("HGL_PACKED_SDK_TIMING", timings)
@@ -245,6 +275,8 @@ fn sdk_plan_runs_core_and_docs_before_the_harness() {
     );
     assert_eq!(ids(Suite::Gate, true, false), ["sdk:gate"]);
     assert_eq!(ids(Suite::Full, true, true), ["sdk:full"]);
+    assert_eq!(ids(Suite::Integration, false, true), ["sdk:integration"]);
+    assert_eq!(ids(Suite::Integration, true, false), ["sdk:integration"]);
 }
 
 #[test]

@@ -36,6 +36,7 @@ pub(super) fn is_type(kind: SyntaxKind) -> bool {
             | K::ErrorType
             | K::DeltaType
             | K::NullableType
+            | K::KeyedType
             | K::FunctionType
     )
 }
@@ -231,21 +232,16 @@ impl Lower<'_> {
     fn aggregate(&mut self, node: &SyntaxNode, aggregate: Aggregate) -> Use {
         let site = self.origin(node);
         let id = self.reserve(site);
-        let inputs = node
-            .children()
-            .filter(|kid| !self.is_owner(kid))
-            .collect::<Vec<_>>()
-            .iter()
-            .map(|entry| {
-                let value = self.lower(entry);
-                Input {
-                    role: Role::Positional,
-                    mode: mode_of(entry),
-                    value,
-                    at: value.at,
-                }
-            })
-            .collect();
+        let entries: Vec<_> = node.children().filter(|kid| !self.is_owner(kid)).collect();
+        let inputs = self.entries(id, &entries, |lower, entry| {
+            let value = lower.lower(entry);
+            Input {
+                role: Role::Positional,
+                mode: mode_of(entry),
+                value,
+                at: value.at,
+            }
+        });
         self.set(
             id,
             Term::Apply {
@@ -499,7 +495,7 @@ impl Lower<'_> {
             inputs.extend(self.configuration(&config));
         }
         match kids.kind(SyntaxKind::ArgList) {
-            Some(arguments) => inputs.extend(self.arguments(&arguments)),
+            Some(arguments) => inputs.extend(self.arguments(id, &arguments)),
             None => inputs.push(positional(self.missing(node, node.span().end))),
         }
         self.set(
@@ -737,7 +733,7 @@ impl Lower<'_> {
             inputs.extend(self.configuration(&config));
         }
         if let Some(arguments) = kids.kind(SyntaxKind::ArgList) {
-            inputs.extend(self.arguments(&arguments));
+            inputs.extend(self.arguments(id, &arguments));
         }
         self.set(
             id,
@@ -751,9 +747,9 @@ impl Lower<'_> {
 
     /// The inputs of an argument list, in written order: positional,
     /// labelled and spread. An omitted argument has no edge.
-    pub(super) fn arguments(&mut self, list: &SyntaxNode) -> Vec<Input> {
+    fn arguments(&mut self, call: crate::body::terms::TermId, list: &SyntaxNode) -> Vec<Input> {
         let entries: Vec<SyntaxNode> = list.children().collect();
-        entries.iter().map(|entry| self.argument(entry)).collect()
+        self.entries(call, &entries, Self::argument)
     }
 
     /// One argument: `a`, `label: a` or `...pack` (EXPR-2, FN-19).

@@ -751,6 +751,17 @@ fn the_room_of_records_past_4_gib_panics() {
     assert_eq!(message, "the records of a plan take less than 4 GiB");
 }
 
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn overflowing_reader_counts_panic_at_the_block_limit() {
+    let mut room = Room::default();
+    // The reader bytes overflow in the first case and their end in the second.
+    for readers in [1 << 62, (1 << 62) - 1] {
+        let message = panic_of(|| room.add::<Loud>(readers));
+        assert_eq!(message, "the records of a plan take less than 4 GiB");
+    }
+}
+
 // --- The graphs around ---
 
 const NO_SPLITS: Splits<'static> = [None; MOST_SPLITS];

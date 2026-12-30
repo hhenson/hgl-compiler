@@ -401,6 +401,7 @@ dependencies = [
 name = "hgl_build_tool"
 version = "2026.12.18"
 dependencies = [
+ "blake3",
  "clap",
  "ctrlc",
  "hgl_driver",

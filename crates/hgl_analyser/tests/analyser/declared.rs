@@ -1682,7 +1682,7 @@ fn a_recursive_field_may_end_in_an_empty_collection() {
         "struct Tree { children: atomic<list<Tree>> = [] }\n",
         // The type lets the recursion end; the default is not needed.
         "struct Bare { children: atomic<list<Bare>> }\n",
-        "struct Index { entries: atomic<dict<str, Index>> = [] }\n",
+        "struct Index { entries: atomic<dict<str, Index>> = {:} }\n",
         "struct Zero { none: atomic<list<Zero, 0>> }\n",
         // A list of another size, and a tuple, always hold elements.
         "struct Pair { both: atomic<list<Pair, 2>> }\n",
@@ -1839,6 +1839,7 @@ fn applied_default(checked: &Checked, structure: &str, name: &str) -> String {
         .expect("the member exists");
     let default = member.default.expect("the member has a default");
     let ty = Type::Named {
+        widths: None,
         name: structure.to_string(),
         module: here,
         declaration: index,

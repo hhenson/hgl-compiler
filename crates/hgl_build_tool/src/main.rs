@@ -69,6 +69,13 @@ enum Mode {
         #[command(subcommand)]
         command: test_pack::PackCommand,
     },
+    /// Compile one generated unit in a packed gate.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    PackedCompile {
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
+    },
     /// Run the plain SDK and Core checks in one relocated pack.
     PackedSdk { suite: packed::Suite },
     /// Run the pinned core's suite roots, each alone, and compare them with the recorded gaps.
@@ -223,6 +230,8 @@ fn run(mode: Mode) -> Result<u8> {
         } => test_pack::create(&archive, &cargo_options)?,
         #[cfg(unix)]
         Mode::Packed { command } => return test_pack::run(command),
+        #[cfg(unix)]
+        Mode::PackedCompile { command } => return packed::objects::compile(&command),
         Mode::PackedSdk { suite } => return packed::sdk(suite, &std::env::current_dir()?, None),
         Mode::CheckCore {
             hgl,

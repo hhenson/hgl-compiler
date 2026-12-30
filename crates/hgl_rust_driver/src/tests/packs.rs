@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
 
+use hgl_runner::CaseKind;
+
 use super::*;
 
 const CORE: &str = "core_conformance";

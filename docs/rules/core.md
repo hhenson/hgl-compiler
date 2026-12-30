@@ -308,6 +308,8 @@ hgraph: partial
   result compares its tags, then the active value or error. Each compared type is one
   helper, written once, and whether its parts declare one is found in one walk; a fixed-size list part is given to an unsized list parameter as a
   list (TYPE-10). Example: `examples/generic-stats` (`Quote`).
+- Boxing into `any` refuses a struct whose selected program equality would
+  be bypassed by the erased box's comparison (TYPE-8, #2083).
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 
@@ -581,7 +583,7 @@ hgraph: unscheduled
 analyser: partial
 
 - Hook child reads keep their endpoint paths, guards and bindings. A result owns `value` and `error`, including after graph selection (TIME-9, ERR-3, #3120). Tested in `element_reads` and `value_code`.
-- Excluding every language property from candidate selection through wrappers still needs coverage, including nullable date properties (#2157).
+- Excluding every language property from candidate selection through wrappers still needs coverage (#2157). Nullable date properties have it (`date_parts`, #2499).
 
 hgraph: partial
 
@@ -637,9 +639,9 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Hand-wired selections follow integer keys through loss and recovery.
+- Hand-wired selections follow keys of any type through loss and recovery.
   A node can read a missing child as an invalid input (#3860).
-- Other key types in references and generated selection remain open.
+- Generated selection remains open.
 
 ## IDX-7
 
@@ -656,13 +658,13 @@ hgraph: unscheduled
 
 ## IDX-8
 
-analyser: planned
+analyser: done
 
-- The date and clock properties, each an `i64` (#2499).
+- The date and clock properties, each an `i64`, by `getattr_` too; the read of a connection lifts. None is assigned (#2499). Tests: `date_parts`.
 
-hgraph: planned
+hgraph: done
 
-- Reads each property in UTC, in the value's zone or as written (#2499).
+- Reads each property in UTC, in the value's zone or as written, and ticks with the input (#2499). Tests: `date_parts`, `demo.date_parts`.
 
 ## IDX-9
 
@@ -1053,9 +1055,9 @@ hgraph: partial
 
 hgl-rust: partial
 
-- An engine dictionary keeps the slot identity across removal and restoration within an evaluation. A key that returns on a later walk of one cycle is a new entry. What a stopped member of a `map` held, or a dictionary's slot at its last generation, stays until the next cycle. The value of any other dictionary entry is dropped when its key returns (#3741).
-- Hand-wired references name an entry of a dictionary with `i64` keys by its table, slot and generation. A saved position expires when a list shrinks past it. See `graph::refs`, `graph::selections` and `table::endpoint`.
-- Left: references to entries by keys of another type (#3724), and generated code.
+- An engine dictionary keeps the slot identity across removal and restoration within an evaluation. A key that returns on a later walk of one cycle is a new entry. What a stopped member of a `map` held stays until the next cycle. Retired dictionary payloads, including those in exhausted slots, are released when the dictionary begins its first in-place edit in a later cycle. Removing an absent key leaves cleanup pending (#3741, #3959).
+- Hand-wired references name an entry of a dictionary by its table, slot and generation, whatever type its keys have (#3724). A saved position expires when a list shrinks past it. See `graph::refs`, `graph::keys`, `graph::selections` and `table::endpoint`.
+- Left: generated code.
 
 ## END-11
 
@@ -1068,7 +1070,7 @@ analyser: partial
 
 hgraph: partial
 
-- A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). What holds it loses its own with its last valid part (END-7).
+- A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). A reader that is given the struct, tuple or list in that cycle, as at branch entry, never held it and has no removal (`hglrt::detail::newly_given`, CTRL-2, #2049). What holds it loses its own with its last valid part (END-7).
 - A later write that gives the place a value in the evaluation fails with `value.write_after_invalidate`, and any other write is published.
 - A position of a list may be known only when the program runs. One past a growing list's end is not valid, and nothing happens.
 - Left: a dictionary's entry. For a `Pair?` result, `invalidate(out.b)` must withdraw `b`, record its removal and leave `a` valid with its last value (#1605, #3908).
@@ -1154,6 +1156,11 @@ hgraph: done
 - Supplies the evaluation clock and its four distinct observations, including the cycle
   interval.
 
+hgl-rust: partial
+
+- The hand-wired engine checks `clock.now` against the datetime domain (TYPE-2).
+  Emitting clock reads remains open.
+
 ## CAP-4
 
 analyser: done
@@ -1167,11 +1174,17 @@ lowering: done
 hgraph: done
 
 - Supplies scheduler state and writes schedule, cancellation and reset using the SDK
-  adapter. Distinguishes due scheduler wakes from input ticks.
+  adapter. Distinguishes due scheduler wakes from input ticks. A cancellation
+  with an omitted or null tag removes only the earliest untagged pending wake.
 - Drops a nonfuture dated request in graph time, except for the node's first
   evaluation when asked at the current time in `start`. Logs the node's
   display name and the requested time on its first drop, then counts later
   drops at stop (TIME-8).
+
+hgl-rust: partial
+
+- A dated wall-clock request checks the clock and the resulting wake before
+  replacing a pending wake (TYPE-2). Emitting scheduler calls remains open.
 
 ## CAP-5
 
@@ -1265,11 +1278,19 @@ hgraph: done
 
 ## CAP-8
 
-hgraph: planned
+hgraph: partial
 
-- The meanings of the clock's, the scheduler's and the logger's members are the engine's, reached
-  through the SDK as CAP-2 to CAP-5 write them. Nothing here cites or checks them yet: the
-  examples of core's comments run them once examples run as tests (#458).
+- The runtime selects the earliest untagged wake for bare cancellation.
+  The SDK continues to supply pending queries across all wakes, named
+  cancellation, reset and delivery. Tests: `scheduler_tests.cpp`.
+- Coverage for the clock and logger entries is tracked with CAP-2 and CAP-3.
+  Core's comment examples still need to run as tests (#458).
+
+hgl-rust: partial
+
+- The engine reads UTC in real time and adds elapsed cycle time in simulation.
+  UTC fractions before 1970 round down to the preceding microsecond.
+  See `graph::given` and `given::tests`. Generated capability access remains open.
 
 ## CAP-9
 
@@ -1568,7 +1589,7 @@ hgraph: partial
 - Switching a split dictionary samples its held entries once, including equal values. Ordinary writes reach only the changed entries (END-2, END-5, TIME-10, #2061).
 - A split given to a `ref` reader carries the selected dictionary entry's designation into the child (END-10, #2061).
 - The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
-- A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole (EXPR-7, EXPR-9, EXPR-15, #2617). Left: one made outside a branch that reads the part (#2049).
+- A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole, also in a branch that takes one made outside it (EXPR-7, EXPR-9, EXPR-15, #2617, #2049).
 - Left: a function supplied to a keyed child and several split growing lists (#370). Bare operator selection is tracked in #776.
 
 ## MAP-3
@@ -1620,6 +1641,8 @@ hgraph: partial
 - A fixed-size map composes a child for each position at build time. A live map composes each child on entry, including its store calls and fallible ordinary work (FN-9). Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle composes a fresh child.
 - A key enters the keyed map's result as its child starts, and leaves as it stops, whether or not the child ever published (SET-1, #2043).
 - Common keys keep their children across switches. Changing only the explicit key set leaves those children idle unless another input wakes them (#2061).
+- A reference split loses validity when its source is invalid and has no
+  keys. A valid empty source gives a valid empty split (SET-1, TIME-7, #3229).
 - One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
 - Left: child lifetimes for several split growing lists (#370).
 
@@ -1702,7 +1725,7 @@ hgraph: planned
 
 hgraph: partial
 
-- Fixed-size list reduction runs both HGL candidates. The native growing-list ordered fold also accepts distinct member and accumulator types. Growing-list tree, set and dictionary reduction await #370.
+- Fixed-size list reduction runs both HGL candidates. The native growing-list ordered fold also accepts distinct member and accumulator types. Exact-member growing-list trees, set and dictionary reduction await #370.
 
 hgl-rust: partial
 
@@ -1717,7 +1740,7 @@ hgraph: partial
 - The fixed-size HGL folds skip invalid members and recompute after withdrawal. A step runs while both its accumulator and member are valid. A step that stops starts again with fresh callback state. A tree without any valid member gives its identity if supplied and otherwise has no valid output.
 - A nullable combiner over a fixed list of nonnullable members gets null for each invalid position. A held null in a list whose members are nullable is passed as a valid member. The nullable tree starts on the first list publication and takes no part of its zero.
 - The pinned Core examples cover partial members and forwarding composite zero updates. Their traces that need nullable collections remain `no-run` (#1605, #2587).
-- Native tree reductions and nullable combiners over nonnullable members of growing lists and keyed collections remain pending (#370). A lifted value candidate reads a growing list whole while the temporal candidate is pending (#3672).
+- For the native growing-list candidates of hgl_core#871, the target publishes a null for each gap before applying the step guard (#3672). Exact member types still skip gaps, including a gap in a list of nullable elements. The pin lacks these two native declarations, so the emission tests supply them. The bundled lifted value candidate still reads the list whole. Partly valid composite members need a nullable representation that retains their parts (#1605, #2587).
 
 hgl-rust: partial
 
@@ -1730,7 +1753,8 @@ hgl-rust: partial
 
 hgraph: partial
 
-- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2); the tree of a function that takes `V?` still rejects it. Native grouping awaits #370.
+- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2). The tree of a function that takes `V?` still rejects it.
+- The nullable growing-list tree groups from the left, starting at position zero, even when it holds a gap. Only an empty list uses the supplied identity. The candidate must preserve the actual collection type through selection to exclude fixed lists (hgl_core#871). Other native trees await #370.
 
 hgl-rust: partial
 
@@ -1758,7 +1782,7 @@ hgl-rust: partial
 
 lowering: done
 
-- Turns a growing-list ordered fold's callback into a child graph that combines the accumulator and each valid member (`hgl_lower::wire::mapping`).
+- Turns a growing-list ordered fold's callback into a child graph. It records whether the member parameter takes gaps as null (`hgl_lower::wire::mapping`).
 
 hgraph: done
 
@@ -1782,7 +1806,8 @@ hgl-rust: partial
 
 hgraph: partial
 
-- The fixed-size tree fold uses the supplied identity when no valid members remain. It combines valid members without applying the identity. Native implementations await #370.
+- The fixed-size tree fold uses the supplied identity when no valid members remain. It combines valid members without applying the identity.
+- The native nullable growing-list tree for hgl_core#871 uses a non-null identity only when the list is empty. A gap counts as a position, including after the list switches sources (TIME-10). Other native trees await #370.
 
 hgl-rust: partial
 
@@ -1803,9 +1828,10 @@ hgl-rust: partial
 
 ## RED-8
 
-hgraph: planned
+hgraph: partial
 
-- `reduce` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
+- A null identity in the native nullable growing-list tree counts as omitted. An empty list then has no valid result, including when a live identity changes to null (#3672).
+- `reduce` in value code runs as Core HGL. Target tests for the remaining value cases are pending (#2513).
 - The pinned Core suite includes a nullable combiner on a growing list, with its zero returned for an empty list (hgl_core#911).
 
 ## RED-9
@@ -1904,6 +1930,7 @@ analyser: partial
 - Core declares a native value candidate for `convert<str>(Type)`.
 
 - A user type uses its selected `convert<str>` and rejects if there is no candidate.
+- The implicit conversion tests value candidates in every formatting context. When a rejected conversion has a recorded repeat with a known candidate, the diagnostic names the candidate left out and the requirement chain, including when the module pattern is checked late (GEN-16).
 - Core HGL candidates admit growing/fixed list, set, dictionary and tuple text, and list, set, dictionary and tuple delta text, when each written member has its FMT-5 text. A member without an infallible text conversion rejects at the call, including inside a nested tuple. Formatting and named requirements retain a selected tuple conversion's type pack.
 - The formatter rechecks a selected unsized list converter using the ordinary fixed-list argument fit (TYPE-10), including for a fixed list nested in another list or held in a nullable.
 - A nullable field checks the text conversion of its payload type. The target writes that text when present and `null` when absent.
@@ -2342,6 +2369,7 @@ analyser: done
 hgraph: done
 
 - `services.h` gives each client a `requestor_id` and each request a `request_id`, keeps a key that one client leaves as another joins, and drops an outcome for a key no longer outstanding.
+- A nullable struct can hold a required request key or either ID (TYPE-9, TYPE-14, #2854).
 
 hgl-rust: partial
 
@@ -2393,7 +2421,7 @@ hgraph: partial
 - A delta removing an unknown struct field or an out-of-range tuple position stays separate so publication reports the removal error, including inside nullable composites (TYPE-16i.4–5).
 - A batch of partial updates to a nullable struct, including a nested nullable field, can keep its first update as a separate publication to check that a payload exists. The first updates that check independent nested fields can share that publication, and later updates and nulls can merge into one delta (TYPE-16, #3227).
 - `emit/channels.rs` writes what uses it for a native adaptor.
-- Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
+- Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Where every call is a `conflate`, it merges the arrivals of the earlier cycles as they arrive, by `arrivals.h`, and holds one made in the cycle beside them: of a scalar or an atomic the last alone, and of a structured type what the deltas come to. A delta that stays separate above does here too, and is held until the call takes it.
 - Left: the net change alone of a list, and of a dictionary whose entries are structs, tuples or lists (#2026).
 - Left: a partial update to a nullable struct that has no value fails, but not where a later offer in the same batch removes the key, position or field that holds it. The removal alone is then published (#4117).
 

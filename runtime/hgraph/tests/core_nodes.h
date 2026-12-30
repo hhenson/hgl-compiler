@@ -47,6 +47,21 @@ std::optional<std::string> code_raised(Call&& call) {
     return std::nullopt;
 }
 
+// CTRL-2. Only the collection changes its binding. Its new source
+// may hold a coincident arrival or a gap at the old position.
+template <class Collection>
+struct SelectCollection {
+    static constexpr auto name = "test::select_collection";
+
+    static void eval(hgraph::In<"pick", hgraph::TS<i64>> pick,
+                     hgraph::In<"left", Collection, hgraph::InputActivity::Passive> left,
+                     hgraph::In<"right", Collection, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked> right,
+                     hgraph::Out<hgraph::REF<Collection>> out) {
+        out.set(pick.value() == 1 ? left.base().reference() : right.base().reference());
+    }
+};
+
 /// The state of `replay` at `i64`: where its `for` is, and its source.
 struct ReplayState {
     static constexpr std::string_view hgl_name = "test::replay.state";

@@ -8,6 +8,7 @@
 //! its own directory, and a fetched one is never changed (LIB-11). No C++
 //! compiler and no SDK is needed.
 
+use hgl_driver::outln;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{ErrorKind, Write as _};
@@ -133,11 +134,11 @@ pub(super) fn run(
     if !mine.is_empty() && can_write {
         failed |= !write(project, &mine);
     } else if !failed {
-        println!("nothing to prepare for {}", hgl_hgraph::TARGET);
+        outln!("nothing to prepare for {}", hgl_hgraph::TARGET);
     }
     let (unneeded, unread) = unneeded(project, &mine);
     for path in unneeded {
-        println!("unneeded   {path}");
+        outln!("unneeded   {path}");
         eprintln!(
             "hgl: {path}: its module declares no native this header is written for. It is left \
              in place"
@@ -192,7 +193,7 @@ fn write(project: &Project<'_>, providers: &[Provider]) -> bool {
             Outcome::Unchanged => "unchanged",
             Outcome::Refused(_) => "refused",
         };
-        println!("{word:<10} {}", shown(path));
+        outln!("{word:<10} {}", shown(path));
         if let Outcome::Refused(why) = outcome {
             eprintln!("hgl: {}: {why}", shown(path));
             good = false;
@@ -317,11 +318,16 @@ fn foreign(project: &Project<'_>, directory: &Path) -> Result<Option<String>, St
             "{shown} is a link, and only the project's own directory is written"
         )));
     }
-    if fs::symlink_metadata(directory.join(project.args.manifest)).is_ok() {
-        return Ok(Some(format!(
-            "{shown} has its own {}, and only this project's directory is written",
-            project.args.manifest
-        )));
+    let manifest = directory.join(project.args.manifest);
+    match fs::symlink_metadata(&manifest) {
+        Ok(_) => {
+            return Ok(Some(format!(
+                "{shown} has its own {}, and only this project's directory is written",
+                project.args.manifest
+            )));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("{}: {error}", manifest.display())),
     }
     let (Some(resolved), Some(configured)) = (&project.cache, &project.args.cache) else {
         return Ok(None);
@@ -459,12 +465,22 @@ fn unneeded(project: &Project<'_>, written: &[Provider]) -> (Vec<String>, Vec<St
         .collect();
     let mut found = Vec::new();
     let mut unread = Vec::new();
+    let mut ownership_errors = Vec::new();
     let entries = WalkDir::new(&root)
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|entry| {
-            // The walk itself reports a directory that cannot be read.
-            !entry.file_type().is_dir() || !matches!(foreign(project, entry.path()), Ok(Some(_)))
+            if !entry.file_type().is_dir() {
+                return true;
+            }
+            match foreign(project, entry.path()) {
+                Ok(None) => true,
+                Ok(Some(_)) => false,
+                Err(error) => {
+                    ownership_errors.push(error);
+                    false
+                }
+            }
         });
     for entry in entries {
         let entry = match entry {
@@ -488,6 +504,7 @@ fn unneeded(project: &Project<'_>, written: &[Provider]) -> (Vec<String>, Vec<St
             Err(error) => unread.push(format!("{}: {error}", path.display())),
         }
     }
+    unread.extend(ownership_errors);
     (found, unread)
 }
 

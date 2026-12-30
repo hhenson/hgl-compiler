@@ -17,6 +17,7 @@ use crate::services::{BodyId, ChildKind, Composed, ServicePlan};
 
 pub(super) const LIMITS: CallableLimits = CallableLimits {
     size: 1000,
+    total: usize::MAX,
     depth: 64,
     growth: 4,
 };
@@ -683,7 +684,7 @@ fn a_child_that_is_not_asked_for_is_admitted() {
         );
         failures(&[("m.hgl", &text)])
     };
-    let dict = ("dict<str, f64>", "[\"a\": 1.0]");
+    let dict = ("dict<str, f64>", "{\"a\": 1.0}");
     let row = ("list<f64, 2>", "[1.0, 2.0]");
     for (body, (input, given)) in [
         ("map(send<f64>, xs)\n    1.0", row),
@@ -713,6 +714,31 @@ fn a_client_in_a_graph_past_the_limits_fails() {
     assert_eq!(
         unmade("", entry),
         ["admission.not_bound SVC-11 `quotes(s)`"]
+    );
+}
+
+/// FN-17, SVC-11 item 7: an earlier instance spends the budget. The
+/// service report names the crossing call and the pass-wide limit.
+#[test]
+fn a_service_call_past_the_total_copy_limit_reports_the_budget() {
+    let text = format!(
+        "{UNMADE}fn earlier(s: str) -> f64 => once(plain<2>, s)\n\
+         fn entry(s: str) -> f64 => beside(plain<3>, s)\n\
+         test t {{ let seen = eval entry([\"x\"]) }}\n"
+    );
+    let (sources, program) = analysed(&[("m.hgl", &text)]);
+    let mut diagnostics = Diagnostics::new();
+    let limits = CallableLimits { total: 7, ..LIMITS };
+    crate::admit(&program, limits, &mut diagnostics);
+    let [report] = diagnostics.as_slice() else {
+        panic!("{diagnostics:?}");
+    };
+    assert_eq!(report.code.as_str(), "admission.graph_unmade");
+    let at = report.primary;
+    assert_eq!(sources.file(at.file).slice(at.span), "beside(plain<3>, s)");
+    assert_eq!(
+        report.notes,
+        ["specializing this call would take the total above 7 copied nodes"]
     );
 }
 
@@ -1406,6 +1432,67 @@ fn row(items: dict<str, i64>) { map(told<i64>, items) }
         );
         assert_eq!(failed("    bind journal\n"), Vec::<String>::new(), "{call}");
     }
+}
+
+/// MESH-8 item 3, SVC-11 item 7. An instance that cannot be made
+/// leaves a service call unknown even when only a candidate makes it.
+#[test]
+fn an_unmade_mesh_candidate_or_caller_may_need_a_binding() {
+    let source = format!(
+        r#"{UNMADE}
+mesh price<const K: i64>(s: str) -> result<f64, error>
+impl fn price<const K: i64>(s: str) -> result<f64, error> => ok(quotes(s) * K)
+fn wrapper<const K: i64>(s: str) -> result<f64, error> => price<K>(s)
+adaptor reader<const K: i64> serves lots<K> {{
+    let got = price<K>("a")
+    lots = all(lots.keys)
+}}
+"#
+    );
+    for (bind, call, at) in [
+        ("", "price<N + 1>(s)", "price<N + 1>(s)"),
+        ("", "wrapper<N + 1>(s)", "wrapper<N + 1>(s)"),
+        ("bind reader<N + 1>", "price<2>(s)", "bind reader<N + 1>"),
+    ] {
+        let text = format!(
+            r#"{source}
+fn entry(s: str) -> result<f64, error> => {call}
+test t {{
+    bind fix
+    {bind}
+    let seen = eval entry(["a"])
+}}
+"#
+        );
+        let found = failures(&[("m.hgl", &text)]);
+        assert_eq!(found.len(), 1, "{at}: {found:?}");
+        assert!(
+            found[0].starts_with(&format!("admission.graph_unmade SVC-11 `{at}`")),
+            "{found:?}"
+        );
+    }
+}
+
+/// GEN-39c, SVC-11 item 7. A dispatch candidate with no instance is
+/// checked for possible clients just like a mesh candidate.
+#[test]
+fn an_unmade_dispatch_candidate_keeps_its_service_obligation() {
+    let text = format!(
+        r#"{UNMADE}
+abstract struct Instrument {{ id: str }}
+struct Share : Instrument {{}}
+dispatch worth<const K: i64>(what: atomic<Instrument>) -> f64
+impl fn worth<const K: i64>(what: atomic<Share>) -> f64 => quotes(what.id) * K
+fn entry(what: atomic<Instrument>) -> f64 => worth<N + 1>(what)
+test t {{ let seen = eval entry(what: [Share(id: "a")]) }}
+"#
+    );
+    let found = failures(&[("m.hgl", &text)]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("admission.graph_unmade SVC-11 `worth<N + 1>(what)`"),
+        "{found:?}"
+    );
 }
 
 /// ERR-8, SVC-11: a client in restart needs the parent's bind exactly once.

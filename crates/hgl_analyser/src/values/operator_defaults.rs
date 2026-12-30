@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
-use super::constants::{field_initializer, parameter_default_type};
+use super::constants::parameter_default_type;
 use super::fit::{fixed_list_for_parameter, whole};
 use super::operands::written_default_at;
 use super::requirements::{
@@ -25,7 +25,7 @@ use super::requirements::{
     contains_location, default_arguments_settled, dependent_default_call_sites,
     emit_labeled_instance_report, past_the_limit,
 };
-use super::{PackTypes, Tables, Typer, Written, lifting, tables};
+use super::{PackTypes, Tables, Typer, Written, lifting};
 use crate::body::OwnerId;
 use crate::declared::names_parameter;
 use crate::hir::{
@@ -33,7 +33,7 @@ use crate::hir::{
 };
 use crate::program::{Module, Program};
 use crate::program_tables::{Entry, Obligation};
-use crate::types::{Argument, Detail, FieldRef, GenericKind, Parameter, Signature, Type};
+use crate::types::{Argument, Detail, FieldRef, Parameter, Type};
 use crate::{codes, error};
 
 /// Visit the selected calls once the declaration pass has read every default.
@@ -661,6 +661,7 @@ impl<'a> Defaults<'a> {
             module,
             declaration,
             arguments,
+            widths,
             ..
         } = &value.ty
         else {
@@ -679,12 +680,20 @@ impl<'a> Defaults<'a> {
             return;
         };
         let owner = (*module, *declaration);
-        if !self.within_limit(program, owner, (arguments, &[]), value.at, diagnostics) {
+        let owner_packs =
+            crate::key_types::retained_packs(program, owner, arguments, widths.as_deref());
+        if !self.within_limit(
+            program,
+            owner,
+            (arguments, &owner_packs),
+            value.at,
+            diagnostics,
+        ) {
             return;
         }
         for (slot, field) in omitted {
             let expected = program.resolve_instance_type(types[slot].clone());
-            let Some(applied) = program
+            let Some((applied, split)) = program
                 .field_arguments(field, &value.ty)
                 .filter(|_| whole(&expected) && !names_parameter(&expected))
             else {
@@ -695,24 +704,37 @@ impl<'a> Defaults<'a> {
             };
             // A generic body's construction is checked in each instance.
             let own = generic_locations(program, (field.module, field.declaration));
-            if !default_arguments_settled(default, &own, &applied, &[]) {
+            let Detail::Struct(structure) =
+                &program.modules[field.module].details[field.declaration]
+            else {
+                continue;
+            };
+            let packs = crate::key_types::applied_packs(structure, &applied, split.as_deref());
+            let slotted = structure.slotted_in(&applied, split.as_deref());
+            if !default_arguments_settled(default, &own, &slotted, &packs) {
                 continue;
             }
             let used = DefaultUse {
                 owner: (field.module, field.declaration),
-                generics: applied.clone(),
-                type_packs: Vec::new(),
+                generics: slotted.into_owned(),
+                type_packs: packs,
                 expected: expected.clone(),
             };
             if !self.first_use(default.value.at, used) {
                 continue;
             }
             let mut reports = Diagnostics::new();
-            let read = program.read_field_default(field, &applied, &expected, &mut reports);
+            let read = program.read_field_default(
+                field,
+                &applied,
+                split.as_deref(),
+                &expected,
+                &mut reports,
+            );
             let containing = self.containing_default.clone();
             let path = || {
                 MakingPath::new(
-                    MakingCall::new(program, owner, arguments, &[], value.at),
+                    MakingCall::new(program, owner, arguments, &owner_packs, value.at),
                     containing.clone(),
                 )
             };
@@ -1092,75 +1114,28 @@ impl Program {
         &self,
         field: FieldRef,
         arguments: &[Argument],
+        widths: Option<&[usize]>,
         expected: &Type,
         reports: &mut Diagnostics,
     ) -> Option<DefaultExpr> {
-        let owner = self.modules.get(field.module)?;
-        let declared = owner.declarations.get(field.declaration)?;
-        let Detail::Struct(read) = owner.details.get(field.declaration)? else {
+        let mut diagnostics = Diagnostics::new();
+        let read = self.applied_field_default(
+            field,
+            (arguments, widths),
+            expected,
+            false,
+            &mut diagnostics,
+        )?;
+        for report in diagnostics.as_slice() {
+            reports.emit(report.clone());
+        }
+        if diagnostics.has_errors() {
             return None;
-        };
-        let member = read.fields.get(field.field)?;
-        let initialized = field_initializer(self, declared, member)?;
-        let map = read.single_arguments(arguments);
-        let type_packs = crate::key_types::struct_packs(read, arguments);
-        let packs = crate::pack_types::PackTypes::new(&read.generics, &type_packs);
-        let signature = super::candidates::in_instance(&Signature::of_struct(read), &map);
-        let active = !map.is_empty() || !type_packs.is_empty();
-        let project = |ty: &Type| {
-            self.resolve_instance_type(
-                packs
-                    .project(ty, &map)
-                    .unwrap_or_else(|_| crate::declared::substitute_within(ty, &map)),
-            )
-        };
-        tables::field_default(owner, initialized, active, &map, project, |defaults| {
-            let mut diagnostics = Diagnostics::new();
-            let env = super::Env {
-                inputs: super::InstanceInputs {
-                    arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
-                    pack_inputs: (!type_packs.is_empty()).then_some(super::PackInputs {
-                        values: &[],
-                        types: &packs,
-                    }),
-                    ..Default::default()
-                },
-                ..super::Env::new(self, owner, declared, &signature, defaults)
-            };
-            let mut typer = Typer::from_env(env, defaults.selecting, &mut diagnostics);
-            // UNIT-8: read as the declaration reads it, as a value of
-            // what the field's type publishes (TYPE-9, TYPE-11).
-            let published = parameter_default_type(expected, member.null_default);
-            let value = typer.expression_use(initialized, Some(published));
-            let place = format!("the field `{}`", member.name);
-            let value = typer.fit_default(value, expected, published, &place);
-            let parameter = |at| {
-                let generic = signature.generics.iter().find(|generic| generic.at == at)?;
-                match &generic.kind {
-                    GenericKind::Value(ty) => Some(ty.clone()),
-                    _ => None,
-                }
-            };
-            // UNIT-8 and ERR-9: an argument can make evaluation of the cold
-            // default fail when the generic declaration alone could not tell.
-            if !typer.results.diagnostics.has_errors()
-                && typer
-                    .typed_in_scope(initialized, Some(published), &parameter, &map)
-                    .is_ok_and(|constant| constant.evaluation_failed())
-            {
-                typer.report_failed_default(value.at, &member.name);
-            }
-            let mut body = typer.take_default(value).into_body();
-            for report in diagnostics.as_slice() {
-                reports.emit(report.clone());
-            }
-            if diagnostics.has_errors() {
-                return None;
-            }
-            record_field_default_lambda_arguments(&mut body, arguments);
-            super::record(self, &mut body, false);
-            Some(DefaultExpr::from_body(body))
-        })
+        }
+        let mut body = read.into_body();
+        record_field_default_lambda_arguments(&mut body, arguments);
+        super::record(self, &mut body, false);
+        Some(DefaultExpr::from_body(body))
     }
 }
 
@@ -1170,7 +1145,7 @@ fn record_field_default_lambda_arguments(body: &mut Body, arguments: &[Argument]
     walk_statements_mut(&mut body.statements, &mut |expression| {
         let callee = match &mut expression.kind {
             ExprKind::Call { callee, .. } => callee,
-            ExprKind::StaticCallable(callee) => callee.as_mut(),
+            ExprKind::StaticCallable(callee) => std::sync::Arc::make_mut(callee),
             _ => return,
         };
         if let Callee::Anonymous(function) = callee {

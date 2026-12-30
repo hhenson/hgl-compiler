@@ -804,8 +804,10 @@ impl<'a> Printer<'a> {
         if let Some(fallback) = &admits.fallback {
             let _ = write!(text, " or {}", self.operand(line, fallback));
         }
+        // FN-11, FN-12: asked at each depth of what is valid. It is no
+        // `all_valid`: an invalid position of an unsized list passes.
         if admits.holds_back {
-            text.push_str(" all_valid");
+            text.push_str(" recursive_admission");
         }
         if let Some(entries) = &admits.entries {
             let _ = write!(text, " entries {}", self.ty(entries));
@@ -999,7 +1001,11 @@ impl<'a> Printer<'a> {
     fn reduction(&self, out: &mut String, indent: usize, reduction: &Reduction) {
         let mut line = Line::default();
         let list = self.parent(&mut line, &reduction.list);
-        let seed = self.parent(&mut line, &reduction.seed);
+        let seed = reduction
+            .seed
+            .as_ref()
+            .map(|seed| self.parent(&mut line, seed))
+            .unwrap_or_else(|| "absent".to_owned());
         let captures: Vec<_> = reduction
             .captures
             .iter()

@@ -1,0 +1,6 @@
+application sheet.market_replay
+
+use sheet.market::{replay}
+use sheet.market as market
+
+eval replay(market::Side.buy)

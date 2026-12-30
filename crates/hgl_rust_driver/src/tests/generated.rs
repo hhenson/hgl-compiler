@@ -393,6 +393,48 @@ fn assertions_match_the_sdk() {
     assert_eq!(record, expected);
 }
 
+/// TST-4, TST-7, CEVAL-2: expected keys can precede the start, while replay
+/// inputs must be at or after it.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn an_epoch_expectation_compares_by_time() {
+    let directory = scratch();
+    let file = directory.path().join("epoch.hgl");
+    let source = r#"module m
+fn pass(x: i64) -> i64 => x
+test unequal {
+    assert eval pass([0us: 1]) != [@1970-01-01T00:00Z: 1]
+}
+test mismatch {
+    assert eval pass([0us: 1]) == [@1970-01-01T00:00Z: 1]
+}
+test equal {
+    assert eval pass([0us: 1]) == [@1970-01-01T00:00:00.000001Z: 1]
+}
+test early_input {
+    eval pass([@1970-01-01T00:00Z: 1])
+}
+"#;
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes.len(), 4, "{outcomes:?}");
+    assert_eq!(outcomes[0], CaseOutcome::Passed);
+    assert_eq!(
+        outcomes[1],
+        CaseOutcome::Difference(format!(
+            "{}:7:5: the traces differ at -1us from the start: the eval has nothing, and the trace written out has 1",
+            file.display()
+        ))
+    );
+    assert_eq!(outcomes[2], CaseOutcome::Passed);
+    assert!(
+        matches!(&outcomes[3], CaseOutcome::Unsupported { form, .. }
+            if form == "a time of a trace before the start"),
+        "{:?}",
+        outcomes[3]
+    );
+}
+
 /// TST-4, TST-6, TST-7, TST-9 to TST-11, CRUN-2, CRUN-3.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]

@@ -10,6 +10,7 @@
 //! declares and the codes it accepts.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -18,13 +19,13 @@ use crate::body::{BodyStore, Slot, Term, terms::Literal, walk};
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_string;
 
-use crate::imports::import_graph;
 use crate::program::{ErrorCode, Module, Program};
 use crate::{codes, error};
 
 /// Fills in [`Module::error_codes`] and the accepted codes of every
-/// module, and rejects what ERR-16 rejects.
-pub fn check(program: &mut Program, diagnostics: &mut Diagnostics) {
+/// module, and rejects what ERR-16 rejects. `imports` is the graph that
+/// [`crate::imports::resolve_except`] gives.
+pub fn check(program: &mut Program, imports: &DiGraph<(), ()>, diagnostics: &mut Diagnostics) {
     // Each module's own registry first, so that a module's check against
     // what it imports does not depend on the order of the modules.
     let own: Vec<Vec<ErrorCode>> = program
@@ -32,8 +33,7 @@ pub fn check(program: &mut Program, diagnostics: &mut Diagnostics) {
         .iter()
         .map(|module| registry(module, &program.body_tree, diagnostics))
         .collect();
-    let imports = import_graph(program);
-    let inherited = inherited(&imports, |module| &own[module]);
+    let inherited = inherited(imports, |module| &own[module]);
     for (index, inherited) in inherited.iter().enumerate() {
         let mut accepted: HashSet<String> =
             inherited.keys().map(|code| (*code).to_string()).collect();
@@ -130,18 +130,33 @@ fn registry(module: &Module, store: &BodyStore, diagnostics: &mut Diagnostics) -
     declared
 }
 
+/// The codes a module has or gives, each with a module that declares it.
+type Codes<'a> = HashMap<&'a str, usize>;
+
+/// Adds to `codes` those of `more` that it has not.
+fn add<'a>(codes: &mut Codes<'a>, more: &Codes<'a>) {
+    for (&code, &from) in more {
+        codes.entry(code).or_insert(from);
+    }
+}
+
 /// The codes each module has from the modules it imports, directly or
 /// through their imports, each with a module that declares it: one the
 /// module imports itself, where there is one. `registry` gives the codes a
 /// module declares.
 ///
 /// A module's codes are made from those its imports have, which are worked
-/// out first, so each import is followed once.
+/// out first, so each import is followed once. Modules that have the same
+/// codes from one place share one map (`Rc`, a counted reference), and a map
+/// that several imports of a module share is added to its codes once.
 fn inherited<'a>(
     imports: &DiGraph<(), ()>,
     registry: impl Fn(usize) -> &'a [ErrorCode],
-) -> Vec<HashMap<&'a str, usize>> {
-    let mut inherited: Vec<HashMap<&str, usize>> = vec![HashMap::new(); imports.node_count()];
+) -> Vec<Rc<Codes<'a>>> {
+    let mut inherited: Vec<Rc<Codes<'a>>> = vec![Rc::default(); imports.node_count()];
+    // What each module gives to one that has codes from it alone: its own
+    // and those it inherits. Made when first asked for.
+    let mut given: Vec<Option<Rc<Codes<'a>>>> = vec![None; imports.node_count()];
     // The component each module is in, once its turn has come.
     let mut component_of: Vec<Option<usize>> = vec![None; imports.node_count()];
     // A component is one module, or the modules of an import cycle, which
@@ -153,16 +168,49 @@ fn inherited<'a>(
         }
         // What comes from outside the component is the same for all of it,
         // but for which module a code is named by.
+        let mut met: HashSet<usize> = HashSet::new();
         let outside: Vec<usize> = component
             .iter()
             .flat_map(|&module| imports.neighbors(module))
             .map(NodeIndex::index)
-            .filter(|&target| component_of[target] != Some(position))
+            .filter(|&target| component_of[target] != Some(position) && met.insert(target))
             .collect();
-        let mut below: HashMap<&str, usize> = HashMap::new();
-        for &target in &outside {
-            for (&code, &from) in &inherited[target] {
-                below.entry(code).or_insert(from);
+        // The maps to add, each once however many imports share it.
+        let mut shared: HashSet<*const Codes<'a>> = HashSet::new();
+        let maps: Vec<Rc<Codes<'a>>> = outside
+            .iter()
+            .map(|&target| &inherited[target])
+            .filter(|codes| !codes.is_empty() && shared.insert(Rc::as_ptr(codes)))
+            .cloned()
+            .collect();
+        if let [module] = component.as_slice() {
+            let mut declaring = outside
+                .iter()
+                .copied()
+                .filter(|&target| !registry(target).is_empty());
+            let same = match (declaring.next(), declaring.next(), maps.as_slice()) {
+                (None, _, []) => Some(Rc::default()),
+                (None, _, [codes]) => Some(Rc::clone(codes)),
+                // One import declares codes, and no other gives any that it
+                // does not give too.
+                (Some(only), None, maps)
+                    if maps.iter().all(|codes| Rc::ptr_eq(codes, &inherited[only])) =>
+                {
+                    let codes = given[only].get_or_insert_with(|| {
+                        let mut codes = Codes::new();
+                        for entry in registry(only) {
+                            codes.entry(&entry.code).or_insert(only);
+                        }
+                        add(&mut codes, &inherited[only]);
+                        Rc::new(codes)
+                    });
+                    Some(Rc::clone(codes))
+                }
+                _ => None,
+            };
+            if let Some(codes) = same {
+                inherited[module.index()] = codes;
+                continue;
             }
         }
         // In a cycle, the modules that it holds and those that it imports:
@@ -181,7 +229,7 @@ fn inherited<'a>(
             // `neighbors` starts from the last.
             let mut direct: Vec<usize> = imports.neighbors(module).map(NodeIndex::index).collect();
             direct.reverse();
-            let mut codes: HashMap<&str, usize> = HashMap::new();
+            let mut codes = Codes::new();
             for &other in direct.iter().chain(&reached) {
                 if other == module.index() {
                     continue;
@@ -190,10 +238,10 @@ fn inherited<'a>(
                     codes.entry(&entry.code).or_insert(other);
                 }
             }
-            for (&code, &from) in &below {
-                codes.entry(code).or_insert(from);
+            for more in &maps {
+                add(&mut codes, more);
             }
-            inherited[module.index()] = codes;
+            inherited[module.index()] = Rc::new(codes);
         }
     }
     inherited
@@ -202,6 +250,7 @@ fn inherited<'a>(
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::rc::Rc;
 
     use hgl_source::{SourceMap, Span};
 
@@ -237,6 +286,47 @@ mod tests {
         assert_eq!(found.len(), MODULES);
         assert!(found.iter().all(|codes| codes.is_empty()));
         assert_eq!(reads.get(), MODULES - 1);
+    }
+
+    /// ERR-16: modules that import one hub, beside modules that give no code,
+    /// have one map between them, and so have the modules that import them. A
+    /// code is still named by the module that declares it.
+    #[test]
+    fn relays_of_one_hub_share_its_codes() {
+        const RELAYS: u32 = 8;
+        // The hub 1 imports 0, and 2 is empty. The relays import both 1 and
+        // 2, and each root imports every relay.
+        let relays = 3..3 + RELAYS;
+        let roots = 3 + RELAYS..3 + 2 * RELAYS;
+        let mut edges: Vec<(u32, u32)> = vec![(1, 0)];
+        edges.extend(relays.clone().flat_map(|relay| [(relay, 1), (relay, 2)]));
+        for root in roots.clone() {
+            edges.extend(relays.clone().map(|relay| (root, relay)));
+        }
+        // The last module imports one that declares a code too, so it has a
+        // map of its own.
+        let other = 3 + 2 * RELAYS;
+        let last = other + 1;
+        edges.extend(relays.clone().map(|relay| (last, relay)));
+        edges.push((last, other));
+        let imports = DiGraph::from_edges(edges);
+        let mut codes: Vec<&[&str]> = vec![&[]; last as usize + 1];
+        codes[0] = &["base", "both"];
+        codes[1] = &["hub", "both"];
+        codes[other as usize] = &["other"];
+        let own = registries(&codes);
+        let found = inherited(&imports, |module| &own[module]);
+        for module in relays.chain(roots) {
+            assert!(Rc::ptr_eq(&found[module as usize], &found[3]), "{module}");
+        }
+        assert_eq!(found[3].len(), 3);
+        assert_eq!(found[3]["base"], 0);
+        assert_eq!(found[3]["hub"], 1);
+        assert_eq!(found[3]["both"], 1);
+        let last = &found[last as usize];
+        assert_eq!(last.len(), 4);
+        assert_eq!(last["both"], 1);
+        assert_eq!(last["other"], other as usize);
     }
 
     /// ERR-16: a code is given by the first import written that declares it,

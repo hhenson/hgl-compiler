@@ -5,10 +5,7 @@ use super::fit::{open, whole};
 use super::held::signal_cell;
 use super::operands::{SourceOperands, written_null};
 use super::{SourceUse, Typer};
-use crate::body::{
-    Term,
-    terms::{Literal, Operand},
-};
+use crate::body::terms::Operand;
 use crate::hir::{self, Expr, ExprKind, Publication, Value, ValueCategory};
 use crate::types::{ConstantValue, NamedKind, Scalar, TraceStyle, Type};
 use crate::{codes, error};
@@ -44,6 +41,7 @@ impl Typer<'_> {
                 (None, item.clone())
             };
             let time = time.and_then(|time| self.trace_time(&time, &mut key, &mut last));
+            let reported = self.results.diagnostics.len();
             let value = if value.hole() {
                 if timed {
                     self.placeholder(
@@ -122,41 +120,18 @@ impl Typer<'_> {
                 Some((value, publication)) => (Some(value), publication),
                 None => (None, Publication::Whole),
             };
+            if let Some(value) = &value
+                && self.results.diagnostics.len() == reported
+            {
+                self.check_trace_data(value, "a trace cell", "TST-5");
+            }
             cells.push(hir::Cell {
                 time,
                 value,
                 publication,
             });
         }
-        // Where the place does not say what a cell is, the cells do:
-        // the one type they have, `f64` when some are `i64` and some
-        // `f64` (NUM-1). A cell whose own type keeps a part open says
-        // nothing of the one type, so an empty dictionary cell first is
-        // no evidence for a later one's member type. A dictionary whose
-        // place keeps a part of its type open is such a place: a generic
-        // target's dictionary supplies the parameter's member type from
-        // its entries (#838).
-        let cell = if open(cell) || matches!(cell, Type::Dict { .. }) && !whole(cell) {
-            let known: Vec<&Type> = cells
-                .iter()
-                .filter_map(|cell| cell.value.as_ref())
-                .map(|value| &value.ty)
-                .filter(|ty| whole(ty))
-                .collect();
-            let numbers = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64));
-            match known.first() {
-                Some(_)
-                    if known.iter().all(|ty| numbers(ty))
-                        && known.iter().any(|ty| **ty == Type::Scalar(Scalar::F64)) =>
-                {
-                    Type::Scalar(Scalar::F64)
-                }
-                Some(&first) => first.clone(),
-                None => cell.clone(),
-            }
-        } else {
-            cell.clone()
-        };
+        let cell = trace_cell_type(cell, &cells);
         let style = if timed {
             Some(TraceStyle::Timed(key.unwrap_or(Scalar::Duration)))
         } else if items.is_empty() {
@@ -189,7 +164,13 @@ impl Typer<'_> {
             );
             return None;
         }
+        let reported = self.results.diagnostics.len();
         let time = self.expression(node, None);
+        if self.results.diagnostics.len() == reported
+            && !self.check_trace_data(&time, "a trace key", "TST-7")
+        {
+            return None;
+        }
         match &time.ty {
             Type::Scalar(scalar @ (Scalar::Duration | Scalar::Datetime)) => match key {
                 Some(first) if first != scalar => {
@@ -254,6 +235,21 @@ impl Typer<'_> {
         Some(time)
     }
 
+    /// Trace data must be available before replay starts (TST-5, TST-7).
+    fn check_trace_data(&mut self, value: &Expr, place: &str, rule: &'static str) -> bool {
+        if self.category(value) != ValueCategory::Connection {
+            return true;
+        }
+        self.results.diagnostics.emit(error(
+            Category::Phase,
+            codes::CONNECTION_AS_CONSTANT,
+            value.at,
+            format!("{place} must be known before replay, and this is a connection"),
+            rule,
+        ));
+        false
+    }
+
     /// Reports a `_` where none stands (EXPR-8, TST-7).
     pub(super) fn placeholder(&mut self, hole: &SourceUse, message: &str, rule: &'static str) {
         self.results.diagnostics.emit(error(
@@ -266,11 +262,46 @@ impl Typer<'_> {
     }
 }
 
+/// TST-5: infer a trace's cell type only when its place leaves it open.
+fn trace_cell_type(cell: &Type, cells: &[hir::Cell]) -> Type {
+    // Where the place does not say what a cell is, the cells do:
+    // the one type they have, `f64` when some are `i64` and some
+    // `f64` (NUM-1). A cell whose own type keeps a part open says
+    // nothing of the one type, so an empty dictionary cell first is
+    // no evidence for a later one's member type. A dictionary whose
+    // place keeps a part of its type open is such a place: a generic
+    // target's dictionary supplies the parameter's member type from
+    // its entries (#838).
+    // An `any` cell already has a type: each publication is boxed on its own.
+    let infer_cell = matches!(cell, Type::Unknown | Type::Dict { .. }) && !whole(cell);
+    if infer_cell {
+        let known: Vec<&Type> = cells
+            .iter()
+            .filter_map(|cell| cell.value.as_ref())
+            .map(|value| &value.ty)
+            .filter(|ty| whole(ty))
+            .collect();
+        let numbers = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64));
+        match known.first() {
+            Some(_)
+                if known.iter().all(|ty| numbers(ty))
+                    && known.iter().any(|ty| **ty == Type::Scalar(Scalar::F64)) =>
+            {
+                Type::Scalar(Scalar::F64)
+            }
+            Some(&first) => first.clone(),
+            None => cell.clone(),
+        }
+    } else {
+        cell.clone()
+    }
+}
+
 /// The parts of a written trace.
 #[ext(TraceSource)]
 impl SourceUse {
     /// TST-7: an absent publication.
     pub(super) fn hole(&self) -> bool {
-        self.direct() && matches!(self.term(), Term::Atom(Literal::Absent))
+        self.view().is_placeholder()
     }
 }

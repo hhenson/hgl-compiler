@@ -587,7 +587,8 @@ pub enum Read {
     EnumInput,
     /// GEN-12: an argument that needs a settled parameter type.
     Contextual,
-    /// GEN-13: a named call whose dependent defaults can be omitted.
+    /// GEN-13, GEN-32: a named call with dependent defaults or pack labels
+    /// that graph settlement may need again.
     Defaults,
     /// FN-1: a projected value read with substituted const inputs.
     Projection,
@@ -718,6 +719,9 @@ pub struct Selecting {
     pub operator: OperatorRef,
     /// The generic arguments of the public operator signature.
     pub operator_generics: Vec<Argument>,
+    /// The public arguments written at the call, with holes for inferred
+    /// ones. GEN-5c.5 asks which types the caller supplied.
+    pub said: Option<Vec<Option<Argument>>>,
     /// How the call is written.
     pub form: Form,
     /// Its arguments as written, each with its name where it is given
@@ -726,9 +730,9 @@ pub struct Selecting {
     /// The output the call asks of a candidate in the generic body
     /// (`values::candidates::Wanted::place`).
     pub place: Option<Type>,
-    /// What the operator's own requirement admits for its result there
-    /// (`values::candidates::Wanted::among`).
-    pub among: Option<Vec<Type>>,
+    /// GEN-3, GEN-7: project each result membership before intersecting
+    /// them in a trial or an instance.
+    pub result_sets: Vec<Vec<Type>>,
     /// Whether `place` is the type the call writes for the operator's
     /// result (`values::candidates::Wanted::explicit_result`).
     pub explicit_result: bool,
@@ -821,6 +825,10 @@ pub struct Given {
     /// operator's type pack. The operator's `requires` reads it,
     /// whatever a candidate takes the argument as.
     pub spelled: Option<Type>,
+    /// GEN-7: what the call's symbolic place says of this input, known only
+    /// in the private read of a generic default. Without a candidate, the
+    /// written argument is read again there and keeps its closed parts.
+    pub symbolic_place: Option<Type>,
     /// True when that reading has been taken back, the argument being
     /// read again as the selected candidate's parameter: `value` is
     /// then not what stands.

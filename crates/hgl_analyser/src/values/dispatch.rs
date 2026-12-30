@@ -10,12 +10,14 @@ use super::requirements::{abstract_struct, past_the_limit};
 use super::selection::{Specific, selector_specificity};
 use super::tables::{BareReaders, BranchTables};
 use super::{ForwardingInstance, InstanceRequests};
+use crate::const_inputs::{ConstInputReads, FIXED_STORE};
 use crate::declared::MemberTypes;
 use crate::hir::{
     Answer, Argument as CallArgument, Body, Callee, Expr, ExprKind, Stmt, TypePackArgument,
 };
-use crate::instance_set::{InstanceKey, called_or_referenced, walk_nested_calls};
+use crate::instance_set::{InstanceKey, Request, called_or_referenced, walk_nested_calls};
 use crate::pack_types::PackTypes;
+use crate::program_tables::Demand;
 use crate::services::signature_of;
 use crate::{
     Argument, Binding, DeclarationKind, Detail, DispatchTable, DispatchTarget, Module, NamedKind,
@@ -28,10 +30,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 type Id = (usize, usize);
 type View = (usize, Option<usize>);
 
+/// The parts of a mesh's key do not change which struct chooses (GEN-40).
 fn selector(signature: &Signature) -> Option<(usize, &Type)> {
     let (slot, parameter) = signature.positional_parameters().next()?;
     match &parameter.ty {
-        Type::Atomic(inner) => Some((slot, inner)),
+        Type::Atomic(inner) => match inner.as_ref() {
+            Type::Keyed(value, _) => Some((slot, value)),
+            value => Some((slot, value)),
+        },
         _ => None,
     }
 }
@@ -326,6 +332,77 @@ pub fn dispatch_choices(
     found
 }
 
+/// GEN-39g: name a caller by the body lowering writes. TIME-12 store
+/// proofs belong to the checked instance. Coverage supplies the request
+/// for the body it followed. Lowering has already selected its const inputs
+/// through `call_const_inputs` and supplies no request.
+pub fn dispatch_caller(
+    program: &Program,
+    id: Id,
+    instance: Option<&InstanceKey>,
+    checked: Option<&Request<'_>>,
+) -> InstanceKey {
+    let Some(instance) = instance else {
+        let inputs = crate::InstanceInputs {
+            pack_inputs: Some(&[]),
+            ..Default::default()
+        };
+        return program.instance_key(id, &[], &[], inputs);
+    };
+    debug_assert_eq!(instance.declaration, id);
+    let mut caller = instance.clone();
+    // A dispatch can also pass a slot its chosen implementation never reads.
+    let demands = program.const_demands.get(&id);
+    caller.constants.retain_mut(|entry| {
+        let read = match demands.and_then(|slots| slots.get(&entry.slot)) {
+            None | Some(Demand::StoreKey) => false,
+            Some(Demand::IfSelected) => {
+                checked.is_none_or(|request| reads_slot(program, request, entry.slot))
+            }
+            Some(Demand::Always) => true,
+        };
+        if !read {
+            return false;
+        }
+        // FMT-3: a pattern still specializes the graph by its value, even
+        // when only one reader also obtained a store proof for that value.
+        if entry.store_fixed {
+            entry.store_fixed = false;
+            if entry.key.starts_with(FIXED_STORE) {
+                entry.key.drain(..FIXED_STORE.len());
+            }
+        }
+        true
+    });
+    // GEN-39b.6: remapped options can arrive in a different read order.
+    caller.constants.sort_by_key(|entry| entry.slot);
+    caller
+}
+
+/// GEN-7, FN-19: the public dispatch and its chosen body can select
+/// different uses of the same option. Ask about the body with its own
+/// answers and pack entries, including an empty pack when declared.
+fn reads_slot(program: &Program, request: &Request<'_>, slot: usize) -> bool {
+    let (module, declaration) = request.declaration;
+    let callee = Callee::Function {
+        module,
+        declaration,
+        generics: request.generics.to_vec(),
+        type_packs: request.inputs.type_packs.to_vec(),
+        defaulted: Vec::new(),
+        requirements: request.requirements.to_vec(),
+        defer_pack_members: false,
+        contextual: Vec::new(),
+        test_candidates: request.inputs.test_candidates,
+        options: None,
+    };
+    let packs = request.inputs.pack_inputs.filter(|_| {
+        signature_of(program, request.declaration)
+            .is_some_and(|signature| signature.parameters.iter().any(|p| p.pack.is_some()))
+    });
+    program.instance_reads_const(&callee, packs.map(<[_]>::to_vec), slot)
+}
+
 /// GEN-39g: how one call of a dispatch stands to the rounds of a program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchRound {
@@ -462,6 +539,7 @@ impl<'a> Cover<'a> {
         let mut silent = Diagnostics::new();
         let mut typer = readers.reader(declared, &mut silent);
         std::rc::Rc::make_mut(&mut typer.env).test_candidates = self.scope;
+        typer.constants.see(self.scope);
         read(&candidates, &mut |(id, signature), selector| {
             let candidate = &program.modules[id.0].declarations[id.1];
             let implementation = ((candidate, signature), (declared, public));
@@ -476,7 +554,7 @@ impl<'a> Cover<'a> {
         let (module, index) = dispatch.declaration;
         let owner = &program.modules[module];
         let declared = &owner.declarations[index];
-        let written = signature_of(program, dispatch.declaration)?.as_written();
+        let written = signature_of(program, dispatch.declaration)?.for_candidates();
         let public = &*written;
         let (slot, root) = match chooser(program, declared.kind, public) {
             None if declared.kind == DeclarationKind::Mesh => {
@@ -828,6 +906,7 @@ impl<'a> Cover<'a> {
                     && !s.parents.is_empty()
                 {
                     cover.record(&Type::Named {
+                        widths: None,
                         module: m,
                         declaration: i,
                         name: decl.name.clone(),
@@ -912,6 +991,7 @@ impl<'a> Cover<'a> {
             let Type::Named {
                 module,
                 declaration,
+                widths,
                 arguments,
                 ..
             } = &ty
@@ -943,12 +1023,12 @@ impl<'a> Cover<'a> {
             }
             for field in self
                 .program
-                .specialized_members(read, arguments)
+                .specialized_members(read, arguments, widths.as_deref())
                 .into_iter()
                 .flatten()
                 .chain(
                     self.program
-                        .specialized_parents(read, arguments)
+                        .specialized_parents(read, arguments, widths.as_deref())
                         .into_iter()
                         .flatten(),
                 )
@@ -1037,7 +1117,6 @@ impl<'a> Cover<'a> {
             return Ok(());
         };
         let instance;
-        let plain;
         let inputs = call.instance.inputs();
         let (body, caller, sites) = if call.instance.generics.is_empty()
             && call.instance.type_packs.is_empty()
@@ -1046,8 +1125,7 @@ impl<'a> Cover<'a> {
             && call.instance.constants.values.is_empty()
             && !super::has_forwarded_calls(body)
         {
-            plain = program.instance_key(id, &[], &call.instance.requirements, inputs);
-            (body, &plain, &[][..])
+            (body, dispatch_caller(program, id, None, None), &[][..])
         } else {
             // CTRL-16: use the checked instance, whose type tests have
             // already discarded branches that do not compose.
@@ -1073,9 +1151,16 @@ impl<'a> Cover<'a> {
             }
             self.applications(instance.body());
             let sites = instance.checked.parameter_sites.as_slice();
-            (instance.body(), instance.key(), sites)
+            let request = Request {
+                declaration: id,
+                generics: &call.instance.generics,
+                requirements,
+                inputs,
+            };
+            let caller = dispatch_caller(program, id, Some(instance.key()), Some(&request));
+            (instance.body(), caller, sites)
         };
-        rounds::calls(program, caller, inputs.functions, sites, body, pending);
+        rounds::calls(program, &caller, inputs.functions, sites, body, pending);
         Ok(())
     }
 
@@ -1170,6 +1255,7 @@ fn candidate_answers(
     let mut silent = Diagnostics::new();
     let mut typer = readers.reader(declared, &mut silent);
     std::rc::Rc::make_mut(&mut typer.env).test_candidates = scope;
+    typer.constants.see(scope);
     typer.pack_answers(id, generics, type_packs)
 }
 

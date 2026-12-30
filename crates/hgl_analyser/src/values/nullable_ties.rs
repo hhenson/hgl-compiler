@@ -196,6 +196,7 @@ fn supplied_once_read(template: &Type, supplied: &Type, as_read: &AsRead) -> Typ
                 arguments: written, ..
             },
             Type::Named {
+                widths,
                 name,
                 module,
                 declaration,
@@ -204,6 +205,7 @@ fn supplied_once_read(template: &Type, supplied: &Type, as_read: &AsRead) -> Typ
             },
         ) => match arguments_once_read(written, arguments, as_read) {
             Some(arguments) => Type::Named {
+                widths: widths.clone(),
                 name: name.clone(),
                 module: *module,
                 declaration: *declaration,

@@ -857,6 +857,7 @@ fn resolve_type_declared(
     };
     match ty {
         Type::Named {
+            widths,
             name,
             module,
             declaration,
@@ -868,7 +869,7 @@ fn resolve_type_declared(
                 _ => None,
             };
             let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
-            for (index, argument) in arguments.iter().enumerate() {
+            for argument in arguments {
                 let next = match argument {
                     Argument::Type(inner) => Argument::Type(resolve_type_declared(
                         program,
@@ -878,12 +879,12 @@ fn resolve_type_declared(
                     )),
                     Argument::NoResult => Argument::NoResult,
                     Argument::Constant(constant) if has_deferred_type_query(&constant.value) => {
-                        let count = arguments.len();
-                        let map = read.map_or(Vec::new(), |read| {
-                            read.first_arguments(&resolved_args, count)
-                        });
-                        let (expected, place) = match read.and_then(|read| read.taker(index, count))
-                        {
+                        let (generic, map) = read
+                            .map(|read| {
+                                read.query_slot(&resolved_args, arguments.len(), widths.as_deref())
+                            })
+                            .unwrap_or_default();
+                        let (expected, place) = match generic {
                             Some(generic) => {
                                 let expected = match &generic.kind {
                                     GenericKind::Value(pattern) => {
@@ -928,6 +929,7 @@ fn resolve_type_declared(
                 resolved_args.push(next);
             }
             Type::Named {
+                widths: widths.clone(),
                 name: name.clone(),
                 module: *module,
                 declaration: *declaration,
@@ -1144,6 +1146,8 @@ fn evaluate_deferred_declared(
     };
     let should_report = final_pass && pass.diagnosed.insert(expr_at);
     let constants = Constants::default();
+    let test = (module.declarations.get(declaration)).is_some_and(|declared| declared.test_only);
+    constants.see(crate::TestCandidateScope::of(program, module, test));
     let mut depends_on_instance = false;
     let mut queries = Vec::new();
     outermost_type_queries(&node, &mut queries);
@@ -1198,7 +1202,7 @@ fn evaluate_deferred_declared(
         _ if !final_pass => pending,
         Ok(_) => {
             if should_report && let (Some(sink), Some(place)) = (sink, place) {
-                let why = Refused::unvalued(program, (node.owner, node.used), failed);
+                let why = Refused::unvalued(program, (node.owner, node.used), failed, &constants);
                 sink.emit(why.report(expr_at, place));
             }
             ConstantValue::Unknown

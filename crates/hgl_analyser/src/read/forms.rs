@@ -7,7 +7,7 @@ use crate::Program;
 use crate::body::terms::{Head, Literal, NameKey, Passing, Primitive, Term, TypeConstructor};
 use crate::body::walk;
 use crate::body::{OwnerRole, Policy, Slot, Use, WrittenForm};
-use crate::constant::{Fault, Followed, LEFT_OUT, Typed, reads_left_out_offset};
+use crate::constant::{Fault, LEFT_OUT, Typed};
 use crate::program::{Binding, LocalKind};
 use crate::types::{
     Constant, ConstantValue, DeltaInput, KeyTypeInput, Member, NativeType, Scalar, Type,
@@ -226,6 +226,7 @@ impl Reader<'_> {
         {
             return match constructor {
                 TypeConstructor::Nullable => self.nullable(used, position),
+                TypeConstructor::Keyed => self.keyed(used, position),
                 TypeConstructor::PackMember => self.pack_member(used),
                 TypeConstructor::StripNull => self.strip_null(used),
                 TypeConstructor::Tuple => Type::Tuple(
@@ -258,6 +259,7 @@ impl Reader<'_> {
                     let element = self.inner(used, Position::value("a set's element", "TYPE-9"));
                     if let Some(element_node) = element_node {
                         self.key_type_inputs.push(KeyTypeInput {
+                            generic: false,
                             key: crate::body::TermKey::new(self.owner, element_node.term),
                             at: self.location(element_node),
                             ty: element.clone(),
@@ -607,6 +609,11 @@ impl Reader<'_> {
     /// TYPE-14: a set's element and a dictionary's key are never null
     /// and take no `?`.
     fn key(&mut self, used: Use, what: &str) {
+        if self.is_constructor(used, TypeConstructor::Keyed)
+            && let Some(inner) = super::type_input(self.body(), used)
+        {
+            return self.key(inner, what);
+        }
         if self.is_constructor(used, TypeConstructor::Nullable) {
             self.diagnostics.emit(
                 error(
@@ -618,6 +625,39 @@ impl Reader<'_> {
                 )
                 .with_note("a list's element and a dictionary's value may be nullable"),
             );
+        }
+    }
+
+    /// TYPE-25: retain the dots, so the field `.type` differs from
+    /// `type`. The parser has already checked the shape of each part.
+    fn keyed(&mut self, used: Use, position: Position) -> Type {
+        let base = self.inner(used, position);
+        let body = self.body();
+        let Term::Apply { inputs, .. } = body.term(walk::own(body, used).term) else {
+            return Type::Unknown;
+        };
+        let mut parts: Vec<String> = inputs
+            .iter()
+            .filter_map(|input| match body.term(input.value.term) {
+                Term::Atom(Literal::KeyPart(path, _)) => Some(path.to_string()),
+                _ => None,
+            })
+            .collect();
+        // Identity is independent of the order in which parts are given.
+        parts.sort_by(|a, b| (a != "type", a).cmp(&(b != "type", b)));
+        match base {
+            Type::Atomic(inner) if matches!(self.holds(used), Holds::Parameter) => {
+                // TYPE-25.3: the `?` stays outside the parts, where the
+                // check of a nullable key reads it (SVC-42).
+                Type::Atomic(Box::new(match *inner {
+                    Type::Nullable(base) => Type::Nullable(Box::new(Type::Keyed(base, parts))),
+                    base => Type::Keyed(Box::new(base), parts),
+                }))
+            }
+            // TYPE-12 takes precedence over key.form.
+            Type::Atomic(_) | Type::Signal | Type::RollingWindow { .. } | Type::Unknown => base,
+            Type::Nullable(inner) => Type::Nullable(Box::new(Type::Keyed(inner, parts))),
+            _ => Type::Keyed(Box::new(base), parts),
         }
     }
 
@@ -692,6 +732,19 @@ impl Reader<'_> {
         }
         let count = Type::Scalar(Scalar::I64);
         let read = self.typed_list_size(used);
+        if self.size_calls(used, &read) {
+            self.report_size_call(
+                used,
+                codes::LIST_SIZE,
+                "a list's size is a compile-time count, and this has a call in it",
+                "TYPE-10",
+            );
+            self.note_values_in(used);
+            return Constant {
+                text: self.text(used),
+                value: ConstantValue::Unknown,
+            };
+        }
         // Operator expressions (`date + tenor`, `duration // i64`) whose
         // fallback type is not `i64` may resolve to a user candidate in the
         // expected count context during `values`.
@@ -752,13 +805,44 @@ impl Reader<'_> {
     /// where the program is compiled.
     fn left_out_offset(&self, used: Use, read: &Typed) -> bool {
         !crate::constant::worked_out(&read.value)
-            && reads_left_out_offset(self.program, (self.owner, used), &Followed::default())
+            && (self.constants).reads_left_out(self.program, (self.owner, used))
+    }
+
+    /// UNIT-13: true where the size `used`, read as `read`, has a call
+    /// written in it. One whose reading was reported, as for a callee that
+    /// nothing binds, says nothing more (ERR-9).
+    fn size_calls(&self, used: Use, read: &Result<Typed, Fault>) -> bool {
+        !matches!(read, Err(Fault::Reported)) && super::writes_call(self.body(), used)
+    }
+
+    /// Reports the size `used`, which has a call written in it (UNIT-13).
+    fn report_size_call(
+        &mut self,
+        used: Use,
+        code: &'static str,
+        problem: &str,
+        rule: &'static str,
+    ) {
+        self.diagnostics.emit(
+            error(
+                Category::Type,
+                code,
+                self.location(used),
+                problem.to_string(),
+                rule,
+            )
+            .with_note(
+                "a constant may hold what a call gives, and the size may name it: \
+                 `const SIZE: i64 = ...` (UNIT-13)",
+            ),
+        );
     }
 
     /// ERR-9: a size is a required constant, so one whose evaluation
     /// fails is reported, as `what` under `rule`, and has no value to be
     /// a count or within bounds. One this compiler does not work out for
-    /// another reason, as a call (#240), is not. True when it reports.
+    /// another reason, as a constant that a call gives (#240), is not.
+    /// True when it reports.
     fn size_fails(&mut self, used: Use, read: &Typed, (what, rule): (&str, &'static str)) -> bool {
         if !read.evaluation_failed() {
             return false;
@@ -810,6 +894,7 @@ impl Reader<'_> {
             self.key(key_node, "a dictionary's key");
             let ty = self.type_(key_node, Position::value("a dictionary's key", "TYPE-9"));
             self.key_type_inputs.push(KeyTypeInput {
+                generic: false,
                 key: crate::body::TermKey::new(self.owner, key_node.term),
                 at: self.location(key_node),
                 ty: ty.clone(),
@@ -873,11 +958,11 @@ impl Reader<'_> {
         // A size is a tick count or a duration: either is read as it is.
         let maximum_read = self.typed_constant(maximum_node, None);
         let minimum_read = minimum_node.map(|node| self.typed_constant(node, None));
-        // One whose evaluation fails is reported below, and says nothing
-        // more (ERR-9).
+        // One whose evaluation fails, or with a call in it, is reported
+        // below, and says nothing more (ERR-9).
         let mut size = |node: Use, read: &Result<Typed, Fault>| {
             let mut size = self.held(node, read.clone(), None, None);
-            if read.as_ref().is_ok_and(Typed::evaluation_failed) {
+            if read.as_ref().is_ok_and(Typed::evaluation_failed) || self.size_calls(node, read) {
                 size.value = ConstantValue::Unknown;
             }
             size
@@ -1007,7 +1092,19 @@ impl Reader<'_> {
 
     /// The kind of one size of a window; `None`, with a report, when it
     /// is neither a tick count nor a duration, or its evaluation fails.
+    /// One with a call written in it (UNIT-13) is reported too, and its
+    /// kind is unknown: the other size is still held to its own bounds.
     fn size_kind(&mut self, node: Use, read: &Result<Typed, Fault>) -> Option<SizeKind> {
+        if self.size_calls(node, read) {
+            self.report_size_call(
+                node,
+                codes::ROLLING_WINDOW_SIZE_KIND,
+                "a window's size is a compile-time tick count or duration, and this has a \
+                 call in it",
+                "TYPE-11",
+            );
+            return Some(SizeKind::Unknown);
+        }
         let Ok(read) = read else {
             return Some(SizeKind::Unknown);
         };

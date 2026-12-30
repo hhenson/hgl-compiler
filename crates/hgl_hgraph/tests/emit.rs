@@ -17,7 +17,6 @@
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::{CALLABLE_LIMITS, Output, transpile_for};
@@ -87,6 +86,8 @@ mod negative_indices;
 mod no_result_maps;
 #[path = "emit/nullable_empty_tuples.rs"]
 mod nullable_empty_tuples;
+#[path = "emit/nullable_reduction.rs"]
+mod nullable_reduction;
 #[path = "emit/omitted_defaults.rs"]
 mod omitted_defaults;
 #[path = "emit/out_places.rs"]
@@ -125,6 +126,8 @@ mod whole_forms;
 mod whole_windows;
 #[path = "emit/window_elements.rs"]
 mod window_elements;
+#[path = "emit/windows.rs"]
+mod windows;
 
 /// What the target makes of a program.
 struct Emitted {
@@ -243,17 +246,23 @@ fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bo
 }
 
 /// [`emit_named`], for a program that has been read.
-fn emit_analysed(
+fn emit_analysed(input: Analysed, provides: &dyn Fn(&str) -> bool, named: bool) -> Emitted {
+    emit_under(input, provides, named, CALLABLE_LIMITS)
+}
+
+/// Exercise the same emitter with a smaller budget for a boundary test.
+fn emit_under(
     (sources, program, mut diagnostics): Analysed,
     provides: &dyn Fn(&str) -> bool,
     named: bool,
+    limits: hgl_lower::instances::CallableLimits,
 ) -> Emitted {
     let before = diagnostics.len();
     let file_name = |at: hgl_diagnostics::Location| sources.file(at.file).name().to_string();
     let file_name: Option<hgl_hgraph::FileName> = named.then_some(&file_name);
     let lowered = hgl_lower::lower(
         &program,
-        CALLABLE_LIMITS,
+        limits,
         hgl_hgraph::RETURNING_PASSES,
         &mut diagnostics,
     );
@@ -2040,435 +2049,6 @@ fn a_generic_source_yields_what_its_instance_says() {
     assert!(!unit.contains("payload_type_"), "{unit}");
 }
 
-/// The windows' family (TYPE-11; core's END-9): a window of a tick count
-/// is hgraph's `TSW` and one of a duration its `TSWDuration`; a window's
-/// value, its delta and `removed_value` are read through the runtime
-/// library's `windows.h`, each in the form its place takes (ERR-14); a
-/// lifted helper is given a window only where it is all valid (FN-12);
-/// and a trace of a window is one of its V, which core's `replay` and
-/// `record` of the window publish and record (TST-16).
-#[test]
-fn windows_are_written() {
-    let emitted = emit_with(
-        &[(
-            "demo.windows.hgl",
-            include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.windows.hgl"),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    assert_goldens("demo.windows", &emitted.output);
-    for test in &emitted.output.tests {
-        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
-    }
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-demo-windows.cpp")
-        .unwrap()
-        .text;
-    for written in [
-        "::hgraph::Out<::hgraph::TSW<::hgraph::Int, 3, 2>> out_",
-        "::hgraph::Out<::hgraph::TSWDuration<::hgraph::Int, 3, 1>> out_",
-        "arrival_.hold(::hglrt::checked_value(reading_hgl));",
-        "::hglrt::window_value_checked(readings_hgl)",
-        "::hglrt::fn_removed_value_checked(readings_hgl)",
-        "::hglrt::fn_delta_value_checked(readings_hgl)",
-        "::hglrt::fn_all_valid(readings_hgl)",
-        // FN-12: a lifted helper is given the window's `list<V>`, and is
-        // not called where the window is valid and not all valid.
-        "::hgraph::In<\"readings\", ::hgraph::TSW<::hgraph::Int, 3, 2>> readings_hgl",
-        "if (!::hglrt::fn_admitted(readings_hgl))\n            {\n                return;\n            }\n            out_.set(::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::window_value(readings_hgl)));",
-    ] {
-        assert!(unit.contains(written), "{written} in\n{unit}");
-    }
-    // CEVAL-1, TST-16: core's `replay` of a window publishes each arrival,
-    // a V, and its `record` keeps a V for each tick that has a delta.
-    let core = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-core.cpp")
-        .unwrap()
-        .text;
-    for written in [
-        "using yielded_type_ = ::hglrt::Yielded<::hgraph::Int>;\n    using body_type_ = ::hglrt::generator<yielded_type_>;\n\n    // The body (SOURCE-1), given its configuration by value.\n    static body_type_ body_([[maybe_unused]] ::hglrt::list<::std::tuple<::hgraph::DateTime, ::hgraph::Int>> items_hgl)",
-        "[&out_](::hgraph::Int value_) { ::hglrt::window_push(out_, value_); }",
-        "::hgraph::In<\"input\", ::hgraph::TSWDuration<::hgraph::Int, 3, 0>> input_hgl",
-    ] {
-        assert!(core.contains(written), "{written} in\n{core}");
-    }
-}
-
-/// The two arrival-delta checks inspect the same emitted program.
-fn window_trace() -> &'static Emitted {
-    static EMITTED: LazyLock<Emitted> = LazyLock::new(|| {
-        emit_with(
-            &[(
-                "demo.window_trace.hgl",
-                include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
-            )],
-            &hgl_hgraph::runtime::provides,
-        )
-    });
-    &EMITTED
-}
-
-/// TST-16, TYPE-11, TYPE-16, CEVAL-4: the store, eval and value helper
-/// agree on the arrival type even though a window holds a list.
-#[test]
-fn a_dictionary_trace_keeps_the_window_arrival_delta() {
-    let emitted = window_trace();
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    let contains = |part: &str| {
-        emitted
-            .output
-            .files
-            .iter()
-            .any(|file| file.text.contains(part))
-    };
-    let held = "::hglrt::dict<::hgraph::Int, ::hglrt::list<::hgraph::Int>>";
-    let change = "::hglrt::dict_delta<::hgraph::Int, ::hglrt::list<::hgraph::Int>, ::hgraph::Int>";
-    let items = format!("::hglrt::list<::std::tuple<::hgraph::DateTime, {change}>>");
-    assert!(contains(&format!("put_GlobalState_str_V<{items}>")));
-    assert!(contains(&format!("testing::evaluate<{held}, {change}>")));
-    assert!(contains(&format!("testing::Dense<{held}, {change}>")));
-    assert!(contains(&format!("const {items}& items_hgl")));
-    assert!(contains(
-        "entries_hgl(::hglrt::testing::publications(v_hgl))"
-    ));
-}
-
-/// TST-5, TST-16, TYPE-11, TYPE-16, CEVAL-4: a list, a fixed list and a
-/// tuple of windows name the arrival delta core's `record` stores in
-/// their eval, their written traces and each written cell (#2072).
-#[test]
-fn list_and_tuple_traces_keep_the_window_arrival_delta() {
-    let emitted = window_trace();
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    let contains = |part: &str| {
-        emitted
-            .output
-            .files
-            .iter()
-            .any(|file| file.text.contains(part))
-    };
-    let samples = "::hglrt::list<::hgraph::Int>";
-    let fixed = format!("::std::array<{samples}, 2>");
-    let grown = format!("::hglrt::list<{samples}>");
-    let paired = format!("::std::tuple<{samples}, ::hgraph::Int>");
-    let pair_change = format!("::hglrt::tuple_delta<{paired}, ::hgraph::Int, ::hgraph::Int>");
-    for (held, change) in [
-        (
-            fixed.clone(),
-            format!("::hglrt::list_delta<{fixed}, ::hgraph::Int>"),
-        ),
-        (
-            grown.clone(),
-            format!("::hglrt::list_delta<{grown}, ::hgraph::Int>"),
-        ),
-        (paired.clone(), pair_change.clone()),
-    ] {
-        let items = format!("::hglrt::list<::std::tuple<::hgraph::DateTime, {change}>>");
-        assert!(
-            contains(&format!("put_GlobalState_str_V<{items}>")),
-            "{held}"
-        );
-        assert!(
-            contains(&format!("testing::evaluate<{held}, {change}>")),
-            "{held}"
-        );
-        assert!(
-            contains(&format!("testing::Dense<{held}, {change}>")),
-            "{held}"
-        );
-        assert!(
-            contains(&format!("testing::Cell<{held}, {change}>")),
-            "{held}"
-        );
-    }
-    let paired_change = format!("{paired}, {pair_change}");
-    assert!(contains(&format!("testing::Timed<{paired_change}>")));
-    assert!(contains(
-        "counted_first_hgl(::hglrt::testing::publications(fixed_hgl))"
-    ));
-    assert!(contains(
-        "paired_first_hgl(::hglrt::testing::publications(tupled_hgl))"
-    ));
-    // TST-9, CEVAL-2: a written trace replays its arrivals to the input.
-    assert!(contains(&format!(
-        "testing::replay_items(::hglrt::testing::Dense<{fixed}, ::hglrt::list_delta<{fixed}, ::hgraph::Int>>"
-    )));
-    assert!(contains(&format!(
-        "testing::replay_items(::hglrt::testing::Timed<{paired_change}>"
-    )));
-    // TST-9, TIME-7: an empty list of windows written whole is a cell of
-    // the same delta.
-    assert!(contains(&format!(
-        "testing::Cell<{grown}, ::hglrt::list_delta<{grown}, ::hgraph::Int>>{{::hglrt::testing::Whole<{grown}>{{"
-    )));
-}
-
-/// FN-11, FN-12, TYPE-11: a window given to a lifted helper whose
-/// parameter has a default binds the default where the window is not
-/// valid, is given as the `list<V>` its read gives where it is all
-/// valid, and calls nothing where it is valid and not all valid.
-#[test]
-fn a_window_given_to_a_lifted_default_is_read_as_its_list() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "\n",
-                "const fn total(values: list<i64> = [0]) -> i64 {\n",
-                "    var sum = 0\n",
-                "    for value in values {\n",
-                "        sum = sum + value\n",
-                "    }\n",
-                "    return sum\n",
-                "}\n",
-                "\n",
-                "fn kept(reading: i64) -> rolling_window<i64, 2> {\n",
-                "    when { return reading }\n",
-                "}\n",
-                "\n",
-                "fn totals(reading: i64) -> i64 {\n",
-                "    return total(kept(reading))\n",
-                "}\n",
-                "\n",
-                "test totalled {\n",
-                "    assert eval totals(reading: [1, 2, 3]) == [_, 3, 5]\n",
-                "}\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    assert_eq!(emitted.blocked("totalled"), None);
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap()
-        .text;
-    for written in [
-        "::hgraph::In<\"values\", ::hgraph::TSW<::hgraph::Int, 2, 2>, ::hgraph::InputValidity::Unchecked> input_00_",
-        "if (::hglrt::fn_valid(input_00_) && !::hglrt::fn_admitted(input_00_))",
-        "const ::hglrt::list<::hgraph::Int> values_hgl = ::hglrt::fn_valid(input_00_) ? ::hglrt::list<::hgraph::Int>{::hglrt::window_value(input_00_)} : ::hglrt::list<::hgraph::Int>{::hglrt::list<::hgraph::Int>{0}};",
-    ] {
-        assert!(unit.contains(written), "{written} in\n{unit}");
-    }
-}
-
-/// TYPE-11, ERR-14: a direct index of a window's value read in a hook,
-/// `readings[0]`, indexes the ordinary `list<V>` the window read gives,
-/// no child of the endpoint (#899).
-#[test]
-fn a_direct_window_value_index_reads_the_held_list() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "\n",
-                "fn oldest(readings: rolling_window<i64, 2>) -> i64 {\n",
-                "    when {\n",
-                "        if all_valid(readings) { return readings[0] }\n",
-                "    }\n",
-                "}\n",
-                "\n",
-                "test reads_the_oldest_held_value {\n",
-                "    assert eval oldest(readings: [3, 4, 5]) == [_, 3, 4]\n",
-                "}\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    assert_eq!(emitted.blocked("reads_the_oldest_held_value"), None);
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap()
-        .text;
-    assert!(
-        unit.contains("out_.set(::hglrt::item(::hglrt::window_value(readings_hgl), 0));"),
-        "{unit}"
-    );
-    assert!(!unit.contains("::hglrt::child(readings_hgl"), "{unit}");
-}
-
-/// A window the target does not write yet is reported where its type is
-/// written, and blocks what reaches it: one of a nullable list, whose delta
-/// is the atomic's own (TYPE-11). Direct window invalidation is supported (END-4).
-#[test]
-fn a_window_not_written_yet_is_reported() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "\n",
-                "fn kept(reading: f64) -> rolling_window<list<f64>?, 3> {\n",
-                "    when { return [reading] }\n",
-                "}\n",
-                "\n",
-                "fn counted(readings: rolling_window<i64, 2>) -> i64 {\n",
-                "    when { return delta_value(readings) }\n",
-                "}\n",
-                "\n",
-                "test a_nullable_window {\n",
-                "    assert eval kept(reading: [1.0, 2.0]) == [[1.0], [2.0]]\n",
-                "}\n",
-                "\n",
-                "fn cleared(reading: i64) -> rolling_window<i64, 2> {\n",
-                "    inject out\n",
-                "    when { invalidate(out) }\n",
-                "}\n",
-                "\n",
-                "test a_window {\n",
-                "    assert eval counted(readings: [1, 2]) == [1, 2]\n",
-                "}\n",
-                "\n",
-                "test an_invalidated_window {\n",
-                "    assert eval cleared(reading: [1]) == []\n",
-                "}\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(
-        emitted.blocked("a_nullable_window").as_deref(),
-        Some(
-            "m.hgl:12:12 the hgraph target does not write the type `rolling_window<list<f64>?, 3>` yet"
-        )
-    );
-    assert!(
-        emitted.reported.contains(
-            &"m.hgl:3:4 the hgraph target does not write a temporal value of `rolling_window<list<f64>?, 3>` yet"
-                .to_string()
-        ),
-        "{:?}",
-        emitted.reported
-    );
-    assert_eq!(emitted.blocked("a_window"), None);
-    // END-4 of a window result.
-    assert_eq!(emitted.blocked("an_invalidated_window"), None);
-}
-
-/// What a node's `when` writes of its window result is held until its
-/// evaluation ends, and arrives once (END-5: "Further writes to the
-/// already modified endpoint in the same evaluation update its
-/// publication"; TYPE-11: "A window takes at most one value a cycle"): its
-/// handlers run inside `::hglrt::WindowArrival::run`, and each write holds
-/// its value. A write then `invalidate(out)` (END-4: "publish then
-/// invalidate leaves the endpoint invalid") discards the write.
-/// `valid(out)` asks the held arrival (TIME-7), and `last_modified(out)` is
-/// what it was before the evaluation (TIME-9).
-#[test]
-fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "\n",
-                "fn twice(reading: i64) -> rolling_window<i64, 2> {\n",
-                "    inject out\n",
-                "    when {\n",
-                "        out = reading\n",
-                "        out = reading + 10\n",
-                "    }\n",
-                "}\n",
-                "\n",
-                "fn dropped(reading: i64) -> rolling_window<i64, 2> {\n",
-                "    inject out\n",
-                "    when {\n",
-                "        out = reading\n",
-                "        invalidate(out)\n",
-                "    }\n",
-                "}\n",
-                "\n",
-                "fn looked(reading: i64) -> rolling_window<i64, 2> {\n",
-                "    inject out\n",
-                "    when {\n",
-                "        out = reading\n",
-                "        if valid(out) && last_modified(out) == null {\n",
-                "            out = reading + 1\n",
-                "        }\n",
-                "    }\n",
-                "}\n",
-                "\n",
-                "test written_twice {\n",
-                "    assert eval twice(reading: [1, 2]) == [11, 12]\n",
-                "}\n",
-                "\n",
-                "test written_then_invalidated {\n",
-                "    assert eval dropped(reading: [1]) == []\n",
-                "}\n",
-                "\n",
-                "test written_then_read {\n",
-                "    assert eval looked(reading: [1]) == [2]\n",
-                "}\n",
-                "\n",
-                "fn selected(reading: i64) -> rolling_window<i64, 2> {\n",
-                "    inject out\n",
-                "    when { out = reading }\n",
-                "    when valid(out, reading) { out = reading + 10 }\n",
-                "}\n",
-                "\n",
-                "test selected_by_its_validity {\n",
-                "    assert eval selected(reading: [1]) == [11]\n",
-                "}\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.blocked("written_twice"), None);
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap()
-        .text;
-    for written in [
-        "::hglrt::WindowArrival<decltype(out_)> arrival_{out_};\n        arrival_.run([&] {\n",
-        "arrival_.hold(::hglrt::checked_value(reading_hgl));\n                arrival_.hold(::hglrt::add__i64_i64(::hglrt::checked_value(reading_hgl), 10));\n",
-    ] {
-        assert!(unit.contains(written), "{written} in\n{unit}");
-    }
-    assert_eq!(emitted.blocked("written_then_invalidated"), None);
-    assert!(
-        unit.contains("(invalidated_.mark(), arrival_.invalidate());"),
-        "{unit}"
-    );
-    assert_eq!(emitted.blocked("written_then_read"), None);
-    assert!(unit.contains("::hglrt::fn_valid(arrival_)"), "{unit}");
-    // TIME-9: read before the handlers run, so that no write moves it.
-    let before = "const auto last_modified_ = ::hglrt::fn_last_modified(out_);\n";
-    assert_eq!(unit.matches("fn_last_modified(").count(), 1, "{unit}");
-    assert!(
-        unit.find(before)
-            < unit.find("arrival_.hold(::hglrt::checked_value(reading_hgl));\n                if"),
-        "{unit}"
-    );
-    assert!(!unit.contains("arrival_.observe()"), "{unit}");
-    // A handler's header that names the window result, whose guard is
-    // tested where the evaluation may hold a write of it.
-    assert_eq!(
-        emitted.blocked("selected_by_its_validity").as_deref(),
-        Some(
-            "m.hgl:44:5 the hgraph target does not write a handler that selects on a node's own window result yet"
-        )
-    );
-}
-
 /// FN-16, TIME-10: a `ref` parameter is hgraph's `REF` input and a `ref`
 /// result its `REF` output, which the wiring function gives as a
 /// connection of T; returning a whole `ref` parameter publishes what it
@@ -3426,7 +3006,7 @@ fn an_application_of_a_dictionary_of_atomic_structs_is_written() {
                         "    quantity: i64\n",
                         "}}\n",
                         "fn fills() -> dict<str, atomic<Fill>> {{\n",
-                        "    yield 1s: delta<dict<str, atomic<Fill>>>(updated: [\"a\": Fill(quantity: 1)])\n",
+                        "    yield 1s: delta<dict<str, atomic<Fill>>>(updated: {{\"a\": Fill(quantity: 1)}})\n",
                         "}}\n",
                         "{} fills()\n",
                     ),
@@ -3854,11 +3434,11 @@ fn a_nullable_dictionary_value_is_written() {
                 "fn pass_enums(a: dict<str, Side?>) -> dict<str, Side?> => a\n",
                 "\n",
                 "test dict_of_nullable {\n",
-                "    assert eval pass_dict(a: [[\"x\": 1, \"y\": null]]) == [[\"x\": 1, \"y\": null]]\n",
+                "    assert eval pass_dict(a: [{\"x\": 1, \"y\": null}]) == [{\"x\": 1, \"y\": null}]\n",
                 "}\n",
                 "\n",
                 "test enum_of_nullable {\n",
-                "    assert eval pass_enums(a: [[\"x\": Side.buy, \"y\": null]]) == [[\"x\": Side.buy, \"y\": null]]\n",
+                "    assert eval pass_enums(a: [{\"x\": Side.buy, \"y\": null}]) == [{\"x\": Side.buy, \"y\": null}]\n",
                 "}\n",
             ),
         )],
@@ -3927,13 +3507,13 @@ fn a_dictionary_of_atomic_structs_is_written() {
 #[test]
 fn nested_and_atomic_dictionary_writes_stay_staged() {
     for (entry, first, last) in [
-        ("dict<i64, i64>", "out = [1: []]", "[2: []]"),
-        ("dict<i64, atomic<Fill>>", "out = [1: []]", "[2: []]"),
+        ("dict<i64, i64>", "out = {1: {:}}", "{2: {:}}"),
+        ("dict<i64, atomic<Fill>>", "out = {1: {:}}", "{2: {:}}"),
         ("atomic<Fill>", "invalidate(out)", "{:}"),
         (
             "atomic<Fill>",
             "out = {:}",
-            "delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: step)])",
+            "delta<dict<i64, atomic<Fill>>>(updated: {1: Fill(quantity: step)})",
         ),
     ] {
         let source = format!(
@@ -3971,7 +3551,7 @@ export fn restore(step: i64) -> dict<i64, {entry}> {{
 fn a_whole_dictionary_read_in_evaluation_alone_writes_directly() {
     for (read, staged) in [
         ("", true),
-        ("when valid(out) && seen(out) { return [4: []] }\n", false),
+        ("when valid(out) && seen(out) { return {4: {:}} }\n", false),
         ("when step > 1 { let seen = out }\n", false),
         ("stop { let seen = out }\n", true),
     ] {
@@ -3980,8 +3560,8 @@ fn a_whole_dictionary_read_in_evaluation_alone_writes_directly() {
 const fn seen(values: dict<i64, dict<i64, i64>>) -> bool => true
 export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
     inject out
-    when step > 0 {{ out = [1: []] }}
-    when step <= 0 {{ return [2: []] }}
+    when step > 0 {{ out = {{1: {{:}}}} }}
+    when step <= 0 {{ return {{2: {{:}}}} }}
     {read}}}
 "#
         );
@@ -4004,13 +3584,13 @@ export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
 /// that assigns `out` and may continue makes two.
 #[test]
 fn handlers_that_only_return_write_directly() {
-    for (first, staged) in [("return [1: []]", false), ("out = [1: []]", true)] {
+    for (first, staged) in [("return {1: {:}}", false), ("out = {1: {:}}", true)] {
         let source = format!(
             r#"module m
 export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
     inject out
     when step > 0 {{ {first} }}
-    when step <= 0 {{ return [2: []] }}
+    when step <= 0 {{ return {{2: {{:}}}} }}
 }}
 "#
         );
@@ -4043,7 +3623,7 @@ fn keyed_unit(source: &str, case: &str) -> String {
 #[test]
 fn a_whole_set_read_of_out_is_reported() {
     for read in [
-        "when valid(out) && seen(out) { return [2] }\n",
+        "when valid(out) && seen(out) { return {2,} }\n",
         "when step > 1 { let seen = out }\n",
         "stop { let seen = out }\n",
     ] {
@@ -4052,7 +3632,7 @@ fn a_whole_set_read_of_out_is_reported() {
 const fn seen(values: set<i64>) -> bool => true
 export fn grow(step: i64) -> set<i64> {{
     inject out
-    when step > 0 {{ return [1] }}
+    when step > 0 {{ return {{1,}} }}
     {read}}}
 "#
         );
@@ -4081,7 +3661,7 @@ fn a_trace_of_a_dictionary_of_atomic_structs_is_written() {
                 "    quantity: i64\n",
                 "}\n",
                 "fn by_key(fill: atomic<Fill>) -> dict<str, atomic<Fill>> {\n",
-                "    when { return delta<dict<str, atomic<Fill>>>(updated: [\"a\": fill]) }\n",
+                "    when { return delta<dict<str, atomic<Fill>>>(updated: {\"a\": fill}) }\n",
                 "}\n",
                 "fn count(fills: dict<str, atomic<Fill>>) -> i64 {\n",
                 "    when { return 1 }\n",
@@ -4091,11 +3671,11 @@ fn a_trace_of_a_dictionary_of_atomic_structs_is_written() {
                 "}\n",
                 "test written {\n",
                 "    assert eval by_key(fill: [Fill(quantity: 1)]) == [\n",
-                "        delta<dict<str, atomic<Fill>>>(updated: [\"a\": Fill(quantity: 1)]),\n",
+                "        delta<dict<str, atomic<Fill>>>(updated: {\"a\": Fill(quantity: 1)}),\n",
                 "    ]\n",
                 "}\n",
                 "test replayed {\n",
-                "    assert eval count(fills: [delta<dict<str, atomic<Fill>>>(updated: [\"a\": Fill(quantity: 1)])]) == [1]\n",
+                "    assert eval count(fills: [delta<dict<str, atomic<Fill>>>(updated: {\"a\": Fill(quantity: 1)})]) == [1]\n",
                 "}\n",
             ),
         )],
@@ -4268,7 +3848,7 @@ fn a_keyed_form_not_written_yet_is_reported() {
                 "    when { return 1 }\n",
                 "}\n",
                 "\n",
-                "fn constant_members() -> set<i64> => [1, 2]\n",
+                "fn constant_members() -> set<i64> => {1, 2}\n",
                 "\n",
                 "fn entry_a(book: dict<str, dict<str, i64>>) -> i64 {\n",
                 "    when { if valid(book[\"A\"][\"B\"]) { return book[\"A\"][\"B\"] } }\n",
@@ -4277,19 +3857,19 @@ fn a_keyed_form_not_written_yet_is_reported() {
                 "fn child_a(book: dict<str, i64>) -> i64 => book[\"A\"]\n",
                 "\n",
                 "test enum_keys {\n",
-                "    assert eval sides(values: [[{Side.buy,}: 1]]) == [1]\n",
+                "    assert eval sides(values: [{{Side.buy,}: 1}]) == [1]\n",
                 "}\n",
                 "\n",
                 "test a_constant_set {\n",
-                "    assert eval constant_members() == [[1, 2]]\n",
+                "    assert eval constant_members() == [{1, 2}]\n",
                 "}\n",
                 "\n",
                 "test an_entry_of_an_entry {\n",
-                "    assert eval entry_a(book: [[\"A\": [\"B\": 1]]]) == [1]\n",
+                "    assert eval entry_a(book: [{\"A\": {\"B\": 1}}]) == [1]\n",
                 "}\n",
                 "\n",
                 "test a_child_in_a_graph {\n",
-                "    assert eval child_a(book: [[\"A\": 1]]) == [1]\n",
+                "    assert eval child_a(book: [{\"A\": 1}]) == [1]\n",
                 "}\n",
             ),
         )],
@@ -4328,12 +3908,12 @@ fn nested_dictionary_reads_of_out_are_reported() {
                 "fn output(key: str) -> dict<str, dict<str, i64>> {{\n",
                 "    inject out\n",
                 "    when valid(key) {{\n",
-                "        if valid(out) && {read} == 1 {{ return [\"A\": [\"B\": 2]] }}\n",
-                "        return [\"A\": [\"B\": 1]]\n",
+                "        if valid(out) && {read} == 1 {{ return {{\"A\": {{\"B\": 2}}}} }}\n",
+                "        return {{\"A\": {{\"B\": 1}}}}\n",
                 "    }}\n",
                 "}}\n",
                 "test output_read {{\n",
-                "    assert eval output(key: [\"B\"]) == [[\"A\": [\"B\": 1]]]\n",
+                "    assert eval output(key: [\"B\"]) == [{{\"A\": {{\"B\": 1}}}}]\n",
                 "}}\n",
             ),
             read = read,
@@ -4364,7 +3944,7 @@ fn a_dictionary_or_list_out_is_read_whole() {
                 "    when {\n",
                 "        var held: i64 = 0\n",
                 "        if valid(out) { held = get(out, key, 0) }\n",
-                "        return delta<dict<str, i64>>(updated: [key: held + quantity])\n",
+                "        return delta<dict<str, i64>>(updated: {key: held + quantity})\n",
                 "    }\n",
                 "}\n",
                 "fn grown(value: i64) -> list<i64> {\n",
@@ -4377,7 +3957,7 @@ fn a_dictionary_or_list_out_is_read_whole() {
                 "    }\n",
                 "}\n",
                 "test a_dictionary_out {\n",
-                "    assert eval net(key: [\"a\", \"a\"], quantity: [1, 2]) == [[\"a\": 1], [\"a\": 3]]\n",
+                "    assert eval net(key: [\"a\", \"a\"], quantity: [1, 2]) == [{\"a\": 1}, {\"a\": 3}]\n",
                 "}\n",
                 "test a_list_out { assert eval grown(value: [1, 2]) == [[1], [1, 2]] }\n",
             ),
@@ -4404,7 +3984,7 @@ fn a_dictionary_or_list_out_is_read_whole() {
 #[test]
 fn an_entry_or_element_of_a_collection_out_is_reported() {
     for (result, read, value) in [
-        ("dict<str, i64>", "out[\"A\"]", "[\"A\": 1]"),
+        ("dict<str, i64>", "out[\"A\"]", "{\"A\": 1}"),
         ("list<i64>", "out[0]", "[1]"),
     ] {
         let source = format!(
@@ -4488,10 +4068,10 @@ fn an_instance_only_a_piece_left_out_asks_for_is_not_written() {
     );
 }
 
-/// EXPR-6 and ERR-12: a composed Boolean cannot guard the read of a
-/// nullable connection wired as an independent dependency.
+/// EXPR-6 and ERR-12: temporal Boolean guards wire the nullable read
+/// inside a selected branch.
 #[test]
-fn a_composed_nullable_guard_declines_the_independent_read() {
+fn a_composed_nullable_guard_wires_the_read_in_a_branch() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -4526,24 +4106,12 @@ test lifted_scalar { assert eval lifted_value(x: [null, 5, 2]) == [true, true, f
         )],
         &hgl_hgraph::runtime::provides,
     );
-    for (test, operator) in [
-        ("and_chain", "&&"),
-        ("or_chain", "||"),
-        ("pack_chain", "&&"),
-        ("grouped_and", "&&"),
-        ("grouped_or", "||"),
-    ] {
-        let blocked = emitted
-            .blocked(test)
-            .expect("nullable graph guard is declined");
-        assert!(
-            blocked.ends_with(&format!(
-                "the hgraph target does not write a nullable payload read guarded by a composed `{operator}` yet"
-            )),
-            "{blocked}"
-        );
-    }
     for test in [
+        "and_chain",
+        "or_chain",
+        "pack_chain",
+        "grouped_and",
+        "grouped_or",
         "unrelated",
         "grouped_unrelated",
         "mixed_connectives",
@@ -4789,7 +4357,7 @@ fn a_delta_into_a_nested_nullable_tuple_is_reported() {
                 "    when modified(x) {\n",
                 "        let d: delta<tuple<i64, i64>> = (null, x)\n",
                 "        let o: delta<tuple<tuple<i64, i64>?, i64>> = (delta<tuple<i64, i64>?>(value: d), null)\n",
-                "        return delta<list<tuple<tuple<i64, i64>?, i64>>>(updated: [0: o])\n",
+                "        return delta<list<tuple<tuple<i64, i64>?, i64>>>(updated: {0: o})\n",
                 "    }\n",
                 "}\n",
                 "fn drive() -> tuple<tuple<i64, i64>?, i64> {\n",
@@ -4966,7 +4534,7 @@ fn a_temporal_form_not_written_yet_is_reported() {
                 "}\n",
                 "\n",
                 "test a_list {\n",
-                "    assert eval first(values: [[[1, 2]]]) == [1]\n",
+                "    assert eval first(values: [{{1, 2},}]) == [1]\n",
                 "}\n",
                 "\n",
                 "test a_scheduler {\n",
@@ -6397,10 +5965,10 @@ fn atomic_member_deltas_are_written() {
                 "const fn pages(change: delta<Pages>) -> bool => true\n",
                 "const fn plain(change: delta<list<list<i64>>>) -> bool => true\n",
                 "const fn made() -> delta<list<atomic<list<i64>?>>> =>\n",
-                "    delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>()], removed: [1])\n",
-                "const fn bare() -> delta<list<atomic<list<i64>?>>> => delta<list<atomic<list<i64>?>>>(updated: [0: [1, 2]])\n",
+                "    delta<list<atomic<list<i64>?>>>(updated: {0: delta<atomic<list<i64>?>>()}, removed: {1,})\n",
+                "const fn bare() -> delta<list<atomic<list<i64>?>>> => delta<list<atomic<list<i64>?>>>(updated: {0: [1, 2]})\n",
                 "const fn made_book() -> delta<dict<str, atomic<list<i64>>>> =>\n",
-                "    delta<dict<str, atomic<list<i64>>>>(updated: [\"a\": [1]])\n",
+                "    delta<dict<str, atomic<list<i64>>>>(updated: {\"a\": [1]})\n",
                 "test atomic_members {\n",
                 "    assert made() == made()\n",
                 "    assert bare() != made()\n",
@@ -6470,7 +6038,7 @@ fn abstract_fields_and_dictionary_entries_are_places() {
             "    return value.x\n",
             "}\n",
             "const fn entry() -> i64 {\n",
-            "    var values: dict<str, i64> = [\"k\": 4]\n",
+            "    var values: dict<str, i64> = {\"k\": 4}\n",
             "    values[\"new\"] = 8\n",
             "    bump(values[\"k\"])\n",
             "    set_with(values[\"k\"], {\n",
@@ -6656,7 +6224,7 @@ fn the_delta_of_a_recursive_struct_is_reported() {
 
 /// EXPR-9: a dictionary literal whose keys may be one at run time is
 /// written, and a key written twice holds the value written last. The
-/// program is the issue's (#942): `[key: 1, "a": 2]` written with a
+/// program is the issue's (#942): `{key: 1, "a": 2}` written with a
 /// parameter `key` that may be `"a"`, so both calls of it read 2.
 #[test]
 fn a_dictionary_literal_with_keys_that_may_be_one_is_written() {

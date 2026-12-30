@@ -1,14 +1,17 @@
 //! Process lifetime and log replay in the packed SDK gate (#3791).
 //! Only Linux runs the documentation examples after Core.
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
+#[cfg(target_os = "linux")]
 use std::thread::sleep;
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
 use rustix::process::{Pid, Signal, kill_process};
 
 fn script(path: &Path, body: &str) {
@@ -16,7 +19,11 @@ fn script(path: &Path, body: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str) -> Child {
+fn packed_tool() -> &'static Path {
+    hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool")
+}
+
+fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str, flags: &str) -> Child {
     // The gate checks the mock runner's results against the source inventory.
     let docs = root.join("spec/hgl_core/hgl");
     fs::create_dir_all(&docs).unwrap();
@@ -38,10 +45,11 @@ fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str) -> Child {
     script(&debug.join("hgl_build_tool"), core);
     script(&debug.join("hgl"), hgl);
 
-    let tool = hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool");
-    Command::new(tool)
+    Command::new(packed_tool())
         .current_dir(root)
         .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string())
+        .env("HGL_CPP_FLAGS", flags)
+        .env_remove("HGL_SDK_OBJECTS")
         .env_remove("HGL_AI_RETRY_PROGRAMS")
         .env_remove("HGL_AI_RETRY_PROGRAM_IDS")
         .env("FIXTURE", root)
@@ -64,17 +72,38 @@ fn wait(mut child: Child) -> Output {
 }
 
 #[test]
+fn custom_flags_disable_the_launcher_for_the_whole_gate() {
+    let tree = tempfile::tempdir().unwrap();
+    let check = r#"test "$HGL_TEST_ROOT" -ef "$FIXTURE"
+        test -z "${HGL_PACKED_CXX+x}" && test -z "${HGL_PACKED_OBJECTS+x}""#;
+    let child = gate(
+        tree.path(),
+        1,
+        check,
+        check,
+        r#"printf '%s\n' "$DOC_PASS" > "$6""#,
+        "-fsanitize=address",
+    );
+    let output = wait(child);
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn runs_groups_in_order_with_full_jobs_and_reports_timing() {
     let tree = tempfile::tempdir().unwrap();
     let child = gate(
         tree.path(),
         4,
         r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 4
+           test "$HGL_TEST_ROOT" -ef "$FIXTURE"
+           test -x "$HGL_PACKED_CXX"
+           test -d "$HGL_PACKED_OBJECTS"
            test "$1" = 4
            test "$2" = 4
            docs_work=$(cat "$FIXTURE/docs-work")
            test ! -d "$docs_work"
-           printf "runtime-build\nwarning\tworkspace/.ninja_log: missing\nunit\t0\t20\n" > "$HGL_PACKED_SDK_TIMING/fixture""#,
+           printf "runtime-build\nwarning\tworkspace/.ninja_log: missing\nunit\t0\t20\nhit\n" > "$HGL_PACKED_SDK_TIMING/fixture""#,
         r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 4
            echo "$TMPDIR" > "$FIXTURE/core-work""#,
         r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 4
@@ -82,6 +111,7 @@ fn runs_groups_in_order_with_full_jobs_and_reports_timing() {
            test ! -d "$core_work"
            echo "$TMPDIR" > "$FIXTURE/docs-work"
            printf '%s\n' "$DOC_PASS" > "$6""#,
+        "",
     );
     let output = wait(child);
     let log = String::from_utf8_lossy(&output.stdout);
@@ -98,9 +128,11 @@ fn runs_groups_in_order_with_full_jobs_and_reports_timing() {
         .find(|line| line.starts_with("Generated unit"))
         .unwrap();
     assert_eq!(unit.split_whitespace().nth(2), Some("1"));
+    assert!(log.contains("SDK units compiled: 0, restored: 1"));
     assert!(log.contains("Step total"));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn docs_wait_for_the_build_left_by_a_dead_core_leader() {
     let tree = tempfile::tempdir().unwrap();
@@ -124,6 +156,7 @@ fn docs_wait_for_the_build_left_by_a_dead_core_leader() {
                echo 'slot clear'
            fi
            printf '%s\n' "$DOC_PASS" > "$6""#,
+        "",
     );
     let output = wait(child);
     let log = String::from_utf8_lossy(&output.stdout);
@@ -132,6 +165,7 @@ fn docs_wait_for_the_build_left_by_a_dead_core_leader() {
     assert!(log.contains("executable m::example"), "{log}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
     let tree = tempfile::tempdir().unwrap();
@@ -144,6 +178,7 @@ fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
         "echo 'stale Core gap' >&2; exit 1",
         r#"printf '%s\n' "$DOC_FAIL" > "$6"
            exit 1"#,
+        "",
     );
     // Keep the SDK blocked on stdin and wait for it to publish its startup.
     let started = root.join("sdk-started");
@@ -160,4 +195,101 @@ fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
     assert!(log.contains("stale Core gap"), "{log}");
     assert!(log.contains("executable m::example"), "{log}");
     assert!(log.contains("broken example"), "{log}");
+}
+
+#[test]
+fn packed_compile_preserves_signal_status() {
+    let status = Command::new(packed_tool())
+        .args(["packed-compile", "--", "/bin/sh", "-c", "kill -TERM $$"])
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(143));
+}
+
+#[test]
+fn concurrent_programs_share_only_matching_generated_inputs() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("objects");
+    fs::create_dir(&store).unwrap();
+    let compiler = root.path().join("compiler");
+    let trace = root.path().join("trace");
+    script(
+        &compiler,
+        r#"
+        echo compile >> "$TRACE"
+        sleep 0.1
+        cp modules/type-row.h unit.o
+        echo 'unit.o: modules/mod-demo.cpp modules/mod-demo.h modules/type-row.h' > unit.d
+    "#,
+    );
+    let start = |program: &str, header: &str, pch: &str, timing: &str| {
+        let work = root.path().join(program);
+        let modules = work.join("modules");
+        fs::create_dir_all(&modules).unwrap();
+        fs::write(modules.join("mod-demo.cpp"), "#include \"mod-demo.h\"\n").unwrap();
+        fs::write(modules.join("mod-demo.h"), "#include \"type-row.h\"\n").unwrap();
+        fs::write(modules.join("type-row.h"), header).unwrap();
+        fs::write(work.join("base.h"), "").unwrap();
+        let suffix = if cfg!(target_os = "macos") {
+            "pch"
+        } else {
+            "gch"
+        };
+        fs::write(work.join(format!("base.h.{suffix}")), pch).unwrap();
+        Command::new(packed_tool())
+            .current_dir(work)
+            .env("TRACE", &trace)
+            .env("HGL_PACKED_OBJECTS", &store)
+            .env("HGL_PACKED_SDK_TIMING", timing)
+            .env_remove("HGL_CPP_FLAGS")
+            .args(["packed-compile", "--"])
+            .arg(&compiler)
+            .args([
+                "-include",
+                "base.h",
+                "-MD",
+                "-MF",
+                "unit.d",
+                "-c",
+                "modules/mod-demo.cpp",
+                "-o",
+                "unit.o",
+            ])
+            .spawn()
+            .unwrap()
+    };
+    let mut first = start("first", "int x;", "one", "");
+    let mut second = start("renamed", "int x;", "one", "");
+    assert!(first.wait().unwrap().success());
+    assert!(second.wait().unwrap().success());
+    let calls = || fs::read_to_string(&trace).unwrap().lines().count();
+    let hit = start("missing-timing", "int x;", "one", "missing")
+        .wait()
+        .unwrap();
+    assert!(hit.success());
+    assert_eq!(calls(), 1);
+    for file in ["unit.o", "unit.d"] {
+        assert_eq!(
+            fs::read(root.path().join("first").join(file)).unwrap(),
+            fs::read(root.path().join("renamed").join(file)).unwrap()
+        );
+    }
+    assert!(
+        start("changed", "long x;", "one", "")
+            .wait()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(calls(), 2);
+    assert_eq!(
+        fs::read(root.path().join("changed/unit.o")).unwrap(),
+        b"long x;"
+    );
+    assert!(
+        start("other-pch", "long x;", "two", "")
+            .wait()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(calls(), 3);
 }

@@ -3,7 +3,7 @@
 //! evaluated by the node. The target supplies the physical ports.
 
 use super::calls::{Order, default_operand};
-use super::reads::reader_chain;
+use super::reads::{null_test, reader_chain};
 use super::{
     Builder, Call, Input, Operand, Read, ReadKind, Run, Unwritten, Wired, anonymous_arguments,
     anonymous_signature, reader_inner, reader_operand,
@@ -14,8 +14,8 @@ use crate::reasons;
 use crate::selection::{Site, bind_expression};
 use crate::types::{fixed_list_size, may_hold_back, unwidened};
 use hgl_analyser::hir::{
-    Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, Local, LocalId, Stmt, Value,
-    ValueCategory,
+    Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, IfInference, Local, LocalId,
+    Stmt, Value, ValueCategory,
 };
 use hgl_analyser::{Detail, EndpointShapes, LocalKind, Program, Type};
 use hgl_diagnostics::Location;
@@ -98,14 +98,6 @@ impl Builder<'_, '_> {
         else {
             return Err(unknown());
         };
-        if let Form::Binary(operator @ (BinaryOperator::And | BinaryOperator::Or)) = form
-            && lifts_guarded_nullable_read(*operator, arguments, &mut HashSet::new())
-        {
-            return Err(Unwritten {
-                parameter: Some(operator.symbol().into()),
-                ..Unwritten::new(at, &reasons::LIFT_GUARD)
-            });
-        }
         let anonymous_declared;
         let anonymous_args;
         let (declared, arguments) = if let Callee::Anonymous(function) = callee {
@@ -479,69 +471,113 @@ fn form_on(form: &Expr, operand: Expr) -> Expr {
     }
 }
 
-/// EXPR-6 gives every connected operand its own dependency. If a
-/// nullable guard is the only thing separating an eager reader from a
-/// null (ERR-12), the target cannot use that dependency as a guard.
-fn lifts_guarded_nullable_read(
-    operator: BinaryOperator,
-    arguments: &[Argument],
-    guarded: &mut HashSet<LocalId>,
-) -> bool {
-    let test = match operator {
-        BinaryOperator::And => BinaryOperator::NotEqual,
-        BinaryOperator::Or => BinaryOperator::Equal,
-        _ => unreachable!("only short-circuit Boolean connectives can guard a read"),
-    };
-    for argument in arguments {
-        let operand = &argument.value;
-        // A grouped chain of the same operator must pass each of its guards
-        // before the surrounding chain reaches the next operand.
-        if let ExprKind::Call {
-            form: Form::Binary(grouped),
-            arguments,
-            lifted: true,
-            ..
-        } = &operand.kind
-            && *grouped == operator
-        {
-            if lifts_guarded_nullable_read(operator, arguments, guarded) {
-                return true;
-            }
-            continue;
-        }
-        if !guarded.is_empty() && reads_guarded_connection(operand, guarded) {
+/// EXPR-6, ERR-12: wire the continuation of a composed null guard as
+/// a branch (CTRL-2, CTRL-13). The other branch supplies the connective's
+/// short-circuit value.
+pub(super) fn guarded_logic(program: &Program, value: &Expr) -> Option<Expr> {
+    let (operator, _) = logic_arguments(program, value)?;
+    let mut operands = Vec::new();
+    logic_operands(program, value, operator, &mut operands);
+
+    let stop = operator == BinaryOperator::Or;
+    let mut guarded = HashSet::new();
+    if !operands.iter().any(|operand| {
+        if !guarded.is_empty() && reads_guarded_connection(operand, &guarded) {
             return true;
         }
-        if let Some((comparison, left, right)) = operand.kind.binary()
-            && comparison == test
+        if let Some((tested, equal)) = null_test(operand)
+            && equal == stop
         {
-            let binding = if matches!(left.kind, ExprKind::Literal(Value::Null)) {
-                nullable_connection_local(right)
-            } else if matches!(right.kind, ExprKind::Literal(Value::Null)) {
-                nullable_connection_local(left)
-            } else {
-                None
-            };
-            guarded.extend(binding);
+            guarded.extend(nullable_connection_local(tested));
         }
+        false
+    }) {
+        return None;
     }
-    false
+
+    let (last, prefix) = operands.split_last()?;
+    let mut continuation = (*last).clone();
+    for &condition in prefix.iter().rev() {
+        let category = if condition.is_connection() || continuation.is_connection() {
+            ValueCategory::Connection
+        } else {
+            ValueCategory::Value
+        };
+        let constant = Expr {
+            kind: ExprKind::Literal(Value::Bool(stop)),
+            ty: value.ty.clone(),
+            at: condition.at,
+            category: ValueCategory::Value,
+            widened: false,
+        };
+        let (then, otherwise) = if stop {
+            (constant, continuation)
+        } else {
+            (continuation, constant)
+        };
+        continuation = Expr {
+            kind: ExprKind::If {
+                condition: Box::new(condition.clone()),
+                then: Box::new(then),
+                otherwise: Some(Box::new(otherwise)),
+                inference: IfInference::Both,
+            },
+            ty: value.ty.clone(),
+            at: value.at,
+            category,
+            widened: false,
+        };
+    }
+    Some(continuation)
 }
 
-/// Follow eager inputs. A separately wired conditional or failure
-/// boundary can admit its own reads.
+/// Grouping with the same connective preserves the order and polarity
+/// of its guards. A configured link remains a call (EXPR-20).
+fn logic_operands<'a>(
+    program: &Program,
+    value: &'a Expr,
+    operator: BinaryOperator,
+    operands: &mut Vec<&'a Expr>,
+) {
+    if let Some((grouped, arguments)) = logic_arguments(program, value)
+        && grouped == operator
+    {
+        for argument in arguments {
+            logic_operands(program, &argument.value, operator, operands);
+        }
+    } else {
+        operands.push(value);
+    }
+}
+
+fn logic_arguments<'a>(
+    program: &Program,
+    value: &'a Expr,
+) -> Option<(BinaryOperator, &'a [Argument])> {
+    match &value.kind {
+        ExprKind::Call {
+            callee: Callee::Candidate { module, .. },
+            form: Form::Binary(operator @ (BinaryOperator::And | BinaryOperator::Or)),
+            arguments,
+            braced,
+            lifted: true,
+            ..
+        } if Some(*module) == program.core() && braced.is_empty() => Some((*operator, arguments)),
+        _ => None,
+    }
+}
+
+/// Follow eager inputs, including a conditional's selector. Its arms
+/// and failure boundaries can admit their own reads.
 fn reads_guarded_connection(value: &Expr, guarded: &HashSet<LocalId>) -> bool {
     match &value.kind {
         ExprKind::NullRead { value, .. } => {
             nullable_connection_local(value).is_some_and(|local| guarded.contains(&local))
         }
-        ExprKind::Call {
-            arguments,
-            lifted: true,
-            ..
-        } => arguments
+        ExprKind::Call { arguments, .. } => arguments
             .iter()
             .any(|argument| reads_guarded_connection(&argument.value, guarded)),
+        ExprKind::If { condition, .. } => reads_guarded_connection(condition, guarded),
         ExprKind::Block {
             statements,
             value: Some(tail),

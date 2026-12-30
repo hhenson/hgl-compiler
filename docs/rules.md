@@ -127,7 +127,7 @@ for tests and [RUN-1](rules/program-execution.md) for applications.
 | `dispatch_decl` in a module or test (GEN-39a) | parser | done |
 | `mesh_decl` in a module or test (MESH-1) | parser | done |
 | `as` at comparison precedence (EXPR-34, #3868) | parser | done |
-| `key_argument`, `key_holder`, nested key types and dotted key parts (TYPE-25, #3884) | parser | planned |
+| `key_argument`, `key_holder`, nested key types and dotted key parts (TYPE-25, #3884) | parser | done |
 | All others | parser | partial |
 
 The parser reads `value_type` and its variants as `type`. Which types are
@@ -240,7 +240,7 @@ unsupported case blocks only the pieces that depend on it.
 
 | Rule | Remaining work |
 | --- | --- |
-| CTRL-7, CTRL-12, CTRL-15, CTRL-2 | Unroll graph loops over fields and fixed structure, and move dynamic child startup to core mapping. The dictionary conformance case stays passing. [#373](https://github.com/hhenson/hgl-compiler/issues/373), [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
+| CTRL-7, CTRL-12, CTRL-15, CTRL-2 | Unroll graph statements over fields and fixed structure (the analyser expands struct list comprehensions), and move dynamic child startup to core mapping. The dictionary conformance case stays passing. [#373](https://github.com/hhenson/hgl-compiler/issues/373), [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
 | IDX-4 | Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283), once Core declares one. |
 | FN-17, GEN-17, FN-8 | Parameter reflection and packs declared for a function, including `pack.name`. [#366](https://github.com/hhenson/hgl-compiler/issues/366) |
 | FN-18 | Configuration with a pack declared for a function and compatibility with function types. [#366](https://github.com/hhenson/hgl-compiler/issues/366) |

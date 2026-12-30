@@ -15,10 +15,11 @@ workspace = true
 nightly = []
 
 [dependencies]
-hgl_test_paths.workspace = true
+blake3.workspace = true
 hgl_driver.workspace = true
 hgl_release_notes = { path = "../hgl_release_notes" }
 hgl_runner.workspace = true
+hgl_test_paths.workspace = true
 clap.workspace = true
 regex.workspace = true
 serde.workspace = true

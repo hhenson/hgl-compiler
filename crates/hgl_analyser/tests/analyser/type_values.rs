@@ -123,6 +123,7 @@ fn graph(value: i64) -> bool => type(value) == type(1)
 #[test]
 fn type_equality_and_keys_use_one_identity() {
     let named = |name: &str, module| Type::Named {
+        widths: None,
         name: name.to_string(),
         module,
         declaration: 0,
@@ -161,8 +162,8 @@ fn nullable_atomic_type_descriptors_share_one_identity() {
         let source = format!(
             "module m\n\
              fn repeated(b: {other}, a: atomic<i64?>?) -> i64 {{\n\
-                 let members: set<Type> = [type(a), type(b)]\n\
-                 let descriptor_map: dict<Type, i64> = [type(a): 1, type(b): 2]\n\
+                 let members: set<Type> = {{type(a), type(b)}}\n\
+                 let descriptor_map: dict<Type, i64> = {{type(a): 1, type(b): 2}}\n\
                  return 0\n\
              }}\n"
         );
@@ -933,7 +934,7 @@ test nested_and_constructor {
         "m.hgl",
         "module m\nstruct Plain { value: i64 }\n\
          const fn good() { let whole = delta<Plain>(value: 1)\n\
-         let added = delta<set<str>>(added: [\"a\"]) }\n",
+         let added = delta<set<str>>(added: {\"a\",}) }\n",
     )]);
     assert_eq!(
         ordinary.summary(),
@@ -985,6 +986,7 @@ fn cached_storage_keeps_generic_only_type_fields() {
     assert_eq!(checked.summary(), Vec::<String>::new());
     let module = checked.program.module_index("m").unwrap();
     let named = |name: &str, arguments| Type::Named {
+        widths: None,
         name: name.to_string(),
         module,
         declaration: checked.program.modules[module]
@@ -1435,7 +1437,7 @@ fn an_instance_type_query_keeps_selected_operand_diagnostics() {
         r#"module m
 operator items<T, C>(value: T) -> C
 impl const fn items<T>(value: T) -> list<i64, 2> => [1, 2]
-impl const fn items(value: bool) -> set<i64> => [3]
+impl const fn items(value: bool) -> set<i64> => {3,}
 const fn kind<T>(value: T) -> Type => type(items(value)[0])
 const fn concrete() -> Type => kind(true)
 "#,
@@ -1574,7 +1576,7 @@ fn omitted_type_query_defaults_keep_selected_operand_errors() {
         r#"module m
 operator items<T, R>(value: T) -> R
 impl const fn items<T>(value: T) -> list<i64> => [1]
-impl const fn items(value: list<str>) -> set<i64> => [2]
+impl const fn items(value: list<str>) -> set<i64> => {2,}
 const fn make<T>() -> list<T> => []
 const fn original<T>(value: T, tag: Type = type(items(make<T>())[0])) -> Type => tag
 const fn concrete() -> Type => original("one")
@@ -1755,6 +1757,7 @@ struct Tagged<const tag: i64, ...Ts{1}> { value: Ts[ZERO]
     );
     let module = checked.program.module_index("m").unwrap();
     let named = |name: &str, arguments| Type::Named {
+        widths: None,
         name: name.to_string(),
         module,
         declaration: checked.program.modules[module]
@@ -1931,6 +1934,7 @@ fn indexed_storage_reports_a_bound_instead_of_silently_dropping_a_dependency() {
     );
     let module = checked.program.module_index("m").unwrap();
     let ty = Type::Named {
+        widths: None,
         name: "Grow".to_string(),
         module,
         declaration: checked.program.modules[module]

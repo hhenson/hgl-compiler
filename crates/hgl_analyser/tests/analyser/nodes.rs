@@ -693,7 +693,7 @@ fn a_capability_is_used_and_not_retained() {
         // `state`, and what is published.
         "        let pair = (scheduler, value)\n",
         "        let listed = [clock]\n",
-        "        let keyed: dict<str, i64> = [\"at\": (clock)]\n",
+        "        let keyed: dict<str, i64> = {\"at\": (clock)}\n",
         "        let entry = Kept(value: logger)\n",
         "        held = clock\n",
         "        out = scheduler\n",
@@ -1275,6 +1275,73 @@ fn a_wake_asked_for_in_a_handler_an_input_runs_keeps_a_node_awake() {
     assert!(warned("", "when { schedule(scheduler, 1s) }"));
 }
 
+/// GEN-19b, TIME-9: the instance resolves the field position, but the
+/// declaration already knows that the read names an input child.
+#[test]
+fn a_generic_field_name_selects_an_input_endpoint() {
+    let checked = module(
+        "struct Quote {\n    bid: i64\n    ask: i64\n}\n\
+         fn count<S>(quote: S) -> i64 requires S in struct {\n\
+             when valid(quote) {\n\
+                 var n = 0\n\
+                 for name in quote {\n\
+                     if valid(getattr_(quote, name)) { n += 1 }\n\
+                 }\n\
+                 return n\n\
+             }\n\
+         }\n\
+         fn counted(q: Quote) -> i64 => count(q)\n",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// CTRL-12, EXPR-17, TIME-1: neither form reads the payload of a
+/// constant-index child just to obtain names from its generic layout.
+#[test]
+fn a_generic_child_needs_no_guard_to_name_its_fields() {
+    let checked = module(
+        "struct Quote { bid: i64 }\n\
+         fn count<S>(rows: list<S, 2>, tick: i64) -> i64 requires S in struct {\n\
+             when valid(tick) {\n\
+                 var n = 0\n\
+                 for name in rows[0] {\n\
+                     if valid(getattr_(rows[0], name)) { n += 1 }\n\
+                 }\n\
+                 return n\n\
+             }\n\
+         }\n\
+         fn names<S>(rows: list<S, 2>, tick: i64) -> list<str> requires S in struct {\n\
+             when valid(tick) { return [for name in rows[0]: name] }\n\
+         }\n\
+         fn counted(rows: list<Quote, 2>, tick: i64) -> i64 => count(rows, tick)\n\
+         fn labels(rows: list<Quote, 2>, tick: i64) -> list<str> => names(rows, tick)\n",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// EXPR-17, TIME-1: naming the fields reads no payload. Binding the
+/// values reads the whole input and needs all_valid.
+#[test]
+fn field_comprehensions_in_hooks_use_the_statement_guards() {
+    let read = |guard: &str, ty: &str, entry: &str| {
+        module(&format!(
+            "struct Quote {{\n    bid: i64\n    ask: i64\n}}\n\
+             fn fields(quote: Quote, tick: i64) -> list<{ty}, 2> {{\n\
+                 when {guard} {{ return [for {entry}] }}\n\
+             }}\n"
+        ))
+        .summary()
+    };
+    assert!(read("valid(tick)", "str", "name in quote: name").is_empty());
+    let values = "name, value in quote: value";
+    assert!(read("all_valid(quote)", "i64", values).is_empty());
+    let errors = read("valid(quote)", "i64", values);
+    assert!(
+        matches!(errors.as_slice(), [error] if error.contains("payload.unguarded")),
+        "{errors:?}"
+    );
+}
+
 /// TIME-3: default admission appends each temporal input once and
 /// keeps the explicitly required output.
 #[test]
@@ -1356,4 +1423,24 @@ fn quote(q: Quote) -> Quote => entire(q)
     let finding = &checked.findings[0];
     assert_eq!(finding.code, "phase/payload.unguarded");
     assert!(finding.at.starts_with("m.hgl:9:"), "{}", checked.report);
+}
+
+/// CTRL-12, EXPR-17, TIME-1: binding the value reads the entire
+/// generic child even when the entry uses only its name.
+#[test]
+fn a_second_field_binding_requires_the_whole_generic_child() {
+    let read = |guard: &str| {
+        module(&format!(
+            "fn names<S>(rows: list<S, 2>) -> list<str> requires S in struct {{\n\
+                 when {guard} {{ return [for name, value in rows[0]: name] }}\n\
+             }}\n"
+        ))
+        .summary()
+    };
+    let errors = read("valid(rows[0])");
+    assert!(
+        matches!(errors.as_slice(), [error] if error.contains("payload.unguarded")),
+        "{errors:?}"
+    );
+    assert_eq!(read("all_valid(rows[0])"), NONE);
 }

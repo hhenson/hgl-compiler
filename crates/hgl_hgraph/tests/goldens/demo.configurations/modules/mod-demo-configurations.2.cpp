@@ -72,6 +72,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::In<"of", ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Float>>>> of_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
+        if (!((::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl)) || (::hglrt::fn_is_active(of_hgl) && ::hglrt::ticked(of_hgl)))) return;
         // when, line 270 (TIME-3)
         if (::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child<0>(of_hgl))) && ::hglrt::fn_valid(::hglrt::child<1>(of_hgl)))
         {
@@ -114,7 +115,7 @@ struct impl_
     static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::In<"of", ::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>> of_hgl, [[maybe_unused]] ::hgraph::In<"hgl.designation.input.1", ::hgraph::REF<::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_observer_1_, [[maybe_unused]] ::hgraph::In<"hgl.designation.count.1", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_count_1_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
         [[maybe_unused]] const bool input_held_1_ = ((input_count_1_.valid() ? static_cast<::hgraph::Int>(input_count_1_.value()) : ::hgraph::Int{0}) - (input_observer_1_.modified() ? 1 : 0)) > 0;
-        if ((input_observer_1_.modified()) && !((::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl)) || (::hglrt::fn_is_active(of_hgl) && ::hglrt::fn_modified(of_hgl, input_observer_1_, input_held_1_)))) return;
+        if (!((::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl)) || (::hglrt::fn_is_active(of_hgl) && ::hglrt::fn_modified(of_hgl, input_observer_1_, input_held_1_)))) return;
         // when, line 279 (TIME-3)
         if (::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child(of_hgl, 0, ::std::source_location::current()))) && ::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child(of_hgl, 1, ::std::source_location::current()))))
         {
@@ -945,11 +946,12 @@ struct impl_
 
         static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> wire_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> key_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, [[maybe_unused]] const ::hglrt::set<::hgraph::Int>& members_hgl)
         {
-            ::std::vector<::hgraph::SwitchBranchGraph> branches_;
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hgraph::compile_subgraph<branch_00_>(wiring_, ::hglrt::configured<::hglrt::set<::hgraph::Int>>{members_hgl})});
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, ::hglrt::configured<::hglrt::set<::hgraph::Int>>{members_hgl})});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{key_hgl.erased()};
-            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hglrt::if_<::hgraph::TS<::hgraph::Int>>(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto shaped_ = ::hglrt::branch_inputs(inputs_);
+            ::std::vector<::hgraph::SwitchBranchGraph> branches_;
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hglrt::compile_branch<branch_00_>(wiring_, shaped_.shapes, ::hglrt::configured<::hglrt::set<::hgraph::Int>>{members_hgl})});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hglrt::compile_branch<branch_01_>(wiring_, shaped_.shapes, ::hglrt::configured<::hglrt::set<::hgraph::Int>>{members_hgl})});
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hglrt::if_<::hgraph::TS<::hgraph::Int>>(wiring_, key_.erased(), shaped_.sources, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
             return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };

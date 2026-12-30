@@ -10,6 +10,7 @@ use easy_ext::ext;
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
+use super::collection_constants::KeyPool;
 use super::fit::{nullable, placed};
 use super::list_extent::ListConstant;
 use crate::hir::{Argument, Expr, ExprKind, Value};
@@ -102,6 +103,7 @@ impl Program {
             Type::Named {
                 module,
                 declaration,
+                widths,
                 arguments,
                 kind: NamedKind::Struct,
                 ..
@@ -114,7 +116,7 @@ impl Program {
                 // arguments in place, as a field read has it.
                 let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
                 let types = self
-                    .specialized_members(read, arguments)
+                    .specialized_members(read, arguments, widths.as_deref())
                     .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]);
                 let mut properties: Vec<_> = read
                     .members
@@ -232,6 +234,8 @@ impl<'a> Typer<'a> {
         &self,
         written: &[(usize, Written<'w>, Type)],
         position: usize,
+        arguments: &[Argument],
+        pool: &mut KeyPool,
     ) -> Vec<(Written<'w>, ConstantValue)> {
         let mut entries = Vec::new();
         for (_, value, ty) in written.iter().filter(|(at, _, _)| *at == position) {
@@ -247,7 +251,8 @@ impl<'a> Typer<'a> {
             ) {
                 continue;
             }
-            for entry in value.entries() {
+            let property = arguments.iter().find(|arg| arg.parameter == Some(position));
+            for (index, entry) in value.entries().enumerate() {
                 // `key: value`: the key is the first child.
                 let entry = if entry.pair() {
                     let Some(key) = entry.entries().next() else {
@@ -257,7 +262,12 @@ impl<'a> Typer<'a> {
                 } else {
                     entry
                 };
-                if let Ok(constant) = self.read_value(entry, Some(element)) {
+                let expr = property.and_then(|arg| match &arg.value.kind {
+                    ExprKind::Sequence(items) => items.get(index),
+                    ExprKind::Pairs(items) => items.get(index).map(|(key, _)| key),
+                    _ => None,
+                });
+                if let Some((_, constant)) = self.constant_key(entry, element, expr, pool) {
                     entries.push((entry, constant));
                 }
             }
@@ -327,9 +337,10 @@ impl<'a> Typer<'a> {
         // holds positions.
         let mut outside = Vec::new();
         for position in [0, 1] {
-            for (entry, value) in self.delta_entries(written, position) {
+            for (entry, value) in
+                self.delta_entries(written, position, &[], &mut KeyPool::default())
+            {
                 let at = entry.at();
-                note_symbolic(&value, at);
                 constants.push((entry, value.clone()));
                 let ConstantValue::Int(value) = value else {
                     continue;
@@ -412,7 +423,7 @@ impl<'a> Typer<'a> {
     /// Leaves a check of the delta at `node`, for what is written at `at`, to
     /// each instance of the declaration, which reads this body again with the
     /// arguments of its parameters in place (GEN-7).
-    fn leave_to_instances(&self, node: Written<'_>, at: Location) {
+    pub(super) fn leave_to_instances(&self, node: Written<'_>, at: Location) {
         self.env.program.defer_to_instances(
             self.env.declaration.typing_owner(),
             (node.owner, node.used),
@@ -428,7 +439,13 @@ impl<'a> Typer<'a> {
     /// second. What is compared is each entry written as a literal; one
     /// that is not is known only as the graph runs, which "makes no
     /// check". The later of the two entries is reported.
-    pub(super) fn delta_overlap(&mut self, ty: &Type, written: &[(usize, Written<'_>, Type)]) {
+    pub(super) fn delta_overlap(
+        &mut self,
+        node: Written<'_>,
+        ty: &Type,
+        written: &[(usize, Written<'_>, Type)],
+        arguments: &[Argument],
+    ) {
         let Type::Delta(of) = ty else {
             return;
         };
@@ -440,8 +457,18 @@ impl<'a> Typer<'a> {
         // collection does when the graph runs: `-1`, an enum's member
         // however it is written, a module's constant, `60s` and `1m`
         // alike.
-        let removed = self.delta_entries(written, 1);
-        let changed = self.delta_entries(written, 0);
+        let mut pool = KeyPool::default();
+        let removed = self.delta_entries(written, 1, arguments, &mut pool);
+        let changed = self.delta_entries(written, 0, arguments, &mut pool);
+        let own = self.value_parameters();
+        if let Some((entry, _)) = changed
+            .iter()
+            .chain(&removed)
+            .find(|(_, value)| value.names_one_of(&own))
+        {
+            // GEN-7l: the instance checks overlap and any list index bounds.
+            self.leave_to_instances(node, entry.at());
+        }
         for (changed, value) in changed {
             let clash = removed
                 .iter()
@@ -492,7 +519,7 @@ impl Typer<'_> {
         };
         let own = self.value_parameters();
         let mut symbolic = None;
-        for (entry, name) in self.delta_entries(written, removed) {
+        for (entry, name) in self.delta_entries(written, removed, &[], &mut KeyPool::default()) {
             let gone = entry.at();
             let ConstantValue::Str(name) = name else {
                 if name.names_one_of(&own) {
@@ -546,7 +573,7 @@ impl Typer<'_> {
         let Type::Tuple(positions) = &**of else {
             return;
         };
-        let removed = self.delta_entries(written, 1);
+        let removed = self.delta_entries(written, 1, &[], &mut KeyPool::default());
         let packed = positions.iter().any(|position| {
             matches!(position, Type::Expansion { .. }) || self.is_pack_marker(position)
         });

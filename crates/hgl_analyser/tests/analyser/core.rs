@@ -1120,7 +1120,7 @@ fn formatting_checks_module_helper_arguments_and_immutable_locals() {
     }
 }
 
-/// FMT-3/4/9: late module patterns use the original source phase and
+/// FMT-3/4/5/9: late module patterns use the original source phase and
 /// diagnostics, rather than treating an entire test as graph code.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
@@ -1154,6 +1154,16 @@ fn formatting_checks_late_module_patterns_in_their_original_context() {
             "{pattern}: {}",
             checked.report
         );
+        if rule == "FMT-5, GEN-16" {
+            assert!(
+                checked.report.contains(
+                    "requirement cycle: `convert<T>(value: T?) -> str` requires `convert(NoText)`, \
+                     the candidate being tested; it is left out"
+                ),
+                "{}",
+                checked.report
+            );
+        }
     }
 }
 
@@ -1851,6 +1861,16 @@ fn a_value_function_selects_among_the_value_candidates() {
         "{}",
         checked.report,
     );
+}
+
+/// GEN-7b, RED-3: a sized reduction can omit its initial value when the
+/// generic body states the candidate's nonempty size requirement (#778).
+#[test]
+fn a_generic_reduction_can_use_its_stated_nonempty_size() {
+    let checked = with_core(
+        "fn total<const N: i64>(items: list<i64, N>) -> i64 requires N != 0 => reduce(add_, items)\n",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
 }
 
 /// FMT-3, EXPR-10: the configured addition returns the right operand.

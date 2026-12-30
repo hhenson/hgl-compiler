@@ -18,16 +18,18 @@ use std::collections::HashMap;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::FileId;
 
+use crate::TestCandidateScope;
 use crate::body::terms::{Head, Hook, NameKey, Predicate, Primitive};
 use crate::body::walk::{extras, own, references, written};
 use crate::body::{BodyStore, OriginId, OwnerBody, Slot, Term, TokenSite, Use, WrittenForm};
-use crate::constant::{Constants, Fault, Scope};
+use crate::constant::{Constants, Fault, Refused, Scope};
 use crate::declared::names_parameter;
 use crate::program::{Binding, DeclarationKind, LocalKind, Phase, Program, Role};
 use crate::types::{Detail, GenericKind, NamedKind, Pack, Type};
 use crate::{codes, error};
 
 mod native;
+pub(crate) use native::Relation;
 
 /// RUN-3: the `run.position` report itself, at the word of a `run`
 /// (`run` true) or an `eval`, shared by signature checks and body typing.
@@ -59,11 +61,12 @@ pub(crate) fn check_shapes(program: &Program, diagnostics: &mut Diagnostics, tes
 pub(crate) fn check_parameters(
     program: &Program,
     store: &BodyStore,
+    read_relation: native::ReadRelation,
     diagnostics: &mut Diagnostics,
 ) {
     var_parameters(program, store, diagnostics);
     ref_marks(program, store, diagnostics);
-    native::check(program, store, diagnostics);
+    native::check(program, store, read_relation, diagnostics);
 }
 
 /// The parameters a callable writes, as `read` reads them: its
@@ -500,6 +503,11 @@ fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Dia
                 continue;
             }
             let file = module.files[declaration.file].file;
+            constants.see(TestCandidateScope::of(
+                program,
+                module,
+                declaration.test_only,
+            ));
             let scope = Scope {
                 program,
                 file,
@@ -553,6 +561,11 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             };
             let body = store.owner(owner);
             let file = module.files[declaration.file].file;
+            constants.see(TestCandidateScope::of(
+                program,
+                module,
+                declaration.test_only,
+            ));
             let scope = Scope {
                 program,
                 file,
@@ -679,6 +692,24 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     continue;
                 }
                 check(default, ty, &place, diagnostics);
+                // LEX-12: one computed from a zoned datetime with no offset
+                // is no compile-time constant whatever a call gives. GEN-2d,
+                // item 7: one that reads a parameter is judged at the call.
+                let unknown = match crate::constant::typed((owner, default), Some(ty), &scope) {
+                    Ok(read) => crate::constant::fit(read, Some(ty), program)
+                        .is_ok_and(|value| !crate::constant::worked_out(&value)),
+                    Err(fault) => fault == Fault::NotConstant,
+                };
+                let reads_parameter =
+                    crate::constant_terms::names_generic_parameter(program, (owner, default));
+                if unknown
+                    && !reads_parameter
+                    && constants.reads_left_out(program, (owner, default))
+                {
+                    let why = Refused::NoConstant(crate::constant::LEFT_OUT);
+                    let at = Location::new(file, span(default));
+                    diagnostics.emit(why.report(at, &format!("`{}`", generic.name)));
+                }
             }
             // The requirement: the clause's condition, without what the
             // parser could not place after it.
@@ -1014,8 +1045,9 @@ fn configuration_shapes(program: &Program, diagnostics: &mut Diagnostics) {
                 if !parameter.configuration || parameter.unwritten() {
                     continue;
                 }
-                let (at, message) = match place {
+                let (code, at, message) = match place {
                     None => (
+                        codes::IMPL_CONFIGURATION,
                         candidate.at,
                         format!(
                             "this candidate must declare `{}` in its configuration",
@@ -1028,6 +1060,7 @@ fn configuration_shapes(program: &Program, diagnostics: &mut Diagnostics) {
                             && !signature.parameters[index].constant =>
                     {
                         (
+                            codes::IMPL_PARAMETER,
                             signature.parameters[index].at,
                             format!(
                                 "this candidate must declare configuration parameter `{}` as `const`",
@@ -1038,14 +1071,8 @@ fn configuration_shapes(program: &Program, diagnostics: &mut Diagnostics) {
                     Some(_) => continue,
                 };
                 diagnostics.emit(
-                    crate::error(
-                        Category::Operator,
-                        codes::IMPL_CONFIGURATION,
-                        at,
-                        message,
-                        "GEN-6",
-                    )
-                    .with_related(parameter.at, "the operator's configuration parameter"),
+                    crate::error(Category::Operator, code, at, message, "GEN-6")
+                        .with_related(parameter.at, "the operator's configuration parameter"),
                 );
             }
         }

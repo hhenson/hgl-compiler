@@ -8,6 +8,7 @@
 // Declared here, not in `emit.rs`, which is at its length limit.
 mod buffer_pools;
 mod bytes_in_blocks;
+mod date_parts;
 
 use hgl_diagnostics::Diagnostics;
 use hgl_hgraph::provider::{
@@ -1334,7 +1335,7 @@ fn a_call_with_no_provider_says_why() {
          native const fn trim(value: str) -> str\n\
          native const fn flags(value: set<i64>) -> i64\n\
          test calls { assert trim(\"a\") == \"a\" }\n\
-         test other { assert flags([1]) == 1 }\n";
+         test other { assert flags({1,}) == 1 }\n";
     for (given, wanted) in [
         (
             true,
@@ -1814,6 +1815,124 @@ eval present(values: [1])
     }
 }
 
+/// TST-2, TYPE-14, NATIVE-7: a generic leaf is registered even when
+/// the parent field is null. Its native dependency follows that registration.
+#[test]
+fn a_generic_leaf_registration_keeps_its_view_and_provider() {
+    for (test_only, inherited) in [(true, false), (false, false), (false, true)] {
+        let leaf = if inherited {
+            "struct Round<T> : Shape<T> { extra: i64 }"
+        } else {
+            "struct Round<T> : Shape<T> { stream: Held }"
+        };
+        let declaration = if test_only {
+            format!("test {{\n    {leaf}\n}}")
+        } else {
+            leaf.to_string()
+        };
+        let leaf_import = if inherited { "" } else { "use held::{Held}\n" };
+        let cases = format!("module cases\nuse base::{{Shape}}\n{leaf_import}{declaration}\n");
+        let argument = if inherited { "Held" } else { "i64" };
+        let held_import = if inherited { "use held::{Held}\n" } else { "" };
+        let local_test_type = if test_only {
+            "test { struct Spare { item: Shape<i64>? = null } }\n"
+        } else {
+            ""
+        };
+        let consumer = format!(
+            "module consumer\nuse base::{{Shape}}\n{held_import}\
+             export struct Probe {{ item: Shape<{argument}>? = null }}\n{local_test_type}"
+        );
+        let (sources, program, mut diagnostics) = analysed(&[
+            (
+                "base.hgl",
+                "module base\nexport abstract struct Shape<T> { id: T }\n",
+            ),
+            (
+                "wires.hgl",
+                "module wires\nexport native type Wire { number: i64 }\n",
+            ),
+            (
+                "held.hgl",
+                "module held\nuse wires::{Wire}\nexport struct Held { wire: Wire }\n",
+            ),
+            ("cases.hgl", &cases),
+            ("consumer.hgl", &consumer),
+            (
+                "suite.hgl",
+                r#"module suite
+use consumer::{Probe}
+test check_shape { assert Probe().item == null }
+"#,
+            ),
+            (
+                "main.hgl",
+                r#"application live
+use consumer::{Probe}
+fn present(const probe: Probe) -> bool { yield 1s: probe.item == null }
+eval present(probe: Probe())
+"#,
+            ),
+        ]);
+        let lowered = hgl_lower::lower(
+            &program,
+            hgl_hgraph::CALLABLE_LIMITS,
+            hgl_hgraph::RETURNING_PASSES,
+            &mut diagnostics,
+        );
+        let output = hgl_hgraph::transpile_project(
+            &lowered,
+            &|_, _| None,
+            kept(),
+            hgl_hgraph::Entries::All,
+            false,
+            &|at| matches!(sources.file(at.file).name(), "wires.hgl" | "held.hgl"),
+            &mut diagnostics,
+        );
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        assert!(output.applications[0].blocked.is_none());
+        let registration = if inherited {
+            "Round_hgl<::hgl::held_hgl::m_::Held_hgl>>::value_meta()"
+        } else {
+            "Round_hgl<::hgraph::Int>>::value_meta()"
+        };
+        let file = |path: &str| {
+            &output
+                .files
+                .iter()
+                .find(|file| file.path == path)
+                .unwrap_or_else(|| panic!("missing {path}"))
+                .text
+        };
+        let production = file("modules/mod-consumer.h");
+        assert_eq!(
+            production.contains(registration),
+            !test_only,
+            "{production}"
+        );
+        assert_eq!(
+            production.contains("type-cases.h"),
+            !test_only,
+            "{production}"
+        );
+        assert!(
+            !output
+                .files
+                .iter()
+                .any(|file| file.path == "modules/test-leaves-consumer.h")
+        );
+        assert_eq!(output.providers[0].provider.module, "wires");
+        assert_eq!(output.executables[0].providers, [0]);
+        if test_only {
+            assert!(output.applications[0].providers.is_empty());
+            assert!(file("modules/test-mod-suite.cpp").contains("test-leaves-suite.h"));
+            assert!(file("modules/test-leaves-suite.h").contains(registration));
+        } else {
+            assert_eq!(output.applications[0].providers, [0]);
+        }
+    }
+}
+
 /// NATIVE-6, TYPE-9: a native type is a scalar of a struct's bundle, alone and
 /// nullable, so a struct that holds one is written as connections, whole,
 /// nullable and generic.
@@ -2020,11 +2139,11 @@ fn a_property_that_is_a_key_is_held_before_the_value() {
          native type Wire { side: Side }\n\
          const fn bump(var n: i64, by: i64) { n += by }\n\
          const fn given(w: Wire, z: i64) {\n\
-         var d: dict<Side, i64> = []\n bump(d[w.side], 1 // z)\n}\n\
+         var d: dict<Side, i64> = {:}\n bump(d[w.side], 1 // z)\n}\n\
          const fn assigned(w: Wire, z: i64) {\n\
-         var d: dict<Side, i64> = []\n d[w.side] = 1 // z\n}\n\
+         var d: dict<Side, i64> = {:}\n d[w.side] = 1 // z\n}\n\
          const fn compound(w: Wire, z: i64) {\n\
-         var d: dict<Side, i64> = []\n d[w.side] += 1 // z\n}\n",
+         var d: dict<Side, i64> = {:}\n d[w.side] += 1 // z\n}\n",
     );
     for name in ["given", "assigned", "compound"] {
         let start = text.find(&format!("\n// {name}("));

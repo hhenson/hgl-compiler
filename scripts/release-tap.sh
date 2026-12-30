@@ -24,22 +24,23 @@ tap_gh() { GH_TOKEN=$TAP_APP_TOKEN gh "$@"; }
 
 # --- Formula text ------------------------------------------------------------
 
-# Matches an archive URL line of a formula: indent, name, `-debug`, platform.
-url_line='^([[:space:]]*)url "https://github\.com/[^/"]+/[^/"]+/releases/download/[^/"]+/(hgl(-debug)?)-[0-9][0-9.]*-([a-z0-9_]+-[a-z0-9_]+)\.tar\.gz"$'
+# Matches an archive URL line: indent, release tag, name, `-debug`, platform.
+url_line='^([[:space:]]*)url "https://github\.com/[^/"]+/[^/"]+/releases/download/([^/"]+)/(hgl(-debug)?)-[0-9][0-9.]*-([a-z0-9_]+-[a-z0-9_]+)\.tar\.gz"$'
 sha_line='^([[:space:]]*)sha256 "[0-9a-f]{64}"$'
 
 # render IN OUT: the formula IN moved to $VERSION. Each archive URL names the
 # release's archive, each source sha256 is its digest from `digest_of`, and
-# the previous release's bottle stanza is gone. Rendering a rendered formula
-# changes nothing.
+# the previous release's bottle stanza is gone. A new version resets the
+# formula revision. Rendering a rendered formula changes nothing.
 render() {
-  local in=$1 out=$2 line pending='' asset digest urls=0
+  local in=$1 out=$2 line pending='' asset digest urls=0 moved=false
   strip_bottle "$in" "$out.stripped"
   : > "$out"
   while IFS= read -r line; do
     if [[ $line =~ $url_line ]]; then
       [[ -z $pending ]] || fail "$in: a url line has no sha256 line."
-      asset="${BASH_REMATCH[2]}-$VERSION-${BASH_REMATCH[4]}.tar.gz"
+      [[ ${BASH_REMATCH[2]} == "$VERSION" ]] || moved=true
+      asset="${BASH_REMATCH[3]}-$VERSION-${BASH_REMATCH[5]}.tar.gz"
       printf '%surl "https://github.com/%s/releases/download/%s/%s"\n' \
         "${BASH_REMATCH[1]}" "$GITHUB_REPOSITORY" "$VERSION" "$asset" >> "$out"
       pending=$asset
@@ -53,6 +54,10 @@ render() {
       printf '%s\n' "$line" >> "$out"
     fi
   done < "$out.stripped"
+  if $moved; then
+    awk '!/^  revision[[:space:]]+[0-9]+([[:space:]]*(#.*)?)$/' "$out" > "$out.stripped"
+    mv "$out.stripped" "$out"
+  fi
   rm -f "$out.stripped"
   [[ -z $pending && $urls -gt 0 ]] || fail "$in: expected each url line to have a sha256 line, and at least one."
   # No other release's archive survives.
@@ -186,7 +191,7 @@ open_pr() {
       printf 'state=merged\nnumber=\nhead=%s\n' "$main" >> "$GITHUB_OUTPUT"
       return
     fi
-    head=$(commit_formulas "$main")
+    head=$(commit_formulas "$main") || exit 1
     local body="\`Formula/hgl.rb\` and \`Formula/hgl-debug.rb\` for [hgl $VERSION]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$VERSION), rendered from the published archives' digests in [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). The release's bottle stanza follows from the bottle run in that run. Merge when both are reviewed."
     number=$(tap_gh api -X POST "$tap/pulls" -f title="hgl $VERSION" -f head="$branch" -f base=main \
       -f body="$body" --jq .number)
@@ -206,7 +211,7 @@ open_pr() {
     state=merged
   fi
   for ref in $refs; do
-    result=$(check_found "$ref")
+    result=$(check_found "$ref") || exit 1
     echo "Tap pull request #$number at $ref is valid ($result)."
   done
   printf 'state=%s\nnumber=%s\nhead=%s\n' "$state" "$number" "$head" >> "$GITHUB_OUTPUT"
@@ -229,9 +234,11 @@ commit_formulas() {
   [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail 'Unexpected tap commit.'
   # A branch left by an earlier run that opened no pull request is replaced.
   if tap_gh api "$tap/git/ref/heads/$branch" >/dev/null 2>&1; then
-    tap_gh api -X PATCH "$tap/git/refs/heads/$branch" -f sha="$commit" -F force=true >/dev/null
+    tap_gh api -X PATCH "$tap/git/refs/heads/$branch" -f sha="$commit" -F force=true >/dev/null ||
+      fail "Cannot update tap branch $branch."
   else
-    tap_gh api -X POST "$tap/git/refs" -f ref="refs/heads/$branch" -f sha="$commit" >/dev/null
+    tap_gh api -X POST "$tap/git/refs" -f ref="refs/heads/$branch" -f sha="$commit" >/dev/null ||
+      fail "Cannot create tap branch $branch."
   fi
   printf '%s\n' "$commit"
 }
@@ -240,11 +247,16 @@ commit_formulas() {
 
 bottle_name() { printf 'hgl-%s.arm64_tahoe.bottle.tar.gz\n' "$VERSION"; }
 
-# bottle_run TITLE: the id of the successful Homebrew bottle run of that title.
+# bottle_run TITLE [STARTED]: find a publishing run to reuse, or the run
+# dispatched since STARTED. On reuse, prefer success over unfinished runs.
 bottle_run() {
   gh api "$api/actions/workflows/homebrew-bottle.yml/runs?event=workflow_dispatch&per_page=100" |
-    jq -r --arg t "$1" '[.workflow_runs[] | select(.display_title == $t and .conclusion == "success")]
-      | sort_by(.created_at) | last | .id // empty'
+    jq -r --arg t "$1" --arg s "${2:-}" '
+      [.workflow_runs[] | select(.display_title == $t) |
+        select(if $s != "" then .created_at >= $s
+          else .conclusion == "success" or (.status != null and .status != "completed") end)]
+      | sort_by((($s == "") and .conclusion == "success"), .created_at)
+      | last | .id // empty'
 }
 
 add_bottle() {
@@ -254,7 +266,7 @@ add_bottle() {
     return
   }
   start
-  local f title="Homebrew bottle $VERSION $PR_HEAD" name started run status artifact stanza sha old
+  local title="Homebrew bottle $VERSION $PR_HEAD publish" name started run status artifact stanza sha old
   name=$(bottle_name)
   tap_file "$PR_HEAD" hgl "$work/found/hgl.rb"
   if has_bottle "$work/found/hgl.rb"; then
@@ -266,28 +278,27 @@ add_bottle() {
   if [[ -z $run ]]; then
     # A published bottle is never replaced, so a second build would fail.
     if jq -e --arg n "$name" 'any(.assets[]; .name == $n)' <<< "$release" >/dev/null; then
-      fail "Release $VERSION has $name but no successful bottle run for $PR_HEAD; add its stanza by hand."
+      fail "Release $VERSION has $name but no reusable publishing run for $PR_HEAD; add its stanza by hand."
     fi
     started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     gh workflow run homebrew-bottle.yml --repo "$GITHUB_REPOSITORY" --ref main \
-      -f release_tag="$VERSION" -f tap_sha="$PR_HEAD" -F publish=true
+      -f release_tag="$VERSION" -f tap_sha="$PR_HEAD" -F publish=true -F mark_publish=true
     for _ in $(seq 1 30); do
-      run=$(gh api "$api/actions/workflows/homebrew-bottle.yml/runs?event=workflow_dispatch&per_page=100" |
-        jq -r --arg t "$title" --arg s "$started" '[.workflow_runs[] | select(.display_title == $t and .created_at >= $s)]
-          | sort_by(.created_at) | last | .id // empty')
+      run=$(bottle_run "$title" "$started") || run=
       [[ -z $run ]] || break
       sleep 10
     done
     [[ -n $run ]] || fail 'The bottle run did not start.'
-    echo "Waiting for the bottle run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
-    # 50 minutes: the run's own limit is 25 for the bottle and 10 to publish.
-    for _ in $(seq 1 100); do
-      status=$(gh api "$api/actions/runs/$run" --jq '.status + " " + (.conclusion // "")')
-      [[ $status != completed* ]] || break
-      sleep 30
-    done
-    [[ $status == 'completed success' ]] || fail "The bottle run $run ended as '$status'."
   fi
+  echo "Waiting for the bottle run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
+  # 50 minutes: the run's own limit is 25 for the bottle and 10 to publish.
+  for _ in $(seq 1 100); do
+    status=$(gh api "$api/actions/runs/$run" --jq '.status + " " + (.conclusion // "")') ||
+      status='status unavailable'
+    [[ $status != completed* ]] || break
+    sleep 30
+  done
+  [[ $status == 'completed success' ]] || fail "The bottle run $run did not succeed (last status: '$status')."
 
   artifact=$(gh api "$api/actions/runs/$run/artifacts" | jq -r --arg v "$VERSION" \
     '[.artifacts[] | select(.expired == false and (.name | startswith("hgl-\($v)-arm64-tahoe-bottle-")))]

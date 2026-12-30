@@ -306,6 +306,7 @@ fn outputs(name: &str, a: &Program, b: &Program, reports: &Diagnostics) {
         // Same FN-17 and CTRL-5 limits as hgl_lower's golden tests.
         let limits = CallableLimits {
             size: 128,
+            total: usize::MAX,
             depth: 16,
             growth: 16,
         };

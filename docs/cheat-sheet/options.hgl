@@ -31,28 +31,38 @@ const fn placed(at: i64, item: i64) -> i64 => at * 10 + item
 fn places(items: list<i64, 2>) -> list<i64, 2> => map{key: "at"}(placed, items)
 
 test maps {
-    assert eval inner(bids: [["a": 1, "b": 2]], asks: [["b": 5, "c": 9]]) == [["b": 7]]
-    assert eval outer(bids: [["a": 1, "b": 2]], asks: [["b": 5, "c": 9]]) == [["a": 1, "b": 7, "c": 9]]
-    assert eval merged(bids: [["a": 1]], asks: [["a": 3, "b": 2]]) == [["a": 1, "b": 2]]
-    assert eval left(bids: [["a": 1, "b": 2]], asks: [["b": 5, "c": 9]]) == [["a": 1, "b": 7]]
-    assert eval chosen(bids: [["a": 1, "b": 2]], asks: [["b": 5, "c": 9]], names: [["c"]]) == [["c": 9]]
-    assert eval labels(bids: [["a": 1]]) == [["a": "a=1"]]
+    assert eval inner(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"b": 7}]
+    assert eval outer(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"a": 1, "b": 7, "c": 9}]
+    assert eval merged(bids: [{"a": 1}], asks: [{"a": 3, "b": 2}]) == [{"a": 1, "b": 2}]
+    assert eval left(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"a": 1, "b": 7}]
+    assert eval chosen(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}], names: [{"c",}]) == [{"c": 9}]
+    assert eval labels(bids: [{"a": 1}]) == [{"a": "a=1"}]
     assert eval places(items: [[5, 7]]) == [[5, 17]]
 }
 
 const fn plus(total: i64, item: i64) -> i64 => total + item
 const fn digits(total: i64, item: i64) -> i64 => total * 10 + item
 
-fn added(items: list<i64, 3>) -> i64 => reduce(add_, items)
+# GEN-7b, RED-3: the size requirement admits the reduction without a start value.
+fn added<const N: i64>(items: list<i64, N>) -> i64 requires N != 0 => reduce(add_, items)
 fn stated(items: list<i64, 3>) -> i64 => reduce{associative: true}(plus, items)
 fn in_order(items: list<i64>) -> i64 => reduce(digits, items, 0)
+const fn digit_or_five(total: i64, item: i64?) -> i64 =>
+    total * 10 + (if item == null { 5 } else { item })
+fn held_digits(items: list<i64?>) -> i64 => reduce(digit_or_five, items, 1)
 fn of_none(items: list<i64, 0>) -> i64 => reduce(add_, items)
 fn of_none_from(items: list<i64, 0>, base: i64) -> i64 => reduce(add_, items, base)
 
 test reductions {
-    assert eval added(items: [[1, 2, 3]]) == [6]
+    assert eval added<3>(items: [[1, 2, 3]]) == [6]
     assert eval stated(items: [[1, 2, 3]]) == [6]
     assert eval in_order(items: [[1, 2, 3]]) == [123]
+    # RED-2, RED-5: a held null counts as a digit, a gap is skipped.
+    assert eval held_digits(items: [
+        delta<list<i64?>>(updated: {0: 2, 1: delta<i64?>()}),
+        delta<list<i64?>>(removed: {1,}),
+        delta<list<i64?>>(updated: {1: delta<i64?>()}),
+    ]) == [125, 12, 125]
     assert eval of_none(items: [[]]) == [_]
     assert eval of_none_from(items: [[]], base: [5, 7]) == [5, 7]
 }

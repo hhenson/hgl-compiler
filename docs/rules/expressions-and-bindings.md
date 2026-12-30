@@ -49,6 +49,8 @@ hgl-rust: partial
   arguments reach the native in parameter order after any ordered evaluations.
   The release tests cover two failing operands in positional and named calls
   and skip both operands in an untaken arm.
+- Lifted native calls visit operands in written order for the first refusal
+  (ERR-9) and wire connections in parameter order. See `natives::tests`.
 - Left: HGL function calls and passing places.
 
 ## EXPR-3
@@ -152,15 +154,16 @@ analyser: partial
 lowering: partial
 
 - Hook values keep `Not`, `And` and `Or` with their conditional operands (#3556).
-- Declines a composed Boolean guard followed by an independent read of the same nullable connection, including chains grouped with the same connective (ERR-12, `LIFT_GUARD`). A temporal `if` supplies separate branches.
-- Left: that composed guard.
+- A composed null test that guards a later read of the same nullable connection uses temporal selection. The selected arm supplies the remaining operands or the connective's short-circuit value, including in chains grouped with the same connective (ERR-12, CTRL-2, CTRL-13, #4317).
+- Left: guarding reads in the statements of a Boolean operand's block and carrying null-test facts across mixed connectives.
 
 hgraph: partial
 
 - Value code and hooks use short-circuit Boolean expressions in operand order, including
   guarding a payload read.
-- A Boolean call over connections wires every connected operand as an input (FN-6, FN-11).
-- Left: the forms the `lowering` entry reports.
+- A guarded Boolean chain runs the nullable read in its selected child graph. Tested in `demo.nullable_payloads` (ERR-12, CTRL-2, #4317).
+- Other Boolean calls over connections wire every connected operand as an input (FN-6, FN-11).
+- Left: the block and mixed-connective guards listed under lowering.
 
 hgl-rust: partial
 
@@ -183,6 +186,7 @@ analyser: partial
 - A tuple that settles in an instance checks the same constant index and bounds, and so does a known tuple's index whose category awaited selection (FN-3, GEN-7). A nullable or result index is checked as the payload it reads (ERR-12, ERR-15). A checked position is recorded as its integer value.
 - A graph member read with a deferred base retains its member name until selection can check the field or property and its implicit reads (GEN-7, ERR-12, ERR-15).
 - An element of a `str` is a `str`, of a `bytes` an `i64`, and of a window in a graph its V; the index is an `i64`, and of a connection each is one, whose index may be one too. The constant reader reads an element of a `str` whose text it knows (#2935). Tests: `element_reads`.
+- A date or clock property of a connection, `trade.month`, lifts and selects no child (TYPE-2, #2499). Tests: `date_parts`.
 - A generic graph rechecks a known nullable or `result` base once its category settles. An ordinary value can be read, and an unguarded connection is refused (GEN-7, GEN-19e, #3194). Tested in `element_reads`.
 - An index whose base has a known type outside lists, tuples, dictionaries, `str`, `bytes` and windows reports `type.mismatch`, including when that base settles in a graph instance or through concrete generic instantiations (direct, forwarded, or wrapped in `T?`, `atomic<T>`, or `result<T, E>`) (GEN-7). A set has no indexed place to assign (EXPR-3).
 - A member or an element of a nullable's payload is read where a null test proves it present (ERR-12), and a result's payload through its tag (ERR-3)
@@ -240,7 +244,7 @@ analyser: done
 
 - Parentheses group, a tuple has a comma, and `()` is the empty tuple of type `tuple<>`. A call `f(())` supplies one empty tuple and `f()` none. A value function returning `()` produces one tuple value; a no-result function still produces none. Passing `()` to a `tuple<...Ts>` parameter binds `Ts` to the empty pack. A tuple's index is a constant within its length; the empty tuple has none, and its diagnostic says so. Only a written cardinality proves a nonzero lower bound before indexing a tuple pack's position (GEN-10).
 
-- A `_` stands in a trace of a test: in a sequence that is none it is `trace.placeholder`
+- A `_` stands in a trace of a test. In an ordinary sequence it is `trace.placeholder` at the entry, including a sequence expected to be `any` or used as an ordinary operator operand.
 
 - A connection of `signal` or `signal?` as an entry of a tuple of which no type is expected, `(tick, bid)`, rejects at that entry with `signal.position` (TYPE-12); where a `tuple<...>` is expected it is `type.mismatch` (EXPR-5). From hgl_spec#359, ahead of the pin. An instance that binds an entry's type parameter to `signal` rejects at the call that makes it (GEN-7, I11).
 
@@ -267,7 +271,7 @@ analyser: partial
 - Brackets given to a function's parameter or a struct's field of `set<T>` or `dict<K, V>`, at any depth of its type, are that set or dictionary, and their entries say what `T`, `K` and `V` are (GEN-2, #1317, #1318). Empty brackets, `{:}` and `{,}` leave nested collection types to nonempty entries or branches beside them, in either order (#3080, #4068). Brackets with no entries reject there too where the call is an operand, as in `in_list([]) == 1` (#729). In a generic graph brackets with an entry that settles late are read so in the instance (GEN-7, #2641). Left: an operator's candidate (#1316). Tests: `generic_arguments`, `late_arguments`.
 - Bracketed colon entries in an ordinary list abbreviate ordered tuples, including repeated first elements. A dictionary context reads each key and value as its declared type.
 - Braces give a set or dictionary its kind. Their contents and the surrounding type determine the member, key and value types. An empty set or dictionary requires these types from its context.
-- A generic call reports an invalid collection key once, including when a nested brace literal already reported the same fault in its argument. A braced dictionary in an incompatible pack position reports the type mismatch (ERR-9, GEN-7).
+- A generic call reports an invalid collection key once, including when a nested brace literal already reported the same fault in its argument. Unary and binary operators wait for graph entries that determine a braced collection's type. Deferred calls and constructors identify the argument with the faulty key. Each report covers one matching literal, even when two literals in a tuple have the same key error. A braced dictionary in an incompatible pack position reports the type mismatch (ERR-9, GEN-7).
 - A keyed brace can construct a known concrete struct with bare field names, with the same field defaults, validation and written evaluation order as a named construction. A dictionary evaluates bare keys as expressions.
 - A named function's empty sequence argument takes the parameter type when another argument supplies the missing type in a graph instance (GEN-2, GEN-7).
 - An inline operator argument uses a list reading before an admitted set reading (GEN-5). The public parameter can supply a set directly, including through a written type argument.
@@ -408,6 +412,7 @@ analyser: partial
 - A range in a forwarded body uses its enclosing instance's fitted bounds when the body is read again (GEN-7).
 - In composition, a range, an ordinary fixed-size list or a constant collection binds ordinary values. Ordinary entries then make an ordinary list, fixed where its place asks for one. A connection in the entries or a fixed-list connection as the iterable makes a fixed list connection.
 - Takes the pass count from a fixed list type, a constant range, a constant literal or a module constant with written entries (UNIT-13). Counts set members and dictionary keys where EXPR-9 can establish their identities. Checks generic keys for duplicates and determines the count in each instance (GEN-7 I6).
+- Expands a struct comprehension in field order, with one constant name and an optional value per pass. The layout supplies the fixed count. Entries share a type, and an empty layout needs a type from its place (EXPR-9, CTRL-12, #2485).
 - Binds one name over a list, a set or a range, and two over a dictionary, as a `for` statement does. The wrong number of names is `type.mismatch` (CTRL-12) at the iterable.
 - In value code, a dictionary literal with constant keys gives the loop form its fixed extent. In composition the values must also be compile-time constants (GEN-8c).
 - In composition, over a range with a bound that is no compile-time constant (#2605), a `const` parameter of a list, set or dictionary, a call of a value function that gives one, or a literal with an entry known only when building the graph, the count is known only when the graph is built. The loop gives `list<T>` with no size: a connection where an entry is one, else the ordinary list. A place that takes `list<T, N>` rejects it with `type.mismatch` (TYPE-10). An iterable that awaits selection, or a nullable one, is counted, its names checked (CTRL-12) and a fixed result fitted in the instance (GEN-7).
@@ -449,7 +454,7 @@ lowering: partial
 - The left operand of a graph compound assignment reads its leaf from the parents saved before the right operand runs (`hgl_lower::wire::children`).
 - One of an ordinary value marks the operand its candidate reads last (`code::Argument::last`, #3713).
 - A whole atomic output uses the publication action with the compound call's target argument read last (TYPE-9, TIME-7).
-- Left: writes through list or dictionary indices and atomic fields.
+- Left in graph wiring: writes through list or dictionary indices and atomic fields.
 
 hgraph: partial
 
@@ -459,7 +464,9 @@ hgraph: partial
 - A guarded compound update of a whole atomic output publishes the new payload (TYPE-9, TIME-7).
 - One of an ordinary value evaluates its place's indices, then its right
   operand, and then reads the place, a `str` append included (`emit/calls.rs`).
-- Left: writes through list or dictionary indices and atomic fields.
+- A nullable receiver in that place is checked at lookup (GEN-20g).
+  Tests include `examples.assignment_through` and `demo.nullable_places`.
+- Left in graph wiring: writes through list or dictionary indices and atomic fields.
 
 ## EXPR-19
 
@@ -603,7 +610,7 @@ hgl-rust: partial
 
 parser: done
 
-- `x[a:b:c]` in an index is a slice, each part of which may be left out. A slice is no place to assign to.
+- `x[a:b:c]` in an index is a slice, each part of which may be left out. A slice is no place to assign to. In its step `a::b` is a qualified name, whatever `a` is (UNIT-2, #3212). Tests: `slices`.
 
 analyser: partial
 

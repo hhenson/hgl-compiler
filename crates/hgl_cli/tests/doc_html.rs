@@ -309,6 +309,14 @@ Notes:
     Genuine later **Markdown** section.
 */
 export const custom_opening: i64 = 2
+
+/** Modes for display.
+- modes:
+    - fast
+
+    - slow
+*/
+export const listed_opening: i64 = 3
 "#,
     )
     .unwrap();
@@ -322,6 +330,10 @@ export const custom_opening: i64 = 2
     assert!(opening_page.contains("<p>Custom phrase:\nOpening summary.</p>"));
     assert!(opening_page.contains("<h4>Notes</h4>"));
     assert!(opening_page.contains("<strong>Markdown</strong>"));
+    // SDOC-7: both items belong to the same inner list after the summary.
+    let (_, list) = opening_page.split_once("fast").unwrap();
+    let (items, _) = list.split_once("</ul>").unwrap();
+    assert!(items.contains("slow"), "{opening_page}");
 }
 
 /// SDOC-3 and SDOC-7: generated titles and Markdown use the containing
@@ -1340,4 +1352,57 @@ run entry()
     assert!(!plain.contains("Error codes"));
 
     internal_link_targets_exist(&private, &private_files);
+}
+
+/// SDOC-3, SDOC-7: a continuation, list item or quote stays Markdown prose.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+#[test]
+fn authored_headings_preserve_commonmark_blocks() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("blocks.hgl");
+    fs::write(
+        &source,
+        r#"module blocks
+
+/**
+The result is computed as
+follows:
+
+    total = a*b*c
+
+- modes:
+
+    - fast
+    - slow
+
+1. step:
+
+    Continue here.
+
+> quote:
+    Continued.
+
+Notes for display:
+
+    Authored section.
+*/
+export const fn result(x: i64) -> i64 => x
+"#,
+    )
+    .unwrap();
+    let site = write_site(root.path(), &source, &[]);
+    let page = fs::read_to_string(site.join("modules/mod-blocks.html")).unwrap();
+    for prose in [
+        "The result is computed as\nfollows:",
+        "total = a*b*c",
+        "<ul>",
+        "<ol>",
+        "<blockquote>",
+    ] {
+        assert!(page.contains(prose), "{page}");
+    }
+    for heading in ["follows", "- modes", "1. step", "&gt; quote"] {
+        assert!(!page.contains(&format!("<h4>{heading}</h4>")), "{page}");
+    }
+    assert!(page.contains("<h4>Notes for display</h4>"), "{page}");
 }
