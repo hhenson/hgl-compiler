@@ -11,7 +11,6 @@ use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
 
 use common::{Checked, check, locals};
 use hgl_analyser::hir::{Callee, ExprKind, Stmt, ValueCategory};
@@ -1121,6 +1120,32 @@ fn formatting_checks_module_helper_arguments_and_immutable_locals() {
     }
 }
 
+/// FMT-5, GEN-16b: the conversion asks for a value candidate also in a
+/// test, whose calls may select a graph. The nullable converter's own
+/// requirement comes back to it there as in a `const fn`, for a pattern
+/// known at once and for one read late.
+#[test]
+fn formatting_names_the_cycle_of_a_conversion_in_a_test() {
+    let checked = with_core(concat!(
+        "struct NoText { v: i64 }\n",
+        "const fn pattern(s: str) -> str => s\n",
+        "const P: str = pattern(\"{}\")\n",
+        "test known { assert format(\"{}\", NoText(v: 1)) == \"\" }\n",
+        "test late { assert format(P, NoText(v: 1)) == \"\" }\n",
+        "const fn written(x: NoText) -> str => format(P, x)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:34 operator/operator.no_candidate FMT-5, GEN-16",
+            "m.hgl:6:30 operator/operator.no_candidate FMT-5, GEN-16",
+            "m.hgl:7:49 operator/operator.no_candidate FMT-5, GEN-16",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
 /// FMT-3/4/5/9: late module patterns use the original source phase and
 /// diagnostics, rather than treating an entire test as graph code.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
@@ -1446,7 +1471,7 @@ test t { assert A == "first" }
 /// `hgl_analyser::CORE_FILES` lists it.
 #[test]
 fn the_core_supplied_is_every_file_of_the_pinned_core() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/hgl");
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/hgl");
     let mut pinned = BTreeMap::new();
     let mut directories = vec![root.clone()];
     while let Some(directory) = directories.pop() {

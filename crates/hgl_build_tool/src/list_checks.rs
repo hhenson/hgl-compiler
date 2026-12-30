@@ -321,7 +321,7 @@ pub(crate) enum Source {
 /// Runs the selected checks and says whether every one of them passed.
 pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result<bool> {
     // The tool is a crate two levels below the workspace's root.
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
     // A packed tree of sources is no Git checkout: it has no pin to hold the
     // sources to.
     if root.join(".git").exists() {
@@ -549,7 +549,11 @@ fn run_built(root: &Path, checks: &[Check], directory: &Path) -> Result<bool> {
         let program = packed_name(check);
         println!("     Running check-lists ({program})");
         let mut command = Command::new(directory.join(&program));
-        command.current_dir(crate_dir(root, check.krate));
+        // cargo run supplies the tool's manifest directory, which would
+        // override each local harness's own compiled path (#2548).
+        command
+            .current_dir(crate_dir(root, check.krate))
+            .env_remove("CARGO_MANIFEST_DIR");
         passed &= run(command, check.tests.to_vec())?;
     }
     Ok(passed)

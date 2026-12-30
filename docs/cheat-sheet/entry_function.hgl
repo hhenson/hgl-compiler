@@ -1,3 +1,4 @@
+/** Evaluates an entry that takes a function. */
 application sheet.chosen
 
 const fn square(n: i64) -> i64 => n * n

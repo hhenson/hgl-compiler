@@ -4,10 +4,12 @@ mod common;
 
 use common::{argument, fixture, hgl, scratch, text, write};
 
-const ORDERED_BINDINGS: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/hgraph/fixtures/selection/demo.ordered_bindings.hgl"
-);
+fn ordered_bindings() -> String {
+    argument(
+        &hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("tests/hgraph/fixtures/selection/demo.ordered_bindings.hgl"),
+    )
+}
 
 /// EXPR-2, CTRL-7, CTRL-14: the second written argument can capture the
 /// first one's binding even when their parameter order is reversed.
@@ -46,7 +48,7 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
 #[test]
 fn graph_arguments_capture_only_prior_bindings() {
     let out = scratch("ordered-bindings").join("out");
-    let output = hgl(&["emit", ORDERED_BINDINGS, "--out", &argument(&out)]);
+    let output = hgl(&["emit", &ordered_bindings(), "--out", &argument(&out)]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     let code = std::fs::read_to_string(out.join("modules/mod-demo-ordered_bindings.cpp")).unwrap();
     let (ordered, inverse) = code.split_once("namespace n_::inverse_hgl\n").unwrap();
@@ -69,7 +71,7 @@ fn graph_arguments_capture_only_prior_bindings() {
 #[test]
 fn comparison_operands_bind_in_written_order() {
     let out = scratch("ordered-comparison").join("out");
-    let output = hgl(&["emit", ORDERED_BINDINGS, "--out", &argument(&out)]);
+    let output = hgl(&["emit", &ordered_bindings(), "--out", &argument(&out)]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     let code = std::fs::read_to_string(out.join("modules/mod-demo-ordered_bindings.cpp")).unwrap();
     let (_, rebinds) = code.split_once("namespace n_::left_rebinds_hgl\n").unwrap();
@@ -314,7 +316,14 @@ fn bounded(k: i64, n: i64?) -> i64 => capture(twice, n, k).value
     assert!(output.status.success(), "{}", text(&output.stderr));
     let code = std::fs::read_to_string(out.join("modules/mod-m.cpp")).unwrap();
     assert_eq!(code.matches("::hgraph::wire<read_").count(), 1);
-    assert!(code.contains("const auto port_03_ = ::hgraph::wire<read_02_>(wiring_, input_00_);\n            return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, port_03_, input_01_, [] {"));
+    let (_, after_read) = code
+        .split_once("const auto port_03_ = ::hgraph::wire<read_02_>(wiring_, input_00_);")
+        .expect("captured reader");
+    assert!(
+        after_read
+            .contains("return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, port_03_, input_01_, [] {"),
+        "{after_read}"
+    );
 }
 
 fn graph_calls(scenario: &str) -> String {

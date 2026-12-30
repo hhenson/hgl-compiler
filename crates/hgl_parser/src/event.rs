@@ -51,6 +51,7 @@ pub(crate) fn documentable(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::ModuleDecl
+            | SyntaxKind::ApplicationDecl
             | SyntaxKind::FnDecl
             | SyntaxKind::NativeFnDecl
             | SyntaxKind::OperatorDecl
@@ -383,8 +384,8 @@ impl TreeBuilder<'_> {
                     "documentation comment documents no declaration",
                 )
                 .with_note(
-                    "`/** ... */` stands directly before a module, function, operator, constant, \
-                     struct, field, enum, enum member, native type, native property or test",
+                    "`/** ... */` stands directly before a module, application, function, operator, \
+                     constant, struct, field, enum, enum member, native type, native property or test",
                 ),
             };
             reports.push(diagnostic.with_rule("SDOC-1"));

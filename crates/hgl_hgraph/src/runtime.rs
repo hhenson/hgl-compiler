@@ -187,7 +187,7 @@ mod tests {
                 }));
             }
         }
-        let core = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/hgl_core/hgl/core");
+        let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/hgl/core");
         let mut checked = Vec::new();
         for file in std::fs::read_dir(core).expect("core's sources are read") {
             let source = std::fs::read_to_string(file.expect("an entry").path()).expect("a source");

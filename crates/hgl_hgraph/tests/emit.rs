@@ -369,7 +369,7 @@ fn provides(name: &str) -> bool {
 
 /// The directory of the goldens of the program `name`.
 fn goldens(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("tests/goldens")
         .join(name)
 }
@@ -1148,18 +1148,18 @@ fn configurations_are_written() {
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_scaled_hgl::impl_)",
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::above_hgl::impl_)",
         "::hgraph::Scalar<\"ts\", ::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Int>>> ts_hgl",
-        // `error` (`hgraph::CanonicalError`) is a direct hgraph scalar
-        // (hgraph#1880), and so are `error?` and `list<error>`.
-        "::hgraph::Scalar<\"failure\", ::hglrt::error> failure_hgl",
-        "::hgraph::Scalar<\"failure\", ::std::optional<::hglrt::error>> failure_hgl",
-        "::hgraph::Scalar<\"failures\", ::hglrt::list<::hglrt::error>> failures_hgl",
+        // FN-3, ERR-4: error configurations are interned by identity.
+        "::hgraph::Scalar<\"failure\", ::hglrt::identified<::hglrt::error>> failure_hgl",
+        "::hgraph::Scalar<\"failure\", ::hglrt::identified<::std::optional<::hglrt::error>>> failure_hgl",
+        "::hgraph::Scalar<\"failures\", ::hglrt::identified<::hglrt::list<::hglrt::error>>> failures_hgl",
+        "::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::mark_hgl::impl_>(",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
     for absent in [
-        "::hglrt::configured<::hglrt::error>",
-        "::hglrt::configured<::std::optional<::hglrt::error>>",
-        "::hglrt::configured<::hglrt::list<::hglrt::error>>",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::error_or_hgl::impl_)",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::errors_first_hgl::impl_)",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::mark_hgl::impl_)",
         "::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl>",
         "::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::Noted_hgl>",
         "::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>",
@@ -2788,7 +2788,7 @@ fn a_statement_names_its_hgl_file_and_line() {
     // built (FN-9).
     let put = lines
         .iter()
-        .position(|line| line.contains("put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{\"limit\"}), limit_hgl)"))
+        .position(|line| line.contains("put_GlobalState_str_V<::hgraph::Int>("))
         .expect("the graph's put is written");
     assert_eq!(lines[put - 1], "#line 26 \"demo.apps.hgl\"");
     // After each piece the unit's own numbering again, the line after the
@@ -2802,8 +2802,8 @@ fn a_statement_names_its_hgl_file_and_line() {
         }
     }
     assert!(module.contains("\"modules/mod-demo-apps.cpp\""));
-    // The host uses the unit's lines for test statements. The graph call
-    // carries its HGL location for failures during wiring.
+    // The host uses the unit's lines for test statements. Calls set their
+    // own HGL lines, for failures in wiring too (ERR-17).
     let test_unit = text("modules/test-mod-demo-apps.cpp");
     let test = test_unit
         .split("void the_store_is_set_where_the_graph_is_built_hgl()")
@@ -2844,12 +2844,20 @@ fn a_statement_names_its_hgl_file_and_line() {
         .position(|line| line.contains("static const ::hgraph::Int value_ = 2;"))
         .unwrap();
     assert_eq!(lines[constant - 1], "#line 5 \"demo.apps.backtest.hgl\"");
+    // A nested operation can set another HGL line before the unit resumes.
     for mapped in [constant, recorded, stored] {
+        let restore = lines
+            .iter()
+            .enumerate()
+            .skip(mapped + 1)
+            .find(|(_, line)| line.ends_with("\"modules/mod-demo-apps-backtest.cpp\""))
+            .map(|(index, _)| index)
+            .unwrap();
         assert_eq!(
-            lines[mapped + 1],
+            lines[restore],
             format!(
                 "#line {} \"modules/mod-demo-apps-backtest.cpp\"",
-                mapped + 3
+                restore + 2
             )
         );
     }
@@ -2902,7 +2910,15 @@ fn a_tests_lines_are_the_units_after_a_node_written_ahead_of_it() {
         lines[last],
         format!("#line {} \"modules/mod-demo-ahead.cpp\"", last + 2)
     );
-    assert!(!lines[test..].iter().any(|line| line.starts_with("#line ")));
+    assert!(lines[test..].contains(&"#line 5 \"demo.ahead.hgl\""));
+    let restored = lines
+        .iter()
+        .rposition(|line| line.starts_with("#line "))
+        .unwrap();
+    assert_eq!(
+        lines[restored],
+        format!("#line {} \"modules/mod-demo-ahead.cpp\"", restored + 2)
+    );
 }
 
 /// A node whose result is a window writes its handlers inside the
@@ -3685,6 +3701,40 @@ fn a_trace_of_a_dictionary_of_atomic_structs_is_written() {
     for test in ["recorded", "written", "replayed"] {
         assert_eq!(emitted.blocked(test), None, "{test}");
     }
+}
+
+/// TST-5 to TST-7, TYPE-16: a written expectation uses the recording's
+/// delta value type for both dense and timed cells.
+#[test]
+fn expectations_of_delta_results_are_written_with_delta_cells() {
+    let emitted = emit_with(
+        &[(
+            "demo.delta_results.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/collections/demo.delta_results.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in ["dictionary_result", "list_result", "set_result"] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
+
+    let contains = |part: &str| {
+        emitted
+            .output
+            .files
+            .iter()
+            .any(|file| file.text.contains(part))
+    };
+    for (form, delta) in [
+        ("Dense", "::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>"),
+        ("Timed", "::hglrt::list_delta<::hglrt::list<::hgraph::Int>>"),
+        ("Dense", "::hglrt::set_delta<::hgraph::Int>"),
+    ] {
+        assert!(contains(&format!("testing::{form}<{delta}>{{")), "{delta}");
+        assert!(contains(&format!("testing::evaluate<{delta}>(")), "{delta}");
+    }
+    assert!(contains("}, ::std::nullopt, ::hglrt::dict_delta<"));
 }
 
 /// The temporal forms of a list and of a tuple (`lists`): published whole
@@ -5668,7 +5718,15 @@ fn temporal_structs_and_nullables_are_written() {
         ),
         "{types}"
     );
-    let unit = file("modules/mod-demo-structs.cpp");
+    let unit: String = emitted
+        .output
+        .files
+        .iter()
+        .filter(|file| {
+            file.path.starts_with("modules/mod-demo-structs.") && file.path.ends_with(".cpp")
+        })
+        .map(|file| file.text.as_str())
+        .collect();
     assert!(
         unit.contains(
             "::hgraph::Out<::hgraph::NativeTSB<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>> out_"

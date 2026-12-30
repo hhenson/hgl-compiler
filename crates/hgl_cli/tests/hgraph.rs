@@ -6,6 +6,9 @@
 //! subprocess tests here use `cfg` so `--ignored` selects only SDK tests.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
 
+#[path = "../../hgl_analyser/tests/analyser/common/mod.rs"]
+mod spec_examples;
+
 #[path = "hgraph/application_candidates.rs"]
 mod application_candidates;
 #[path = "hgraph/application_output.rs"]
@@ -61,7 +64,7 @@ fn hgl_with_ninja_wrapper(root: &std::path::Path, script: &str) -> Command {
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hgl"));
+    let mut command = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
     command.env("PATH", path).env("HGL_TEST_REAL_NINJA", ninja);
     command
 }
@@ -510,7 +513,7 @@ fn release_prefixes_follow_the_real_executable() {
     let file = write(&root, "flags.hgl", FLAGS);
     let bundle = root.join("bundle");
     let hgl = bundle.join("bin/hgl");
-    let source = fs::File::open(env!("CARGO_BIN_EXE_hgl")).unwrap();
+    let source = fs::File::open(hgl_test_paths::path!("CARGO_BIN_EXE_hgl")).unwrap();
     let permissions = source.metadata().unwrap().permissions();
     executable::publish_executable(&hgl, source, permissions);
     let linked = root.join("hgl");
@@ -1202,9 +1205,9 @@ fn endpoint_read_forms_run_on_the_sdk() {
         )
         .and_then(|(_, tail)| tail.lines().next());
     assert!(
-        failure.is_some_and(|report| report.contains(&format!(
-            "value.unset_read: the child read has no complete value, raised at {file}:{line}"
-        ))),
+        failure.is_some_and(|report| report
+            .contains("value.unset_read: the child read has no complete value")
+            && report.ends_with(&format!(", raised at {file}:{line}"))),
         "{stdout}"
     );
     let child_line = fixture
@@ -1214,9 +1217,7 @@ fn endpoint_read_forms_run_on_the_sdk() {
         + 1;
     assert!(
         stdout.contains("FAILED   executable  demo.endpoint_read_forms::unset_child_diagnostic_names_the_child\n")
-            && stdout.contains(&format!(
-                "value.unset_read: the child read has no complete value, raised at {file}:{child_line}"
-            )),
+            && stdout.contains(&format!(", raised at {file}:{child_line}")),
         "{stdout}"
     );
     for (case, marker) in [
@@ -1240,9 +1241,9 @@ fn endpoint_read_forms_run_on_the_sdk() {
             ))
             .and_then(|(_, tail)| tail.lines().next());
         assert!(
-            failure.is_some_and(|report| report.contains(&format!(
-                "value.unset_read: the child read has no complete value, raised at {file}:{line}"
-            ))),
+            failure.is_some_and(|report| report
+                .contains("value.unset_read: the child read has no complete value")
+                && report.ends_with(&format!(", raised at {file}:{line}"))),
             "{case}: {stdout}"
         );
     }
@@ -1255,6 +1256,104 @@ fn endpoint_read_forms_run_on_the_sdk() {
             .and_then(|(_, tail)| tail.lines().next())
             .is_some_and(|report| report.contains("value.unset_read: the child read has no complete value")),
         "{stdout}"
+    );
+}
+
+/// ERR-4, ERR-17. Inspect the report, including the site that survives
+/// capture, and allow either member to be the first to fail.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn first_failure_places_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("failure-places");
+    // ERR-17.1-2: run the pinned rank example without catching the failures.
+    let example = spec_examples::example_modules()
+        .into_iter()
+        .find(|sample| {
+            sample
+                .text
+                .trim_start()
+                .starts_with("module examples.first_failure\n")
+        })
+        .expect("the first failure example")
+        .text;
+    let rank =
+        &example[example.find("fn pass(").unwrap()..example.find("test first_failure").unwrap()];
+    let fixture = include_str!("fixtures/audit.failure_places.hgl")
+        .replace("# Insert the rank example here.", rank);
+    let file = write(&root, "src/audit.failure_places.hgl", &fixture);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    let report = |case: &str| {
+        stdout
+            .split_once(&format!(
+                "FAILED   executable  audit.failure_places::{case}\n"
+            ))
+            .and_then(|(_, tail)| tail.lines().next())
+            .unwrap_or_else(|| panic!("{case}: {stdout}"))
+    };
+    let place = |marker: &str| {
+        let line = fixture
+            .lines()
+            .position(|row| match marker {
+                "gate" => row.trim_start().starts_with("fn gate("),
+                "grow" => row.contains("return big * x"),
+                _ => row.ends_with(&format!("# site {marker}")),
+            })
+            .unwrap()
+            + 1;
+        format!(", raised at {file}:{line}")
+    };
+    let overflow = "numeric.out_of_range";
+    let zero = "numeric.division_by_zero";
+    for (case, code, marker) in [
+        ("in_value_code", overflow, "multiply"),
+        ("through_core", overflow, "scale"),
+        ("bad_index", "value.index_out_of_range", "index"),
+        ("no_label", "switch.unmatched", "switch"),
+        ("in_a_node", overflow, "multiply"),
+        ("raised_again", overflow, "multiply"),
+        ("raised_data", "ordinary", "read"),
+        ("no_label_in_a_node", "switch.unmatched", "switch"),
+        ("in_a_source", zero, "tick"),
+        ("two_equal_calls", zero, "first"),
+        ("after_clear", "value.write_after_invalidate", "write"),
+        ("in_stop", zero, "stop"),
+        ("bounds", "run.bounds", "bounds"),
+        ("branch", overflow, "grow"),
+        ("outside_branch", zero, "gate"),
+        ("live_position", "value.index_out_of_range", "live"),
+        ("empty_atomic", "value.index_out_of_range", "atomic"),
+        ("configuration", "value.index_out_of_range", "configured"),
+        ("hook_position", "value.index_out_of_range", "hook"),
+        ("temporal_operator", overflow, "temporal"),
+        ("node_data", "node data", "result"),
+        ("source_data", "source data", "pending"),
+    ] {
+        let line = report(case);
+        assert!(
+            line.contains(code) && line.ends_with(&place(marker)),
+            "{case}: {line}"
+        );
+    }
+    assert!(report("raised_again").contains("::lines_node@"), "{stdout}");
+    assert!(
+        !report("two_equal_calls").contains(&place("second")),
+        "{stdout}"
+    );
+    let member = report("two_members");
+    assert!(
+        (member.contains(zero) && member.ends_with(&place("zero")))
+            || (member.contains(overflow) && member.ends_with(&place("large"))),
+        "{member}"
     );
 }
 
@@ -1458,6 +1557,34 @@ fn explicitly_supplied_core_examples_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// SDOC-1 and SDOC-9: an application header's example is a runnable test.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn an_application_header_example_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("application-header-example");
+    let file = write(
+        &root,
+        "app.hgl",
+        concat!(
+            "/** Runs once.\n\nExamples:\n    ~~~hgl\n    assert one() == 1\n    ~~~\n*/\n",
+            "application demo.app\n",
+            "const fn one() -> i64 => 1\n",
+            "fn started() -> i64 => one()\n",
+            "eval started()\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.contains("passed   executable  demo.app::[module]#example-1"),
         "{stdout}"
     );
 }
@@ -3417,6 +3544,14 @@ fn an_application_runs_on_the_sdk() {
             last.starts_with(&format!("hgl: {application} failed: {code}: ")),
             "{said}"
         );
+        if code == "run.end_and_length" {
+            // ERR-17.5: bounds fail at the eval, after the injected configuration.
+            let file = root.join("both.hgl");
+            assert!(
+                last.ends_with(&format!(", raised at {}:6", file.display())),
+                "{said}"
+            );
+        }
     }
 
     // CRUN-2: the run's own start, and an end that is exclusive; a field
@@ -3501,7 +3636,7 @@ fn case_distinct_module_paths_run_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let fixtures = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("../hgl_hgraph/tests/fixtures/module-stems/case");
     let kept = scratch("case_distinct_module_build");
     let output = hgl_in(
@@ -3830,7 +3965,7 @@ fn an_interrupt_of_hgl_alone_stops_a_run_in_real_time() {
         &[],
     );
     assert!(built.status.success(), "{}", text(&built.stderr));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hgl"))
+    let mut child = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .args(["run", &sources, "--target", "hgraph", "--keep", &workspace])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -4083,7 +4218,7 @@ fn reserved_store_keys_are_checked_when_fixed_on_the_sdk() {
     );
     // TIME-8, CAP-6: explicit Core adds forwarding documentation examples;
     // an unrelated unread route must not erase either fixed-key rejection.
-    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/hgl");
+    let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/hgl");
     let core = core.to_str().unwrap();
     let output = hgl_in(
         &[
