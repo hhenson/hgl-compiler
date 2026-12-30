@@ -157,6 +157,8 @@ struct Bounds<A, B> {
     high: B
 }
 
+const fn make_bounds<A, B>(low: A, high: B) -> Bounds<A, B> => Bounds(low: low, high: high)
+
 operator range_kind<T>(bounds: T) -> str
 impl const fn range_kind(bounds: Bounds<f64, i64>) -> str => "mixed"
 impl const fn range_kind(bounds: Bounds<f64, f64>) -> str => "real"
@@ -169,6 +171,7 @@ impl const fn batch_precision(data: list<f64>) -> str => "real batch"
 
 test integer_literal_selection {
     assert range_kind(Bounds(low: 1, high: 2)) == "real"
+    assert range_kind(make_bounds(1, 2)) == "real"
     assert batch_precision([1, 2]) == "integer pair"
     assert batch_precision([1, 2, 3]) == "real batch"
 }

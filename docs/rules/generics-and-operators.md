@@ -177,6 +177,12 @@ analyser: partial
   connection as the S or the list that lifting passes (GEN-5d, GEN-5l, #2328).
 - A nullable conditional can supply its payload to an operator (ERR-12).
   R3 still counts the integer literals in its arms (CTRL-10, GEN-5h).
+- An inferred constructor or generic call with a type of its own still
+  contributes literals to R3. A failed type condition excludes the integer
+  reading even when the public guard fails first (GEN-5h, GEN-5i, GEN-5j).
+  R7 follows the expected result through a generic call to compare its
+  written arguments (GEN-2b, GEN-5h.4, #4490). Tests in `aggregate_candidates`
+  and `public_requirements`.
 - R3 follows inferred constructors through block results, conditional arms
   and dictionary entries written as a sequence of pairs (CTRL-10, EXPR-9).
   It counts only the literals the candidate widens. Settling an empty list

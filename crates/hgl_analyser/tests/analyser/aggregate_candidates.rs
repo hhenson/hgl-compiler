@@ -1116,3 +1116,57 @@ fn a_null_entry_leaves_the_choice_to_the_literals_beside_it() {
         &[("label((1, null, 1))", None)],
     );
 }
+
+/// ERR-15, GEN-5h.2: R1 precedes R3 for inferred fields and call arguments.
+#[test]
+fn a_whole_result_beats_keeping_an_integer_in_a_box() {
+    let checked = module(
+        r#"struct Box<T> { value: T }
+const fn make_box<T>(value: T) -> Box<T> => Box(value: value)
+operator combine(r: any, b: any) -> str
+impl const fn combine(r: i64, b: Box<i64>) -> str => "payload"
+impl const fn combine(r: result<i64, error>, b: Box<f64>) -> str => "whole"
+const fn calls(r: result<i64, error>) {
+    let a = combine(r, Box(value: 1))
+    let b = combine(r, make_box(1))
+}
+"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        ["combine(result<i64, error>, Box<f64>)"; 2]
+    );
+}
+
+/// GEN-2b, GEN-5h.4: follow the result back to the written arguments,
+/// including when a generic call reverses their order or names them explicitly.
+#[test]
+fn tied_candidates_compare_literals_in_generic_call_arguments() {
+    let checked = module(
+        r#"struct Bounds<A, B> {
+    opening: A
+    closing: B
+}
+const fn reversed<A, B>(last: B, first: A) -> Bounds<A, B> => Bounds(opening: first, closing: last)
+operator pick(b: any) -> str
+impl const fn pick(b: Bounds<f64, i64>) -> str => "first"
+impl const fn pick(b: Bounds<i64, f64>) -> str => "last"
+impl const fn pick(b: Bounds<f64, f64>) -> str => "both"
+const fn calls() {
+    let a = pick(reversed(2, 1))
+    let b = pick(reversed(first: 1, last: 2))
+    let c = pick(reversed<f64, i64>(2, 1))
+}
+"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        [
+            "pick(Bounds<f64, f64>)",
+            "pick(Bounds<f64, f64>)",
+            "pick(Bounds<f64, i64>)"
+        ]
+    );
+}

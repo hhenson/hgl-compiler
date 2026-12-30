@@ -3,7 +3,7 @@
 //! does (GEN-5 R1 and R3). And whether a candidate its `requires` excludes
 //! counts at R3 (GEN-5j).
 
-use super::adapting::WrittenTypes;
+use super::adapting::{WrittenTypes, adapts, call_places};
 use super::*;
 use crate::body::terms::{Primitive, TypeConstructor};
 use crate::values::fit::{arithmetic, negated};
@@ -229,6 +229,7 @@ fn retain_float_entries(
         return true;
     }
     let mut literal = false;
+    let mut call_literal = false;
     let mut aggregates = Vec::new();
     // Each value yet to look at, and whether it is an operand of core's own
     // arithmetic, which is read in its entry's place (`widens_an_entry`).
@@ -262,6 +263,12 @@ fn retain_float_entries(
                 } => {
                     aggregates.push(value);
                 }
+                ExprKind::Call { .. } if adapts(program, value) => {
+                    if !retain_float_arguments(program, value, types, widest) {
+                        return false;
+                    }
+                    call_literal = true;
+                }
                 // The `n` of `n + 1` stays the type it has, whichever
                 // candidate of `add_` the place selects.
                 _ if operand && whole(&value.ty) => {}
@@ -273,34 +280,10 @@ fn retain_float_entries(
         widest.retain(|&index| accepts_float(types[index]));
     }
     if aggregates.is_empty() {
-        return literal;
+        return literal || call_literal;
     }
     if matches!(aggregates[0].kind, ExprKind::Tagged { .. }) {
-        // ERR-2: successes and failures have separate payload places.
-        let mut successes = Vec::new();
-        let mut failures = Vec::new();
-        for entry in aggregates {
-            match &entry.kind {
-                ExprKind::Tagged { success, payload } => {
-                    let entries = if *success {
-                        &mut successes
-                    } else {
-                        &mut failures
-                    };
-                    entries.push(payload.as_ref());
-                }
-                _ => return false,
-            }
-        }
-        return [(true, successes), (false, failures)]
-            .into_iter()
-            .all(|(success, entries)| {
-                parts(types, |ty| match ty {
-                    Type::Result { value, error } => Some(if success { value } else { error }),
-                    _ => None,
-                })
-                .is_some_and(|types| retain_float_entries(program, entries, &types, widest))
-            });
+        return retain_float_payloads(program, aggregates, types, widest);
     }
     if let ExprKind::Construct {
         module,
@@ -368,6 +351,76 @@ fn retain_float_entries(
     })
 }
 
+/// ERR-2, GEN-5h.4: successes and failures have separate payload places.
+fn retain_float_payloads(
+    program: &Program,
+    aggregates: Vec<&Expr>,
+    types: &[&Type],
+    widest: &mut Vec<usize>,
+) -> bool {
+    let mut successes = Vec::new();
+    let mut failures = Vec::new();
+    for entry in aggregates {
+        match &entry.kind {
+            ExprKind::Tagged { success, payload } => {
+                let entries = if *success {
+                    &mut successes
+                } else {
+                    &mut failures
+                };
+                entries.push(payload.as_ref());
+            }
+            _ => return false,
+        }
+    }
+    [(true, successes), (false, failures)]
+        .into_iter()
+        .all(|(success, entries)| {
+            parts(types, |ty| match ty {
+                Type::Result { value, error } => Some(if success { value } else { error }),
+                _ => None,
+            })
+            .is_some_and(|types| retain_float_entries(program, entries, &types, widest))
+        })
+}
+
+/// GEN-2b, GEN-5h.2,4: infer each written argument's place from each
+/// candidate's result context. Calls sharing a place can order their
+/// arguments differently, so compare each call in its own written order.
+fn retain_float_arguments(
+    program: &Program,
+    call: &Expr,
+    types: &[&Type],
+    widest: &mut Vec<usize>,
+) -> bool {
+    let ExprKind::Call { arguments, .. } = &call.kind else {
+        return false;
+    };
+    let places: Vec<_> = types
+        .iter()
+        .map(|ty| call_places(program, call, not_null(Some(ty)).unwrap_or(ty)))
+        .collect();
+    let mut differs = false;
+    for (index, argument) in arguments.iter().enumerate() {
+        let given: Vec<_> = places
+            .iter()
+            .map(|places| places.get(index).and_then(Option::as_ref))
+            .collect();
+        // A parameter independent of the result can be unknown throughout.
+        if given.iter().all(|place| *place == given[0]) {
+            continue;
+        }
+        let Some(given) = given.into_iter().collect::<Option<Vec<_>>>() else {
+            return false;
+        };
+        if !retain_float_entries(program, vec![&argument.value], &given, widest) {
+            return false;
+        }
+        differs = true;
+    }
+    differs
+}
+
 /// GEN-5h.2: the field's place comes from each candidate's specialization
 /// of the same constructor. An omitted field supplies no literal evidence.
 fn retain_float_fields(
@@ -417,11 +470,12 @@ fn parts<'t>(
     types.iter().map(|ty| of(not_null(Some(ty))?)).collect()
 }
 
-/// GEN-5h: a literal can be an argument or part of one read by place.
+/// GEN-5h.2, ERR-15, GEN-5i,j: a literal may also be inside a constructor
+/// or function call that has a type alone but can take another from its place.
 pub(super) fn has_literals(given: &[Given]) -> bool {
-    given
-        .iter()
-        .any(|argument| argument.by_place || is_integer_literal(&argument.value))
+    given.iter().any(|argument| {
+        argument.by_place || argument.alone.is_some() || is_integer_literal(&argument.value)
+    })
 }
 
 /// GEN-5j: a generic value written in an input type is part of that type.

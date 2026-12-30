@@ -502,12 +502,15 @@ test a_pair_of_readings_has_its_own_candidate {
     assert batch_kind([1.0, 2.0, 6.0]) == "series"
     # GEN-5h. The second candidate widens the differing literal in closing.
     assert closing_reading(ReadingBounds(opening: 2, closing: 5)) == 5.0
+    assert closing_reading(reading_bounds(2, 5)) == 5.0
 }
 ```
 
 `closing_reading(ReadingBounds(opening: 2, closing: 5))` takes the
 `ReadingBounds<f64, f64>` candidate and returns `5.0`. Both candidates
-take the opening as an `f64`, so the choice turns on the closing literal
+take the opening as an `f64`, so the choice turns on the closing literal.
+The generic function `reading_bounds` takes its argument types from the
+expected result, so the same candidate wins for `reading_bounds(2, 5)`
 ([GEN-5h][generics]).
 
 `changed_fields` is instantiated for `Money`, whose fields are compared
