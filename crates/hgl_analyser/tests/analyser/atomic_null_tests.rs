@@ -427,6 +427,29 @@ fn placed(x: i64?) -> i64? => take(x)
     assert_eq!(call_generics(&checked, "placed", "take"), [["i64"]]);
 }
 
+/// GEN-2b, GEN-3, GEN-10: a later argument can say how an earlier tuple splits.
+/// The nullable that the split gives T goes before the place too.
+#[test]
+fn a_tuple_that_a_later_argument_splits_decides_an_atomic_result() {
+    const TAKES: &str = "<T, ...As, ...Bs>(whole: tuple<...As, T, ...Bs>, \
+                         front: tuple<...As>) -> atomic<T>";
+    const BODY: &str = "{\n    inject out\n    when { invalidate(out) }\n}";
+    let checked = module(&format!(
+        "fn direct{TAKES} {BODY}
+operator chosen{TAKES}
+impl fn chosen{TAKES} {BODY}
+fn by_function(w: tuple<str, i64?, bool>, f: tuple<str>) -> i64? => direct(w, f)
+fn by_operator(w: tuple<str, i64?, bool>, f: tuple<str>) -> i64? => chosen(w, f)
+"
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (caller, callee) in [("by_function", "direct"), ("by_operator", "chosen")] {
+        let generics = call_generics(&checked, caller, callee);
+        assert_eq!(generics.len(), 1, "{caller}");
+        assert_eq!(generics[0][0], "i64?", "{caller}");
+    }
+}
+
 /// GEN-7, TYPE-9: an instance keeps what the declaration settled, though its
 /// place `atomic<U?>` is then an `i64?`.
 #[test]

@@ -241,11 +241,29 @@ pub(super) fn from_place(
                 infer(&parameter.ty, actual, &public.generics, &mut said);
             }
         }
+        settle_public_tuples(public, supplied, &mut said);
         found[index] = said.swap_remove(index);
         settle_atomic_result(public, expected, index, found);
         return;
     }
     let _ = infer_from_place(result, expected, false, &public.generics, found);
+}
+
+/// GEN-3, GEN-10: a later input can settle a pack that an earlier tuple
+/// could not split.
+fn settle_public_tuples(
+    public: &Signature,
+    supplied: &[Option<&Type>],
+    found: &mut [Option<Argument>],
+) {
+    let tuples: Vec<(&Type, &Type)> = public
+        .parameters
+        .iter()
+        .zip(supplied)
+        .filter_map(|(parameter, actual)| Some((&parameter.ty, (*actual)?)))
+        .filter(|(pattern, _)| has_tuple_equation(pattern, &public.generics))
+        .collect();
+    settle_tuple_inputs(&tuples, &public.generics, found);
 }
 
 /// The type given to each public parameter, where the call gives it one.
@@ -311,16 +329,7 @@ impl<'a> Typer<'a> {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
         }
-        // GEN-3, GEN-10: a later input can settle a pack that an earlier
-        // tuple could not split.
-        let tuples: Vec<(&Type, &Type)> = public
-            .parameters
-            .iter()
-            .zip(supplied)
-            .filter_map(|(parameter, actual)| Some((&parameter.ty, (*actual)?)))
-            .filter(|(pattern, _)| has_tuple_equation(pattern, &public.generics))
-            .collect();
-        settle_tuple_inputs(&tuples, &public.generics, found);
+        settle_public_tuples(public, supplied, found);
     }
 
     /// GEN-5: compare the known parts of the requested output. A place

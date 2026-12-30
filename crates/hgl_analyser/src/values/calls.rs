@@ -237,10 +237,11 @@ struct ResolvedCall<'r> {
 }
 
 impl Inferred {
-    /// What each generic parameter is by an argument, where one decided it.
+    /// What each generic parameter is by the arguments, where they decided it.
     fn decided_by_arguments(&self) -> Vec<Option<Argument>> {
-        (self.found.iter().zip(&self.by_argument))
-            .map(|(found, by_argument)| found.clone().filter(|_| *by_argument))
+        let decided = |index: &usize| self.by_argument[*index] || self.by_tuples.contains(index);
+        (self.found.iter().enumerate())
+            .map(|(index, found)| found.clone().filter(|_| decided(&index)))
             .collect()
     }
 
