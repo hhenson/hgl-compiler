@@ -3600,6 +3600,20 @@ pub(crate) fn combined(
                     _ => order.is_ge(),
                 })
             }),
+        _ => return constant_arithmetic(operator, left, right),
+    };
+    worked_out.unwrap_or(V::Unevaluated)
+}
+
+/// Fold arithmetic and string concatenation after both operands are known.
+fn constant_arithmetic(
+    operator: BinaryOperator,
+    left: &ConstantValue,
+    right: &ConstantValue,
+) -> ConstantValue {
+    use BinaryOperator as Op;
+    use ConstantValue as V;
+    let worked_out = match (operator, left, right) {
         // NUM-1: "For i64 operands, `+`, `-`, `*`, `//`, and `%` return
         // i64"; NUM-2: one that does not fit is an error, and no value.
         // "Integer floor division rounds toward negative infinity;
