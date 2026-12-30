@@ -3704,28 +3704,6 @@ fn waiting(typer: &Typer<'_>, value: &Expr, aggregates: bool) -> bool {
     waiting
 }
 
-/// EXPR-9: without a known dictionary place the first reading
-/// represents key-value entries as a sequence of pairs.
-pub(super) fn dictionary_entries(value: &Expr) -> impl Iterator<Item = (&Expr, &Expr)> {
-    let (pairs, tuples) = match &value.kind {
-        ExprKind::Pairs(entries) => (entries.as_slice(), &[][..]),
-        ExprKind::Sequence(entries) => (&[][..], entries.as_slice()),
-        _ => (&[][..], &[][..]),
-    };
-    pairs
-        .iter()
-        .map(|(key, value)| (key, value))
-        .chain(tuples.iter().filter_map(|entry| {
-            let ExprKind::Tuple(pair) = &entry.kind else {
-                return None;
-            };
-            let [key, value] = pair.as_slice() else {
-                return None;
-            };
-            Some((key, value))
-        }))
-}
-
 /// GEN-2b, GEN-7, EXPR-9: a contextual aggregate retains the type
 /// of its original place even after its children settle. Follow the
 /// declared shape to the children that can give independent evidence.
@@ -3781,7 +3759,7 @@ pub(super) fn contextual_inputs<'a>(
             },
             ExprKind::Sequence(_) | ExprKind::Pairs(_),
         ) => {
-            for (k, v) in dictionary_entries(value) {
+            for (k, v) in crate::hir::dictionary_entries(value) {
                 visit(key, k);
                 visit(element, v);
             }
