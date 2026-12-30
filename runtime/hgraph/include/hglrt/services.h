@@ -1135,6 +1135,11 @@ class SelectionReads {
     static const hgraph::Port<S>& read(std::size_t local, const hgraph::Port<S>& port) {
         if (current_) {
             current_->observe(local);
+            // CTRL-7, TIME-2: a composed read takes the whole input,
+            // even if a helper uses only the declared fields or none.
+            if constexpr (requires { port.own(); }) {
+                static_cast<void>(port.own());
+            }
         }
         return port;
     }

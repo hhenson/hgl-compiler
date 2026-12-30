@@ -97,10 +97,9 @@ pub struct ServiceCall {
 /// a connection, a member of a `map` or a `reduce`, or a `capture`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Children {
-    /// Each connection in it is followed alone, as the language has it
-    /// (SVC-39).
+    /// Follow individual connections for the first cycle check.
     Followed,
-    /// An outermost child is one vertex, as a target may have it: all it
+    /// An outermost child is one vertex (TIME-2, SVC-23): all it
     /// reads leads to all it gives and sends. What a channel call in it is
     /// given straight from outside is not read by the child, as a target
     /// puts that send beside it.

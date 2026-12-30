@@ -185,6 +185,49 @@ fn the_outputs_judged_are_those_of_services() {
     );
 }
 
+/// SVC-23 item 1, SVC-24, TIME-2: a temporal branch takes the argument
+/// even when the in-place graph called inside it ignores that argument.
+#[test]
+fn a_child_takes_the_argument_of_an_in_place_call() {
+    let adaptor = |value: &str| {
+        format!(
+            "fn first(used: i64, unused: i64) -> i64 => used
+fn enabled() -> bool {{ yield 0s: true }}
+adaptor x serves ask {{
+    let n = total_of(ask.requests)
+    let value = {value}
+    ask = acks(value)
+}}"
+        )
+    };
+    fed_back(&adaptor("first(one(), n)"), &[]);
+    fed_back(
+        &adaptor("if enabled() { first(one(), n) } else { one() }"),
+        &["ask.requests", "ask.response"],
+    );
+}
+
+/// CTRL-14, SVC-23: the channel alone reads the second result, but
+/// the first has the same host and therefore the same inputs.
+#[test]
+fn a_selection_shares_inputs_across_results() {
+    fed_back(
+        "fn enabled() -> bool { yield 0s: true }
+adaptor x serves s1, wire {
+    let n = count_of(s1.keys)
+    var left = one()
+    var right = one()
+    if enabled() {
+        left = one()
+        right = n
+    }
+    s1 = known(left)
+    wire = right
+}",
+        &["s1.keys"],
+    );
+}
+
 /// SVC-39 item 5: "The output depends on `steps.requests` through those
 /// calls (SVC-23), so every request and every response crosses a feedback".
 #[test]

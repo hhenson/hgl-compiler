@@ -116,7 +116,10 @@ impl<'a> Timing<'a, '_> {
         let summaries = self.summaries(module, plan, Children::Followed);
         let calls = self.calls(plan, &summaries);
         let reports = self.call_cycles(plan, &calls);
-        for (graph, summary) in summaries.iter().enumerate() {
+        // SVC-23 item 1, SVC-24, TIME-2: every input of a temporal
+        // child reaches every result, even across separate assignments.
+        let whole = self.summaries(module, plan, Children::Whole);
+        for (graph, summary) in whole.iter().enumerate() {
             if let Some(summary) = summary {
                 self.feedbacks(plan, graph, summary);
             }
@@ -148,10 +151,9 @@ impl<'a> Timing<'a, '_> {
         }
         let check = connections.has_cycle(&steps);
         plan.check_wiring |= check;
-        let summaries = self.summaries(module, plan, Children::Whole);
         let called = self.whole.entry(entry);
         let connections = self.connections(plan, &self.whole);
-        let steps = connections.steps(&called, &summaries);
+        let steps = connections.steps(&called, &whole);
         let reports = connections.unwritten(&steps);
         let check = connections.has_cycle(&steps);
         plan.check_wiring |= check;
