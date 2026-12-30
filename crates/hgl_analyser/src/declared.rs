@@ -102,13 +102,8 @@ pub(crate) fn check(program: &mut Program, ids: &[Id], diagnostics: &mut Diagnos
     for &id in ids {
         structs.fields(id);
     }
-    structs.recursion(ids);
-    program.rejected_recursive_fields = diagnostics
-        .as_slice()
-        .iter()
-        .filter(|report| report.code == hgl_diagnostics::Code::Catalogued(codes::FIELD_RECURSIVE))
-        .map(|report| report.primary)
-        .collect();
+    let rejected_recursive_fields = structs.recursion(ids);
+    program.rejected_recursive_fields = rejected_recursive_fields;
     crate::type_values::check_deltas(program, diagnostics);
     crate::key_types::check_declared(program, diagnostics);
 }
@@ -1754,7 +1749,7 @@ impl Structs<'_> {
     /// collection `[]`. Descendants cannot remove a null default it has
     /// ... Cycles through ... collection elements outside an
     /// `atomic<...>`" are rejected.
-    fn recursion(&mut self, ids: &[Id]) {
+    fn recursion(&mut self, ids: &[Id]) -> HashSet<(Id, Location)> {
         // A graph with a node for each struct, and an edge from each to
         // every struct it holds: the structs its fields hold, those it
         // has from its parents included, with the parents' arguments in
@@ -2033,6 +2028,10 @@ impl Structs<'_> {
                 "TYPE-6",
             ));
         }
+        faulty
+            .into_iter()
+            .map(|(edge, _)| (edge.owner, edge.at))
+            .collect()
     }
 }
 

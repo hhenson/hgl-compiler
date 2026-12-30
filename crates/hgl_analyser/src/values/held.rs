@@ -258,20 +258,20 @@ pub(crate) fn written_struct_with_a_window(program: &Program, ty: &Type) -> Opti
         {
             continue;
         }
-        let Some((_, read)) = declared(program, &structure) else {
+        let Some((owner, read)) = declared(program, &structure) else {
             continue;
         };
         let has_window = if read
             .members
             .iter()
-            .any(|member| recursive_fields.contains(&member.at))
+            .any(|member| recursive_fields.contains(&(owner, member.at)))
         {
             // Avoid projecting a rejected recursive field even once. Its
             // computed arguments may grow before the next instance check.
             read.members
                 .iter()
                 .enumerate()
-                .filter(|(_, member)| !recursive_fields.contains(&member.at))
+                .filter(|(_, member)| !recursive_fields.contains(&(owner, member.at)))
                 .filter_map(|(index, _)| {
                     program.specialized_member(read, arguments, widths.as_deref(), index)
                 })

@@ -330,8 +330,9 @@ pub struct Program {
     pub type_value_storage: crate::program_tables::Summary<crate::program_tables::TypeStorage>,
     /// Float-containment summary for structs after fields resolve (TYPE-1).
     pub float_key_storage: crate::program_tables::Summary<crate::program_tables::FloatStorage>,
-    /// Fields rejected by the declaration recursion check (TYPE-6).
-    pub rejected_recursive_fields: HashSet<Location>,
+    /// Fields rejected by the declaration recursion check (TYPE-6), keyed
+    /// by the struct that has the field and the field's declaration site.
+    pub rejected_recursive_fields: HashSet<((usize, usize), Location)>,
     /// Unannotated `{...}` / `{k: v}` expressions in generic bodies whose
     /// key/element depends on generic parameters or packs (TYPE-1).
     pub(crate) inferred_key_exprs: HashMap<(usize, usize), Vec<TermKey>>,

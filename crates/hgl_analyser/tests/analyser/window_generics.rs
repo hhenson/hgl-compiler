@@ -197,3 +197,23 @@ fn a_generic_result_does_not_expand_a_rejected_recursive_field() {
         checked.report
     );
 }
+
+/// TYPE-6: an inherited recursive edge can be rejected at its parent
+/// application. The generic result walk still skips the inherited field.
+#[test]
+fn a_generic_result_does_not_expand_a_rejected_inherited_recursive_field() {
+    let checked = module(concat!(
+        "abstract struct Base<T> { tail: T? = null }\n",
+        "struct Link<const N: i64>: Base<Link<N + 1>> { }\n",
+        "const fn empty<T>() -> list<T> => []\n",
+        "const fn count() -> i64 => len(empty<Link<0>>())\n",
+    ));
+    assert!(
+        checked
+            .summary()
+            .iter()
+            .any(|finding| finding.ends_with("type/field.recursive TYPE-6")),
+        "{}",
+        checked.report
+    );
+}
