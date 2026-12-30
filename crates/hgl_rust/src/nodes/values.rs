@@ -675,7 +675,7 @@ impl Writer<'_> {
     }
 
     /// TIME-1, TIME-7. Read the endpoint at the point the value is needed.
-    fn read(&mut self, local: LocalId, at: Location) -> String {
+    pub(super) fn read(&mut self, local: LocalId, at: Location) -> String {
         match self.bindings[local].role {
             Role::Input | Role::Out => {
                 if let Some(list) = self.window_list(local, at) {
