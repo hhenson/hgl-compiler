@@ -15,8 +15,13 @@ use crate::emit::lists::fixed_list;
 pub(in crate::emit) enum Slot {
     /// A field of a struct or a position of a tuple.
     Field(usize),
-    /// The C++ of an index into a fixed list, evaluated once already.
-    Element(String),
+    /// A fixed list index and its location for both read and writeback.
+    Element {
+        /// The C++ of the index, evaluated once already.
+        index: String,
+        /// ERR-17.3: the optional source location argument of the index.
+        site: String,
+    },
     /// GEN-21g: the saved key connection and its build-time source set.
     Indexed {
         /// The saved port, ordinary key pointer and source set.
@@ -49,7 +54,9 @@ impl Slot {
                 }?;
                 format!("::{ns}::indexed_child<{node}>({parent}, {args})")
             }
-            Self::Element(index) => format!("::{ns}::element_port({parent}, {index})"),
+            Self::Element { index, site } => {
+                format!("::{ns}::element_port({parent}, {index}{site})")
+            }
         })
     }
 
@@ -61,8 +68,8 @@ impl Slot {
             Self::Indexed { args, .. } => {
                 format!("::{ns}::replaced_index({parent}, {args}, {part})")
             }
-            Self::Element(index) => {
-                format!("::{ns}::replaced_element({parent}, {index}, {part})")
+            Self::Element { index, site } => {
+                format!("::{ns}::replaced_element({parent}, {index}, {part}{site})")
             }
         }
     }
@@ -94,7 +101,7 @@ impl Printer<'_> {
             return emitter.missing_reason(at, &WIRE_CHILD);
         }
         let ns = runtime::NAMESPACE;
-        let (key, node, label, source) = match by {
+        let (key, node, label, key_at, source) = match by {
             Selector::Member {
                 index,
                 ty,
@@ -123,8 +130,11 @@ impl Printer<'_> {
                 if wire.sequenced {
                     port = Self::hold(emitter, scope, "list", "auto", port);
                 }
+                let site = emitter.index_location(&index.value);
                 let index = emitter.ordinary(scope, index);
-                return format!("::{ns}::atomic_element<{element}>({WIRING}, {port}, {index})");
+                return format!(
+                    "::{ns}::atomic_element<{element}>({WIRING}, {port}, {index}{site})"
+                );
             }
             Selector::At { index, save_parent } => {
                 let port = self.projection_parent(emitter, scope, of);
@@ -133,6 +143,7 @@ impl Printer<'_> {
                 let followed = !fixed_list(parent) && emitter.keeps_given(parent);
                 if wire.sequenced || *save_parent || followed {
                     let held = Self::hold(emitter, scope, "list", "auto", port);
+                    let site = emitter.index_location(&index.value);
                     let index = emitter.ordinary(scope, index);
                     let index = Self::hold(emitter, scope, "index", "::hgraph::Int", index);
                     let slot = if followed {
@@ -145,7 +156,7 @@ impl Printer<'_> {
                             at,
                         }
                     } else {
-                        Slot::Element(index)
+                        Slot::Element { index, site }
                     };
                     let Some(child) = slot.read(emitter, &held) else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
@@ -156,8 +167,9 @@ impl Printer<'_> {
                     }
                     return child;
                 }
+                let site = emitter.index_location(&index.value);
                 let index = emitter.ordinary(scope, index);
-                return format!("::{ns}::element_port({port}, {index})");
+                return format!("::{ns}::element_port({port}, {index}{site})");
             }
             Selector::Followed {
                 key,
@@ -165,7 +177,7 @@ impl Printer<'_> {
                 by,
                 source,
             } => match by {
-                Follow::Position if fixed_list(parent) => (key, None, "list", *source),
+                Follow::Position if fixed_list(parent) => (key, None, "list", *key_at, *source),
                 // GEN-21, TIME-10: the index and the end of a growing list
                 // can both move, so the node resolves one against the other.
                 Follow::Position => {
@@ -173,13 +185,13 @@ impl Printer<'_> {
                     let Some(node) = emitter.selected_element(at, parent, &index, *key_at) else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
                     };
-                    (key, Some(node), "list", *source)
+                    (key, Some(node), "list", *key_at, *source)
                 }
                 Follow::Offset(index) => {
                     let Some(node) = emitter.selected_element(at, parent, index, *key_at) else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
                     };
-                    (key, Some(node), "list", *source)
+                    (key, Some(node), "list", *key_at, *source)
                 }
                 Follow::Key => {
                     let node = match parent {
@@ -191,7 +203,7 @@ impl Printer<'_> {
                     let Some(node) = node else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
                     };
-                    (key, Some(node), "dictionary", *source)
+                    (key, Some(node), "dictionary", *key_at, *source)
                 }
             },
         };
@@ -212,7 +224,10 @@ impl Printer<'_> {
             Some((name, element)) => {
                 format!("::hgraph::wire<{name}>({WIRING}, {port}, {key}).as<{element}>()")
             }
-            None => format!("::{ns}::element_port({port}, {key})"),
+            None => {
+                let site = emitter.location_argument(key_at);
+                format!("::{ns}::element_port({port}, {key}{site})")
+            }
         }
     }
 
@@ -330,14 +345,10 @@ impl Printer<'_> {
                             }
                         }
                         Position::At(index) => {
+                            let site = emitter.index_location(&index.value);
                             let index = emitter.ordinary(scope, index);
-                            Slot::Element(Self::hold(
-                                emitter,
-                                scope,
-                                "index",
-                                "::hgraph::Int",
-                                index,
-                            ))
+                            let index = Self::hold(emitter, scope, "index", "::hgraph::Int", index);
+                            Slot::Element { index, site }
                         }
                     });
                 }

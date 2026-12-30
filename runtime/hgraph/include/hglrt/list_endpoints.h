@@ -1035,11 +1035,11 @@ struct FixedElement {
 
     static void eval(hgraph::In<"values", hgraph::TSL<C, N>, hgraph::InputValidity::Unchecked> values,
                      hgraph::In<"index", hgraph::TS<i64>, hgraph::InputValidity::Unchecked> index,
-                     hgraph::Out<hgraph::REF<C>> out) {
+                     hgraph::Scalar<"site", Caller> site, hgraph::Out<hgraph::REF<C>> out) {
         hgraph::TimeSeriesReference reference = hgraph::TimeSeriesReference::empty();
         if (index.valid()) {
             const auto position = detail::list_position(index.value(), static_cast<std::size_t>(N),
-                                                        std::source_location::current());
+                                                        site.value().where);
             const hgraph::TSLInputView& list = values;
             reference = list.at(position).reference();
         }
@@ -1072,13 +1072,13 @@ struct SelectsPart {
 
     static void eval(hgraph::In<"original", S, hgraph::InputValidity::Unchecked> original,
                      hgraph::In<"key", Key, hgraph::InputValidity::Unchecked> key,
-                     hgraph::Scalar<"position", configured<K>> position, hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+                     hgraph::Scalar<"position", configured<K>> position, hgraph::Scalar<"site", Caller> site,
+                     hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
         auto current = whole<Key>::read(key);
         if constexpr (list_schema<S>::value) {
             if constexpr (!list_schema<S>::growing) {
                 if (current) {
-                    current = static_cast<i64>(list_position(*current, list_schema<S>::size,
-                                                             std::source_location::current()));
+                    current = static_cast<i64>(list_position(*current, list_schema<S>::size, site.value().where));
                 }
             } else {
                 const auto size = original.base().data_view().indexed_child_count();
@@ -1096,9 +1096,9 @@ struct SelectsPart {
 /// write. Later member replacements can then reuse replaced_given_child.
 template <class S, class Key>
 void select_part(const hgraph::Port<S>& parent, const hgraph::Port<Key>& key, const schema_value_t<Key>& name,
-                 const GivenSource& source, std::optional<GivenSource>& selected) {
+                 const GivenSource& source, std::optional<GivenSource>& selected, Caller site = {}) {
     auto& wiring = parent.checked_wiring();
-    const auto here = hgraph::wire<SelectsPart<S, Key>>(wiring, parent, key, configured<schema_value_t<Key>>{name});
+    const auto here = hgraph::wire<SelectsPart<S, Key>>(wiring, parent, key, configured<schema_value_t<Key>>{name}, site);
     const auto choice = key_ticks::watch_choice<part_schema_t<S>>(
         wiring, {here.erased(), std::nullopt}, selected ? &selected->source : nullptr, &source.source);
     selected = choose_given(wiring, hgraph::schema_descriptor<part_schema_t<S>>::ts_meta(), choice, selected, source);
@@ -1171,8 +1171,10 @@ hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values, i64 
 template <class C, auto N>
     requires(!detail::list_schema<hgraph::TSL<C, N>>::growing)
 hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values,
-                             const hgraph::Port<hgraph::TS<i64>>& index) {
-    auto element = hgraph::wire<FixedElement<C, N>>(values.checked_wiring(), values, index).template as<C>();
+                             const hgraph::Port<hgraph::TS<i64>>& index,
+                             std::source_location where = std::source_location::current()) {
+    auto element =
+        hgraph::wire<FixedElement<C, N>>(values.checked_wiring(), values, index, Caller{where}).template as<C>();
     if constexpr (detail::holds_abstract<C>) {
         detail::SelectedStruct selected{hgraph::schema_descriptor<C>::ts_meta()};
         std::vector<GivenSource> parts;
@@ -1185,7 +1187,7 @@ hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values,
         if (!detail::plain_abstract<C> || selected.common()) {
             std::optional<GivenSource> source;
             for (std::size_t at = 0; at < parts.size(); ++at) {
-                detail::select_part(values, index, static_cast<i64>(at), parts[at], source);
+                detail::select_part(values, index, static_cast<i64>(at), parts[at], source, Caller{where});
             }
             if (source) {
                 element.set_selected(std::move(*source));

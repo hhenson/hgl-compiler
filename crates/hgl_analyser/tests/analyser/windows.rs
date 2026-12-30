@@ -541,7 +541,7 @@ fn a_value_candidate_takes_a_windows_connection_as_its_list() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:16:73 type/type.mismatch EXPR-5",
+            "m.hgl:16:56 operator/operator.no_candidate GEN-5",
             "m.hgl:17:57 operator/operator.no_candidate GEN-5",
             "m.hgl:18:60 operator/operator.no_candidate GEN-5",
         ],

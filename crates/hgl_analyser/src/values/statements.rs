@@ -27,7 +27,7 @@ use crate::hir::{
     BinaryOperator, Body, Expr, ExprKind, Hook, Local, LocalId, Node, NodeMut, Stmt, ValueCategory,
     walk_statement_nodes, walk_statement_nodes_mut,
 };
-use crate::program::{Binding, DeclarationKind, Injectable, LocalKind};
+use crate::program::{Binding, DeclarationKind, Injectable, LocalKind, Program};
 use crate::program_tables::Entry;
 use crate::types::Type;
 use crate::{codes, error};
@@ -107,7 +107,7 @@ fn fill_returned_tuples(body: &mut [Stmt]) {
 
 /// Gives each `return` of `body` the nullable `ty` they settle on: a null
 /// is of that type, and a value of its payload is widened to it (EXPR-5).
-fn widen_returns(body: &mut [Stmt], ty: &Type) {
+fn widen_returns(program: &Program, body: &mut [Stmt], ty: &Type) {
     fn typed(value: &mut Expr, ty: &Type) {
         match &mut value.kind {
             // A branch that returns gives no value.
@@ -135,7 +135,7 @@ fn widen_returns(body: &mut [Stmt], ty: &Type) {
             if null_alone(value).is_some() {
                 typed(value, ty);
             } else {
-                widen_tail(value, ty);
+                widen_tail(program, value, ty);
             }
         }
     });
@@ -336,7 +336,7 @@ impl<'a> Typer<'a> {
                 Some(given) => {
                     given.ty = nullable(given.ty.clone());
                     if whole(&given.ty) {
-                        widen_returns(body, &given.ty);
+                        widen_returns(self.env.program, body, &given.ty);
                     }
                 }
                 None => {
@@ -910,6 +910,7 @@ impl<'a> Typer<'a> {
             self.check_trace_variable(&ty, at, reports_before);
         }
         let local = self.declare(name.text.as_ref(), at, kind, ty, assigned);
+        self.record_rejected_initializer(local, kind, value.as_ref(), written.as_ref());
         if annotation.is_none() {
             self.record_inferred_held_local(local, value.as_ref());
         } else if kind == LocalKind::Let && self.modes.hook().is_some() {
@@ -944,6 +945,24 @@ impl<'a> Typer<'a> {
             self.remember_immediate_local(local, value);
         }
         Stmt::Declare { local, value }
+    }
+
+    /// ERR-9: a rejected initializer cannot supply type evidence through a let.
+    fn record_rejected_initializer(
+        &mut self,
+        local: LocalId,
+        kind: LocalKind,
+        value: Option<&Expr>,
+        written: Option<&SourceUse>,
+    ) {
+        if kind == LocalKind::Let
+            && let Some(value) = value
+            && value.ty == Type::Unknown
+            && (self.flow.reads_rejected_local(value)
+                || written.is_some_and(|source| self.reported_within(source)))
+        {
+            self.flow.record_rejected_local(local);
+        }
     }
 
     /// An annotated local stores ordinary data (TST-3, EXPR-3).

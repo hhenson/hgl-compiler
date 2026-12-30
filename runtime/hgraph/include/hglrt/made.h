@@ -638,7 +638,8 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
         }
         const hgraph::Port<S> parent{wiring, reach ? reach(old.source) : old.source};
         const hgraph::Port<Key> key_port{wiring, reach ? reach(index) : index};
-        const auto here = hgraph::wire<SelectsPart<S, Key, true>>(wiring, parent, key_port, configured<K>{wanted});
+        const auto here =
+            hgraph::wire<SelectsPart<S, Key, true>>(wiring, parent, key_port, configured<K>{wanted}, Caller{});
         const auto next = incoming();
         const auto choice = key_ticks::watch_choice<V>(wiring, {here.erased(), std::nullopt},
                                                       prior ? &prior->source : nullptr, &next.source);

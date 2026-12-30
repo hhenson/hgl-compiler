@@ -40,7 +40,7 @@ fn nullable_probe_discards_a_rejected_result_read() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:64 type/type.mismatch EXPR-5"],
+        ["m.hgl:6:43 operator/operator.no_candidate GEN-5"],
         "{}",
         checked.report
     );
