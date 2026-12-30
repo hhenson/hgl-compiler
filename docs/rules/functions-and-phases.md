@@ -441,11 +441,6 @@ hgraph: partial
   tuple position path. Nodes with a scheduler or an alarm can make these designations.
   An assignment to the whole `out` designates as a return does. An assignment to a part of
   `out` rejects during analysis.
-- Returning a whole `ref` parameter samples the designation of the whole.
-  A fixed list, tuple or struct assembled from connections keeps its links
-  to those connections. If one switches from bid to ask, the saved container
-  follows the ask. To keep the bid, sample the price reference before
-  assembling the container (FN-16, TIME-10, #4118).
 - A keyed map preserves the selected split entry's designation for a `ref` reader
   of the entry, a nested dictionary entry or a path of tuple positions such as
   `items[0][1]` (MAP-2, EXPR-7, END-10, #2061). With explicit keys or an outer

@@ -192,9 +192,6 @@ hgraph: partial
   one, and a `ref` input given `.value` takes it: a `ref` result, or a graph that
   gives on one, an argument, a part of one or a temporal selection, also through
   nested captures (`hglrt::designated`, FN-16, TIME-10, #2111). `.error` has none.
-  The same lookup applies to each part of a fixed list, tuple or struct the
-  caller assembles around `.value`. The link to the returned reference stays
-  live when the caller saves the whole (EXPR-9, FN-16, TIME-10, #4118).
   An argument given on is a reference only where the caller gives one, such as a
   `ref` result, a live element or a selection (`hglrt::designates_reference`). For
   an ordinary argument a `ref` input takes the boundary's own output, which keeps
