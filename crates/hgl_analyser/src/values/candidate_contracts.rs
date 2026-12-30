@@ -32,12 +32,16 @@ use super::tables::BareReaders;
 
 mod dispatch;
 mod ties;
+pub(crate) use ties::CoreTies;
+#[cfg(test)]
+pub(crate) use ties::take_core_searches;
 
 /// Report contradictions and ties that follow from the candidates' declarations.
 pub(crate) fn check_candidate_contracts(
     program: &Program,
     diagnostics: &mut Diagnostics,
     tests: bool,
+    core_ties: Option<&CoreTies>,
 ) {
     dispatch::selectors(program, diagnostics);
     let constants = Constants::default();
@@ -179,7 +183,7 @@ pub(crate) fn check_candidate_contracts(
         }
     }
     key_structs.warn(program, diagnostics);
-    ties::check(program, diagnostics, tests);
+    ties::check(program, diagnostics, tests, core_ties);
 }
 
 /// GEN-19, GEN-19c to GEN-19e: a candidate of a core operator for a read

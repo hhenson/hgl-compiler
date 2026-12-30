@@ -484,18 +484,13 @@ impl Typer<'_> {
             _ => return None,
         };
         let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
-        // GEN-6e, GEN-6f: a standalone candidate option comparison
-        // selects a candidate. It does not supply an omitted option.
-        if keys.is_empty()
-            && (declaration.kind.candidate().is_some()
-                || matches!(
-                    declaration.kind,
-                    crate::program::DeclarationKind::NativeCandidateImplementation(..)
-                ))
-            && !constant
-                .generic_reads(self.env.program)
-                .any(|at| own.contains(&at))
-        {
+        if !crate::constant::value_offer_eligible(
+            self.env.program,
+            declaration.kind,
+            (constant.owner, constant.used),
+            !keys.is_empty(),
+            |at| own.contains(&at),
+        ) {
             return None;
         }
         let GenericKind::Value(ty) = &generics[index].kind else {

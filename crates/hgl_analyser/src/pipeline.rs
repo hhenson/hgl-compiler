@@ -18,8 +18,8 @@ use hgl_source::Span;
 use crate::ParsedFile;
 use crate::{
     Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
-    forms, imports, laws, open_calls, phases, pools, read, resolve, selections, services,
-    signatures, store_keys, test_candidates, values, warnings,
+    expected_calls, forms, imports, laws, open_calls, phases, pools, read, resolve, selections,
+    services, signatures, store_keys, test_candidates, values, warnings,
 };
 
 /// Analyses a program: every file of every module it is made of.
@@ -197,6 +197,7 @@ fn analyse_with_test_candidates<'a>(
 /// The selected owners are separate from the unbound TST-13 store.
 struct ResolvedCore {
     scope: CoreScope,
+    ties: values::CoreTies,
     selected: Arc<body::BodyStore>,
 }
 
@@ -208,12 +209,14 @@ impl ResolvedCore {
         if !diagnostics.is_empty() || program.modules.len() != 1 || program.core() != Some(0) {
             return None;
         }
-        let module = program.modules.pop()?;
+        let module = &program.modules[0];
         if module.files.len() != store.files.len() {
             return None;
         }
+        let ties = values::CoreTies::build(&program);
         Some(Self {
-            scope: CoreScope::freeze(module)?,
+            scope: CoreScope::freeze(program.modules.pop()?)?,
+            ties,
             selected: program.body_tree,
         })
     }
@@ -283,6 +286,32 @@ fn resolve_store(
     (program, before_bodies)
 }
 
+/// Read declarations up to the point where GEN-6 can judge a call.
+fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, tests: bool) {
+    let selected = program.body_tree.clone();
+    let store = &selected;
+    read::read(program, diagnostics);
+    // SVC-35: an adaptor's value parameters, typed by what it serves.
+    services::settle(program);
+    phases::check(program, store, diagnostics);
+    let structs = declared::prepare_members(program, diagnostics);
+    // TYPE-18, GEN-13: resolve deferred declaration-level type arguments
+    // after initial members are in place and before later checks use them.
+    if values::resolve_declared_type_queries(program, diagnostics) {
+        declared::refresh_members(program);
+    }
+    // SVC-35, TYPE-18: the constants a `serves` writes, once the types
+    // their places and their queries have are known.
+    values::settle_served_arguments(program, diagnostics);
+    declared::check(program, &structs, diagnostics);
+    signatures::check_defaults(program, store, diagnostics);
+    laws::check_requirements(program, store, diagnostics);
+    values::check_requirement_operands(program, diagnostics);
+    laws::check_properties(program, store, diagnostics);
+    signatures::check_shapes(program, diagnostics, tests);
+    signatures::check_parameters(program, store, values::native_relation, diagnostics);
+}
+
 /// The semantic passes take only builder output, including TST-13 omissions
 /// and TST-20 file-owner flags.
 fn analyse_store(
@@ -298,27 +327,14 @@ fn analyse_store(
         resolve_store(store, omitted, rejection_owners, core, diagnostics);
     let selected = program.body_tree.clone();
     let store = &selected;
-    read::read(&mut program, diagnostics);
-    // SVC-35: an adaptor's value parameters, typed by what it serves.
-    services::settle(&mut program);
-    phases::check(&program, store, diagnostics);
-    let structs = declared::prepare_members(&mut program, diagnostics);
-    // TYPE-18, GEN-13: resolve deferred declaration-level type arguments
-    // after initial members are in place and before later checks use them.
-    if values::resolve_declared_type_queries(&mut program, diagnostics) {
-        declared::refresh_members(&mut program);
-    }
-    // SVC-35, TYPE-18: the constants a `serves` writes, once the types
-    // their places and their queries have are known.
-    values::settle_served_arguments(&mut program, diagnostics);
-    declared::check(&mut program, &structs, diagnostics);
-    signatures::check_defaults(&program, store, diagnostics);
-    laws::check_requirements(&program, store, diagnostics);
-    values::check_requirement_operands(&program, diagnostics);
-    laws::check_properties(&program, store, diagnostics);
-    signatures::check_shapes(&program, diagnostics, tests);
-    signatures::check_parameters(&program, store, values::native_relation, diagnostics);
-    values::check_candidate_contracts(&program, diagnostics, tests);
+    prepare_signatures(&mut program, diagnostics, tests);
+    // UNIT-11: core alone, merged modules and restored collisions get
+    // the full declaration check.
+    let ties = core
+        .filter(|_| program.modules.len() > 1)
+        .filter(|core| core.position(&program).is_some())
+        .map(|core| &core.ties);
+    values::check_candidate_contracts(&program, diagnostics, tests, ties);
     services::check(&program, store, diagnostics);
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
@@ -338,6 +354,9 @@ fn analyse_store(
     // TIME-12: "a use of another type rejects where the two uses are in
     // one program", asked of every typed body of the program at once.
     store_keys::key_types(&program, store_key_uses, diagnostics);
+    // FN-20: asked of the typed program, where each call has the
+    // definition it selected and each `expect` line is read.
+    expected_calls::check(&program, diagnostics);
     // GEN-2: the instances analysis made; the monomorphisation pass
     // makes the rest a target asks for ([`monomorphise`]).
     program.close_instances();
@@ -349,6 +368,50 @@ fn analyse_store(
         test_candidates::omit_test_artifacts(&mut program);
     }
     program
+}
+
+/// GEN-6h, UNIT-11: the fast path relies on this exact embedded bundle.
+/// Use the ordinary signature passes and search every eligible pair.
+#[test]
+fn embedded_core_has_no_ties() {
+    use hgl_driver::source::CoreBase;
+
+    let mut sources = hgl_source::SourceMap::new();
+    let files = CoreBase::shared().unwrap().attach(&mut sources);
+    assert_eq!(files.len(), crate::CORE_FILES.len());
+    assert!(files.iter().enumerate().all(|(i, f)| f.shares_core_at(i)));
+    let store = body::build(&files);
+    let omitted: Vec<_> = files.iter().map(|file| file.omit.as_slice()).collect();
+    let mut diagnostics = Diagnostics::new();
+    let (mut program, _) = resolve_store(&store, &omitted, &[], None, &mut diagnostics);
+    assert_eq!(program.modules.len(), 1);
+    assert_eq!(program.core(), Some(0));
+    let dependencies = values::CoreTies::build(&program);
+    prepare_signatures(&mut program, &mut diagnostics, false);
+    dependencies.assert_no_ties(&program, &diagnostics);
+}
+
+/// GEN-6h, UNIT-11: an unrelated enum cannot extend the written sets
+/// in the public requirements of schedule or convert.
+#[test]
+fn unrelated_enum_preserves_core_set_bounds() {
+    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+
+    let text = b"module m\nenum Side { buy, sell }\n";
+    let inputs = ProgramSources {
+        files: vec![("m.hgl".into(), text.to_vec())],
+        trees: Default::default(),
+    };
+    let files = parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
+        .unwrap()
+        .files;
+    values::take_core_searches();
+    let mut diagnostics = Diagnostics::new();
+    analyse(&files, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.as_slice());
+    let searched = values::take_core_searches();
+    assert!(!searched.iter().any(|name| name == "schedule"));
+    assert!(!searched.iter().any(|name| name == "convert"));
 }
 
 /// UNIT-11, TST-13: exercise the process cache itself. Output equality
@@ -365,9 +428,11 @@ fn resolved_core_requires_all_unchanged_inputs() {
         parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
             .unwrap()
             .files;
+    values::take_core_searches();
     let start = std::time::Instant::now();
     let (mut first, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
     let cold = start.elapsed();
+    assert!(values::take_core_searches().is_empty());
     let frozen = checks.core.expect("silent core resolved in isolation");
     let index = frozen.position(&first).unwrap();
     first.modules[index].scope.clear();
@@ -377,6 +442,7 @@ fn resolved_core_requires_all_unchanged_inputs() {
     let start = std::time::Instant::now();
     let (second, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
     let warm = start.elapsed();
+    assert_eq!(values::take_core_searches().len(), 0);
     assert!(std::ptr::eq(frozen, checks.core.unwrap()));
     assert!(!second.modules[index].scope.is_empty());
     // Time the same semantic passes against the same unbound store with
@@ -395,6 +461,9 @@ fn resolved_core_requires_all_unchanged_inputs() {
         "one-function analysis cold {cold:?}, warm {warm:?}, fresh semantics {:?}",
         start.elapsed()
     );
+    let searched = values::take_core_searches();
+    assert!(searched.iter().any(|name| name == "schedule"));
+    assert!(searched.iter().any(|name| name == "convert"));
     assert_eq!(second.modules[index].scope, fresh.modules[index].scope);
     drop(second);
     drop(fresh);
@@ -404,4 +473,79 @@ fn resolved_core_requires_all_unchanged_inputs() {
     files[1].omit.push(Span::empty(0));
     let (_, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
     assert!(checks.core.is_none());
+}
+
+/// GEN-6h, GEN-16, TST-1: an enum and a test candidate each enable a
+/// different warning. A direct extension creates another tie (UNIT-11).
+#[test]
+fn core_ties_follow_witnesses_and_requirements() {
+    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+
+    let core = b"module core\n\
+        export operator helper<T>(value: T) -> i64\n\
+        export operator choose<A, B>(a: A, b: B) -> i64\n\
+        impl const fn choose<T>(a: i64, b: T) -> i64 requires helper(T) -> i64 => 1\n\
+        impl const fn choose<T>(a: T, b: i64) -> i64 requires helper(T) -> i64 => 2\n\
+        export operator pick<T>(x: i64) -> i64 requires T in enum\n\
+        impl const fn pick(x: i64) -> i64 => 0\n\
+        impl const fn pick(x: i64) -> i64 => 1\n\
+        export operator narrow<A, B>(a: A, b: B) -> i64\n\
+        impl const fn narrow<B>(a: i64, b: B) -> i64 => 1\n\
+        export operator amb<A, B>(a: A, b: B) -> i64\n\
+        impl const fn amb<B>(a: i64, b: B) -> i64 => 1\n\
+        impl const fn amb<B>(a: str, b: B) -> i64 => 2\n";
+    let user = b"module aaa\n\
+        impl const fn narrow<A>(a: A, b: i64) -> i64 => 3\n\
+        enum Side { buy, sell }\n\
+        test local {\n\
+        impl const fn helper(value: i64) -> i64 => value\n\
+        assert true\n}\n";
+    let unrelated = b"module bbb\n\
+        operator other<T>(value: T) -> i64\n\
+        test separate {\n\
+        impl const fn other(value: i64) -> i64 => value\n\
+        assert true\n}\n";
+    let inputs = ProgramSources {
+        files: vec![
+            ("core.hgl".into(), core.to_vec()),
+            ("aaa.hgl".into(), user.to_vec()),
+            ("bbb.hgl".into(), unrelated.to_vec()),
+        ],
+        trees: Default::default(),
+    };
+    let files = parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
+        .unwrap()
+        .files;
+    let frozen = ResolvedCore::build(&body::build(&files[..1]), &[&[]]).unwrap();
+    let store = body::build(&files);
+    let check = |cache| {
+        let mut diagnostics = Diagnostics::new();
+        values::take_core_searches();
+        analyse_store(
+            &store,
+            &[&[], &[], &[]],
+            &[false, false, false],
+            cache,
+            &mut diagnostics,
+            true,
+            None,
+        );
+        (diagnostics, values::take_core_searches())
+    };
+    let (fresh, full) = check(None);
+    let (cached, searched) = check(Some(&frozen));
+    assert_eq!(cached.as_slice(), fresh.as_slice());
+    let tie = hgl_diagnostics::Code::Catalogued(crate::codes::OPERATOR_CANDIDATES_TIE);
+    assert_eq!(
+        cached.as_slice().iter().filter(|d| d.code == tie).count(),
+        6
+    );
+    assert!(full.iter().any(|name| name == "amb"));
+    assert!(!searched.iter().any(|name| name == "amb"));
+    // Only aaa's test supplies helper. Both other views reuse core.
+    assert_eq!(full.iter().filter(|name| *name == "choose").count(), 3);
+    let choices = searched.iter().filter(|name| *name == "choose").count();
+    assert_eq!(choices, 1);
+    assert!(searched.iter().any(|name| name == "pick"));
+    assert!(searched.iter().any(|name| name == "narrow"));
 }

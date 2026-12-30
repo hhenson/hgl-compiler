@@ -560,6 +560,9 @@ fn check_configured(
                         catalogue::is_warning(code),
                         "`{code}` is a row of the warning catalogue"
                     );
+                } else if matches!(diagnostic.code, hgl_diagnostics::Code::Listed(_)) {
+                    // FN-20: the code of an `expect` line needs no row.
+                    assert_eq!(diagnostic.category, hgl_diagnostics::Category::Constraint);
                 } else {
                     assert!(
                         catalogue::contains(diagnostic.category, code),
@@ -867,9 +870,8 @@ pub struct Sample {
 
 /// The `spec/` directory at the workspace root.
 pub fn spec_root() -> PathBuf {
-    // CARGO_MANIFEST_DIR is this crate's directory, set by Cargo when it
-    // compiles the test. The workspace root is two levels up.
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec")
+    // The workspace root is two levels above the crate.
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec")
 }
 
 /// Collects every file under `directory`, depth first, in name order so
@@ -987,7 +989,7 @@ pub fn spec_hgl() -> Vec<Sample> {
 
 /// Every `.hgl` file of the workspace's `examples/` (#1216).
 pub fn workspace_examples() -> Vec<Sample> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../examples");
     let mut files = Vec::new();
     files_under(&root, &mut files);
     files

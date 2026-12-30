@@ -1659,6 +1659,7 @@ impl ConstantValue {
             ConstantValue::Parameter { .. }
                 | ConstantValue::Named { .. }
                 | ConstantValue::Constructed { .. }
+                | ConstantValue::PackKeyMembership { .. }
                 | ConstantValue::Unary(..)
                 | ConstantValue::Binary(..)
                 | ConstantValue::Choice(..)

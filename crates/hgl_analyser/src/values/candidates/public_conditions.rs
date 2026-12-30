@@ -54,8 +54,7 @@ impl<'a> Typer<'a> {
             // GEN-10: how many types a pack has, where that is one number.
             // One that holds a pack of the caller's has as many as it takes.
             let width = |pack: &hir::TypePackArgument| {
-                let caller = &self.env.signature.generics;
-                let (low, high) = tuple_pack_cardinality(pack, caller, self.env.program);
+                let (low, high) = self.call_pack_widths(pack);
                 (Some(low) == high).then_some(low)
             };
             add_value_packs(public, taken, given, &width, packs);

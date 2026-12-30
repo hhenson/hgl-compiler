@@ -14,11 +14,11 @@
 //! UNIT-2, GEN-4b, GEN-6, TIME-12), and the whole of it is analysed once
 //! and shared. The cases are checked on several threads.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hgl_analyser::{ParsedFile, RejectionChecks, analyse};
+use hgl_analyser::{ParsedFile, Program, RejectionChecks, analyse};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_source::{FileId, SourceMap};
 
@@ -243,6 +243,56 @@ impl Discovery {
             shared_sources,
             stack: stack(files),
         }
+    }
+
+    /// TST-12: each annotation whose code neither the catalogue lists nor
+    /// its module accepts (ERR-16), once `program`, the surviving source, is
+    /// analysed. The module is the one the case is checked in: with the owner
+    /// put back, which can bring the module's `errors` block, or a file that
+    /// is the whole of it (TST-18). Only a code the surviving module does not
+    /// accept asks for that analysis.
+    pub fn unaccepted_codes(&self, files: &[ParsedFile], program: &Program) -> Vec<Problem> {
+        let accepts = |program: &Program, expectation: &Expectation| {
+            program.modules.iter().any(|module| {
+                let mut files = module.files.iter();
+                files.any(|file| file.file == expectation.at.file)
+                    && module.accepts_code(&expectation.code)
+            })
+        };
+        let pending: Vec<&(usize, Expectation)> = self
+            .owned
+            .iter()
+            .filter(|(_, expectation)| {
+                annotation::listed_only(expectation) && !accepts(program, expectation)
+            })
+            .collect();
+        let owners: BTreeSet<usize> = pending.iter().map(|(owner, _)| *owner).collect();
+        // One owner's program at a time: each is as large as the whole
+        // surviving source, and only its answers are kept.
+        let mut refused: HashSet<Location> = HashSet::new();
+        for owner in owners {
+            let restored = analyse(&self.without(files, Some(owner)), &mut Diagnostics::new());
+            let own = pending.iter().filter(|(of, _)| *of == owner);
+            refused.extend(
+                own.filter(|(_, expectation)| !accepts(&restored, expectation))
+                    .map(|(_, expectation)| expectation.at),
+            );
+        }
+        pending
+            .into_iter()
+            .filter(|(_, expectation)| refused.contains(&expectation.at))
+            .map(|(_, expectation)| {
+                Problem::at(
+                    expectation.at,
+                    format!(
+                        "invalid `expect-error` annotation: `{}` is no code of the diagnostic \
+                         catalogue in category `{}`, and no accepted code of this module (TST-12)",
+                        expectation.code,
+                        expectation.category.as_str()
+                    ),
+                )
+            })
+            .collect()
     }
 
     /// The surviving source's diagnostics among the first `count` that

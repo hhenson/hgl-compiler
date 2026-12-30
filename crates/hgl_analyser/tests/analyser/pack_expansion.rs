@@ -486,6 +486,159 @@ impl const fn op_defaulted<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bo
     );
 }
 
+/// GEN-32, GEN-17c, FN-19. The candidate sees the keys of a named
+/// argument, a positional argument and a caller's whole named spread.
+#[test]
+fn operator_tuple_entries_retain_their_keys() {
+    let declared = r#"operator op_defaults<...Ks{1}>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
+impl const fn op_defaults<...Ks{1}>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
+    requires "side" in arg_keys(Ks) => true
+"#;
+    accepts(&format!(
+        r#"{declared}const fn forward<...Us{{1}}>(xs: tuple<...Us>) -> bool =>
+    op_defaults(xs, side: xs[0])
+const fn relay<...Us{{1}}>(xs: tuple<...Us>, named: ...{{Us}}) -> bool
+    requires "side" in arg_keys(Us) => op_defaults(xs, ...named)
+test named {{
+    assert forward((10,))
+    assert relay((10,), side: 20)
+}}"#
+    ));
+    accepts(&format!(
+        "{}test positional {{ assert op_defaults((10,), 20) }}",
+        declared.replace("\"side\"", "0")
+    ));
+    // The declaration must still prove the candidate's key requirement
+    // before an instance can supply the spread.
+    rejects_with(
+        &format!(
+            r#"{declared}const fn relay<...Us{{1}}>(xs: tuple<...Us>, named: ...{{Us}}) -> bool
+    requires "other" in arg_keys(Us) => op_defaults(xs, ...named)"#
+        ),
+        "operator/operator.no_candidate",
+    );
+    rejects_with(
+        &format!(
+            "{declared}const fn bad<...Us{{1}}>(xs: tuple<...Us>) -> bool => op_defaults(xs, other: xs[0])"
+        ),
+        "operator/operator.no_candidate",
+    );
+}
+
+/// GEN-8b, GEN-32. A fixed generic prefix leaves the named pack to
+/// the tuple. The public requirement sees the candidate's forwarded keys.
+#[test]
+fn a_public_operator_requirement_reads_a_whole_spread() {
+    let source = r#"operator keyed<T, ...Ks{1}>(tag: T, xs: tuple<...Ks>, entries: ...{Ks}) -> bool
+    requires "side" in arg_keys(Ks)
+impl const fn keyed<...Ks{1}>(tag: i64, xs: tuple<...Ks>, entries: ...{Ks}) -> bool => true
+const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
+    requires "KEY" in arg_keys(Us) => keyedPREFIX(0, xs, ...named)
+"#;
+    for prefix in ["", "<i64>"] {
+        let relay = source.replace("PREFIX", prefix);
+        let valid = relay.replace("KEY", "side");
+        accepts(&format!(
+            "{valid}test t {{ assert relay((10,), side: 20) }}"
+        ));
+        rejects_with(
+            &relay.replace("KEY", "other"),
+            "operator/operator.no_candidate",
+        );
+        let too_few = valid.replace("Ks{1}", "Ks{2}");
+        rejects_with(&too_few, "type/pack.cardinality");
+    }
+}
+
+/// GEN-7c, GEN-8. The public operator or another candidate can claim
+/// a name before the candidate taking the tuple receives the spread.
+#[test]
+fn a_whole_spread_must_avoid_all_operator_selectors() {
+    let public = r#"operator keyed<const side: i64 = 0, ...Ks{1}>(tag: i64, xs: tuple<...Ks>, entries: ...{Ks}) -> bool
+    requires "side" in arg_keys(Ks)
+impl const fn keyed<...Ks{1}>(tag: i64, xs: tuple<...Ks>, entries: ...{Ks}) -> bool => true
+const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
+    requires "side" in arg_keys(Us) => keyed<0>(0, xs, ...named)
+"#;
+    rejects_with(public, "type/generic.argument_constant");
+    accepts(&public.replace("const side:", "const mode:"));
+    let braced = public.replace("keyed<0>", "keyed{side: 0}");
+    rejects_with(&braced, "type/generic.argument_constant");
+    accepts(&braced.replace("side:", "mode:"));
+
+    let candidate = public
+        .replace(
+            "impl const fn keyed<",
+            "impl const fn keyed<const mode: i64 = 0, ",
+        )
+        .replace("keyed<0>", "keyed{mode: 0}");
+    rejects_with(&candidate, "type/generic.argument_constant");
+    accepts(&candidate.replace("const side:", "const limit:"));
+
+    let sibling = r#"operator route<T, ...Ks{1}>(tag: T, xs: tuple<...Ks>, entries: ...{Ks}) -> bool
+impl const fn route<...Ks{1}>(tag: i64, xs: tuple<...Ks>, entries: ...{Ks}) -> bool => true
+impl const fn route<const side: i64 = 0, ...Ks{1}>(tag: str, xs: tuple<...Ks>, entries: ...{Ks}) -> bool => false
+const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
+    requires "side" in arg_keys(Us) => route(0, xs, ...named)
+"#;
+    rejects_with(sibling, "type/generic.argument_constant");
+    accepts(&sibling.replace("const side:", "const mode:"));
+}
+
+/// FN-8, FN-18. After the callback, side belongs to its dependent pack.
+#[test]
+fn a_dependent_spread_can_name_an_operator_selector() {
+    let source = r#"operator route<const side: i64 = 0, ...Ps, ...As>(xs: tuple<...As>, f: const fn(...{Ps}) -> bool, args: ...{As for f}) -> bool
+impl const fn route<...Ps, ...As>(xs: tuple<...As>, f: const fn(...{Ps}) -> bool, args: ...{As for f}) -> bool => true
+const fn g(side: i64) -> bool => side == 7
+const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
+    requires "side" in arg_keys(Us) => route(xs, g, ...named)
+test t { assert relay((1,), side: 7) }
+"#;
+    accepts(source);
+    let candidate = "impl const fn route<const side: i64 = 0, ";
+    accepts(&source.replace("impl const fn route<", candidate));
+}
+
+/// GEN-10, GEN-17c, GEN-32. Two distinct keys settle a range of one
+/// to two entries for both function calls and operator admission.
+#[test]
+fn required_keys_settle_a_whole_spreads_width() {
+    let signature = "pair_values<...Ks{2}>(xs: tuple<...Ks>, entries: ...{Ks}) -> bool";
+    let relay = r#"const fn relay<...Us{1:2}>(xs: tuple<...Us>, named: ...{Us}) -> bool
+    requires "side" in arg_keys(Us) && "size" in arg_keys(Us) => pair_values(xs, ...named)
+"#;
+    for receiver in [
+        format!("const fn {signature} => true"),
+        format!("operator {signature}\nimpl const fn {signature} => true"),
+    ] {
+        let source = format!("{receiver}\n{relay}");
+        accepts(&format!(
+            r#"{source}test t {{ assert relay(("bid", 1), side: "ask", size: 2) }}"#
+        ));
+        let one = source.replace(r#" && "size" in arg_keys(Us)"#, "");
+        rejects_with(&one, "type/pack.cardinality");
+        let repeated = source.replace("\"size\"", "\"side\"");
+        rejects_with(&repeated, "type/pack.cardinality");
+    }
+}
+
+/// GEN-17a, GEN-32. A forwarding callback determines the candidate's names.
+#[test]
+fn operator_tuple_entries_do_not_override_callback_names() {
+    let source = r#"operator op_both<...Ks>(xs: tuple<...Ks>, f: const fn(...{Ks}) -> i64, kwargs: ...{Ks}) -> bool
+impl const fn op_both<...Ks>(xs: tuple<...Ks>, f: const fn(...{Ks}) -> i64, kwargs: ...{Ks}) -> bool
+    requires "side" in arg_keys(Ks) => true
+const fn relay<...Us{1}>(xs: tuple<...Us>, f: const fn(...{Us}) -> i64) -> bool
+    CONDITION => op_both(xs, f, side: xs[0])
+"#;
+    accepts(&source.replace("CONDITION", r#"requires "side" in arg_keys(Us)"#));
+    rejects_with(
+        &source.replace("CONDITION", ""),
+        "operator/operator.no_candidate",
+    );
+}
+
 #[test]
 fn an_operators_own_requirement_reads_the_keys_of_a_named_pack() {
     // GEN-10, GEN-17, GEN-32 (proposed), #2498: the tuple gives the types

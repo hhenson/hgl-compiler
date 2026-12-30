@@ -75,8 +75,8 @@ pub(super) fn failure(
 pub(super) fn tell(reports: Vec<Diagnostic>, diagnostics: &mut Diagnostics) {
     for report in reports {
         let told = diagnostics.as_slice().iter().any(|told| {
-            (told.code, told.primary, &told.message)
-                == (report.code, report.primary, &report.message)
+            (&told.code, told.primary, &told.message)
+                == (&report.code, report.primary, &report.message)
         });
         if !told {
             diagnostics.emit(report);
@@ -135,6 +135,7 @@ impl Admission {
                 sends: Vec::new(),
                 entry: Sites::default(),
                 order: Vec::new(),
+                check_wiring: false,
                 composition: Vec::new(),
                 hosts: Vec::new(),
             },

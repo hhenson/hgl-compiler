@@ -44,7 +44,7 @@ macro_rules! suite {
         #[test]
         #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
         fn $name() {
-            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
                 .join("tests/hgraph/fixtures")
                 .join($folder);
             run(&root, $folder == "integration");

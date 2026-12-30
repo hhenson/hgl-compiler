@@ -1194,7 +1194,7 @@ fn equality(
     }
     let sequences = trial_packs(generics, &[], &trial);
     if sequences.iter().any(|pack| {
-        !super::inference::tuple_pack_fits(pack, &generics[pack.parameter], &[], program)
+        !super::unification::tuple_pack_fits(pack, &generics[pack.parameter], &[], program)
     }) {
         return false;
     }

@@ -201,6 +201,28 @@ test batch_totals_accept_missing_readings {
     assert observations(true) + observations(false) == 2
 }
 
+# GEN-7c, GEN-10h. Count columns in audit records that exclude binary data.
+const fn columns<T>(record: T) -> i64
+    requires each F in field_types(T) { F != bytes }
+{
+    var count = 0
+    for name in record { count += 1 }
+    return count
+}
+
+const fn audit_columns<S>(rows: S) -> i64
+    requires S in struct && each T in field_types(S) { each F in field_types(T) { F != bytes } }
+{
+    var count = 0
+    for name, record in rows { count += columns(record) }
+    return count
+}
+
+struct AuditPair {
+    opening: Money
+    closing: Money
+}
+
 test changed_fields_compares_each_field_by_name {
     let before = Money(currency: "GBP", minor: 150)
     let after = Money(currency: "GBP", minor: 250)
@@ -209,6 +231,7 @@ test changed_fields_compares_each_field_by_name {
     let other = Money(currency: "EUR", minor: 250)
     assert audit_names((changed_fields(before, other), other)) == "currency;minor;"
     assert changed_fields(before, before) == ""
+    assert audit_columns(AuditPair(opening: before, closing: after)) == 4
 }
 
 test an_audit_row_is_held_in_a_struct {
@@ -627,6 +650,22 @@ test reads_a_fill_side_member {
     let side = FillSide.buy
     assert side.is_buy
     assert getattr_(side, "is_buy")
+}
+
+operator audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
+
+impl const fn audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
+    requires "quantity" in arg_keys(Ts) => "Quantity"
+
+impl const fn audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
+    requires 0 in arg_keys(Ts) => "Value"
+
+const fn quantity_heading<...Us{1}>(previous: tuple<...Us>, change: ...{Us}) -> str
+    requires "quantity" in arg_keys(Us) => audit_heading(previous, ...change)
+
+test audit_headings_follow_the_update_key {
+    assert quantity_heading((10,), quantity: 12) == "Quantity"
+    assert audit_heading((10,), 12) == "Value"
 }
 
 # TYPE-16a: a count publishes its value, a set publishes its changes.

@@ -84,7 +84,8 @@ fn substitute_in(
             ConstantValue::InstanceTypeQuery { at, bindings } => {
                 specialize_query_bindings(*at, bindings, map, &|inner| *part(inner), resolve)
             }
-            _ => unreachable!("only a descriptor calls this projection"),
+            value @ ConstantValue::PackKeyMembership { .. } => value.clone(),
+            _ => unreachable!("only a type descriptor or pack predicate calls this projection"),
         };
         let value = constant.value.substituted_with_types(
             &|at| given(at).map(|given| given.value.clone()),
@@ -682,6 +683,7 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
             sum(&mut parts.iter().map(constant_weight))
         }
         ConstantValue::Constructed { from: part, .. }
+        | ConstantValue::PackKeyMembership { key: part, .. }
         | ConstantValue::Field(part, _)
         | ConstantValue::Octets { read: part, .. }
         | ConstantValue::Unary(_, part) => sum(&mut std::iter::once(constant_weight(part))),
@@ -824,7 +826,26 @@ impl Program {
     }
 
     pub(crate) fn resolve_instance_type(&self, ty: Type) -> Type {
+        fn fold_entries(program: &Program, ty: &mut Type) {
+            for_each_part(ty, &mut |part| match part {
+                TypePart::Type(ty) | TypePart::Key(ty) => fold_entries(program, ty),
+                TypePart::Constant(constant) => {
+                    if let Some(value) =
+                        crate::constant::fold_projected_entries(&constant.value, program)
+                    {
+                        constant.value = value;
+                    }
+                }
+            });
+        }
         let mut ty = self.resolve_query_types(ty, &|at, args| self.instance_query_type(at, args));
+        if ty.any_part(&|_| false, &|constant| {
+            crate::type_facts::contains_query(&constant.value, &|part| {
+                matches!(part, ConstantValue::Bool(_))
+            })
+        }) {
+            fold_entries(self, &mut ty);
+        }
         if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
             normalize_named_keys(self, &mut ty);
         }
@@ -1317,6 +1338,7 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
         match value {
             ConstantValue::Unary(_, part)
             | ConstantValue::Field(part, _)
+            | ConstantValue::PackKeyMembership { key: part, .. }
             | ConstantValue::Constructed { from: part, .. } => 2 + length(part),
             ConstantValue::Binary(_, first, second)
             | ConstantValue::Entry(first, second)
@@ -1542,6 +1564,12 @@ fn with_simplest_parts(
                 ConstantValue::RangeLength(boxed(lower), boxed(upper))
             } else {
                 folded
+            })
+        }
+        ConstantValue::PackKeyMembership { pack, key } => {
+            simplest_within(key, rules, room)?.map(|key| ConstantValue::PackKeyMembership {
+                pack: *pack,
+                key: Box::new(key),
             })
         }
         ConstantValue::Field(of, name) => {

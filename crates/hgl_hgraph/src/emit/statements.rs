@@ -49,7 +49,7 @@ pub(super) struct Scope<'b> {
     pub(super) copies: Cow<'b, Copies>,
     /// FN-12: list parameters that may receive a window view and their
     /// immutable aliases in the shared body of a value function.
-    window_lists: std::collections::BTreeSet<LocalId>,
+    pub(super) window_lists: std::collections::BTreeSet<LocalId>,
     /// The body plans for target-independent optimisations.
     optimisations: Optimisations,
     /// True in a named test, where a statement is a test's (TST-3).
@@ -372,7 +372,11 @@ impl Emitter<'_> {
             // read", so the value it starts with is never read.
             Stmt::Declare { local, value: None } => {
                 let declared = &body.locals[*local];
-                let Some(ty) = self.written_type(&declared.ty, declared.at) else {
+                let Some(ty) = self.storage_type(&declared.ty, declared.at, |plan| {
+                    plan.trace_origin(*local, &body.locals)
+                        .into_iter()
+                        .collect()
+                }) else {
                     return;
                 };
                 text.push_str(&format!(
@@ -645,7 +649,11 @@ impl Emitter<'_> {
             return;
         }
         let written = self.code_value(scope, value);
-        let Some(ty) = self.written_type(&declared.ty, declared.at) else {
+        let Some(ty) = self.storage_type(&declared.ty, declared.at, |plan| {
+            plan.trace_origin(local, &scope.body.locals)
+                .into_iter()
+                .collect()
+        }) else {
             return;
         };
         let name = scope.local(local);
@@ -821,7 +829,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         value: &Value,
-        held: Option<(&str, &str)>,
+        held: Option<(&Type, &str, &str)>,
         depth: usize,
         text: &mut String,
     ) {
@@ -843,7 +851,7 @@ impl Emitter<'_> {
                 }
             }
             ValueKind::If(arms, _) => {
-                if let Some((_, name)) = held {
+                if let Some((_, _, name)) = held {
                     let mut last = arms.as_ref();
                     while let Some(Value {
                         kind: ValueKind::If(next, _),
@@ -869,7 +877,11 @@ impl Emitter<'_> {
             _ => {
                 let mut whole = String::new();
                 self.with_statement_prelude(scope, depth, &mut whole, |emitter, scope, text| {
-                    if let Some((ty, name)) = held {
+                    if let Some((expected, ty, name)) = held {
+                        // CTRL-10, TYPE-8: this leaf supplies the actual payload.
+                        if !emitter.accepts(expected, value) {
+                            return;
+                        }
                         let value = emitter.code_value(scope, value);
                         text.push_str(&format!("{indent}{name}.emplace({ty}({value}));\n"));
                     } else {
@@ -885,7 +897,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         value: &Value,
-        held: Option<(&str, &str)>,
+        held: Option<(&Type, &str, &str)>,
         depth: usize,
         text: &mut String,
     ) {
@@ -1035,11 +1047,11 @@ pub(super) trait Alternatives<'i>: Copy {
 #[derive(Clone, Copy)]
 struct SettledIf<'i> {
     arms: &'i Selection,
-    held: Option<(&'i str, &'i str)>,
+    held: Option<(&'i Type, &'i str, &'i str)>,
 }
 
 impl<'i> Alternatives<'i> for SettledIf<'i> {
-    type Arm = (&'i Value, Option<(&'i str, &'i str)>);
+    type Arm = (&'i Value, Option<(&'i Type, &'i str, &'i str)>);
 
     fn condition(self, emitter: &mut Emitter, scope: &mut Scope) -> Option<String> {
         emitter.code_condition(scope, &self.arms.cond)
