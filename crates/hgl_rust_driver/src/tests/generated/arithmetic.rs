@@ -7,7 +7,7 @@
 use super::*;
 
 fn goldens() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/arithmetic")
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens/arithmetic")
 }
 
 fn read(path: &str) -> String {

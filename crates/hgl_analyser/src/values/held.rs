@@ -664,7 +664,7 @@ pub(super) fn boxed_trace(value: &hir::Expr) -> bool {
 }
 
 /// CTRL-10: an inferred conditional with no else can hold a nullable trace.
-fn trace_type(ty: &Type) -> bool {
+pub(super) fn trace_type(ty: &Type) -> bool {
     matches!(super::fit::not_null(Some(ty)), Some(Type::Trace { .. }))
 }
 

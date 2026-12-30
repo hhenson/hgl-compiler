@@ -23,6 +23,7 @@ petgraph.workspace = true
 stacker.workspace = true
 
 [dev-dependencies]
+hgl_test_paths.workspace = true
 hgl_program = { workspace = true, features = ["test_hooks"] }
 # Use the same bundled input as compiler commands.
 hgl_driver.workspace = true

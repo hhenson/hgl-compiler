@@ -19,7 +19,9 @@ use super::control::{Outcome, ValueUse};
 use super::fit::{NullReturns, may_be_float, null_alone, null_site, widen_tail};
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, whole};
 use super::graph_instance::GraphReturnCheck;
-use super::held::{boxed_trace, held_type, ordinary_place, struct_with_a_window, trace_result};
+use super::held::{
+    boxed_trace, held_type, ordinary_place, struct_with_a_window, trace_result, trace_type,
+};
 use super::lifting::{captured_binding, captured_output, fill_type};
 use super::modes::{CapturePlace, Modes};
 use super::operands::written_null;
@@ -975,9 +977,10 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// A typed local or place stores ordinary data (TST-3, EXPR-3).
+    /// TST-3, EXPR-3: only storage in ordinary data is an escape. A
+    /// trace-typed `var` already reports `trace.variable` at its name.
     fn fit_storage(&mut self, value: Expr, ty: &Type, place: &str) -> Expr {
-        if trace_result(&value) {
+        if trace_result(&value) && !trace_type(ty) {
             self.trace_storage(value.at);
             return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
         }

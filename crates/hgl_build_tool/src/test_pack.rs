@@ -69,8 +69,6 @@ impl Program {
 
 #[derive(Deserialize, Serialize)]
 struct Pack {
-    place: String,
-    binaries: Vec<PathBuf>,
     programs: Vec<Program>,
 }
 
@@ -95,16 +93,11 @@ fn copy(src: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-fn cargo(stage: &tempfile::TempDir, source: &Path, place: &str, args: &[OsString]) -> Command {
+fn cargo(stage: &tempfile::TempDir, source: &Path, args: &[OsString]) -> Command {
     let mut cmd = Command::new("cargo");
     cmd.args(["test", "--locked", "--workspace"])
         .args(args)
         .env("CARGO_PROFILE_DEV_STRIP", "symbols")
-        .env(
-            "RUSTC_WORKSPACE_WRAPPER",
-            source.join("scripts/pack/packed-rustc"),
-        )
-        .env("HGL_PACK_PLACE", place)
         .env("HGL_PACK_SOURCE", source)
         .env("HGL_PACK_DOC_TESTS", stage.path().join("doc"));
     cmd
@@ -129,7 +122,6 @@ fn artifacts(command: &mut Command, source: &Path, tree: &Path, pack: &mut Pack)
             {
                 let path = artifact(&message, source, pack)?;
                 copy(Path::new(executable), &tree.join(&path))?;
-                pack.binaries.push(path);
                 // The builder collects the pack, not each binary in Cargo's output.
                 message["executable"] = Value::Null;
             }
@@ -205,12 +197,7 @@ fn docs(
         "target.'cfg(all())'.runner={}",
         serde_json::to_string(&[runner])?
     );
-    checked(cargo(stage, source, &pack.place, args).args([
-        "--doc",
-        "--no-fail-fast",
-        "--config",
-        &setting,
-    ]))?;
+    checked(cargo(stage, source, args).args(["--doc", "--no-fail-fast", "--config", &setting]))?;
     // keep-doc-test uses a PID for uniqueness. Number each crate's
     // doctests in the pack instead of publishing process IDs to the tester.
     let mut counts = std::collections::HashMap::new();
@@ -231,7 +218,6 @@ fn docs(
         *number += 1;
         let path = Path::new("target/debug/tests").join(format!("{encoded}-doc-{number}"));
         copy(&file.path(), &tree.join(&path))?;
-        pack.binaries.push(path.clone());
         pack.programs.push(Program {
             crate_dir,
             kind: "doc".into(),
@@ -261,12 +247,10 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
         copy(path, &tree.join(path))?;
     }
     let mut pack = Pack {
-        place: format!("/hgl-compiler-pack/{:x<221}", ""),
-        binaries: Vec::new(),
         programs: Vec::new(),
     };
     artifacts(
-        &mut cargo(&stage, &source, &pack.place, cargo_options),
+        &mut cargo(&stage, &source, cargo_options),
         &source,
         &tree,
         &mut pack,
@@ -298,54 +282,13 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
     Ok(())
 }
 
-/// Move the unpacked `tree` to a directory whose path is as long as the one
-/// compiled into the programs, and write that path into them.
-fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
-    let fill = pack
-        .place
-        .len()
-        .checked_sub(root.as_os_str().len() + 1)
-        .filter(|fill| (1..=255).contains(fill))
-        .ok_or("pack location does not leave 1 to 255 bytes for the relocated source directory")?;
-    // The tester gives a step the files of the step it needs, so the tree that
-    // `check-lists` relocated can be here already (#3954). Only the length of
-    // the name counts: take a free one and leave what is there.
-    let tree = ('a'..='z')
-        .rev()
-        .map(|letter| root.join(letter.to_string().repeat(fill)))
-        .find(|tree| fs::symlink_metadata(tree).is_err())
-        .ok_or("no free name for the relocated source directory")?;
-    fs::rename(root.join("tree"), &tree)?;
+/// A later step may unpack another tree beside this one (#3954).
+/// Reserve a fresh sibling so neither extraction overwrites earlier work.
+fn relocate(root: &Path) -> Result<PathBuf> {
+    let directory = tempfile::Builder::new().prefix("tree-").tempdir_in(root)?;
+    fs::rename(root.join("tree"), directory.path())?;
+    let tree = directory.keep();
     fs::create_dir_all(tree.join("target/tmp"))?;
-    let before = pack.place.as_bytes();
-    let after = tree.as_os_str().as_bytes();
-    for path in &pack.binaries {
-        let path = tree.join(path);
-        let mut bytes = fs::read(&path)?;
-        let mut offset = 0;
-        let mut changed = false;
-        while let Some(at) = bytes[offset..]
-            .windows(before.len())
-            .position(|window| window == before)
-        {
-            let start = offset + at;
-            offset = start + before.len();
-            bytes[start..offset].copy_from_slice(after);
-            changed = true;
-        }
-        if changed {
-            fs::write(&path, bytes)?;
-            if cfg!(target_os = "macos") {
-                // codesign can print a successful signature replacement
-                // before the plan, which must be the first line.
-                crate::output(
-                    Command::new("/usr/bin/codesign")
-                        .args(["--force", "--sign", "-"])
-                        .arg(path),
-                )?;
-            }
-        }
-    }
     Ok(tree)
 }
 
@@ -373,6 +316,14 @@ fn test(
         .current_dir(tree.join(&program.crate_dir))
         .env("RUST_TEST_THREADS", threads.to_string())
         .env("CARGO_BUILD_JOBS", threads.to_string());
+    // Cargo gives local harnesses absolute paths. The packed manifest
+    // records paths relative to the extracted tree.
+    if program.path.is_relative() {
+        command.env("HGL_TEST_ROOT", tree);
+    } else {
+        // cargo run may have supplied the launcher's own crate directory.
+        command.env_remove("CARGO_MANIFEST_DIR");
+    }
     let header = if program.kind == "doc" {
         command.env("RUSTDOC_DOCTEST_BIN_PATH", &path);
         format!("   {}", program.label)
@@ -623,7 +574,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let exe = env::current_exe()?;
     let root = exe.parent().ok_or("pack launcher has no directory")?;
     let pack = read_pack(&root.join("tree"))?;
-    let tree = relocate(root, &pack)?;
+    let tree = relocate(root)?;
     let lists_passed = matches!(
         mode,
         PackCommand::All {
@@ -669,6 +620,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
             };
             return Err(Command::new(program)
                 .current_dir(&tree)
+                .env("HGL_TEST_ROOT", &tree)
                 .args(&command[1..])
                 .exec()
                 .into());
@@ -678,28 +630,20 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
 }
 
 /// #3954: a step starts with what the step it needs left. Its own tree goes
-/// beside that, under a path of the same length, and nothing is removed.
+/// beside that, and nothing is removed.
 #[test]
 fn a_tree_is_relocated_beside_that_of_an_earlier_step() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let pack = Pack {
-        place: "p".repeat(root.as_os_str().len() + 1 + 8),
-        binaries: Vec::new(),
-        programs: Vec::new(),
-    };
-    // Rename would replace an empty directory.
-    fs::create_dir(root.join("zzzzzzzz"))?;
     let mut trees = Vec::new();
     for step in ["first", "second"] {
         fs::create_dir(root.join("tree"))?;
         fs::write(root.join("tree").join(step), "")?;
-        let tree = relocate(root, &pack)?;
-        assert_eq!(tree.as_os_str().len(), pack.place.len());
+        let tree = relocate(root)?;
+        assert!(tree.join("target/tmp").is_dir());
         trees.push(tree.join(step));
     }
     assert!(trees.iter().all(|file| file.is_file()));
-    assert_eq!(fs::read_dir(root.join("zzzzzzzz"))?.count(), 0);
     Ok(())
 }
 
