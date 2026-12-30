@@ -76,8 +76,8 @@ const fn mixed(xs: list<i64>, saved: list<i64>) -> list<i64> {
     assert!(mixed.list_calls[1].as_ref().unwrap().is_empty());
 }
 
-/// TST-1 and UNIT-13: enum constants from different tests identify
-/// different generic types, even when their enum and member names match.
+/// TST-1, TYPE-8 and UNIT-13: the box and its member both name the
+/// test-local enum, independently of the declaration's position.
 #[test]
 fn test_local_enum_constants_identify_distinct_instances() {
     let program = program(&[(
@@ -104,13 +104,23 @@ test second {
         .declared(module, keep)
         .iter()
         .map(|instance| {
-            crate::canonical::canonical(&program, &instance.signature.parameters[0].ty)
-                .expect("the concrete argument has a canonical type")
+            let ty = &instance.signature.parameters[0].ty;
+            let Type::Named { arguments, .. } = ty else {
+                panic!("expected Box<Mode.x>");
+            };
+            let tag = hgl_analyser::instance_set::GenericArg::of(&program, &arguments[0]);
+            let key = crate::canonical::canonical(&program, ty)
+                .expect("the concrete argument has a canonical type");
+            assert_eq!(key, format!("m::Box<{}>", tag.text().unwrap()));
+            key
         })
         .collect();
     assert_eq!(
         keys,
-        ["m::Box<m::first::Mode.x>", "m::Box<m::second::Mode.x>"]
+        [
+            "m::Box<any<m::first::Mode>(m::first::Mode.x)>",
+            "m::Box<any<m::second::Mode>(m::second::Mode.x)>",
+        ]
     );
 }
 
@@ -1092,4 +1102,42 @@ fn held(x: atomic<Shape>) -> bool => probe<atomic<Shape>>(x)
             !lifted
         );
     }
+}
+
+/// GEN-8, ERR-12: the required read survives an optional relay. The
+/// relay shares the checked comparison, separate from the direct optional
+/// call, even though both optional arguments name the same source.
+#[test]
+fn deferred_comparisons_keep_the_required_box_read() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn missing<T>() -> T? => null
+const I: i64? = missing<i64>()
+const LIFTED: any? = I
+const fn flag<const B: bool>() -> bool => B
+const fn forward<const X: any>() -> bool => flag<(X == 1)>()
+const fn compare_optional<const X: any?>() -> bool => flag<(X == 1)>()
+const fn relay<const X: any>() -> bool => compare_optional<X>()
+const fn direct() -> bool => compare_optional<LIFTED>()
+const fn required() -> bool => forward<LIFTED>()
+const fn relayed() -> bool => relay<LIFTED>()
+"#,
+    )]);
+    let module = program.module_index("m").unwrap();
+    let flag = declaration(&program.modules[module], "flag");
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
+    let optional = declaration(&program.modules[module], "compare_optional");
+    assert_eq!(instances.declared(module, optional).len(), 2);
+    let flags = instances.declared(module, flag);
+    assert_eq!(flags.len(), 2);
+    let mut reads = Vec::new();
+    for instance in flags {
+        let ExprKind::Binary { left, .. } = &returned(&instance.body).kind else {
+            panic!("expected a materialized comparison");
+        };
+        reads.push(matches!(left.kind, ExprKind::NullRead { .. }));
+    }
+    reads.sort();
+    assert_eq!(reads, [false, true]);
 }

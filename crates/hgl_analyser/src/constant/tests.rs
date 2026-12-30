@@ -22,8 +22,11 @@ fn a_repeat_read_late_is_not_folded_away() {
         module: 0,
         declaration: program.modules[0].scope["H"][0],
         offset_left_out: false,
+        nullable: false,
     };
-    let field = |name: &str| ConstantValue::Field(Box::new(held.clone()), name.to_string());
+    let field = |name: &str| {
+        ConstantValue::Field(Box::new(held.clone()), name.to_string(), Default::default())
+    };
     let text = |text: &str| Str(text.to_string());
     let binary =
         |operator, left, right| ConstantValue::Binary(operator, Box::new(left), Box::new(right));

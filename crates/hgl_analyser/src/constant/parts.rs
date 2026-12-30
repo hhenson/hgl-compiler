@@ -47,7 +47,9 @@ use crate::octets::Octets;
 use crate::program::{Binding, LocalKind, Program};
 use crate::substitution::substitute_within;
 use crate::type_facts::{symbolic, temporal_type};
-use crate::types::{Argument, Constant, Detail, NamedKind, Scalar, ScalarProperty, Type};
+use crate::types::{
+    Argument, Constant, Detail, NamedKind, ProjectionType, Scalar, ScalarProperty, Type,
+};
 
 /// How deep one part's reading may lead to another's through the
 /// defaults of structs. The parts a constant's own expression reads are
@@ -60,11 +62,18 @@ const DEPTH: usize = 64;
 enum Step {
     /// `.width`
     Field(String),
-    /// `[1]`, `["a"]`: the index or key, read as it is written.
+    /// `[1]`, `["a"]`: the index or key, fitted when its place is known.
     Entry(Box<Typed>),
 }
 
 impl Step {
+    fn project(&self, base: &ConstantValue, projection: ProjectionType) -> ConstantValue {
+        match self {
+            Self::Field(name) => ConstantValue::field_of(base, name, projection),
+            Self::Entry(key) => ConstantValue::entry_of(base, &key.value, projection),
+        }
+    }
+
     /// True where the evaluation of its index or key fails, and so the
     /// read that takes it (ERR-9).
     fn fails(&self) -> bool {
@@ -356,7 +365,7 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     let root = name(base, scope)?;
     // ERR-9: an index whose evaluation fails, `XS[XS[9]]`, fails the read.
     if steps.iter().any(Step::fails) {
-        let ty = type_of_read(declared(base, scope), &steps, scope).map(|(ty, _)| ty);
+        let ty = type_of_read(declared(base, scope), &mut steps, scope).map(|(ty, _)| ty);
         return Ok(Typed {
             failed: true,
             ..Typed::unevaluated(ty)
@@ -364,18 +373,44 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     }
     // A part whose type is not known here cannot be held to its place's.
     let (ty, place) =
-        type_of_read(declared(base, scope), &steps, scope).ok_or(Fault::NotConstant)?;
+        type_of_read(declared(base, scope), &mut steps, scope).ok_or(Fault::NotConstant)?;
     if place.is_some_and(|place| place.at.owner != at.owner) && names_parameter(&ty) {
         return Err(Fault::NotConstant);
     }
 
-    let held = steps
-        .iter()
-        .rev()
-        .fold(root.value.clone(), |of, step| match step {
-            Step::Field(name) => ConstantValue::field_of(&of, name),
-            Step::Entry(key) => ConstantValue::entry_of(&of, &key.value),
-        });
+    // EXPR-7, TYPE-14: only the final step can be nullable or boxed.
+    // Selecting a stored projection keeps its own type facts, even when the
+    // containing list or tuple gave it a nullable place.
+    let mut held = root.value.clone();
+    for (index, step) in steps.iter().enumerate().rev() {
+        let projection = ProjectionType {
+            nullable: index == 0 && matches!(ty, Type::Nullable(_)),
+            boxed: index == 0 && ty.is_any_box(),
+            dictionary: None,
+        };
+        let mut selected = step.project(&held, projection);
+        // GEN-8, EXPR-7: keep the entries for folding once a generic key
+        // is known. Only an unresolved read needs the declaration's types.
+        if matches!(held, ConstantValue::Dict(..))
+            && let ConstantValue::Entry(of, _, source) = &mut selected
+            && matches!(**of, ConstantValue::Dict(..))
+            && source.dictionary.is_none()
+            && super::worked_out(&held)
+            && let Some((module, declaration)) = names_constant_of(base, scope)
+        {
+            let mut path = ConstantValue::Named {
+                module,
+                declaration,
+                offset_left_out: false,
+                nullable: false,
+            };
+            for prior in steps[index + 1..].iter().rev() {
+                path = prior.project(&path, ProjectionType::default());
+            }
+            source.dictionary = Some(Box::new(path));
+        }
+        held = selected;
+    }
     let depth = scope.constants.depth.get();
     if depth < DEPTH {
         scope.constants.depth.set(depth + 1);
@@ -389,9 +424,9 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         // GEN-8c: a generic argument says which entry this takes. What it is
         // taken from is known now, and an instance has only this value to
         // judge it by.
-        ConstantValue::Entry(of, key) => {
+        ConstantValue::Entry(of, key, projection) => {
             let of = known_base(at, scope).unwrap_or(*of);
-            ConstantValue::entry_of(&of, &key)
+            ConstantValue::entry_of(&of, &key, projection)
         }
         held => held,
     };
@@ -406,12 +441,12 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
 /// where it is. `None` where it is not told here.
 fn type_of_read<'s>(
     place: Option<Place<'s>>,
-    steps: &[Step],
+    steps: &mut [Step],
     scope: &Scope<'s>,
 ) -> Option<(Type, Option<Place<'s>>)> {
-    let (last, before) = steps.split_first()?;
-    let place =
-        (before.iter().rev()).try_fold(place?, |place, step| place_of_part(place, step, scope))?;
+    let (last, before) = steps.split_first_mut()?;
+    let place = (before.iter_mut().rev())
+        .try_fold(place?, |place, step| place_of_part(place, step, scope))?;
     if reads_an_octet(&place, last, scope) {
         return Some((Type::Scalar(Scalar::I64), None));
     }
@@ -445,8 +480,10 @@ pub(super) fn read_out(
         kind.collection(parts, written.to_vec(), None)
     };
     let value = match value {
-        ConstantValue::Field(of, name) => ConstantValue::Field(boxed(of), name.clone()),
-        ConstantValue::Entry(of, key) => {
+        ConstantValue::Field(of, name, projection) => {
+            ConstantValue::Field(boxed(of), name.clone(), projection.clone())
+        }
+        ConstantValue::Entry(of, key, projection) => {
             // `BLOCKS[H.data[0] - 65]`: the entry is found by what its key
             // comes to. A key that fails is kept, and fails the read (ERR-9).
             let key = part(key);
@@ -454,7 +491,11 @@ pub(super) fn read_out(
                 true => key,
                 false => key.substituted(&|_| None),
             };
-            ConstantValue::Entry(boxed(of), Box::new(key))
+            ConstantValue::Entry(boxed(of), Box::new(key), projection.clone())
+        }
+        ConstantValue::BoxRead(required, of) => return super::box_read(*required, part(of)),
+        ConstantValue::Boxed(ty, of, lifted) => {
+            return super::box_value(ty.clone(), part(of), *lifted);
         }
         ConstantValue::Unary(operator, of) => return ConstantValue::Unary(*operator, boxed(of)),
         ConstantValue::Binary(operator, left, right) => {
@@ -492,6 +533,7 @@ pub(super) fn read_out(
         Some(read) if read.failed => ConstantValue::Entry(
             Box::new(ConstantValue::List(Vec::new())),
             Box::new(ConstantValue::Int(0)),
+            ProjectionType::default(),
         ),
         Some(read) => read.value,
         None => value,
@@ -509,11 +551,11 @@ fn read_from_its_name(
     let mut root = value;
     let declared = loop {
         root = match root {
-            ConstantValue::Field(of, name) => {
+            ConstantValue::Field(of, name, _) => {
                 steps.push(Step::Field(name.clone()));
                 of
             }
-            ConstantValue::Entry(of, key) => {
+            ConstantValue::Entry(of, key, _) => {
                 let ty = super::given_type(program, key);
                 steps.push(Step::Entry(Box::new(Typed::of((**key).clone(), ty))));
                 of
@@ -535,7 +577,7 @@ fn read_from_its_name(
         type_packs: &[],
         constants,
     };
-    let (ty, _) = type_of_read(Some(place), &steps, &scope)?;
+    let (ty, _) = type_of_read(Some(place), &mut steps, &scope)?;
     if names_parameter(&ty) {
         return None;
     }
@@ -693,7 +735,7 @@ fn property<'s>(place: &Place<'s>, name: &str, scope: &Scope<'s>) -> Option<Scal
 /// takes (TYPE-4, EXPR-7). `None` where such a value has no such part, or
 /// where its type is not told by what is written there, as that of an
 /// octet is not ([`reads_an_octet`]).
-fn place_of_part<'s>(place: Place<'s>, step: &Step, scope: &Scope<'s>) -> Option<Place<'s>> {
+fn place_of_part<'s>(place: Place<'s>, step: &mut Step, scope: &Scope<'s>) -> Option<Place<'s>> {
     let place = place.resolved(scope);
     let at = place.at;
     match (at.form(), step) {
@@ -722,7 +764,10 @@ fn place_of_part<'s>(place: Place<'s>, step: &Step, scope: &Scope<'s>) -> Option
                 return None;
             };
             let expected = place_type(&place.to(of_key), scope)?;
-            fit((**key).clone(), Some(&expected), scope.program).ok()?;
+            // TYPE-8, GEN-5k: a deferred entry must carry the same key as
+            // a literal lookup, including the type inside an any key.
+            let fitted = fit((**key).clone(), Some(&expected), scope.program).ok()?;
+            **key = Typed::of(fitted, Some(expected));
             Some(place.to(of_value))
         }
         _ => None,
@@ -945,7 +990,7 @@ fn followed(
                 // from inside this one, so that a chain of defaults is of
                 // any length.
                 let whole_part = steps.is_empty() && reads_a_part_of(at, ty, &inner);
-                let Some(taken) = steps.last() else {
+                let Some(taken) = steps.last_mut() else {
                     if whole_part
                         && let Some((base, step)) =
                             with_supplied(&given, &inner, |values| step(at, values))?
@@ -1027,7 +1072,8 @@ fn reads_a_part_of<'s>(at: At<'s>, ty: &Type, scope: &Scope<'s>) -> bool {
         base = inner;
     }
     names_constant_of(base, scope).is_some()
-        && type_of_read(declared(base, scope), &steps, scope).is_some_and(|(read, _)| read == *ty)
+        && type_of_read(declared(base, scope), &mut steps, scope)
+            .is_some_and(|(read, _)| read == *ty)
 }
 
 /// The value `given` gives the generic value parameter that `at` names.
@@ -1647,37 +1693,48 @@ impl ConstantValue {
 
     /// `of[key]`: the element, or the read held as it is where `of` or
     /// `key` is not known yet.
-    pub(crate) fn entry_of(of: &ConstantValue, key: &ConstantValue) -> ConstantValue {
+    pub(crate) fn entry_of(
+        of: &ConstantValue,
+        key: &ConstantValue,
+        projection: ProjectionType,
+    ) -> ConstantValue {
         match of.entry(key) {
             Selected::Value(value) => return value,
             Selected::Outside => return ConstantValue::Unevaluated,
             Selected::Untold => {}
         }
-        let read = || ConstantValue::Entry(Box::new(of.clone()), Box::new(key.clone()));
+        let read = || ConstantValue::Entry(Box::new(of.clone()), Box::new(key.clone()), projection);
         match (of, key) {
             (ConstantValue::Unknown, _) | (_, ConstantValue::Unknown) => ConstantValue::Unknown,
             (_, ConstantValue::Unevaluated) => ConstantValue::Unevaluated,
-            (
-                ConstantValue::Str(_)
-                | ConstantValue::List(_)
-                | ConstantValue::Tuple(_)
-                | ConstantValue::Dict(_, _),
-                _,
-            ) if key.unsettled() || of.unsettled() => read(),
+            // TYPE-8, EXPR-7: an unresolved comparison can depend on a
+            // boxed payload in the dictionary or in the supplied key.
+            (ConstantValue::Dict(..), _) => read(),
+            (ConstantValue::Str(_) | ConstantValue::List(_) | ConstantValue::Tuple(_), _)
+                if key.unsettled() || of.unsettled() =>
+            {
+                read()
+            }
             (of, _) if of.unsettled() => read(),
             _ => ConstantValue::Unevaluated,
         }
     }
 
-    /// `of.name`: a date's or a clock's property, or the read held as it is,
-    /// since no struct's value is held here.
-    pub(crate) fn field_of(of: &ConstantValue, name: &str) -> ConstantValue {
+    /// Evaluate a known date or clock property (TYPE-2). A deferred field
+    /// read keeps its declared box and nullability facts (EXPR-7, TYPE-14).
+    pub(crate) fn field_of(
+        of: &ConstantValue,
+        name: &str,
+        projection: ProjectionType,
+    ) -> ConstantValue {
         if let Some(value) = property_of(of, name) {
             return value;
         }
         match of {
             ConstantValue::Unknown => ConstantValue::Unknown,
-            of if of.unsettled() => ConstantValue::Field(Box::new(of.clone()), name.to_string()),
+            of if of.unsettled() => {
+                ConstantValue::Field(Box::new(of.clone()), name.to_string(), projection)
+            }
             _ => ConstantValue::Unevaluated,
         }
     }
@@ -1723,11 +1780,15 @@ mod tests {
             name: name.to_string(),
             at,
         };
-        let read = ConstantValue::entry_of(&parameter("S", text_at), &parameter("I", index_at));
+        let read = ConstantValue::entry_of(
+            &parameter("S", text_at),
+            &parameter("I", index_at),
+            ProjectionType::default(),
+        );
         let text = |at| (at == text_at).then(|| ConstantValue::Str("né".to_string()));
         let held = read.substituted(&text);
         assert!(!fails_when_given(&read, &text));
-        assert!(matches!(&held, ConstantValue::Entry(of, _)
+        assert!(matches!(&held, ConstantValue::Entry(of, _, _)
             if matches!(&**of, ConstantValue::Str(text) if text == "né")));
 
         for (index, character) in [(1, Some("é")), (-2, Some("n")), (2, None), (-3, None)] {

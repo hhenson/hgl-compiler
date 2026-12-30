@@ -3,7 +3,7 @@
 //! does (GEN-5 R1 and R3). And whether a candidate its `requires` excludes
 //! counts at R3 (GEN-5j).
 
-use super::adapting::{WrittenTypes, adapts, call_places};
+use super::adapting::{WrittenTypes, adapts, literal_call_places};
 use super::*;
 use crate::body::terms::{Primitive, TypeConstructor};
 use crate::values::fit::{arithmetic, negated};
@@ -264,10 +264,19 @@ fn retain_float_entries(
                     aggregates.push(value);
                 }
                 ExprKind::Call { .. } if adapts(program, value) => {
-                    if !retain_float_arguments(program, value, types, widest) {
+                    // GEN-5h.4: a fixed operand such as id(n) can stand beside
+                    // a widened literal. Discard any partial narrowing on failure.
+                    if operand && whole(&value.ty) {
+                        let mut trial = widest.clone();
+                        if retain_float_arguments(program, value, types, &mut trial) {
+                            *widest = trial;
+                            call_literal = true;
+                        }
+                    } else if retain_float_arguments(program, value, types, widest) {
+                        call_literal = true;
+                    } else {
                         return false;
                     }
-                    call_literal = true;
                 }
                 // The `n` of `n + 1` stays the type it has, whichever
                 // candidate of `add_` the place selects.
@@ -396,10 +405,9 @@ fn retain_float_arguments(
     let ExprKind::Call { arguments, .. } = &call.kind else {
         return false;
     };
-    let places: Vec<_> = types
-        .iter()
-        .map(|ty| call_places(program, call, not_null(Some(ty)).unwrap_or(ty)))
-        .collect();
+    let Some(places) = literal_call_places(program, call, types) else {
+        return false;
+    };
     let mut differs = false;
     for (index, argument) in arguments.iter().enumerate() {
         let given: Vec<_> = places

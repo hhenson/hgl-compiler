@@ -18,11 +18,9 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <exception>
 #include <optional>
 #include <span>
 #include <string>
-#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -258,9 +256,8 @@ struct BranchInputs {
     /// What `switch_` is given.
     std::vector<hgraph::WiringPortRef> sources;
     /// The boundary input of a branch for each of `sources`, which names no
-    /// node: a branch composed as it is selected keeps a copy (FN-9). Empty
-    /// where each source is a single output, as hgraph takes a branch's
-    /// inputs to be.
+    /// node. Empty where each source is a single output, as hgraph takes a
+    /// branch's inputs to be.
     std::vector<hgraph::WiringPortRef> shapes;
 };
 
@@ -301,34 +298,6 @@ template <class G, class... Scalars>
         return hgraph::compile_subgraph<G>(wiring, scalars...);
     }
     return detail::compile_split_branch<G>(wiring, shapes, scalars...);
-}
-
-/// [`compile_branch`] of a branch identified by `graph` that is composed as it
-/// is selected, on the live `wiring`, with the failure context of
-/// [`compile_deferred_subgraph`] (FN-9, RUN-4, CRUN-6).
-template <class G, class... Scalars>
-[[nodiscard]] hgraph::CompiledSubGraph compile_deferred_branch(std::string_view graph, hgraph::Wiring& wiring,
-                                                               std::span<const hgraph::WiringPortRef> shapes,
-                                                               const Scalars&... scalars) {
-    try {
-        return compile_branch<G>(wiring, shapes, scalars...);
-    } catch (...) {
-        detail::rethrow_construction_failure(std::current_exception(), graph);
-    }
-}
-
-/// `boundary`, what a branch composed as it is selected declares before that,
-/// for `inputs`: hgraph looks for each leaf's path in the declared schema, and
-/// a `SIGNAL` has none (TYPE-12).
-[[nodiscard]] inline hgraph::SubGraphBoundary branch_boundary(hgraph::SubGraphBoundary boundary,
-                                                              const BranchInputs& inputs) {
-    for (std::size_t index = 0; index < inputs.shapes.size(); ++index) {
-        auto& declared = boundary.input_schemas.at(index);
-        if (declared->kind == hgraph::TSTypeKind::SIGNAL) {
-            declared = inputs.sources[index].schema;
-        }
-    }
-    return boundary;
 }
 
 } // namespace hglrt

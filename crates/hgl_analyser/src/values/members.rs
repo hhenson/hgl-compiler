@@ -1746,8 +1746,10 @@ impl<'a> Typer<'a> {
 fn named_key(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Named { .. } => true,
-        ConstantValue::Unary(_, operand) | ConstantValue::Field(operand, _) => named_key(operand),
-        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
+        ConstantValue::Unary(_, operand) | ConstantValue::Field(operand, _, _) => {
+            named_key(operand)
+        }
+        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right, _) => {
             named_key(left) || named_key(right)
         }
         ConstantValue::Choice(parts) => parts.iter().any(named_key),

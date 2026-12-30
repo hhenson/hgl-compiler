@@ -597,6 +597,8 @@ template <class S>
 inline constexpr bool can_resize = false;
 template <class C, auto N>
 inline constexpr bool can_resize<hgraph::TSL<C, N>> = N == hgraph::unbounded_tsl_size || can_resize<C>;
+template <class K, class V>
+inline constexpr bool can_resize<hgraph::TSD<K, V>> = can_resize<V>;
 template <class T, class... F>
 inline constexpr bool can_resize<hgraph::NominalTSB<T, F...>> = (can_resize<typename F::schema> || ...);
 template <class... F>

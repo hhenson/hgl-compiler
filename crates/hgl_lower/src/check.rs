@@ -1453,8 +1453,14 @@ fn expression(
                 (&of.ty, &value.ty),
                 (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::F64))
             );
+            // TYPE-8, GEN-5k, GEN-8: a placed constant boxes its concrete
+            // payload explicitly. Only a whole nullable can hold null,
+            // and an optional box requires a checked read instead.
             let boxed = value.ty == Type::Scalar(Scalar::Any)
-                && matches!(&of.ty, Type::Nullable(inner) if **inner != value.ty);
+                && match &of.ty {
+                    Type::Nullable(inner) => **inner != value.ty,
+                    ty => !open_type(ty) && !of.null_only,
+                };
             if !numeric && !boxed {
                 return Err("invalid widening");
             }

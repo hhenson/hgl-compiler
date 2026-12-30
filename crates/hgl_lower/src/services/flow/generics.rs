@@ -215,6 +215,21 @@ fn constant_expr_kind(
     at: Location,
 ) -> Option<ExprKind> {
     match value {
+        // TYPE-8, GEN-5k: preserve the payload type on a generic read.
+        ConstantValue::Boxed(..) if matches!(ty, Type::Nullable(_)) => {
+            let inner = constant_expr(program, value, Type::Scalar(hgl_analyser::Scalar::Any), at)?;
+            Some(ExprKind::NullableValue(Box::new(inner)))
+        }
+        ConstantValue::Boxed(payload, value, _) => {
+            let inner = Expr {
+                kind: constant_expr_kind(program, value, payload, at)?,
+                ty: (**payload).clone(),
+                at,
+                category: ValueCategory::Value,
+                widened: false,
+            };
+            Some(ExprKind::Widen(Box::new(inner)))
+        }
         ConstantValue::Int(v) => Some(ExprKind::Literal(Value::Int(*v))),
         ConstantValue::Float(v) => Some(ExprKind::Literal(Value::Float(*v))),
         ConstantValue::Bool(v) => Some(ExprKind::Literal(Value::Bool(*v))),
@@ -343,7 +358,7 @@ mod tests {
             let generics = Generics {
                 arguments: vec![(at, argument(given))],
             };
-            let forwarded = V::Entry(parameter(), Box::new(V::Int(0)));
+            let forwarded = V::Entry(parameter(), Box::new(V::Int(0)), Default::default());
             assert!(matches!(
                 generics.resolve_constant(&forwarded),
                 Some(V::Bool(true))

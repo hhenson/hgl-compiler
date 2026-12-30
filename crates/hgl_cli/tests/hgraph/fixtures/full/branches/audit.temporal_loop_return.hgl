@@ -37,7 +37,8 @@ test all_three_paths {
     assert eval accumulate([10, 20, 30], [[10, 20], _, _], [1, 1, 1]) == [11, 42, 184]
 }
 
-# CTRL-5 and FN-9: composition after a pass can fail only when reached.
+# CTRL-5, FN-3: wiring evaluates what follows a pass, also where each value of
+# the run returns before it.
 const fn nonnegative(n: i64) -> result<i64, error> {
     if n < 0 { return err(error(message: "past return", code: "convert.invalid")) }
     return ok(n)
@@ -53,10 +54,10 @@ fn through_range(match_value: i64, const available: i64, const tail: i64) -> i64
 }
 
 test continuation_lifetime {
-    assert eval through_range([0, 1], 0, -1) == [10, 11]
+    assert raises("convert.invalid") { eval through_range([0, 1], 0, -1) }
     assert raises("convert.invalid") { eval through_range([2], 0, 5) }
     assert raises("convert.invalid") { eval through_range([2], 1, -1) }
-    assert eval through_range([2], 1, 5) == [7]
+    assert eval through_range([0, 1, 2], 1, 5) == [10, 11, 7]
 }
 
 # EXPR-16: a descending half-open range visits no passes.

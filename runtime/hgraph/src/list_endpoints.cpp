@@ -49,7 +49,7 @@ bool holds_value(const hgraph::TSOutputView& part) {
 /// index and must not replace its initial validity (TIME-7, END-5).
 void remember_position(const hgraph::TSOutputView& storage, std::size_t index, bool dropped = false) {
     const auto kind = storage.schema()->element_ts()->kind;
-    if (kind != hgraph::TSTypeKind::TSL && kind != hgraph::TSTypeKind::TSB) {
+    if (!detail::ListGrowth::tracks_positions(kind)) {
         return;
     }
     auto* positions = detail::ListGrowth::positions(storage.data_view(), storage.evaluation_time(), true);
@@ -474,7 +474,7 @@ bool detail::pending_removal(const hgraph::TSOutputView& child) {
 
 void detail::writing_position(const hgraph::TSOutputView& list, std::size_t index, PositionWrite action) {
     const auto kind = list.schema()->element_ts()->kind;
-    if (kind != hgraph::TSTypeKind::TSL && kind != hgraph::TSTypeKind::TSB) {
+    if (!ListGrowth::tracks_positions(kind)) {
         return;
     }
     const auto storage = hgraph::resolve_forwarding_source(list.borrowed_ref());
