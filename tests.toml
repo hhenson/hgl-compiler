@@ -96,15 +96,16 @@ needs = ["tool:tar"]
 # Run the cases of each changed SDK fixture before it joins the landing stack
 # (#4478), through the gate's own harness and with the gate's settings.
 # `check-changed-fixtures` comes first: a fixture that does not check is not run.
-# At ten minutes the launcher stops the fixture that runs and starts no other.
-# It names each as "not run here". The rest of `time` is for unpacking.
+# The launcher unpacks the SDK only where the content of a fixture changed.
+# After ten minutes it stops the fixture that runs, starts no other and names
+# each as "not run here". The rest of `time` is for unpacking.
 # Where the host sets HGL_NATIVE_LIBRARIES, hgl takes the kept runtime library
 # from there. The step's log counts the runtime libraries built.
 [[step]]
 name = "run-changed-fixtures"
 on = ["pull-request"]
 paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk-fixtures"
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
 platforms = ["linux"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
 cargo_group = "sdk-fixtures"
@@ -120,7 +121,7 @@ needs = ["step:check-changed-fixtures", "sdk:hgraph-deps", "tool:g++-15", "tool:
 name = "macos-run-changed-fixtures"
 on = ["pull-request"]
 paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk-fixtures"
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
 platforms = ["macos"]
 env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
 cargo_group = "sdk-fixtures"
@@ -131,6 +132,42 @@ memcap_gb = 14
 time = "15m"
 parser = "cargo"
 needs = ["step:check-changed-fixtures", "sdk:hgraph-deps", "tool:tar"]
+
+# The landing stack's part of #4478: the changed fixtures of the suites that
+# gate.txt and integration.txt leave out, such as those under `full/`. Without
+# it a fixture that had no time in Ready would first run at night. Here a
+# fixture that does not fit fails the step.
+[[step]]
+name = "gate-changed-fixtures"
+on = ["train"]
+paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar --landing"
+platforms = ["linux"]
+env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+cargo_group = "sdk-fixtures"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 10240
+memcap_gb = 14
+time = "90m"
+parser = "cargo"
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+
+[[step]]
+name = "macos-gate-changed-fixtures"
+on = ["train"]
+paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar --landing"
+platforms = ["macos"]
+env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
+cargo_group = "sdk-fixtures"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 10240
+memcap_gb = 14
+time = "90m"
+parser = "cargo"
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
 # --- The workspace's tests ---
 # `check-lists` has passed the static list checks on this same pack, so `test` leaves them

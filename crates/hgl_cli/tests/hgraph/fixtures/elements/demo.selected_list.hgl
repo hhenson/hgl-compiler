@@ -1,5 +1,6 @@
 module demo.selected_list
 
+# Both candidates of `fixed_items` give a fixed list, one ordinary and one temporal.
 operator fixed_items<T>(value: T) -> list<i64, 2>
 impl const fn fixed_items<T>(value: T) -> list<i64, 2> => [2, 3]
 impl fn fixed_items(value: i64) -> list<i64, 2> {

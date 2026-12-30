@@ -1,4 +1,6 @@
 module demo.zero_size_list
+
+# A fixed list with no children: read, written, constant, mapped, and in a struct.
 struct Bag {
     items: list<i64, 0>
 }

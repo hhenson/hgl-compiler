@@ -4,10 +4,9 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use hgl_driver::case_results::CaseResult;
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
-use hgl_parser::HasSpan as _;
-use hgl_parser::ast::{AstNode as _, TestDecl};
 use hgl_runner::CaseKind;
 
 use super::cases::{Suite, check_results};
@@ -53,7 +52,7 @@ fn run_cases(root: &Path, integration: bool, only: Option<&Path>) {
         args.extend(["--test-path".to_owned(), argument(file)]);
         // The path alone selects what runs. The names also keep the
         // folder's other tests out of the native build.
-        for name in test_names(file, integration).unwrap_or_default() {
+        for name in test_names(root, file, integration) {
             args.extend(["--test".to_owned(), name]);
         }
     }
@@ -68,64 +67,71 @@ fn run_cases(root: &Path, integration: bool, only: Option<&Path>) {
     check_results(root, &report, Suite::Native { integration }, only);
 }
 
-/// The named tests of `file` that a run of its suite selects, those with
-/// expected errors included. None where the file also has documentation
-/// examples, which a list of its tests would leave out.
-fn test_names(file: &Path, integration: bool) -> Option<Vec<String>> {
+/// What `--test` calls each case of `file` that a run of its suite selects:
+/// its tests, those with expected errors included, and its documentation
+/// examples. A declaration's expected error has no such name, and the path
+/// alone selects it.
+fn test_names(root: &Path, file: &Path, integration: bool) -> Vec<String> {
+    let listing = tempfile::tempdir().unwrap();
+    let report = listing.path().join("cases.json");
+    let (root, shown, json) = (argument(root), argument(file), argument(&report));
+    let mut args = vec!["test", &root, "--test-path", &shown];
+    args.extend(["--results-json", &json]);
+    if integration {
+        args.push("--integration");
+    }
+    // Without a target this lists the cases and builds nothing.
+    let output = hgl_in(&args, &[], &[]);
+    let rows = std::fs::read(&report).unwrap_or_else(|_| {
+        panic!("{}{}", text(&output.stdout), text(&output.stderr));
+    });
+    let cases: Vec<CaseResult> = serde_json::from_slice(&rows).unwrap();
     let parsed = parse_program_as_written(
         &[SourcePath::given(file.to_owned())],
         Default::default(),
         true,
     )
     .unwrap();
-    let shown = argument(file);
-    let cases: Vec<_> = hgl_runner::inventory(
-        &parsed.sources,
-        &parsed.files,
-        &parsed.diagnostics,
-        integration,
-    )
-    .into_iter()
-    .filter(|(_, place)| place.file == shown)
-    .collect();
-    // A case and the test that owns it start on the same line. A test with
-    // no case there is an integration test, or its whole file is rejected.
-    let lines: HashSet<_> = cases.iter().map(|(_, place)| place.line).collect();
-    let mut named = HashSet::new();
-    let mut names = Vec::new();
-    for source in parsed.files.iter().filter(|file| !file.compiler_supplied) {
-        for name in source
-            .root
-            .descendants()
-            .filter_map(TestDecl::cast)
-            .filter_map(|test| test.name())
-        {
-            let written = parsed.sources.file(source.file);
-            let line = written.line_col(name.span().start).line;
-            if lines.contains(&line) {
-                named.insert(line);
-                names.push(name.text().to_owned());
-            }
-        }
-    }
+    let rejections: HashSet<_> =
+        hgl_runner::rejection_identities(&parsed.sources, &parsed.files, &parsed.diagnostics)
+            .into_iter()
+            .collect();
     cases
-        .iter()
-        .all(|(kind, place)| *kind == CaseKind::Rejection || named.contains(&place.line))
-        .then_some(names)
+        .into_iter()
+        .map(|case| {
+            let name = format!("{}::{}", case.site.module, case.site.name);
+            (case.kind, name)
+        })
+        .filter(|(kind, name)| *kind == CaseKind::Executable || rejections.contains(name))
+        .map(|(_, name)| name)
+        .collect()
 }
 
-/// TST-14, TST-17: the names of one file's cases, as its suite selects them.
+/// TST-14, TST-17, SDOC-9: the names of one file's cases, as its suite
+/// selects them. An annotation can put a test's name below its first line.
 #[test]
 fn a_fixture_names_the_tests_its_suite_runs() {
     let root = scratch("fixture-names");
+    write(
+        &root,
+        "beside.hgl",
+        "module demo.beside\ntest other { assert true }\n",
+    );
     let file = write(
         &root,
         "one.hgl",
         concat!(
             "module demo.one\n",
+            "/** Value.\n\nExamples:\n    ~~~hgl\n    assert true\n    ~~~\n*/\n",
+            "const fn shown() -> i64 => 1\n",
             "test passes { assert true }\n",
             "integration_test live { assert true }\n",
             "test rejected {\n",
+            "    # expect-error(type, \"type.mismatch\")\n",
+            "    assert 1\n",
+            "}\n",
+            "@timeout(5s)\n",
+            "integration_test live_rejected {\n",
             "    # expect-error(type, \"type.mismatch\")\n",
             "    assert 1\n",
             "}\n",
@@ -133,9 +139,21 @@ fn a_fixture_names_the_tests_its_suite_runs() {
             "const fn standalone() -> i64 => true\n",
         ),
     );
-    let names = |integration| test_names(Path::new(&file), integration).unwrap();
-    assert_eq!(names(false), ["passes", "rejected"]);
-    assert_eq!(names(true), ["passes", "live", "rejected"]);
+    let names = |integration| -> HashSet<_> {
+        test_names(&root, Path::new(&file), integration)
+            .into_iter()
+            .collect()
+    };
+    let expected = |names: &[&str]| -> HashSet<_> {
+        names
+            .iter()
+            .map(|name| format!("demo.one::{name}"))
+            .collect()
+    };
+    let unit = ["shown#example-1", "passes", "rejected"];
+    assert_eq!(names(false), expected(&unit));
+    let live = ["live", "live_rejected"];
+    assert_eq!(names(true), expected(&[&unit[..], &live].concat()));
 }
 
 /// TST-13, TST-15: one file's run has its companion module, and not the

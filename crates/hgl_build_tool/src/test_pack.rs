@@ -47,7 +47,15 @@ pub(crate) enum PackCommand {
     /// Check changed HGL fixture programs with the packed compiler.
     CheckFixtures,
     /// Run each changed SDK fixture through the harness of the SDK gate.
-    SdkFixtures,
+    SdkFixtures {
+        /// Unpack this SDK archive and start again with it, if a fixture changed.
+        #[arg(long)]
+        sdk: Option<PathBuf>,
+        /// Run the changed fixtures that the landing gate's lists leave out.
+        /// Every one has to run.
+        #[arg(long)]
+        landing: bool,
+    },
     /// Run the test programs for one crate.
     Crate { name: String },
     /// Run the gate, integration or full suite of SDK cases.
@@ -619,6 +627,13 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     if matches!(mode, PackCommand::Changed) {
         return changed::run(root, &pack);
     }
+    if let PackCommand::SdkFixtures {
+        sdk: Some(sdk),
+        landing,
+    } = &mode
+    {
+        return sdk_fixtures::start(root, sdk, *landing);
+    }
     let tree = relocate(root)?;
     let lists_passed = matches!(
         mode,
@@ -631,7 +646,9 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let programs = match mode {
         PackCommand::Changed => unreachable!(),
         PackCommand::CheckFixtures => return fixtures::run(&tree),
-        PackCommand::SdkFixtures => return sdk_fixtures::run(&tree, &pack),
+        PackCommand::SdkFixtures { landing, .. } => {
+            return sdk_fixtures::run(&tree, &pack, landing);
+        }
         PackCommand::All { shard, shards, .. } => {
             report = Report::from_env()?;
             if shard == 0 || shard > shards {
