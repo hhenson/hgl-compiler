@@ -93,7 +93,28 @@ const fn named_field<const Key: str>(row: Quote) -> i64 {
     return 0
 }
 
+# GEN-7c, GEN-10h. Each record meets the helper's requirement.
+const fn accepts<T>(record: T) -> bool
+    requires each F in field_types(T) { F != bytes } => true
+
+const fn accepts_rows<S>(rows: S) -> list<bool>
+    requires S in struct && each T in field_types(S) { each F in field_types(T) { F != bytes } }
+    => [for name, record in rows: accepts(record)]
+
+struct Empty {}
+struct PairOfQuotes {
+    first: Quote
+    second: Quote
+}
+const fn empty_names(row: Empty) -> list<str> => [for name in row: name]
+fn quote_names<S>(row: S) -> list<str, 1> requires S in struct => [for name in row: name]
+
 test field_pass_selection {
+    let pair = PairOfQuotes(first: Quote(bid: 1), second: Quote(bid: 2))
+    assert accepts_rows(pair) == [true, true]
+    let none: list<str> = []
+    assert empty_names(Empty()) == none
+    assert eval quote_names(row: [Quote(bid: 1)]) == [["bid"]]
     assert field_names(Quote(bid: 5)) == ["bid"]
     assert field_values(Quote(bid: 5)) == [5]
     assert selected_field(Quote(bid: 5), 1) == 5

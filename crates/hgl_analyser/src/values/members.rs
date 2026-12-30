@@ -1255,6 +1255,15 @@ impl<'a> Typer<'a> {
         let Some((expected, place)) = index_operand(collection) else {
             return value;
         };
+        if matches!(atomic_payload(collection), Type::Dict { .. }) {
+            crate::key_types::check_key_value(
+                self.env.program,
+                expected,
+                &value,
+                "TYPE-1",
+                self.results.diagnostics,
+            );
+        }
         let expected = &expected.without_key_parts();
         let received = received_type(&value.ty, |_| false);
         if matches!(atomic_payload(collection), Type::Dict { .. })
@@ -1540,12 +1549,23 @@ impl<'a> Typer<'a> {
         let Some(place) = type_pack(of, &signature.generics) else {
             return self.deferred_pack_entry(pack);
         };
+        // GEN-17: retain the iteration binding, so an each over
+        // this pack can supply the operation for this entry.
+        let pack = signature.generics[place].at;
+        let key = self
+            .local_use(index)
+            .map(|id| &self.flow.locals()[id])
+            .filter(|local| self.flow.symbolic_pack(local.at) == Some(pack))
+            .map_or(ConstantValue::Unknown, |local| ConstantValue::Parameter {
+                name: local.name.clone(),
+                at: local.at,
+            });
         let member = Type::PackMember {
-            pack: signature.generics[place].at,
+            pack,
             name: signature.generics[place].name.clone(),
             key: Constant {
                 text: index.text().trim().to_owned(),
-                value: ConstantValue::Unknown,
+                value: key,
             },
             by_position: false,
             sequence: None,

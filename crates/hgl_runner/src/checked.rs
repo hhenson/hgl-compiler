@@ -118,7 +118,8 @@ pub fn check_program(
             None,
         ),
     };
-    let problems = discovery.problems.clone();
+    let mut problems = discovery.problems.clone();
+    problems.extend(discovery.unaccepted_codes(files, &program));
     let mut cases = Vec::new();
     // TST-14: invalid metadata or a surviving error stops the cases.
     if problems.is_empty() && !surviving.has_errors() && !discovery.owning.is_empty() {
