@@ -1845,16 +1845,24 @@ const fn named() -> {result} => apply(checked, 1)"
 /// while the function type still promises the result of the call.
 #[test]
 fn a_forwarded_operator_callback_keeps_its_success_type() {
-    let checked = module(
-        "operator parse_lots<T>(fills: T) -> result<i64, error>
+    let source = "operator parse_lots<T>(fills: T) -> result<i64, error>
 impl const fn parse_lots(fills: i64) -> i64 => -fills
 const fn apply_fallible<...Ps, ...As>(
     decode: const fn(...{Ps}) -> result<i64, error>,
     args: ...{As for decode},
 ) -> result<i64, error> => decode(...args)
-const fn named() -> result<i64, error> => apply_fallible(parse_lots, 5)",
-    );
+const fn named() -> result<i64, error> => apply_fallible(parse_lots, 5)";
+    let checked = module(source);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    // FN-17: a plain arrow on the operator itself makes no such promise.
+    let plain = module(&source.replacen("result<i64, error>", "i64", 1));
+    assert_eq!(
+        plain.summary(),
+        ["m.hgl:8:58 type/type.mismatch FN-17"],
+        "{}",
+        plain.report
+    );
 }
 
 /// GEN-6b, GEN-6d, TYPE-9: an atomic scalar can normalize but a list stays wrapped.
