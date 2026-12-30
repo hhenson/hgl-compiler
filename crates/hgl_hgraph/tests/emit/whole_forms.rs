@@ -285,6 +285,89 @@ fn struct_tests_and_casts_ask_a_value_or_the_connection_given() {
     }
 }
 
+/// FN-3, CTRL-5, TIME-9a.1: the branches of a returning selection that takes a
+/// plain abstract struct are rehearsed too, and one wired whole is kept.
+#[test]
+fn a_returning_selection_over_an_abstract_struct_is_rehearsed() {
+    let unit = written(concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "fn passed(shape: Shape) -> Shape => shape\n",
+        "fn choice(b: bool, shape: Shape) -> Shape {\n",
+        "    if b { let k = 1 } else {\n",
+        "        return passed(shape)\n",
+        "    }\n",
+        "    return passed(shape)\n",
+        "}\n",
+    ));
+    super::in_order(
+        &unit,
+        &[
+            "::hglrt::SharedContinuation continued_{",
+            "::hglrt::GivenBranches<",
+            "continued_.rehearse([&] { return branches_.open<branch_00_>(); });",
+            "continued_.rehearse([&] { return branches_.open<branch_01_>(); });",
+            ", continued_.branch(0, [&] { return branches_.open<branch_00_>(); }));",
+            ", continued_.branch(1, [&] { return branches_.open<branch_01_>(); }));",
+        ],
+    );
+}
+
+/// CTRL-14, TIME-9a.1: each copy of what follows a returning selection takes a
+/// binding of its branches as the one connection that it is there. One of a type
+/// that only holds an abstract struct is not written yet, as an `if` that gives one.
+#[test]
+fn a_binding_after_a_returning_selection_is_settled() {
+    let types = concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "struct Square : Shape { side: f64 }\n",
+        "fn passed(shape: Shape) -> Shape => shape\n",
+    );
+    let unit = written(&format!(
+        "{types}{}",
+        concat!(
+            "fn choice(b: bool, c: bool, round: Round, square: Square) -> Shape {\n",
+            "    var shape: Shape = round\n",
+            "    if b { if c { return round } } else { shape = square }\n",
+            "    return passed(shape)\n",
+            "}\n",
+        )
+    ));
+    super::in_order(
+        &unit,
+        &[
+            "const ::hglrt::SettledContinuation continuation_{",
+            ", wiring_, shape_hgl};",
+            "const auto settled_00_ = continuation_.settled(0, shape_hgl);",
+            "auto shape_hgl = settled_00_;",
+            "passed_hgl(wiring_, shape_hgl)",
+        ],
+    );
+    let held = |selection: &str| {
+        let text = format!(
+            "{types}{}{selection}{}",
+            concat!(
+                "fn counted(xs: list<Shape, 1>) -> Shape => xs[0]\n",
+                "fn choice(b: bool, c: bool, one: list<Shape, 1>, two: list<Shape, 1>) -> Shape {\n",
+                "    var shapes = one\n",
+            ),
+            "\n    return counted(shapes)\n}\n",
+        );
+        emit(&[("m.hgl", &text)]).reported
+    };
+    let form = "this use of a connection that has a plain abstract struct in it yet";
+    assert_eq!(
+        held("    if b { if c { return one[0] } } else { shapes = two }"),
+        [format!("m.hgl:9:5 the hgraph target does not write {form}")]
+    );
+    // CTRL-5: only the path that returns has `two`; each that goes on has `one`.
+    let returned = held("    if b { if c { shapes = two\n return counted(shapes) } }");
+    assert!(returned.is_empty(), "{returned:?}");
+}
+
 /// TIME-9a.1: what an entry of a dictionary or a list may be is lowering's
 /// decision, also for an ordinary index whose sign the graph's building gives.
 /// FN-3: a cast on the right of an `&&` is made where it is reached.
@@ -342,8 +425,6 @@ fn unwritten_forms_of_a_plain_abstract_connection_are_reported() {
             "    return round.radius\n",
             "}\n",
             "fn returned(shape: Shape) -> Round? => shape as Round\n",
-            "fn deferred(side: bool, shape: Shape) -> f64 =>\n",
-            "    if side { radius(shape) } else { -1.0 }\n",
             "fn mapped(book: dict<str, Shape>) -> dict<str, f64> => map(radius, book)\n",
             // MAP-10: a map with no result is a statement of its own.
             "fn seen(shape: Shape) { when { return } }\n",
@@ -358,9 +439,8 @@ fn unwritten_forms_of_a_plain_abstract_connection_are_reported() {
             "m.hgl:9:40 the hgraph target does not write a cast of a plain connection anywhere \
              but in a `let` or a null test yet"
                 .to_string(),
-            format!("m.hgl:11:5 the hgraph target does not write {form}"),
-            format!("m.hgl:12:56 the hgraph target does not write {form}"),
-            format!("m.hgl:14:42 the hgraph target does not write {form}"),
+            format!("m.hgl:10:56 the hgraph target does not write {form}"),
+            format!("m.hgl:12:42 the hgraph target does not write {form}"),
         ]
     );
     assert_eq!(emitted.blocked("independent"), None);

@@ -481,7 +481,7 @@ test a_field_published_through_a_copy_as_the_source_moves {
         ]) == [(true, false), (false, true)]
 }
 
-# FN-9, ERR-5: a branch composed as it is selected.
+# FN-3, ERR-5: a branch with an ordinary value, worked out before the run.
 fn scaled(v: list<i64, 2>, const by: i64) -> i64 {
     when modified(v) && valid(v[1]) { return v[1] * by }
 }
@@ -491,13 +491,23 @@ fn divided(open: bool, a: i64, b: i64, const by: i64) -> i64 {
     if open { scaled(v, 84 // by) }
 }
 
-test a_branch_composed_as_it_is_selected {
+# CTRL-5: what follows is in both branches, after what each has of its own.
+fn continued(b: bool, c: bool, a: i64, x: i64, const by: i64) -> i64 {
+    let v: list<i64, 2> = [a, x]
+    if b {
+        let first = 6 // by
+        if c { return scaled(v, first) }
+    } else { let second = 12 // by }
+    return scaled(v, 84 // by)
+}
+
+test a_branch_with_an_ordinary_value {
     assert eval divided(open: [false, true, false, _, true], a: [1], b: [7, _, _, 8, _], by: 42) ==
         [_, 14, _, _, 16]
-    assert eval divided(open: [false, _], a: [1], b: [7, 8], by: 0) == []
     assert raises("numeric.division_by_zero") {
-        eval divided(open: [false, true], a: [1], b: [7], by: 0)
+        eval divided(open: [false, _], a: [1], b: [7, 8], by: 0)
     }
+    assert eval continued(b: [true, _, false], c: [true, false], a: [1], x: [7], by: 2) == [21, 294, 294]
 }
 
 # CTRL-3, CAP-6: a branch with no result has the same inputs. The store is

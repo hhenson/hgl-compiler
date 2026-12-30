@@ -21,12 +21,14 @@
 //!
 //! A module constant (UNIT-13: "The constant has that one value wherever
 //! it is read") is a function that gives a reference to one value, made
-//! the first time it is read.
+//! the first time it is read. That may be in one of several copies of what
+//! follows a selection (CTRL-5), so `hglrt::module_constant` keeps the calls
+//! that make it apart from the copy's own.
 
 use hgl_analyser::hir::{Body, Expectations};
 use hgl_analyser::{Detail, Signature, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Block, Function, Reads};
+use hgl_lower::code::{Block, Constant, Function, Reads};
 use hgl_lower::optimise::constant_with_bytes;
 
 use super::Emitter;
@@ -425,6 +427,15 @@ impl Emitter<'_> {
             in_one_block(&written, &value)
         } else {
             value
+        };
+        // `run_pools::constant` does so itself.
+        let value = if pool || Constant::simple_initializer(program, self.module, index) {
+            value
+        } else {
+            format!(
+                "::{}::module_constant([&]() -> {written} {{ return {value}; }})",
+                runtime::NAMESPACE
+            )
         };
         // The HGL file and line of the value, which a failure of it names.
         let init = if pool {

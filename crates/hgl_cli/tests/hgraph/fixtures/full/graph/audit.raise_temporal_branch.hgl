@@ -13,10 +13,11 @@ fn observed(select: bool, const input: i64) -> i64 {
 test selected_branch_raises {
     assert eval observed(select: [true, false], input: 7) == [7, 0]
     assert raises("convert.invalid") { eval observed(select: [true], input: -1) }
-    assert eval observed(select: [false], input: -1) == [0]
+    # FN-3, RUN-4: an arm that is never selected too.
+    assert raises("convert.invalid") { eval observed(select: [false], input: -1) }
 }
 
-# Review F1: a deferred branch may return a captured connection or its field.
+# Review F1: a branch that evaluates an ordinary value may return a captured connection or its field.
 fn choose(input: i64, select: bool, const limit: i64) -> i64 {
     if select {
         let value: i64 = checked(limit)
@@ -35,7 +36,7 @@ fn choose_field(quote: Quote, select: bool, const limit: i64) -> i64 {
     return 0
 }
 
-# Review F2: a deferred branch may return a forwarding or nested-switch result.
+# Review F2: such a branch may return a forwarding or nested-switch result.
 fn element(values: list<i64>, select: bool, const limit: i64) -> i64 {
     if select {
         let value: i64 = checked(limit)

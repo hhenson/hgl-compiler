@@ -1584,6 +1584,7 @@ fn a_whole_statement_does_not_hide_what_its_block_gives() {
                 name: Temp(0),
                 ty: Type::Scalar(Scalar::I64),
             }),
+            shared: None,
         })],
         result: Operand::Temp { name: Temp(0) },
     };
