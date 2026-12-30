@@ -209,7 +209,7 @@ fn half(p: f64) -> Quote {
     inject out
     when { out.bid = p }
 }
-fn passed(q: Quote) -> Quote { when { return q } }
+fn passed(q: Quote) -> Quote { when all_valid(q) { return q } }
 fn mixed(p: tuple<Quote, i64>) -> i64 { when all_valid(p) { return p[1] } }
 ",
     );

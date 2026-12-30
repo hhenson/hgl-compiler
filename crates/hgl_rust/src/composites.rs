@@ -41,7 +41,7 @@ pub(crate) enum Shape {
     Leaf(&'static str),
     /// The fields of a struct or the positions of a tuple, in their order.
     Members(Vec<Shape>),
-    /// A list, by its element and its length.
+    /// A list, by its element and its length. One that grows has no shape (TYPE-10).
     List(Box<Shape>, usize),
 }
 

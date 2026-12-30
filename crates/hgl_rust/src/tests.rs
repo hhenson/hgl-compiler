@@ -644,7 +644,7 @@ fn chooses(value: i64, const n: i64) -> i64 {
     if n > 1 { last = constant(1) }
     return last
 }
-fn first(value: list<i64, 2>) -> i64 => value[0]
+fn first(value: list<i64>) -> i64 => value[0]
 fn instance(value: i64) -> i64 => generic(value)
 ",
     );
@@ -656,7 +656,7 @@ fn instance(value: i64) -> i64 => generic(value)
             "11: the field `x: list<i64>` of the struct `Point`",
             "13: an ordinary statement in a graph",
             "18: an `if` in a graph",
-            "21: the type `list<i64, 2>`",
+            "21: the type `list<i64>`",
         ]
     );
     assert!(text.contains("fn generic_i64(") && text.contains("fn instance("));
