@@ -259,6 +259,7 @@ struct MovingPart {
     hgraph::WiringPortRef key;
     hgraph::WiringPortRef active;
     GivenSource value;
+    Caller site;
 };
 
 /// FN-11 precedes FN-12. Combine by maximum so any incomplete child

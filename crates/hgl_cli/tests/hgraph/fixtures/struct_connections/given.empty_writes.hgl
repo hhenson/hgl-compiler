@@ -1,0 +1,32 @@
+module given.empty_writes
+
+use given.shapes::{Shape, Round, radius}
+
+fn from_loop(const n: i64, i: i64, first: Round, second: Round) -> f64 {
+    var row: list<Shape> = [for j in 0..<n: first]
+    row[i] = second
+    return radius(row[0])
+}
+
+fn from_list(i: i64, second: Round) -> f64 {
+    var row: list<Shape> = []
+    row[i] = second
+    return radius(row[i])
+}
+
+fn from_book(key: str, second: Round) -> f64 {
+    var book: dict<str, Shape> = {:}
+    book[key] = second
+    return radius(book[key])
+}
+
+test empty_sources {
+    let a = Round(name: "a", radius: 2.0)
+    let b = Round(name: "b", radius: 5.0)
+    assert eval from_loop{n: 0}(i: [0], first: [a], second: [b]) == [5.0]
+    assert eval from_loop{n: 1}(i: [0, 1], first: [a], second: [b]) == [5.0, 2.0]
+    assert eval from_list(i: [0, 1, 1], second: [b]) == [5.0, 5.0, _]
+    assert eval from_book(key: ["x", "y", "y"], second: [b]) == [5.0, 5.0, _]
+}
+
+# eval-run: compiler, 1 test: TIME-9a.1 concrete fields after a moving write into an empty collection #4054

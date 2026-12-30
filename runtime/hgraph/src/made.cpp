@@ -299,17 +299,18 @@ void write_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& 
     keyed_detail::pass_keys_on(target);
 }
 
-std::optional<i64> write_index(std::optional<i64> index, std::size_t count) {
+std::optional<i64> write_index(std::optional<i64> index, std::size_t count, Caller site) {
     if (index && *index < 0) {
-        return static_cast<i64>(list_position(*index, count, std::source_location::current()));
+        return static_cast<i64>(list_position(*index, count, site.where));
     }
     return index;
 }
 
 void write_position(const hgraph::TSOutputView& target, const hgraph::TSInputView& list,
-                    std::optional<i64> index, std::optional<i64>& previous, const hgraph::TSInputView& part) {
+                    std::optional<i64> index, std::optional<i64>& previous, const hgraph::TSInputView& part,
+                    Caller site) {
     const auto count = list.data_view().indexed_child_count();
-    index = write_index(index, count);
+    index = write_index(index, count, site);
     const auto size = index && part.valid() ? std::max(count, static_cast<std::size_t>(*index) + 1) : count;
     const auto held = target.data_view().indexed_child_count();
     if (size < held) {

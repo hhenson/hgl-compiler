@@ -1331,6 +1331,7 @@ fn first_failure_places_on_the_sdk() {
         ("branch", overflow, "grow"),
         ("outside_branch", zero, "gate"),
         ("live_position", "value.index_out_of_range", "live"),
+        ("write_position", "value.index_out_of_range", "last_write"),
         ("empty_atomic", "value.index_out_of_range", "atomic"),
         ("configuration", "value.index_out_of_range", "configured"),
         ("hook_position", "value.index_out_of_range", "hook"),

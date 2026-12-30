@@ -1061,7 +1061,7 @@ inline std::optional<i64> read_index(std::optional<i64> index, std::size_t count
 }
 
 /// IDX-7: resolve against the original, never the extension we published.
-std::optional<i64> write_index(std::optional<i64> index, std::size_t count);
+std::optional<i64> write_index(std::optional<i64> index, std::size_t count, Caller site);
 
 /// TIME-9a.1: select the same producer for concrete fields as the
 /// ordinary bracket reader or writer selects for the declared ones.
@@ -1082,7 +1082,7 @@ struct SelectsPart {
                 }
             } else {
                 const auto size = original.base().data_view().indexed_child_count();
-                current = Write ? write_index(current, size) : read_index(current, size);
+                current = Write ? write_index(current, size, site.value()) : read_index(current, size);
             }
         }
         const bool here = current && *current == position.value().held;

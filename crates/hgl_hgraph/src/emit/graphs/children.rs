@@ -26,6 +26,8 @@ pub(in crate::emit) enum Slot {
     Indexed {
         /// The saved port, ordinary key pointer and source set.
         args: String,
+        /// ERR-17.3: the optional index location for a failing write.
+        site: String,
         /// The parent schema for an intermediate bracket read.
         collection: Box<Type>,
         /// The selector's source location.
@@ -43,6 +45,7 @@ impl Slot {
                 args,
                 collection,
                 at,
+                ..
             } => {
                 // GEN-21e.2: descend with the same reader as a bracket expression.
                 let (node, _) = match collection.as_ref() {
@@ -65,8 +68,8 @@ impl Slot {
         let ns = runtime::NAMESPACE;
         match self {
             Self::Field(index) => format!("::{ns}::replaced_field<{index}>({parent}, {part})"),
-            Self::Indexed { args, .. } => {
-                format!("::{ns}::replaced_index({parent}, {args}, {part})")
+            Self::Indexed { args, site, .. } => {
+                format!("::{ns}::replaced_index({parent}, {args}, {part}{site})")
             }
             Self::Element { index, site } => {
                 format!("::{ns}::replaced_element({parent}, {index}, {part}{site})")
@@ -152,6 +155,7 @@ impl Printer<'_> {
                         let key = Self::hold(emitter, scope, "selector", "auto", key);
                         Slot::Indexed {
                             args: format!("{key}, &{index}, ::{ns}::IndexSource::fixed"),
+                            site,
                             collection: Box::new(parent.clone()),
                             at,
                         }
@@ -340,6 +344,7 @@ impl Printer<'_> {
                             };
                             Slot::Indexed {
                                 args: format!("{port}, {ordinary}, ::{ns}::IndexSource::{source}"),
+                                site: emitter.location_argument(*key_at),
                                 collection: Box::new(parent.clone()),
                                 at: *key_at,
                             }
@@ -430,6 +435,13 @@ impl Printer<'_> {
         let Type::Dict { key, value } = ty else {
             return emitter.missing_reason(at, &WIRE_CHILD);
         };
+        scope.acted = true;
+        if entries.is_empty() {
+            let Some(whole) = emitter.written_type(ty, at) else {
+                return "0".into();
+            };
+            return emitter.temporal_constant(ty, &format!("{whole}{{}}"), at);
+        }
         let value_ty = (**value).clone();
         let (Some(_), Some(value)) = (
             emitter.temporal_schema(ty, at),
@@ -440,7 +452,6 @@ impl Printer<'_> {
         let Some(written) = emitter.written_type(key, at) else {
             return "0".into();
         };
-        scope.acted = true;
         let mut keys = Vec::new();
         let mut children = Vec::new();
         for (key, from) in entries {
