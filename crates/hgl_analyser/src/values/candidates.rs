@@ -137,7 +137,8 @@ use super::selection::{self, Specific};
 use super::shared_packs::{is_pack, reopen_where};
 use super::slots::Takes;
 use super::unification::{
-    bare_parameter, infer, infer_key_parts, infer_whole_packs, result_match, type_pack,
+    bare_parameter, infer, infer_key_parts, infer_whole_packs, open_result_parameter, result_match,
+    type_pack,
 };
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
@@ -933,7 +934,7 @@ impl<'a> Typer<'a> {
                 let parameter = signature
                     .result
                     .as_ref()
-                    .and_then(|result| bare_parameter(result, &signature.generics));
+                    .and_then(|result| open_result_parameter(result, &signature.generics));
                 // An input mentioning this parameter may already decide it.
                 parameter.is_some_and(|index| {
                     let at = signature.generics[index].at;
@@ -5193,7 +5194,7 @@ fn candidate_bindings(
     let provisional_result = result_fallback.and_then(|(result, place)| {
         let provisional = match place {
             Type::Nullable(_) => {
-                bare_parameter(result, generics).filter(|&index| found[index].is_none())
+                open_result_parameter(result, generics).filter(|&index| found[index].is_none())
             }
             _ => None,
         };

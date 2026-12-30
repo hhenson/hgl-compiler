@@ -283,7 +283,9 @@ pub(super) fn infer_whole_packs(
 }
 
 /// What a requested output decides about the result's type (GEN-2).
-/// A nullable place alone leaves a bare type parameter open. An
+/// A nullable place alone leaves a bare type parameter open, and so the
+/// `T` of an `atomic<T>` at a place that is its own atomic, an `i64?`:
+/// both an `i64` and an `i64?` fit there (GEN-2c, TYPE-9). An
 /// explicit type argument decides it whole. A requested payload of a
 /// fallible result can also be read from a nullable success (ERR-12,
 /// ERR-15). In that case a bare success parameter can be decided by
@@ -305,8 +307,26 @@ pub(super) fn infer_from_place<'r, 'p>(
             return None;
         }
     }
+    if !written && atomic_parameter(result).is_some() && own_atomic_nullable(requested) {
+        return fallible.then_some((result, requested));
+    }
     infer(result, place, generics, found);
     None
+}
+
+/// The type parameter that `ty` is an atomic of, and nothing more: the `T`
+/// of an `atomic<T>`, and not of an `atomic<T?>`.
+fn atomic_parameter(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::Atomic(inner) if matches!(**inner, Type::Parameter { .. }) => Some(inner),
+        _ => None,
+    }
+}
+
+/// TYPE-9: true for a nullable that `atomic<...>` normalizes to, an `i64?`,
+/// and not for a `Quote?`, whose atomic is another type.
+fn own_atomic_nullable(ty: &Type) -> bool {
+    matches!(ty, Type::Nullable(_)) && !matches!(Type::atomic(ty.clone()), Type::Atomic(_))
 }
 
 /// GEN-5, ERR-12: match the same payloads when inferring from a result
@@ -829,6 +849,12 @@ pub(super) fn bare_parameter(ty: &Type, generics: &[GenericParameter]) -> Option
         Type::Parameter { at, .. } => generics.iter().position(|generic| generic.at == *at),
         _ => None,
     }
+}
+
+/// The position of the type parameter that a result is, or is an atomic of:
+/// the one that a nullable place can leave open ([`infer_from_place`]).
+pub(super) fn open_result_parameter(result: &Type, generics: &[GenericParameter]) -> Option<usize> {
+    bare_parameter(atomic_parameter(result).unwrap_or(result), generics)
 }
 
 /// The position among `generics` of the type pack an element of a tuple

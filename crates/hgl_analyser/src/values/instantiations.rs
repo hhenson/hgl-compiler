@@ -36,7 +36,7 @@ use super::inference::{Misfit, defaulted_argument, generic_value_place, mentions
 use super::operands::{DeclarationOperands, generic_default};
 use super::requests::Unfit;
 use super::requirement_solver::Testing;
-use super::unification::infer;
+use super::unification::{infer, open_result_parameter};
 use super::{Typer, tables};
 
 /// Populates [`crate::Module::instantiation_requests`] for every module in `program`
@@ -1274,9 +1274,10 @@ fn bind_candidate_generics(
                 _ => (pattern, requested),
             });
     if let Some((cand_res, req_res)) = result
-        // Only a bare parameter could bind the wrapper itself. A
-        // structured pattern already selects the payload (GEN-6).
-        && !(matches!(cand_res, Type::Parameter { .. })
+        // Only a bare parameter, or an atomic of one (TYPE-9), could bind
+        // the wrapper itself. A structured pattern already selects the
+        // payload (GEN-6).
+        && !(open_result_parameter(cand_res, &cand_sig.generics).is_some()
             && matches!(req_res, Type::Nullable(_) | Type::Result { .. }))
     {
         infer_requested(cand_res, req_res, &cand_sig.generics, open, &mut found);
