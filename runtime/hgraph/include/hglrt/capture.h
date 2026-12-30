@@ -118,8 +118,9 @@ struct CaptureWiring {
 // ERR-7, FN-16, TIME-10: `.value` is an output of the boundary's own, which
 // takes the samples of a selection (CTRL-13) and keeps the last value after the
 // part has stopped (ERR-8). Where the call may return a designation, and not only
-// that of an ordinary argument, a node beside it publishes that one, and a `ref` input given `.value` takes it
-// (`designated`).
+// that of an ordinary argument, a node beside it publishes that one. A `ref`
+// input given `.value` takes it from there (`designated`), and an ordinary input
+// reads the output.
 
 /// The name of the node that publishes the designation a captured call returns.
 inline constexpr const char* capture_designation_name = "hgl.capture_designation";
