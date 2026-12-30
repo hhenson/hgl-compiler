@@ -24,7 +24,7 @@
 
 use hgl_analyser::{ConstantValue, DeclarationKind, Detail, Program, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::types::{fixed_list_size, visit_applied_structs};
+use hgl_lower::types::{fixed_list_size, is_nullable, unwidened, visit_applied_structs};
 
 use super::Emitter;
 use super::composites;
@@ -270,8 +270,8 @@ impl Emitter<'_> {
     pub(super) fn written_type(&mut self, ty: &Type, at: Location) -> Option<String> {
         // CTRL-10, TST-16: a missing arm can leave a test-local recording
         // absent. Keep the recording until the value call reads it.
-        if let Type::Nullable(inner) = ty
-            && let Some(result) = inner.trace_payload()
+        if is_nullable(ty)
+            && let Some(result) = unwidened(ty).trace_payload()
         {
             let (_, types) = self.trace_types(&result, at)?;
             let recording = names::testing("Recording");
