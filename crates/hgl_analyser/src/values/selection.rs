@@ -526,6 +526,16 @@ impl<'a> Supplied<'a> {
     /// The type and any original expression at a component of the
     /// supplied value. A collection needs an entry to witness a widening.
     fn part(self, shape: &Type, index: usize) -> Option<Self> {
+        // ERR-2, GEN-41: a written tag supplies a value on just one side.
+        // The payload can have a known struct before the result has a type.
+        if let (Type::Result { .. }, Some(ExprKind::Tagged { success, payload })) =
+            (shape, self.value.map(|value| &value.kind))
+        {
+            let side = usize::from(!*success);
+            return (index == side)
+                .then(|| Self::of(&payload.ty, payload))
+                .flatten();
+        }
         let ty = type_part(supplied_as(self.ty, shape)?, index)?;
         match self.value.map(|value| &value.kind) {
             Some(ExprKind::Tuple(entries)) => Self::of(ty, entries.get(index)?),

@@ -187,13 +187,11 @@ eval day(amounts: [("EUR", 200), ("CHF", 100), ("USD", 400)])
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.payments_desk::a_preloaded_table
+...
 passed   executable  examples.payments_desk::a_payment_is_priced_and_reserved
-passed   executable  examples.payments_desk::cash_runs_out
-passed   executable  examples.payments_desk::a_treasury_that_does_not_answer
-passed   executable  examples.payments_desk::the_books_add_up_what_was_not_paid
-rejection cases: 0 passed, 0 failed
-executable cases: 5 passed, 0 failed, 0 not run
+...
 ```
 
 The application makes a payment each second. The third needs 525 cents, and
