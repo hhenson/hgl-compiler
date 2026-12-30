@@ -287,6 +287,8 @@ test with_one {
         2
     );
     assert!(code.contains("::hglrt::compile_branch<"));
+    // FN-3: dispatch arms need the sources as well as the boundary shapes.
+    assert!(!code.contains("shaped_.shapes"), "{code}");
 }
 
 /// GEN-6, GEN-39b: the switch adapts a plain success.

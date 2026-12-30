@@ -14,6 +14,7 @@
 #pragma once
 
 #include <hglrt/admitted.h>
+#include <hglrt/calls.h>
 #include <hglrt/composing.h>
 #include <hglrt/failure.h>
 #include <hglrt/key_forwards.h>
