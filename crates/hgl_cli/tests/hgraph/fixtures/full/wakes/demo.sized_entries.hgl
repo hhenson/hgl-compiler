@@ -157,6 +157,14 @@ fn shelf(step: i64) -> list<dict<str, Sides>> {
                 0: delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: delta<list<i64>>(updated: {0: 1}))}),
             })
         }
+        if step == 5 {
+            out = delta<list<dict<str, Sides>>>(updated: {
+                0: delta<dict<str, Sides>>(updated: {"a": delta<Sides>(
+                    bid: delta<list<i64>>(updated: {1: 2}),
+                    ask: delta<list<i64>>(updated: {0: 3}),
+                )}),
+            })
+        }
     }
 }
 fn no_update(books: list<dict<str, Sides>>) -> bool {
@@ -231,13 +239,13 @@ test a_copy_drops_the_position {
 }
 
 # TYPE-16h: a removal of a position that holds no value is ignored, and the
-# list in it keeps its size.
+# list in it keeps its size: one value does not fill it, and two do.
 fn bid_size(books: list<dict<str, Sides>>) -> i64 {
-    when valid(books[0]["a"].bid) { return len(books[0]["a"].bid) }
+    when all_valid(books[0]["a"].bid) { return len(books[0]["a"].bid) }
 }
 fn refilled_size(step: i64) -> i64 => bid_size(shelf(step))
 test an_ignored_removal_keeps_the_size {
-    assert eval refilled_size(step: [0, 1, 3, 4]) == [0, _, _, 2]
+    assert eval refilled_size(step: [0, 1, 3, 4, 5]) == [0, _, _, _, 2]
 }
 
 # TIME-10, END-3: a reader given a list with a vacant position gets no update

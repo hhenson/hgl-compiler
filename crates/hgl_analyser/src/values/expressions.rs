@@ -61,9 +61,19 @@ use crate::{codes, error};
 pub(super) use super::read_state::ExpressionFit;
 
 impl ExpressionFit {
+    /// TIME-7: published collections give their entries a destination.
+    /// An ordinary literal instead needs a value from every entry.
+    pub(super) fn entry_place(self, collection: &Type) -> Option<&Type> {
+        match (self, collection) {
+            (Self::Publication, Type::List { element, .. }) => Some(element),
+            (Self::Publication, Type::Dict { value, .. }) => Some(value),
+            _ => None,
+        }
+    }
+
     pub(super) fn input_type(self, supplied: &Expr, expected: &Type) -> Option<Type> {
         match self {
-            Self::Value | Self::NullTest => None,
+            Self::Value | Self::Publication | Self::NullTest => None,
             Self::ListParameter | Self::LiftedParameter
                 if !super::fit::fixed_list_for_parameter(expected, &supplied.ty) =>
             {
@@ -234,8 +244,10 @@ impl<'a> Typer<'a> {
         }
         if self.results.diagnostics.len() == reported {
             self.check_whole_capture(&value, holding);
-            if self.reads_children() {
-                self.check_abstract_operands(&value.kind);
+            if (self.modes.graph() || self.reads_children() || self.node_condition())
+                && !self.modes.type_query()
+            {
+                self.check_read_operands(&mut value, fit);
             }
         }
         self.expressing -= 1;
@@ -730,7 +742,12 @@ impl<'a> Typer<'a> {
         };
         let before = self.results.diagnostics.len();
         let value = self.expression(&tested, None);
-        if self.results.diagnostics.len() == before && self.reject_abstract_read(&value) {
+        // EXPR-34, TYPE-12: a hook tests the value, whereas a graph
+        // can test the build-time shape of a plain struct.
+        if self.results.diagnostics.len() == before
+            && (self.reads_children() && self.reject_window_value(&value)
+                || self.reject_abstract_read(&value))
+        {
             return (ExprKind::Unread, failed);
         }
         if self.reject_given_value(&asked) {
@@ -837,19 +854,31 @@ impl<'a> Typer<'a> {
         (kind, boolean)
     }
 
-    /// TIME-9a.3: judge a whole read at its consumer. An endpoint on
-    /// the way to a field or an iteration is still a connection.
-    fn check_abstract_operands(&mut self, kind: &ExprKind) {
+    /// TYPE-12, TIME-9a.3: judge a whole read at its consumer. A field
+    /// projection or a connection forwarded to a temporal parameter can
+    /// keep its structure.
+    fn check_read_operands(&mut self, expression: &mut Expr, fit: ExpressionFit) {
+        let kind = &expression.kind;
         if let Some((BinaryOperator::Equal | BinaryOperator::NotEqual, left, right)) = kind.binary()
             && (matches!(left.kind, ExprKind::Literal(Value::Null))
                 || matches!(right.kind, ExprKind::Literal(Value::Null)))
         {
             return;
         }
+        let mut refused = false;
+        let mut check = |typer: &mut Self, value: &Expr, publication: Option<&Type>| {
+            if typer.reject_window_entry(value, publication) {
+                refused = true;
+            } else {
+                typer.reject_abstract_read(value);
+            }
+        };
         match kind {
             ExprKind::Call {
                 callee, arguments, ..
             } => {
+                // TYPE-12 is checked when fitting the chosen argument,
+                // before it can acquire the type of an abstract parameter.
                 for argument in arguments {
                     let value = &argument.value;
                     if !value.ty.structure_only(self.env.program, callee) {
@@ -857,27 +886,55 @@ impl<'a> Typer<'a> {
                     }
                 }
             }
-            ExprKind::Construct { arguments, .. } => {
+            // TYPE-5, EXPR-8, EXPR-9, EXPR-17: composition wires
+            // structural entries. A set or a connected dictionary key
+            // instead makes a lifted call that takes the values whole.
+            ExprKind::Construct { arguments, .. } if !self.modes.graph() => {
                 for argument in arguments {
-                    self.reject_abstract_read(&argument.value);
+                    check(self, &argument.value, None);
                 }
             }
-            ExprKind::Tuple(parts) | ExprKind::Sequence(parts) => {
+            ExprKind::ListComprehension { entry, .. } if !self.modes.graph() => {
+                check(self, entry, fit.entry_place(&expression.ty));
+            }
+            ExprKind::Tuple(parts) if !self.modes.graph() => {
                 for part in parts {
-                    self.reject_abstract_read(part);
+                    check(self, part, None);
+                }
+            }
+            ExprKind::Sequence(parts)
+                if !self.modes.graph() || matches!(expression.ty, Type::Set(_)) =>
+            {
+                let place = fit.entry_place(&expression.ty);
+                for part in parts {
+                    check(self, part, place);
                 }
             }
             ExprKind::Pairs(parts) => {
+                let reads_values =
+                    !self.modes.graph() || parts.iter().any(|(key, _)| self.composes(key));
+                // TIME-7: a published dictionary writes each entry to
+                // its own place. The key still needs an ordinary value.
+                let publication = fit.entry_place(&expression.ty);
                 for (key, value) in parts {
-                    self.reject_abstract_read(key);
-                    self.reject_abstract_read(value);
+                    check(self, key, None);
+                    if reads_values {
+                        check(self, value, publication);
+                    }
                 }
             }
+            // ERR-2, OPS-6: both forms take the payload as a value.
+            ExprKind::Tagged { payload, .. } | ExprKind::ParentList(payload) => {
+                check(self, payload, None)
+            }
             ExprKind::Binary { left, right, .. } => {
-                self.reject_abstract_read(left);
-                self.reject_abstract_read(right);
+                check(self, left, None);
+                check(self, right, None);
             }
             _ => {}
+        }
+        if refused {
+            expression.ty = Type::Unknown;
         }
     }
 

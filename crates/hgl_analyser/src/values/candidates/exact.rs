@@ -5,9 +5,9 @@
 use super::adapting::{adapted_widening, adapts, alone_match};
 use super::*;
 use crate::body::terms::Operand;
+use crate::hir::dictionary_entries;
 use crate::values::Written;
 use crate::values::operands::SourceOperands;
-use crate::values::shared_packs::dictionary_entries;
 
 impl<'a> Typer<'a> {
     /// GEN-5: the exact match wins where it takes an argument as it is
@@ -107,20 +107,18 @@ impl<'a> Typer<'a> {
              right: &Type| { self.entry_match(entry, node, left, right, widening) };
         let held = not_null(alone);
         match (&value.kind, not_null(Some(left)), not_null(Some(right))) {
-            (
-                ExprKind::Tagged { success, payload },
-                Some(Type::Result {
-                    value: left_value,
-                    error: left_error,
-                }),
-                Some(Type::Result {
-                    value: right_value,
-                    error: right_error,
-                }),
-            ) => {
+            (ExprKind::Tagged { success, payload }, Some(left), Some(right))
+                if let (Some(left), Some(right)) = (tagged_result(left), tagged_result(right)) =>
+            {
+                let (left_value, left_error) = left;
+                let (right_value, right_error) = right;
                 // ERR-2: only the written side supplies a payload to compare.
+                // CTRL-10: `node` can be the block or the `if` around the tag.
                 let node = node
-                    .and_then(Written::tagged_payload)
+                    .and_then(|node| {
+                        node.tagged_payload()
+                            .or_else(|| written_value(node, value.at)?.tagged_payload())
+                    })
                     .map(|(_, payload)| payload);
                 let alone = match held {
                     Some(Type::Result { value, error }) => Some(if *success {
@@ -205,16 +203,20 @@ impl<'a> Typer<'a> {
             {
                 self.constructor_match((value, alone), node, left, right, widening)
             }
-            // CTRL-10: a block and an `if` come to the constructors they hold,
-            // and to what else their branches give.
+            // CTRL-10: a block and an `if` come to the constructors and the
+            // tags they hold, and to what else their branches give.
             (ExprKind::Block { .. } | ExprKind::If { .. }, Some(left), Some(right))
-                if constructed(value) =>
+                if constructed_or_tagged(value) =>
             {
                 (value.kind.branch_values().into_iter().flatten()).fold(
                     Specific::Same,
                     |order, branch| {
-                        order.and(if constructed(branch) {
-                            self.aggregate_entry_match((branch, alone), None, left, right, widening)
+                        order.and(if constructed_or_tagged(branch) {
+                            // A constructor here is compared by its fields as
+                            // they were read, without what is written.
+                            let node =
+                                node.filter(|_| !matches!(branch.kind, ExprKind::Construct { .. }));
+                            self.aggregate_entry_match((branch, alone), node, left, right, widening)
                         } else {
                             alone_match(alone.unwrap_or(&branch.ty), left, right)
                         })
@@ -415,11 +417,10 @@ impl<'a> Typer<'a> {
                 matches!(expected, Type::Nullable(_) | Type::Scalar(Scalar::Any))
                     || wider_delta(expected),
             ),
-            // ERR-2: the tag takes its result type from the place.
-            ExprKind::Tagged { .. }
-                if matches!(not_null(Some(expected)), Some(Type::Result { .. })) =>
-            {
-                Some(matches!(expected, Type::Nullable(_)))
+            // ERR-2: the tag takes its result type from the place. TYPE-16:
+            // the delta of a nullable result widens it.
+            ExprKind::Tagged { .. } if tagged_result(expected).is_some() => {
+                Some(matches!(expected, Type::Nullable(_)) || wider_delta(expected))
             }
             // GEN-2e, GEN-5l: contextual fields can specialize the same
             // struct without widening it. Boxing or taking a parent still
@@ -507,6 +508,41 @@ fn constructed(value: &Expr) -> bool {
             .branch_values()
             .is_some_and(|values| values.into_iter().any(constructed)),
     }
+}
+
+/// Whether `value` is a constructor or an `ok(...)` or `err(...)` written out,
+/// or a block or an `if` that comes to one (CTRL-10, ERR-2).
+fn constructed_or_tagged(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Construct { .. } | ExprKind::Tagged { .. } => true,
+        kind => kind
+            .branch_values()
+            .is_some_and(|values| values.into_iter().any(constructed_or_tagged)),
+    }
+}
+
+/// ERR-2, TYPE-14, TYPE-16: the success and the error type of the result that
+/// a tag written at `place` is read as, under a `?` or the delta of a nullable.
+fn tagged_result(place: &Type) -> Option<(&Type, &Type)> {
+    match place {
+        Type::Result { value, error } => Some((value, error)),
+        Type::Nullable(inner) => tagged_result(inner),
+        Type::Delta(of) if wider_delta(place) => match of.as_ref() {
+            Type::Nullable(inner) | Type::Atomic(inner) => tagged_result(inner),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// CTRL-10: what is written at `at` among the values that `node` comes to.
+fn written_value(node: Written<'_>, at: Location) -> Option<Written<'_>> {
+    let node = node.ungrouped();
+    if node.at() == at {
+        return Some(node);
+    }
+    node.contextual_values()
+        .find_map(|value| written_value(value, at))
 }
 
 /// Whether `value` is a tuple or a collection written out (EXPR-8, EXPR-9).
