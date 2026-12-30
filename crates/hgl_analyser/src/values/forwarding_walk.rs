@@ -999,14 +999,14 @@ fn live(t: i64) -> i64 => apply(fn(n) => t + n)
     #[test]
     fn pack_entry_references_keep_their_input_mode() {
         use crate::body::{OwnerId, Slot};
-        use crate::values::operands::SourceOperands;
+        use crate::values::operands::{SourceOperands, SourceUse};
 
         let tree = crate::tests::store(
             "module m\nconst fn f<...Ts>(xs: ...Ts) -> i64 =>\n\
              pick(...{for k in arg_keys(Ts): { let a: Ts = Ts\n a }})\n",
         );
         let owner = OwnerId(0);
-        let root = super::SourceUse {
+        let root = SourceUse {
             owner,
             used: tree.owner(owner).root(Slot::Body).unwrap(),
             store: tree,
