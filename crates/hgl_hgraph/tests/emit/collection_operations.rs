@@ -67,7 +67,7 @@ const fn selected(xs: list<i64>) -> list<i64> {
         default: return if xs[0] == 2 { xs } else { [10] }
     }
 }
-fn capture(w: rolling_window<i64, 2, 1>) -> i64 => captured(w)
+fn capture_reads(w: rolling_window<i64, 2, 1>) -> i64 => captured(w)
 fn branch(w: rolling_window<i64, 2, 1>) -> list<i64> => selected(w)
 ",
     );
