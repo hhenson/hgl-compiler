@@ -91,6 +91,16 @@ test window_arrival {
     assert arrival<rolling_window<f64, 3>>(1.5) == 1.5
 }
 
+# TYPE-16a: a generic field takes the delta type of its argument.
+struct Slot<T> { value: delta<T> }
+
+test a_stored_change {
+    let number = Slot<i64>(value: 1)
+    let names = Slot<set<str>>(value: delta<set<str>>(added: ["a"]))
+    assert number.value == 1
+    assert names.value.added == {"a",}
+}
+
 # TYPE-16b, TYPE-16d: pass a delta whole and construct an empty one in a generic function.
 fn membership_change(members: set<str>) -> delta<set<str>> {
     when modified(members) { return delta_value(members) }
