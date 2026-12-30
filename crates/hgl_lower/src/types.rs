@@ -44,6 +44,11 @@ pub fn is_nullable_any(ty: &Type) -> bool {
     matches!(ty, Type::Nullable(inner) if **inner == Type::Scalar(hgl_analyser::Scalar::Any))
 }
 
+/// CTRL-10, TST-16: a conditional recording with a missing path.
+pub fn is_optional_trace(ty: &Type) -> bool {
+    matches!(ty, Type::Nullable(inner) if matches!(**inner, Type::Trace { .. }))
+}
+
 /// TYPE-14, GEN-5d: the type a `T` given to a parameter of `ty` is taken as
 /// before it is widened: `ty`, or the `T` of a `T?`.
 pub fn unwidened(ty: &Type) -> &Type {
