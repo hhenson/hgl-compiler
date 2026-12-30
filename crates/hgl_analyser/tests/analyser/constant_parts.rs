@@ -774,3 +774,846 @@ const fn good() -> i64 => read<-1>() + divided<1>() + given<-1>() + read<0, 7>()
 "#,
     )]);
 }
+
+/// ERR-9, UNIT-13: an index whose evaluation fails fails the read that takes
+/// it, wherever it stands (#2514).
+#[test]
+fn an_index_that_fails_fails_the_read() {
+    assert_eq!(
+        found(
+            "const BAD: i64 = XS[XS[2]]\n\
+             const fn a() -> i64 => sized<f64, XS[XS[2]]>(1.0)\n\
+             const fn b(t: tuple<i64, str>) -> str => t[XS[XS[2]]]\n\
+             const fn c(i: i64) -> i64 => sized<f64, XS[i]>(1.0)\n"
+        ),
+        [
+            "24 type/constant.failure",
+            "25 type/constant.failure",
+            "26 type/constant.failure",
+            "27 type/generic.argument_constant",
+        ]
+    );
+}
+
+/// UNIT-9: a field's default is the last one its struct is given, reading
+/// the parents in list order and then the struct's own (#2514).
+#[test]
+fn an_inherited_default_is_the_last_parents() {
+    let shared = "abstract struct Fast {\n    speed: i64 = 2\n}\n\
+                  abstract struct Slow {\n    speed: i64 = 1\n}\n\
+                  abstract struct Plain {\n    speed: i64\n}\n";
+    for (cruise, taken) in [
+        ("struct Cruise : Fast, Slow {}", 1),
+        ("struct Cruise : Slow, Fast {}", 2),
+        // A parent with no default removes none.
+        ("struct Cruise : Fast, Slow, Plain {}", 1),
+        ("struct Cruise : Fast, Slow {\n    speed = 0\n}", 0),
+    ] {
+        assert_eq!(
+            found(&format!(
+                "{shared}{cruise}\nconst c: Cruise = Cruise()\n\
+                 const fn known<const n: i64>() -> i64 requires n == {taken} => n\n\
+                 const fn a() -> i64 => known<c.speed>()\n"
+            )),
+            [""; 0],
+            "{cruise}"
+        );
+    }
+}
+
+/// TYPE-5, GEN-2, GEN-8: a default that names its struct's generic value
+/// parameter has the value the constructor gives that, or the type of its
+/// place where the constructor writes none, or a child its parent (#2514).
+#[test]
+fn a_default_reads_the_constructors_generic_argument() {
+    let shared = "struct S<const N: i64> {\n    x: i64 = N\n    y: i64 = 0\n}\n\
+                  abstract struct Base<const N: i64> {\n    x: i64 = N\n}\n\
+                  struct Low<const M: i64> : Base<(M + 1)> {}\n\
+                  const one: S<1> = S<1>()\n\
+                  const two: S<2> = {y: 1}\n\
+                  const three: Low<2> = Low<2>()\n\
+                  const fn same<const n: i64, const m: i64>() -> i64 requires n == m => n\n";
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => \
+             same<one.x, 1>() + same<two.x, 2>() + same<three.x, 3>()\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a(v: i64) -> i64 {{\n    switch v {{\n        \
+             case one.x: return 1\n        case 1: return 2\n        default: return 0\n    }}\n}}\n"
+        )),
+        ["39 type/switch.duplicate_label"]
+    );
+}
+
+/// UNIT-13: a constant that names another has its value however many names
+/// are between them, alone and as a part of a struct, and a cycle is still
+/// one (#2514).
+#[test]
+fn a_chain_of_names_is_of_any_length() {
+    use std::fmt::Write;
+    for last in [66, 4097] {
+        let mut text = String::from("const C0: i64 = 1\n");
+        for link in 1..=last {
+            writeln!(text, "const C{link}: i64 = C{}", link - 1)
+                .expect("a String takes what is written");
+        }
+        writeln!(text, "const fn a(t: tuple<i64, str>) -> str => t[C{last}]")
+            .expect("a String takes what is written");
+        assert_eq!(found(&text), [""; 0], "{last}");
+    }
+    // Each default reads the one before it.
+    let mut text = String::from("struct L0 {\n    v: i64 = 1\n}\nconst P0: L0 = L0()\n");
+    for link in 1..=200 {
+        let before = link - 1;
+        writeln!(
+            text,
+            "struct L{link} {{\n    v: i64 = P{before}.v\n}}\nconst P{link}: L{link} = L{link}()"
+        )
+        .expect("a String takes what is written");
+    }
+    text.push_str("const fn a(t: tuple<i64, str>) -> str => t[P200.v]\n");
+    assert_eq!(found(&text), [""; 0]);
+    assert_eq!(
+        found(
+            "const A: i64 = B\nconst B: i64 = A\nconst fn a(t: tuple<i64, str>) -> str => t[A]\n"
+        ),
+        ["24 name/constant.cycle", "25 name/constant.cycle"]
+    );
+}
+
+/// The value functions the cases of a computed argument call, and what takes
+/// one.
+const COMPUTED: &str = "const K: i64 = 2\n\
+    const fn double(x: i64) -> i64 => x * 2\n\
+    const fn over(x: i64) -> i64 => 1 // x\n\
+    const fn size(x: i64, least: i64 = 1) -> i64 {\n    let twice = double(x)\n    \
+    if twice < least { return least }\n    return twice\n}\n\
+    const fn down(x: i64) -> i64 => if x <= 0 { 0 } else { down(x - 1) }\n\
+    const fn wide<T, const n: i64>(value: T) -> list<T, n> => [for i in 0..<n: value]\n\
+    const fn pick(const n: i64) -> i64 => n\n\
+    const fn depth_of(const c: Settings) -> i64 => c.width\n";
+
+/// GEN-8c, UNIT-13, and the owner's answer O1 on hgl-compiler#2233: a generic
+/// value argument may be what a value function or an `if` computes of
+/// constants, and is that value: `wide<f64, double(K)>` gives a `list<f64,
+/// 4>` (#2414).
+#[test]
+fn a_generic_argument_may_be_computed() {
+    // The cases start on line 36.
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a() -> list<f64, 4> => wide<f64, double(K)>(1.0)\n\
+             const fn b() -> list<f64, 1> => wide<f64, (if K > 0 {{ 1 }} else {{ 2 }})>(1.0)\n\
+             const fn c() -> list<f64, 9> => wide<f64, size(least: 9, x: 1)>(1.0)\n\
+             const fn d() -> list<f64, 6> => wide<f64, size(3)>(1.0)\n\
+             const fn e<const m: i64>() -> i64 => sized<f64, double(m)>(1.0)\n\
+             const fn f() -> list<f64, 4> => wide(1.0, n: double(K))\n\
+             const fn g() -> list<f64, 0> => wide<f64, down(3)>(1.0)\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a() -> list<f64, 5> => wide<f64, double(K)>(1.0)\n\
+             const fn b(x: i64) -> i64 => sized<f64, double(x)>(1.0)\n\
+             const fn c() -> i64 => sized<f64, 4 // 0>(1.0)\n\
+             const fn d() -> i64 => sized<f64, over(0)>(1.0)\n\
+             const fn e() -> i64 => sized<f64, down(100000)>(1.0)\n"
+        )),
+        [
+            "36 type/type.mismatch",
+            "37 type/generic.argument_constant",
+            "38 type/constant.failure",
+            "39 type/constant.failure",
+            "40 type/generic.argument_constant",
+        ]
+    );
+}
+
+/// FN-1, UNIT-13, and the same ruling: a `const` parameter takes a call of a
+/// value function, a constructor and an `if`, of constants and of the
+/// enclosing function's own `const` parameters, in a value function and in a
+/// hook. What reads a value of one evaluation is still refused, and what
+/// fails whatever the call is made with is `constant.failure` (ERR-9, #2414).
+#[test]
+fn a_const_parameter_takes_what_constants_compute() {
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a() -> i64 => pick(double(K))\n\
+             const fn b() -> i64 => pick(if K > 0 {{ 1 }} else {{ 2 }})\n\
+             const fn c() -> i64 => depth_of(Settings(width: 1))\n\
+             const fn d(const n: i64) -> i64 => pick(10 // n) + pick(double(n))\n\
+             fn e(tick: i64, const n: i64) -> i64 {{\n    \
+             when modified(tick) {{ return pick(double(n)) + pick(double(K)) }}\n}}\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a(x: i64) -> i64 => pick(double(x))\n\
+             const fn b(x: i64) -> i64 => pick(if x > 0 {{ 1 }} else {{ 2 }})\n\
+             const fn c(x: i64) -> i64 => depth_of(Settings(width: x))\n\
+             const fn d() -> i64 => pick(4 // 0)\n\
+             const fn e() -> i64 => pick(over(0))\n\
+             fn f(tick: i64) -> i64 {{\n    when modified(tick) {{ return pick(4 // 0) }}\n}}\n"
+        )),
+        [
+            "36 type/argument.constant",
+            "37 type/argument.constant",
+            "38 type/argument.constant",
+            "39 type/constant.failure",
+            "40 type/constant.failure",
+            "42 type/constant.failure",
+        ]
+    );
+}
+
+/// FN-1, LEX-12: an operator on a part of a date and time constant is a
+/// constant expression too. One whose offset is left out is worked out as the
+/// program runs, and so is its failure, which is no `constant.failure`
+/// (#2414).
+#[test]
+fn a_part_of_a_time_stands_in_a_constant_expression() {
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const opens: zoned_datetime = @2026-09-03T09:30[Europe/London]\n\
+             const closes: zoned_datetime = @2026-09-03T17:30+01:00[Europe/London]\n\
+             const fn a() -> i64 => pick(closes.hour + 1)\n\
+             const fn b() -> i64 => pick(opens.hour + 1)\n\
+             const fn c() -> i64 => pick(1 // (opens.hour - 9))\n\
+             fn d(tick: i64) -> i64 {{\n    \
+             when modified(tick) {{ return pick(1 // (opens.hour - 9)) }}\n}}\n"
+        )),
+        [""; 0]
+    );
+    // One whose offset is written is worked out here (TYPE-2, ERR-9).
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const closes: zoned_datetime = @2026-09-03T17:30+01:00[Europe/London]\n\
+             const fn a() -> i64 => pick(1 // (closes.hour - 17))\n\
+             const fn b() -> i64 => pick(1 // (closes.hour - 16))\n"
+        )),
+        ["37 type/constant.failure"]
+    );
+    // GEN-2: a field's default may read one of the struct's own parameter.
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}struct Dated<const D: date> {{\n    day: date = D\n    n: i64 = D.day\n}}\n\
+             const LEAP: Dated<@2024-02-29> = Dated<@2024-02-29>()\n\
+             const fn a() -> i64 => sized<f64, LEAP.day.day>(1.0) + sized<f64, LEAP.n>(1.0)\n\
+             const fn b() -> i64 => pick(1 // (LEAP.day.day - 29))\n\
+             const fn c() -> i64 => pick(1 // (LEAP.n - 29))\n"
+        )),
+        ["42 type/constant.failure", "43 type/constant.failure"]
+    );
+    // A part of what one evaluation gives is no constant.
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a(at: zoned_datetime) -> i64 => pick(at.hour + 1)\n"
+        )),
+        ["36 type/argument.constant"]
+    );
+}
+
+/// UNIT-13, GEN-13: a constant that a value function computes is its value,
+/// so an instance and a size given it are those given the value or the call
+/// written in place. One whose computation fails is `constant.failure` where
+/// it is declared (ERR-9), and a part of a struct it gives is known too
+/// (#2414).
+#[test]
+fn a_computed_constant_is_its_value() {
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const D: i64 = double(K)\n\
+             const E: i64 = double(D) + 1\n\
+             const built: Settings = Settings(width: double(1))\n\
+             const fn a() -> list<f64, 4> => wide<f64, D>(1.0)\n\
+             const fn b(x: list<f64, D>) -> list<f64, 4> => x\n\
+             const fn c() -> list<f64, 9> => wide<f64, E>(1.0)\n\
+             const fn d() -> list<f64, 2> => wide<f64, built.width>(1.0)\n"
+        )),
+        [""; 0]
+    );
+    let checked = case(&format!(
+        "{COMPUTED}const D: i64 = double(K)\nconst fn a() -> i64 => \
+         sized<f64, D>(1.0) + sized<f64, double(K)>(1.0) + sized<f64, 4>(1.0)\n"
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    let mut given = Vec::new();
+    walk_statement_nodes(&body(&checked, "a").statements, &mut |node| {
+        if let Node::Expression(value) = node
+            && let ExprKind::Call {
+                callee: Callee::Function { generics, .. },
+                ..
+            } = &value.kind
+            && let [_, Argument::Constant(size)] = &generics[..]
+        {
+            given.push(size.value.key());
+        }
+    });
+    assert_eq!(given, vec![ConstantValue::Int(4).key(); 3]);
+    assert_eq!(
+        found(&format!("{COMPUTED}const F: i64 = over(0)\n")),
+        ["36 type/constant.failure"]
+    );
+}
+
+/// GEN-8c, UNIT-8: a default that leads back to its own function is
+/// `default.cycle` and nothing else, and what waits for a generic value
+/// parameter is not copied without bound (#2414).
+#[test]
+fn following_a_call_ends() {
+    assert_eq!(
+        found(
+            "const fn f(x: i64 = f()) -> i64 => x\nconst fn a() -> i64 => sized<f64, f()>(1.0)\n"
+        ),
+        ["24 name/default.cycle"]
+    );
+    // Each `wide` doubles its value six times over.
+    let nested = |open: &str, close: &str| {
+        found(&format!(
+            "const fn twice(x: i64) -> i64 => x + x\n\
+             const fn eight(x: i64) -> i64 => twice(twice(twice(x)))\n\
+             const fn wide(x: i64) -> i64 => eight(eight(x))\n\
+             const fn a<const m: i64>() -> i64 => sized<f64, {open}m{close}>(1.0)\n"
+        ))
+    };
+    assert_eq!(nested("wide(", ")"), [""; 0]);
+    assert_eq!(
+        nested("wide(wide(wide(wide(", "))))"),
+        ["27 type/generic.argument_constant"]
+    );
+}
+
+/// ERR-9, GEN-7l: what a `const` parameter is given is judged once, where it
+/// is written, or for each instance where it names a generic value parameter,
+/// through a function that is followed and for an operator too (#1915).
+#[test]
+fn a_const_argument_is_judged_once_or_in_its_instance() {
+    let shared = format!(
+        "{COMPUTED}operator op(value: i64, const n: i64) -> i64\n\
+         impl const fn op(value: i64, const n: i64) -> i64 => value\n\
+         const fn plain<const M: i64>() -> i64 => pick(4 // M)\n\
+         const fn called<const M: i64>() -> i64 => pick(over(M))\n\
+         const fn chosen<const M: i64>() -> i64 => op(1, 4 // M)\n"
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => plain<2>() + called<2>() + chosen<2>()\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => plain<0>()\n\
+             const fn b() -> i64 => called<0>()\n\
+             const fn c() -> i64 => chosen<0>()\n\
+             const fn d() -> i64 => op(1, 4 // 0)\n\
+             const fn e<const M: i64>() -> i64 => pick(4 // 0) + pick(4 // M)\n\
+             const fn f() -> i64 => e<1>() + e<2>()\n"
+        )),
+        [
+            "41 type/constant.failure",
+            "42 type/constant.failure",
+            "43 type/constant.failure",
+            "44 type/constant.failure",
+            "45 type/constant.failure",
+        ]
+    );
+}
+
+/// GEN-7a, GEN-8c, CTRL-10: an `if` whose guard names a generic value
+/// parameter is worked out in each instance, in place and inside a function
+/// that is followed. The value the guard does not take is not evaluated, and
+/// one that names a value of the run is refused, taken or not (#2414).
+#[test]
+fn a_conditional_waits_for_its_instance() {
+    let shared = format!(
+        "{COMPUTED}const fn sign(x: i64) -> i64 {{\n    \
+         if x > 0 {{ return 1 }}\n    if x < 0 {{ return 2 }}\n    return 3\n}}\n\
+         const fn placed<const N: i64>() -> i64 => \
+         sized<f64, (if N > 0 {{ 10 // (N - 1) }} else {{ 10 // (N + 1) }})>(1.0)\n\
+         const fn called<const N: i64, const M: i64>() -> i64 => \
+         sized<f64, 10 // (sign(N) - M)>(1.0)\n"
+    );
+    // The cases start on line 43. Each value is seen by the divisor that is
+    // zero for it alone.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => placed<5>() + placed<0>() + placed<-5>()\n\
+             const fn b() -> i64 => called<5, 2>() + called<-5, 3>() + called<0, 1>()\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => placed<1>()\n\
+             const fn b() -> i64 => placed<-1>()\n\
+             const fn c() -> i64 => called<5, 1>()\n\
+             const fn d() -> i64 => called<-5, 2>()\n\
+             const fn e() -> i64 => called<0, 3>()\n\
+             const fn f(x: i64) -> i64 => sized<f64, (if true {{ 4 }} else {{ x }})>(1.0)\n"
+        )),
+        [
+            "43 type/constant.failure",
+            "44 type/constant.failure",
+            "45 type/constant.failure",
+            "46 type/constant.failure",
+            "47 type/constant.failure",
+            "48 type/generic.argument_constant",
+        ]
+    );
+}
+
+/// FN-1, ERR-9: what a constructor or a call given to a `const` parameter
+/// evaluates fails there, and a read's base is a name or another read, and
+/// nothing written in place (#2414).
+#[test]
+fn a_const_argument_is_judged_in_its_parts() {
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a() -> i64 => depth_of(Settings(width: 4 // 0))\n\
+             const fn b() -> i64 => depth_of({{width: over(0)}})\n\
+             const fn c() -> i64 => pick([1][0])\n\
+             const fn d() -> i64 => pick(Settings(width: 1).width)\n\
+             const fn e() -> i64 => pick(XS[double(0)]) + pick(outer.inner.width + 1)\n"
+        )),
+        [
+            "36 type/constant.failure",
+            "37 type/constant.failure",
+            "38 type/argument.constant",
+            "39 type/argument.constant",
+        ]
+    );
+}
+
+/// FN-1, GEN-7l, ERR-9: what a constructor, a collection or a call given to a
+/// `const` parameter evaluates is judged in each instance where it names a
+/// generic value parameter, though the whole is no value that is worked out
+/// (#1915).
+#[test]
+fn a_part_of_a_const_argument_waits_for_its_instance() {
+    let shared = format!(
+        "{COMPUTED}const fn first(const cs: list<Settings>) -> i64 => cs[0].width\n\
+         const fn field<const M: i64>() -> i64 => depth_of(Settings(width: 4 // M))\n\
+         const fn entry<const M: i64>() -> i64 => first([Settings(width: over(M))])\n\
+         const fn guard<const M: i64>() -> i64 => \
+         depth_of(if 4 // M > 0 {{ Settings(width: 1) }} else {{ Settings(width: 2) }})\n\
+         const fn taken<const M: i64>() -> i64 => \
+         depth_of(if M > 0 {{ Settings(width: 1) }} else {{ Settings(width: 4 // M) }})\n"
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => field<2>() + entry<2>() + guard<2>() + taken<2>()\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => field<0>()\n\
+             const fn b() -> i64 => entry<0>()\n\
+             const fn c() -> i64 => guard<0>()\n\
+             const fn d() -> i64 => taken<0>()\n\
+             const fn e() -> i64 => first([Settings(width: 4 // 0)])\n"
+        )),
+        [
+            "41 type/constant.failure",
+            "42 type/constant.failure",
+            "43 type/constant.failure",
+            "44 type/constant.failure",
+            "45 type/constant.failure",
+        ]
+    );
+}
+
+/// GEN-2, FN-1, ERR-9: a field whose type names a generic parameter of its
+/// struct has the type the constructor or its place gives that, and what
+/// fails there is reported (#1915).
+#[test]
+fn a_field_of_a_generic_struct_is_judged_with_its_type() {
+    let shared = format!(
+        "{COMPUTED}struct Held<T> {{ value: T }}\n\
+         struct Many<T> {{ values: list<T> }}\n\
+         const fn take(const b: Held<i64>) -> i64 => b.value\n\
+         const fn row(const r: Many<i64>) -> i64 => r.values[0]\n\
+         const fn any_of<T>(const v: T) -> i64 => 1\n"
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => take(Held<i64>(value: 4 // 2)) + take(Held(value: 1))\n\
+             const fn b() -> i64 => row(Many<i64>(values: [4 // 2])) + any_of(Held<i64>(value: 1))\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => take(Held<i64>(value: 4 // 0))\n\
+             const fn b() -> i64 => take(Held(value: 4 // 0))\n\
+             const fn c() -> i64 => take({{value: 4 // 0}})\n\
+             const fn d() -> i64 => row(Many<i64>(values: [4 // 0]))\n\
+             const fn e() -> i64 => any_of(Held<i64>(value: 4 // 0))\n"
+        )),
+        [
+            "41 type/constant.failure",
+            "42 type/constant.failure",
+            "43 type/constant.failure",
+            "44 type/constant.failure",
+            "45 type/constant.failure",
+        ]
+    );
+}
+
+/// TYPE-14, FN-1, GEN-7l, ERR-9: what is written for a nullable struct is
+/// judged as what is written for the struct (#2414).
+#[test]
+fn a_field_of_a_nullable_struct_is_judged_with_its_type() {
+    let shared = format!(
+        "{COMPUTED}struct Held<T> {{ value: T }}\n\
+         struct Nest {{ held: Held<i64>? }}\n\
+         const fn take(const b: Held<i64>?) -> i64 => 1\n\
+         const fn nest(const n: Nest?) -> i64 => 1\n\
+         const fn waits<const M: i64>() -> i64 => take({{value: 4 // M}})\n"
+    );
+    // The cases start on line 41.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => take({{value: 4 // 2}}) + take(null) + waits<2>()\n\
+             const fn b() -> i64 => nest({{held: {{value: 4 // 2}}}}) + nest({{held: null}})\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => take({{value: 4 // 0}})\n\
+             const fn b() -> i64 => waits<0>()\n\
+             const fn c() -> i64 => nest({{held: {{value: 4 // 0}}}})\n\
+             const fn d() -> i64 => take(Held<i64>(value: 4 // 0))\n"
+        )),
+        [
+            "41 type/constant.failure",
+            "42 type/constant.failure",
+            "43 type/constant.failure",
+            "44 type/constant.failure",
+        ]
+    );
+}
+
+/// EXPR-2, GEN-7l, ERR-9: an argument and a `let`'s initializer are evaluated
+/// whether or not their value is read, so an instance in which one fails is
+/// rejected (#2414).
+#[test]
+fn what_is_evaluated_and_not_read_still_fails() {
+    let shared = format!(
+        "{COMPUTED}const fn ignore(x: i64) -> i64 => 1\n\
+         const fn unread(x: i64) -> i64 {{\n    let unused = 4 // x\n    return 1\n}}\n\
+         const fn inside(x: i64) -> i64 {{\n    if x < 5 {{\n        let unused = 4 // x\n    }}\n    \
+         return 1\n}}\n\
+         const fn asked(x: i64) -> i64 {{\n    if 4 // x > 0 {{ }}\n    return 1\n}}\n\
+         const fn argument<const N: i64>() -> i64 => sized<f64, ignore(4 // N)>(1.0)\n\
+         const fn initial<const N: i64>() -> i64 => sized<f64, unread(N)>(1.0)\n\
+         const fn nested<const N: i64>() -> i64 => sized<f64, inside(N)>(1.0)\n\
+         const fn guarded<const N: i64>() -> i64 => sized<f64, asked(N)>(1.0)\n"
+    );
+    // The cases start on line 55.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => argument<2>() + initial<2>() + nested<9>() + guarded<2>()\n\
+             const fn b() -> list<f64, 1> => wide<f64, ignore(4 // 2)>(1.0)\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => argument<0>()\n\
+             const fn b() -> i64 => initial<0>()\n\
+             const fn c() -> i64 => nested<0>()\n\
+             const fn d() -> i64 => guarded<0>()\n\
+             const fn e() -> i64 => sized<f64, inside(0)>(1.0)\n"
+        )),
+        [
+            "55 type/constant.failure",
+            "56 type/constant.failure",
+            "57 type/constant.failure",
+            "58 type/constant.failure",
+            "59 type/constant.failure",
+        ]
+    );
+}
+
+/// CTRL-10, EXPR-5: each value of an `if` given to a generic value parameter
+/// is a value of the parameter's type, evaluated or not. One that would fail,
+/// or call without end, is not evaluated (#2414).
+#[test]
+fn each_value_of_an_if_has_the_type_of_its_place() {
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn onward(x: i64) -> i64 => 1 + (if x == 0 {{ 0 }} else {{ onward(x - 1) }})\n\
+             const fn a() -> i64 => sized<f64, (if true {{ 4 }} else {{ 4 // 0 }})>(1.0)\n\
+             const fn b() -> i64 => sized<f64, (if true {{ 4 }} else {{ down(100000) }})>(1.0)\n\
+             const fn c() -> i64 => sized<f64, onward(2)>(1.0)\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a() -> i64 => sized<f64, (if true {{ 4 }} else {{ \"bad\" }})>(1.0)\n\
+             const fn b() -> i64 => sized<f64, (if false {{ null }} else {{ 4 }})>(1.0)\n\
+             const fn c() -> i64 => sized<f64, (if true {{ 4 }} else if 1 {{ 5 }} else {{ 6 }})>(1.0)\n\
+             const fn d<const N: i64>() -> i64 => \
+             sized<f64, (if N > 0 {{ 4 }} else {{ \"bad\" }})>(1.0)\n"
+        )),
+        [
+            "36 type/type.mismatch",
+            "37 type/type.mismatch",
+            "38 type/type.mismatch",
+            "39 type/type.mismatch",
+        ]
+    );
+}
+
+/// EXPR-2, CTRL-10, GEN-7l, ERR-9: a value of an `if` that fails where it is
+/// evaluated fails there too when nothing reads it (#2414).
+#[test]
+fn a_failing_value_of_an_unread_if_waits_for_its_instance() {
+    let shared = format!(
+        "{COMPUTED}const fn ignore(x: i64) -> i64 => 1\n\
+         const fn unread(b: bool) -> i64 {{\n    if b {{\n        let unused = 4 // 0\n    }}\n    \
+         return 1\n}}\n\
+         const fn argument<const B: bool>() -> i64 => \
+         sized<f64, ignore(if B {{ 4 // 0 }} else {{ 2 }})>(1.0)\n\
+         const fn other<const B: bool>() -> i64 => \
+         sized<f64, ignore(if B {{ 2 }} else {{ 4 // 0 }})>(1.0)\n\
+         const fn statement<const B: bool>() -> i64 => sized<f64, unread(B)>(1.0)\n"
+    );
+    // The cases start on line 46.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => argument<false>() + other<true>() + statement<false>()\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => argument<true>()\n\
+             const fn b() -> i64 => other<false>()\n\
+             const fn c() -> i64 => statement<true>()\n"
+        )),
+        [
+            "46 type/constant.failure",
+            "47 type/constant.failure",
+            "48 type/constant.failure",
+        ]
+    );
+}
+
+/// EXPR-2, CTRL-10: a call in a value of an `if` that is not evaluated is
+/// held to its function's signature, whether or not the function is one that
+/// is followed (#2414).
+#[test]
+fn a_call_that_is_not_evaluated_is_held_to_its_signature() {
+    let shared = format!(
+        "{COMPUTED}const fn text(x: i64) -> str => \"t\"\n\
+         const fn length(s: str, by: i64 = 1) -> i64 => 3\n\
+         const fn first<T>(x: T, n: i64) -> i64 => n\n\
+         const fn maybe(x: i64?) -> i64 => 3\n\
+         const fn real(x: f64) -> i64 => 3\n"
+    );
+    // The cases start on line 41.
+    let place = |value: &str, name: &str| {
+        format!(
+            "const fn {name}() -> i64 => sized<f64, (if true {{ 4 }} else {{ {value} }})>(1.0)\n"
+        )
+    };
+    let accepted = [
+        "down(100000)",
+        "double(down(100000))",
+        "double(4 // 0)",
+        "length(\"a\")",
+        "length(by: 2, s: text(1))",
+        "first<str>(\"a\", 2)",
+        "first(\"a\", n: 2)",
+        "maybe()",
+        "maybe(null)",
+        "maybe(1)",
+        "real(1)",
+        "depth_of(Settings(width: 1))",
+    ];
+    for value in accepted {
+        let source = format!("{shared}{}", place(value, "a"));
+        assert_eq!(found(&source), [""; 0], "{value}");
+    }
+    let rejected = [
+        "double(\"bad\")",
+        "1 + double(\"bad\")",
+        "double(double(\"bad\"))",
+        "double(text(1))",
+        "double(null)",
+        "double()",
+        "double(1, 2)",
+        "double(y: 1)",
+        "double<i64>(1)",
+        "double(Settings(width: 1))",
+        "double(Box<i64>(value: 1))",
+        "double([1])",
+        "length(\"a\", by: \"b\")",
+        "first<str>(\"a\", \"b\")",
+        "first<str>(\"a\")",
+        "first<str>(\"a\", 2, 3)",
+        "first<str>(1, 2)",
+        "depth_of(Settings(width: \"bad\"))",
+        "depth_of(Box<i64>(value: 1))",
+        "if double(\"bad\") > 0 { 1 } else { 2 }",
+        "text(1)",
+    ];
+    for value in rejected {
+        let source = format!("{shared}{}", place(value, "a"));
+        let found = found(&source);
+        assert!(
+            !found.is_empty() && found.iter().all(|one| one.starts_with("41 ")),
+            "{value}: {found:?}"
+        );
+    }
+}
+
+/// CTRL-10, EXPR-2: the same holds where an operator, a function reference
+/// or a parameter whose type another gives takes the argument, and where the
+/// parameter is written without a type, which a struct may give (GEN-13)
+/// (#2414).
+#[test]
+fn a_computed_argument_is_held_to_its_place_wherever_it_is_given() {
+    let shared = format!(
+        "{COMPUTED}operator kept<const n: i64>(x: f64) -> i64\n\
+         impl const fn kept<const n: i64>(x: f64) -> i64 => n\n\
+         operator typed<T, const v: T>(x: f64) -> i64\n\
+         impl const fn typed<T, const v: T>(x: f64) -> i64 => 1\n\
+         const fn of<T, const v: T>(x: f64) -> i64 => 1\n\
+         const fn apply(f: const fn(f64) -> i64) -> i64 => f(1.0)\n\
+         const fn numeric<N>(x: f64) -> i64 requires type(N) in {{i64, f64}} => 1\n\
+         const fn loose<N>(x: f64) -> i64 => 1\n\
+         struct Tag<const n: i64> {{ v: i64 }}\n\
+         const fn placed<N>(x: Tag<N>) -> i64 => 1\n\
+         operator tagged<N>(x: Tag<N>) -> i64\n\
+         impl const fn tagged<N>(x: Tag<N>) -> i64 => 1\n"
+    );
+    // The cases start on line 48.
+    for call in [
+        "kept<(VALUE)>(1.0)",
+        "typed<i64, (VALUE)>(1.0)",
+        "of<i64, (VALUE)>(1.0)",
+        "apply(sized<f64, (VALUE)>)",
+        "sized(1.0, n: (VALUE))",
+        "numeric<(VALUE)>(1.0)",
+        "numeric(1.0, N: (VALUE))",
+        "apply(numeric<(VALUE)>)",
+        "loose<(VALUE)>(1.0)",
+        "placed<(VALUE)>(Tag<4>(v: 1))",
+        "tagged<(VALUE)>(Tag<4>(v: 1))",
+    ] {
+        let source = |value: &str| {
+            let call = call.replace("VALUE", &format!("if true {{ 4 }} else {{ {value} }}"));
+            format!("{shared}const fn a() -> i64 => {call}\n")
+        };
+        assert_eq!(found(&source("double(1)")), [""; 0], "{call}");
+        let found = found(&source("double(\"bad\")"));
+        assert!(
+            found.len() == 1 && found[0].starts_with("48 "),
+            "{call}: {found:?}"
+        );
+    }
+}
+
+/// EXPR-2: a call nested in the values of `if`s that are not evaluated is
+/// read a bounded number of times: the check ends where each level would
+/// double the work of the one inside it (#2414).
+#[test]
+fn nested_calls_that_are_not_evaluated_are_read_in_bounded_work() {
+    let nested = |inmost: &'static str| {
+        let value = (0..30).fold(inmost.to_string(), |inner, _| {
+            format!("if true {{ 4 }} else {{ double({inner}) }}")
+        });
+        format!("{COMPUTED}const fn a() -> i64 => sized<f64, ({value})>(1.0)\n")
+    };
+    // The stack the compiler gives the analyser, as for any nested source.
+    std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+        .spawn(move || {
+            assert_eq!(found(&nested("1")), [""; 0]);
+            assert_eq!(found(&nested("\"bad\"")).len(), 1);
+        })
+        .expect("a thread starts")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+/// UNIT-8, TYPE-14: a nullable parameter that a call leaves out is null
+/// (#2414).
+#[test]
+fn a_nullable_parameter_left_out_is_null() {
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn count(x: i64?) -> i64 => 4\n\
+             const fn told(x: i64?) -> i64 => if x == null {{ 3 }} else {{ 5 }}\n\
+             const fn a() -> list<f64, 4> => wide<f64, count()>(1.0)\n\
+             const fn b() -> list<f64, 3> => wide<f64, told()>(1.0)\n\
+             const fn c() -> list<f64, 5> => wide<f64, told(1)>(1.0)\n"
+        )),
+        [""; 0]
+    );
+}
+
+/// GEN-3, GEN-7, TYPE-7: two generic value parameters of one enum that the
+/// `requires` equates are one member, so a type of the one is a type of the
+/// other in the body, as with `i64` (#2514). Without it they are two.
+#[test]
+fn equated_enum_parameters_are_one_member() {
+    let source = |condition: &str| {
+        module(&format!(
+            "enum Mode {{ fast, slow }}\n\
+             struct Tag<const m: Mode> {{ v: i64 }}\n\
+             const fn same<const a: Mode, const b: Mode>(x: Tag<a>) -> Tag<b>{condition} => x\n"
+        ))
+    };
+    let checked = source(" requires a == b");
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let checked = source("");
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
+}
+
+/// GEN-3, GEN-7, TYPE-7: an equality with a named member makes the parameter
+/// that member in the body, and no other (#2514).
+#[test]
+fn an_enum_parameter_equated_with_a_member_is_that_member() {
+    let source = |result: &str| {
+        module(&format!(
+            "enum Mode {{ fast, slow }}\n\
+             struct Tag<const m: Mode> {{ v: i64 }}\n\
+             const fn kept<const a: Mode>(x: Tag<a>) -> Tag<{result}> \
+             requires a == Mode.fast => x\n"
+        ))
+    };
+    let checked = source("Mode.fast");
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let checked = source("Mode.slow");
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
+}
+
+/// TYPE-5, LEX-9, ERR-9: a field whose label is a reserved word is judged as
+/// any other is (#2414).
+#[test]
+fn a_reserved_word_field_of_a_const_argument_is_judged() {
+    let source = |value: &str| {
+        format!(
+            "{COMPUTED}struct Worded {{ switch: i64 }}\n\
+             const fn take(const w: Worded) -> i64 => 1\n\
+             const fn a() -> i64 => take({{switch: {value}}})\n"
+        )
+    };
+    assert_eq!(found(&source("4 // 2")), [""; 0]);
+    assert_eq!(found(&source("4 // 0")), ["38 type/constant.failure"]);
+}

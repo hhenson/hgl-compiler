@@ -57,6 +57,9 @@ function compares two values of any struct field by field.
   with `requires N != 0` ([GEN-13][generics], [TYPE-10][types],
   [GEN-3][generics], [GEN-7][generics], [CTRL-12][control],
   [NUM-1][core-numeric]).
+- A size that a `const fn` computes from a constant,
+  `flat_batch<readings_for(VENUES)>(2.5)` ([GEN-8][generics],
+  [FN-1][functions]).
 - The helper `start_batch` wraps a first reading in a list whose element type
   is the reading's type ([GEN-7d][generics]).
 - Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
@@ -837,7 +840,20 @@ of integers. The graph instance can then choose integer negation.
 For a fixed list of fills, each call can give both types explicitly
 ([GEN-14][generics]).
 
+The decoder in `read_lots` may return no quantity. Passing `signed_lots`
+works because its integer implementation always returns a quantity, which
+satisfies the promised nullable result ([GEN-6][generics], [FN-17][functions]).
+
 ```hgl
+# GEN-6d, FN-17: the integer candidate always supplies the promised value.
+operator signed_lots<T>(fills: T) -> i64?
+impl const fn signed_lots(fills: i64) -> i64 => -fills
+
+const fn read_lots(decode: const fn(i64) -> i64?, fills: i64) -> i64 {
+    let lots = decode(fills)
+    return if lots == null { 0 } else { lots }
+}
+
 operator active_batch<T>(batch: T) -> bool
 impl const fn active_batch<T>(batch: T) -> bool => true
 impl fn active_batch(batch: i64) -> bool { when { return batch > 0 } }
@@ -863,6 +879,7 @@ fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
 }
 
 test reverse_active_fills {
+    assert read_lots(signed_lots, 5) == -5
     # GEN-14. Each pair of type arguments belongs to one fill.
     let reversed = [
         transform<i64, i64>(neg_, 5), transform<i64, i64>(neg_, 2),
@@ -895,6 +912,25 @@ test a_ratio_check_runs_alongside_raw_fills {
     assert raises("numeric.division_by_zero") {
         eval checked_fills([2, 0])
     }
+}
+```
+
+The size of a batch need not be written out. A value function of constants
+computes it where the call is compiled, so `quiet` is a `list<f64, 4>`
+([GEN-8][generics]):
+
+```hgl
+/** How many readings a batch holds for so many venues, two from each. */
+const fn readings_for(venues: i64) -> i64 => venues * 2
+
+const VENUES: i64 = 2
+
+/** A batch of one size that repeats a quiet market's reading. */
+const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..<N: reading]
+
+test a_batch_size_is_computed_from_the_venues {
+    let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
+    assert mean(quiet) == 2.5
 }
 ```
 
@@ -985,12 +1021,13 @@ passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fi
 passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_publish_the_primary
 passed   executable  examples.generic_stats::publishes_the_named_field
 passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
+passed   executable  examples.generic_stats::a_batch_size_is_computed_from_the_venues
 passed   executable  examples.generic_stats::an_audit_row_is_led_by_its_first_name
 passed   executable  examples.generic_stats::an_audit_row_passes_a_check_of_its_cells
 passed   executable  examples.generic_stats::reads_a_fill_side_member
 passed   executable  examples.generic_stats::records_a_count_and_a_change_of_symbols
 rejection cases: 1 passed, 0 failed
-executable cases: 27 passed, 0 failed, 0 not run
+executable cases: 30 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

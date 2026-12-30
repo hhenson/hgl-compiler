@@ -155,6 +155,9 @@ pub enum Need {
     /// An instance whose generic arguments bind a type parameter to
     /// `signal` (TYPE-12).
     Signal,
+    /// An instance whose generic arguments bind a type parameter to no
+    /// ordinary value type, whose `?` marks omission (TYPE-14, TYPE-16a).
+    Omission,
     /// An instance given the entries its forwarded packs hold (FN-19).
     PackEntries,
     /// An instance given the const inputs a check reads (FN-1).
@@ -342,6 +345,18 @@ impl crate::Program {
         at: Location,
     ) {
         self.defer_with_need(declaration, (owner, Some(used)), entry, at, Need::Lines);
+    }
+
+    /// [`Program::defer_to_instances`] for a use whose type changes only
+    /// where a `T?` marks omission ([`Need::Omission`]).
+    pub fn defer_omission_to_instances(
+        &self,
+        declaration: OwnerId,
+        origin: (OwnerId, Option<Use>),
+        entry: Entry,
+        at: Location,
+    ) {
+        self.defer_with_need(declaration, origin, entry, at, Need::Omission);
     }
 
     /// [`Program::defer_to_instances`] for a fact of the declaration's
