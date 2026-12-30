@@ -21,7 +21,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `map{keys: names}(sum, bids, asks)` | These keys, and no `join` | from `join` | [MAP-5][map] |
 | `map{key: "name"}(label, bids)`, `map{key: "at"}(placed, items)` | The parameter that takes the key; over a list the position, which is an `i64` | `"key"` | [MAP-9][map] |
 | `reduce{associative: true}(plus, items)` | Any grouping; `commutative: true` any order, for a set or dictionary. Of a `list<T, 0>`, the start value where given, else no value | the function's, as `add_` has | [RED-2][map], [RED-3][map], [RED-4][map] |
-| `reduce(digits, items, 0)` | In order, from a start value | | [RED-5][map] |
+| `reduce(digits, items, 0)` | In order, from a start value. For an exact member type, skip gaps and keep published nulls. Passing gaps as null to a nullable callback on a growing list of nonnullable elements awaits hgl_core#871 | | [RED-2][map], [RED-5][map] |
 | `a +{invalid: .identity} b` | One side is enough; `-` too | both needed | [TADD-1][tadd] |
 | `a /{zero: .error} b` | `.error` a `result`, `.fail` raises; for an `f64` result also `.ieee`, `.nan`; `//`, `%` too | `.ieee` for an `f64` result (`/` of two `i64` too), else `.fail` | [NUM-3][num], [NUM-12][num] |
 | `a =={abs: 0.5} b`, `a =={rel: 0.01} b` | Equal within a tolerance; `!=` too | `0.0`: exact | [NUM-4][num] |
@@ -124,7 +124,8 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `levels[at]`, `levels[-1]` | In a graph, of a connection `levels: list<T>`: the connection at that position, which moves with a connected `at` and with the length. Below zero counts from the end. Outside the list it has no value; of a `list<T, N>` that raises `value.index_out_of_range` | [EXPR-7][expr], [GEN-21][gen] |
 | `next[1] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. Not at a live index, nor in a `list<T>` or a `dict<K, V>` | [EXPR-15][expr] |
 | `count(prices)`, `delta_value(prices).updated` | Of the whole value held; what this cycle changed | [TIME-1][time], [END-3][end] |
-| `delta<Quote>(ask: 3)` | A change, written out. A window given as `T` in a generic `delta<T>` publishes its arriving value | [TYPE-16][types], [GEN-1][gen] |
+| `delta<Quote>(ask: 3)`<br>`const fn empty_change<T>() -> delta<T> => delta<T>()`<br>`empty_change<set<str>>()` | Write a change explicitly or construct it in a generic function. The type argument determines whether the delta has a constructor and which properties it takes. A window given as `T` in a generic `delta<T>` publishes its arriving value. | [TYPE-16][types], [GEN-1][gen] |
+| `fn membership_change(members: set<str>) -> delta<set<str>>` | Pass each change whole between nodes and read its properties downstream | [TYPE-16][types] |
 | `delta<Quote>(bid: 1, removed: ["ask"])`<br>`delta<tuple<i64, i64>>(updated: (1, null), removed: [1])` | A change that also takes a field's or a position's value.<br>`delta_value(q).removed` is what lost its value | [TYPE-16][types], [END-3][end] |
 | `delta_value(pair).updated[0]` | The change of a tuple's first position; null where it has none | [TYPE-16][types], [END-3][end] |
 | `ok_value(r)`, `err_value(r)`, `not_null(p)` | Values, or errors, of a `result`; values of a `T?`; the rest do not tick | [FILT-1][filt] |
@@ -175,6 +176,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `let kept = if size < 0 { return 0 } else { size }` | In value code, the other arm's value: `return` leaves the function | [CTRL-10][ctrl] |
 | `let z = { if cond { return y }`<br>`x }`<br>`return z + 1` | The graph returns `y` while `cond` is true. Only the other branch binds `z` to `x` and adds one. | [CTRL-5][ctrl], [CTRL-10][ctrl] |
 | `if q != null { q.bid } else { 0 }` | Of a `q: Quote?`, in a graph too: where it is not `null`, `q` is a `Quote` | [ERR-12][err], [TYPE-14][types] |
+| `fn has_quote(q: Quote?) -> bool => q != null` | A graph publishes whether each nullable quote is present | [ERR-12][err], [TYPE-14][types] |
 | `(if gate { null } else { null }) == null` | In value code, evaluates the condition and tests the selected null. No payload type is needed | [ERR-12][err], [TYPE-14][types], [CTRL-10][ctrl] |
 | `let leg = what.leg`<br>`if leg != null { return worth(leg, spot) }` | The guard narrows `atomic<Leg?>` to `atomic<Leg>` in the call. The graph takes the fallback on a null publication | [ERR-12][err], [TYPE-9][types] |
 | `not_null(what.leg)` | Keeps the `atomic<Leg>` connection and skips null publications | [FILT-5][filt], [TYPE-9][types] |
@@ -301,6 +303,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `run{length: 500ms} prices()` | Real time, in an `integration_test` only | [TST-17][tst] |
 | `eval beats()` | An application's run, simulated; `run` is in real time | [RUN-3][run] |
 | `eval paced(square, 3)` | An entry may take a function, named or written there. `--arg` replaces its other arguments only | [RUN-1][run], [FN-1][fn] |
+| `eval replay(market::Side.buy)` | `--arg value=.sell` uses the enum inferred by the entry, even when the application names it only through the module alias `market`. | [RUN-2][run], [TYPE-7][types] |
 | `eval third(value: [1.0]) =={abs: 0.01} [0.33]` | A trace within a tolerance; **not yet** ([core 718][c718]) | [TST-4][tst] |
 | `eval pulse(beat: [true, _, true])` | A `signal`: `true` is a tick, and nothing else but `_` is a cell | [TST-5][tst] |
 | `eval basket_seen(basket: [Basket(legs: {"x": Share(id: "A")})])` | A constructor in a trace takes ordinary field values. A field of type `dict<str, atomic<Share>>` takes a dictionary of `Share` values | [TYPE-9][types], [TST-5][tst] |
@@ -309,6 +312,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 
 | Write | Get | Rule |
 | --- | --- | --- |
+| `Notes for display:` followed by an indented body | A standalone paragraph can introduce an authored heading. A continuation such as `follows:`, a list item such as `- modes:`, and a quote such as `> quote:` keep their Markdown structure. | [SDOC-3][sdoc], [SDOC-7][sdoc] |
 | `Examples:`, `~~~hgl` | Indent the whole fence four spaces under `Examples:` to make it a test. An outdented fence ends the section: it and the `hgl` fences after it are display-only, and each `hgl` opener warns. Start a prose paragraph at the margin first to show a fence without a warning. | [SDOC-3][sdoc], [SDOC-9][sdoc] |
 | `` /** Checks `whole_lots`. */ `` before `test documented_lots {` | In private HTML documentation, the code span links to `whole_lots` in that named test. | [SDOC-8][sdoc], [SDOC-10][sdoc] |
 
@@ -358,10 +362,12 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `module sheet.nodes.test`, `application sheet.backtest.test`, `module sheet..nodes` | A reserved word or an empty segment gives a syntax error. The file joins no module and claims no application path | none | [UNIT-1][unit], [UNIT-14][unit] |
 | `use sheet.tests::{beats}`, `use sheet.nodes as nodes` | Names marked `export` in another module: by themselves, or as `nodes::costed` | `import` | [UNIT-2][unit], [UNIT-3][unit] |
 | `application sheet.backtest` | Before the final run, use `bind`, `inject run_config`, `inject global_state` and `put` on the store. A `let`, an assignment or a call such as `bind<i64>{limit: 2}(1)` reports `application.statement`. | `evaluate_graph` | [UNIT-14][unit] |
-| `mesh price(id: str) -> result<f64, error>`, `price{path: "b"}(id)` | Ask for a result by key in composition. Pass `price` to `map` or supply options in braces. Execution is pending ([#3905][i3905]) | `mesh_` | [MESH-1][mesh], [MESH-9][mesh] |
+| `mesh price(id: str) -> result<f64, error>`, `price{path: "b"}(id)` | Ask for a result by key in composition. Pass `price` to `map` or supply options in braces. Bind services called by any implementation of a mesh the run asks. Execution is pending ([#3905][i3905]) | `mesh_` | [MESH-1][mesh], [MESH-8][mesh], [MESH-9][mesh] |
 | `impl fn latest_of(id: str) -> result<f64, error>`, for `mesh latest_of<T>(id: str) -> result<T, error>` | An implementation of a mesh for one set of generic arguments. Each set that the program asks for needs exactly one, or the mesh's own body. A key that is the `atomic` of an abstract struct chooses by its struct, as a `dispatch` does. Execution is pending ([#3905][i3905]) | `mesh_` | [GEN-40][gen] |
 | `dispatch label(what: atomic<Instrument>) -> str`, `impl fn label(what: atomic<Share>) -> str` | Each called dispatch needs one best candidate per concrete descendant. A default body covers gaps. The selector alone ranks candidates. On a round, pass a part such as `label(not_null(what.on))` from the candidate or default. Execution is pending ([#3848][i3848]) | `dispatch_` | [GEN-39][gen] |
 | `operator combined<T>(a: T, b: T) -> T`, `impl const fn combined(a: str, b: str) -> str` | An operator of your own, and a candidate for a type | `@operator`, `overloads=` | [GEN-4][gen], [GEN-5][gen] |
+| `range_kind(Bounds(low: 1, high: 2))` | Selects `Bounds<f64, f64>` over `Bounds<f64, i64>` by widening the high field’s literal | The selected candidate | [GEN-5h][gen] |
+| `batch_precision([1, 2, 3])` | Selects `list<f64>` because the integer candidate requires a list of size 2 | The selected candidate | [GEN-5j][gen] |
 | `kind(Square(name: "b", sides: 4))`, with candidates for `Flat` and `Shape` | When `Square` inherits from `Flat` and `Flat` inherits from `Shape`, the call takes the `Flat` candidate | The selected candidate | [GEN-41][gen] |
 | `extent([1, 2])`, with candidates for `list<i64, 2>` and `list<i64, n>` | The call takes the candidate that writes the size. `n` takes a list of any other size. A struct’s written argument, `Sc<1>` beside `Sc<k>`, ranks so too | The selected candidate | [GEN-5][gen], [GEN-12][gen] |
 | `fn measured(reading: f64) -> f64 => calibrated(reading)` | The lifted candidate takes the operator’s default `[1]` as a `list<f64>` for its omitted `factors: list<U>` | none | [GEN-6g][gen], [UNIT-8][unit], [EXPR-5][expr], [FN-6][fn] |
@@ -389,8 +395,10 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `values[1:]`, `counted(...values[1:])` | The pack of the entries taken, with constant ends: spread, index or loop over it, or `let` names it. Of a pack declared by position | none | [FN-19][fn] |
 | `native fn paced(price: f64) -> f64`, `native const fn age<T>(input: endpoint<T>) -> duration` | A node or a function in C++. An `endpoint<T>` borrows the input or `out` itself. Both borrows are forbidden in `start`, and an endpoint parameter cannot be marked `const` | a C++ node | [NATIVE-1][native], [TYPE-12][types], [TIME-5][time], [TIME-7][time], [TIME-9][time] |
 | `native const fn trim(value: str) -> str` | [`hgl prepare`](architecture/cli.md#preparing-providers) writes the module's header and creates its source once. It refuses to write inside `HGL_LIBRARY_CACHE` even before the directory exists and reports errors looking for old headers | a C++ function | [NATIVE-4][native], [NATIVE-7][native] |
+| `native const fn spread<T, U>(bid: T, ask: U) -> i64 requires T == U`, `native const fn spread<A, B>(bid: A, ask: B) -> i64 requires B == A {}` | The part repeats the constraint. Generic positions match even when the names and the order of equality operands change. Omitting the constraint gives `native.signature` | checked only | [NATIVE-2][native], [GEN-3][gen], [GEN-8][gen] |
 | `(fn() -> duration => age(price))()` | A hook lambda passes the endpoint to `age` even before the first price arrives. This example is checked only. The hgraph target requires a non-generic native function here | a callback | [FN-14][fn], [TIME-9][time], [TIME-1][time] |
 | `while left > 1 {` | In value code, a loop | `while` | [CTRL-12][ctrl] |
+| `while v == null { return "absent" }` | After the loop, an immutable `v: i64?` is refined to `i64` | `while` | [ERR-12][err] |
 | `2 <=> 3` | `CmpResult.less`, `.equivalent`, `.greater` or `.unordered`; the operator is `compare_` | `cmp_`, `CmpResult` | [EXPR-11][expr], [OPS-3][ops] |
 | `map(sub_, sizes, by)` | A symbol by its name: `add_`, `sub_`, `mul_`, `div_`, `floordiv_`, `mod_`, `neg_`, `eq_`, `ne_`, `lt_`, `le_`, `gt_`, `ge_`, `and_`, `or_`, `not_`, `getitem_`, `getattr_` | the same names | [EXPR-19][expr], [EXPR-20][expr] |
 | `all_(true, 1 < 2)`, `any_(false, true)` | `&&` or <code>&#124;&#124;</code> of any number | `all_`, `any_` | [EXPR-20][expr] |
@@ -410,7 +418,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `contiguous(data + data)` | The same `bytes` in one block of memory | none | [OPS-16][ops] |
 | `const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()` | A pool of memory for each run, which `bind link{pool: FEEDS} at "a"` gives a native adaptor and a hook reads, `FEEDS.used_bytes`; `inject buffer_pool` is the run's own | none | [TIME-13][time], [CAP-9][cap] |
 | `abs(-3)` | 3 | `abs_` | [NUM-13][num] |
-| `let boxed: any = 3` | A value of any type, which it keeps | `object` | [TYPE-8][types] |
+| `let boxed: any = 3` | An owned value with its exact type. HGraph refuses boxes containing a struct with program-defined equality. | `object` | [TYPE-8][types] |
 | `let kind: Type = type(42)` | A type as a value, as the source gives it | `type_`, of the value held | [TYPE-18][types] |
 | `@08:00[Europe/London]`, `@[Europe/London]` | `zoned_time`, `timezone` | `ZonedTime`, `ZoneId` | [LEX-11][lex], [TYPE-2][types] |
 | `0xFF`, `1_000_000`, `"\u{e9}"` | A number in hexadecimal, `0b11` in binary; one with its digits in groups; a character by its number | as in Python, but `"\u00e9"` | [LEX-22][lex], [LEX-23][lex], [LEX-24][lex] |

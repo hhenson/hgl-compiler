@@ -8,6 +8,124 @@ use crate::common;
 use common::{locals, module};
 use hgl_analyser::hir::{ExprKind, Stmt};
 
+/// TYPE-16d, GEN-7: a bare delta constructor keeps its symbolic type
+/// and is checked with the properties of the instantiated type.
+#[test]
+fn bare_delta_constructors_are_checked_in_each_instance() {
+    let checked = module(concat!(
+        "const fn empty<T>() -> delta<T> => delta<T>()\n",
+        "const fn atomic_empty<T>() -> delta<atomic<T>> => delta<atomic<T>>()\n",
+        "const fn window_empty<T>() -> delta<rolling_window<T, 2>> => delta<rolling_window<T, 2>>()\n",
+        "const fn wrong<T>() -> delta<T> => delta<T>(nothing: 1)\n",
+        "const fn duplicate<T>() -> delta<T> => delta<T>(added: [1], added: [2])\n",
+        "const fn bad_type<T>() -> delta<T> => delta<T>(added: [\"x\"])\n",
+        "const fn good() -> delta<set<i64>> => empty<set<i64>>()\n",
+        "const fn scalar() -> i64 => empty<i64>()\n",
+        "const fn atomic_scalar() -> i64 => atomic_empty<i64>()\n",
+        "const fn window_scalar() -> i64 => window_empty<i64>()\n",
+        "const fn property() -> delta<set<i64>> => wrong<set<i64>>()\n",
+        "const fn repeated() -> delta<set<i64>> => duplicate<set<i64>>()\n",
+        "const fn member() -> delta<set<i64>> => bad_type<set<i64>>()\n",
+        "const fn hidden<T>() -> i64 {\n",
+        "    let change = delta<T>()\n",
+        "    let text: str = change\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    let locations_and_codes: Vec<_> = checked
+        .summary()
+        .iter()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let line = parts.next()?.split(':').nth(1)?;
+            Some((line, parts.next()?))
+        })
+        .map(|(line, code)| format!("{line} {code}"))
+        .collect();
+    assert_eq!(
+        locations_and_codes,
+        [
+            "9 name/delta.argument_name",
+            "10 name/delta.argument_name",
+            "11 name/delta.argument_name",
+            "12 name/delta.argument_name",
+            "13 name/delta.duplicate_argument",
+            "14 type/type.mismatch",
+            "17 type/type.mismatch",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-16d, GEN-7: the same constructor is checked in node bodies and
+/// generic struct field defaults.
+#[test]
+fn bare_delta_constructors_in_nodes_and_defaults() {
+    let checked = module(concat!(
+        "struct Change<T> { value: delta<T> = delta<T>() }\n",
+        "fn change<T>(trigger: i64) -> delta<T> { when { return delta<T>() } }\n",
+        "const fn good_default() -> Change<set<i64>> => Change<set<i64>>()\n",
+        "fn good_node(trigger: i64) -> delta<set<i64>> => change<set<i64>>(trigger)\n",
+        "const fn bad_default() -> Change<i64> => Change<i64>()\n",
+        "fn bad_node(trigger: i64) -> i64 => change<i64>(trigger)\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 2, "{}", checked.report);
+    for report in summary {
+        assert!(
+            report.ends_with("name/delta.argument_name TYPE-16"),
+            "{report}"
+        );
+    }
+}
+
+/// TYPE-16h, GEN-7l: an overlap can depend on either entry, including
+/// a computed constant or an enum member supplied as a generic argument.
+#[test]
+fn collection_delta_overlaps_are_checked_in_each_instance() {
+    let checked = module(concat!(
+        "enum Side { buy, sell }\n",
+        "const fn joined<const K: Side>() -> delta<set<Side>> => delta<set<Side>>(added: [K], removed: [Side.buy])\n",
+        "const fn keyed<const K: i64>() -> delta<dict<i64, i64>> => delta<dict<i64, i64>>(updated: [1: 5], removed: [K + 1])\n",
+        "const fn placed<const K: i64>() -> delta<list<i64>> => delta<list<i64>>(updated: [K: 5], removed: [0])\n",
+        "const fn set_ok() -> delta<set<Side>> => joined<Side.sell>()\n",
+        "const fn dict_ok() -> delta<dict<i64, i64>> => keyed<1>()\n",
+        "const fn list_ok() -> delta<list<i64>> => placed<1>()\n",
+        "const fn set_bad() -> delta<set<Side>> => joined<Side.buy>()\n",
+        "const fn dict_bad() -> delta<dict<i64, i64>> => keyed<0>()\n",
+        "const fn list_bad() -> delta<list<i64>> => placed<0>()\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 3, "{}", checked.report);
+    for (report, line) in summary.iter().zip([9, 10, 11]) {
+        assert!(report.starts_with(&format!("m.hgl:{line}:")), "{report}");
+        assert!(report.ends_with("type/delta.overlap TYPE-16"), "{report}");
+    }
+}
+
+/// GEN-2: an ordinary payload leaves T unresolved. A distinct delta can
+/// supply T, and an explicit type or another input can settle it.
+#[test]
+fn ordinary_payload_does_not_infer_the_operand_of_a_delta() {
+    let checked = module(concat!(
+        "const fn take<T>(change: delta<T>) -> i64 => 1\n",
+        "const fn since<T>(change: delta<T>, last: T) -> i64 => 1\n",
+        "const fn open(count: i64) -> i64 => take(count)\n",
+        "const fn written(count: i64) -> i64 => take<i64>(count)\n",
+        "const fn members(change: delta<set<i64>>) -> i64 => take(change)\n",
+        "const fn settled(count: i64) -> i64 => since(count, count)\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 1, "{}", checked.report);
+    assert!(summary[0].starts_with("m.hgl:4:"), "{}", checked.report);
+    assert!(
+        summary[0].contains("type/generic.unresolved"),
+        "{}",
+        checked.report
+    );
+}
+
 /// TYPE-16: "`delta<T>` is the ordinary value type of what a temporal
 /// value of T publishes in one cycle. The table gives it for each T.
 /// For most T it is another type the language has ... A set's, a

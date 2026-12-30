@@ -16,6 +16,7 @@
 //! form and tokens (body-tree design, rule 3).
 
 use std::collections::HashSet;
+use std::hash::Hash;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::{MAX_INTEGER_MAGNITUDE, decode_integer};
@@ -241,7 +242,7 @@ fn integer_range(
     // literal in parentheses under one, `-(9223372036854775808)`, is
     // under the parentheses.
     let extras = extras(body);
-    let mut under_minus = HashSet::new();
+    let mut under_minus = Vec::new();
     for reached in reached(body, roots.iter().copied()) {
         let site = body.term_site(reached.term);
         let Term::Apply {
@@ -265,25 +266,32 @@ fn integer_range(
                 .flat_map(|rest| rest.iter().map(|kid| kid.at)),
         );
     }
-    for (site, term) in written(body, roots)
-        .into_iter()
-        .map(|written| (written.site, written.term))
-    {
-        let origin = body.origin(site);
-        if !matches!(body.term(term), Term::Atom(Literal::Integer(_))) {
-            continue;
+    let magnitudes = written(body, roots).into_iter().filter_map(|written| {
+        if !matches!(body.term(written.term), Term::Atom(Literal::Integer(_))) {
+            return None;
         }
         // A literal the lexer rejected has been reported there.
-        let Some((_, token)) = origin.tokens.first() else {
-            continue;
-        };
-        if !token.is_integer() || decode_integer(&token.text) != Ok(MAX_INTEGER_MAGNITUDE) {
-            continue;
-        }
-        if !under_minus.contains(&site) {
-            report_integer_range(file, token, diagnostics);
-        }
+        let (_, token) = body.origin(written.site).tokens.first()?;
+        let least = token.is_integer() && decode_integer(&token.text) == Ok(MAX_INTEGER_MAGNITUDE);
+        least.then_some((written.site, token))
+    });
+    for token in elsewhere(under_minus, magnitudes) {
+        report_integer_range(file, token, diagnostics);
     }
+}
+
+/// Of `written`, each a place and what stands there, what stands at none of
+/// `places`, in order. Each place is looked up, and not searched for.
+fn elsewhere<P: Eq + Hash, T>(
+    places: impl IntoIterator<Item = P>,
+    written: impl IntoIterator<Item = (P, T)>,
+) -> Vec<T> {
+    let places: HashSet<P> = places.into_iter().collect();
+    written
+        .into_iter()
+        .filter(|(place, _)| !places.contains(place))
+        .map(|(_, found)| found)
+        .collect()
 }
 
 /// LEX-7: report the magnitude reserved for the signed minimum.
@@ -585,4 +593,42 @@ fn hooks(
             );
         }
     }
+}
+
+/// LEX-7 (#1529): with many least integers, each under a minus of its own, a
+/// literal is compared with a few of the operands and not with all of them.
+#[test]
+fn least_integers_are_compared_with_few_operands() {
+    use std::cell::Cell;
+    use std::hash::Hasher;
+
+    /// A place that counts the comparisons made with it.
+    struct Place<'a>(usize, &'a Cell<usize>);
+    impl PartialEq for Place<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            self.1.set(self.1.get() + 1);
+            self.0 == other.0
+        }
+    }
+    impl Eq for Place<'_> {}
+    impl Hash for Place<'_> {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
+
+    const OPERANDS: usize = 1000;
+    let examined = Cell::new(0);
+    let place = |at| Place(at, &examined);
+    // The last two literals are under no minus.
+    let found = elsewhere(
+        (0..OPERANDS).map(place),
+        (0..OPERANDS + 2).map(|at| (place(at), at)),
+    );
+    assert_eq!(found, [OPERANDS, OPERANDS + 1]);
+    // A table compares a place with itself, and now and then with one whose
+    // hash is like its own. A search would make half a million comparisons.
+    let examined = examined.get();
+    assert!(examined >= OPERANDS, "{examined}");
+    assert!(examined <= 8 * OPERANDS, "{examined}");
 }

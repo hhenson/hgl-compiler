@@ -157,14 +157,18 @@ struct MapSplitReferences {
                      hgraph::Out<References> out) {
         const hgraph::TSDInputView& entries = source;
         const hgraph::TSDOutputView& result = out;
-        auto mutation = result.begin_mutation(result.evaluation_time());
         // SET-1: a map's result with keys and no value yet has its entries.
         if (!entries.valid() && entries.empty()) {
-            if (!result.empty()) {
-                mutation.clear();
+            // MAP-7, TIME-7: losing the source invalidates the split. Clearing
+            // a valid dictionary would publish a valid empty one.
+            if (result.valid()) {
+                static_cast<void>(out.base().begin_mutation(result.evaluation_time()).invalidate());
+            } else {
+                keyed_detail::drop_left_keys(out.base());
             }
             return;
         }
+        auto mutation = result.begin_mutation(result.evaluation_time());
         const auto follow = [&](const hgraph::ValueView& key, const hgraph::TSInputView& entry) {
             const auto reference = entry.reference();
             if (result.contains(key) && result.at(key).value().checked_as<hgraph::TimeSeriesReference>() == reference) {
