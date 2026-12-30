@@ -726,14 +726,7 @@ impl<'a> Typer<'a> {
             .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
             .map(|generic| generic.at)
             .collect();
-        // An input that the request leaves out stays unknown.
-        let unknown = Binding::Type(Type::Unknown);
-        let map: Vec<_> = public
-            .generics
-            .iter()
-            .zip(found)
-            .map(|(generic, binding)| (generic.at, binding.as_ref().unwrap_or(&unknown)))
-            .collect();
+        let map = super::inference::partial_bindings(&public.generics, found);
         for argument in given.iter_mut().filter(|argument| argument.retried) {
             let Some(slot) = argument.key.public_parameter(public) else {
                 continue;
