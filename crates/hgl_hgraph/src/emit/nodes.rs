@@ -428,6 +428,7 @@ impl Emitter<'_> {
             } else if let Some(at) = instance.pack_use {
                 self.unsupported(at, "a read of a pack as a whole");
             } else {
+                let scope = std::mem::replace(&mut self.candidate_scope, instance.key().scope);
                 self.temporal_piece(
                     index,
                     phase,
@@ -435,6 +436,7 @@ impl Emitter<'_> {
                     &instance.signature,
                     &instance.body,
                 );
+                self.candidate_scope = scope;
             }
             let piece = self.close();
             self.instanced.push((index, instance.suffix.clone(), piece));

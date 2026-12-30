@@ -9,9 +9,9 @@
 //! | --- | --- |
 //! | `if open { price }` over a connection | a `switch_00_` struct whose `wire_` selects between child graphs with `::hglrt::if_<S>` |
 //! | `switch route { case "left": ... }` over a connection | the same child graph layout, with `wire_` selecting on the key through `::hglrt::switch_<S>` |
-//! | A branch's child graph | compiled by `compile_subgraph` in wiring, before the run, whether or not it is ever selected (FN-3) |
-//! | A connection a branch reads of the graph around it (CTRL-7: "Captured temporal connections are bound whole") | an input of every branch, in the order of the locals, given to `switch_` |
-//! | An ordinary value a branch reads | an `hgraph::Scalar` of every branch, given to `compile_subgraph` |
+//! | A branch's child graph | compiled by `::hglrt::compile_branch` in wiring, before the run, whether or not it is ever selected (FN-3) |
+//! | A connection a branch reads of the graph around it (CTRL-7: "Captured temporal connections are bound whole") | an input of every branch, in the order of the locals, given to `switch_`; one made of separate connections, `[bid, ask]` or a struct with a field rebound, is an input at each position (`::hglrt::branch_inputs`, EXPR-9, EXPR-15) |
+//! | An ordinary value a branch reads | an `hgraph::Scalar` of every branch, given where it is compiled |
 //! | An `if` with no `else` whose value is used (CTRL-3, CTRL-13) | the branch of `false` gives `::hglrt::never<S>(wiring_)`, a connection that never ticks |
 //! | Selected outer bindings and a consumed `if` value (CTRL-4, CTRL-13, CTRL-14) | one port for a single result, or a structural bundle with a typed field per connection |
 //! | What a reader outside gets as a branch is selected (CTRL-13: "In that cycle the connection samples a result that holds a value") | `::hglrt::selected_result(wiring_, key_, selected_)` over what `switch_` gives, `selected_results` for several connections; in a branch, a result that may itself be selected goes through `::hglrt::branch_result`, which passes its sample on |
@@ -828,12 +828,19 @@ impl Emitter<'_> {
                 });
                 continue;
             }
+            // CTRL-2, EXPR-9, EXPR-15: a branch has an input at each position of
+            // a connection made of separate ones. The one that fails takes the
+            // key first and reads no other input.
+            let (compile, shapes) = if takes_key {
+                ("::hgraph::compile_subgraph".to_string(), None)
+            } else {
+                let compile = format!("::{}::compile_branch", runtime::NAMESPACE);
+                (compile, Some("shaped_.shapes".to_string()))
+            };
             let mut arguments = vec![WIRING.to_string()];
+            arguments.extend(shapes);
             arguments.extend(given_values);
-            let graph_call = once(format!(
-                "::hgraph::compile_subgraph<{graph}>({})",
-                arguments.join(", ")
-            ));
+            let graph_call = once(format!("{compile}<{graph}>({})", arguments.join(", ")));
             match (&branch.key, case) {
                 // CTRL-6: "Switch labels are typed source constants ...
                 // compared by resolved value": hgraph's `switch_` selects
@@ -928,13 +935,6 @@ impl Emitter<'_> {
                 "{deeper}return branches_.{select}(key_, {holds_sink});\n"
             ));
         } else {
-            wiring.push_str(&format!(
-                "{deeper}::std::vector<::hgraph::SwitchBranchGraph> branches_;\n"
-            ));
-            rehearse(&mut wiring);
-            for graph in &compiled {
-                wiring.push_str(&format!("{deeper}branches_.push_back({graph});\n"));
-            }
             let mut erased: Vec<String> = inputs
                 .iter()
                 .zip(&ports)
@@ -956,11 +956,21 @@ impl Emitter<'_> {
                 erased.len(),
                 erased.join(", ")
             ));
+            // One input list for a selection with a result and for one without.
+            wiring.push_str(&format!(
+                "{deeper}const auto shaped_ = ::{}::branch_inputs(inputs_);\n\
+                 {deeper}::std::vector<::hgraph::SwitchBranchGraph> branches_;\n",
+                runtime::NAMESPACE
+            ));
+            rehearse(&mut wiring);
+            for graph in &compiled {
+                wiring.push_str(&format!("{deeper}branches_.push_back({graph});\n"));
+            }
             let key = match selection.form {
                 Form::If => "key_.erased()",
                 Form::Switch => "key_",
             };
-            let mut arguments = format!("{WIRING}, {key}, inputs_, ::std::move(branches_)");
+            let mut arguments = format!("{WIRING}, {key}, shaped_.sources, ::std::move(branches_)");
             if let Some(fallback) = &fallback {
                 arguments.push_str(&format!(", {fallback}"));
             }

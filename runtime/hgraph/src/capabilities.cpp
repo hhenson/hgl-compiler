@@ -2,12 +2,15 @@
 #include "instant_text.h"
 
 #include <hgraph/runtime/diagnostic_path.h>
+#include <hgraph/runtime/node_scheduler.h>
 #include <hgraph/types/graph_wiring.h>
 #include <hglrt/capabilities.h>
 #include <hglrt/temporal.h>
 
+#include <algorithm>
 #include <format>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -171,7 +174,35 @@ void fn_un_schedule(const Scheduler& scheduler, const std::optional<str>& tag) {
     if (tag.has_value()) {
         scheduler.view().un_schedule(*engine_tag(tag));
     } else {
-        scheduler.view().un_schedule();
+        scheduler.cancel_untagged();
+    }
+}
+
+void Scheduler::cancel_untagged() const {
+    const auto next = next_scheduled_time();
+    if (!next) {
+        return;
+    }
+    if (drop_log_.node == nullptr) {
+        throw std::logic_error("untagged cancellation requires the scheduler's owning node");
+    }
+
+    // CAP-4, CAP-8: the SDK orders events by time and then tag, with null
+    // first. Its next time already accounts for whether delivery has begun.
+    auto& state = drop_log_.node->scheduler_state();
+    const auto events = state.pending_events();
+    const auto wake = std::ranges::find_if(events, [next](const auto& event) {
+        return event.first >= *next && !event.second.has_value();
+    });
+    if (wake == events.end()) {
+        return;
+    }
+    if (wake->first == *next) {
+        // The SDK removes the first pending event and updates the graph wake.
+        view_.un_schedule();
+    } else {
+        // An earlier tagged wake still supplies the graph deadline.
+        state.erase_event({wake->first, std::nullopt});
     }
 }
 

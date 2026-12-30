@@ -122,7 +122,8 @@ class GivenBranches {
     /// `inputs` are the connections every branch takes.
     template <class... P>
     explicit GivenBranches(hgraph::Wiring& wiring, const P&... inputs)
-        : wiring_(wiring), inputs_{inputs.erased()...}, given_{given(inputs)...} {}
+        : wiring_(wiring), shaped_(branch_inputs(std::vector<hgraph::WiringPortRef>{inputs.erased()...})),
+          given_{given(inputs)...} {}
 
     /// The branch `G` that `key` selects, with its configurations.
     template <class G, class... A>
@@ -207,7 +208,11 @@ class GivenBranches {
             if constexpr (detail::is_port<P>) {
                 constexpr std::size_t at = hgraph::subgraph_wiring_detail::ports_before<parameters, I>();
                 const auto* schema = hgraph::schema_descriptor<typename P::schema>::ts_meta();
-                auto boundary = hgraph::WiringPortRef::boundary_source(at, {}, schema);
+                // EXPR-9, EXPR-15: one made of separate connections has an input
+                // at each position. The branch that fails reads its key alone.
+                auto boundary = takes_key || shaped_.shapes.empty()
+                                    ? hgraph::WiringPortRef::boundary_source(at, {}, schema)
+                                    : shaped_.shapes.at(at);
                 if constexpr (detail::holds_abstract<typename P::schema>) {
                     const auto& input = given_.at(at - (takes_key ? 1 : 0));
                     // A part is captured as it is read.
@@ -236,6 +241,10 @@ class GivenBranches {
                 G::compose(*made.child, parameter.template operator()<I>()...);
             } else {
                 made.result = G::compose(*made.child, parameter.template operator()<I>()...);
+                // A position with no source never ticks.
+                if (made.result.erased().is_null_source()) {
+                    made.result = never<S>(*made.child);
+                }
             }
         }(std::make_index_sequence<std::tuple_size_v<parameters>>{});
         return std::make_shared<Open>(std::move(made));
@@ -283,11 +292,11 @@ class GivenBranches {
     /// CTRL-2: the branch of a condition or a selector that has no value.
     hgraph::SwitchBranchGraph absent() {
         if (joined_ == nullptr) {
-            return detail::absent_branch<S>(wiring_, inputs_);
+            return detail::absent_branch<S>(wiring_, shaped_.sources);
         }
         auto child = wiring_.child_wiring();
         std::vector<const detail::SchemaMeta*> schemas;
-        for (const auto& input : inputs_) {
+        for (const auto& input : shaped_.sources) {
             schemas.push_back(input.schema);
         }
         auto silent = detail::struct_wiring(joined_).never(child);
@@ -299,9 +308,10 @@ class GivenBranches {
                std::vector<hgraph::SwitchBranchGraph> branches, std::optional<hgraph::SwitchBranchGraph> fallback,
                bool keeps) {
         if constexpr (sink) {
-            hgraph::compiled::switch_sink_(wiring_, std::move(key), inputs_, std::move(branches), std::move(fallback));
+            hgraph::compiled::switch_sink_(wiring_, std::move(key), shaped_.sources, std::move(branches),
+                                           std::move(fallback));
         } else {
-            auto selected = hgraph::compiled::switch_(wiring_, std::move(key), inputs_, std::move(branches),
+            auto selected = hgraph::compiled::switch_(wiring_, std::move(key), shaped_.sources, std::move(branches),
                                                       std::move(fallback));
             selected.schema = joined_ != nullptr ? joined_ : hgraph::schema_descriptor<S>::ts_meta();
             if (keeps) {
@@ -329,7 +339,7 @@ class GivenBranches {
     }
 
     hgraph::Wiring& wiring_;
-    std::vector<hgraph::WiringPortRef> inputs_;
+    BranchInputs shaped_;
     std::vector<GivenSource> given_;
     std::vector<std::shared_ptr<Open>> open_;
     std::shared_ptr<Open> fallback_;

@@ -75,6 +75,7 @@ impl Emitter<'_> {
             if let Some(at) = instance.pack_use {
                 self.refuse(at, &reasons::WHOLE_PACK_READ);
             } else {
+                let scope = std::mem::replace(&mut self.candidate_scope, instance.key().scope);
                 self.function(
                     index,
                     Some(&instance.suffix),
@@ -82,6 +83,7 @@ impl Emitter<'_> {
                     &instance.body,
                     &described,
                 );
+                self.candidate_scope = scope;
             }
             let piece = self.close();
             self.instanced.push((index, instance.suffix.clone(), piece));

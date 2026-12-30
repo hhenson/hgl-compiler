@@ -103,7 +103,7 @@ fn a_child_that_holds_a_client_is_named() {
         &text,
         &[
             "branches_.push_back(",
-            "::hgraph::compile_subgraph<",
+            "::hglrt::compile_branch<",
             "::hglrt::services::holding(wiring_, ",
             "{\"market::ticks\"})",
         ],

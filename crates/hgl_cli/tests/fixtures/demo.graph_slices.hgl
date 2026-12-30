@@ -1,5 +1,5 @@
 # `x[a:b:c]` of a connection, or by one, on the SDK (GEN-21h; #3720).
-# eval-run: compiler, 12 tests: the wiring that this compiler makes of brackets
+# eval-run: compiler, 13 tests: the wiring that this compiler makes of brackets
 module demo.graph_slices
 
 const LEAST: i64 = -9223372036854775807 - 1
@@ -185,6 +185,23 @@ test an_atomic_is_whole {
     assert eval named_none_of_atomic(row: [_, (1, "a")]) == [_, ()]
     assert eval rest_of_atomic(row: [_, (1, "a")]) == [_, ("a",)]
     assert eval none_of_tuple(row: [_, (1, "a")]) == [(), _]
+}
+
+# GEN-21h and FN-12: the slice node reads the nullable payload of an atomic.
+fn published_list(value: i64) -> atomic<list<i64>?> {
+    when {
+        if value == 0 { return null }
+        return [value, 1]
+    }
+}
+fn slice_published(value: i64) -> list<i64> => published_list(value)[1:]
+fn named_slice_published(value: i64) -> list<i64> => slice(published_list(value), 1)
+
+test a_lifted_slice_reads_an_atomic_nullable_list {
+    assert eval slice_published(value: [2]) == [[1]]
+    assert eval named_slice_published(value: [2]) == [[1]]
+    assert raises("value.null") { eval slice_published(value: [2, 0]) }
+    assert raises("value.null") { eval named_slice_published(value: [2, 0]) }
 }
 
 test designated {

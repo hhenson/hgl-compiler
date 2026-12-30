@@ -49,6 +49,8 @@ hgl-rust: partial
   arguments reach the native in parameter order after any ordered evaluations.
   The release tests cover two failing operands in positional and named calls
   and skip both operands in an untaken arm.
+- Lifted native calls visit operands in written order for the first refusal
+  (ERR-9) and wire connections in parameter order. See `natives::tests`.
 - Left: HGL function calls and passing places.
 
 ## EXPR-3
@@ -152,8 +154,8 @@ analyser: partial
 lowering: partial
 
 - Hook values keep `Not`, `And` and `Or` with their conditional operands (#3556).
-- Declines a composed Boolean guard followed by an independent read of the same nullable connection, including chains grouped with the same connective (ERR-12, `LIFT_GUARD`). A temporal `if` supplies separate branches.
-- Left: that composed guard.
+- Declines a composed Boolean guard followed by an independent read of the same nullable connection, including chains grouped with the same connective (ERR-12, `LIFT_GUARD`, #4317). A temporal `if` supplies separate branches.
+- Left: that composed guard (#4317).
 
 hgraph: partial
 
@@ -183,6 +185,7 @@ analyser: partial
 - A tuple that settles in an instance checks the same constant index and bounds, and so does a known tuple's index whose category awaited selection (FN-3, GEN-7). A nullable or result index is checked as the payload it reads (ERR-12, ERR-15). A checked position is recorded as its integer value.
 - A graph member read with a deferred base retains its member name until selection can check the field or property and its implicit reads (GEN-7, ERR-12, ERR-15).
 - An element of a `str` is a `str`, of a `bytes` an `i64`, and of a window in a graph its V; the index is an `i64`, and of a connection each is one, whose index may be one too. The constant reader reads an element of a `str` whose text it knows (#2935). Tests: `element_reads`.
+- A date or clock property of a connection, `trade.month`, lifts and selects no child (TYPE-2, #2499). Tests: `date_parts`.
 - A generic graph rechecks a known nullable or `result` base once its category settles. An ordinary value can be read, and an unguarded connection is refused (GEN-7, GEN-19e, #3194). Tested in `element_reads`.
 - An index whose base has a known type outside lists, tuples, dictionaries, `str`, `bytes` and windows reports `type.mismatch`, including when that base settles in a graph instance or through concrete generic instantiations (direct, forwarded, or wrapped in `T?`, `atomic<T>`, or `result<T, E>`) (GEN-7). A set has no indexed place to assign (EXPR-3).
 - A member or an element of a nullable's payload is read where a null test proves it present (ERR-12), and a result's payload through its tag (ERR-3)
@@ -240,7 +243,7 @@ analyser: done
 
 - Parentheses group, a tuple has a comma, and `()` is the empty tuple of type `tuple<>`. A call `f(())` supplies one empty tuple and `f()` none. A value function returning `()` produces one tuple value; a no-result function still produces none. Passing `()` to a `tuple<...Ts>` parameter binds `Ts` to the empty pack. A tuple's index is a constant within its length; the empty tuple has none, and its diagnostic says so. Only a written cardinality proves a nonzero lower bound before indexing a tuple pack's position (GEN-10).
 
-- A `_` stands in a trace of a test: in a sequence that is none it is `trace.placeholder`
+- A `_` stands in a trace of a test. In an ordinary sequence it is `trace.placeholder` at the entry, including a sequence expected to be `any` or used as an ordinary operator operand.
 
 - A connection of `signal` or `signal?` as an entry of a tuple of which no type is expected, `(tick, bid)`, rejects at that entry with `signal.position` (TYPE-12); where a `tuple<...>` is expected it is `type.mismatch` (EXPR-5). From hgl_spec#359, ahead of the pin. An instance that binds an entry's type parameter to `signal` rejects at the call that makes it (GEN-7, I11).
 
@@ -450,7 +453,7 @@ lowering: partial
 - The left operand of a graph compound assignment reads its leaf from the parents saved before the right operand runs (`hgl_lower::wire::children`).
 - One of an ordinary value marks the operand its candidate reads last (`code::Argument::last`, #3713).
 - A whole atomic output uses the publication action with the compound call's target argument read last (TYPE-9, TIME-7).
-- Left: writes through list or dictionary indices and atomic fields.
+- Left in graph wiring: writes through list or dictionary indices and atomic fields.
 
 hgraph: partial
 
@@ -460,7 +463,9 @@ hgraph: partial
 - A guarded compound update of a whole atomic output publishes the new payload (TYPE-9, TIME-7).
 - One of an ordinary value evaluates its place's indices, then its right
   operand, and then reads the place, a `str` append included (`emit/calls.rs`).
-- Left: writes through list or dictionary indices and atomic fields.
+- A nullable receiver in that place is checked at lookup (GEN-20g).
+  Tests include `examples.assignment_through` and `demo.nullable_places`.
+- Left in graph wiring: writes through list or dictionary indices and atomic fields.
 
 ## EXPR-19
 

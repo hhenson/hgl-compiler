@@ -194,8 +194,8 @@ class DroppedWakeReport {
 /// CAP-4 has a wake pending until it is delivered: `is_scheduled` is "True
 /// while a wake is pending". hgraph's scheduler has it so: in the
 /// evaluation a wake brings about, that wake is due and no longer pending,
-/// so `is_scheduled`, `next_scheduled_time` and `un_schedule` with no tag
-/// see only the wakes to come, and `is_scheduled_now` stays true for the
+/// so the pending queries and bare cancellation see only the wakes to
+/// come, and `is_scheduled_now` stays true for the
 /// rest of that evaluation after `un_schedule` or `reset` in it (TIME-9).
 ///
 /// hgraph withdraws a wake cancelled (`un_schedule`, `reset`) or replaced
@@ -205,6 +205,7 @@ class DroppedWakeReport {
 /// alarm wakes the handlers ...").
 class Scheduler {
   public:
+    /// The node in `drop_log` must own `view` when using bare cancellation.
     Scheduler(hgraph::NodeScheduler view, Hook hook, DroppedWakeLog drop_log = {});
 
     /// `scheduler.next_scheduled_time` (CAP-4): the time of the earliest
@@ -224,6 +225,10 @@ class Scheduler {
     [[nodiscard]] const hgraph::NodeScheduler& view() const noexcept { return view_; }
     /// The hook it is used in.
     [[nodiscard]] Hook hook() const noexcept { return hook_; }
+
+    /// Cancel the earliest pending untagged wake (CAP-4, CAP-8).
+    /// The borrowed node in the wake log provides the SDK's pending events.
+    void cancel_untagged() const;
 
     /// Record a stale dated request unless it is to be handled by the wall clock.
     [[nodiscard]] bool record_drop(datetime at, bool on_wall_clock) const;
@@ -269,8 +274,8 @@ void schedule_Scheduler_datetime_str__bool(const Scheduler& capability, datetime
                                            bool on_wall_clock = false);
 
 /// `un_schedule(scheduler: Scheduler, tag: str? = null)` (CAP-4): "cancel a
-/// pending wake": with no tag the earliest, with one the wake asked for
-/// under it, where there is one.
+/// pending wake": with no tag the earliest untagged wake, with one the wake
+/// asked for under it, where there is one. The empty string is a named tag.
 void fn_un_schedule(const Scheduler& scheduler, const std::optional<str>& tag = std::nullopt);
 
 /// `reset(scheduler: Scheduler)` (CAP-4): cancels every pending wake.

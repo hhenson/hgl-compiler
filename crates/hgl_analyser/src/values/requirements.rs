@@ -916,6 +916,18 @@ impl<'a> Typer<'a> {
         type_packs: &[hir::TypePackArgument],
         laws: &[LawAnswer],
     ) -> bool {
+        self.check_pack_requirements(at, callee, (generics, type_packs), laws, |_, report| report)
+    }
+
+    /// Check a pack requirement with the call site's reporter for a false condition.
+    pub(super) fn check_pack_requirements(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        laws: &[LawAnswer],
+        rejected: impl FnOnce(&mut Self, Diagnostic) -> Diagnostic,
+    ) -> bool {
         if type_packs
             .iter()
             .any(|pack| pack.forwarded_from.is_some() && !pack.holds_its_source())
@@ -969,7 +981,7 @@ impl<'a> Typer<'a> {
                 self.leave_provisional(provisional, &condition, at);
                 return true;
             }
-            Some(false) => unmet(program, callee, at, &condition),
+            Some(false) => rejected(self, unmet(program, callee, at, &condition)),
             None if passes_on(generics, &own)
                 || reflects(generics, &own)
                 || packs_pass_on(type_packs, &own) =>
@@ -991,36 +1003,20 @@ impl<'a> Typer<'a> {
                 untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN)
             }
             None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
-            None => untold_with_reason(
-                program,
-                callee,
-                at,
-                &condition,
-                "this compiler cannot judge the condition for these type packs",
-            ),
+            None => self
+                .unresolved_reflected_result(at, callee, generics)
+                .unwrap_or_else(|| {
+                    untold_with_reason(
+                        program,
+                        callee,
+                        at,
+                        &condition,
+                        "this compiler cannot judge the condition for these type packs",
+                    )
+                }),
         };
         self.reject(report, callee, generics, type_packs);
         true
-    }
-
-    /// Reports `report`, which rejects the call or application of
-    /// `callee` given `generics` and `type_packs` (GEN-3), and records the
-    /// rejection: the instance walks leave the call out by this decision,
-    /// made with every fact the call gave, its static functions' laws
-    /// among them (GEN-18), and do not judge it again (ERR-9).
-    fn reject(
-        &mut self,
-        report: Diagnostic,
-        callee: (usize, usize),
-        generics: &[Argument],
-        type_packs: &[hir::TypePackArgument],
-    ) {
-        self.record_rejected(report.primary, callee, generics, type_packs);
-        if report.code == Code::Catalogued(codes::REQUIRES_UNMET) {
-            self.report_branch_admission(report);
-        } else {
-            self.results.diagnostics.emit(report);
-        }
     }
 
     /// GEN-10, ERR-9: an existential known to be false rejects the call
@@ -1664,148 +1660,6 @@ impl<'a> Typer<'a> {
                 })
                 .collect(),
         )
-    }
-
-    /// Positive equality and membership constrain a GEN-17 member's
-    /// type. An `each` over the same pack's keys or types constrains every
-    /// member (GEN-10).
-    fn stated_pack_members(&self) -> Vec<StatedPackMember> {
-        if !self
-            .env
-            .signature
-            .generics
-            .iter()
-            .any(|slot| matches!(slot.kind, GenericKind::Pack { .. }))
-        {
-            return Vec::new();
-        }
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
-            return Vec::new();
-        };
-        let mut terms = Vec::new();
-        conjoined_terms(
-            &condition,
-            &|kind| kind.relation() || kind.quantifier() == Some(CollectionMode::All),
-            &mut terms,
-        );
-        let mut members = Vec::new();
-        for term in terms {
-            if term.relation() {
-                members.extend(self.stated_member_bound(&term));
-                continue;
-            }
-            // An existential `any` never proves an arbitrary member's type.
-            let Some(bound) = term.quantifier_name() else {
-                continue;
-            };
-            let (Some((view, name)), Some(body)) = (
-                term.iteration_domain().and_then(pack_view),
-                term.iteration_body(),
-            ) else {
-                continue;
-            };
-            let of_types = view.bare_name() == Some("types");
-            if self.binding(&view).is_some() {
-                continue;
-            }
-            let Some(Binding::Local { at, .. }) = self.binding(&name) else {
-                continue;
-            };
-            let Some(pack) = self
-                .env
-                .signature
-                .generics
-                .iter()
-                .find(|generic| generic.at == *at)
-            else {
-                continue;
-            };
-            let bound = Location::new(self.env.file, bound.span);
-            let mut relations = Vec::new();
-            conjoined_relations(&body, &mut relations);
-            for relation in relations {
-                // GEN-10: the name bound over `types(Ts)` is each member's type.
-                if of_types {
-                    let types = self.stated_element_bound(&relation, bound);
-                    members.extend(types.map(|types| StatedPackMember {
-                        pack: pack.at,
-                        key: StatedPackKey::Every(bound),
-                        types,
-                    }));
-                    continue;
-                }
-                let Some(mut member) = self.stated_member_bound(&relation) else {
-                    continue;
-                };
-                if member.pack == pack.at
-                    && matches!(member.key, StatedPackKey::One(ref key) if matches!(key.value, ConstantValue::Parameter { at, .. } if at == bound))
-                {
-                    member.key = StatedPackKey::Every(bound);
-                    members.push(member);
-                }
-            }
-        }
-        members
-    }
-
-    /// The member and type bound stated in one GEN-3 relation.
-    fn stated_member_bound(&self, relation: &SourceUse) -> Option<StatedPackMember> {
-        if relation.predicate() == Some(Predicate::Membership) {
-            return self.stated_member_membership(relation);
-        }
-        if relation.predicate() != Some(Predicate::Equal) {
-            return None;
-        }
-        let (left, right) = relation.predicate_pair()?;
-        let left = self.env.written_of(left.owner, left.used)?;
-        let right = self.env.written_of(right.owner, right.used)?;
-        // A relation to another member does not read either member's type.
-        let readable = |given| {
-            whole(given) && !given.any_part(&|ty| matches!(ty, Type::PackMember { .. }), &|_| false)
-        };
-        let (pack, key, given) = match (left, right) {
-            (Type::PackMember { pack, key, .. }, given) if readable(given) => (pack, key, given),
-            (given, Type::PackMember { pack, key, .. }) if readable(given) => (pack, key, given),
-            _ => return None,
-        };
-        Some(StatedPackMember {
-            pack: *pack,
-            key: StatedPackKey::One(key.clone()),
-            types: StatedMemberTypes::Equal(given.clone()),
-        })
-    }
-
-    /// The types one GEN-3 relation states for the name that a quantifier
-    /// over `types(Ts)` binds at `bound`: `T == i64`, `T in {i64, str}`.
-    fn stated_element_bound(
-        &self,
-        relation: &SourceUse,
-        bound: Location,
-    ) -> Option<StatedMemberTypes> {
-        let (left, right) = relation.predicate_pair()?;
-        let written = |node: &SourceUse| self.env.written_of(node.owner, node.used);
-        let element = |node: &SourceUse| matches!(written(node), Some(Type::Parameter { at, .. }) if *at == bound);
-        // A type that names a member, of this pack or another, reads neither.
-        let readable = |node: &SourceUse| {
-            written(node)
-                .filter(|ty| whole(ty) && !mentions(ty, &[bound]))
-                .filter(|ty| {
-                    !ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
-                })
-                .cloned()
-        };
-        match relation.predicate()? {
-            Predicate::Equal if element(&left) => readable(&right).map(StatedMemberTypes::Equal),
-            Predicate::Equal if element(&right) => readable(&left).map(StatedMemberTypes::Equal),
-            Predicate::Membership if element(&left) && right.constraint_set() => {
-                let types: Vec<_> = right
-                    .parts()
-                    .map(|ty| readable(&ty))
-                    .collect::<Option<_>>()?;
-                (!types.is_empty()).then_some(StatedMemberTypes::Alternatives(types))
-            }
-            _ => None,
-        }
     }
 
     /// Ordinary parameters that supply a reflected member's stated type
@@ -4669,24 +4523,12 @@ pub(super) fn given_law_unmet(
     if !given || item.requirement(program).is_none() {
         return None;
     }
-    let empty = Signature {
-        generics: Vec::new(),
-        parameters: Vec::new(),
-        result: None,
-        reference: false,
-    };
-    let (written, applications) = super::tables(unit);
-    let selecting = RefCell::new(Vec::new());
-    let found = super::Tables {
-        annotations: &written,
-        applications: &applications,
-        selecting: &selecting,
-    };
-    let env =
-        super::Env::new(program, unit, item, &empty, found).with_test_candidates(test_candidates);
+    let readers = super::tables::BareReaders::new(program, unit);
     // What the reading itself reports has been told where `f` was given.
     let mut unread = Diagnostics::new();
-    let mut typer = Typer::from_env(env, found.selecting, &mut unread);
+    let scope =
+        test_candidates.or_else(|| crate::TestCandidateScope::of(program, unit, item.test_only));
+    let mut typer = readers.scoped_reader(item, scope, &mut unread);
     let laws = typer.function_laws(target, arguments);
     if laws.is_empty() {
         return None;
@@ -5194,7 +5036,9 @@ fn holds_subtree(
                     typed_alike(&written(other)?, &ty, of)
                 })
             };
-            if let Some(held) = scope.and_then(|scope| identity::one_type(node, scope, keys)) {
+            if let Some(held) = scope.and_then(|scope| {
+                identity::one_type(node, |operand| (scope.symbolic)(operand, keys))
+            }) {
                 return Some(held);
             }
             // GEN-3e: a struct, or one that inherits from it. A type of the
