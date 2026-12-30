@@ -2,7 +2,7 @@
 //! In particular the SDK supervisor must get TERM to stop its own workers.
 
 use std::io::{self, Write};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus};
 use std::sync::Mutex;
 use std::thread::sleep;
@@ -118,6 +118,36 @@ pub(super) fn spawn_sdk(command: &mut Command) -> std::io::Result<Child> {
 /// Supervise a command whose workers share its process group.
 pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
     start(command, Escalation::Launcher)
+}
+
+/// Wait within the change-test budget, then kill and reap the test's group.
+pub(crate) fn wait_until(child: Child, deadline: Instant) -> Result<Option<ExitStatus>> {
+    let group = Pid::from_child(&child);
+    loop {
+        let ended = rustix::io::retry_on_intr(|| {
+            waitid(
+                WaitId::Pid(group),
+                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG,
+            )
+        })?;
+        if ended.is_some() || stopped() {
+            return wait(child).map(Some);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let killed = group_operation(
+                group,
+                "KILL",
+                kill_process_group(group, Signal::KILL),
+                &mut io::stderr(),
+            )?;
+            let status = wait(child)?;
+            // Killing descendants or signaling an already exited leader
+            // does not turn the leader's ordinary exit into a timeout.
+            return Ok((!killed || status.signal() != Some(9)).then_some(status));
+        }
+        sleep(remaining.min(Duration::from_millis(5)));
+    }
 }
 
 /// Register a new group without a window in which a stop could miss it.
