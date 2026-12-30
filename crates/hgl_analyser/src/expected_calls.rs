@@ -40,7 +40,6 @@ use crate::hir::{
     Answer, Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value,
     needs_pack_inputs,
 };
-use crate::instance::used_function_parameters;
 use crate::instance_set::{
     Instance, InstanceInputs, InstanceKey, InstanceState, bounded_instance_key,
     called_or_referenced, walk_body_calls, walk_nested_calls, whole_generics,
@@ -53,7 +52,7 @@ use crate::program::{DeclarationKind, LocalKind, Program, Role};
 use crate::types::{Detail, Parameter, Type};
 use crate::values::{
     BranchTables, CallPackInputs, InstanceRequests, MakingCall, emit_labeled_instance_report,
-    omitted_fields,
+    omitted_fields, used_function_parameters,
 };
 
 /// A declaration: its module and its place there.

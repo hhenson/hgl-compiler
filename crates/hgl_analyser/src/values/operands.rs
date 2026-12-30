@@ -257,7 +257,7 @@ pub(super) fn conjoined_terms(
 #[ext(SourceOperands)]
 impl SourceUse {
     /// CTRL-5: all statements in a discarded block, including its tail.
-    pub(super) fn statements(&self) -> impl Iterator<Item = SourceUse> {
+    pub(crate) fn statements(&self) -> impl Iterator<Item = SourceUse> {
         let steps = match self.term() {
             Term::Region { steps, tail } => Some(steps.iter().chain(tail.iter())),
             _ => None,
@@ -266,7 +266,7 @@ impl SourceUse {
     }
 
     /// TIME-8: a capability declaration.
-    pub(super) fn injection(&self) -> bool {
+    pub(crate) fn injection(&self) -> bool {
         matches!(
             self.term(),
             Term::Apply {

@@ -1394,6 +1394,8 @@ pub(super) fn enum_argument_error(name: &str, ty: &Type, at: Location) -> Diagno
     )
 }
 
+/// The expression that reads a constant supplied to a generic value parameter.
+#[ext(ConstantExpressions)]
 impl Program {
     /// A constant a generic value parameter is given, `value` of type
     /// `ty`, as the expression that reads it, written at `at`: `None`

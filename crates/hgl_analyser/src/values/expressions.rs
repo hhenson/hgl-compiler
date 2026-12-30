@@ -34,6 +34,7 @@ use crate::body::{
 };
 use hgl_diagnostics::{Category, Location};
 
+use super::constants::ConstantExpressions;
 use super::control::{Outcome, ValueUse};
 use super::fit::{
     accepts_float, field_value_type, fitted_input_pattern, hook_payload_type, is_atomic_field,

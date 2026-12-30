@@ -21,7 +21,9 @@ use super::operators::{OperatorRead, ReplayedCall};
 use super::places::owner_shape;
 use crate::body::terms::CoreName;
 use crate::declared::{agree, same_type, substitute_within};
-use crate::hir::{self, Callee, DeferredOperator, Expr, ExprKind, Form, Local, Stmt, ValueCategory};
+use crate::hir::{
+    self, Callee, DeferredOperator, Expr, ExprKind, Form, Local, Stmt, ValueCategory,
+};
 use crate::program::LocalKind;
 use crate::types::{Argument, CallArguments, Constant, ConstantValue, Signature, Type};
 use crate::{codes, error};
