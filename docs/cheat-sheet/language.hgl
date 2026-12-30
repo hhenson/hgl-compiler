@@ -20,6 +20,13 @@ fn instrument_label(what: atomic<Instrument>) -> str => label(what)
 test labels {
     assert eval instrument_label([Share(id: "a"), Option(id: "b")]) == ["a", "b"]
 }
+# GEN-39g. A call on a part of the value.
+dispatch depth(what: atomic<Instrument>) -> i64 => 0
+impl fn depth(what: atomic<Option>) -> i64 => depth(not_null(what.on)) + 1
+fn option_depth(what: atomic<Instrument>) -> i64 => depth(what)
+test depths {
+    assert eval option_depth([Option(id: "b", on: Share(id: "a"))]) == [1]
+}
 test uncovered {
     struct Bond : Instrument {}
     # expect-error(operator, "impl.missing")

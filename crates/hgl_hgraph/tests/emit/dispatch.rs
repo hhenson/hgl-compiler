@@ -49,27 +49,84 @@ fn switch_by_implementation_and_plain_call() {
     assert_eq!(state.matches("::hgraph::SwitchBranchGraph{").count(), 6);
 }
 
-/// GEN-39g.4: a call on a part needs the bounded layout table (#3849).
+/// GEN-39g.4, 6: the call that leads into a round opens the table, with the
+/// bound of lowering, and each call on it takes that table. TYPE-3: a struct
+/// with an atomic optional is held whole as the leaf of its parent.
 #[test]
-fn a_round_is_still_refused() {
-    let source = r#"module m
+fn the_calls_of_a_round_share_its_layouts() {
+    let source =
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/atomic/demo.dispatch_parts.hgl");
+    let emitted = emit_with(
+        &[("demo.dispatch_parts.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for test in [
+        "parts",
+        "a_concrete_part",
+        "a_concrete_argument_leads_in",
+        "basket",
+        "state_inside",
+        "separate_connections",
+        "a_value_changed_on_the_way",
+    ] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
+    let code = emitted.module_cpp("demo-dispatch_parts");
+    let into = format!("::hglrt::Round::into({});", hgl_lower::wire::LAYOUTS);
+    assert!(code.contains(&into), "{code}");
+    assert!(code.contains("::hglrt::Round::on();"), "{code}");
+    // GEN-39e.5: a concrete argument leads in and chooses nothing.
+    assert!(
+        code.contains("::hglrt::constant<::hgraph::Int>(wiring_, ::hgraph::Int{0});"),
+        "{code}"
+    );
+    // EXPR-9: a layout reads the parts of a struct through one source.
+    assert!(code.contains("::hglrt::designated(wiring_, "), "{code}");
+    assert!(code.contains("::hglrt::whole_input<"), "{code}");
+}
+
+/// GEN-39g: what a layout cannot take or give yet is reported at the call, and
+/// a call of the same dispatch on no round is written (#4513).
+#[test]
+fn a_round_reports_what_its_layouts_do_not_take() {
+    let types = r#"module m
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
-dispatch worth(what: atomic<Instrument>, spot: f64) -> f64 => spot
-fn book(what: atomic<Instrument>, spot: f64) -> f64 => worth(what, spot)
-test simple {
-    assert eval book(what: [Share(id: "a")], spot: [5.0]) == [5.0]
-}
-test parts {
-    struct Lent : Instrument { on: atomic<Instrument?> = null }
-    impl fn worth(what: atomic<Lent>, spot: f64) -> f64 => worth(not_null(what.on), spot)
-    assert eval book(what: [Lent(id: "b", on: Share(id: "a"))], spot: [5.0]) == [5.0]
-}
 "#;
-    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
-    assert_eq!(emitted.blocked("simple"), None);
-    let reason = emitted.blocked("parts").expect("a round needs a layout");
-    assert!(reason.contains("a dispatch on a round"), "{reason}");
+    let part = "    struct Lent : Instrument { on: atomic<Instrument?> = null }\n";
+    let cases = [
+        (
+            r#"dispatch seen(what: atomic<Instrument>, go: signal) -> bool => valid_go(go)
+fn valid_go(go: signal) -> bool { when modified(go) { return true } }
+fn book(what: atomic<Instrument>, go: bool) -> bool => seen(what, go)
+"#,
+            "impl fn seen(what: atomic<Lent>, go: signal) -> bool => seen(not_null(what.on), go)",
+            "go: [true]",
+            "[true]",
+            "a `signal` across a dispatch on a round",
+        ),
+        (
+            r#"dispatch kept{const tag: any}(what: atomic<Instrument>, spot: f64) -> f64 => spot
+fn book(what: atomic<Instrument>, spot: f64) -> f64 => kept{tag: 1}(what, spot)
+"#,
+            "impl fn kept{const tag: any}(what: atomic<Lent>, spot: f64) -> f64 => kept{tag: tag}(not_null(what.on), spot)",
+            "spot: [5.0]",
+            "[5.0]",
+            "a `any` across a dispatch on a round",
+        ),
+    ];
+    for (declared, candidate, input, output, expected) in cases {
+        let source = format!(
+            "{types}{declared}test simple {{ assert eval book(what: [Share(id: \"a\")], {input}) == {output} }}\n\
+             test parts {{\n{part}    {candidate}\n    \
+             assert eval book(what: [Lent(id: \"b\", on: Share(id: \"a\"))], {input}) == {output}\n}}\n"
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.blocked("simple"), None, "{:?}", emitted.reported);
+        let reason = emitted.blocked("parts").expect("a refusal");
+        assert!(reason.contains(expected), "{reason}");
+    }
 }
 
 /// GEN-39e.6–7: equal calls have distinct switches. The extra struct

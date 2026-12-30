@@ -34,7 +34,8 @@ catalogue! {
     MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
     REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
-    DISPATCH_ROUND = "a dispatch on a round", Some("GEN-39"), Some(3849);
+    DISPATCH_ROUND_SERVICE = "a service reached from a dispatch on a round", Some("GEN-39"), Some(4513);
+    DISPATCH_ROUND_TYPE = "a `{}` across a dispatch on a round", Some("GEN-39"), Some(4513);
     DISPATCH_UNUSED = "a dispatch outside a running program", Some("GEN-39"), None;
     DISPATCH_EMPTY = "a dispatch with no reachable implementation", Some("GEN-39"), None;
     MESH_ASK = "a mesh ask", Some("MESH-1"), None;
