@@ -331,17 +331,24 @@ impl Step<'_, '_, '_> {
             "SVC-11",
         )
         .with_related(self.run.at, "the run");
-        report.with_note(match unmade.why {
+        let note = match unmade.why {
             WhyUnmade::Argument => {
                 "an argument it is made for is a constant that the compiler does not work out: \
                  write the value as a literal, or as a constant whose value is one"
             }
-            WhyUnmade::Limits => "a function it is given makes it larger than the target writes",
+            WhyUnmade::Limits(hgl_analyser::CallableLimit::Total) => {
+                return report.with_note(format!(
+                    "specializing this call would take the total above {} copied nodes",
+                    self.shared.bodies.made.callable_limits().total
+                ));
+            }
+            WhyUnmade::Limits(_) => "a function it is given makes it larger than the target writes",
             WhyUnmade::Followed => "it is past the instances that the compiler follows",
             WhyUnmade::Implementation => {
                 "an implementation of this call has no instance in this program"
             }
-        })
+        };
+        report.with_note(note)
     }
 
     /// The report of the graph at `graph`, which has no body, where its

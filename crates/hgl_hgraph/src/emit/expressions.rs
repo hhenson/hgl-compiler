@@ -171,6 +171,9 @@ impl Emitter<'_> {
                 written.unwrap_or_else(|| self.missing_reason(at, &reasons::VALUE_EXPRESSION))
             }
             K::Convert(of) if value.ty == Type::Scalar(Scalar::Any) => {
+                if !self.check_boxed_equality(&of.ty, of.at) {
+                    return "0".to_string();
+                }
                 // GEN-8, TYPE-8: a specialized null has the parameter's
                 // nullable type. Template deduction cannot recover it
                 // from std::nullopt alone.
@@ -386,7 +389,7 @@ impl Emitter<'_> {
             // EXPR-18: use the target bound after evaluating the right
             // operand. Looking up a list element can fail (EXPR-7).
             scope.read = true;
-            if reads_an_element(place) {
+            if reads_an_element(place) || place.has_nullable_receiver() {
                 scope.acted = true;
             }
             return written.clone();
@@ -724,8 +727,11 @@ impl Emitter<'_> {
         if let Flow::Returning(outside) = flow {
             return self.hoisted(scope, value, outside, expected);
         }
+        // CTRL-10: "With no `else` its value is a `T?`, null where the
+        // condition does not hold", at any depth: a path that gives no value
+        // reaches the end of the lambda.
         let complete = value.complete();
-        if !complete && expected == &value.ty {
+        if !complete && !matches!(expected, Type::Nullable(_)) {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_STATEMENTS);
         };
         let Some(ty) = self.written_type(expected, value.at) else {
@@ -848,6 +854,18 @@ impl Emitter<'_> {
             _ => {
                 let place = self.source_location(at);
                 format!("::{library}::require_non_null<{ty}>({value}, {place})")
+            }
+        }
+    }
+
+    /// GEN-20g, ERR-12: check the receiver at lookup and keep its payload writable.
+    pub(super) fn nullable_place(&mut self, raise: Raise, place: &str, at: Location) -> String {
+        let library = runtime::NAMESPACE;
+        match raise {
+            Raise::Return => format!("::{library}::propagate_non_null_place({place})"),
+            _ => {
+                let at = self.source_location(at);
+                format!("::{library}::non_null_place({place}, {at})")
             }
         }
     }
@@ -1002,7 +1020,7 @@ impl Emitter<'_> {
             );
             return false;
         }
-        true
+        !(boxed(expected) || optional) || is_null || self.check_boxed_equality(value_ty, at)
     }
 
     /// `left == right` or `left != right` where at least one operand is
@@ -1027,6 +1045,8 @@ impl Emitter<'_> {
         // unsupported operand refuses cleanly without a duplicate diagnostic.
         if self.written_type(&left.ty, left.at).is_none()
             || self.written_type(&right.ty, right.at).is_none()
+            || !self.check_boxed_equality(&left.ty, left.at)
+            || !self.check_boxed_equality(&right.ty, right.at)
         {
             return Some("0".to_string());
         }

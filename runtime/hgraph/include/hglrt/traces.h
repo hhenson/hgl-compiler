@@ -1303,6 +1303,20 @@ Recorded<D> replay_items(const Recording<T, D>& trace, datetime start) {
     return trace.entries;
 }
 
+/// TYPE-14, TYPE-16: replay a recording at a nullable input, widening each
+/// delta and leaving its timestamp in place. Missing cycles have no entry.
+template <class TargetDelta, class T, class D>
+Recorded<TargetDelta> replay_items_as(const Recording<T, D>& trace, datetime start) {
+    if (!trace.entries.empty() && std::get<0>(trace.entries.front()) < start) {
+        detail::before_start();
+    }
+    Recorded<TargetDelta> items;
+    for (const auto& [at, delta] : trace.entries) {
+        items.emplace_back(at, TargetDelta{delta});
+    }
+    return items;
+}
+
 /// What a `const fn` is given for a trace (TST-16): "for a result type T a
 /// `list<tuple<datetime, delta<T>>>`, one tuple for each publication, in
 /// time order". An eval's trace gives what its run recorded. A trace

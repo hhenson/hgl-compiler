@@ -1190,6 +1190,22 @@ pub struct Request<'a> {
 impl Request<'_> {
     /// The request's key.
     pub fn key(&self, program: &Program) -> InstanceKey {
+        self.key_with_functions(
+            program,
+            self.inputs
+                .functions
+                .iter()
+                .map(|(slot, target)| (*slot, target)),
+        )
+    }
+
+    /// Key a request with borrowed callable arguments in place of
+    /// `inputs.functions`, before the pass decides whether to copy them (FN-17).
+    pub fn key_with_functions<'a>(
+        &self,
+        program: &Program,
+        targets: impl Iterator<Item = (usize, &'a Callee)>,
+    ) -> InstanceKey {
         let (module, declaration) = self.declaration;
         let signature = match program
             .modules
@@ -1217,11 +1233,8 @@ impl Request<'_> {
             .filter(|pack| !pack_generic(pack.parameter))
             .map(|pack| (pack.parameter, PackArg::of(program, pack)))
             .collect();
-        let mut functions: Vec<_> = self
-            .inputs
-            .functions
-            .iter()
-            .map(|(slot, target)| (*slot, FunctionKey::of(program, target)))
+        let mut functions: Vec<_> = targets
+            .map(|(slot, target)| (slot, FunctionKey::of(program, target)))
             .collect();
         functions.sort_by_key(|(slot, _)| *slot);
         let pack_entries = self.inputs.pack_inputs.map(|entries| {

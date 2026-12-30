@@ -18,6 +18,7 @@
 #include <hglrt/scalar.h>
 #include <hglrt/values.h>
 
+#include <chrono>
 #include <cstdint>
 #include <source_location>
 #include <string_view>
@@ -204,6 +205,91 @@ zoned_datetime add__zoned_datetime_duration(const zoned_datetime& lhs, duration 
 /// instant `rhs` before, in the same zone.
 zoned_datetime sub__zoned_datetime_duration(const zoned_datetime& lhs, duration rhs,
                                             std::source_location where = std::source_location::current());
+
+// ---- Date and clock properties (TYPE-2, IDX-8) ----------------------------
+//
+// `trade.year` is `year_of(trade)`, and so on for the seven properties. A
+// `datetime` is read in UTC, and a `zoned_datetime` on its own zone's clock at
+// the instant, by the offset it holds: neither asks a zone provider. Any other
+// value is read as it is written.
+
+namespace detail {
+/// The calendar date that a value's `year`, `month` and `day` are of.
+inline date calendar_of(date value) {
+    return value;
+}
+inline date calendar_of(datetime value) {
+    return date{std::chrono::floor<std::chrono::days>(value)};
+}
+inline date calendar_of(const civil_datetime& value) {
+    return value.date();
+}
+inline date calendar_of(const zoned_datetime& value) {
+    return value.civil().date();
+}
+
+/// The time of day that a value's clock properties are of, in microseconds
+/// from midnight.
+inline i64 clock_of(time value) {
+    return value.microseconds;
+}
+inline i64 clock_of(const zoned_time& value) {
+    return value.time().microseconds;
+}
+inline i64 clock_of(datetime value) {
+    // `floor` goes to the midnight before, for an instant before 1970 too.
+    return duration{value - std::chrono::floor<std::chrono::days>(value)}.count();
+}
+inline i64 clock_of(const civil_datetime& value) {
+    return value.time().microseconds;
+}
+inline i64 clock_of(const zoned_datetime& value) {
+    return value.civil().time().microseconds;
+}
+} // namespace detail
+
+/// `value.year`: the Gregorian year, 1 to 9999.
+template <class T>
+i64 year_of(const T& value) {
+    return static_cast<int>(detail::calendar_of(value).year());
+}
+
+/// `value.month`: 1 for January to 12.
+template <class T>
+i64 month_of(const T& value) {
+    return static_cast<unsigned>(detail::calendar_of(value).month());
+}
+
+/// `value.day`: the day of the month, from 1.
+template <class T>
+i64 day_of(const T& value) {
+    return static_cast<unsigned>(detail::calendar_of(value).day());
+}
+
+/// `value.hour`: the hour of the day, 0 to 23.
+template <class T>
+i64 hour_of(const T& value) {
+    return detail::clock_of(value) / 3'600'000'000;
+}
+
+/// `value.minute`: the minute of the hour, 0 to 59.
+template <class T>
+i64 minute_of(const T& value) {
+    return detail::clock_of(value) / 60'000'000 % 60;
+}
+
+/// `value.second`: the second of the minute, 0 to 59.
+template <class T>
+i64 second_of(const T& value) {
+    return detail::clock_of(value) / 1'000'000 % 60;
+}
+
+/// `value.microsecond`: the microseconds since the start of the second, 0 to
+/// 999,999.
+template <class T>
+i64 microsecond_of(const T& value) {
+    return detail::clock_of(value) % 1'000'000;
+}
 
 // ---- Zones (LEX-12) ---------------------------------------------------------
 //

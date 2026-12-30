@@ -926,8 +926,8 @@ impl Clone for CountedPrice {
     }
 }
 
-// CTRL-13. No snapshot on silence or whole replacement. The first
-// in-place edit copies the old entries once, even with several writes.
+// CTRL-13. Silence, absent removal and whole replacement need no snapshot.
+// The first in-place edit copies the old entries once, even with several writes.
 #[test]
 fn dictionary_retention_starts_at_the_first_edit() {
     type Book = crate::Dict<i64, CountedPrice>;
@@ -940,9 +940,10 @@ fn dictionary_retention_starts_at_the_first_edit() {
                 }
             }
             2 => crate::common::members::say("silent".into()),
-            3 => {
+            3 => out.remove(N),
+            4 => {
                 let mut place = crate::memory::Stamped::never(Book::default());
-                crate::views::Evaluation::new(&mut place, 3).set(0, CountedPrice(9));
+                crate::views::Evaluation::new(&mut place, 4).set(0, CountedPrice(9));
                 out.write(std::mem::take(place.inside_mut()));
             }
             _ => {
@@ -963,7 +964,7 @@ fn dictionary_retention_starts_at_the_first_edit() {
     );
     host.wire(
         |w, _| {
-            let step = w.replay(vec![(0, 1_i64), (1, 2), (2, 3), (3, 4)]);
+            let step = w.replay(vec![(0, 1_i64), (1, 2), (2, 3), (3, 4), (4, 5)]);
             w.node::<Box<Edit<Book>>>(Box::new(edit), (step,))
         },
         |_| Book::default(),
@@ -973,9 +974,11 @@ fn dictionary_retention_starts_at_the_first_edit() {
     said();
     assert_eq!(host.cycle(2).unwrap().retained, 0);
     assert_eq!(said(), ["silent"]);
-    assert_eq!(host.cycle(3).unwrap().retained, 1);
+    assert_eq!(host.cycle(3).unwrap().retained, 0);
     assert!(said().is_empty());
     assert_eq!(host.cycle(4).unwrap().retained, 1);
+    assert!(said().is_empty());
+    assert_eq!(host.cycle(5).unwrap().retained, 1);
     assert_eq!(said(), ["clone"]);
     host.end().unwrap();
 }
