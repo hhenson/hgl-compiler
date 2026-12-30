@@ -510,7 +510,7 @@ analyser: partial
 - An omission-optional window parameter or field selects the list candidate
   of `len` in composition (TYPE-14, FN-12, GEN-5, #3257).
 - A written call gives `rolling_window.size_kind` at either extent or `list.size` at a list size (UNIT-13). The other extent still gets its bounds check. Pack-key predicates can select either extent's constant value (GEN-17).
-- Left: Sizes naming call-computed constants stay unevaluated (#240). A live connection of the agreed kind is accepted and remains nonconstant.
+- Left: A size stays unevaluated when the reader cannot follow its named constant's call (#240). A live connection of the agreed kind is accepted and remains nonconstant.
 
 lowering: partial
 
