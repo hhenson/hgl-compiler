@@ -187,6 +187,7 @@ fn retain_float_entries(
                 ExprKind::Tuple(_)
                 | ExprKind::Sequence(_)
                 | ExprKind::Pairs(_)
+                | ExprKind::Tagged { .. }
                 | ExprKind::Construct {
                     infer_types: true, ..
                 } => {
@@ -204,6 +205,33 @@ fn retain_float_entries(
     }
     if aggregates.is_empty() {
         return literal;
+    }
+    if matches!(aggregates[0].kind, ExprKind::Tagged { .. }) {
+        // ERR-2: successes and failures have separate payload places.
+        let mut successes = Vec::new();
+        let mut failures = Vec::new();
+        for entry in aggregates {
+            match &entry.kind {
+                ExprKind::Tagged { success, payload } => {
+                    let entries = if *success {
+                        &mut successes
+                    } else {
+                        &mut failures
+                    };
+                    entries.push(payload.as_ref());
+                }
+                _ => return false,
+            }
+        }
+        return [(true, successes), (false, failures)]
+            .into_iter()
+            .all(|(success, entries)| {
+                parts(types, |ty| match ty {
+                    Type::Result { value, error } => Some(if success { value } else { error }),
+                    _ => None,
+                })
+                .is_some_and(|types| retain_float_entries(program, entries, &types, widest))
+            });
     }
     if let ExprKind::Construct {
         module,

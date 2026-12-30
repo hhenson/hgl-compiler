@@ -106,6 +106,29 @@ impl<'a> Typer<'a> {
                 .and(self.aggregate_entry_match(entry, node, left, right, widening))
         };
         match (&value.kind, not_null(Some(left)), not_null(Some(right))) {
+            (
+                ExprKind::Tagged { success, payload },
+                Some(Type::Result {
+                    value: left_value,
+                    error: left_error,
+                }),
+                Some(Type::Result {
+                    value: right_value,
+                    error: right_error,
+                }),
+            ) => {
+                // ERR-2: only the written side supplies a payload to compare.
+                let node = node
+                    .map(Written::ungrouped)
+                    .and_then(Written::tagged_payload)
+                    .map(|(_, payload)| payload);
+                let (left, right) = if *success {
+                    (left_value, right_value)
+                } else {
+                    (left_error, right_error)
+                };
+                compare(payload, node, left, right)
+            }
             (ExprKind::Tuple(entries), Some(Type::Tuple(left)), Some(Type::Tuple(right)))
                 if entries.len() == left.len() && entries.len() == right.len() =>
             {
@@ -286,6 +309,12 @@ impl<'a> Typer<'a> {
                 matches!(expected, Type::Nullable(_) | Type::Scalar(Scalar::Any))
                     || wider_delta(expected),
             ),
+            // ERR-2: the tag takes its result type from the place.
+            ExprKind::Tagged { .. }
+                if matches!(not_null(Some(expected)), Some(Type::Result { .. })) =>
+            {
+                Some(matches!(expected, Type::Nullable(_)))
+            }
             // GEN-2e, GEN-5l: contextual fields can specialize the same
             // struct without widening it. Boxing or taking a parent still
             // widens the constructed value.

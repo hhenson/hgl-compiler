@@ -330,6 +330,36 @@ const fn calls() {
     );
 }
 
+/// GEN-5l, GEN-41, ERR-2 (#4443): R5 sees an exact payload and R6
+/// prefers the nearer parent where both candidates widen the payload.
+#[test]
+fn tagged_payloads_supply_exact_and_parent_matches() {
+    let checked = module(
+        r#"abstract struct Base { count: i64 }
+abstract struct Near : Base {}
+struct Leaf : Near {}
+
+operator exact<T>(item: T) -> str
+impl const fn exact(item: result<str, i64?>) -> str => "nullable"
+impl const fn exact(item: result<str, i64>) -> str => "exact"
+
+operator parent<T>(item: T) -> str
+impl const fn parent(item: result<Base, error>) -> str => "base"
+impl const fn parent(item: result<Near, error>) -> str => "near"
+
+const fn calls() {
+    let a = exact(err(1))
+    let b = parent(ok(Leaf(count: 1)))
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        ["exact(result<str, i64>)", "parent(result<Near, error>)"]
+    );
+}
+
 /// GEN-5h.2, EXPR-9, CTRL-10 (#4394): fitting square brackets to a
 /// dictionary changes how the pair is stored, but its value still
 /// needs a widening for the float candidate.
