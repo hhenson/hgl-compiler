@@ -837,7 +837,20 @@ of integers. The graph instance can then choose integer negation.
 For a fixed list of fills, each call can give both types explicitly
 ([GEN-14][generics]).
 
+The decoder in `read_lots` may return no quantity. Passing `signed_lots`
+works because its integer implementation always returns a quantity, which
+satisfies the promised nullable result ([GEN-6][generics], [FN-17][functions]).
+
 ```hgl
+# GEN-6d, FN-17: the integer candidate always supplies the promised value.
+operator signed_lots<T>(fills: T) -> i64?
+impl const fn signed_lots(fills: i64) -> i64 => -fills
+
+const fn read_lots(decode: const fn(i64) -> i64?, fills: i64) -> i64 {
+    let lots = decode(fills)
+    return if lots == null { 0 } else { lots }
+}
+
 operator active_batch<T>(batch: T) -> bool
 impl const fn active_batch<T>(batch: T) -> bool => true
 impl fn active_batch(batch: i64) -> bool { when { return batch > 0 } }
@@ -863,6 +876,7 @@ fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
 }
 
 test reverse_active_fills {
+    assert read_lots(signed_lots, 5) == -5
     # GEN-14. Each pair of type arguments belongs to one fill.
     let reversed = [
         transform<i64, i64>(neg_, 5), transform<i64, i64>(neg_, 2),

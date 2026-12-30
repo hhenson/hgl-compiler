@@ -173,7 +173,6 @@ impl Program {
             ..
         } = callee
             && matches!(parameter.ty, Type::Nullable(_))
-            && !parameter.configuration
         {
             let mut reports = Diagnostics::new();
             self.specialize_operator_default(
@@ -804,29 +803,8 @@ impl Program {
                 };
                 let callback = matches!(callee, Callee::Parameter { .. });
                 self.place_target(callee, instance, functions);
-                if callback
-                    && let Some((module, declaration)) = callee.declaration()
-                    && let Detail::Callable(signature) = &self.modules[module].details[declaration]
-                    && signature
-                        .parameters
-                        .iter()
-                        .any(|parameter| parameter.configuration)
-                {
-                    // FN-18: template slots omit the callback's defaulted
-                    // configuration, which still occupies declaration slots.
-                    let ordinary = signature
-                        .parameters
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, parameter)| !parameter.configuration);
-                    for argument in arguments.iter_mut() {
-                        argument.parameter = argument
-                            .parameter
-                            .and_then(|index| ordinary.clone().nth(index).map(|(slot, _)| slot));
-                    }
-                    // SVC-3a items 2 and 3: each call of a service given
-                    // with options is a call that writes them.
-                    arguments.extend(callee.take_service_options(signature));
+                if callback {
+                    self.place_callback_slots(callee, arguments);
                 }
                 // GEN-7: "In the instance the call is of the type its
                 // selected candidate gives". A required call was typed by
@@ -850,6 +828,14 @@ impl Program {
                         self.place_required_arguments(callee, arguments, configuration, instance);
                     }
                 }
+                // GEN-6d, FN-17: materialize the promise at the callback
+                // invocation, once its implementation has replaced the parameter.
+                if callback
+                    && let Some(actual) = self.candidate_result(callee)
+                    && actual != placed_type
+                {
+                    wrap_callback_result(expression, actual);
+                }
             }
             ExprKind::DeferredBinary {
                 expected: Some(expected),
@@ -868,6 +854,41 @@ impl Program {
             }
             _ => {}
         }
+    }
+
+    /// FN-18: template slots omit a callback's defaulted configuration,
+    /// which still occupies declaration slots once its target is known.
+    pub(crate) fn place_callback_slots(
+        &self,
+        callee: &mut Callee,
+        arguments: &mut Vec<crate::hir::Argument>,
+    ) {
+        let Some((module, declaration)) = callee.declaration() else {
+            return;
+        };
+        let Detail::Callable(signature) = &self.modules[module].details[declaration] else {
+            return;
+        };
+        if !signature
+            .parameters
+            .iter()
+            .any(|parameter| parameter.configuration)
+        {
+            return;
+        }
+        let ordinary = signature
+            .parameters
+            .iter()
+            .enumerate()
+            .filter(|(_, parameter)| !parameter.configuration);
+        for argument in arguments.iter_mut() {
+            argument.parameter = argument
+                .parameter
+                .and_then(|index| ordinary.clone().nth(index).map(|(slot, _)| slot));
+        }
+        // SVC-3a items 2 and 3: each call of a service given
+        // with options is a call that writes them.
+        arguments.extend(callee.take_service_options(signature));
     }
 
     /// EXPR-7: normalize a negative constant tuple index once specialization
@@ -1935,5 +1956,35 @@ fn place_answer(answer: &mut Answer, instance: &InstanceArguments<'_>) {
             }
         }
         Answer::Unread => {}
+    }
+}
+
+/// GEN-6d: use the same success tag and TYPE-14 widening as a direct call.
+fn wrap_callback_result(expression: &mut Expr, actual: Type) {
+    let (target, nullable) = match &expression.ty {
+        Type::Nullable(inner) => (inner.as_ref(), true),
+        other => (other, false),
+    };
+    if nullable && target == &actual {
+        expression.ty = actual;
+        expression.widened = true;
+    } else if let Type::Result { value, error } = target
+        && **error == Type::Error
+        && (**value == actual || matches!(&**value, Type::Nullable(inner) if **inner == actual))
+    {
+        let widened = **value != actual;
+        expression.ty = target.clone();
+        let payload = Expr {
+            kind: std::mem::replace(&mut expression.kind, ExprKind::Literal(Value::Null)),
+            ty: actual,
+            widened,
+            at: expression.at,
+            category: expression.category,
+        };
+        expression.kind = ExprKind::Tagged {
+            success: true,
+            payload: Box::new(payload),
+        };
+        expression.widened |= nullable;
     }
 }
