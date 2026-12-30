@@ -94,7 +94,7 @@ pub(super) fn typed(program: &Program, limits: CallableLimits) -> crate::instanc
 const PASSES: usize = 128;
 
 /// Limits that no small fixture reaches (GEN-2).
-const LIMITS: CallableLimits = CallableLimits {
+pub(super) const LIMITS: CallableLimits = CallableLimits {
     size: 128,
     total: usize::MAX,
     depth: 16,
