@@ -3,6 +3,7 @@
 
 #include <hgraph/runtime/diagnostic_path.h>
 #include <hgraph/runtime/node_scheduler.h>
+#include <hgraph/types/graph_wiring.h>
 #include <hglrt/capabilities.h>
 #include <hglrt/temporal.h>
 
@@ -11,10 +12,14 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace hglrt {
 
 namespace {
+
+/// The wiring of the root graph being wired on this thread; none outside one.
+thread_local hgraph::Wiring* root_wiring = nullptr;
 
 /// hgraph's levels, on spdlog's scale, of core's `LogLevel` members, in
 /// core's order.
@@ -63,6 +68,17 @@ hgraph::LoggerView logger_of(const hgraph::NodeView& node) {
 }
 
 } // namespace
+
+GlobalState run_store(hgraph::Wiring& wiring) {
+    return GlobalState{(root_wiring != nullptr ? *root_wiring : wiring).global_state()};
+}
+
+detail::RootWiring::RootWiring(hgraph::Wiring& root) noexcept
+    : before_(std::exchange(root_wiring, &root)) {}
+
+detail::RootWiring::~RootWiring() {
+    root_wiring = before_;
+}
 
 // ---- The logger ----------------------------------------------------------------
 
@@ -241,7 +257,7 @@ void require_store_key(std::string_view key, std::source_location where) {
 }
 
 bool has_GlobalState_str(const GlobalState& store, std::string_view key) {
-    return store.view().contains(key);
+    return detail::wired_call(WiredCall::has, key, [&] { return store.view().contains(key); });
 }
 
 error detail::store_missing(std::string_view key) {

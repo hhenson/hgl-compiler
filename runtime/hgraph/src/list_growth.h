@@ -26,6 +26,13 @@ class ListGrowth {
     /// Reads that evidence for the same list in the same cycle, when known.
     [[nodiscard]] static std::optional<bool> was_valid(const hgraph::TSDataView& list, hgraph::DateTime now);
 
+    /// TIME-7, END-5: readers check these rows for nested resizes, so writers
+    /// must also record a drop when restoring the row itself can be quiet.
+    static constexpr bool tracks_positions(hgraph::TSTypeKind kind) {
+        return kind == hgraph::TSTypeKind::TSL || kind == hgraph::TSTypeKind::TSB ||
+               kind == hgraph::TSTypeKind::TSD;
+    }
+
     /// TIME-7, END-5: writers create the sparse record, readers only consult it.
     struct Positions {
         std::unordered_map<std::size_t, bool> before;

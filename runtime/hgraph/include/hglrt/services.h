@@ -503,8 +503,8 @@ struct ChannelSite {
     /// beside it, one for each site it holds (SVC-25).
     const hgraph::WiringInstance* child = nullptr;
     std::vector<const hgraph::WiringInstance*> beside{};
-    /// The composition (`Set::compositions`) that last composed the call.
-    std::size_t composed_in = 0;
+    /// Whether the call is composed.
+    bool composed = false;
 };
 
 /// Whether a site is the call that its graph has. It is settled before the run
@@ -524,9 +524,6 @@ struct CallSite {
     std::optional<i64> max_burst{};
     std::shared_ptr<Chosen> chosen = std::make_shared<Chosen>();
     bool composed = false;
-    /// It stands in a child that is composed while the run is under way, so
-    /// that whether it is composed is not known before.
-    bool later = false;
 };
 
 /// The places where one adaptor's graph calls one channel, in the order written.
@@ -547,12 +544,9 @@ struct Set {
     std::map<std::pair<std::string, std::size_t>, std::shared_ptr<CallSites>> sites{};
     /// The instances whose client, or whose channel call, stands in a child
     /// composed since the root graph last named one, or since the innermost
-    /// `Children` began, or may stand in one composed later. An ordinary value may
-    /// leave the others that a child is written with out of it (CTRL-15).
+    /// `Children` began. An ordinary value may leave the others that a child is
+    /// written with out of it (CTRL-15).
     std::set<std::string, std::less<>> in_children{};
-    /// How often graphs of the run began to be composed: once before it, and
-    /// once for each child composed while it is under way.
-    std::size_t compositions = 0;
     /// SVC-39: one group per adaptor. The entry belongs to none.
     std::size_t adaptor_count = 0;
     std::vector<Instance*> group{};
@@ -572,18 +566,17 @@ struct Set {
 /// one composition builds, by the graph's wiring (SVC-13, item 2).
 using Counts = std::map<std::tuple<const hgraph::Wiring*, std::string, std::size_t>, std::size_t>;
 
-/// Has `set` be the thread's while it lives: one composition, of the run or of
-/// a child of it that is composed later.
+/// Has `set` be the thread's while it lives: the one composition of a run, its
+/// children with it.
 class Within {
   public:
-    explicit Within(std::shared_ptr<Set> set, std::optional<std::size_t> adaptor = {}) noexcept;
+    explicit Within(std::shared_ptr<Set> set) noexcept;
     ~Within();
     Within(const Within&) = delete;
     Within& operator=(const Within&) = delete;
 
   private:
     std::shared_ptr<Set> before_;
-    std::optional<std::size_t> adaptor_before_;
     std::set<std::string, std::less<>> noted_before_{};
     Counts counts_{};
     Counts* counts_before_;
@@ -1105,7 +1098,7 @@ class Composing {
     detail::Within within_;
 };
 
-/// CTRL-1, SVC-23, SVC-39: eager branches share a boundary large enough for
+/// CTRL-1, SVC-23, SVC-39: branches share a boundary large enough for
 /// every ordinary choice. Only ports read in the composed branches
 /// connect the host to the surrounding graph (TIME-2).
 class SelectionReads {
@@ -1204,12 +1197,8 @@ struct Held {
 };
 
 namespace detail {
-/// Notes that a child composed while the run is under way may hold each of
-/// `held`: which of them it composes is not known before.
-void composed_later(std::initializer_list<Held> held);
-
-/// ERR-8, SVC-4: a feed in a deferred child is an input even before
-/// the child composer runs. Keep its reader outside every enclosing part.
+/// ERR-8, SVC-4: a feed in a child is an input of the part around it, also
+/// before the child starts. Keep its reader outside every enclosing part.
 inline void watch_feed(const Instance& instance) {
     if (instance.watch_feed) {
         for (auto* scope = hglrt::detail::CaptureWiring::current; scope; scope = scope->outer) {
@@ -1218,24 +1207,6 @@ inline void watch_feed(const Instance& instance) {
     }
 }
 } // namespace detail
-
-/// [`hglrt::deferred_composer`] of a child that holds a client: the child,
-/// composed while the run is under way, finds the run's set. `held` are the
-/// clients and the channel calls written in it.
-template <class Compose>
-std::function<hgraph::CompiledSubGraph(hgraph::Wiring&)>
-deferred_composer(Compose&& compose, std::initializer_list<Held> held) {
-    detail::composed_later(held);
-    // The owning adaptor outlives its initial composition. An ordinary
-    // choice in the child decides which calls it makes (CTRL-1, SVC-39).
-    const auto set = detail::composing();
-    const auto owner = set ? set->building : std::nullopt;
-    return hglrt::deferred_composer(
-        [set, owner, compose = std::forward<Compose>(compose)](hgraph::Wiring& live) mutable {
-            const detail::Within resumed(set, owner);
-            return compose(live);
-        });
-}
 
 // ---- Opening an instance -----------------------------------------------------
 
@@ -1518,7 +1489,7 @@ struct Publish {
 
 /// Names `child`, a node of the root graph, as the outermost child that is
 /// written with a client of each of `names`, at any depth, or the call of a
-/// channel. It holds those that it composed, or that it may compose later: one
+/// channel. It holds those that it composed: one
 /// that an ordinary value left out ranks nothing and is no call (CTRL-15). So it
 /// is named once it is composed, and before another is.
 void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::initializer_list<Held> names);
