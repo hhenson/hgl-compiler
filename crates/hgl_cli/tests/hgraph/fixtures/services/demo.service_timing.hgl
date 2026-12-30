@@ -260,16 +260,18 @@ test an_eager_branch_skips_its_capture_beside_a_deferred_branch {
 }
 
 # CTRL-4, CTRL-14, SVC-23. The deferred branch replaces x on every
-# path. Only the eager branch can forward its incoming key count.
+# path. Only the eager branch can forward its incoming key count. The
+# split list gives x and fallback separate boundary slots with no node.
 adaptor mixed_variable{on: bool, by: i64 = 2} serves scaled, joined, changes {
     let n = count_of(scaled.keys)
     let fallback = one()
+    let v: list<i64, 2> = [fallback, counting()]
     scaled = table(10)
     var x = n
     if enabled() {
-        if !on { x = one() }
+        if !on { x = fallback }
     } else {
-        x = if 6 / by > 2 { fallback } else { counting() }
+        x = if 6 / by > 2 { v[0] } else { counting() }
     }
     joined = x
     changes = n
@@ -329,4 +331,28 @@ test an_inner_choice_alone_can_leave_out_a_cycle {
     assert eval optional_client(y: [1]) == [10]
 }
 
-# eval-run: compiler, 19 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)
+# TIME-9a.1, CTRL-1, SVC-39. The other branch needs the concrete
+# struct given to s. Neither composed branch takes the echo.
+abstract struct Shape { name: str }
+struct Round : Shape { radius: i64 }
+
+fn note(s: Shape, n: i64) -> i64 {
+    when modified(n) { return n }
+}
+
+fn shaped_client(s: Shape, y: i64) -> i64 {
+    let use_echo = many(2)
+    let e = echo_sent()
+    let x = if enabled() { if use_echo { e } else { y } } else { note(s, y) }
+    return scaled(x)
+}
+
+fn round_client(s: Round, y: i64) -> i64 => shaped_client(s, y)
+
+test an_abstract_input_keeps_the_unused_feed_out_of_the_cycle {
+    bind spy
+    bind reporting
+    assert eval round_client(s: [Round(name: "r", radius: 1)], y: [1]) == [10]
+}
+
+# eval-run: compiler, 20 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)

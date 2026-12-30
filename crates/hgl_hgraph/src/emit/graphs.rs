@@ -686,6 +686,10 @@ impl Emitter<'_> {
                             let updated = reference.as_deref().unwrap_or(&name);
                             text.push_str(&format!("{indent}{ref_var} = {updated};\n"));
                         }
+                        let replace = self.replace_capture(local);
+                        if !replace.is_empty() {
+                            text.push_str(&format!("{indent}{}\n", replace.trim_end()));
+                        }
                     }
                 }
             }

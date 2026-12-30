@@ -414,9 +414,11 @@ adaptors and the entry (CTRL-1, SVC-23, SVC-39). A deferred sibling
 keeps inputs it can read before replacement or forward unchanged. A
 write alone requires a boundary slot but leaves its incoming connection
 available for filtering (CTRL-4, CTRL-7, CTRL-14, FN-9). Each eager branch
-records the incoming endpoints of a variable so a read after rebinding
-counts only if it still reads an incoming endpoint (CTRL-14). An unused
-slot in the shared boundary gets a silent port. Each actual input still
+tracks assignment to the binding after evaluating its right side. This
+distinguishes replacements even when two boundary ports have no producer
+node (CTRL-14). An unused slot gets a silent port after composition,
+including where `GivenBranches` needs the original shapes and concrete
+struct information to compose the arms (TIME-9a.1). Each actual input still
 leads to every output of the host (TIME-2).
 
 After composing the entry, `check_cycles` rejects a cycle of adaptor

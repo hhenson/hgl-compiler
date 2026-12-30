@@ -111,20 +111,31 @@ TEST_CASE("a rebound variable in the entry leaves out its incoming port (CTRL-14
             services::serve_feed(wiring, recent, original);
             services::end_adaptor(wiring);
 
-            const auto other = replayed(wiring, Dense<i64>{8});
+            // A split sibling makes even the scalar inputs boundary
+            // sources. Neither ordinal has a producer node (CTRL-7).
+            const auto* schema = hgraph::schema_descriptor<TS<i64>>::ts_meta();
+            auto child = wiring.child_wiring();
+            const auto boundary = [&](std::size_t ordinal) {
+                return hgraph::Port<TS<i64>>{child, hgraph::WiringPortRef::boundary_source(ordinal, {}, schema)};
+            };
             services::SelectionReads outer;
-            auto variable = original;
-            services::SelectionReads::incoming(0, variable, variable);
+            auto variable = boundary(0);
+            services::SelectionReads::incoming();
             if (rebind) {
-                variable = other;
+                variable = boundary(1);
+                services::SelectionReads::replace(0);
             }
             {
                 services::SelectionReads nested;
                 services::SelectionReads::read(0, variable);
-                CHECK(nested.input(0, variable, true));
+                const bool used = nested.input(0, true);
+                CHECK(used);
             }
-            const auto input = outer.input(0, original) ? original : hglrt::never<TS<i64>>(wiring);
+            const auto input = outer.input(0) ? original : hglrt::never<TS<i64>>(wiring);
             CHECK((input.node() == original.node()) == !rebind);
+            services::SelectionReads::incoming();
+            services::SelectionReads::read(0, boundary(0));
+            CHECK(outer.input(0));
             hgraph::wire<Read>(wiring, input);
             services::check_cycles();
             services::close(wiring, recent);

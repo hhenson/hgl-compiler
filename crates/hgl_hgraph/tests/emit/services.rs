@@ -257,8 +257,8 @@ test selected {
         &text,
         &[
             "SelectionReads::read(",
-            "branch_inputs(inputs_)",
             "SelectionReads reads_",
+            "branch_inputs(inputs_)",
             "compile_branch<",
             "reads_.input(",
             "shaped_.sources[",
@@ -267,13 +267,14 @@ test selected {
 }
 
 /// SVC-39, CTRL-14: even a plan with only feeds can need a wiring
-/// check. The entry records the incoming variable before reading it.
+/// check. Track rebinding in the entry even when another capture needs
+/// the concrete type of a plain abstract struct (TIME-9a.1).
 #[test]
 fn a_cycle_check_alone_enables_entry_capture_tracking() {
     let text = written(
         "feed level() -> i64
-fn enabled() -> bool { when { return true } }
-fn one() -> i64 { when { return 1 } }
+fn enabled() -> bool { yield 0s: true }
+fn one() -> i64 { yield 0s: 1 }
 const fn choose(n: i64) -> bool {
     var i = 0
     while i < n { i += 1 }
@@ -282,14 +283,23 @@ const fn choose(n: i64) -> bool {
 adaptor guarded{on: bool} serves level {
     level = if on { level() } else { one() }
 }
-fn client(y: i64) -> i64 {
+abstract struct Shape { name: str }
+struct Round : Shape { radius: i64 }
+fn note(s: Shape, n: i64) -> i64 { when modified(n) { return n } }
+fn client(s: Shape, y: i64) -> i64 {
     var x = level()
     let use_x = choose(2)
-    return if enabled() { if use_x { x } else { y } } else { y }
+    if enabled() {
+        if !use_x { x = y }
+    } else {
+        x = note(s, y)
+    }
+    return x
 }
+fn round_client(s: Round, y: i64) -> i64 => client(s, y)
 test selected {
     bind guarded{on: choose(2)}
-    assert eval client([1]) == [1]
+    assert eval round_client(s: [Round(name: \"r\", radius: 1)], y: [1]) == [1]
 }
 ",
     );
@@ -299,7 +309,12 @@ test selected {
         &[
             "SelectionReads::incoming(",
             "SelectionReads::read(",
+            "SelectionReads::replace(",
+            "GivenBranches<",
+            "branches_.add<",
             "reads_.input(",
+            "branches_.replace_source(",
+            "branches_.if_(",
         ],
     );
 }
