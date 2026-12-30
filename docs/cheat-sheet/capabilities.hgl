@@ -14,6 +14,17 @@ fn polled(price: i64) -> str {
         return "asked"
     }
 }
+# CAP-4, CAP-8: cancelling without a tag leaves the earlier named wake pending.
+fn keep_named_wake(const explicit_null: bool) -> bool {
+    inject scheduler
+    start {
+        schedule(scheduler, 1us, tag: "poll")
+        schedule(scheduler, 3us)
+        if explicit_null { un_schedule(scheduler, tag: null) }
+        else { un_schedule(scheduler) }
+    }
+    when scheduled() { return true }
+}
 fn cleared(price: i64) -> bool {
     inject scheduler
     when scheduled() { return true }
@@ -31,6 +42,8 @@ fn beaten(const every: duration) -> bool {
 test wakes_asked_for {
     assert eval polled(price: [1]) == ["asked", _, "woken"]
     assert eval polled(price: [1, 0]) == ["asked", "asked"]
+    assert eval keep_named_wake(explicit_null: false) == [_, true]
+    assert eval keep_named_wake(explicit_null: true) == [_, true]
     assert eval cleared(price: [1, _, -1]) == [_, true]
     assert eval beaten(every: 2us) == [_, _, true]
 }

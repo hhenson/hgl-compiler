@@ -454,6 +454,7 @@ fn an_instance_fault_is_not_reported_again_for_a_target() {
     );
     let limits = hgl_analyser::CallableLimits {
         size: 200_000,
+        total: 2_000_000,
         depth: 512,
         growth: 64,
     };

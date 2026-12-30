@@ -157,6 +157,13 @@ fn updated_lots(update: atomic<OrderUpdate>) -> i64 {
     return 0
 }
 
+/** Revises the quantity in an update that carries an order (GEN-20g). */
+const fn revised(update: OrderUpdate, quantity: i64) -> OrderUpdate {
+    var amended = update
+    amended.order.quantity = quantity
+    return amended
+}
+
 /** Formats whichever side of a capture boundary ticked in the cycle. */
 fn report(lots: i64, refusal: error) -> str {
     when modified(lots) && valid(lots) { return format("accepted {} lots", lots) }
@@ -220,6 +227,10 @@ test a_nullable_read_publishes_null {
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
         Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
     ]) == [3, null, 2]
+    let original = OrderUpdate(order: Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5))
+    assert revised(original, 200).order.quantity == 200
+    assert original.order.quantity == 300
+    assert raises("value.null") { let lost = revised(OrderUpdate(), 200) }
 }
 
 test an_acknowledgement_publishes_empty_tuple_or_null {

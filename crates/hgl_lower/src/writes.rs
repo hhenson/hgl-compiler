@@ -305,9 +305,9 @@ fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
 
 /// Whether an evaluation can combine more than one action on `out` into
 /// one net change (TIME-7, END-5). The iterator gives the selected handlers'
-/// bodies and conditions in order. A body may be skipped, and a return ends
-/// the path through the evaluation. Conditions are checked for observations
-/// of `out`; actions are counted in the bodies.
+/// bodies and runtime condition conjuncts in order. A failed conjunct skips
+/// the rest of its handler, and a return ends the path through the evaluation.
+/// Both conditions and bodies are checked for actions and observations of `out`.
 pub fn stages_writes<'a>(
     selected: impl IntoIterator<Item = (&'a [Stmt], impl IntoIterator<Item = &'a Expr>)>,
     out: usize,
@@ -342,10 +342,19 @@ pub fn stages_writes<'a>(
             _ => {}
         };
         walk_statement_nodes(body, &mut check);
-        for condition in conditions {
-            condition.walk_nodes(&mut check);
-        }
-        let when = statement_writes(body, out);
+        let condition_writes: Vec<_> = conditions
+            .into_iter()
+            .map(|condition| {
+                condition.walk_nodes(&mut check);
+                expression_writes(condition, out)
+            })
+            .collect();
+        let when = condition_writes
+            .into_iter()
+            .rfold(statement_writes(body, out), |after, condition| {
+                condition.followed_by(after.alternative(Writes::NONE))
+            });
+        // A wake or validity guard can skip the entire handler.
         writes = writes.followed_by(when.alternative(Writes::NONE));
     }
     eligible && writes.maximum >= 2

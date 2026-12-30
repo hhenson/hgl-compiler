@@ -1278,7 +1278,7 @@ impl<'a> Resolver<'a> {
                 } else {
                     LocalKind::Parameter
                 };
-                self.bind(parameter.at, name, kind);
+                self.bind_parameter(parameter, name, kind);
             }
         }
         for default in law_defaults {
@@ -1909,6 +1909,10 @@ impl<'a> Resolver<'a> {
                         }
                     }
                 }
+                Primitive::Type(TypeConstructor::Function(_)) => {
+                    self.check_function_type_names(inputs);
+                    self.inputs(inputs, within);
+                }
                 // `Ps[arg]` in a type: both names are looked up (GEN-17).
                 Primitive::Type(TypeConstructor::PackMember) => {
                     self.pack_member(term, inputs);
@@ -1929,7 +1933,9 @@ impl<'a> Resolver<'a> {
                 // EXPR-9, TYPE-5: only a keyed brace entry may supply a field label.
                 Primitive::Aggregate(_) if form == WrittenForm::Keyed => {
                     for input in inputs {
-                        self.walk(input.value, Parent::KeyedEntry, within);
+                        self.entry(input, within, |resolver, entry, within| {
+                            resolver.walk(entry.value, Parent::KeyedEntry, within);
+                        });
                     }
                 }
                 Primitive::Aggregate(_)
@@ -1962,10 +1968,69 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// A function type has a signature's parameter names without lexical
+    /// bindings. Each written name must be unique (FN-17, UNIT-5).
+    fn check_function_type_names(&mut self, inputs: &[Input]) {
+        use std::collections::hash_map::Entry;
+
+        let mut names = HashMap::new();
+        for input in inputs {
+            let InputRole::Param(Some(name), _) = &input.role else {
+                continue;
+            };
+            let at = self.at(name);
+            match names.entry(name.text.as_ref()) {
+                Entry::Vacant(entry) => {
+                    entry.insert(at);
+                }
+                Entry::Occupied(entry) => {
+                    self.diagnostics.emit(
+                        error(
+                            Category::Name,
+                            codes::NAME_DUPLICATE,
+                            at,
+                            format!(
+                                "`{}` is already a parameter of this function type",
+                                name.text
+                            ),
+                            "UNIT-5",
+                        )
+                        .with_related(*entry.get(), "first named here"),
+                    );
+                }
+            }
+        }
+    }
+
     /// The inputs of an application, in written order.
     fn inputs(&mut self, inputs: &[Input], within: Within) {
         for input in inputs {
-            self.input(input, within);
+            self.entry(input, within, Self::input);
+        }
+    }
+
+    /// GEN-14: decide an entry at its own guard before assigning a
+    /// position to each selected input. Only the chosen arm is visited.
+    fn entry(&mut self, input: &Input, within: Within, visit: fn(&mut Self, &Input, Within)) {
+        let term = input.value.term;
+        let store = self.store;
+        let body = store.owner(self.owner());
+        if let Some((arms, entries)) = body.entry_choice(term)
+            && let Match::Static(StaticChoice::Constructor { guard, lambdas }) = &arms[0].test
+        {
+            if self.undecided(term, *guard, lambdas, arms[0].at, within) == Some(false) {
+                for entry in entries {
+                    visit(self, entry, within);
+                }
+            } else {
+                let constructor = Input {
+                    value: arms[0].body,
+                    ..input.clone()
+                };
+                visit(self, &constructor, within);
+            }
+        } else {
+            visit(self, input, within);
         }
     }
 
@@ -1982,7 +2047,7 @@ impl<'a> Resolver<'a> {
     /// written order: a generic input is written in its `<…>`.
     fn arguments(&mut self, inputs: &[Input], within: Within) {
         for input in inputs {
-            self.argument(input, within);
+            self.entry(input, within, Self::argument);
         }
     }
 
@@ -2484,7 +2549,11 @@ impl<'a> Resolver<'a> {
     ) {
         let owner = self.store.owner(self.owner());
         let mut kind = LocalKind::Iteration;
-        if let Some((callee, name, inputs)) = arg_keys_call(owner, domain, true) {
+        // GEN-14: a rejected list may still look like an ordinary call.
+        // Dispatch reports the limit without inspecting any arguments.
+        if !owner.limited_choices.contains(&domain.term)
+            && let Some((callee, name, inputs)) = arg_keys_call(owner, domain, true)
+        {
             // UNIT-10, UNIT-2, GEN-17: only an absent name selects the
             // pack form. Publish that decision for the typing pass.
             let loop_key = self.term_key(term);
@@ -2537,12 +2606,10 @@ impl<'a> Resolver<'a> {
             ));
         }
         let mut kind = LocalKind::Iteration;
-        let arguments = if pack {
-            arg_keys_call(self.store.owner(self.owner()), domain, true)
-        } else {
-            None
-        };
-        if let Some((_, _, inputs)) = arguments {
+        let owner = self.store.owner(self.owner());
+        if owner.limited_choices.contains(&domain.term) {
+            self.walk(domain, Parent::Other, within);
+        } else if pack && let Some((_, _, inputs)) = arg_keys_call(owner, domain, true) {
             kind = LocalKind::PackIterationKey;
             self.pack_key_arguments(inputs, within);
         } else {
@@ -2575,7 +2642,7 @@ impl<'a> Resolver<'a> {
     fn pack_key_arguments(&mut self, inputs: &[Input], within: Within) {
         for input in inputs {
             if !matches!(input.role, InputRole::Configuration(_)) {
-                self.input(input, within);
+                self.entry(input, within, Self::input);
             }
         }
     }
@@ -2604,7 +2671,7 @@ impl<'a> Resolver<'a> {
         for parameter in params {
             // FN-7: what recovery skipped between parameters names none.
             if let Some(name) = parameter.parameter_name() {
-                self.bind(parameter.at, name, LocalKind::Parameter);
+                self.bind_parameter(parameter, name, LocalKind::Parameter);
             }
         }
         self.walk(body, Parent::Other, within);
@@ -2616,12 +2683,15 @@ impl<'a> Resolver<'a> {
     fn each_constraint(&mut self, domain: Use, binders: &[Binder], body: Use, within: Within) {
         let mut kind = LocalKind::GenericParameter;
         // What is iterated is outside the scope of the name.
-        if arg_keys_call(self.store.owner(self.owner()), domain, false).is_some() {
-            kind = LocalKind::PackKey;
-        }
         self.walk(domain, Parent::QuantifierDomain, within);
-        self.field_view_form(domain);
-        self.pack_view_form(domain);
+        let owner = self.store.owner(self.owner());
+        if !owner.limited_choices.contains(&domain.term) {
+            if arg_keys_call(owner, domain, false).is_some() {
+                kind = LocalKind::PackKey;
+            }
+            self.field_view_form(domain);
+            self.pack_view_form(domain);
+        }
         self.frames.push(Frame::default());
         if let Some(binder) = binders.first()
             && let Some(name) = binder.name.as_ref()
@@ -2831,6 +2901,31 @@ impl<'a> Resolver<'a> {
     }
 
     // ---- Binding ----
+
+    /// A function-typed parameter cannot take the type query's name (UNIT-12).
+    fn bind_parameter(&mut self, parameter: &Binder, name: &TokenSite, kind: LocalKind) {
+        if name.text.as_ref() == "type"
+            && parameter.annotation.is_some_and(|annotation| {
+                let body = self.body();
+                matches!(
+                    body.term(own(body, annotation).term),
+                    Term::Apply {
+                        head: Head::Primitive(Primitive::Type(TypeConstructor::Function(_))),
+                        ..
+                    }
+                )
+            })
+        {
+            self.diagnostics.emit(error(
+                Category::Name,
+                codes::NAME_DUPLICATE,
+                self.at(name),
+                "a function-typed parameter cannot take the type query's name `type`".to_string(),
+                "UNIT-12",
+            ));
+        }
+        self.bind(parameter.at, name, kind);
+    }
 
     /// Adds a binding if enclosing lexical scopes leave the name free (UNIT-12).
     fn bind(&mut self, origin: OriginId, token: &TokenSite, kind: LocalKind) {
