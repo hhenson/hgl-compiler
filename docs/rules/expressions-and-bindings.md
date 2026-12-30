@@ -376,8 +376,8 @@ hgraph: partial
 - An element of a fixed list is replaced in the same way, at an index evaluated
   once, before the value assigned (GEN-21e); one outside the list fails as the
   graph is built, `value.index_out_of_range` (`hglrt::replaced_element`, #1577).
-- Left: an unsized list's or a dictionary's element, an atomic struct's field, and a
-  place whose index is a connection are reported as not written.
+- A plain write to a dictionary or growing list rebinds the variable to a node that follows the key and the value (`hglrt::replaced_index`, IDX-7).
+- Live indices of fixed lists and fields of atomic parents remain unsupported.
 
 ## EXPR-16
 

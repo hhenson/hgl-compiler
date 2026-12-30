@@ -16,6 +16,29 @@ pub(crate) fn resolve(
     context: LinkContext<'_>,
     name: &str,
 ) -> Option<Vec<Location>> {
+    lookup_site(program, context, name, true)
+}
+
+/// SDOC-4: the analyser already classified the name in its written scope.
+pub(crate) fn signature(
+    program: &Program,
+    context: LinkContext<'_>,
+    name: &str,
+) -> Option<Location> {
+    crate::probe::resolved();
+    let targets = lookup_site(program, context, name, false)?;
+    let [target] = targets.as_slice() else {
+        return None;
+    };
+    Some(*target)
+}
+
+fn lookup_site(
+    program: &Program,
+    context: LinkContext<'_>,
+    name: &str,
+    comment: bool,
+) -> Option<Vec<Location>> {
     let module = program
         .modules
         .iter()
@@ -36,9 +59,13 @@ pub(crate) fn resolve(
                 && context.at.span.end <= declaration.span().end
         });
     let head = name.split(['.', ':']).next()?;
-    if enclosing
-        .and_then(|(index, _)| module.details.get(index))
-        .is_some_and(|detail| parameter_name(detail, head))
+    // UNIT-10: a formal can hide an alias in the comment, but the
+    // signature's types see the enclosing scope. Keep generic and
+    // parameter shadowing for unqualified names.
+    if (comment || !name.contains("::"))
+        && enclosing
+            .and_then(|(index, _)| module.details.get(index))
+            .is_some_and(|detail| parameter_name(detail, head))
     {
         return None;
     }
@@ -85,13 +112,17 @@ pub(crate) fn resolve(
                 .any(|import| import.module == Some(target))
         {
             let subject = &name[dot + 1..];
-            return subject_locations(subject, |name| {
+            // SDOC-8: a pair supplies both targets. Try a shorter
+            // path only when this prefix has no matching subject.
+            if let Some(locations) = subject_locations(subject, |name| {
                 if same {
                     Some((module, local(module, name, in_test)))
                 } else {
                     Some((target_module, public(target_module, name)))
                 }
-            });
+            }) {
+                return Some(locations);
+            }
         }
     }
     None

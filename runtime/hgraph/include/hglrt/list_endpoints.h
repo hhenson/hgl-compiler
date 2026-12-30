@@ -44,6 +44,13 @@
 
 namespace hglrt {
 
+// Defined in key_ticks.h, which uses element_port for fixed list children.
+namespace key_ticks {
+template <class S>
+detail::GivenChoice watch_choice(hgraph::Wiring&, const detail::GivenChoice&, const hgraph::WiringPortRef*,
+                                 const hgraph::WiringPortRef*);
+} // namespace key_ticks
+
 // ---- The shapes of the forms ------------------------------------------------
 
 namespace detail {
@@ -593,6 +600,10 @@ void withdraw_leaving(const hgraph::TSOutputView& child);
 /// `withdraw_leaving` of the entry of `key`, where `dictionary` holds it.
 void withdraw_leaving_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key);
 
+/// Clear an invalid growing list's remaining extent, including those
+/// inside fixed children that lost every value (IDX-7, TIME-10).
+void clear_vacant_sizes(const hgraph::TSOutputView& part);
+
 /// Drops the positions of the growing `list` from `size` on, and clears them for
 /// the readers of a saved reference, as `withdraw_leaving` does an entry
 /// (TIME-10, END-10, SET-1, MAP-1). A valid empty child keeps its value if
@@ -1046,14 +1057,77 @@ struct FixedElement {
 };
 
 namespace detail {
+/// IDX-6: an absent position of a growing list has no value. Only
+/// writes and fixed list reads diagnose an offset before the beginning.
+inline std::optional<i64> read_index(std::optional<i64> index, std::size_t count) {
+    if (!index) {
+        return std::nullopt;
+    }
+    return position_in(*index, count);
+}
+
+/// IDX-7: resolve against the original, never the extension we published.
+std::optional<i64> write_index(std::optional<i64> index, std::size_t count, Caller site);
+
+/// TIME-9a.1: select the same producer for concrete fields as the
+/// ordinary bracket reader or writer selects for the declared ones.
+template <class S, class Key, bool Write = false>
+struct SelectsPart {
+    using K = schema_value_t<Key>;
+    static constexpr auto name = "hgl.selects_part";
+
+    static void eval(hgraph::In<"original", S, hgraph::InputValidity::Unchecked> original,
+                     hgraph::In<"key", Key, hgraph::InputValidity::Unchecked> key,
+                     hgraph::Scalar<"position", configured<K>> position, hgraph::Scalar<"site", Caller> site,
+                     hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        auto current = whole<Key>::read(key);
+        if constexpr (list_schema<S>::value) {
+            if constexpr (!list_schema<S>::growing) {
+                if (current) {
+                    current = static_cast<i64>(list_position(*current, list_schema<S>::size, site.value().where));
+                }
+            } else {
+                const auto size = original.base().data_view().indexed_child_count();
+                current = Write ? write_index(current, size, site.value()) : read_index(current, size);
+            }
+        }
+        const bool here = current && *current == position.value().held;
+        if (!out.valid() || out.value().template checked_as<hgraph::Bool>() != here) {
+            out.set(here);
+        }
+    }
+};
+
+/// Select a concrete source with the same per-field switch as a moving
+/// write. Later member replacements can then reuse replaced_given_child.
+template <class S, class Key>
+void select_part(const hgraph::Port<S>& parent, const hgraph::Port<Key>& key, const schema_value_t<Key>& name,
+                 const GivenSource& source, std::optional<GivenSource>& selected, Caller site = {}) {
+    auto& wiring = parent.checked_wiring();
+    const auto here = hgraph::wire<SelectsPart<S, Key>>(wiring, parent, key, configured<schema_value_t<Key>>{name}, site);
+    const auto choice = key_ticks::watch_choice<part_schema_t<S>>(
+        wiring, {here.erased(), std::nullopt}, selected ? &selected->source : nullptr, &source.source);
+    selected = choose_given(wiring, hgraph::schema_descriptor<part_schema_t<S>>::ts_meta(), choice, selected, source);
+}
+
+/// TIME-9a.1: a fixed write can name a sparse position. A moving write
+/// can contribute concrete fields even where the key is new.
+template <class S, class K>
+std::optional<hgraph::Port<part_schema_t<S>>> given_at(const hgraph::Port<S>& whole, const K& key) {
+    if (whole.parts() != nullptr) {
+        if (auto given = given_at_key(whole.checked_wiring(), whole.facts(), hgraph::Value{key}.view())) {
+            return given_port<part_schema_t<S>>(whole.wiring(), std::move(*given));
+        }
+    }
+    return std::nullopt;
+}
+
 /// The connection given for the position `at` of `values`, where the graph knows
 /// more of it than the list declares.
 template <class C, auto N>
 std::optional<hgraph::Port<C>> given_position(const hgraph::Port<hgraph::TSL<C, N>>& values, std::size_t at) {
     if constexpr (list_schema<hgraph::TSL<C, N>>::growing) {
-        if (const auto* parts = values.parts(); parts != nullptr && at < parts->size()) {
-            return values.part((*parts)[at].second);
-        }
+        return given_at(values, static_cast<i64>(at));
     } else {
         const auto* declared = hgraph::schema_descriptor<hgraph::TSL<C, N>>::ts_meta();
         if (values.facts() != nullptr || is_given(values.own(), declared)) {
@@ -1107,12 +1181,26 @@ hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values,
                              std::source_location where = std::source_location::current()) {
     auto element =
         hgraph::wire<FixedElement<C, N>>(values.checked_wiring(), values, index, Caller{where}).template as<C>();
-    if constexpr (detail::plain_abstract<C>) {
+    if constexpr (detail::holds_abstract<C>) {
         detail::SelectedStruct selected{hgraph::schema_descriptor<C>::ts_meta()};
+        std::vector<GivenSource> parts;
         for (std::size_t at = 0; at < static_cast<std::size_t>(N); ++at) {
-            selected.take(element_port(values, static_cast<i64>(at)).given_struct());
+            parts.push_back(element_port(values, static_cast<i64>(at)).given());
+            selected.take(parts.back());
         }
-        element.set_facts({.known = selected.common(), .none = selected.none()});
+        // TIME-9a.1: a concrete element can have abstract children.
+        // Join those fields separately, as for a growing list.
+        if (!detail::plain_abstract<C> || selected.common()) {
+            std::optional<GivenSource> source;
+            for (std::size_t at = 0; at < parts.size(); ++at) {
+                detail::select_part(values, index, static_cast<i64>(at), parts[at], source, Caller{where});
+            }
+            if (source) {
+                element.set_selected(std::move(*source));
+            }
+        } else {
+            element.set_facts({.none = selected.none()});
+        }
     }
     return element;
 }

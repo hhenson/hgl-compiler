@@ -634,6 +634,25 @@ test a_feed_switch_keeps_an_uninterrupted_session {
 }
 ```
 
+A trial price follows the chosen instrument ([EXPR-15][expressions]).
+When the desk switches to MSFT, AAPL returns to its market price.
+Switching back removes MSFT because the feed had no price for it.
+
+```hgl
+# EXPR-15, GEN-21g. The desk marks one instrument at a trial price.
+fn trial_prices(prices: dict<str, f64>, instrument: str, trial: f64) -> dict<str, f64> {
+    var marked = prices
+    marked[instrument] = trial
+    return marked
+}
+
+test a_trial_price_follows_the_instrument {
+    assert eval trial_prices(
+        prices: [{"AAPL": 10.0}], instrument: ["AAPL", "MSFT", "AAPL"], trial: [12.0],
+    ) == [{"AAPL": 12.0}, {"AAPL": 10.0, "MSFT": 12.0}, {"AAPL": 12.0}]
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -643,6 +662,7 @@ $ hgl test . --target hgraph
 passed   executable  examples.positions::a_position_nets_its_fills
 passed   executable  examples.positions::a_fill_changes_one_entry
 passed   executable  examples.positions::exposure_needs_a_position_and_a_price
+passed   executable  examples.positions::a_trial_price_follows_the_instrument
 passed   executable  examples.positions::an_instrument_without_a_price_leaves_the_book
 passed   executable  examples.positions::the_instruments_change_only_when_one_arrives
 passed   executable  examples.positions::the_last_fill_of_each_instrument_is_kept_whole
@@ -660,7 +680,7 @@ passed   executable  examples.positions::a_snapshot_projects_to_reporting_rows
 passed   executable  examples.positions::a_returning_price_starts_a_new_session
 passed   executable  examples.positions::a_feed_switch_keeps_an_uninterrupted_session
 rejection cases: 0 passed, 0 failed
-executable cases: 19 passed, 0 failed, 0 not run
+executable cases: 20 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
