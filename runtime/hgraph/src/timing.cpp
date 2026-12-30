@@ -1,6 +1,5 @@
-// What an input lost in the present cycle (TIME-3, END-4): timing.h's
-// `lost_in_cycle` and endpoints.h's `newly_given`, by hgraph's record of the
-// cycle's changes.
+// What an endpoint published or lost in the present cycle (TIME-3, END-4,
+// END-5), by hgraph's record of the cycle's changes.
 
 #include "list_growth.h"
 
@@ -101,7 +100,76 @@ std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime n
     return had;
 }
 
+/// TIME-7, END-5, END-7: a write reached this valid endpoint. A held
+/// sibling can keep it valid through a resize that published nothing.
+/// Ask each part about its own publication or loss, down to the list
+/// whose size changed. A sample gives the reader the whole value.
+template <class View>
+bool changed(const View& view) {
+    if constexpr (requires { view.delta_is_sampled_rebind(); }) {
+        if (view.delta_is_sampled_rebind()) {
+            return true;
+        }
+    }
+    const auto* schema = view.schema();
+    if (schema->kind != hgraph::TSTypeKind::TSB && schema->kind != hgraph::TSTypeKind::TSL) {
+        return true;
+    }
+    const auto data = view.data_view();
+    const auto count = data.indexed_child_count();
+    const auto now = view.evaluation_time();
+    if (count == 0 || (schema->is_unbounded_tsl() && data.as_list().previous_size(now) != count)) {
+        return true;
+    }
+    if (schema->kind == hgraph::TSTypeKind::TSL) {
+        const auto kind = schema->element_ts()->kind;
+        if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL) {
+            return true;
+        }
+    }
+    const auto* positions = schema->kind == hgraph::TSTypeKind::TSL
+                                ? detail::ListGrowth::positions(data, now, false)
+                                : nullptr;
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto child = view.indexed_child_at(index);
+        const auto part = child.data_view();
+        if (holds_value(part)) {
+            if (child.modified() && changed(child)) {
+                return true;
+            }
+            continue;
+        }
+        // A nested removal can leave the child allocated. Prefer the
+        // writer's first observation where the list recorded the slot.
+        if (positions) {
+            if (const auto it = positions->find(index); it != positions->end()) {
+                if (it->second) {
+                    return true;
+                }
+                continue;
+            }
+        }
+        const auto lost = [&] {
+            if constexpr (requires { lost_in_cycle(child, false); }) {
+                return lost_in_cycle(child, false);
+            } else {
+                return had_value(part, now, false);
+            }
+        }();
+        // A clear can discard the slots that would have proved a loss.
+        // An unbound part with no data supplies no evidence of one.
+        if (lost == true || (!lost.has_value() && part.valid() && part.tracking().cleared_at(now) &&
+                             detail::ListGrowth::was_valid(part, now).value_or(true))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
+
+bool detail::published_change(const hgraph::TSInputView& view) { return changed(view); }
+bool detail::published_change(const hgraph::TSOutputView& view) { return changed(view); }
 
 detail::ListGrowth::ListGrowth() : previous_(list_growth) { list_growth = this; }
 detail::ListGrowth::~ListGrowth() { list_growth = previous_; }

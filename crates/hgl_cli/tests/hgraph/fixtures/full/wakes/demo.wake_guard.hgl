@@ -756,3 +756,45 @@ test guarded_unwoken_tuple {
         n: [1, 0],
     ) == [true, _]
 }
+
+# TIME-3, TIME-7, END-2, END-5 (#4407): another input wakes the reader.
+# Losing bid publishes on quote alone. Resizing vacant bid publishes on neither.
+fn read_changes(quote: Sides, pulse: i64) -> tuple<bool, bool> {
+    when modified(pulse) { return (modified(quote), modified(quote.bid)) }
+}
+test held_sibling_does_not_publish {
+    assert eval read_changes(
+        quote: [
+            Sides(bid: [1], ask: [2]),
+            delta<Sides>(bid: delta<list<i64>>(removed: {0,})),
+            delta<Sides>(bid: delta<list<i64>>(size_modified: 2)),
+            delta<Sides>(bid: delta<list<i64>>(updated: {0: 1})),
+        ],
+        pulse: [1, 2, 3, 4],
+    ) == [(true, true), (true, false), (false, false), (true, true)]
+}
+
+# TIME-3, END-7: the same check applies through each enclosing collection.
+fn nested_change(quote: Nested) -> bool { when modified(quote) { return true } }
+fn tuple_change(rows: list<tuple<list<i64>, i64>>) -> bool { when { return true } }
+fn fixed_change(rows: list<list<i64>, 2>) -> bool { when modified(rows) { return true } }
+test nested_vacant_resize {
+    assert eval nested_change(quote: [
+        delta<Nested>(side: delta<Sides>(ask: delta<list<i64>>(updated: {0: 9}))),
+        delta<Nested>(side: delta<Sides>(bid: delta<list<i64>>(size_modified: 2))),
+    ]) == [true, _]
+}
+test tuple_in_list_vacant_resize {
+    assert eval tuple_change(rows: [
+        delta<list<tuple<list<i64>, i64>>>(updated: {0: (null, 9)}),
+        delta<list<tuple<list<i64>, i64>>>(updated: {0: (delta<list<i64>>(size_modified: 2), null)}),
+    ]) == [true, _]
+}
+test fixed_list_vacant_resize {
+    assert eval fixed_change(rows: [
+        delta<list<list<i64>, 2>>(updated: {1: delta<list<i64>>(updated: {0: 9})}),
+        delta<list<list<i64>, 2>>(updated: {0: delta<list<i64>>(size_modified: 2)}),
+        delta<list<list<i64>, 2>>(updated: {0: delta<list<i64>>(updated: {0: 1})}),
+        delta<list<list<i64>, 2>>(updated: {0: delta<list<i64>>(removed: {0,})}),
+    ]) == [true, _, true, true]
+}

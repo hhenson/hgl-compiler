@@ -123,6 +123,9 @@ fn a_valid_composite_can_leave_a_node_unwoken() {
             true,
         ),
         ("list<list<i64>, 2>", "", "when { return true }", true),
+        ("list<Sides>", "", "when { return true }", true),
+        ("list<list<i64>>", "", "when { return true }", true),
+        ("list<i64>", "", "when { return true }", false),
         (
             "Sides",
             "",
@@ -154,6 +157,39 @@ export fn f(n: i64, x: {ty}) -> bool{check}
             !check.is_empty(),
             "{source}\n{unit}"
         );
+    }
+}
+
+/// TIME-3, END-5 (#4407): the wake guard precedes the first condition.
+/// Only the subscribed inputs count, each while active, by HGL's tick.
+#[test]
+fn composite_wake_expressions() {
+    for ty in ["Sides", "tuple<list<i64>, list<i64>>"] {
+        for (handler, guard) in [
+            (
+                "when 12 // n > 0 && modified(quote) { return true }",
+                "if (!((::hglrt::fn_is_active(quote_hgl) && ::hglrt::ticked(quote_hgl)))) return;",
+            ),
+            (
+                "when modified(n, quote) {\n        passivate(n)\n        return true\n    }",
+                "if (!((::hglrt::fn_is_active(n_hgl) && ::hglrt::ticked(n_hgl)) || (::hglrt::fn_is_active(quote_hgl) && ::hglrt::ticked(quote_hgl)))) return;",
+            ),
+        ] {
+            let source = format!(
+                r#"module m
+struct Sides {{
+    bid: list<i64>
+    ask: list<i64>
+}}
+export fn f(n: i64, quote: {ty}) -> bool {{
+    {handler}
+}}
+"#
+            );
+            let unit = keyed_unit(&source, &source);
+            let (before, _) = unit.split_once("// when, ").expect("handler");
+            assert!(before.lines().any(|line| line.trim() == guard), "{unit}");
+        }
     }
 }
 

@@ -14,6 +14,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"pairs", ::hgraph::TSL<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>> pairs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TSL<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>> out_)
     {
+        if (!((::hglrt::fn_is_active(pairs_hgl) && ::hglrt::ticked(pairs_hgl)))) return;
         // when, line 12 (TIME-3)
         {
             ::hglrt::publish(out_, ::hglrt::checked_whole(pairs_hgl));
