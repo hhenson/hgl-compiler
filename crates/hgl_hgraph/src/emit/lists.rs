@@ -166,6 +166,14 @@ impl Emitter<'_> {
         sequence: &Expr,
     ) -> String {
         let names: Vec<_> = bindings.iter().map(|&local| scope.local(local)).collect();
+        // CTRL-12: bind the key and value together for either kind of dictionary.
+        let bound = match names.as_slice() {
+            [name] => name.clone(),
+            _ => format!("[{}]", names.join(", ")),
+        };
+        if let Some(entries) = self.child_entries(scope, bindings, sequence) {
+            return format!("for ([[maybe_unused]] const auto& {bound} : {entries}) {{");
+        }
         let source = self.expression(scope, sequence);
         // CTRL-12: a dictionary that is a place is visited where it
         // is, as `for` visits it, not in a copy: copying a dictionary
@@ -180,12 +188,6 @@ impl Emitter<'_> {
             let held = names::temporary("comprehension_source", self.temporary());
             scope.before.push(format!("const auto {held} = {source};"));
             held
-        };
-        // CTRL-12: a dictionary's key and value bind as a `for`
-        // statement's do, by a structured binding.
-        let bound = match names.as_slice() {
-            [name] => name.clone(),
-            _ => format!("[{}]", names.join(", ")),
         };
         format!("for ([[maybe_unused]] const auto& {bound} : {source_value}) {{")
     }

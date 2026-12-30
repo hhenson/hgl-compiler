@@ -210,6 +210,19 @@ impl Emitter<'_> {
         Some(format!("{function}({listed}, {written})"))
     }
 
+    /// TIME-9a.3, CTRL-12, EXPR-17: a loop over a collection with no whole
+    /// value binds the child itself. A dictionary key remains an ordinary value.
+    pub(in crate::emit) fn child_entries(
+        &mut self,
+        scope: &mut Scope,
+        bound: &[LocalId],
+        sequence: &Expr,
+    ) -> Option<String> {
+        let view = self.structure_read_view(scope, sequence)?;
+        scope.shown.extend(bound.last());
+        Some(format!("::{}::child_entries({view})", runtime::NAMESPACE))
+    }
+
     /// CTRL-12: bind a list or set member, or a dictionary entry, for one
     /// pass. Hold the collection where it could change or outlive its source.
     /// Core's `join` visits its list so, and the list of its pack's entries
@@ -223,9 +236,7 @@ impl Emitter<'_> {
         indent: &str,
     ) -> Option<String> {
         let names: Vec<_> = bound.iter().map(|&local| scope.local(local)).collect();
-        // TIME-9a.3: "What the loop binds for an entry, an element or a field
-        // is the child itself".
-        if let Some(view) = self.structure_read_view(scope, sequence) {
+        if let Some(entries) = self.child_entries(scope, bound, sequence) {
             let binding = match (&sequence.ty, names.as_slice()) {
                 (Type::List { .. }, [name]) => name.clone(),
                 (Type::Dict { .. }, [key, value]) => format!("[{key}, {value}]"),
@@ -234,10 +245,8 @@ impl Emitter<'_> {
                     return None;
                 }
             };
-            scope.shown.extend(bound.last());
             return Some(format!(
-                "for ([[maybe_unused]] const auto& {binding} : ::{}::child_entries({view}))\n{indent}{{",
-                runtime::NAMESPACE
+                "for ([[maybe_unused]] const auto& {binding} : {entries})\n{indent}{{"
             ));
         }
         let copied = bound.iter().any(|local| scope.copies.copied(*local));

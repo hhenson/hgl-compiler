@@ -430,6 +430,7 @@ lowering: partial
 hgraph: partial
 
 - Builds growing and fixed ordinary lists (`emit/lists.rs`).
+- In a hook, a comprehension over a list or dictionary containing plain abstract children binds each child as a statement loop does. It checks the selected source before iteration and reads fields on demand (TIME-1, TIME-9a.3, `given.iteration`, #4412).
 - Writes the ordinary `list<T>` a loop gives over a count known only when building the graph, built while the graph is built, and the connected one, whose elements are the connections the passes give (`hglrt::made_list`, EXPR-9). With no pass it is the constant empty list.
 - Over an ordinary dictionary, binds the key and the value by one structured binding. Over a dictionary place the form visits in place, and holds a copy where its entry changes the place (CTRL-17).
 - Temporal conditionals and switches in an entry capture that pass's range binding or list child.
