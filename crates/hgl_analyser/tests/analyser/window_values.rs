@@ -403,6 +403,7 @@ fn a_state_and_a_cache_hold_no_struct_with_a_window() {
         [
             "m.hgl:5:17 type/type.not_ordinary TYPE-12",
             "m.hgl:9:17 type/type.not_ordinary TYPE-12",
+            "m.hgl:10:33 type/type.not_ordinary TYPE-12",
             "m.hgl:13:17 type/type.not_ordinary TYPE-12",
             "m.hgl:14:17 type/type.not_ordinary TYPE-12",
         ]
@@ -420,5 +421,153 @@ fn a_refused_nullable_local_is_reported_once() {
     assert_eq!(
         checked.summary(),
         ["m.hgl:4:54 type/type.not_ordinary TYPE-12"]
+    );
+}
+
+/// TYPE-12, FN-12: a value function reads the actual connection, even
+/// when a generic or an abstract parameter accepts its type (#4282).
+#[test]
+fn value_calls_require_whole_values_at_the_argument() {
+    let checked = module(concat!(
+        "abstract struct Shape { id: i64 }\n",
+        "struct Recent: Shape { prices: rolling_window<i64, 2> }\n",
+        "struct Box<T> { value: T }\n",
+        "const fn one<T>(x: T) -> i64 => 1\n",
+        "const fn id(x: Shape) -> i64 => x.id\n",
+        "fn graph(r: Recent) -> i64 => one(r)\n",
+        "fn hook(r: Recent) -> i64 { when all_valid(r) { return one(r) } }\n",
+        "fn base(r: Recent) -> i64 => id(r)\n",
+        "fn nested(r: Box<Recent>) -> i64 => one(r)\n",
+        "fn alias(r: Recent) -> i64 { when all_valid(r) { let v = r\n    return one(v) } }\n",
+        "fn generic<T>(x: T) -> i64 => one(x)\n",
+        "fn instance(r: Recent) -> i64 => generic(r)\n",
+        "fn base_hook(r: Recent) -> i64 { when all_valid(r) { return id(r) } }\n",
+        "fn keyed(r: dict<str, Recent>) -> i64 => one(r)\n",
+        "fn child(r: Box<Recent>) -> i64 => one(r.value)\n",
+        "const fn same<T>(x: T) -> T => x\n",
+        "fn identity(r: Recent) -> Recent => same(r)\n",
+        "fn inferred(r: Recent) -> i64 { when all_valid(r) { let xs = [r, r]\n    return 1 } }\n",
+        "fn looped(r: Recent) -> list<Recent> => [for i in [1]: r]\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:35 type/type.not_ordinary TYPE-12",
+            "m.hgl:8:60 type/type.not_ordinary TYPE-12",
+            "m.hgl:9:33 type/type.not_ordinary TYPE-12",
+            "m.hgl:10:41 type/type.not_ordinary TYPE-12",
+            "m.hgl:12:16 type/type.not_ordinary TYPE-12",
+            "m.hgl:14:34 type/type.not_ordinary TYPE-12",
+            "m.hgl:15:64 type/type.not_ordinary TYPE-12",
+            "m.hgl:16:46 type/type.not_ordinary TYPE-12",
+            "m.hgl:17:40 type/type.not_ordinary TYPE-12",
+            "m.hgl:19:42 type/type.not_ordinary TYPE-12",
+            "m.hgl:20:63 type/type.not_ordinary TYPE-12",
+            "m.hgl:20:66 type/type.not_ordinary TYPE-12",
+            "m.hgl:22:56 type/type.not_ordinary TYPE-12",
+        ]
+    );
+}
+
+/// TYPE-12: literal entries and hook iteration bindings hold values.
+#[test]
+fn entries_and_items_require_whole_values() {
+    let checked = module(concat!(
+        "struct Recent { prices: rolling_window<i64, 2> }\n",
+        "struct Box<T> { value: T }\n",
+        "fn as_list(r: Recent) -> list<Recent> => [r]\n",
+        "fn pair(r: Recent) -> tuple<i64, Recent> => (1, r)\n",
+        "fn as_dict(r: Recent) -> dict<str, Recent> => {\"a\": r}\n",
+        "fn field(r: Recent) -> Box<Recent> => Box(value: r)\n",
+        "fn items(xs: list<Recent>) -> i64 { when { for x in xs { return 1 }\n    return 0 } }\n",
+        "fn pairs(xs: dict<str, Recent>) -> i64 { when { for k, x in xs { return 1 }\n    return 0 } }\n",
+        "fn fields(b: Box<Recent>) -> i64 { when all_valid(b) { for name, item in b { return 1 }\n    return 0 } }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:43 type/type.not_ordinary TYPE-12",
+            "m.hgl:5:49 type/type.not_ordinary TYPE-12",
+            "m.hgl:6:53 type/type.not_ordinary TYPE-12",
+            "m.hgl:7:50 type/type.not_ordinary TYPE-12",
+            "m.hgl:8:53 type/type.not_ordinary TYPE-12",
+            "m.hgl:10:61 type/type.not_ordinary TYPE-12",
+            "m.hgl:12:66 type/type.not_ordinary TYPE-12",
+        ]
+    );
+}
+
+/// TYPE-12, TYPE-11, TYPE-16 and TIME-7: a named window field is
+/// structural, while a window supplied as a type argument holds a list.
+#[test]
+fn forwarding_and_held_arguments_keep_their_own_types() {
+    let checked = module(concat!(
+        "struct Recent { prices: rolling_window<i64, 2> }\n",
+        "struct Box<T> { value: T }\n",
+        "struct Saved { change: delta<Recent> }\n",
+        "const fn one<T>(x: T) -> i64 => 1\n",
+        "const fn total(x: Box<list<i64>>) -> i64 => x.value[0]\n",
+        "fn wire(r: Recent) -> Recent => r\n",
+        "fn pass(r: Recent) -> Recent => wire(r)\n",
+        "fn alias(r: Recent) -> Recent { when all_valid(r) { let v = r\n    return v } }\n",
+        "fn field(r: Recent) -> i64 => one(r.prices)\n",
+        "fn saved(s: Saved) -> i64 => one(s)\n",
+        "fn held(b: Box<rolling_window<i64, 2>>) -> i64 => total(b)\n",
+        "fn hook(b: Box<rolling_window<i64, 2>>) -> i64 { when all_valid(b) { return total(b) } }\n",
+        "fn names(b: Box<Recent>) -> i64 { when all_valid(b) { for name in b { return 1 }\n    return 0 } }\n",
+        "fn count(xs: list<Recent>) -> i64 => len(xs)\n",
+        "fn contains(xs: dict<str, Recent>) -> bool => has(xs, \"a\")\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// TYPE-12, GEN-7: a value candidate needs a whole value, even
+/// through a generic field or an inherited member.
+#[test]
+fn selected_and_inherited_reads_are_checked_at_their_use() {
+    let checked = module(concat!(
+        "abstract struct Base<T> { value: T }\n",
+        "struct Live: Base<rolling_window<i64, 2>> { id: i64 }\n",
+        "struct Recent { prices: rolling_window<i64, 2> }\n",
+        "struct Outer<T> { inner: T }\n",
+        "operator count_one<T>(x: T) -> i64\n",
+        "impl const fn count_one<T>(x: T) -> i64 => 1\n",
+        "fn chosen(r: Recent) -> i64 => count_one(r)\n",
+        "fn inherited(r: Live) -> i64 => count_one(r)\n",
+        "fn nested(r: Outer<Recent>) -> i64 => count_one(r.inner)\n",
+        "fn opened<T>(x: T) -> i64 { when all_valid(x) { return count_one(x) } }\n",
+        "fn instance(r: Recent) -> i64 => opened(r)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:42 type/type.not_ordinary TYPE-12",
+            "m.hgl:9:43 type/type.not_ordinary TYPE-12",
+            "m.hgl:10:49 type/type.not_ordinary TYPE-12",
+            "m.hgl:12:34 type/type.not_ordinary TYPE-12",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-12: the actual child still has its window when an ordinary
+/// local is declared or assigned through its abstract base.
+#[test]
+fn ordinary_storage_checks_the_actual_child() {
+    let checked = module(concat!(
+        "abstract struct Shape { id: i64 }\n",
+        "struct Recent: Shape { prices: rolling_window<i64, 2> }\n",
+        "fn typed(r: Recent) -> i64 { when all_valid(r) { let s: Shape = r\n    return 1 } }\n",
+        "fn assigned(r: Recent) -> i64 { when all_valid(r) { var s: Shape\n    s = r\n    return 1 } }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:65 type/type.not_ordinary TYPE-12",
+            "m.hgl:7:9 type/type.not_ordinary TYPE-12",
+        ],
+        "{}",
+        checked.report
     );
 }

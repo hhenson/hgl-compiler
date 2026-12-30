@@ -1449,6 +1449,13 @@ impl<'a> Typer<'a> {
                     None,
                     (None, false),
                 );
+                // TYPE-12: the second name binds a field value. A pass
+                // with just the field name reads no such value.
+                let ty = if !self.modes.graph() && self.reject_window_read(&ty, value_at) {
+                    Type::Unknown
+                } else {
+                    ty
+                };
                 let local = self.declare(
                     &value.text,
                     value_at,
@@ -2339,7 +2346,9 @@ impl<'a> Typer<'a> {
             return types
                 .into_iter()
                 .map(|ty| {
-                    if reads {
+                    if reads && self.reject_window_read(ty, sequence.at) {
+                        Type::Unknown
+                    } else if reads {
                         held_type(self.env.program, ty).without_key_parts()
                     } else {
                         ty.without_key_parts()

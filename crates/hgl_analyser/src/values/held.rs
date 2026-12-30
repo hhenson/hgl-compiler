@@ -394,6 +394,24 @@ pub(super) fn plain_struct(ty: &Type) -> bool {
     )
 }
 
+/// TIME-9a.3: these core calls can use the structure of a list or
+/// dictionary without taking an ordinary value from its children.
+pub(super) fn structure_only(
+    ty: &Type,
+    program: &Program,
+    (module, declaration): (usize, usize),
+) -> bool {
+    if program.core() != Some(module) {
+        return false;
+    }
+    let name = &program.modules[module].declarations[declaration].name;
+    match ty {
+        Type::Dict { .. } => matches!(name.as_str(), "len" | "keys" | "has"),
+        Type::List { .. } => name == "len",
+        _ => false,
+    }
+}
+
 /// TIME-9a.3: follow only endpoint children. A set member, a dictionary
 /// key, an atomic payload and a window entry are already whole values.
 pub(super) fn has_abstract_child(program: &Program, ty: &Type) -> bool {
@@ -427,6 +445,67 @@ pub(super) fn has_abstract_child(program: &Program, ty: &Type) -> bool {
         }
     }
     false
+}
+
+impl super::Typer<'_> {
+    /// TYPE-12: check the actual type at a place that takes a whole value.
+    /// An abstract parameter can hide a window in its child's fields.
+    pub(super) fn reject_window_read(&mut self, ty: &Type, at: Location) -> bool {
+        use hgl_diagnostics::Category;
+
+        if self.modes.type_query() {
+            return false;
+        }
+        // GEN-7: only an instance with a non-ordinary type argument
+        // can introduce a window field. This is the same condition that
+        // makes a nullable parameter mark omission (TYPE-12, TYPE-14).
+        if !self.env.signature.generics.is_empty()
+            && (self.modes.graph() || self.reads_children() || self.node_condition())
+            && names_parameter(ty)
+        {
+            let owner = self.env.declaration.typing_owner();
+            self.env.program.defer_omission_to_instances(
+                owner,
+                (owner, None),
+                crate::obligations::Entry::ValueCheck,
+                at,
+            );
+        }
+        // Most reads have no struct to instantiate.
+        if !ty.any_part(&plain_struct, &|_| false) {
+            return false;
+        }
+        let structure = match struct_with_a_window(self.env.program, ty) {
+            Ok(Some(structure)) => structure,
+            Ok(None) => return false,
+            Err(_) => {
+                self.results
+                    .diagnostics
+                    .emit(crate::key_types::storage_limit(at));
+                return true;
+            }
+        };
+        let what = if structure == *ty {
+            format!("`{ty}` has")
+        } else {
+            format!("`{ty}` holds `{structure}`, which has")
+        };
+        self.results.diagnostics.emit(
+            crate::error(
+                Category::Type,
+                crate::codes::TYPE_NOT_ORDINARY,
+                at,
+                format!(
+                    "{what} a window in a field, so this connection has no ordinary value to read"
+                ),
+                "TYPE-12",
+            )
+            .with_note(
+                "read a field by its own type, or pass the input on with `return` or `out =`",
+            ),
+        );
+        true
+    }
 }
 
 /// The first struct inside `ty` with a window in a field, at any depth but

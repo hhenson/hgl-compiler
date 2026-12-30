@@ -1575,6 +1575,15 @@ impl<'a> Typer<'a> {
         takes: Takes,
         position: Option<usize>,
     ) -> Expr {
+        // TYPE-12: check before inference can reject the generic result
+        // or a fit can widen a concrete child to its abstract parent.
+        if slot.listed
+            && takes == Takes::Parameters
+            && !matches!(slot.ty, Type::Endpoint(_))
+            && self.reject_window_read(&value.ty, value.at)
+        {
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
+        }
         // FN-12: a window's connection given to a value function's
         // `list<V>` in composition (`lifted_window`), and an atomic
         // given to a lifted value helper that takes its payload whole

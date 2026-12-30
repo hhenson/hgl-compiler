@@ -234,8 +234,10 @@ impl<'a> Typer<'a> {
         }
         if self.results.diagnostics.len() == reported {
             self.check_whole_capture(&value, holding);
-            if self.reads_children() {
-                self.check_abstract_operands(&value.kind);
+            if (self.modes.graph() || self.reads_children() || self.node_condition())
+                && !self.modes.type_query()
+            {
+                self.check_read_operands(&mut value);
             }
         }
         self.expressing -= 1;
@@ -730,7 +732,12 @@ impl<'a> Typer<'a> {
         };
         let before = self.results.diagnostics.len();
         let value = self.expression(&tested, None);
-        if self.results.diagnostics.len() == before && self.reject_abstract_read(&value) {
+        // EXPR-34, TYPE-12: a hook tests the value, whereas a graph
+        // can test the build-time shape of a plain struct.
+        if self.results.diagnostics.len() == before
+            && (self.reads_children() && self.reject_window_read(&value.ty, value.at)
+                || self.reject_abstract_read(&value))
+        {
             return (ExprKind::Unread, failed);
         }
         if self.reject_given_value(&asked) {
@@ -837,19 +844,31 @@ impl<'a> Typer<'a> {
         (kind, boolean)
     }
 
-    /// TIME-9a.3: judge a whole read at its consumer. An endpoint on
-    /// the way to a field or an iteration is still a connection.
-    fn check_abstract_operands(&mut self, kind: &ExprKind) {
+    /// TYPE-12, TIME-9a.3: judge a whole read at its consumer. A field
+    /// projection or a connection forwarded to a temporal parameter can
+    /// keep its structure.
+    fn check_read_operands(&mut self, expression: &mut Expr) {
+        let kind = &expression.kind;
         if let Some((BinaryOperator::Equal | BinaryOperator::NotEqual, left, right)) = kind.binary()
             && (matches!(left.kind, ExprKind::Literal(Value::Null))
                 || matches!(right.kind, ExprKind::Literal(Value::Null)))
         {
             return;
         }
+        let mut refused = false;
+        let mut check = |typer: &mut Self, value: &Expr| {
+            if typer.reject_window_read(&value.ty, value.at) {
+                refused = true;
+            } else {
+                typer.reject_abstract_read(value);
+            }
+        };
         match kind {
             ExprKind::Call {
                 callee, arguments, ..
             } => {
+                // TYPE-12 is checked when fitting the chosen argument,
+                // before it can acquire the type of an abstract parameter.
                 for argument in arguments {
                     let value = &argument.value;
                     if !value.ty.structure_only(self.env.program, callee) {
@@ -859,25 +878,29 @@ impl<'a> Typer<'a> {
             }
             ExprKind::Construct { arguments, .. } => {
                 for argument in arguments {
-                    self.reject_abstract_read(&argument.value);
+                    check(self, &argument.value);
                 }
             }
+            ExprKind::ListComprehension { entry, .. } => check(self, entry),
             ExprKind::Tuple(parts) | ExprKind::Sequence(parts) => {
                 for part in parts {
-                    self.reject_abstract_read(part);
+                    check(self, part);
                 }
             }
             ExprKind::Pairs(parts) => {
                 for (key, value) in parts {
-                    self.reject_abstract_read(key);
-                    self.reject_abstract_read(value);
+                    check(self, key);
+                    check(self, value);
                 }
             }
             ExprKind::Binary { left, right, .. } => {
-                self.reject_abstract_read(left);
-                self.reject_abstract_read(right);
+                check(self, left);
+                check(self, right);
             }
             _ => {}
+        }
+        if refused {
+            expression.ty = Type::Unknown;
         }
     }
 
