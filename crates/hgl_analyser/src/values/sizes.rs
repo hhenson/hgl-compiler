@@ -992,7 +992,11 @@ fn fault_in(
         // judging the operation, leaving pending reads alone.
         let known = (program, &crate::constant::Constants::default());
         let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known);
-        matches!(unvalued, Some(crate::constant::Unvalued::Fails))
+        // EXPR-9: braces in it that repeat a member or a key fail too.
+        matches!(
+            unvalued,
+            Some(crate::constant::Unvalued::Fails | crate::constant::Unvalued::Repeats(_))
+        )
     };
     let failure =
         |what: &str, size: &Constant| format!("evaluating {what}, `{}`, fails", size.text);

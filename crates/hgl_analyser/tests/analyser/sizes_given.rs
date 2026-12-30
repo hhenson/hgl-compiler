@@ -945,6 +945,38 @@ fn a_projected_window_maximum_failure_precedes_a_minimum_failure() {
     );
 }
 
+/// TYPE-10, TYPE-11, EXPR-9, ERR-9: a size that compares braces fails where a
+/// call makes two members the same, and a maximum that does is told before a
+/// minimum that fails too.
+#[test]
+fn a_size_whose_braces_repeat_a_member_fails() {
+    for size in ["WIDTHS[{N, 1} == {1,}]", "WIDTHS[N > 0 && {N, 1} == {1,}]"] {
+        let source = |given: i64| {
+            format!(
+                "const WIDTHS: dict<bool, i64> = {{true: 2, false: 4}}\n\
+                 const fn row<const N: i64>() -> list<i64, {size}>? => null\n\
+                 fn windows<const N: i64>(x: i64) -> rolling_window<i64, {size}, (4 // (N - 1))> {{\n    \
+                 when {{ return 1 }}\n}}\n\
+                 const fn a() -> i64 => if row<{given}>() == null {{ 0 }} else {{ 1 }}\n\
+                 fn b(x: i64) -> i64 => len(windows<{given}>(x))\n"
+            )
+        };
+        let checked = module(&source(2));
+        assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+        let checked = module(&source(1));
+        let summary = checked.summary();
+        assert!(
+            matches!(summary.as_slice(), [list, window]
+                if list.ends_with("type/constant.failure TYPE-10")
+                    && window.ends_with("type/constant.failure TYPE-11")),
+            "{}",
+            checked.report
+        );
+        let maximum = format!("evaluating a window's size, `{size}`");
+        assert!(checked.report.contains(&maximum), "{}", checked.report);
+    }
+}
+
 /// UNIT-13, TYPE-18: a named constant that a call gives is a size, as an
 /// operator on constants and an entry of one are, and the `type(e)` that
 /// says which entry calls nothing.
