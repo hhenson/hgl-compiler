@@ -8,7 +8,6 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
 
 use common::{fixture, hgl, text, write};
 
@@ -17,7 +16,7 @@ fn scratch(name: &str, text: &str) -> String {
     // Cargo gives integration tests a scratch directory under `target/`.
     // The tests of this file share one, so none of them empties it.
     write(
-        &Path::new(env!("CARGO_TARGET_TMPDIR")).join("tree"),
+        &hgl_test_paths::path!("CARGO_TARGET_TMPDIR").join("tree"),
         name,
         text,
     )

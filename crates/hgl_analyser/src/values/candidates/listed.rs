@@ -123,6 +123,7 @@ impl<'a> Typer<'a> {
         answer.settled |= self.requires_known(reading, tried, (&generics, &type_packs), &signature);
         // The same candidate, asked for no result: do its arguments fit?
         let wanted = Wanted {
+            named_spread: reading.wanted.named_spread,
             place: None,
             among: None,
             explicit_result: false,

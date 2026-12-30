@@ -43,6 +43,112 @@ struct Blocks {
     /// For each instance of a generic declaration, in the order of
     /// [`Written::instances`].
     instances: Vec<Option<Diagnostic>>,
+    /// For each explicit instantiation in the requesting module (GEN-8).
+    requests: Vec<Option<Diagnostic>>,
+}
+
+/// UNIT-11, LIB-10 to LIB-12: use the file's origin, even for a
+/// project building core or a library under its own name.
+fn project_root(at: Location, library: &dyn Fn(Location) -> bool) -> bool {
+    at.file.supplied_index().is_none() && !library(at)
+}
+
+/// TST-1, TST-14, UNIT-14, GEN-8: a shared constant or helper can be
+/// reached under different candidates and with different concrete leaves.
+/// Block only the root whose view would lose a selection.
+pub(crate) fn check_entry_boxes(
+    program: &Program,
+    written: &mut [Written],
+    equality: &crate::emit::equality::Boxes<'_>,
+    library: &dyn Fn(Location) -> bool,
+    diagnostics: &mut hgl_diagnostics::Diagnostics,
+) {
+    enum Root {
+        Test(usize),
+        Application,
+        Declaration(usize),
+        Request(usize),
+    }
+
+    let shared = hgl_analyser::TestCandidateScope::shared(program);
+    let instance_leaves = equality.has_instance_leaves();
+    for (index, unit) in program.modules.iter().enumerate() {
+        let pieces = &*written;
+        let module = &pieces[index];
+        let mut refusals = Vec::new();
+        let production = if unit.application {
+            hgl_analyser::TestCandidateScope::of(program, unit, false)
+        } else {
+            shared
+        };
+        let tests = hgl_analyser::TestCandidateScope::of(program, unit, true);
+        let mut check = |kind: Root, root: &Piece| {
+            if root.reach.broken.is_some() {
+                return;
+            }
+            let (scope, test) = match kind {
+                Root::Test(test) => (tests, Some(test)),
+                _ => (production, None),
+            };
+            // GEN-2: follow the selected definitions, including constants.
+            // GEN-8: an explicit request uses its instance just like a call.
+            let mut reached = BTreeSet::new();
+            follow_uses(
+                root.reach.uses.iter().cloned().collect(),
+                &mut reached,
+                |used| selected_piece(pieces, used).map(|piece| &piece.reach),
+            );
+            let view = crate::emit::equality::View {
+                scope,
+                module: index,
+                test,
+                reached: Some(&reached),
+            };
+            if let Some(report) = std::iter::once(root)
+                .chain(
+                    reached
+                        .iter()
+                        .filter_map(|used| selected_piece(pieces, used))
+                        .filter(|piece| !std::ptr::eq(*piece, root)),
+                )
+                .find_map(|piece| equality.refusal(piece, view))
+            {
+                refusals.push((kind, report));
+            }
+        };
+        for (test, root) in module.tests.iter().enumerate() {
+            check(Root::Test(test), root);
+        }
+        if let Some(root) = &module.application {
+            check(Root::Application, root);
+        }
+        // Shared definitions already saw module candidates at emission.
+        // Only a concrete leaf from a selected instance can change that
+        // result outside an application or test.
+        if instance_leaves || unit.application {
+            for (of, declared) in unit.declarations.iter().enumerate() {
+                if !declared.test_only && project_root(declared.at, library) {
+                    check(Root::Declaration(of), &module.declarations[of]);
+                }
+            }
+            for (position, request) in module.requests.iter().enumerate() {
+                check(Root::Request(position), request);
+            }
+        }
+        for (kind, report) in refusals {
+            let module = &mut written[index];
+            let root = match kind {
+                Root::Test(test) => &mut module.tests[test],
+                Root::Application => module.application.as_mut().expect("application entry"),
+                Root::Declaration(of) => &mut module.declarations[of],
+                Root::Request(position) => &mut module.requests[position],
+            };
+            root.reach.broken = Some(report.clone());
+            if !diagnostics.as_slice().contains(&report) {
+                diagnostics.emit(report);
+            }
+        }
+    }
 }
 
 /// The target's output for `program`, whose modules were written as
@@ -59,15 +165,16 @@ pub(crate) fn output(
 ) -> (Output, Vec<Diagnostic>) {
     let include_tests = matches!(entries, Entries::All | Entries::Named(_));
     let core = program.core();
-    // What each piece a declaration or an instance is written as
-    // reaches: the declaration's own, and the instance's.
-    let pieces = |used: &Used| -> Vec<&Reach> {
-        used_pieces(written, used)
+    // GEN-2, TST-1: a selected instance replaces the ordinary body.
+    // Its declaration is still needed for the file inventory below.
+    let selected = |used: &Used| -> Vec<&Reach> {
+        selected_piece(written, used)
+            .into_iter()
             .map(|piece| &piece.reach)
             .collect()
     };
     let mut found = Found::new();
-    let mut blocked = |piece: &Piece| blocked(pieces, &mut found, &piece.reach);
+    let mut blocked = |piece: &Piece| blocked(selected, &mut found, &piece.reach);
     // TST-14: keep an independent outcome for each case. A target
     // failure in one test's dependency graph does not block the others.
     let blocks: Vec<Blocks> = written
@@ -76,6 +183,7 @@ pub(crate) fn output(
             declarations: module.declarations.iter().map(&mut blocked).collect(),
             tests: module.tests.iter().map(&mut blocked).collect(),
             application: module.application.as_ref().and_then(&mut blocked),
+            requests: module.requests.iter().map(&mut blocked).collect(),
             instances: module
                 .instances
                 .iter()
@@ -94,14 +202,11 @@ pub(crate) fn output(
     let mut production = Vec::new();
     let mut testing = Vec::new();
     for (index, (module, blocked)) in written.iter().zip(&blocks).enumerate() {
-        // UNIT-11, LIB-10 to LIB-12: use the file's origin, even for a
-        // project building core or a library under its own name.
         for (declaration, block) in blocked.declarations.iter().enumerate() {
             let declared = &program.modules[index].declarations[declaration];
             if block.is_some()
                 || (!include_tests && declared.test_only)
-                || declared.at.file.supplied_index().is_some()
-                || library(declared.at)
+                || !project_root(declared.at, library)
             {
                 continue;
             }
@@ -119,15 +224,9 @@ pub(crate) fn output(
         }
         // GEN-8: clear instances explicitly requested by `instantiate`
         // survive as production roots without requiring a call or export.
-        for (of, suffix) in &module.materialized {
-            let clear = module
-                .instances
-                .iter()
-                .zip(&blocked.instances)
-                .find(|((decl, named, _), _)| decl == of && named == suffix)
-                .is_some_and(|(_, blocked)| blocked.is_none());
-            if clear {
-                production.push((index, *of, Some(suffix.clone())));
+        for (request, block) in module.requests.iter().zip(&blocked.requests) {
+            if block.is_none() {
+                production.extend(request.reach.uses.iter().cloned());
             }
         }
         if include_tests {
@@ -166,7 +265,9 @@ pub(crate) fn output(
         }
     }
     let dependencies_of = |used: &Used| {
-        let mut found = pieces(used);
+        let mut found: Vec<_> = used_pieces(written, used)
+            .map(|piece| &piece.reach)
+            .collect();
         found.extend(registrations.get(used));
         found
     };
@@ -916,24 +1017,30 @@ impl<'a> Placement<'a> {
     }
 }
 
+/// GEN-2: the one definition called by this use.
+fn selected_piece<'a>(written: &'a [Written], used: &Used) -> Option<&'a Piece> {
+    let (module, declaration, instance) = used;
+    let module = written.get(*module)?;
+    match instance {
+        None => module.declarations.get(*declaration),
+        Some(suffix) => module
+            .instances
+            .iter()
+            .find(|(of, named, _)| of == declaration && named == suffix)
+            .map(|(_, _, piece)| piece),
+    }
+}
+
 /// The declaration and, for an instance use, its specialized definition.
 fn used_pieces<'a>(
     written: &'a [Written],
     used: &Used,
 ) -> impl Iterator<Item = &'a Piece> + use<'a> {
-    let (module, declaration, instance) = used;
-    let module = written.get(*module);
-    let declaration_piece = module.and_then(|module| module.declarations.get(*declaration));
-    let instance_piece = instance.as_ref().and_then(|suffix| {
-        module.and_then(|module| {
-            module
-                .instances
-                .iter()
-                .find(|(of, named, _)| of == declaration && named == suffix)
-                .map(|(_, _, piece)| piece)
-        })
-    });
-    declaration_piece.into_iter().chain(instance_piece)
+    let declaration = written
+        .get(used.0)
+        .and_then(|module| module.declarations.get(used.1));
+    let instance = used.2.as_ref().and_then(|_| selected_piece(written, used));
+    declaration.into_iter().chain(instance)
 }
 
 /// The lookup returns both declaration and instance for the full inventory,

@@ -20,6 +20,7 @@ repository = "https://github.com/hhenson/hgl-compiler"
 # One place for dependency versions. A crate opts in with
 # `name.workspace = true`.
 [workspace.dependencies]
+hgl_test_paths = { path = "crates/hgl_test_paths" }
 blake3 = "1"
 io-uring = "0.7.17"
 libc = "0.2"

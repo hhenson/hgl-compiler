@@ -39,7 +39,7 @@
 //! lane adds its family as a module here and one entry in
 //! `forms::FAMILIES`.
 
-use hgl_analyser::{DeclarationKind, EqualityLookup, Program, TestCandidateScope};
+use hgl_analyser::{DeclarationKind, Program, TestCandidateScope};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_lower::body::Graphs;
 use hgl_lower::code::Pending;
@@ -61,7 +61,7 @@ mod configuration;
 mod control;
 mod each;
 mod endpoints;
-mod equality;
+pub(crate) mod equality;
 mod expectations;
 mod expressions;
 mod formatting;
@@ -118,9 +118,9 @@ pub(crate) struct Written {
     /// (GEN-2): the declaration's position, the instance's suffix, and
     /// the piece, in the order the instances were asked for.
     pub(crate) instances: Vec<(usize, String, Piece)>,
-    /// Instances explicitly requested by an `instantiate` declaration (GEN-8),
-    /// kept as standalone production roots even without a call.
-    pub(crate) materialized: Vec<(usize, String)>,
+    /// GEN-8, UNIT-14: each explicit request is a root in its own module.
+    /// Its single use names the instance in the defining module.
+    pub(crate) requests: Vec<Piece>,
 }
 
 /// One top-level part of a module as it is written: a declaration or a
@@ -152,6 +152,8 @@ pub(crate) struct Piece {
     /// and the declarations of the program it names, whose definitions
     /// it needs, an instance by its suffix (GEN-2).
     pub(crate) reach: Reach,
+    /// TYPE-8, TST-1, UNIT-14: payloads to check again in the caller's view.
+    pub(crate) boxes: Vec<(Location, hgl_analyser::Type)>,
     /// For a test, where each of its statements starts: the line of
     /// its text, counted from 0, and the place in the source.
     pub(crate) statements: Vec<(usize, Location)>,
@@ -195,7 +197,7 @@ pub(crate) fn module(
     index: usize,
     provides: &dyn Fn(&str) -> bool,
     natives: &provider::Natives,
-    equality: &EqualityLookup<'_>,
+    equality: &equality::Boxes<'_>,
     positions: crate::Positions<'_>,
     diagnostics: &mut Diagnostics,
 ) -> Written {
@@ -209,7 +211,7 @@ pub(crate) fn module(
         program,
         window_readers: windows::Readers::default(),
         module: index,
-        abstract_structs: composites::abstract_structs(program),
+        abstract_structs: &equality.parents,
         struct_schemas: Vec::new(),
         provides,
         natives,
@@ -220,6 +222,7 @@ pub(crate) fn module(
         readers,
         runs,
         services,
+        trace_captures: services.plans().any(|(_, _, plan)| services::inspect(plan)),
         graphs,
         nodes: &lowered.nodes,
         functions: &lowered.functions,
@@ -264,16 +267,18 @@ pub(crate) fn module(
         emitter.application();
         emitter.close()
     });
-    let materialized: Vec<(usize, String)> = emitter
-        .instanced
+    let requests = declared
+        .instantiation_requests
         .iter()
-        .filter(|(declaration, suffix, _)| {
-            instances
-                .declared(index, *declaration)
-                .iter()
-                .any(|instance| instance.suffix == *suffix && instance.materialized)
+        .filter_map(|request| {
+            let instance = instances.find_request(program, request)?;
+            let (owner, of) = request.target;
+            let mut root = Piece::default();
+            root.reach
+                .uses
+                .insert((owner, of, Some(instance.suffix.clone())));
+            Some(root)
         })
-        .map(|(declaration, suffix, _)| (*declaration, suffix.clone()))
         .collect();
     Written {
         window_readers: emitter.window_readers,
@@ -281,7 +286,7 @@ pub(crate) fn module(
         tests,
         application,
         instances: emitter.instanced,
-        materialized,
+        requests,
     }
 }
 
@@ -294,7 +299,7 @@ struct Emitter<'a> {
     /// The position of the module being written in `program.modules`.
     module: usize,
     /// Structs represented by an abstract class with indirect storage.
-    abstract_structs: std::collections::HashSet<(usize, usize)>,
+    abstract_structs: &'a std::collections::HashSet<(usize, usize)>,
     /// TYPE-9: completed temporal schemas by full struct application.
     /// A shared child needs one expansion across the module's pieces.
     struct_schemas: Vec<(hgl_analyser::Type, forms::StructSchema)>,
@@ -303,7 +308,7 @@ struct Emitter<'a> {
     /// The program's own native functions and their providers.
     natives: &'a provider::Natives,
     /// Isolated lookup for equality of values put in an erased box.
-    equality: &'a EqualityLookup<'a>,
+    equality: &'a equality::Boxes<'a>,
     /// The source position to show, where the driver gives one: the
     /// generated code then sets the HGL file and line of each statement
     /// with `#line` ([`Emitter::line_directive`]).
@@ -318,6 +323,8 @@ struct Emitter<'a> {
     runs: &'a Runs,
     /// What serves each service, and what each body calls of them.
     services: &'a Services,
+    /// SVC-23, SVC-39: some run inspects connections at construction.
+    trace_captures: bool,
     /// The body of each graph, as lowering gives it.
     graphs: &'a Graphs,
     /// Concrete written nodes including their reader variants (ERR-15).

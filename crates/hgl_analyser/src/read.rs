@@ -590,13 +590,11 @@ pub(crate) fn type_slots(body: &OwnerBody, used: Use) -> Vec<Option<Use>> {
     }
 }
 
-/// UNIT-13: true where `size`, a list's or a window's size, has a call or a
-/// construction written in it, at any depth. A size admits operators on
-/// constants and parts of them, "and no call": a named constant may hold
-/// what a call gives. TYPE-18: `type(e)` does not evaluate `e`, so a call
-/// inside one gives the size nothing.
+/// UNIT-13: true where a size contains a written call or a callable
+/// construction at any evaluated depth. A named constant may hold what
+/// a call gives, and `type(e)` does not evaluate `e` (TYPE-18).
 pub(crate) fn writes_call(body: &OwnerBody, size: Use) -> bool {
-    let queries = |term: crate::body::TermId| {
+    let query = |term: crate::body::TermId| {
         matches!(
             body.term(term),
             Term::Apply {
@@ -605,20 +603,19 @@ pub(crate) fn writes_call(body: &OwnerBody, size: Use) -> bool {
             }
         )
     };
-    // The walk goes into its root whatever it is.
-    if queries(size.term) {
-        return false;
-    }
-    walk::reached_short_of(body, [size], queries)
-        .iter()
+    // The walk enters a root even when the stop predicate matches.
+    let roots = Some(size).filter(|size| !query(size.term));
+    walk::reached_short_of(body, roots, query)
+        .into_iter()
         .any(|part| {
+            // GEN-17: the synthetic domain call shares the membership's origin.
             matches!(
                 body.term(part.term),
                 Term::Apply {
                     head: Head::Callable(_),
                     ..
                 }
-            )
+            ) && body.origin(body.term_site(part.term)).form != WrittenForm::PackKeyMembership
         })
 }
 

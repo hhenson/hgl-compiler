@@ -7,7 +7,6 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
 
 use common::{argument, hgl, scratch, text, write};
 
@@ -130,7 +129,7 @@ fn check_distinguishes_non_utf8_source_path_from_literal_replacement_character()
         )
         .unwrap();
         let check = |mode| {
-            Command::new(env!("CARGO_BIN_EXE_hgl"))
+            Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
                 .current_dir(&root)
                 .args(["check", "--progress", "off", mode])
                 .args(&roots)
@@ -444,7 +443,8 @@ const PACK_MODULES: [(&str, &str, &str, &str); 3] = [
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn each_conformance_pack_is_its_own_module() {
-    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/tests/conformance");
+    let core =
+        hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/tests/conformance");
     assert!(
         core.is_dir(),
         "no conformance cases; run `git submodule update --init`"
@@ -513,7 +513,7 @@ fn core_is_supplied_when_the_roots_hold_none() {
 
     // A program that brings its own `module core` is checked with that
     // one, which is then counted and listed with the rest.
-    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/hgl");
+    let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/hgl");
     let own = hgl(&["check", "--modules", &root, &argument(&core)]);
     let stdout = text(&own.stdout);
     assert!(own.status.success(), "{}", text(&own.stderr));
@@ -875,7 +875,7 @@ fn deny_debug_print_is_reported_beside_what_stops_a_test_run() {
 /// does to their sources.
 #[test]
 fn deny_debug_print_on_the_documents_sources() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
     let options = root.join("docs/cheat-sheet/options.hgl");
     let source = fs::read_to_string(&options).unwrap();
     // The call stands under the comment that says what rejects it.
