@@ -2891,7 +2891,7 @@ export fn selected(step: i64) -> set<i64> {
     );
     assert!(result.status.success(), "{}", text(&result.stderr));
     let cpp = fs::read_to_string(out.join("modules/mod-demo-single_keyed_write.cpp")).unwrap();
-    assert!(cpp.contains("::hglrt::keyed_publish(out_"), "{cpp}");
+    assert!(cpp.contains("::hglrt::publish(out_"), "{cpp}");
     assert!(!cpp.contains("KeyedEvaluation"), "{cpp}");
 }
 

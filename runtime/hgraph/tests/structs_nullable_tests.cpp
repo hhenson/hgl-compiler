@@ -135,8 +135,8 @@ struct Maybe {
 
     static void eval(hgraph::In<"command", hgraph::TS<i64>> command,
                      hgraph::Out<hgraph::TS<hgraph::Optional<i64>>> out) {
-        const i64 at = hglrt::checked_value(command);
-        hglrt::publish_nullable(out, at == 0 ? std::optional<i64>{} : std::optional<i64>{at});
+        const i64 at = hglrt::checked_whole(command);
+        hglrt::publish(out, at == 0 ? std::optional<i64>{} : std::optional<i64>{at});
     }
 };
 
@@ -144,7 +144,7 @@ struct WatchMaybe {
     static constexpr auto name = "test::watch_maybe";
 
     static void eval(hgraph::In<"maybe", hgraph::TS<hgraph::Optional<i64>>> maybe) {
-        nullables_seen.push_back(hglrt::nullable_value(maybe));
+        nullables_seen.push_back(hglrt::checked_whole(maybe));
         if (nullables_seen.back().has_value()) {
             CHECK(hglrt::nullable_payload(maybe) == *nullables_seen.back());
         }
@@ -243,10 +243,10 @@ struct WriteTaggedBook {
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<TaggedBook> out) {
         using Book = hglrt::keyed_form<TaggedBook>;
         if (step.value() == 1) {
-            hglrt::keyed_publish(out, Book::type{{1, t::Tagged{10, 42, hglrt::str{"hi"}}}});
+            hglrt::publish(out, Book::type{{1, t::Tagged{10, 42, hglrt::str{"hi"}}}});
         } else {
             const TaggedChange change = step.value() == 2 ? TaggedChange{t::d_::Tagged{.bid = 20}} : TaggedChange{};
-            hglrt::keyed_publish(out, Book::delta_type{{{1, change}}, {}});
+            hglrt::publish(out, Book::delta_type{{{1, change}}, {}});
         }
     }
 };
@@ -257,7 +257,7 @@ struct ReadTaggedBook {
 
     static void eval(hgraph::In<"book", TaggedBook> book) {
         using Entry = hglrt::keyed_form<NullableTaggedTS>;
-        const auto held = hglrt::keyed_entry_value(book, 1);
+        const auto held = hglrt::checked_whole(hglrt::keyed_child(book, 1));
         seen.push_back(held);
         // TYPE-14, TYPE-15, TYPE-16: the payload has optional fields with
         // hgraph's layout. Both conversions must round-trip the whole value.
@@ -280,13 +280,13 @@ struct WriteTaggedEvaluation {
         using Book = hglrt::keyed_form<TaggedBook>;
         hglrt::KeyedEvaluation<decltype(out)>{out}.run([&](auto& evaluation) {
             if (step.value() == 1) {
-                hglrt::keyed_publish(evaluation, Book::type{{1, t::Tagged{10, 42, hglrt::str{"hi"}}}});
+                hglrt::publish(evaluation, Book::type{{1, t::Tagged{10, 42, hglrt::str{"hi"}}}});
             } else {
                 const TaggedChange tag{t::d_::Tagged{.tag = hglrt::nullable_delta<i64, i64>{7}}};
-                hglrt::keyed_publish(evaluation, Book::delta_type{{{1, tag}}, {}});
+                hglrt::publish(evaluation, Book::delta_type{{{1, tag}}, {}});
             }
             const TaggedChange bid{t::d_::Tagged{.bid = step.value() * 20}};
-            hglrt::keyed_publish(evaluation, Book::delta_type{{{1, bid}}, {}});
+            hglrt::publish(evaluation, Book::delta_type{{{1, bid}}, {}});
         });
     }
 };
@@ -316,25 +316,25 @@ struct InitializeNullableTagged {
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableTaggedTS> out) {
         if (step.value() == 1) {
-            hglrt::publish_nullable(out, std::optional<t::Tagged>{});
+            hglrt::publish(out, std::optional<t::Tagged>{});
             return;
         }
         if (step.value() != 3) {
             CHECK(hglrt_test::code_raised([&] {
-                hglrt::publish_nullable(out, t::d_::Tagged{.bid = 7});
+                hglrt::publish(out, t::d_::Tagged{.bid = 7});
             }) == "(no code)");
             const bool published_null = step.value() == 2;
             REQUIRE(out.valid() == published_null);
             if (published_null) {
-                CHECK_FALSE(hglrt::nullable_value(out).has_value());
+                CHECK_FALSE(hglrt::checked_whole(out).has_value());
             }
             return;
         }
-        hglrt::publish_nullable(out, t::d_::Tagged{
+        hglrt::publish(out, t::d_::Tagged{
                                         .bid = 7,
                                         .tag = hglrt::nullable_delta<i64, i64>{},
                                         .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{}});
-        CHECK(hglrt::nullable_value(out) == t::Tagged{7, std::nullopt, std::nullopt});
+        CHECK(hglrt::checked_whole(out) == t::Tagged{7, std::nullopt, std::nullopt});
     }
 };
 
@@ -350,33 +350,33 @@ struct DriveNullableTagged {
     static constexpr auto name = "test::drive_nullable_tagged";
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableTaggedTS> out) {
-        switch (hglrt::checked_value(step)) {
+        switch (hglrt::checked_whole(step)) {
         case 1:
-            hglrt::publish_nullable(out, t::Tagged{10, 42, hglrt::str{"hi"}});
+            hglrt::publish(out, t::Tagged{10, 42, hglrt::str{"hi"}});
             break;
         case 2:
             // Reset `tag` to null while keeping `bid` and `label`.
-            hglrt::publish_nullable(
+            hglrt::publish(
                 out, t::d_::Tagged{.bid = std::nullopt, .tag = hglrt::nullable_delta<i64, i64>{}, .label = std::nullopt});
             break;
         case 3:
             // Set `label` to a new value while keeping `bid` and null `tag`.
-            hglrt::publish_nullable(
+            hglrt::publish(
                 out, t::d_::Tagged{.bid = std::nullopt,
                                    .tag = std::nullopt,
                                    .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{hglrt::str{"bye"}}});
             break;
         case 4:
             // Publish null for the nullable struct itself.
-            hglrt::publish_nullable(out, hglrt::delta_t<std::optional<t::Tagged>>{});
+            hglrt::publish(out, hglrt::delta_t<std::optional<t::Tagged>>{});
             break;
         case 5:
             // Whole struct with null optional fields.
-            hglrt::publish_nullable(out, t::Tagged{20, std::nullopt, std::nullopt});
+            hglrt::publish(out, t::Tagged{20, std::nullopt, std::nullopt});
             break;
         default:
             // Set `tag` from null to a present value.
-            hglrt::publish_nullable(
+            hglrt::publish(
                 out, t::d_::Tagged{.bid = std::nullopt, .tag = hglrt::nullable_delta<i64, i64>{7}, .label = std::nullopt});
             break;
         }
@@ -389,7 +389,7 @@ struct WatchNullableTagged {
     static constexpr auto name = "test::watch_nullable_tagged";
 
     static void eval(hgraph::In<"value", NullableTaggedTS> value) {
-        const auto held = hglrt::nullable_value(value);
+        const auto held = hglrt::checked_whole(value);
         if (held.has_value()) {
             CHECK(hglrt::nullable_payload(value) == *held);
         }
@@ -460,15 +460,15 @@ struct DriveNullableNested {
     static constexpr auto name = "test::drive_nullable_nested";
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableNestedTS> out) {
-        switch (hglrt::checked_value(step)) {
+        switch (hglrt::checked_whole(step)) {
         case 1:
-            hglrt::publish_nullable(
+            hglrt::publish(
                 out, t::NestedTagged{1, t::Tagged{10, 42, hglrt::str{"a"}}, hglrt::str{"outer"}});
             break;
         case 2:
             // Nested partial delta: update `inner.bid` and reset `inner.tag` to null,
             // preserving `id`, `inner.label` and `note`.
-            hglrt::publish_nullable(
+            hglrt::publish(
                 out, t::d_::NestedTagged{
                          .id = std::nullopt,
                          .inner = t::d_::Tagged{.bid = 11, .tag = hglrt::nullable_delta<i64, i64>{}, .label = std::nullopt},
@@ -476,7 +476,7 @@ struct DriveNullableNested {
             break;
         case 3:
             // Reset outer optional `note` to null and update `inner.label`.
-            hglrt::publish_nullable(
+            hglrt::publish(
                 out, t::d_::NestedTagged{
                          .id = std::nullopt,
                          .inner = t::d_::Tagged{.bid = std::nullopt,
@@ -485,10 +485,10 @@ struct DriveNullableNested {
                          .note = hglrt::nullable_delta<hglrt::str, hglrt::str>{}});
             break;
         case 4:
-            hglrt::publish_nullable(out, std::optional<t::NestedTagged>{std::nullopt});
+            hglrt::publish(out, std::optional<t::NestedTagged>{std::nullopt});
             break;
         default:
-            hglrt::publish_nullable(
+            hglrt::publish(
                 out, t::NestedTagged{2, t::Tagged{20, std::nullopt, std::nullopt}, std::nullopt});
             break;
         }
@@ -502,7 +502,7 @@ struct WatchNullableNested {
     static constexpr auto name = "test::watch_nullable_nested";
 
     static void eval(hgraph::In<"value", NullableNestedTS> value) {
-        nullable_nested_seen.emplace_back(hglrt::nullable_value(value), hglrt::fn_delta_value(value));
+        nullable_nested_seen.emplace_back(hglrt::checked_whole(value), hglrt::fn_delta_value(value));
     }
 };
 
@@ -511,18 +511,18 @@ struct DriveNullableEnvelope {
     static constexpr auto name = "test::drive_nullable_envelope";
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableEnvelopeTS> out) {
-        switch (hglrt::checked_value(step)) {
+        switch (hglrt::checked_whole(step)) {
         case 1:
-            hglrt::publish_nullable(out, t::Envelope{t::Quote{1, 2}, 5});
+            hglrt::publish(out, t::Envelope{t::Quote{1, 2}, 5});
             break;
         case 2:
-            hglrt::publish_nullable(out, t::d_::Envelope{.quote = t::Quote{9, 10}, .size = std::nullopt});
+            hglrt::publish(out, t::d_::Envelope{.quote = t::Quote{9, 10}, .size = std::nullopt});
             break;
         case 3:
-            hglrt::publish_nullable(out, std::optional<t::Envelope>{std::nullopt});
+            hglrt::publish(out, std::optional<t::Envelope>{std::nullopt});
             break;
         default:
-            hglrt::publish_nullable(out, t::Envelope{t::Quote{3, 4}, 6});
+            hglrt::publish(out, t::Envelope{t::Quote{3, 4}, 6});
             break;
         }
     }
@@ -535,7 +535,7 @@ struct WatchNullableEnvelope {
     static constexpr auto name = "test::watch_nullable_envelope";
 
     static void eval(hgraph::In<"value", NullableEnvelopeTS> value) {
-        nullable_envelope_seen.emplace_back(hglrt::nullable_value(value), hglrt::fn_delta_value(value));
+        nullable_envelope_seen.emplace_back(hglrt::checked_whole(value), hglrt::fn_delta_value(value));
     }
 };
 
@@ -635,8 +635,8 @@ struct RemoveFromNull {
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableNestedTS> out) {
         t::d_::NestedTagged change;
-        change.inner = t::d_::Tagged{.removed_ = {hglrt::str{hglrt::checked_value(step) == 0 ? "bid" : "missing"}}};
-        hglrt::publish_nullable(out, change);
+        change.inner = t::d_::Tagged{.removed_ = {hglrt::str{hglrt::checked_whole(step) == 0 ? "bid" : "missing"}}};
+        hglrt::publish(out, change);
     }
 };
 
