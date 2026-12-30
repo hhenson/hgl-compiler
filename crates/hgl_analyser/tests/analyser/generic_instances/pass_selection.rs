@@ -1,6 +1,99 @@
-//! GEN-7e and CTRL-16 regressions for per-pass selection in generic bodies.
+//! GEN-7e regressions for selection in generic bodies and CTRL-16 passes.
 
 use super::{NONE, body, called, instance_called_by, module};
+use hgl_analyser::hir::{Body, Expr, ExprKind, Stmt};
+
+/// The first argument passed to the implementation in a single return.
+fn operand(body: &Body) -> &Expr {
+    let [
+        Stmt::Return {
+            value: Some(call), ..
+        },
+    ] = body.statements.as_slice()
+    else {
+        panic!("expected one return");
+    };
+    let ExprKind::Call { arguments, .. } = &call.kind else {
+        panic!("expected a call");
+    };
+    &arguments[0].value
+}
+
+/// GEN-5k, GEN-7e, GEN-8, EXPR-9: a non-null literal selects as in a
+/// direct call, with both written and inferred operator type arguments.
+#[test]
+fn collection_instances_match_direct_calls() {
+    for (pattern, literal, ty, value) in [
+        ("dict<str, U>", r#"{"a": x}"#, "f64", "7.0"),
+        ("list<U>", "[x]", "f64", "7.0"),
+        ("set<U>", "{x,}", "i64", "7"),
+    ] {
+        let concrete = pattern.replace('U', ty);
+        let direct = literal.replace('x', value);
+        for (pack, nullable) in [("", ""), ("", "?"), ("...", "")] {
+            for (written, generic) in [(format!("<{ty}>"), "<T>"), (String::new(), "")] {
+                let fallback = pattern.replace('U', "V");
+                let source = format!(
+                    "operator pick<U>(xs: {pack}{pattern}{nullable}) -> i64
+impl const fn pick(xs: {pack}{concrete}) -> i64 => 1
+impl const fn pick<V>(xs: {pack}{fallback}{nullable}) -> i64 => 2
+const fn direct() -> i64 => pick{written}({direct})
+const fn via_generic<T>(x: T) -> i64 => pick{generic}({literal})
+const fn probe() -> i64 => via_generic<{ty}>({value})
+test same_choice {{
+    assert direct() == 1
+    assert via_generic({value}) == 1
+}}"
+                );
+                let checked = module(&source);
+                assert!(!checked.rejected, "{source}\n{}", checked.report);
+                let instance = instance_called_by(&checked, body(&checked, "probe"));
+                for read in [body(&checked, "direct"), &instance] {
+                    assert_eq!(
+                        called(&checked, read),
+                        [format!("pick({concrete})")],
+                        "{source}"
+                    );
+                    assert_eq!(operand(read).ty.to_string(), concrete, "{source}");
+                }
+            }
+        }
+    }
+}
+
+/// GEN-7e, GEN-8, EXPR-5: the pack's any implementation must receive
+/// both the collection and its entry in the type the instance writes.
+#[test]
+fn each_instance_boxes_its_written_pack_entry() {
+    let checked = module(
+        r#"operator store<U>(xs: ...dict<str, U>) -> any
+impl const fn store(xs: ...any) -> any => xs[0]
+const fn direct() -> any => store<f64>({"a": 7})
+const fn boxed<T>() -> any requires T in {f64, i64} => store<T>({"a": 7})
+const fn real() -> any => boxed<f64>()
+const fn integer() -> any => boxed<i64>()
+test boxed_types {
+    assert direct() == {"a": 7.0}
+    assert boxed<f64>() == {"a": 7.0}
+    assert boxed<i64>() == {"a": 7}
+}"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    for (caller, ty) in [("real", "f64"), ("integer", "i64")] {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        assert_eq!(called(&checked, &instance), ["store(any)"]);
+        let input = operand(&instance);
+        assert_eq!(input.ty.to_string(), format!("dict<str, {ty}>"));
+        let ExprKind::Pairs(entries) = &input.kind else {
+            panic!("expected a dictionary");
+        };
+        assert_eq!(entries[0].1.ty.to_string(), ty);
+    }
+    assert_eq!(
+        operand(body(&checked, "direct")).ty.to_string(),
+        "dict<str, f64>"
+    );
+}
 
 /// GEN-7e, CTRL-12/16: each deferred operator uses its own field type.
 #[test]

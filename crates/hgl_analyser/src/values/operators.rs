@@ -1013,7 +1013,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let pattern = substitute_within(&parameter.ty, &public_bindings);
-            if !known_collection(&pattern) {
+            if !known_collection(&pattern, public, fixed) {
                 continue;
             }
             // TYPE-5: a braced operand may already have its public schema.
@@ -3534,21 +3534,37 @@ fn written_bindings<'a>(
 }
 
 /// EXPR-9, GEN-8: a collection pattern ready to guide its literal entries.
-fn known_collection(pattern: &Type) -> bool {
-    matches!(
-        super::fit::not_null(Some(pattern)),
-        Some(
-            Type::List { .. }
-                | Type::Set(_)
-                | Type::Tuple(_)
-                | Type::Dict { .. }
-                | Type::Result { .. }
+fn known_collection(pattern: &Type, public: &Signature, fixed: bool) -> bool {
+    if !whole(pattern) {
+        return false;
+    }
+    if names_parameter(pattern) {
+        // GEN-7e, GEN-8: a written element type can still name the enclosing
+        // declaration. Only an unbound operator parameter leaves it open.
+        return fixed
+            && collection_pattern(pattern)
+            && !public
+                .generics
+                .iter()
+                .any(|generic| mentions(pattern, &[generic.at]));
+    }
+    collection_pattern(pattern)
+        || matches!(
+            super::fit::not_null(Some(pattern)),
+            Some(Type::Tuple(_) | Type::Result { .. })
         )
-    ) && whole(pattern)
-        && !names_parameter(pattern)
 }
 
-fn has_any_slot(pattern: &Type) -> bool {
+/// EXPR-9: the public collection places for brackets and braces.
+pub(super) fn collection_pattern(pattern: &Type) -> bool {
+    matches!(
+        super::fit::not_null(Some(pattern)),
+        Some(Type::List { .. } | Type::Set(_) | Type::Dict { .. })
+    )
+}
+
+/// GEN-5g: an any slot leaves the entry type to the candidate.
+pub(super) fn has_any_slot(pattern: &Type) -> bool {
     let any = |ty: &Type| matches!(ty, Type::Scalar(Scalar::Any));
     pattern.any_part(&any, &|_| false)
 }
@@ -3592,7 +3608,7 @@ fn written_branch_collection(
     if !written_collection_literal(&pattern, &node, true) {
         return None;
     }
-    (known_collection(&pattern) && !has_any_slot(&pattern)).then_some(pattern)
+    (known_collection(&pattern, public, true) && !has_any_slot(&pattern)).then_some(pattern)
 }
 
 /// The public place fixed by a written generic, including each entry of a
