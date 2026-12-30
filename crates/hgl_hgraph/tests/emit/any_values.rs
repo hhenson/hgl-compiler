@@ -122,7 +122,7 @@ fn abstract_boxes_check_concrete_descendants() {
             r#"module m
 struct Grade { rank: i64 }
 impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
-abstract struct Base<T> {}
+abstract struct Base<T> { payload: T }
 abstract struct Mid<T>: Base<T> {}
 struct Leaf<T>: Mid<T> { grade: T }
 abstract struct Other {}
@@ -201,12 +201,12 @@ fn wire(x: i64) -> i64 => configured(Grade(rank: 1), x)
 test direct {
     assert eval configured(p: Grade(rank: 2), x: [1]) == [1]
 }
-fn optional(const p: any?, x: i64) -> i64 {
+fn optional(x: i64, const p: any?) -> i64 {
     when { return x }
 }
 test sequenced {
-    assert eval optional(p: { let n = 3
-        Grade(rank: n) }, x: [1]) == [1]
+    assert eval optional(x: [1], p: { let n = 3
+        Grade(rank: n) }) == [1]
 }
 "#,
         )],
@@ -401,7 +401,7 @@ fn sibling_parent_applications_are_independent() {
             r#"module m
 struct Grade { rank: i64 }
 impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
-abstract struct Base<T> {}
+abstract struct Base<T> { payload: T }
 struct Leaf<T>: Base<T> { value: T }
 struct Pair<A, B> {
     first: Base<A>
@@ -438,7 +438,7 @@ fn a_finite_path_can_revisit_an_abstract_declaration() {
             r#"module m
 struct Grade { rank: i64 }
 impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
-abstract struct Base<T> {}
+abstract struct Base<T> { payload: T }
 struct Step<T>: Base<list<T>> { next: Base<tuple<T, bool>> }
 struct End<T>: Base<tuple<T, bool>> { grade: Grade }
 struct Carrier<T> { root: Base<list<T>> }
