@@ -160,7 +160,7 @@ impl Emitter<'_> {
         ));
         // FN-3: keep a reduction whose child holds a sink with one passive
         // no-output reader in the enclosing graph.
-        if reduction.child.holds_sink {
+        if self.holds_sink_for(&reduction.child) {
             format!("::{runtime}::keep({WIRING}, {reduced})")
         } else {
             reduced
