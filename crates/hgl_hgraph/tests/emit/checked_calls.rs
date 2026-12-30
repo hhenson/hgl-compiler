@@ -404,3 +404,29 @@ fn wired(a: i64, b: i64) -> i64 => query({wired})
         assert!(!call.contains("checked_"), "{name}: {call}");
     }
 }
+
+/// ERR-17.3: a configuration that can fail is evaluated before the call sets
+/// its own location, so the failure is reported at the index's line.
+#[test]
+fn a_fallible_configuration_is_held_before_its_call() {
+    let source = "module m
+fn plus(x: i64, const amount: i64) -> i64 { when { return x + amount } }
+fn configured(x: i64, const row: list<i64>, const i: i64) -> i64 =>
+    plus{amount: row[
+        i]}(x)
+";
+    let text = module(super::emit_named(
+        &[("m.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+        true,
+    ));
+    let read = text.find("::hglrt::item(row_hgl, i_hgl").expect("the read");
+    let site = text[read..].find("CallSite call_site_").expect("the call");
+    let called = text[read + site..].find("plus_hgl(wiring_, x_hgl, argument_");
+    assert!(called.is_some(), "{text}");
+    let held = text[..read].rfind("const ::hgraph::Int argument_");
+    assert!(
+        held.is_some_and(|at| !text[at..read].contains(';')),
+        "{text}"
+    );
+}

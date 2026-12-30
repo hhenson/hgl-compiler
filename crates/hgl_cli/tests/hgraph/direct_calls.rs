@@ -265,8 +265,14 @@ fn a_direct_call_is_given_its_child_through_a_reread_an_alias_and_a_nest() {
     // alias's helper is given the input's endpoint.
     assert!(!code.contains("checked_whole(q_hgl)"), "{code}");
     let calls: Vec<&str> = code
-        .lines()
-        .filter(|line| line.contains("::hglrt::publish(out_, anonymous_0"))
+        .split("::hglrt::publish(out_, ")
+        .skip(1)
+        .map(|output| {
+            output
+                .lines()
+                .find(|line| line.contains("return anonymous_0"))
+                .expect("anonymous call supplying the output")
+        })
         .collect();
     assert_eq!(calls.len(), 3, "{code}");
     assert!(

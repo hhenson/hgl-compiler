@@ -254,6 +254,7 @@ impl Emitter<'_> {
         text: &mut String,
     ) -> Option<()> {
         let propagates = scope.propagation();
+        text.push_str(&self.enter_body());
         scope.result = result.cloned();
         let guard = |emitter: &mut Self, depth: usize, text: &mut String| {
             if let Some((expectations, names, function)) = guarded {
