@@ -252,8 +252,8 @@ fn a_replacement_does_not_change_what_the_entry_is() {
 /// UNIT-4: "Types have module-qualified nominal identity". Two modules
 /// each have a `Side`, and a replacement of one with a member of the
 /// other is of another type, though both are written `Side`: it is
-/// rejected. A member of the same enum is not, and the run then gets
-/// as far as its build, which here has no SDK: status 2.
+/// rejected. RUN-2 and TYPE-7: both a qualified member and a contextual
+/// member of the original enum pass analysis and reach the SDK check.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_type_of_the_same_name_is_another_type() {
@@ -284,23 +284,40 @@ fn a_type_of_the_same_name_is_another_type() {
     );
     let output = hgl(&["run", &argument(&root), "--arg", "value=right::Side.sell"]);
     assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
-    assert_eq!(
-        text(&output.stderr),
-        "hgl: a replacement is of the type it replaces: `demo.app` runs \
-         `demo.sides::echo<Side>`, and with the replacements given it would run \
-         `demo.sides::echo<Side>`, whose generic arguments are other types of the same names\n"
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("eval echo<left::Side>"), "{stderr}");
+    let missing = argument(&root.join("no-such-sdk"));
+    for replacement in ["value=left::Side.sell", "value=.sell"] {
+        let output = hgl_with(
+            &["run", &argument(&root), "--arg", replacement],
+            &[("HGL_HGRAPH_SDK", &missing)],
+        );
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains("was not run"), "{stderr}");
+    }
+}
+
+/// RUN-2 and TYPE-7: an alias also supplies a contextual enum type inside
+/// a generic argument such as list<market::Side>.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+#[test]
+fn an_enum_in_an_inferred_list_uses_the_module_alias() {
+    let root = scratch("replacement_nested_enum");
+    write(&root, "sides.hgl", SIDES);
+    write(
+        &root,
+        "app.hgl",
+        "application demo.nested\nuse demo.sides::{echo}\nuse demo.sides as market\neval echo([market::Side.buy])\n",
     );
     let missing = argument(&root.join("no-such-sdk"));
     let output = hgl_with(
-        &["run", &argument(&root), "--arg", "value=left::Side.sell"],
+        &["run", &argument(&root), "--arg", "value=[.sell]"],
         &[("HGL_HGRAPH_SDK", &missing)],
     );
-    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
-    assert!(
-        text(&output.stderr).contains("was not run"),
-        "{}",
-        text(&output.stderr)
-    );
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("was not run"), "{stderr}");
 }
 
 /// An application that needs a form the target does not write yet is

@@ -17,6 +17,8 @@
 //!
 //! * A graph called is followed inside, with what reaches the arguments of
 //!   that call, so an argument that a graph ignores reaches nothing.
+//! * An outside ask sends its key and reads the host's result. It carries
+//!   dependence across the call as a subscribe does (MESH-3, SVC-23).
 //! * A node, a lifted call and an operator join all they take to the whole
 //!   of what they give.
 //! * A child selected by structure is followed alone (EXPR-7). A
@@ -65,17 +67,18 @@ use generics::Generics;
 use shape::Shape;
 use state::{Exit, Known, Path, State};
 
-/// A call of a service or a channel, by its place in [`Flows::calls`].
+/// A call of a service, a channel or a mesh, by its place in [`Flows::calls`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CallId(usize);
 
-/// A call of a service or a channel: what it names, and where it is
+/// A call of a service, a channel or a mesh: what it names, and where it is
 /// written. One place in a body that two graphs compose for two generic
 /// arguments is two.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ServiceCall {
-    /// The interface.
+    /// The interface or mesh. All paths of a mesh share one host, so
+    /// its path is omitted here (MESH-8).
     pub interface: Id,
     /// Its generic arguments (SVC-3b).
     pub generics: Vec<GenericArgument>,
@@ -107,7 +110,7 @@ pub enum Children {
 #[derive(Debug, Clone, Default, PartialEq)]
 #[non_exhaustive]
 pub struct Summary {
-    /// Each call of a service or a channel that it composes, in the graphs
+    /// Each call of a service, a channel or a mesh that it composes, in the graphs
     /// it calls too, and whether it always does.
     pub calls: BTreeMap<CallId, Certainty>,
     /// What reaches the key, the request or the value that each call sends
