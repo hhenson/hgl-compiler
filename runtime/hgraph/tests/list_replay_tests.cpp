@@ -480,8 +480,10 @@ TEST_CASE("a fixed list taken whole holds no removal it never had, and a kept on
           Seen{D{.updated = {{0, 10}, {1, 20}}}, D{.updated = {{0, 10}}, .removed = {1}}});
     CHECK(run_case(Dense<i64>{0, std::nullopt, 1}, Dense<i64>{0}, Dense<i64>{0, 1}) ==
           Seen{D{.updated = {{0, 10}, {1, 20}}}, D{.updated = {{0, 10}}, .removed = {1}}});
-    // From a list that lost its ask before, nothing is lost.
-    CHECK(run_case(Dense<i64>{0, std::nullopt, 1}, Dense<i64>{0, 1}, Dense<i64>{0, 1}) ==
+    // From a list that lost its ask before, nothing is lost. The two sources differ in
+    // their steps: hgraph makes one node of two alike, and there is then no switch.
+    CHECK(run_case(Dense<i64>{0, std::nullopt, std::nullopt, 1}, Dense<i64>{0, 1},
+                   Dense<i64>{0, std::nullopt, 1}) ==
           Seen{D{.updated = {{0, 10}, {1, 20}}}, D{.removed = {1}}, D{.updated = {{0, 10}}}});
     // Keeping the list throughout: the removal is the reader's own loss.
     CHECK(run_case(Dense<i64>{1, 1}, Dense<i64>{0}, Dense<i64>{0, 1}) ==
