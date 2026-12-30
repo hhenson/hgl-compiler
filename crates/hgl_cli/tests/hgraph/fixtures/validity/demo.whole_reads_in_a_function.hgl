@@ -79,8 +79,11 @@ fn named_gap(h: Lists) -> bool {
         return (fn() -> bool { return getattr_(h, "parts") == null })()
     }
 }
-fn optional_parts(h: Lists) -> list<i64>? {
-    when valid(h.parts) { return (fn() -> list<i64>? => h.parts)() }
+fn optional_parts_missing(h: Lists) -> bool {
+    when valid(h.parts) {
+        let parts = (fn() -> list<i64>? => h.parts)()
+        return parts == null
+    }
 }
 fn plain_len(h: Lists) -> i64 {
     when valid(h.parts) { return (fn() -> i64 => len(h.parts))() }
@@ -106,7 +109,10 @@ test t_named_gap {
     assert eval named_gap(h: [delta<Lists>(parts: delta<list<i64>>(updated: {1: 9}))]) == [true]
 }
 test t_optional_parts {
-    assert eval optional_parts(h: [delta<Lists>(parts: delta<list<i64>>(updated: {1: 9}))]) == [null]
+    assert eval optional_parts_missing(h: [
+        delta<Lists>(parts: delta<list<i64>>(updated: {1: 9})),
+        Lists(parts: [4, 9], name: "a")
+    ]) == [true, false]
 }
 
 const fn total(xs: list<i64>) -> i64 {

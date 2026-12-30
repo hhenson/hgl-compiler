@@ -30,11 +30,11 @@ hgl-rust: planned
 
 ## MESH-3
 
-lowering: partial
+lowering: done
 
 - An ask is a step of its own (`Wired::Ask`) with the mesh, the key, the options and the path it writes. That of a mesh given to a `map` or a `capture` is in the child. A graph that a member and an entry call is written once, and `Stands` says where it is composed, so whether the ask is in line (condition 1).
 - An ask is a sink (`Graph::holds_sink`), so one whose result nobody reads stays and has no `statement.no_effect` (condition 5). Two equal asks stay two (FN-3).
-- Left: admission and the feedback of an ask from outside (#3902).
+- `Stands::key_delivery` puts each outside key change, including release, through feedback. Service timing reads the live result directly from the host (conditions 3 and 4).
 
 hgl-rust: planned
 
@@ -48,9 +48,9 @@ hgl-rust: planned
 
 ## MESH-5
 
-lowering: planned
+lowering: done
 
-- Preserve member dependencies and scheduling order (#3902).
+- Condition 5: the run ranks the host as one node between the services its members read and the consumers of their sends, publications and results.
 
 hgl-rust: planned
 
@@ -70,10 +70,13 @@ hgl-rust: planned
 
 ## MESH-8
 
-lowering: partial
+lowering: done
 
 - Condition 1: `MeshRun::groups` has the joined meshes of each run, over the implementations that it lays out, the graphs that they call and the functions that they give. A group is one host.
-- Left: the place of the host among what it reads and publishes, and its admission (conditions 2 to 4, #3902).
+- Condition 2: `ServicePlan::composition` includes hosts. Direct service reads lead to the host and its sends and publications lead to their readers. Feedback breaks these dependencies.
+- Conditions 3 and 4: every implementation laid out must have its services bound. The group calls them as one adaptor. An outside ask counts as a call of a subscribe for cycle detection. Tests in `meshes`, `flow` and `service_timing`.
+- Condition 3: admission checks a selected implementation even when it has no instance. A default block that the choice replaced contributes no calls (GEN-40, SVC-11).
+- A dispatch target ruled out by the selector contributes neither asks nor service calls (GEN-39e.7). The run still checks every implementation laid out for a mesh.
 
 ## MESH-9
 
@@ -87,7 +90,7 @@ lowering: partial
 
 - Condition 3: `Stands::path` gives the path of the instance that an ask is for. One of the member's own mesh with no path is for the member's, and any other for the instance at none. An option left out has its default in each ask.
 - Condition 5: generic arguments that change without end are `generic.instance_limit`.
-- A `path` from a constant that the compiler does not work out is refused in a run that reaches it, as that of a service is (local `admission.path_unread`). One in an `impl fn` of a mesh is not refused yet, as admission follows an ask only into the default block (#3902).
+- A `path` from a constant that the compiler does not work out is refused in a run that reaches it, as that of a service is (local `admission.path_unread`). This includes paths in candidates of a called mesh.
 - Left: the values of options, and `graph.instance_limit` (#3905).
 
 hgl-rust: planned
@@ -103,3 +106,4 @@ diagnostics: partial
 lowering: done
 
 - `mesh.no_ask` is told at the function that a run statement takes, by `hgl check` and by a build, for each mesh that it calls through the graphs below it. None is told where the run may ask more than is known: below a graph or an adaptor with no instance, or where the run fails admission. `@suppress_warning` before that function acknowledges it (ERR-10).
+- An admitted run keeps this warning when a target cannot write the graph, for example when a cycle appears only with a temporal child treated as one node.
