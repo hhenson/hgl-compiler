@@ -49,7 +49,7 @@ fn a_zone_that_is_a_key_is_checked_before_the_value() {
             "module m\n",
             "const fn failing(rows: list<i64>) -> i64 => rows[0]\n",
             "const fn opened(rows: list<i64>) -> i64 {\n",
-            "    var opens: dict<timezone, i64> = []\n",
+            "    var opens: dict<timezone, i64> = {:}\n",
             "    opens[@[Europe/London]] = failing(rows)\n",
             "    return 0\n",
             "}\n",

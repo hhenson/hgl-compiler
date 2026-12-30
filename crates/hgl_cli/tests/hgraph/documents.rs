@@ -94,6 +94,7 @@ sdk_tests! {
 const UNIX_SDK_TESTS: &[&str] = &[
     "an_interrupt_of_hgl_alone_stops_a_run_in_real_time",
     "build_reuse::writes_ninjas_compilation_database_without_rebuilding",
+    "build_reuse::packed_objects_match_uncached_builds",
     "build_reuse::named_tests_extend_partial_builds",
     "build_reuse::runs_extend_the_application_inventory",
     "build_reuse::build_debug_reports_the_application_launch",

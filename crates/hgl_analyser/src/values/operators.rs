@@ -172,7 +172,7 @@ struct OperatorOutput {
     /// The place that lifting serves, as far as the call's result is known
     /// before its arguments (GEN-5c, condition 6).
     lifted: Option<LiftedPlace>,
-    among: Option<Vec<Type>>,
+    result_sets: Vec<Vec<Type>>,
     origins: super::reports::ResultOrigins,
     /// Arguments for the operator's defaults a candidate takes.
     generics: Vec<Argument>,
@@ -204,17 +204,6 @@ impl<'a> Typer<'a> {
             OutputInputs::DeclarationWitness,
         );
         request.unfit.is_none().then_some(request.generics)
-    }
-
-    /// GEN-4: symbols have no written type arguments to trace.
-    pub(super) fn result_among(
-        &self,
-        operator: OperatorRef,
-        public: &Signature,
-        map: &[(Location, &Argument)],
-        own: &[Location],
-    ) -> Option<Vec<Type>> {
-        self.result_intersection(operator, public, map, own, None)
     }
 
     /// A call of the operator `operator` by its name.
@@ -1205,7 +1194,7 @@ impl<'a> Typer<'a> {
         let unit = &self.env.program.modules[operator.module];
         let Requested {
             place: mut requested,
-            among,
+            result_sets,
             origins,
             call_generics,
             type_packs: operator_type_packs,
@@ -1253,7 +1242,7 @@ impl<'a> Typer<'a> {
         Some(OperatorOutput {
             requested,
             lifted,
-            among,
+            result_sets,
             origins,
             // Public constraints and pack checks above use the original
             // inference. Only configuration defaults use the fitted argument
@@ -1351,7 +1340,7 @@ impl<'a> Typer<'a> {
         let wanted = Wanted {
             place: requested
                 .or(expected.filter(|ty| binding != PlaceBinding::Open && !no_context(ty))),
-            among: output.among,
+            among: super::requirements::intersect_results(output.result_sets.iter().cloned()),
             explicit_result: result_written,
             lifted: output.lifted.map(|lifted| lifted.asking(requested)),
             said: Some(&said_public),
@@ -1405,6 +1394,7 @@ impl<'a> Typer<'a> {
             operator,
             &given,
             (&wanted, requested, &output.generics),
+            &output.result_sets,
             (Form::Named, list.at(), at),
             (untold, provisional),
         ) {

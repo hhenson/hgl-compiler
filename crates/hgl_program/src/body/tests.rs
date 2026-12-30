@@ -22,7 +22,7 @@ use super::{build, verify};
 use crate::ParsedFile;
 
 /// The fixtures, each `goldens/NAME.hgl` with its golden `goldens/NAME.txt`.
-const GOLDENS: [(&str, &str); 9] = [
+const GOLDENS: [(&str, &str); 10] = [
     ("worked_example", include_str!("goldens/worked_example.hgl")),
     ("declarations", include_str!("goldens/declarations.hgl")),
     ("expressions", include_str!("goldens/expressions.hgl")),
@@ -32,6 +32,7 @@ const GOLDENS: [(&str, &str); 9] = [
     ("recovery", include_str!("goldens/recovery.hgl")),
     ("documentation", include_str!("goldens/documentation.hgl")),
     ("services", include_str!("goldens/services.hgl")),
+    ("keys", include_str!("goldens/keys.hgl")),
 ];
 
 /// #1492: a node's children are asked of once each, and those not yet taken
@@ -58,6 +59,22 @@ fn golden_path(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/body/goldens")
         .join(format!("{name}.txt"))
+}
+
+#[test]
+fn key_parts_keep_their_paths_and_the_actual_type_separate() {
+    let (_, store) =
+        built("module m\nfn f(xs: set<Leg with key {type, .what.id, .type}>) -> i64 => 0\n");
+    let parts: Vec<_> = store.owners[0]
+        .terms
+        .iter()
+        .filter_map(|term| match term {
+            Term::Atom(super::terms::Literal::KeyPart(path, _)) => Some(path.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(parts, ["type", ".what.id", ".type"]);
+    assert!(super::clean::faults(&store).is_empty());
 }
 
 #[test]

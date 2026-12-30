@@ -45,8 +45,21 @@ struct Given<'g> {
     generics: &'g [Argument],
     type_packs: &'g [TypePackArgument],
     names: Vec<(Location, Argument)>,
+    /// Whether what is compared stands under no `!`, so that a condition that
+    /// follows from the body's own will do. Under one the two have to be the same.
+    follows: bool,
     /// A universal binder on the caller's side and the field it describes.
     field: Option<(Location, &'g Argument)>,
+}
+
+/// Whether a `!` stands above a relation or a quantifier of `condition`.
+fn negates(condition: &SourceUse) -> bool {
+    let condition = condition.condition_term();
+    match condition.predicate() {
+        Some(Predicate::Not) => true,
+        Some(Predicate::And | Predicate::Or) => condition.parts().any(|side| negates(&side)),
+        _ => false,
+    }
 }
 
 /// GEN-7c, GEN-39b.7: match the Boolean structure and relations of two
@@ -174,6 +187,10 @@ impl Given<'_> {
         let source = self.pack_given(pack)?;
         let slot = self.parameters.iter().position(|slot| slot.at == pack)?;
         let given = (self.type_packs.iter()).find(|given| given.parameter == slot)?;
+        // The names of its entries are given on with it (GEN-17a).
+        if given.keys_forwarded {
+            return Some(source);
+        }
         let positional = (given.keys.iter()).all(|key| matches!(key, PackKey::Position(_)))
             && !keyed_by_name(self.program, pack)
             && !keyed_by_name(self.program, source);
@@ -370,6 +387,7 @@ impl Typer<'_> {
             generics,
             type_packs,
             names: Vec::new(),
+            follows: true,
             field: None,
         };
         let mut left = vec![condition.condition_term()];
@@ -430,6 +448,8 @@ impl Typer<'_> {
             generics: &[],
             type_packs: &[],
             names: vec![(left.at(), Argument::Type(ty))],
+            // The two arms have to state the same, neither only what follows.
+            follows: false,
             field: None,
         };
         self.same_condition(&left.term, &right.term, &given)
@@ -439,6 +459,13 @@ impl Typer<'_> {
     /// body's, by what the names, types and constants in them stand for.
     /// A named operator requirement is answered by the body's own (GEN-16).
     fn same_condition(&self, callee: &SourceUse, own: &SourceUse, given: &Given<'_>) -> bool {
+        if given.follows && self.any_of_each(callee, own, given) {
+            return true;
+        }
+        let given = &Given {
+            follows: given.follows && !negates(callee),
+            ..given.clone()
+        };
         let same_leaf = |callee: &SourceUse, own: &SourceUse| {
             if callee.quantifier().is_some() {
                 return self
@@ -454,6 +481,23 @@ impl Typer<'_> {
             self.same_value(callee, own, given).unwrap_or(false)
         };
         matching_condition(callee, own, &same_leaf, &|a, b| self.same_term(a, b, given))
+    }
+
+    /// GEN-7c, GEN-10a: what `each` states of a pack that has an entry in every
+    /// instance holds for some entry, which is what `any` asks.
+    fn any_of_each(&self, callee: &SourceUse, own: &SourceUse, given: &Given<'_>) -> bool {
+        let (callee, own) = (callee.condition_term(), own.condition_term());
+        let entry = || {
+            let (_, pack) = pack_view(own.iteration_domain()?)?;
+            match self.binding(&pack)? {
+                Binding::Local { at, .. } => Some(self.given_pack(*at).fewest > 0),
+                _ => None,
+            }
+        };
+        callee.quantifier() == Some(CollectionMode::Any)
+            && own.quantifier() == Some(CollectionMode::All)
+            && entry() == Some(true)
+            && self.same_pack_test(&callee, &own, given) == Some(true)
     }
 
     /// GEN-10: two quantifiers over the fields of one type whose bodies are
