@@ -996,6 +996,7 @@ impl<'a> Typer<'a> {
             &[],
             |typer, requirement| {
                 let wanted = Wanted {
+                    named_spread: None,
                     place: request.place.as_ref(),
                     among: request.among.clone(),
                     explicit_result: said,
