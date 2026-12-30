@@ -32,6 +32,7 @@ pub(crate) fn check_candidate_contracts(
 ) {
     dispatch::selectors(program, diagnostics);
     let constants = Constants::default();
+    let mut key_structs = dispatch::KeyStructs::default();
     for (index, module) in program.modules.iter().enumerate() {
         for (candidate, detail) in module.declarations.iter().zip(&module.details) {
             let (Some((role, Some(operator))), Detail::Callable(signature)) =
@@ -54,7 +55,7 @@ pub(crate) fn check_candidate_contracts(
             // GEN-39b, GEN-40: a dispatch and a mesh judge their candidates here.
             // The path of a mesh is no option of a candidate (MESH-9).
             let choice = dispatch::Choice::of(declared.kind);
-            let written = public.as_written();
+            let written = public.for_candidates();
             let public = &*written;
             if choice.is_some_and(|choice| !choice.is_formed(public)) {
                 continue;
@@ -69,6 +70,9 @@ pub(crate) fn check_candidate_contracts(
                     continue;
                 }
             };
+            if parents.is_some() {
+                key_structs.record(program, operator, candidate.at);
+            }
             if let Some(problem) = missing_modifier(public, signature) {
                 diagnostics.emit(problem);
                 continue;
@@ -151,6 +155,7 @@ pub(crate) fn check_candidate_contracts(
             }
         }
     }
+    key_structs.warn(program, diagnostics);
     ties::check(program, diagnostics, tests);
 }
 

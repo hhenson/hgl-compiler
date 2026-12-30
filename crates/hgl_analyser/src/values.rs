@@ -1917,7 +1917,7 @@ impl<'a> Typer<'a> {
             // What a pack holds is for the pass that reads calls.
             let ty = match parameter.pack {
                 Some(_) => Type::Unknown,
-                None => parameter.ty.clone(),
+                None => parameter.ty.without_declared_key(),
             };
             // FN-15: "In the function the parameter is a `var`, whose
             // first value is the place's".

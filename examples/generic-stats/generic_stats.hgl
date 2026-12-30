@@ -567,6 +567,19 @@ test a_batch_size_is_computed_from_the_venues {
     assert mean(quiet) == 2.5
 }
 
+/** The leading label of an audit row: the name of its first value. */
+export const fn audit_label<const label: str, ...Ts>(cells: ...{Ts}) -> str
+    requires any key in arg_keys(Ts) { label == key } => label
+
+/** The position of the first value given without a name. */
+const fn first_position<const position: i64, ...Ts>(cells: ...Ts) -> i64
+    requires any key in arg_keys(Ts) { position == key } => position
+
+test an_audit_row_is_led_by_its_first_name {
+    assert audit_label(currency: "GBP", minor: 500) == "currency"
+    assert first_position(7) == 0
+}
+
 /** Whether the cells of an audit row are filled in, whatever their types. */
 operator complete<...Ts>(cells: tuple<...Ts>) -> bool
 impl const fn complete(cells: tuple<str, i64>) -> bool => cells[0] != ""
@@ -593,4 +606,15 @@ test reads_a_fill_side_member {
     let side = FillSide.buy
     assert side.is_buy
     assert getattr_(side, "is_buy")
+}
+
+# TYPE-16a: a count publishes its value, a set publishes its changes.
+struct Revision<T> { change: delta<T> }
+
+test records_a_count_and_a_change_of_symbols {
+    let count = Revision<i64>(change: 3)
+    let symbols = Revision<set<str>>(change: delta<set<str>>(added: ["VOD.L"], removed: ["BP.L"]))
+    assert count.change == 3
+    assert symbols.change.added == {"VOD.L",}
+    assert symbols.change.removed == {"BP.L",}
 }

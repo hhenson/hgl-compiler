@@ -12,6 +12,7 @@
 //! default, retain their generic parameters and only materialize candidates
 //! whose own generic parameters are completely fixed.
 
+use crate::constant::NoDefault;
 use crate::values::operands::SourceOperands;
 use std::cell::RefCell;
 
@@ -31,9 +32,7 @@ use super::Env;
 use super::candidates::{FailedDefault, Implementation, Read, TakenDefault};
 use super::dependent_packs::PackTypes;
 use super::fit::{known_same, placed, whole};
-use super::inference::{
-    defaulted_argument, failing_default, generic_value_place, mentions, unsaid,
-};
+use super::inference::{defaulted_argument, generic_value_place, mentions, unsaid};
 use super::operands::{DeclarationOperands, generic_default};
 use super::requests::Unfit;
 use super::requirement_solver::Testing;
@@ -834,7 +833,7 @@ impl<'r> Requested<'r> {
                     return Err(Box::new(unfit.diagnostic(public, at)));
                 }
                 let read = typer.read_default(&default, declared, (&own, asked));
-                if !read.fails(&own, asked) {
+                let Some(why) = read.fault(&own, asked) else {
                     return Ok(defaulted_argument(
                         typer.env.program,
                         read.constant,
@@ -842,15 +841,15 @@ impl<'r> Requested<'r> {
                         &own,
                         asked,
                     ));
-                }
+                };
                 if public
                     .result
                     .as_ref()
                     .is_some_and(|ty| mentions(ty, &[generic.at]))
                 {
-                    return Err(Box::new(failing_default(
-                        &generic.name,
-                        &read.constant.text,
+                    return Err(Box::new(why.report(
+                        (&generic.name, &read.constant.text),
+                        "call",
                         at,
                     )));
                 }
@@ -1448,6 +1447,13 @@ fn fill_defaults(
         if crate::laws::predicate(default.body(), default.used).is_some() {
             return None;
         }
+        let asked = || request.public_arguments(typer, implementation, found);
+        // LEX-12: one that gives no constant is of no type to judge.
+        if let Some(read) = typer.candidate_default_constant(implementation, generic, found, &asked)
+            && read.fault(&own, found) == Some(NoDefault::LeftOut)
+        {
+            return Some((read.constant, true));
+        }
         let expected = generic_value_place(declared, &own, found);
         if !matches!(
             typer.unfit_default(&default, &expected, declared),
@@ -1455,7 +1461,6 @@ fn fill_defaults(
         ) {
             return None;
         }
-        let asked = || request.public_arguments(typer, implementation, found);
         let read = typer.candidate_default_constant(implementation, generic, found, &asked)?;
         let fails = read.fails(&own, found);
         Some((read.constant, fails))

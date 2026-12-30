@@ -196,6 +196,32 @@ fn tuple_growth_in_a_requirement_reports_the_instance_limit() {
     assert_eq!(checked.findings[0].code, "type/generic.instance_limit");
 }
 
+/// GEN-13d, GEN-16: the field doubles the argument past the bound.
+/// The written Wide application and both calls that need the requirement
+/// report the limit. Neither polarity can use exhaustion as proof.
+#[test]
+fn a_listed_field_past_the_bound_leaves_both_requirements_unknown() {
+    let label = "x".repeat(hgl_analyser::instance_set::ARGUMENTS / 2);
+    let checked = module(&format!(
+        "struct Labels<const A: str, const B: str> {{ value: i64 }}\n\
+         struct Wide<const S: str> {{ field: Labels<S, S> }}\n\
+         operator pick<T, O>(x: T) -> O requires O in {{Wide<\"{label}\">, T}}\n\
+         impl const fn pick<T>(x: T) -> T => x\n\
+         const fn positive<T>(x: T) -> T requires pick(T) -> T => x\n\
+         const fn negative<T>(x: T) -> T requires !pick(T) -> T => x\n\
+         const fn yes() -> i64 => positive(1)\n\
+         const fn no() -> i64 => negative(1)\n"
+    ));
+    assert_eq!(
+        checked.judged(),
+        [
+            "m.hgl:4:47 type/generic.instance_limit GEN-13",
+            "m.hgl:8:26 type/generic.instance_limit GEN-13",
+            "m.hgl:9:25 type/generic.instance_limit GEN-13",
+        ]
+    );
+}
+
 /// GEN-16: answers found while probing a public requirement belong to that probe.
 #[test]
 fn solver_rollback_discards_public_requirement_answers() {

@@ -145,16 +145,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",
-        "examples.key_parts",
-        "TYPE-25: `with key` (#3884)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
-        "examples.key_places",
-        "TYPE-25: nested key types and dotted key parts (#3884)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
         "examples.whole_keys",
         "TYPE-1: unstable whole abstract-struct keys (#3878)",
     ),
@@ -187,11 +177,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/errors-and-diagnostics.md",
         "examples.result_whole_payload",
         "ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.generic_requires_of_callee",
-        "GEN-7c: reject a body that gives its function and pack on and does not state what the callee requires (#2367)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",

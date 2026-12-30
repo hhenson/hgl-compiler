@@ -38,6 +38,29 @@ fn the_dump_is_deterministic_and_names_each_instance() {
     assert!(graphs.contains("\n=== nodes "), "{dump}");
 }
 
+/// FN-11, FN-12: a list of pairs is admitted with an invalid position, so
+/// its check is not named `all_valid`. A scalar input has no such check.
+#[test]
+fn a_lifted_input_names_its_recursive_admission() {
+    let root = scratch("lowered-admission");
+    write(
+        &root,
+        "app.hgl",
+        concat!(
+            "module app\n",
+            "const fn first(pairs: list<tuple<i64, i64>>) -> i64 => pairs[0][0]\n",
+            "const fn same(value: i64) -> i64 => value\n",
+            "fn firsts(pairs: list<tuple<i64, i64>>) -> i64 => first(pairs)\n",
+            "fn plain(value: i64) -> i64 => same(value)\n",
+        ),
+    );
+    let dumped = hgl(&["dump-lowered", &argument(&root)]);
+    assert_eq!(text(&dumped.stderr), "");
+    let dump = text(&dumped.stdout);
+    assert_eq!(dump.matches(" recursive_admission").count(), 1, "{dump}");
+    assert!(!dump.contains(" all_valid"), "{dump}");
+}
+
 /// A program with errors is not lowered: the dump is empty and the
 /// command exits as `hgl check` does.
 #[test]

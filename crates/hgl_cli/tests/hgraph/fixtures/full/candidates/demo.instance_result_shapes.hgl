@@ -20,7 +20,7 @@ impl const fn extent_of(items: list<i64, 3>) -> i64 => 3
 
 operator marker_of<T, C>(items: T) -> C
 impl const fn marker_of<T>(items: T) -> list<i64, 1> => [9]
-impl const fn marker_of(items: list<i64, 2>) -> set<i64> => [3]
+impl const fn marker_of(items: list<i64, 2>) -> set<i64> => {3,}
 
 const fn marker_at_first<T>(items: T) -> i64 => marker_of(items)[0]
 const fn first_marker<T>(value: T) -> i64 {
