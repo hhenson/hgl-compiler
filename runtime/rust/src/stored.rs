@@ -4,6 +4,8 @@
 
 use std::marker::PhantomData;
 
+use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
+
 use crate::memory::{Frame, Link, Slab, Stored};
 use crate::numbers::ByNumber;
 
@@ -63,25 +65,20 @@ pub(crate) unsafe trait Part: 'static + Send + Sync {}
 
 /// Claims for types whose fields the registration macro cannot check.
 macro_rules! given {
+    (scalars: $($ty:ty),*) => {
+        given!(Stored: $($ty),*);
+        $(impl crate::mesh::Moving for $ty {})*
+    };
     ($of:ident: $($name:ty),*) => {$(
         // SAFETY: these values change only through `&mut`, and any owned
         // allocation has a destructor.
         unsafe impl $of for $name {}
     )*};
 }
-use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
 
-// TYPE-2. Calendar values contain only an integer.
-given!(Stored: (), bool, i64, f64, Date, DateTime, CivilDateTime, Time, Duration);
-impl crate::mesh::Moving for Date {}
-impl crate::mesh::Moving for DateTime {}
-impl crate::mesh::Moving for CivilDateTime {}
-impl crate::mesh::Moving for Time {}
-impl crate::mesh::Moving for Duration {}
-impl crate::mesh::Moving for () {}
-impl crate::mesh::Moving for bool {}
-impl crate::mesh::Moving for i64 {}
-impl crate::mesh::Moving for f64 {}
+// TYPE-2. Calendar values contain only an integer. Like the other scalars,
+// they can move between frames without retaining a reference to either.
+given!(scalars: (), bool, i64, f64, Date, DateTime, CivilDateTime, Time, Duration);
 impl<T: 'static + Send + Sync + ?Sized> crate::mesh::Moving for Box<T> {}
 given!(Part: u8, u16, u32, u64, usize, Frame, Slab, std::sync::Arc<str>, &'static str,
     std::sync::Arc<dyn crate::refs::AnyKey>);

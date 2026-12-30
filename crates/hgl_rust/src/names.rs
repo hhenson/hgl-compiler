@@ -113,7 +113,12 @@ pub(crate) fn locals<'a>(written: impl Iterator<Item = &'a str>) -> Vec<String> 
     let mut given: HashMap<&str, String> = HashMap::new();
     written
         .map(|name| {
-            let rust = given.entry(name).or_insert_with(|| names.give(name));
+            // LEX-1. Lowering's pack and field-loop locals start with '$'.
+            // Keep the original key so a user binding with the same stem
+            // gets a distinct Rust name in either declaration order.
+            let rust = given
+                .entry(name)
+                .or_insert_with(|| names.give(name.strip_prefix('$').unwrap_or(name)));
             rust.clone()
         })
         .collect()

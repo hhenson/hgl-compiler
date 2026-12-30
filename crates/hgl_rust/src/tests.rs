@@ -282,6 +282,30 @@ fn a_name_is_kept_where_it_can_be() {
     assert_eq!(type_name("running_sum"), "RunningSum");
 }
 
+/// LEX-1, UNIT-12. Generated names share a scope with ordinary locals.
+#[test]
+fn synthetic_locals_are_rust_identifiers_and_keep_their_bindings() {
+    let bindings = [
+        "pack_entry_2",
+        "$pack_entry_2",
+        "$field_loop_3",
+        "field_loop_3",
+        "$pack_entry_2",
+        "pack_entry_2",
+    ];
+    assert_eq!(
+        locals(bindings.into_iter()),
+        [
+            "pack_entry_2",
+            "pack_entry_2_",
+            "field_loop_3",
+            "field_loop_3_",
+            "pack_entry_2_",
+            "pack_entry_2",
+        ]
+    );
+}
+
 /// The helpers of two tests may have one name (TST-1), and a call finds its own.
 /// A test may have the name of the function it calls.
 #[test]
