@@ -22,7 +22,7 @@ use hgl_analyser::hir::{
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, Phase, Program, Role, Signature, Type};
 use hgl_diagnostics::Location;
 
-use crate::calls::{KeyedMapInput, keyed_map_call};
+use crate::calls::{KeyedMapInput, first_result_step, keyed_map_call};
 use crate::choice::Choice;
 use crate::each::{Each, Over};
 use crate::instances::{Instance, Instances};
@@ -1496,6 +1496,10 @@ impl<'a> RefUseAnalysis<'a> {
         else {
             return false;
         };
+        // GEN-6d, ERR-7: the capture returns the conversion's own output.
+        if first_result_step(self.program, call).is_some() {
+            return false;
+        }
         let (summary, _, _) = self.hir_callee_summary(callee, arguments);
         can_wrap_ref(&call.ty) && summary.returns_designation()
     }
@@ -2744,6 +2748,14 @@ impl<'a> RefUseAnalysis<'a> {
                 text,
                 ..
             } => {
+                // GEN-6d, FN-16: match the first wire after the call. A view
+                // projects its input and a success tag observes it. Neither
+                // forwards the original designation or value unchanged.
+                let (ref_target, value_target) = match first_result_step(self.program, expr) {
+                    Some(Type::Nullable(_)) => (None, Some(DemandNode::Reader)),
+                    Some(_) => (None, Some(DemandNode::Observer)),
+                    None => (ref_target, value_target),
+                };
                 let (summary, instance, signature) = self.hir_callee_summary(callee, arguments);
                 // FN-16: a call forwards what its `*_refs_` form returns.
                 let returned = if demand.designating {
@@ -3332,7 +3344,7 @@ impl<'a> UnchangedReturnAnalysis<'a> {
     }
 
     fn expr_param(&mut self, expr: &Expr, aliases: &HashMap<usize, usize>) -> Option<usize> {
-        if expr.widened {
+        if expr.widened || first_result_step(self.program, expr).is_some() {
             return None;
         }
         match &expr.kind {
@@ -3409,7 +3421,7 @@ fn output_target(output: &Output, scope: usize) -> Option<DemandNode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{body, program};
+    use crate::tests::{body, program, returned, returned_instance, typed};
 
     // EXPR-16/17: value code admits a local bound on a comprehension.
     // Exercise the same HIR visitor as the graph's statement loop.
@@ -3530,6 +3542,42 @@ const fn shift(a: i64, b: i64, c: i64, d: i64, e: i64, x: i64, y: i64, w: i64, f
         assert!(demand.ref_edges.len() <= 4 * loops);
         // CTRL-13: and the one ordinary reader of `z0` after them all.
         assert!(demand.value_edges.len() <= 4 * loops + 1);
+    }
+
+    // GEN-6d, FN-16, ERR-7: even an identity candidate loses its input's
+    // designation when the callback constructs a nullable or a success.
+    #[test]
+    fn wrapped_callback_results_do_not_forward_the_input() {
+        let src = "module m
+operator maybe<T>(x: T) -> i64?
+impl fn maybe(x: i64) -> i64 => x
+operator checked<T>(x: T) -> result<i64, error>
+impl fn checked(x: i64) -> i64 => x
+fn optional(f: fn(i64) -> i64?, x: i64) -> i64? => f(x)
+fn fallible(f: fn(i64) -> result<i64, error>, x: i64) -> result<i64, error> => f(x)
+fn view(x: i64) -> i64? => optional(maybe, x)
+fn tagged(x: i64) -> result<i64, error> => fallible(checked, x)";
+        let program = program(&[("m.hgl", src)]);
+        let instances = typed(&program, crate::tests::LIMITS);
+        let expanded = instances.expansions.borrow();
+        let mut analysis = RefUseAnalysis::new(&program, &instances, &expanded);
+        let mut unchanged = UnchangedReturnAnalysis::new(&program, &instances);
+        for name in ["view", "tagged"] {
+            let wrapper = body(&program, "m", name);
+            let instance = returned_instance(&program, &instances, wrapper);
+            let summary = analysis.instance_summary(instance);
+            assert!(summary.returned_ref_params.is_empty());
+            assert!(summary.returned_value_params.is_empty());
+            assert!(summary.forwarded_params.is_empty());
+            assert!(summary.designated_params.is_empty());
+            assert!(!analysis.call_designates(returned(&instance.body)));
+            assert_eq!(unchanged.instance(instance), None);
+            if name == "view" {
+                assert_eq!(summary.projected_params.len(), 1);
+            } else {
+                assert_eq!(summary.observed_params.len(), 1);
+            }
+        }
     }
 
     #[test]

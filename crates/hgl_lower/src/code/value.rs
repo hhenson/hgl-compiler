@@ -1,7 +1,7 @@
 //! Ordinary expressions in concrete bodies. A typed container can lower
 //! one value here, using the same decisions as a written hook (#3556).
 
-use super::{Block, Call, Calls, Format, Lower, Reads, Source};
+use super::{Block, Call, Calls, Element, Format, Lower, Reads, Source};
 use crate::copies::{call_assigns, changes_in};
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
@@ -40,6 +40,8 @@ pub struct Value {
     pub kind: ValueKind,
     /// FMT-2. What a typed call of `format` evaluates and writes.
     pub format: Option<Box<Format>>,
+    /// EXPR-7. What a typed read of an element of a list evaluates.
+    pub element: Option<Box<Element>>,
 }
 
 impl Value {
@@ -63,7 +65,7 @@ pub enum ValueKind {
     Proved(LocalId),
     /// TIME-9, END-7. None names all inputs, Some keeps written order.
     Ask(EndpointOperation, Option<Vec<LocalId>>),
-    /// EXPR-5, NUM-1, TYPE-8. Widen to the type of this value.
+    /// EXPR-5, NUM-1, TYPE-8, TYPE-14, GEN-6d. Widen to the type of this value.
     Convert(Box<Value>),
     /// ERR-15. A failed result gives null.
     OrNull(Box<Value>),
@@ -153,11 +155,16 @@ impl Value {
             K::Do(block, tail, Flow::Returning(_)) => {
                 block.leaves() || tail.as_deref().is_some_and(Self::leaves)
             }
-            // EXPR-2: a call of `format` evaluates each, as any call does.
-            K::Typed(_) => self.format.as_ref().is_some_and(|format| {
-                let mut arguments = format.arguments.iter();
-                arguments.any(|argument| argument.value.leaves())
-            }),
+            // EXPR-2: a call of `format` evaluates each, as any call does, and
+            // a read of an element both its list and its index.
+            K::Typed(_) => {
+                let format = self.format.as_ref().is_some_and(|format| {
+                    let mut arguments = format.arguments.iter();
+                    arguments.any(|argument| argument.value.leaves())
+                });
+                let element = self.element.as_ref();
+                format || element.is_some_and(|of| of.list.leaves() || of.index.leaves())
+            }
             _ => false,
         }
     }
@@ -348,8 +355,10 @@ impl Values<'_> {
         self.lower(expr).unwrap_or_else(|| {
             // Not in `typed`, which ends a default that calls itself (UNIT-8).
             let format = self.format(expr).map(Box::new);
+            let element = self.element(expr).map(Box::new);
             Value {
                 format,
+                element,
                 ..self.typed(expr)
             }
         })
@@ -398,6 +407,7 @@ impl Values<'_> {
             changes,
             kind,
             format: None,
+            element: None,
         }
     }
 
@@ -422,7 +432,22 @@ impl Values<'_> {
         let kind = match &expr.kind {
             ExprKind::Call {
                 callee, arguments, ..
-            } => K::Call(Box::new(self.call(expr, callee, arguments)?)),
+            } => {
+                // GEN-6d, FN-17: only the inner call has the candidate's type.
+                // This also covers the value call inside a lifted node (FN-6).
+                let (actual, steps) = crate::calls::result_steps(self.program, callee, &expr.ty);
+                let call = self.call(expr, callee, arguments)?;
+                let mut value = self.finish(expr, K::Call(Box::new(call)));
+                if !steps.is_empty() {
+                    value.ty = actual.clone();
+                    for ty in steps {
+                        value = self.finish(expr, K::Convert(Box::new(value)));
+                        value.ty = ty.clone();
+                        value.null_only = false;
+                    }
+                }
+                return Some(value);
+            }
             ExprKind::Literal(value) => K::Literal(Constant::Written(value.clone())),
             ExprKind::NullableValue(inner) => K::Literal(match inner.kind.placed_literal()? {
                 Literal::Null => Constant::PlacedNull,

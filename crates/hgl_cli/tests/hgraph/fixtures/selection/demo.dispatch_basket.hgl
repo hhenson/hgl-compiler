@@ -1,5 +1,8 @@
 # eval-run: compiler, 1 test: GEN-39g calls a dispatch on an entry of an atomic dictionary, inside the child of a map (#4514).
-module examples.dispatch_basket
+module demo.dispatch_basket
+
+# The module `examples.dispatch_basket` of GEN-39g, but for the sum of the legs:
+# `reduce` of a dictionary is not written for hgraph yet (#370).
 
 abstract struct Instrument { id: str }
 
@@ -36,7 +39,7 @@ impl fn worth(what: atomic<Basket>, spot: f64) -> f64 {
             worth(not_null(what.legs[key].of), spot) * what.legs[key].qty,
         ids(what.legs)
     )
-    return reduce(add_, each, 0.0)
+    return each["a"] + each["b"]
 }
 
 fn book(what: atomic<Instrument>, spot: f64) -> f64 => worth(what, spot)

@@ -1,4 +1,5 @@
-//! Writes a scalar node from lowering's interface and executable handlers.
+//! Writes a node of scalars and windows from lowering's interface and
+//! executable handlers.
 //! The Rust engine wakes the piece using its passive mask. The piece tests
 //! admission, then runs each handler in the order supplied by lowering.
 
@@ -14,9 +15,11 @@ use hgl_lower::nodes::{Demand, Guard, Handler, Kept, Node, Reason, Role, Work};
 use crate::graphs::{Piece, indent, scalar_type, unsupported};
 use crate::names::{self, ProgramNames};
 use crate::program::place;
+use crate::windows::{Window, port_type};
 
 mod format;
 mod functions;
+mod lists;
 mod values;
 pub(crate) use functions::{expression, function};
 
@@ -41,6 +44,7 @@ pub(crate) fn write(
         names,
         bindings: &node.locals,
         result: None,
+        arrives: false,
         locals: names::locals(node.locals.iter().map(|local| local.name.as_str())),
         piece: Piece::default(),
     };
@@ -79,7 +83,7 @@ pub(crate) fn write(
         } else if !input.active && !input.switched {
             passive |= 1 << slot;
         }
-        let ty = writer.scalar(&input.ty, parameter.at, &format!("input `{name}`"));
+        let ty = writer.port(&input.ty, parameter.at, &format!("input `{name}`"));
         parameters[input.local] = format!("{}: Wire<{ty}>", writer.locals[input.local]);
         inputs.push(ty);
     }
@@ -89,14 +93,21 @@ pub(crate) fn write(
         return writer.piece;
     }
     // FN-3: a sink has a unit output in the engine and roots its inputs.
+    let window = node.output.as_ref().and_then(|out| Window::of(&out.ty));
     let (output, result, sink, end) = match &node.output {
         Some(output) if output.reference => return Piece::left_out(node.at, "a `ref` result"),
         Some(output) => {
-            let output = writer.scalar(&output.ty, node.at, "result");
-            (output, format!(" -> Wire<{output}>"), "", "")
+            let wire = writer.port(&output.ty, node.at, "result");
+            // END-9. The arrivals of a window of a duration are the output of
+            // this node, and the engine's own beside it holds them.
+            let output = match &window {
+                Some(window) if window.timed() => window.element.to_owned(),
+                _ => wire.clone(),
+            };
+            (output, format!(" -> Wire<{wire}>"), "", "")
         }
         None => (
-            "()",
+            "()".to_owned(),
             String::new(),
             "        const SINK: bool = true;\n",
             ";",
@@ -106,6 +117,7 @@ pub(crate) fn write(
         return writer.piece;
     }
 
+    writer.arrives = window.as_ref().is_some_and(|window| !window.timed());
     writer.refuse_interface();
     let body = writer.handlers();
     if writer.piece.reach.broken.is_some() {
@@ -135,7 +147,7 @@ pub(crate) fn write(
         .join(", ");
     let _ = writeln!(
         text,
-        "#[allow(unused_parens{lint})]\n{visibility}fn {function}({parameters}){result} {{\n    stored! {{ struct {piece_type} {{}} }}"
+        "#[allow(unused_parens, unused_braces{lint})]\n{visibility}fn {function}({parameters}){result} {{\n    stored! {{ struct {piece_type} {{}} }}"
     );
     let (const_type, const_values) = writer.settings(&mut text, &settings);
     let input_types = tuple(inputs.into_iter());
@@ -174,13 +186,19 @@ pub(crate) fn write(
         let _ = writeln!(text, "            let {name} = {from};");
     }
     text.push_str(&body);
+    let mut wired = format!(
+        "wiring.written::<{piece_type}, _, _>({const_values}, {input_names}, [{endpoints}], [{setting_bits}])"
+    );
+    if let Some(window) = window.filter(Window::timed) {
+        wired = format!("let temp0 = {wired};\n    {}", window.held("temp0"));
+    }
     let _ = writeln!(
         text,
         "            Ok(())
         }}
     }}
 
-    wiring.written::<{piece_type}, _, _>({const_values}, {input_names}, [{endpoints}], [{setting_bits}]){end}
+    {wired}{end}
 }}"
     );
     writer.piece.engine.extend([
@@ -211,6 +229,8 @@ struct Writer<'a> {
     node: Option<&'a Node>,
     bindings: &'a [hgl_lower::nodes::Local],
     result: Option<&'a Type>,
+    /// The output is a window that a published value arrives in.
+    arrives: bool,
     module: usize,
     names: &'a ProgramNames,
     locals: Vec<String>,
@@ -276,6 +296,11 @@ impl Writer<'_> {
             self.decline(at, format_args!("the type `{ty}` of the {role}"));
             "()"
         })
+    }
+
+    /// The Rust of what a connection of `ty` carries.
+    fn port(&mut self, ty: &Type, at: Location, role: &str) -> String {
+        port_type(ty).unwrap_or_else(|| self.scalar(ty, at, role).to_owned())
     }
 
     /// FN-3. Zero or one setting fits directly in Consts. A record keeps

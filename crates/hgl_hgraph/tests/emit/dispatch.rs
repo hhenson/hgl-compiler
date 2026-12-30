@@ -90,16 +90,15 @@ fn the_calls_of_a_round_share_its_layouts() {
 /// on in the child of a map, at the key that the map gives.
 #[test]
 fn a_basket_calls_again_on_each_entry() {
-    let source = include_str!(
-        "../../../hgl_cli/tests/hgraph/fixtures/selection/examples.dispatch_basket.hgl"
-    );
+    let source =
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/selection/demo.dispatch_basket.hgl");
     let emitted = emit_with(
-        &[("examples.dispatch_basket.hgl", source)],
+        &[("demo.dispatch_basket.hgl", source)],
         &hgl_hgraph::runtime::provides,
     );
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     assert_eq!(emitted.blocked("basket"), None);
-    let code = emitted.module_cpp("examples-dispatch_basket");
+    let code = emitted.module_cpp("demo-dispatch_basket");
     for path in ["0", "1"] {
         let part = format!("::std::index_sequence<{path}>>(wiring_, ");
         assert!(code.contains(&part), "{code}");
