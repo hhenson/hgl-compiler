@@ -13,10 +13,13 @@ struct Option : Instrument {
 struct Warrant : Instrument { on: atomic<Share> }
 
 # GEN-39g.4. This part has a concrete struct whose candidate leads back.
-struct Strip : Instrument { on: atomic<Option> }
+struct Strip : Instrument { on: atomic<Option?> = null }
 
-# GEN-39g.7. An entry is a part, given on as it stands.
-struct Basket : Instrument { legs: dict<str, atomic<Instrument>> }
+# Two calls in one candidate, each with a graph of its own from one layout.
+struct Pair : Instrument {
+    left: atomic<Instrument?> = null
+    right: atomic<Instrument?> = null
+}
 
 dispatch worth(what: atomic<Instrument>, spot: f64) -> f64 {
     return spot
@@ -29,12 +32,10 @@ impl fn worth(what: atomic<Option>, spot: f64) -> f64 =>
 
 impl fn worth(what: atomic<Warrant>, spot: f64) -> f64 => share_worth(what.on, spot) / 10.0
 
-impl fn worth(what: atomic<Strip>, spot: f64) -> f64 => worth(what.on, spot) / 10.0
+impl fn worth(what: atomic<Strip>, spot: f64) -> f64 => worth(not_null(what.on), spot) / 10.0
 
-impl fn worth(what: atomic<Basket>, spot: f64) -> f64 {
-    let each = map(fn(leg: atomic<Instrument>) => worth(leg, spot), what.legs)
-    return reduce(add_, each, 0.0)
-}
+impl fn worth(what: atomic<Pair>, spot: f64) -> f64 =>
+    worth(not_null(what.left), spot) + worth(not_null(what.right), spot)
 
 fn book(what: atomic<Instrument>, spot: f64) -> f64 => worth(what, spot)
 
@@ -60,11 +61,12 @@ test a_concrete_argument_leads_in {
     assert eval option_worth(what: [option], spot: [5.0, 6.0]) == [3.0, 4.0]
 }
 
-test basket {
+test two_parts {
     let share = Share(id: "a")
     let option = Option(id: "b", strike: 2.0, on: share)
-    let basket = Basket(id: "c", legs: {"a": share, "b": option})
-    assert eval book(what: [option, basket], spot: [5.0, _]) == [3.0, 8.0]
+    let pair = Pair(id: "c", left: share, right: option)
+    let pairs = Pair(id: "d", left: pair, right: share)
+    assert eval book(what: [option, pair, pairs], spot: [5.0, _, _]) == [3.0, 8.0, 13.0]
 }
 
 # GEN-39e.1–2. The graph inside goes on while the part takes the same choice.

@@ -55,7 +55,7 @@ fn switch_by_implementation_and_plain_call() {
 #[test]
 fn the_calls_of_a_round_share_its_layouts() {
     let source =
-        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/atomic/demo.dispatch_parts.hgl");
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/selection/demo.dispatch_parts.hgl");
     let emitted = emit_with(
         &[("demo.dispatch_parts.hgl", source)],
         &hgl_hgraph::runtime::provides,
@@ -65,7 +65,7 @@ fn the_calls_of_a_round_share_its_layouts() {
         "parts",
         "a_concrete_part",
         "a_concrete_argument_leads_in",
-        "basket",
+        "two_parts",
         "state_inside",
         "separate_connections",
         "a_value_changed_on_the_way",
