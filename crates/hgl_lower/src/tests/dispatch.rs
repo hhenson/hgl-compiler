@@ -418,7 +418,8 @@ test parts {
 
 /// GEN-39b.6, GEN-39g.6, FMT-3, TIME-12: the dispatch formats with
 /// second and stores under first. Its implementation reverses the options
-/// and selects formatting only for first through the f64 use of save.
+/// and selects formatting only for first through the f64 use of save. It
+/// does so also where the dispatch reads neither option.
 #[test]
 fn the_implementation_selects_its_own_const_inputs_on_entry_to_a_round() {
     let source = r#"
@@ -431,7 +432,7 @@ fn logged(const key: str, spot: f64) -> f64 {
 }
 dispatch quote{const first: str = "first {}", const second: str = "second {}"}(
     what: atomic<Instrument>, spot: f64
-) -> f64 => log_spot(first, second, spot)
+) -> f64 => BLOCK
 impl fn quote{const second: str, const first: str}(what: atomic<Note>, spot: f64) -> f64 =>
     worth(what, saved(second, logged(first, spot)))
 fn book(what: atomic<Note>, spot: f64) -> f64 => quote(what, spot)
@@ -439,24 +440,127 @@ test parts {
     assert eval book(what: [Note(id: "a")], spot: [5.0]) == [5.0]
 }
 "#;
-    with_lowered(&[STORE_ROUND, source].concat(), |lowered| {
+    for block in ["log_spot(first, second, spot)", "spot"] {
+        let source = source.replace("BLOCK", block);
+        with_lowered(&[STORE_ROUND, &source].concat(), |lowered| {
+            let program = (unit(lowered.program), Some(0));
+            let call = dispatched(lowered, graph(lowered, "book"));
+            let plan = call.plan(program).expect("the call of quote");
+            let arm = plan.plain(program).expect("the Note implementation");
+            let position = arm.instance.expect("the quote instance");
+            let made = lowered.instances.at(position).expect("the implementation");
+            let [pattern] = made.key().constants.as_slice() else {
+                panic!("only the f64 pattern specializes quote");
+            };
+            assert_eq!(made.signature.parameters[pattern.slot].name, "first");
+            let body = lowered.graphs.body(BodyId::Instance(position));
+            let body = body.expect("a graph").as_ref().expect("a lowered graph");
+            let entry = dispatched(lowered, &body.graph);
+            let plan = entry.plan(program).expect("the call of worth");
+            assert_eq!(plan.enters, [program]);
+            assert!(plan.rounds.is_empty() && plan.plain(program).is_some());
+        });
+    }
+}
+
+/// Lowers a round of `quote` whose implementation for `Half` formats with
+/// `first`. `block` is the rest of the declaration of the dispatch, which does
+/// not read the option. Checks the calls that lead in and the one on the round.
+fn an_option_of_the_implementation_keeps_its_round(block: &str) {
+    let source = r#"
+struct Half : Instrument { inner: atomic<Half?> = null }
+const fn checked(const pattern: str, spot: f64) -> f64 {
+    let text = format(pattern, spot)
+    if text == "none" { return 0.0 }
+    return spot
+}
+dispatch quote{const first: str = "first {}"}(what: atomic<Instrument>, spot: f64) -> f64BLOCK
+impl fn quote{const first: str}(what: atomic<Half>, spot: f64) -> f64 =>
+    quote(not_null(what.inner), checked(first, spot)) * 0.5
+fn desk(what: atomic<Half>, spot: f64) -> f64 => quote(what, spot)
+fn other(what: atomic<Half>, spot: f64) -> f64 => quote{first: "other {}"}(what, spot)
+test parts {
+    assert eval desk(what: [Half(id: "a")], spot: [5.0]) == [_]
+    assert eval other(what: [Half(id: "a")], spot: [5.0]) == [_]
+}
+"#;
+    with_lowered(&source.replace("BLOCK", block), |lowered| {
         let program = (unit(lowered.program), Some(0));
-        let call = dispatched(lowered, graph(lowered, "book"));
-        let plan = call.plan(program).expect("the call of quote");
-        let arm = plan.plain(program).expect("the Note implementation");
-        let position = arm.instance.expect("the quote instance");
-        let made = lowered.instances.at(position).expect("the implementation");
-        let [pattern] = made.key().constants.as_slice() else {
-            panic!("only the f64 pattern specializes quote");
-        };
-        assert_eq!(made.signature.parameters[pattern.slot].name, "first");
-        let body = lowered.graphs.body(BodyId::Instance(position));
-        let body = body.expect("a graph").as_ref().expect("a lowered graph");
-        let entry = dispatched(lowered, &body.graph);
-        let plan = entry.plan(program).expect("the call of worth");
-        assert_eq!(plan.enters, [program]);
-        assert!(plan.rounds.is_empty() && plan.plain(program).is_some());
+        // The option's value, and whether the call in that instance is on the
+        // round. The call that gives another value stands before the round.
+        for (name, pattern, on) in [
+            ("desk", "str:8:first {}", true),
+            ("other", "str:8:other {}", false),
+        ] {
+            let call = dispatched(lowered, graph(lowered, name));
+            let plan = call.plan(program).expect("the call of quote");
+            assert_eq!(plan.enters.contains(&program), on, "{name}");
+            assert!(plan.rounds.is_empty(), "{name}");
+            let arm = plan.plain(program).expect("the Half implementation");
+            let position = arm.instance.expect("the quote instance");
+            let made = lowered.instances.at(position).expect("the implementation");
+            let [read] = made.key().constants.as_slice() else {
+                panic!("the pattern specializes quote");
+            };
+            assert!(read.key.ends_with(pattern), "{}", read.key);
+            let body = lowered.graphs.body(BodyId::Instance(position));
+            let body = body.expect("a graph").as_ref().expect("a lowered graph");
+            let inner = dispatched(lowered, &body.graph);
+            let plan = inner.plan(program).expect("the call in quote");
+            assert_eq!(plan.rounds.contains(&program), on, "{name}");
+            assert_eq!(plan.enters.contains(&program), !on, "{name}");
+            // GEN-39g.4: on the round a concrete selector is a switch too.
+            assert_eq!(plan.plain(program).is_none(), on, "{name}");
+        }
     });
+}
+
+/// GEN-39g.4, GEN-39g.6, FMT-3: the block does not read the option.
+#[test]
+fn a_block_that_does_not_read_an_option_keeps_the_round() {
+    an_option_of_the_implementation_keeps_its_round(" => spot");
+}
+
+/// GEN-39g.4, GEN-39g.6, FMT-3: the dispatch has no block to read the option.
+#[test]
+fn a_dispatch_with_no_block_keeps_the_round_of_an_option() {
+    an_option_of_the_implementation_keeps_its_round(
+        r#"
+impl fn quote{const first: str}(what: atomic<Share>, spot: f64) -> f64 => spot
+impl fn quote{const first: str}(what: atomic<Derivative>, spot: f64) -> f64 => spot"#,
+    );
+}
+
+/// GEN-39g.6, TIME-12: a store key makes no graph of its own, so a call that
+/// gives another key leads into the same round.
+#[test]
+fn a_store_key_does_not_part_a_round() {
+    let source = r#"
+dispatch quote{const first: str = "a"}(what: atomic<Instrument>, spot: f64) -> f64 => BLOCK
+impl fn quote{const first: str}(what: atomic<Note>, spot: f64) -> f64 =>
+    quote(not_null(what.inner), saved(first, spot))
+fn desk(what: atomic<Note>, spot: f64) -> f64 => quote{first: "b"}(what, spot)
+test parts {
+    assert eval desk(what: [Note(id: "a")], spot: [5.0]) == [_]
+}
+"#;
+    for block in ["spot", "saved(first, spot)"] {
+        let source = source.replace("BLOCK", block);
+        with_lowered(&[STORE_ROUND, &source].concat(), |lowered| {
+            let program = (unit(lowered.program), Some(0));
+            let call = dispatched(lowered, graph(lowered, "desk"));
+            let plan = call.plan(program).expect("the call of quote");
+            assert_eq!(plan.enters, [program], "{block}");
+            let arm = plan.plain(program).expect("the Note implementation");
+            let position = arm.instance.expect("the quote instance");
+            let body = lowered.graphs.body(BodyId::Instance(position));
+            let body = body.expect("a graph").as_ref().expect("a lowered graph");
+            let inner = dispatched(lowered, &body.graph);
+            let plan = inner.plan(program).expect("the call in quote");
+            assert_eq!(plan.rounds, [program], "{block}");
+            assert!(plan.enters.is_empty() && plan.plain(program).is_none());
+        });
+    }
 }
 
 /// GEN-39g.2: a function that is given counts as called where it is given,

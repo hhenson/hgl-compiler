@@ -18,7 +18,7 @@ use crate::hir::{
 };
 use crate::instance_set::{InstanceKey, Request, called_or_referenced, walk_nested_calls};
 use crate::pack_types::PackTypes;
-use crate::program_tables::Demand;
+use crate::program_tables::{Demand, ReadInputs};
 use crate::services::signature_of;
 use crate::{
     Argument, Binding, DeclarationKind, Detail, DispatchTable, DispatchTarget, Module, NamedKind,
@@ -27,6 +27,7 @@ use crate::{
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use petgraph::graph::NodeIndex;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 type Id = (usize, usize);
 type View = (usize, Option<usize>);
@@ -352,7 +353,8 @@ pub fn dispatch_caller(
     };
     debug_assert_eq!(instance.declaration, id);
     let mut caller = instance.clone();
-    // A dispatch can also pass a slot its chosen implementation never reads.
+    // TIME-12: coverage also gives a function a slot that only fixes a store
+    // key, which lowering leaves to the graph's ordinary values.
     let demands = program.const_demands.get(&id);
     caller.constants.retain_mut(|entry| {
         let read = match demands.and_then(|slots| slots.get(&entry.slot)) {
@@ -710,22 +712,26 @@ impl<'a> Cover<'a> {
 /// GEN-39c.7 can require several visits to each of them.
 #[derive(Default)]
 struct Visits {
-    instances: HashMap<InstanceKey, HashMap<(Option<String>, bool), NodeIndex>>,
+    instances: HashMap<InstanceKey, HashMap<Reach, NodeIndex>>,
 }
+
+/// What tells two visits to one specialization apart: the selector's struct,
+/// whether it is the body, and the implementations that read options of the
+/// call. The dispatch need not read those, so its own key can leave them out.
+type Reach = (Option<String>, bool, Vec<InstanceKey>);
 
 impl Visits {
     fn enter(
         &mut self,
         key: InstanceKey,
-        selector: Option<String>,
-        body: bool,
+        reach: Reach,
         next: NodeIndex,
     ) -> Option<(NodeIndex, bool)> {
         let node = *self
             .instances
             .entry(key)
             .or_default()
-            .entry((selector, body))
+            .entry(reach)
             .or_insert(next);
         (self.instances.len() <= crate::INSTANCES).then_some((node, node == next))
     }
@@ -740,6 +746,35 @@ struct Call {
     body: bool,
     caller: Option<NodeIndex>,
     site: Option<rounds::Site>,
+    /// The expression of a call of a dispatch or a mesh, from which each
+    /// implementation reads its own const inputs. `Rc` shares it between the
+    /// copies of this call.
+    written: Option<Rc<Written>>,
+}
+
+/// A call of a dispatch or a mesh, or its name given as a function.
+struct Written {
+    callee: Callee,
+    arguments: Vec<CallArgument>,
+    /// Whether it is a call. A name gives no arguments (FN-17).
+    called: bool,
+}
+
+impl Written {
+    fn of(expr: &Expr) -> Option<Self> {
+        let (callee, arguments, called) = match &expr.kind {
+            ExprKind::Call {
+                callee, arguments, ..
+            } => (callee.clone(), arguments.clone(), true),
+            ExprKind::StaticCallable(callee) => ((**callee).clone(), Vec::new(), false),
+            _ => return None,
+        };
+        Some(Self {
+            callee,
+            arguments,
+            called,
+        })
+    }
 }
 
 impl Call {
@@ -759,6 +794,7 @@ impl Call {
             body: true,
             caller: None,
             site: None,
+            written: None,
         }
     }
 
@@ -787,6 +823,11 @@ impl Call {
             body,
             caller: None,
             site: None,
+            written: if body {
+                None
+            } else {
+                Written::of(expr).map(Rc::new)
+            },
         })
     }
 
@@ -803,10 +844,12 @@ impl Call {
         next.body = true;
         next.site = None;
         next.selector = None;
+        next.written = None;
+        next.instance.constants = self.const_inputs(program, target);
         let instance = &mut next.instance;
         if instance.declaration != target.declaration {
-            // GEN-39b.6, FN-18: options can be reordered. Remap every
-            // input that specializes the implementation's body.
+            // GEN-39b.6, FN-18: options can be reordered. Remap the
+            // functions and entries that specialize the implementation's body.
             if let Some(public) = signature_of(program, instance.declaration)
                 && let Some(candidate) = signature_of(program, target.declaration)
             {
@@ -821,10 +864,6 @@ impl Call {
                     .pack_inputs
                     .retain_mut(|entry| remap(&mut entry.parameter));
                 instance.functions.retain_mut(|(slot, _)| remap(slot));
-                instance
-                    .constants
-                    .values
-                    .retain_mut(|input| remap(&mut input.slot));
             }
             instance.declaration = target.declaration;
             instance.generics.clone_from(&target.generics);
@@ -832,6 +871,32 @@ impl Call {
             instance.requirements.clear();
         }
         next
+    }
+
+    /// FN-1, FMT-3: the const inputs that the checks of `target` read, from
+    /// this call or the dispatch's defaults. The dispatch itself can have no
+    /// body, or not read them. As in lowering, a slot that only fixes a store
+    /// key is left out: it makes no graph of its own (TIME-12,
+    /// [`dispatch_caller`]).
+    fn const_inputs(&self, program: &Program, target: &DispatchTarget) -> ReadInputs {
+        let id = target.declaration;
+        let (Some(written), Some(public)) = (
+            self.written.as_ref(),
+            signature_of(program, self.instance.declaration),
+        ) else {
+            return ReadInputs::default();
+        };
+        if !program.needs_const_inputs(id) {
+            return ReadInputs::default();
+        }
+        let given = (&target.generics[..], &target.type_packs[..]);
+        let target = DispatchTarget {
+            requirements: candidate_answers(program, id, given, self.instance.test_candidates),
+            ..target.clone()
+        };
+        let call = (&written.callee, public);
+        let (callee, arguments) = implementation_call(program, call, &written.arguments, &target);
+        program.read_const_inputs(&callee, written.called.then_some(&arguments[..]), false)
     }
 }
 
@@ -1205,8 +1270,27 @@ impl<'a> Cover<'a> {
                 .selector
                 .as_ref()
                 .and_then(|ty| crate::canonical::canonical(self.program, ty));
+            let mut bodies = Vec::new();
+            let table = if call.body {
+                None
+            } else {
+                self.choose(&call, &mut bodies)
+            };
+            // GEN-39g: two calls that give an option differently can choose
+            // different instances, though the dispatch does not read it.
+            let read = bodies
+                .iter()
+                .map(|next| &next.instance)
+                .filter(|made| !made.constants.values.is_empty())
+                .map(|made| {
+                    let (generics, answers) = (&made.generics, &made.requirements);
+                    self.program
+                        .instance_key(made.declaration, generics, answers, made.inputs())
+                })
+                .collect();
             let visit = visits.entry(id).or_default();
-            let Some((node, fresh)) = visit.enter(key, selector, call.body, graph.next()) else {
+            let reach = (selector, call.body, read);
+            let Some((node, fresh)) = visit.enter(key, reach, graph.next()) else {
                 past_the_limit(&[at], id, self.program, diagnostics);
                 return None;
             };
@@ -1220,7 +1304,8 @@ impl<'a> Cover<'a> {
                     past_the_limit(&[site], adaptor, self.program, diagnostics);
                     return None;
                 }
-            } else if let Some(index) = self.choose(&call, &mut pending) {
+            } else if let Some(index) = table {
+                pending.extend(bodies);
                 reached.insert(index);
                 graph.table(node, index);
             }
@@ -1522,7 +1607,7 @@ fn selectors_do_not_consume_the_instance_budget() {
     let mut visits = Visits::default();
     let mut enter = |key, selector, body, n| {
         visits
-            .enter(key, selector, body, NodeIndex::new(n))
+            .enter(key, (selector, body, Vec::new()), NodeIndex::new(n))
             .map(|(_, fresh)| fresh)
     };
     let limit = crate::INSTANCES;
