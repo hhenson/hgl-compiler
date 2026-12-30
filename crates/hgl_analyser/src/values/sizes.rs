@@ -30,7 +30,9 @@ use std::collections::HashMap;
 
 use super::{Typer, inference::mentions};
 use crate::constant::Fault as ConstantFault;
-use crate::declared::{MemberBinding, MemberTypes, holds_unknown, packs_of, substitute_within};
+use crate::declared::{
+    MemberBinding, MemberTypes, PATHS, field_types, holds_unknown, packs_of, substitute_within,
+};
 use crate::hir::ValueCategory;
 use crate::program::Program;
 use crate::substitution::{Specialization, tests_a_pack_key};
@@ -38,8 +40,8 @@ use crate::type_facts::symbolic;
 use crate::type_parts::too_large;
 
 use crate::types::{
-    Argument, CallArguments, Constant, ConstantValue, Detail, Member, NamedKind, Scalar, Signature,
-    Type, WrittenType,
+    Argument, CallArguments, Constant, ConstantValue, Detail, NamedKind, Scalar, Signature, Type,
+    WrittenType,
 };
 use crate::{codes, error};
 
@@ -572,8 +574,8 @@ struct Fault {
     /// the list or the window.
     path: Vec<String>,
     /// The list or the window, with the size the application gives it:
-    /// `list<i64, -1>`.
-    holder: Type,
+    /// `list<i64, -1>`. `None` where the check of the field stopped.
+    holder: Option<Type>,
     /// The catalogued code: `list.size`, `rolling_window.size_bounds`,
     /// `rolling_window.size_kind`, or `constant.failure` where the size
     /// has no value.
@@ -596,13 +598,12 @@ impl Fault {
             (None, Some(field)) => field,
             (None, None) => "a type".to_string(),
         };
-        error(
-            Category::Type,
-            self.code,
-            at,
-            format!("{what} makes {place} a `{}`: {}", self.holder, self.problem),
-            self.rule,
-        )
+        let problem = &self.problem;
+        let message = match &self.holder {
+            Some(holder) => format!("{what} makes {place} a `{holder}`: {problem}"),
+            None => format!("checking {place} of {what} {problem}"),
+        };
+        error(Category::Type, self.code, at, message, self.rule)
     }
 }
 
@@ -956,32 +957,49 @@ fn struct_fault(
     let binding = MemberBinding::of(read, arguments, widths.as_deref())?;
     let at = (path, depth);
     read.members.iter().find_map(|member| {
-        if !holds_unknown(&member.ty)
-            && let Some(fault) = member_fault(program, &binding, member, at, seen)
-        {
-            return Some(fault);
+        let name = member.name.as_str();
+        // TYPE-4: a field has each type that a path of inheritance gives it.
+        let fault = field_types(read, name)
+            .filter(|ty| !holds_unknown(ty))
+            .find_map(|ty| member_fault(program, &binding, (name, ty), at, seen));
+        if fault.is_some() {
+            return fault;
         }
-        // TYPE-4, GEN-10d: a field that its struct leaves open, or has from
-        // another parent, is held in each parent that has its type, as these
-        // arguments apply it.
-        let deferred = program.deferred_members(&binding, member);
-        deferred.iter().find_map(|deferred| {
-            let fault = member_fault(program, &deferred.applied()?, deferred.member, at, seen)?;
-            // One that the parent has as it is written is reported there.
-            let written = deferred.declared().and_then(|written| {
-                member_fault(program, &written, deferred.member, at, &mut Vec::new())
+        // GEN-10d: one that its struct leaves unknown is held in each parent
+        // that has its type, as these arguments apply it.
+        let Some(deferred) = program.deferred_fields(&binding, name) else {
+            // GEN-13: reported where the first struct past the bound is named.
+            let mut path = path.to_vec();
+            path.push(name.to_string());
+            return (!program.parent_exceeds_paths(read, name)).then(|| Fault {
+                path,
+                holder: None,
+                code: codes::INSTANCE_LIMIT,
+                rule: "GEN-13",
+                problem: format!("exceeds the compiler's bound of {PATHS} applied parents"),
             });
-            written.is_none().then_some(fault)
+        };
+        deferred.iter().find_map(|deferred| {
+            deferred.types.iter().find_map(|ty| {
+                let field = (name, *ty);
+                let fault = member_fault(program, &deferred.applied()?, field, at, seen)?;
+                // One that the parent has as it is written is reported there.
+                let written = deferred.declared().and_then(|written| {
+                    member_fault(program, &written, field, at, &mut Vec::new())
+                });
+                written.is_none().then_some(fault)
+            })
         })
     })
 }
 
-/// The first fault in `member`, a field of the struct that `binding` applies,
-/// which is the type of the field `path` leads to, `depth` structs down.
+/// The first fault in the type `ty` of the field `name` of the struct that
+/// `binding` applies, which is the type of the field `path` leads to, `depth`
+/// structs down.
 fn member_fault(
     program: &Program,
     binding: &MemberBinding<'_>,
-    member: &Member,
+    (name, ty): (&str, &Type),
     (path, depth): (&[String], usize),
     seen: &mut Vec<Type>,
 ) -> Option<Fault> {
@@ -994,7 +1012,7 @@ fn member_fault(
     } else {
         binding.singles().to_vec()
     };
-    let told = !binding.leaves_open(program, &member.ty);
+    let told = !binding.leaves_open(program, ty);
     let packs = if told {
         binding.pack_places()
     } else {
@@ -1009,15 +1027,8 @@ fn member_fault(
         place: &place,
     });
     let mut path = path.to_vec();
-    path.push(member.name.clone());
-    fault_in(
-        program,
-        &member.ty,
-        (&map, &own),
-        (&path, depth + 1),
-        seen,
-        project,
-    )
+    path.push(name.to_string());
+    fault_in(program, ty, (&map, &own), (&path, depth + 1), seen, project)
 }
 
 /// True when `ty` names a generic parameter, as a type or in a
@@ -1055,7 +1066,7 @@ fn fault_in(
     };
     let fault = |holder: Type, (code, rule, problem): (&'static str, &'static str, String)| Fault {
         path: path.to_vec(),
-        holder: counted(holder),
+        holder: Some(counted(holder)),
         code,
         rule,
         problem,

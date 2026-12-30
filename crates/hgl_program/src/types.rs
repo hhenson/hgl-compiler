@@ -1835,6 +1835,16 @@ pub struct FieldAgreement {
     pub fields: [(Location, Type); 2],
 }
 
+/// TYPE-4: a type that a parent gives a field, in the parameters of the struct
+/// that inherits it, where the struct has the field with another type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldVersion {
+    /// The field's name.
+    pub name: String,
+    /// The type, not known where a pack passed on leaves it open (GEN-10d).
+    pub ty: Type,
+}
+
 /// How many types a struct application gives a pack, each under its position
 /// (GEN-10d, GEN-17a). Their order says nothing of which positions there are,
 /// so a pack passed on many times is held once, with how often.
@@ -1978,6 +1988,10 @@ pub struct StructType {
     /// what a constructor is given and a member access reads. It is
     /// filled in once the structs have been read against one another.
     pub members: Vec<Member>,
+    /// The other types that the paths of inheritance give those members, each
+    /// once: a member has the type of the last. Without those that no
+    /// argument can change.
+    pub versions: Vec<FieldVersion>,
     /// Agreements that the deduplicated member slots cannot represent.
     pub field_agreements: Vec<FieldAgreement>,
 }

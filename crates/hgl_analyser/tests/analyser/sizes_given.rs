@@ -1180,6 +1180,74 @@ fn a_deferred_size_is_held_past_a_long_line_of_parents() {
     );
 }
 
+/// Structs `A` and `B` of each level up to `levels` that inherit from both of the
+/// level before, each with another first argument, and `rest` passed on.
+fn ladder(levels: usize, generics: &str, rest: &str) -> String {
+    let mut text = String::new();
+    for level in 1..=levels {
+        let below = level - 1;
+        for side in ["A", "B"] {
+            text.push_str(&format!(
+                "abstract struct {side}{level}<const N: i64, {generics}> : \
+                 A{below}<N * 2, {rest}>, B{below}<N * 2 + 1, {rest}> {{ }}\n"
+            ));
+        }
+    }
+    text
+}
+
+/// TYPE-4, TYPE-10: an argument that a field's size does not ask for makes no
+/// work of its own, however many paths of inheritance change it.
+#[test]
+fn a_size_is_held_once_for_paths_that_differ_in_other_arguments() {
+    const LEVELS: usize = 16;
+    let ladder = ladder(LEVELS, "const M: i64", "M");
+    let checked = module(&format!(
+        "abstract struct Root<const M: i64> {{ items: list<i64, M> }}\n\
+         abstract struct A0<const N: i64, const M: i64> : Root<M> {{ }}\n\
+         abstract struct B0<const N: i64, const M: i64> : Root<M> {{ }}\n\
+         {ladder}\
+         struct Top<const N: i64, const M: i64> : A{LEVELS}<N, M>, B{LEVELS}<N, M> {{ \
+         n: i64 = 0 }}\n\
+         fn good(x: Top<0, 2>) {{}}\n\
+         fn bad(x: Top<0, -2>) {{}}\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        [format!(
+            "m.hgl:{}:11 type/list.size TYPE-10",
+            2 * LEVELS + 7
+        )],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10d, GEN-13, TYPE-4: a field that each path leaves unknown is followed on
+/// each, and past the bound that is reported and not left out.
+#[test]
+fn too_many_paths_to_a_deferred_size_are_reported() {
+    const LEVELS: usize = 10;
+    let ladder = ladder(LEVELS, "...Us{1}", "...Us");
+    let checked = module(&format!(
+        "const FIRST: i64 = 0\n\
+         const WIDTHS: dict<bool, i64> = {{true: 2, false: 1}}\n\
+         abstract struct First<A, ...Ps> {{ items: list<A, WIDTHS[FIRST in arg_keys(Ps)]> }}\n\
+         abstract struct A0<const N: i64, ...Us{{1}}> : First<...Us> {{ }}\n\
+         abstract struct B0<const N: i64, ...Us{{1}}> : First<...Us> {{ }}\n\
+         {ladder}\
+         struct Top<...Us{{1}}> : A{LEVELS}<0, ...Us>, B{LEVELS}<1, ...Us> {{ n: i64 = 0 }}\n\
+         fn read(x: Top<i64>) {{}}\n"
+    ));
+    let summary = checked.summary();
+    assert!(!summary.is_empty(), "{}", checked.report);
+    assert!(
+        (summary.iter()).all(|found| found.ends_with("type/generic.instance_limit GEN-13")),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-10d, GEN-17c, TYPE-10: a constant behind a pack of an exact width is the
 /// parameter's that stands there, so a size that asks for it is told.
 #[test]

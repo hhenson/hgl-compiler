@@ -250,6 +250,9 @@ pub(crate) fn normalize_read_pack_members(
                     for member in &mut read.members {
                         normalize_type_pack_members(&mut member.ty, &lookup);
                     }
+                    for version in &mut read.versions {
+                        normalize_type_pack_members(&mut version.ty, &lookup);
+                    }
                 }
                 Detail::Callable(signature) => {
                     for generic in &mut signature.generics {
