@@ -324,28 +324,31 @@ impl<'p> PackTypes<'p> {
                     matches!(value, ConstantValue::PackKeyMembership { .. })
                 }) =>
             {
-                constant.value =
-                    constant
-                        .value
-                        .substituted_with_types(&|_| None, &|value| match value {
-                            ConstantValue::PackKeyMembership { pack, key }
-                                if !unresolved.contains(pack) =>
-                            {
-                                self.packs
-                                    .iter()
-                                    .find(|(at, _)| at == pack)
-                                    .and_then(|(_, given)| {
-                                        crate::constant::known_pack_membership(given, key)
-                                    })
-                                    .unwrap_or_else(|| value.clone())
-                            }
-                            ConstantValue::Type(ty) => {
-                                let mut ty = ty.clone();
-                                self.project_pack_keys(&mut ty, unresolved);
-                                ConstantValue::Type(ty)
-                            }
-                            _ => value.clone(),
-                        });
+                // ERR-9: what fails with these keys is kept as written, for
+                // the check of the type to report.
+                constant.value = constant.value.placed(
+                    &|_| None,
+                    &|value| match value {
+                        ConstantValue::PackKeyMembership { pack, key }
+                            if !unresolved.contains(pack) =>
+                        {
+                            self.packs
+                                .iter()
+                                .find(|(at, _)| at == pack)
+                                .and_then(|(_, given)| {
+                                    crate::constant::known_pack_membership(given, key)
+                                })
+                                .unwrap_or_else(|| value.clone())
+                        }
+                        ConstantValue::Type(ty) => {
+                            let mut ty = ty.clone();
+                            self.project_pack_keys(&mut ty, unresolved);
+                            ConstantValue::Type(ty)
+                        }
+                        _ => value.clone(),
+                    },
+                    true,
+                );
             }
             TypePart::Constant(_) => {}
         });

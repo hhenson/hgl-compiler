@@ -68,7 +68,7 @@ struct impl_
                 }
                 return ::std::optional<yielded_type_>{**kept_.at_};
             },
-            [&out_](::hgl::demo_hgl::window_sources_hgl::m_::Quote_hgl value_) { ::hglrt::window_push(out_, value_); });
+            [&out_](::hgl::demo_hgl::window_sources_hgl::m_::Quote_hgl value_) { ::hglrt::publish(out_, value_); });
     }
 
     // SOURCE-4: the body's frame, and the locals in it, end with the run.

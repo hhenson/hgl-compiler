@@ -1078,6 +1078,11 @@ fn a_nullable_request_key_round_trip_is_emitted() {
         .find(|file| file.path == hgl_hgraph::unit_path("demo.service_keys"))
         .unwrap()
         .text;
-    assert!(unit.contains("::hglrt::publish_nullable("), "{unit}");
+    assert!(
+        unit.contains(
+            "::hglrt::publish(out_, ::hgl::demo_hgl::service_keys_hgl::m_::d_::Asked_hgl{"
+        ),
+        "{unit}"
+    );
     assert!(unit.contains("::hglrt::nullable_payload("), "{unit}");
 }

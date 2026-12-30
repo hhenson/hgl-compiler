@@ -350,6 +350,19 @@ size. The conversion lifts onto the feed ([OPS-6][core-scalar], [FN-6][functions
 export fn price_from_ticks(ticks: i64) -> f64 => convert<f64>(ticks) * 0.125
 ```
 
+Venues do not share a tick size. The table of them is no feed: it is known
+when the program is compiled, so it is a generic argument, a dictionary in
+braces ([GEN-8][generics], [EXPR-9][expressions]). A value of another type,
+or a venue written twice, is rejected at compile time.
+
+```hgl
+/** A price in whole points as ticks of its venue. How many ticks a point has is fixed when the program is compiled. */
+const fn in_ticks<const per_point: dict<str, i64>>(points: i64, venue: str) -> i64 => points * per_point[venue]
+
+/** A price in the ticks of the venue it comes from: a cent in New York, an eighth in London. */
+export fn venue_ticks(points: i64, venue: str) -> i64 => in_ticks<{"XNYS": 100, "XLON": 8}>(points, venue)
+```
+
 A scalar node in `gated_ticks.hgl` applies a fixed tick adjustment while
 the market is open, on both hgraph and hgl-rust. The open flag is passive. Its value admits a price tick
 without waking the node itself ([TIME-3][temporal], [TIME-4][temporal]).
@@ -409,11 +422,12 @@ passed   executable  examples.pricing::marks_fed_one_by_one_are_shown_from_the_o
 passed   executable  examples.pricing::mark_updates_respect_the_published_depth
 passed   executable  examples.pricing::the_displayed_mark_follows_the_selection_and_the_depth
 passed   executable  examples.pricing::a_feed_quotes_whole_ticks
+passed   executable  examples.pricing::each_venue_counts_in_its_own_ticks
 passed   executable  examples.pricing::trades_and_indications_share_a_feed
 passed   executable  examples.pricing::shifted#example-1
 passed   executable  examples.pricing.gated_ticks::only_open_market_prices_publish
 rejection cases: 0 passed, 0 failed
-executable cases: 18 passed, 0 failed, 0 not run
+executable cases: 19 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
@@ -444,6 +458,7 @@ ran examples.pricing.backtest on hgraph: 3 publications
 
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
+[generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [sources]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md

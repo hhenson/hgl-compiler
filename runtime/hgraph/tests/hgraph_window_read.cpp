@@ -1,7 +1,7 @@
 // hgraph alone, with no libhglrt and no generated code: what hgraph gives for
 // the read of a window's values before the window is all valid, the one read
 // of a window in which HGL's text leads hgraph's, and which `windows.h`
-// guards (`window_value`, `window_value_checked`).
+// guards (`checked_whole`, `checked_whole<hglrt::read_as::result>`).
 //
 // TYPE-11: "A read of [a window's value] before the window is `all_valid`
 // fails with `value.unset_read`, or gives an `err` of an `error` with that

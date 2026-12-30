@@ -50,7 +50,10 @@ fn value_parts(value: &ConstantValue) -> usize {
         ConstantValue::Choice(parts) => {
             parts.iter().map(value_parts).fold(0, usize::saturating_add)
         }
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values
             .iter()
             .map(value_parts)
             .fold(0, usize::saturating_add),

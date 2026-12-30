@@ -183,3 +183,116 @@ fn printed(path: &str, text: &str) -> String {
     }
     out
 }
+
+/// GEN-2, CTRL-6, CTRL-12, FN-7. The concrete body keeps the original
+/// collection alive when a pass replaces it. Both labels cover the bool.
+#[test]
+fn an_instance_iterates_a_snapshot_and_covers_both_labels() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn observe(x: i64) {}
+const fn visit<T>(items: list<T>, flag: bool) {
+    var current = items
+    for item in current {
+        current = items
+        switch flag {
+            case true: observe(1)
+            case false: return
+        }
+    }
+}
+const fn visit_numbers(items: list<i64>) { visit(items, true) }
+"#,
+    )]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let text = print::functions(&lowered, program.module_index("m"));
+    for expected in [
+        "typed statements 0",
+        "function of `i64` `visit`",
+        " Copy over ",
+        "do Void ",
+        "covered\n",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in {text}");
+    }
+}
+
+/// EXPR-18, TYPE-1. An uninitialized local may first be assigned by the
+/// right operand. An append with a write on the right keeps it whole.
+#[test]
+fn compound_calls_read_the_destination_after_the_right_operand() {
+    use crate::code::{Append, Effect, Hold, StatementKind as S, ValueKind as V};
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn initialized() -> i64 {
+    var count: i64
+    count += {
+        count = 10
+        2
+    }
+    return count
+}
+const fn appended() -> str {
+    var text = "old"
+    text += {
+        text = "new"
+        "!"
+    }
+    return text
+}
+"#,
+    )]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let module = program.module_index("m").unwrap();
+    let body = |name: &str| {
+        let index = super::declaration(&program.modules[module], name);
+        &lowered
+            .functions
+            .get((module, index), None)
+            .unwrap()
+            .body
+            .statements
+    };
+    let count = body("initialized");
+    assert!(matches!(
+        count[0].kind,
+        S::Var {
+            local: 0,
+            value: None
+        }
+    ));
+    let S::Do {
+        effect: Effect::Store(0),
+        value,
+    } = &count[1].kind
+    else {
+        panic!("expected a compound assignment")
+    };
+    let V::Call(call) = &value.kind else {
+        panic!("expected the operator call")
+    };
+    assert_eq!(call.hold(false), Hold::AsValue);
+    assert!(call.arguments[0].last);
+    assert!(!call.arguments[1].last);
+    let S::Append {
+        local: 0,
+        kind: Append::Text,
+        parts,
+    } = &body("appended")[1].kind
+    else {
+        panic!("expected an in-place append")
+    };
+    assert_eq!(parts.len(), 1);
+    for right in [&call.arguments[1].value, &parts[0]] {
+        let V::Do(block, Some(_), _) = &right.kind else {
+            panic!("expected a block")
+        };
+        assert!(matches!(block.statements[0].kind, S::Set { local: 0, .. }));
+    }
+}

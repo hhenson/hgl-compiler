@@ -373,6 +373,7 @@ impl Emitter<'_> {
             (&choice.on.value.ty, choice.at, choice.binds.clone()),
             |emitter, scope| emitter.ordinary(scope, &choice.on),
             cases,
+            |emitter, scope, label| emitter.expression(scope, label),
             otherwise,
             |emitter, scope, body, depth, text| emitter.body(scope, body, depth, text),
             depth,

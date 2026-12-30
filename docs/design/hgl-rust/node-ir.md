@@ -507,6 +507,12 @@ since the target reports it. `Call.text` comes with slice 2.
 function's catch. `captures` and `reports` wait for their readers. Left in 2a: `Set`, `Do`, `Var`, `For`, `While`, `Switch`,
 `Target::Anonymous` as a `Function`, and the checks of nodes, sources and graphs.
 
+**2a, second part (#4426).** Value functions lower whole-local writes, calls for effect, loops and switches.
+`Var` and `Set` index the typed locals. `Do` carries the call value and its effect (no result, discard, or store
+after a compound call). `Append` keeps the TYPE-1 in-place plan. Each case label is a lowered constant expression,
+so a target can print it as written. `Switch.reserve` declares the locals shared beyond the cases (UNIT-12).
+Partial writes, standalone blocks and anonymous bodies still use the typed fallback.
+
 **So that no slice rebuilds an earlier one:**
 1. N1 computes `required` once, as the rule's aggregate with references in (section 2). hgraph's own cases are no part of
    it, so neither #2157 nor slice 4 changes a stored value.

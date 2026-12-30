@@ -43,12 +43,12 @@ struct impl_
     {
         // when, line 16 (TIME-3)
         {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 0, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 0, 0.0, 0.0))
             {
                 ::hglrt::publish(out_, ::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Str>>{::std::tuple<::hgraph::Int, ::hgraph::Str>{1, ::hgraph::Str{"a"}}});
                 return;
             }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 1, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 1, 0.0, 0.0))
             {
                 ::hglrt::publish(out_, ::hglrt::list_delta_of<::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Str>>>(::hglrt::dict_of<::hgraph::Int, ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Str>, ::hgraph::Int, ::hgraph::Str>>({{1, ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Str>, ::hgraph::Int, ::hgraph::Str>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Str>>{2, ::hgraph::Str{"b"}}, ::hglrt::set<::hgraph::Int>{})}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt));
                 return;
@@ -114,7 +114,7 @@ struct impl_
     {
         // when, line 52 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::list_delta_of<::std::array<::std::tuple<::hgraph::Int, ::hgraph::Str>, 2>>(::hglrt::dict_of<::hgraph::Int, ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Str>, ::hgraph::Int, ::hgraph::Str>>({{::hglrt::checked_value(slot_hgl), ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Str>, ::hgraph::Int, ::hgraph::Str>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Str>>{::hglrt::checked_value(value_hgl), ::hgraph::Str{"x"}}, ::hglrt::set<::hgraph::Int>{})}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt));
+            ::hglrt::publish(out_, ::hglrt::list_delta_of<::std::array<::std::tuple<::hgraph::Int, ::hgraph::Str>, 2>>(::hglrt::dict_of<::hgraph::Int, ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Str>, ::hgraph::Int, ::hgraph::Str>>({{::hglrt::checked_whole(slot_hgl), ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Str>, ::hgraph::Int, ::hgraph::Str>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Str>>{::hglrt::checked_whole(value_hgl), ::hgraph::Str{"x"}}, ::hglrt::set<::hgraph::Int>{})}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt));
             return;
         }
     }
@@ -142,7 +142,7 @@ struct impl_
         // when, line 67 (TIME-3)
         if (::hglrt::fn_all_valid(tagged_hgl))
         {
-            ::hglrt::publish(out_, ::hglrt::whole_value(tagged_hgl));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(tagged_hgl));
             return;
         }
     }
@@ -168,13 +168,13 @@ struct impl_
     {
         // when, line 71 (TIME-3)
         {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 0, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 0, 0.0, 0.0))
             {
                 ::hglrt::publish(out_, ::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Bool>{::hglrt::list<::hgraph::Int>{1, 2}, true});
                 return;
             }
             [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Bool>, ::hglrt::list_delta<::hglrt::list<::hgraph::Int>>, ::hgraph::Bool> longer_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Bool>, ::hglrt::list_delta<::hglrt::list<::hgraph::Int>>, ::hgraph::Bool>>(::std::tuple<::std::optional<::hglrt::list_delta<::hglrt::list<::hgraph::Int>>>, ::std::optional<::hgraph::Bool>>{::hglrt::list_delta_of<::hglrt::list<::hgraph::Int>>(::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{2, 7}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt), ::std::nullopt}, ::hglrt::set<::hgraph::Int>{});
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 1, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 1, 0.0, 0.0))
             {
                 ::hglrt::publish(out_, longer_hgl);
                 return;
@@ -205,7 +205,7 @@ struct impl_
     {
         // when, line 94 (TIME-3)
         {
-            ::hglrt::keyed_publish(out_, ::hglrt::keyed_value(book_hgl));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(book_hgl));
             return;
         }
     }
@@ -231,18 +231,18 @@ struct impl_
     {
         // when, line 98 (TIME-3)
         {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 0, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 0, 0.0, 0.0))
             {
-                ::hglrt::keyed_publish(out_, ::hglrt::dict_of<::hgraph::Str, ::std::tuple<::hgraph::Int, ::hgraph::Str>>({{::hgraph::Str{"x"}, ::std::tuple<::hgraph::Int, ::hgraph::Str>{1, ::hgraph::Str{"a"}}}, {::hgraph::Str{"y"}, ::std::tuple<::hgraph::Int, ::hgraph::Str>{2, ::hgraph::Str{"b"}}}}));
+                ::hglrt::publish(out_, ::hglrt::dict_of<::hgraph::Str, ::std::tuple<::hgraph::Int, ::hgraph::Str>>({{::hgraph::Str{"x"}, ::std::tuple<::hgraph::Int, ::hgraph::Str>{1, ::hgraph::Str{"a"}}}, {::hgraph::Str{"y"}, ::std::tuple<::hgraph::Int, ::hgraph::Str>{2, ::hgraph::Str{"b"}}}}));
                 return;
             }
             [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Str>, ::hgraph::Int, ::hgraph::Str> renamed_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Str>, ::hgraph::Int, ::hgraph::Str>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Str>>{::std::nullopt, ::hgraph::Str{"c"}}, ::hglrt::set<::hgraph::Int>{});
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 1, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 1, 0.0, 0.0))
             {
-                ::hglrt::keyed_publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::std::tuple<::hgraph::Int, ::hgraph::Str>>{::hglrt::dict_of<::hgraph::Str, ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Str>, ::hgraph::Int, ::hgraph::Str>>({{::hgraph::Str{"x"}, renamed_hgl}}), ::hglrt::set<::hgraph::Str>{}});
+                ::hglrt::publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::std::tuple<::hgraph::Int, ::hgraph::Str>>{::hglrt::dict_of<::hgraph::Str, ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Str>, ::hgraph::Int, ::hgraph::Str>>({{::hgraph::Str{"x"}, renamed_hgl}}), ::hglrt::set<::hgraph::Str>{}});
                 return;
             }
-            ::hglrt::keyed_publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::std::tuple<::hgraph::Int, ::hgraph::Str>>{::hglrt::dict<::hgraph::Str, ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Str>, ::hgraph::Int, ::hgraph::Str>>{}, ::hglrt::set<::hgraph::Str>{::hgraph::Str{"y"}}});
+            ::hglrt::publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::std::tuple<::hgraph::Int, ::hgraph::Str>>{::hglrt::dict<::hgraph::Str, ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Str>, ::hgraph::Int, ::hgraph::Str>>{}, ::hglrt::set<::hgraph::Str>{::hgraph::Str{"y"}}});
             return;
         }
     }
@@ -270,7 +270,7 @@ struct impl_
         // when, line 134 (TIME-3)
         if (::hglrt::fn_all_valid(basket_hgl))
         {
-            ::hglrt::publish(out_, ::hglrt::whole_value(basket_hgl));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(basket_hgl));
             return;
         }
     }
@@ -296,12 +296,12 @@ struct impl_
     {
         // when, line 138 (TIME-3)
         {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 0, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 0, 0.0, 0.0))
             {
                 ::hglrt::publish(out_, ::hgl::demo_hgl::nested_hgl::m_::Basket_hgl{::hgraph::Str{"b"}, ::hglrt::list<::hgraph::Int>{1, 2}});
                 return;
             }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 1, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 1, 0.0, 0.0))
             {
                 ::hglrt::publish(out_, ::hgl::demo_hgl::nested_hgl::m_::d_::Basket_hgl{::std::nullopt, ::hglrt::list_delta_of<::hglrt::list<::hgraph::Int>>(::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{2, 3}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt), {}});
                 return;
@@ -345,7 +345,7 @@ struct impl_
         // when, line 154 (TIME-3)
         if (::hglrt::fn_all_valid(basket_hgl))
         {
-            out_.set(::hgl::demo_hgl::nested_hgl::m_::total_hgl(::hglrt::whole_value(basket_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::nested_hgl::m_::total_hgl(::hglrt::checked_whole(basket_hgl)));
             return;
         }
     }
@@ -467,7 +467,7 @@ struct impl_
     {
         // when, line 201 (TIME-3)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(tick_hgl), ::hgl::demo_hgl::nested_hgl::m_::total_hgl(basket_hgl.value())));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(tick_hgl), ::hgl::demo_hgl::nested_hgl::m_::total_hgl(basket_hgl.value())));
             return;
         }
     }
@@ -493,12 +493,12 @@ struct impl_
     {
         // when, line 205 (TIME-3)
         {
-            [[maybe_unused]] ::hgraph::Int sum_hgl = ::hglrt::checked_value(tick_hgl);
+            [[maybe_unused]] ::hgraph::Int sum_hgl = ::hglrt::checked_whole(tick_hgl);
             for (const ::hgl::demo_hgl::nested_hgl::m_::Basket_hgl& basket_hgl : baskets_hgl.value())
             {
                 sum_hgl = ::hglrt::add__i64_i64(sum_hgl, ::hgl::demo_hgl::nested_hgl::m_::total_hgl(basket_hgl));
             }
-            out_.set(sum_hgl);
+            ::hglrt::publish(out_, sum_hgl);
             return;
         }
     }
@@ -525,8 +525,8 @@ struct impl_
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{capability_01_};
         // when, line 222 (TIME-3)
         {
-            [&] { const ::hglrt::GlobalState& argument_00_ = global_state_hgl; const ::hgraph::Str argument_01_ = ::hgraph::Str{"basket"}; const ::hgl::demo_hgl::nested_hgl::m_::Basket_hgl argument_02_ = ::hgl::demo_hgl::nested_hgl::m_::Basket_hgl{::hgraph::Str{"b"}, ::hglrt::list<::hgraph::Int>{::hglrt::checked_value(value_hgl), 1}}; return ::hglrt::put_GlobalState_str_V<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl>(argument_00_, ::hglrt::checked_store_key(argument_01_), argument_02_); }();
-            out_.set(::hgl::demo_hgl::nested_hgl::m_::total_hgl(::hglrt::require_result(::hglrt::get_store_result<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"basket"})), ::std::source_location::current())));
+            [&] { const ::hglrt::GlobalState& argument_00_ = global_state_hgl; const ::hgraph::Str argument_01_ = ::hgraph::Str{"basket"}; const ::hgl::demo_hgl::nested_hgl::m_::Basket_hgl argument_02_ = ::hgl::demo_hgl::nested_hgl::m_::Basket_hgl{::hgraph::Str{"b"}, ::hglrt::list<::hgraph::Int>{::hglrt::checked_whole(value_hgl), 1}}; return ::hglrt::put_GlobalState_str_V<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl>(argument_00_, ::hglrt::checked_store_key(argument_01_), argument_02_); }();
+            ::hglrt::publish(out_, ::hgl::demo_hgl::nested_hgl::m_::total_hgl(::hglrt::require_result(::hglrt::get_store_result<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"basket"})), ::std::source_location::current())));
             return;
         }
     }
@@ -759,7 +759,7 @@ void a_tuple_of_a_list_is_relayed_whole_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::whole_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -796,7 +796,7 @@ void a_tuple_of_a_list_is_published_by_a_delta_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::whole_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -835,7 +835,7 @@ void a_tuple_of_a_list_replays_its_cells_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::whole_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -872,7 +872,7 @@ void a_dictionary_of_tuples_is_relayed_whole_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::keyed_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -911,7 +911,7 @@ void a_dictionary_of_tuples_is_published_by_a_delta_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::keyed_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -950,7 +950,7 @@ void a_dictionary_of_tuples_replays_its_deltas_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::keyed_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -987,7 +987,7 @@ void a_struct_with_a_list_field_is_relayed_whole_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::whole_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1024,7 +1024,7 @@ void a_struct_with_a_list_field_is_published_by_a_delta_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::whole_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1075,7 +1075,7 @@ void a_child_of_a_list_of_tuples_is_wired_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::whole_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1108,7 +1108,7 @@ void a_child_of_a_list_of_tuples_is_wired_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::whole_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1145,7 +1145,7 @@ void a_key_child_of_a_dictionary_of_tuples_is_wired_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::whole_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {

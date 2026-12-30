@@ -77,11 +77,6 @@ template <class Schema>
 struct keyed_form;
 
 namespace keyed_detail {
-/// The failure or result error of an entry, a struct, a tuple or a list, that
-/// cannot be read whole.
-inline constexpr char incomplete_entry_read[] =
-    "an entry of a dictionary that is not all valid is read whole";
-
 /// Whether `S` is the form of a struct, a tuple or a list, whose parts have
 /// forms of their own.
 template <class S>
@@ -149,11 +144,6 @@ struct keyed_form<S> {
     using type = schema_value_t<S>;
     using arrival = typename endpoint_read<S>::delta_type;
 
-    template <class E>
-    static type read(const E& endpoint, std::source_location where) {
-        return window_value(endpoint, where);
-    }
-
     static hgraph::Value whole(const type& samples) { return detail::window_samples<S>(samples); }
 
     static hgraph::Value change(const arrival& value) {
@@ -169,11 +159,6 @@ template <class T>
 struct keyed_form<hgraph::TS<T>> {
     using type = T;
 
-    template <class E>
-    static T read(const E& endpoint, std::source_location) {
-        return endpoint_read<hgraph::TS<T>>::delta(endpoint);
-    }
-
     static hgraph::Value whole(const T& value) { return hgraph::Value{value}; }
     static hgraph::Value change(const T& value) { return hgraph::Value{value}; }
 };
@@ -183,11 +168,6 @@ struct keyed_form<hgraph::TS<T>> {
 template <class T>
 struct keyed_form<hgraph::TS<std::optional<T>>> {
     using type = std::optional<T>;
-
-    template <class E>
-    static type read(const E& endpoint, std::source_location) {
-        return endpoint_read<hgraph::TS<std::optional<T>>>::value(endpoint);
-    }
 
     static hgraph::Value whole(const type& value) { return hgraph::Value{value}; }
     static hgraph::Value change(const nullable_delta<T, T>& delta) { return hgraph::Value{delta.value}; }
@@ -201,11 +181,6 @@ struct keyed_form<hgraph::TS<std::optional<T>>> {
 template <class T>
 struct keyed_form<hgraph::TS<hgraph::Optional<T>>> {
     using type = std::optional<T>;
-
-    template <class E>
-    static std::optional<T> read(const E& endpoint, std::source_location) {
-        return endpoint_read<hgraph::TS<hgraph::Optional<T>>>::value(endpoint);
-    }
 
     /// hgraph's optional value of it, a present payload or a held
     /// nothing, as a nullable publishes whole (TIME-7, TYPE-15).
@@ -249,7 +224,7 @@ struct keyed_form<hgraph::TSS<K>> {
     using type = set<K>;
 
     template <class E>
-    static set<K> read(const E& endpoint, std::source_location) {
+    static set<K> read(const E& endpoint) {
         set<K> held;
         for (const auto& member : endpoint.values()) {
             held.insert(keyed_detail::key_of<K>(member));
@@ -295,15 +270,6 @@ struct keyed_form<hgraph::TSD<K, V>> {
         return held;
     }
 
-    template <class E>
-    static type read(const E& endpoint, std::source_location where) {
-        auto entries = held(endpoint);
-        if (!entries.has_value()) {
-            unset_read(keyed_detail::incomplete_entry_read, where);
-        }
-        return std::move(*entries);
-    }
-
     /// hgraph's map of `value`, each entry hgraph's value of its own form.
     static hgraph::Value whole(const type& value) {
         const auto* schema = keyed_detail::ts_meta<V>();
@@ -347,13 +313,16 @@ struct schema_value<hgraph::TSS<K>> {
 };
 template <class K>
 struct whole<hgraph::TSS<K>> {
+    static constexpr const char* read_error(const auto&) {
+        return "a set or a dictionary that is not valid is read whole";
+    }
+
     template <class E>
     static std::optional<set<K>> read(const E& endpoint) {
         if (!fn_valid(endpoint)) {
             return std::nullopt;
         }
-        return keyed_form<hgraph::TSS<K>>::read(detail::viewed(endpoint),
-                                                  std::source_location::current());
+        return keyed_form<hgraph::TSS<K>>::read(detail::viewed(endpoint));
     }
 };
 
@@ -365,6 +334,14 @@ struct schema_value<hgraph::TSD<K, V>> {
 };
 template <class K, class V>
 struct whole<hgraph::TSD<K, V>> {
+    // TIME-1: a valid dictionary can hold a valid entry with an unset part.
+    static const char* read_error(const auto& endpoint) {
+        if (fn_valid(endpoint)) {
+            return "a dictionary read whole has an incomplete entry";
+        }
+        return "a set or a dictionary that is not valid is read whole";
+    }
+
     template <class E>
     static std::optional<schema_value_t<hgraph::TSD<K, V>>> read(const E& endpoint) {
         if (!fn_valid(endpoint)) {
@@ -375,24 +352,12 @@ struct whole<hgraph::TSD<K, V>> {
 };
 
 /// The form of a struct, a tuple (structs.h) or a list (list_endpoints.h) as
-/// a dictionary's entry. It is read whole as its own form is (TIME-1: "So does
-/// one of a child that is a struct, a tuple or a fixed list ... requires
-/// `all_valid`"), checked when it runs: one that cannot be read whole fails
-/// the read (`value.unset_read`). It has no hgraph value here: it is
-/// published through its form's `publisher` (`keyed_publish`).
+/// a dictionary's entry. The entry reads and publishes through its own
+/// `whole` and `publisher` (TIME-1, TIME-7).
 template <class S>
     requires keyed_detail::composite<S>
 struct keyed_form<S> {
     using type = schema_value_t<S>;
-
-    template <class E>
-    static type read(const E& endpoint, std::source_location where) {
-        std::optional<type> held = ::hglrt::whole<S>::read(endpoint);
-        if (!held.has_value()) {
-            unset_read(keyed_detail::incomplete_entry_read, where);
-        }
-        return std::move(*held);
-    }
 };
 
 /// A set's endpoint (END-3, TYPE-16): its delta is "`added` and `removed`,
@@ -510,19 +475,6 @@ struct endpoint_read<hgraph::TSD<K, V>> {
         }
     }
 };
-
-/// The value of a set's or a dictionary's endpoint, read whole in a hook
-/// (TIME-1): "A dictionary and an unsized list hold what they hold: a read of
-/// one whole requires its `valid` and no more", and so does a set's. One that
-/// is not valid fails the read with `value.unset_read` (ERR-14).
-template <class E>
-auto keyed_value(const E& endpoint, std::source_location where = std::source_location::current()) ->
-    typename keyed_form<schema_of<E>>::type {
-    if (!endpoint.valid()) {
-        unset_read("a set or a dictionary that is not valid is read whole", where);
-    }
-    return keyed_form<schema_of<E>>::read(endpoint, where);
-}
 
 namespace keyed_detail {
 
@@ -990,12 +942,14 @@ auto out_entry(const O& out, const typename O::key_type& key) {
     return keyed_detail::added_entry(out, key);
 }
 
+namespace keyed_detail {
+
 /// `return delta`, `out = delta` (TIME-7): a `delta<T>`, "published as that
 /// change", through hgraph's write of a delta, or through each entry's own
 /// publisher where the entries publish by their parts.
 template <class E>
-void keyed_publish(const E& out, const endpoint_delta_t<E>& delta,
-                   std::source_location where = std::source_location::current()) {
+void write_keyed(const E& out, const endpoint_delta_t<E>& delta,
+                 std::source_location where = std::source_location::current()) {
     using Schema = schema_of<E>;
     using Form = keyed_form<Schema>;
     if constexpr (keyed_detail::published_by_parts<Schema>::value) {
@@ -1033,8 +987,8 @@ void keyed_publish(const E& out, const endpoint_delta_t<E>& delta,
 /// unchanged nested entries do not emit an empty tick. Entries that publish by
 /// their parts are published each through its own publisher.
 template <class E>
-void keyed_publish(const E& out, const typename keyed_form<schema_of<E>>::type& value,
-                   std::source_location where = std::source_location::current()) {
+void write_keyed(const E& out, const typename keyed_form<schema_of<E>>::type& value,
+                 std::source_location where = std::source_location::current()) {
     using Schema = schema_of<E>;
     if constexpr (keyed_detail::published_by_parts<Schema>::value) {
         keyed_detail::publish_entries(out, value, where);
@@ -1046,7 +1000,7 @@ void keyed_publish(const E& out, const typename keyed_form<schema_of<E>>::type& 
             writes.withdraw(base);
             writes.record(base, keyed_detail::KeyedWrites<Schema>::additions(value));
             if (writes.has_change()) {
-                keyed_publish(out, writes.delta());
+                write_keyed(out, writes.delta());
             }
             return;
         }
@@ -1058,6 +1012,8 @@ void keyed_publish(const E& out, const typename keyed_form<schema_of<E>>::type& 
         hgraph::apply_current_value(out.base(), keyed_form<Schema>::whole(value).view());
     }
 }
+
+} // namespace keyed_detail
 
 /// Hold the changes of a multiply written keyed result until the evaluation
 /// ends. Within the evaluation, `valid` and `all_valid` read what the writes so
@@ -1144,7 +1100,7 @@ class KeyedEvaluation {
 
     void commit() {
         if (staged_tick()) {
-            keyed_publish(output_, staged_.delta());
+            hglrt::publish(output_, staged_.delta());
         }
     }
 
@@ -1183,7 +1139,7 @@ class KeyedEvaluation<O> {
     template <class V>
     void write(const V& value, std::source_location where = std::source_location::current()) {
         invalidation_.admit(output_, value, where);
-        keyed_publish(output_, value, where);
+        hglrt::publish(output_, value, where);
     }
 
     /// Each write is already published when the handler returns.
@@ -1203,33 +1159,34 @@ void fn_invalidate(KeyedEvaluation<O>& out) {
     out.invalidate();
 }
 
+namespace keyed_detail {
+
 /// Publish a keyed delta within an evaluation.
 template <class O>
-void keyed_publish(KeyedEvaluation<O>& out, const typename KeyedEvaluation<O>::Delta& delta,
-                   std::source_location where = std::source_location::current()) {
+void write_keyed(KeyedEvaluation<O>& out, const typename KeyedEvaluation<O>::Delta& delta,
+                 std::source_location where = std::source_location::current()) {
     out.write(delta, where);
 }
 
 /// A whole keyed publication replaces what the evaluation currently holds.
 template <class O>
-void keyed_publish(KeyedEvaluation<O>& out, typename KeyedEvaluation<O>::Value value,
-                   std::source_location where = std::source_location::current()) {
+void write_keyed(KeyedEvaluation<O>& out, typename KeyedEvaluation<O>::Value value,
+                 std::source_location where = std::source_location::current()) {
     out.write(std::move(value), where);
 }
 
-namespace keyed_detail {
 /// Reuse keyed publication wherever a generic publisher holds this form.
 template <class Schema>
 struct KeyedPublisher {
     template <class O>
-    static void whole(const O& out, const schema_value_t<Schema>& value, std::source_location where) {
-        keyed_publish(out, value, where);
+    static void whole(O&& out, const schema_value_t<Schema>& value, std::source_location where) {
+        write_keyed(out, value, where);
     }
 
     template <class O>
-    static void change(const O& out, const typename endpoint_read<Schema>::delta_type& value,
+    static void change(O&& out, const typename endpoint_read<Schema>::delta_type& value,
                        std::source_location where) {
-        keyed_publish(out, value, where);
+        write_keyed(out, value, where);
     }
 };
 } // namespace keyed_detail
@@ -1481,39 +1438,6 @@ auto keyed_entry_delta_checked(const E& book, const keyed_detail::key_of_t<E>& k
         return detail::unset_result("the delta of an entry the dictionary does not hold is read");
     }
     return fn_delta_value_checked(*entry);
-}
-
-/// `book[key]` read in a hook (TIME-1, EXPR-7): the entry's value, whole as
-/// its form reads it. "A child that is not valid fails it
-/// (`value.unset_read`)": one the dictionary does not hold among them.
-template <class E>
-auto keyed_entry_value(const E& book, const keyed_detail::key_of_t<E>& key,
-                       std::source_location where = std::source_location::current()) ->
-    typename keyed_form<keyed_detail::entry_schema_t<E>>::type {
-    const auto entry = keyed_detail::entry_view(book, key);
-    if (!entry.has_value() || !fn_valid(*entry)) {
-        unset_read("an entry that is not valid is read", where);
-    }
-    return keyed_form<keyed_detail::entry_schema_t<E>>::read(*entry, where);
-}
-
-/// `book[key]` where its place takes a `result` (ERR-14): "it gives `ok` of
-/// the child's value, or, for a child that is not valid, `err` of an `error`
-/// whose code is `value.unset_read`". A tuple that is valid but cannot be
-/// read whole gives the same error (TIME-1).
-template <class E>
-auto keyed_entry_result(const E& book, const keyed_detail::key_of_t<E>& key,
-                        std::source_location = std::source_location::current())
-    -> result<typename keyed_form<keyed_detail::entry_schema_t<E>>::type> {
-    const auto entry = keyed_detail::entry_view(book, key);
-    if (!entry.has_value() || !fn_valid(*entry)) {
-        return detail::unset_result("an entry that is not valid is read");
-    }
-    auto held = whole<keyed_detail::entry_schema_t<E>>::read(*entry);
-    if (!held.has_value()) {
-        return detail::unset_result(keyed_detail::incomplete_entry_read);
-    }
-    return std::move(*held);
 }
 
 } // namespace hglrt

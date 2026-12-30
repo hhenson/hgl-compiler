@@ -88,6 +88,8 @@ mod negative_indices;
 mod no_result_maps;
 #[path = "emit/nullable_empty_tuples.rs"]
 mod nullable_empty_tuples;
+#[path = "emit/nullable_guards.rs"]
+mod nullable_guards;
 #[path = "emit/nullable_reduction.rs"]
 mod nullable_reduction;
 #[path = "emit/omitted_defaults.rs"]
@@ -896,7 +898,7 @@ fn a_compound_update_publishes_a_whole_atomic_output() {
         "}\n",
     ));
     assert!(unit.contains("::hglrt::checked_whole(out_)"), "{unit}");
-    assert_eq!(unit.matches("out_.set(").count(), 2, "{unit}");
+    assert_eq!(unit.matches("::hglrt::publish(out_, ").count(), 2, "{unit}");
 }
 
 /// TYPE-9: a whole atomic struct can carry supported set, map and growing
@@ -1849,10 +1851,7 @@ fn a_source_of_a_struct_window_yields_each_arrival() {
         ),
         "{unit}"
     );
-    assert!(
-        unit.contains("::hglrt::window_push(out_, value_)"),
-        "{unit}"
-    );
+    assert!(unit.contains("::hglrt::publish(out_, value_)"), "{unit}");
 }
 
 /// TIME-7, TYPE-16, GEN-5: a generic source's yields are as its instance's
@@ -1940,7 +1939,7 @@ fn references_are_written() {
         // published.
         "(wiring_, idx_hgl, items_hgl, ::hglrt::designated(wiring_, ::hglrt::element_port(items_hgl, 0)), ::hglrt::designated(wiring_, ::hglrt::element_port(items_hgl, 1)))",
         "::hgraph::In<\"designated:items[1]\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_1_",
-        "= ::hglrt::designated_position(::hglrt::checked_value(idx_hgl), 2);",
+        "= ::hglrt::designated_position(::hglrt::checked_whole(idx_hgl), 2);",
         "out_.set(::hglrt::designation_of(position_00_, designated_01_0_, designated_01_1_));",
         // EXPR-7: a dictionary's entry selected in a graph, a node of its
         // own whose result designates it, given as a connection of the
@@ -2017,7 +2016,7 @@ fn child_designations_are_written() {
         "out_.set(::hglrt::designation(designated_00_f1_));",
         // A position of a growing list, read when the `return` runs.
         "::hgraph::In<\"designated:data[]\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_elem_",
-        "::hglrt::designate_element(designated_01_elem_, ::hglrt::checked_value(idx_hgl), state_.modify().designated_01_elem_, out_);",
+        "::hglrt::designate_element(designated_01_elem_, ::hglrt::checked_whole(idx_hgl), state_.modify().designated_01_elem_, out_);",
         "::hglrt::refresh_element_designation(designated_01_elem_, state_.modify().designated_01_elem_, out_);",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
@@ -2804,20 +2803,22 @@ fn lifting_code_is_written() {
     // FN-11: an input whose parameter has a default is not required valid,
     // and binds the default where it is not.
     assert!(unit.contains("::hgraph::InputValidity::Unchecked> input_00_"));
-    assert!(unit.contains("::hglrt::fn_valid(input_00_) ? ::hgraph::Int{::hglrt::checked_value(input_00_)} : ::hgraph::Int{2}"));
+    assert!(unit.contains("::hglrt::fn_valid(input_00_) ? ::hgraph::Int{::hglrt::checked_whole(input_00_)} : ::hgraph::Int{2}"));
     // ERR-7: a capture is hgraph's `try_except_` of a graph of its own.
     assert!(unit.contains("::hglrt::capture<captured_"));
     // ERR-4, FN-6: a direct property of an error connection is a read
     // node of its own, whose eval reads the payload and applies the
     // part, failing on a read of a null context (ERR-12).
-    assert!(unit.contains("out_.set((::hglrt::checked_value(input_)).message);"));
+    assert!(unit.contains("::hglrt::publish(out_, (::hglrt::checked_whole(input_)).message);"));
     assert!(unit.contains(
-        "out_.set((::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_value(input_)).context, ::std::source_location::current())).phase);"
+        "::hglrt::publish(out_, (::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_whole(input_)).context, ::std::source_location::current())).phase);"
     ));
     // ERR-3, FN-6: `is_ok` and `is_err` of a result connection are a
     // read node of their own, whose eval tests the whole result's tag.
-    assert!(unit.contains("out_.set((::hglrt::checked_value(input_)).has_value());"));
-    assert!(unit.contains("out_.set((!(::hglrt::checked_value(input_)).has_value()));"));
+    assert!(unit.contains("::hglrt::publish(out_, (::hglrt::checked_whole(input_)).has_value());"));
+    assert!(
+        unit.contains("::hglrt::publish(out_, (!(::hglrt::checked_whole(input_)).has_value()));")
+    );
 }
 
 /// ERR-3: a tag test of a connection grants no payload fact, so an
@@ -3295,7 +3296,7 @@ export fn restore(step: i64) -> dict<i64, {entry}> {{
 /// path through the selected handlers, mutually exclusive ones included. A
 /// whole read of a dictionary `out` in a condition or a body writes
 /// directly; one confined to `stop` leaves staging in place. Each read is
-/// written as `::hglrt::keyed_value(out_)`, the `stop` one too.
+/// written as `::hglrt::checked_whole(out_)`, the `stop` one too.
 #[test]
 fn a_whole_dictionary_read_in_evaluation_alone_writes_directly() {
     for (read, staged) in [
@@ -3321,7 +3322,7 @@ export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
             "{read}\n{unit}"
         );
         assert_eq!(
-            unit.contains("::hglrt::keyed_value(out_)"),
+            unit.contains("::hglrt::checked_whole(out_)"),
             !read.is_empty(),
             "{read}\n{unit}"
         );
@@ -3757,8 +3758,11 @@ fn a_dictionary_or_list_out_is_read_whole() {
         .find(|file| file.path == "modules/mod-m.cpp")
         .unwrap()
         .text;
-    assert!(unit.contains("::hglrt::keyed_value(out_)"), "{unit}");
-    assert!(unit.contains("::hglrt::checked_whole(out_)"), "{unit}");
+    assert_eq!(
+        unit.matches("::hglrt::checked_whole(out_)").count(),
+        2,
+        "{unit}"
+    );
 }
 
 /// TIME-1: an entry or an element of `out` is a child endpoint, read
@@ -4636,7 +4640,7 @@ test renders { assert eval describe(value: [7]) == ["EXPECTED"] }"#
         let render = unit
             .text
             .lines()
-            .find(|line| line.contains("format_text_") && line.contains("out_.set("))
+            .find(|line| line.contains("format_text_") && line.contains("::hglrt::publish(out_, "))
             .expect("the graph format return expression");
         assert_eq!(
             render.matches(".evaluation_time()").count(),
@@ -5333,13 +5337,13 @@ fn shared(x: i64) -> i64 {
 }
 "#;
     let unit = module(source);
-    let read = "::hglrt::checked_value(x_hgl)";
+    let read = "::hglrt::checked_whole(x_hgl)";
     for part in [
         "const ::hglrt::list<::hgraph::Int> argument_00_ = items_hgl; ",
         "const ::hgraph::Int argument_00_ = ::hglrt::item(items_hgl, 0); ",
         "m_::first_and_hgl(argument_00_, argument_01_); }()",
         "m_::sum_hgl(argument_00_, argument_01_); }()",
-        &format!("m_::less_hgl(1, {read}, ::hglrt::checked_value(y_hgl))"),
+        &format!("m_::less_hgl(1, {read}, ::hglrt::checked_whole(y_hgl))"),
         &format!("m_::less_hgl({read}, 2, ::std::nullopt)"),
         "static_cast<void>([&] { ::hgraph::Int argument_00_ = n_hgl; \
          ::hgraph::Int argument_01_ = n_hgl; ",
@@ -5380,7 +5384,7 @@ fn in_place(x: i64) -> i64 {
             "const ::hgraph::Int argument_00_ = ::hglrt::checked_whole(::hglrt::child(xs_hgl, 0)); \
              const ::hgraph::Int argument_01_ = {}\
              return ::hgl::m_hgl::m_::diff_hgl(argument_01_, argument_00_); }}()",
-            divided("::hglrt::checked_value(z_hgl)", 1)
+            divided("::hglrt::checked_whole(z_hgl)", 1)
         ),
         &format!(
             "const ::hgraph::Int& argument_00_ = ::hglrt::item(xs_hgl, 0); \
@@ -5389,7 +5393,7 @@ fn in_place(x: i64) -> i64 {
             divided("z_hgl", 1),
             divided("z_hgl", 2)
         ),
-        "out_.set(::hgl::m_hgl::m_::id_hgl(anonymous_00_(n_hgl)));",
+        "::hglrt::publish(out_, ::hgl::m_hgl::m_::id_hgl(anonymous_00_(n_hgl)));",
     ] {
         assert!(unit.contains(part), "{part}\n{unit}");
     }
@@ -6307,7 +6311,7 @@ test views { assert eval quote(px: [7], bid: ["bid"]) == [1] }"#,
     for name in ["pack_0_0", "pack_0_1", "pack_1_0_side"] {
         assert!(call.contains(name), "{call}");
     }
-    assert!(!call.contains("checked_value"), "{call}");
+    assert!(!call.contains("checked_whole"), "{call}");
 }
 
 /// EXPR-7, GEN-21, TIME-10: a constant index below zero on a growing

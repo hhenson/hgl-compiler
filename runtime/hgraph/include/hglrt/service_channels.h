@@ -306,7 +306,7 @@ struct Take {
             channels::publish_net(out, book.merged(now), here);
         } else {
             for (const auto& change : book.take(1, now)) {
-                publish_as_form(out, change, here);
+                hglrt::publish(out, change, here);
             }
         }
     }

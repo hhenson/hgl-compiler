@@ -51,7 +51,7 @@ void publish_due(datetime now, const hgraph::Out<Outcomes>& out) {
         owed.erase(owed.begin());
     }
     if (!delta.updated.empty()) {
-        hglrt::keyed_publish(out, delta);
+        hglrt::publish(out, delta);
     }
 }
 
@@ -111,10 +111,10 @@ struct OneKey {
         const bool held = out.valid() && out.contains(1);
         if (on.value() == 0) {
             if (held) {
-                hglrt::keyed_publish(out, EntriesDelta{{}, {1}});
+                hglrt::publish(out, EntriesDelta{{}, {1}});
             }
         } else if (argument.valid() && (!held || argument.modified())) {
-            hglrt::keyed_publish(out, EntriesDelta{{{1, argument.value()}}, {}});
+            hglrt::publish(out, EntriesDelta{{{1, argument.value()}}, {}});
         }
     }
 };

@@ -1,0 +1,561 @@
+//! An argument that has a type alone and takes another from its place: a
+//! constructor that writes no generic arguments (GEN-2e) and a call whose
+//! result names a generic parameter of its function (GEN-2b). Part of
+//! [`super`], which asks it when candidates are tried and ranked, as the
+//! symbols do beside a nullable operand.
+//!
+//! Such an argument keeps the type it has alone where a candidate takes
+//! that, and is read again as the candidate's parameter where it does not
+//! (GEN-5d), as a tuple written out is (GEN-5h, GEN-5l).
+
+use super::exact::widening_order;
+use super::{GivenOperands, Place, Specific};
+use crate::body::terms::{Role, Term};
+use crate::declared::{agree, mentions};
+use crate::hir::{self, Callee, Expr, ExprKind, Stmt};
+use crate::program::Program;
+use crate::program_tables::Given;
+use crate::types::{Argument, Detail, FunctionType, GenericParameter, Scalar, Type};
+use crate::values::fit::{not_null, open, whole};
+use crate::values::operands::{SourceOperands, has_ordered_block};
+use crate::values::shared_packs::{is_pack, with_written_packs};
+use crate::values::unification::{bare_parameter, infer};
+use crate::values::{SourceUse, Typer};
+use hgl_diagnostics::Location;
+use std::cell::OnceCell;
+
+impl Typer<'_> {
+    /// The type of `value`, the reading of `node` with nothing expected of
+    /// it, where another place could give it another one. An ordered block
+    /// is read once, for what it declares and assigns (CTRL-10).
+    pub(in crate::values) fn alone(&self, node: &SourceUse, value: &Expr) -> Option<Type> {
+        (adapts(self.env.program, value) && !has_ordered_block(node)).then(|| value.ty.clone())
+    }
+
+    /// Whether `given` is read again to be the `ty` of its `place`: it takes
+    /// its type from there, and what was read of it is no value of `ty`. A
+    /// result or a `T?` it gives is read by the forms of GEN-5e instead.
+    pub(in crate::values) fn read_for_place(
+        &self,
+        given: &Given,
+        (place, ty): (Place, &Type),
+        value_candidate: bool,
+        constant: bool,
+    ) -> bool {
+        given
+            .alone
+            .as_ref()
+            .is_some_and(|alone| same_outer(alone, ty))
+            && (undecided(given)
+                || !self.typed_argument_admits(
+                    given,
+                    place,
+                    ty,
+                    (false, true),
+                    value_candidate,
+                    constant,
+                ))
+    }
+
+    /// GEN-5d, GEN-5h: whether `given` is a value of `ty`, read there. Every
+    /// integer literal it holds stays an `i64` unless `widening`.
+    pub(super) fn adapted_argument_admits(
+        &mut self,
+        given: &Given,
+        ty: &Type,
+        widening: bool,
+    ) -> bool {
+        let Some(alone) = &given.alone else {
+            return false;
+        };
+        same_outer(alone, ty)
+            // One that can never be is not read: along a chain of calls
+            // each reading would read all those inside it again.
+            && !(settled(self.env.program, &given.value) && apart(alone, ty))
+            && self.fits_argument_place(given, ty, widening)
+    }
+
+    /// `operand` of an `==` beside one of type `other`. TYPE-14, OPS-2: beside
+    /// a `T?` it is read as the T, as a tuple written out is, where it is one
+    /// when read so: `Box(value: 1)` beside a `Box<f64>?` is a `Box<f64>`.
+    pub(in crate::values) fn operand_beside(&mut self, operand: Given, other: &Type) -> Given {
+        let Type::Nullable(payload) = other else {
+            return operand;
+        };
+        if operand.alone.is_none()
+            || !whole(payload)
+            || open(payload)
+            || self.admits(other, operand.ty())
+            || !self.adapted_argument_admits(&operand, payload, true)
+        {
+            return operand;
+        }
+        let value = self.read_source(operand.source(), Some(payload));
+        Given { value, ..operand }
+    }
+}
+
+/// GEN-2e, TYPE-7: whether `given` has a type alone that its parts do not say
+/// all of, as the `Order<_>` of `Order(side: .buy)`. Only a reading in its place
+/// tells whether it is a value of that.
+pub(in crate::values) fn undecided(given: &Given) -> bool {
+    given.alone.as_ref().is_some_and(|alone| !whole(alone))
+}
+
+/// GEN-5h (R3): whether `given` is a value of `ty` only with an integer literal
+/// taken as an `f64`: alone it has an `i64` where `ty` has an `f64`. The types
+/// tell, wherever the literal is, one in a callback's body among them, and
+/// whatever a generic body's own candidate read the argument as (GEN-7).
+pub(super) fn widened(given: &Given, ty: &Type) -> bool {
+    fn part(alone: &Type, place: &Type) -> bool {
+        match (alone, place) {
+            (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::F64)) => true,
+            (Type::Nullable(alone), place) => part(alone, place),
+            (alone, Type::Nullable(place)) => part(alone, place),
+            _ => parts_alike(alone, place)
+                .is_some_and(|parts| parts.into_iter().any(|(alone, place)| part(alone, place))),
+        }
+    }
+    given.alone.as_ref().is_some_and(|alone| part(alone, ty))
+}
+
+/// What the calls and callbacks of a node write of their types, which no place
+/// changes. Each is told by where it stands.
+pub(super) struct WrittenTypes<'n> {
+    node: &'n SourceUse,
+    found: OnceCell<Written>,
+}
+
+#[derive(Default)]
+struct Written {
+    /// The calls and constructions that write generic arguments.
+    generics: Vec<Location>,
+    /// The anonymous functions: which inputs, and whether the result, have a
+    /// written type.
+    callbacks: Vec<(Location, Vec<bool>, bool)>,
+}
+
+impl<'n> WrittenTypes<'n> {
+    pub(super) fn new(node: &'n SourceUse) -> Self {
+        Self {
+            node,
+            found: OnceCell::new(),
+        }
+    }
+
+    fn read(&self) -> &Written {
+        self.found.get_or_init(|| {
+            let mut found = Written::default();
+            self.node.visit(|part| {
+                if (part.view().inputs().iter()).any(|input| input.role == Role::Generic) {
+                    found.generics.push(part.at());
+                }
+                if let Term::Lambda { params, result, .. } = part.term() {
+                    let inputs = params.iter().map(|input| input.annotation.is_some());
+                    let callback = (part.at(), inputs.collect(), result.is_some());
+                    found.callbacks.push(callback);
+                }
+                true
+            });
+            found
+        })
+    }
+
+    /// Whether the call or construction at `at` writes generic arguments.
+    pub(super) fn generics(&self, at: Location) -> bool {
+        self.read().generics.contains(&at)
+    }
+
+    /// The types of `template`, a callback's parameter, that `callback` decides
+    /// in every place (FN-17): of the inputs it writes a type for, and of its
+    /// result where that is written or is one of those inputs.
+    fn decided_by<'t>(
+        &self,
+        program: &Program,
+        template: &'t FunctionType,
+        callback: &Callee,
+    ) -> Vec<&'t Type> {
+        let (inputs, result) = match callback {
+            Callee::Anonymous(function) => {
+                let callbacks = &self.read().callbacks;
+                let Some((_, inputs, result)) = callbacks.iter().find(|own| own.0 == function.at)
+                else {
+                    return Vec::new();
+                };
+                let given = match function.body.statements.as_slice() {
+                    [Stmt::Return { value, .. }] => value.as_ref(),
+                    [Stmt::Expr(value)] => Some(value),
+                    _ => None,
+                };
+                let given = given.is_some_and(|value| match value.kind {
+                    ExprKind::Local(local) => inputs.get(local).copied().unwrap_or(false),
+                    _ => false,
+                });
+                (inputs.clone(), *result || given)
+            }
+            Callee::Function {
+                module,
+                declaration,
+                ..
+            } => match program.modules[*module].details.get(*declaration) {
+                Some(Detail::Callable(own)) => {
+                    let generics: Vec<_> = own.generics.iter().map(|own| own.at).collect();
+                    let inputs = own.parameters.iter().filter(|input| !input.configuration);
+                    let result = own.result.as_ref();
+                    (
+                        inputs.map(|own| !mentions(&own.ty, &generics)).collect(),
+                        result.is_some_and(|result| !mentions(result, &generics)),
+                    )
+                }
+                _ => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        (template.ordinary_parameters().zip(inputs))
+            .filter_map(|(place, written)| written.then_some(place.ty()))
+            .chain(template.result.as_ref().filter(|_| result))
+            .collect()
+    }
+}
+
+/// The arguments of `value`, a construction or a function's call, whose
+/// literals its place can widen (GEN-5h.2): the type declared for each names a
+/// generic parameter that the place reaches. The literal of `scale: f64` is an
+/// `f64` in every place, and those of a call that gives a `bool` whatever its
+/// arguments are widened by that call alone: both are left out. Each comes with
+/// its index.
+pub(super) fn placed_arguments<'e>(
+    program: &Program,
+    written: &WrittenTypes<'_>,
+    value: &'e Expr,
+) -> impl Iterator<Item = (usize, &'e Expr)> {
+    let parts = generic_parts(program, value);
+    parts.into_iter().flat_map(|parts| {
+        let own = parts.reached(program, written);
+        parts
+            .arguments
+            .iter()
+            .enumerate()
+            .filter(move |(_, argument)| {
+                parts
+                    .place(argument)
+                    .is_some_and(|place| mentions(place, &own))
+            })
+            .map(|(index, argument)| (index, &argument.value))
+    })
+}
+
+/// A construction or a function's call, beside what its callee declares.
+struct GenericParts<'p, 'e> {
+    generics: &'p [GenericParameter],
+    /// What a call gives; `None` for a construction.
+    result: Option<&'p Type>,
+    /// The declared type of each parameter or field.
+    places: Vec<&'p Type>,
+    arguments: &'e [hir::Argument],
+}
+
+impl<'p> GenericParts<'p, '_> {
+    /// The generic parameters that the type of the whole names.
+    fn decided(&self) -> Vec<Location> {
+        self.generics
+            .iter()
+            .map(|own| own.at)
+            .filter(|at| self.result.is_none_or(|result| mentions(result, &[*at])))
+            .collect()
+    }
+
+    /// The generic parameters that the type of the whole can decide: those it
+    /// names, and those a callback leads to from them, the `A` of
+    /// `apply<A, B>(f: const fn(A) -> B, a: A) -> B`. One that a callback given
+    /// here decides by what it writes is none: the `A` of `fn(x: f64) => x`.
+    fn reached(&self, program: &Program, written: &WrittenTypes<'_>) -> Vec<Location> {
+        let decided: Vec<_> = (self.arguments.iter())
+            .filter_map(
+                |argument| match (self.place(argument)?, &argument.value.kind) {
+                    (Type::Function(template), ExprKind::StaticCallable(callback)) => {
+                        Some(written.decided_by(program, template, callback))
+                    }
+                    _ => None,
+                },
+            )
+            .flatten()
+            .collect();
+        let open = |at: &Location| !decided.iter().any(|ty| mentions(ty, &[*at]));
+        let mut reached: Vec<_> = self.decided().into_iter().filter(open).collect();
+        loop {
+            let led = (self.places.iter())
+                .filter(|place| matches!(place, Type::Function(_)) && mentions(place, &reached));
+            let more: Vec<_> = (self.generics.iter().map(|own| own.at))
+                .filter(|at| !reached.contains(at) && open(at))
+                .filter(|at| led.clone().any(|place| mentions(place, &[*at])))
+                .collect();
+            if more.is_empty() {
+                return reached;
+            }
+            reached.extend(more);
+        }
+    }
+
+    fn place(&self, argument: &hir::Argument) -> Option<&'p Type> {
+        self.places.get(argument.parameter?).copied()
+    }
+}
+
+fn generic_parts<'p, 'e>(program: &'p Program, value: &'e Expr) -> Option<GenericParts<'p, 'e>> {
+    let declared =
+        |module: usize, declaration: usize| program.modules[module].details.get(declaration);
+    match &value.kind {
+        ExprKind::Construct {
+            module,
+            declaration,
+            arguments,
+            ..
+        } => match declared(*module, *declaration) {
+            Some(Detail::Struct(own)) => Some(GenericParts {
+                generics: &own.generics,
+                result: None,
+                places: own.members.iter().map(|member| &member.ty).collect(),
+                arguments,
+            }),
+            _ => None,
+        },
+        ExprKind::Call {
+            callee:
+                Callee::Function {
+                    module,
+                    declaration,
+                    ..
+                },
+            arguments,
+            ..
+        } => match declared(*module, *declaration) {
+            Some(Detail::Callable(own)) => Some(GenericParts {
+                generics: &own.generics,
+                result: Some(own.result.as_ref()?),
+                places: own.parameters.iter().map(|own| &own.ty).collect(),
+                arguments,
+            }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// GEN-2b: the type that the place `ty` of `value`, a function's call, gives
+/// each of its arguments through the function's result. `None` for one whose
+/// type the result does not say.
+pub(super) fn call_places(program: &Program, value: &Expr, ty: &Type) -> Vec<Option<Type>> {
+    let Some(GenericParts {
+        generics,
+        result: Some(mut result),
+        places,
+        arguments,
+    }) = generic_parts(program, value)
+    else {
+        return Vec::new();
+    };
+    if let Type::Result { value, .. } = result
+        && !matches!(ty, Type::Result { .. })
+    {
+        result = value;
+    }
+    let mut found = vec![None; generics.len()];
+    let result = not_null(Some(result)).unwrap_or(result);
+    infer(result, ty, generics, &mut found);
+    let (mut map, mut packs, mut open) = (Vec::new(), Vec::new(), Vec::new());
+    for (generic, found) in generics.iter().zip(&found) {
+        match found {
+            Some(Argument::Type(Type::Tuple(types))) if is_pack(generic) => {
+                packs.push((generic.at, types.clone()));
+            }
+            Some(found) if !is_pack(generic) => map.push((generic.at, found)),
+            _ => open.push(generic.at),
+        }
+    }
+    (arguments.iter().enumerate())
+        .map(|(index, argument)| {
+            let slot = argument.parameter?;
+            let place = *places.get(slot)?;
+            if mentions(place, &open) {
+                return None;
+            }
+            let Some(pack) = bare_parameter(place, generics).filter(|at| is_pack(&generics[*at]))
+            else {
+                return Some(with_written_packs(place, &map, &packs));
+            };
+            // FN-8: each entry of a pack has the type at its position.
+            let before = arguments[..index].iter();
+            let position = before.filter(|other| other.parameter == Some(slot)).count();
+            let (_, types) = packs.iter().find(|(at, _)| *at == generics[pack].at)?;
+            types.get(position).cloned()
+        })
+        .collect()
+}
+
+/// Whether `value`, read with nothing expected of it, takes generic
+/// arguments from its place. A block does, when its value does; an `if`,
+/// when a branch does (CTRL-10).
+pub(super) fn adapts(program: &Program, value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Construct { infer_types, .. } => *infer_types,
+        ExprKind::Call { .. } => {
+            generic_parts(program, value).is_some_and(|parts| !parts.decided().is_empty())
+        }
+        kind => kind
+            .branch_values()
+            .is_some_and(|values| values.into_iter().any(|value| adapts(program, value))),
+    }
+}
+
+/// Whether no place changes what decides the type of `value`, but for an
+/// integer literal taken as an `f64`: a local, a constant, a field, a
+/// number, or a construction or a call that such values decide. False where
+/// that is not known: an operator's call or a default can answer otherwise
+/// in another place.
+fn settled(program: &Program, value: &Expr) -> bool {
+    if matches!(
+        value.kind,
+        ExprKind::Local(_)
+            | ExprKind::Narrowed(_)
+            | ExprKind::Constant { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Literal(hir::Value::Int(_) | hir::Value::Float(_) | hir::Value::Bool(_))
+    ) {
+        return true;
+    }
+    let Some(parts) = generic_parts(program, value) else {
+        return false;
+    };
+    let given = |at| {
+        (parts.arguments.iter()).any(|argument| {
+            parts
+                .place(argument)
+                .is_some_and(|place| mentions(place, &[at]))
+        })
+    };
+    parts.decided().into_iter().all(given)
+        && (parts.arguments.iter()).all(|argument| settled(program, &argument.value))
+}
+
+/// Whether both are a result, both a `T?`, or neither is either.
+fn same_outer(alone: &Type, place: &Type) -> bool {
+    let read = |ty: &Type| matches!(ty, Type::Nullable(_) | Type::Result { .. });
+    !read(alone) || std::mem::discriminant(alone) == std::mem::discriminant(place)
+}
+
+/// The parts of two types written alike, in order. `None` where they are not
+/// alike, or have no parts.
+fn parts_alike<'t>(alone: &'t Type, place: &'t Type) -> Option<Vec<(&'t Type, &'t Type)>> {
+    match (alone, place) {
+        (Type::Tuple(alone), Type::Tuple(place)) if alone.len() == place.len() => {
+            Some(alone.iter().zip(place).collect())
+        }
+        // EXPR-9: a sequence written out is a `list` alone and a `set` where one
+        // is expected.
+        (
+            Type::List { element: alone, .. } | Type::Set(alone),
+            Type::List { element: place, .. } | Type::Set(place),
+        )
+        | (Type::Nullable(alone), Type::Nullable(place)) => Some(vec![(alone, place)]),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: place_key,
+                value: place_value,
+            },
+        ) => Some(vec![(key, place_key), (value, place_value)]),
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                widths,
+                ..
+            },
+            Type::Named {
+                module: place_module,
+                declaration: place_declaration,
+                arguments: place_arguments,
+                widths: place_widths,
+                ..
+            },
+        ) if (module, declaration) == (place_module, place_declaration)
+            // GEN-10d: with another split, an argument is another pack's.
+            && widths == place_widths
+            && arguments.len() == place_arguments.len() =>
+        {
+            let mut parts = Vec::new();
+            for pair in arguments.iter().zip(place_arguments) {
+                match pair {
+                    (Argument::Type(alone), Argument::Type(place)) => parts.push((alone, place)),
+                    (alone, place) if alone == place => {}
+                    _ => return None,
+                }
+            }
+            Some(parts)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a [`settled`] value of type `alone` is none of `place` however it
+/// is read: somewhere one has a `bool`, an `i64`, an `f64` or a `str` where
+/// the other has another of them. An `i64` may be a literal, an `f64` there.
+fn apart(alone: &Type, place: &Type) -> bool {
+    let plain = |scalar: &Scalar| {
+        matches!(
+            scalar,
+            Scalar::Bool | Scalar::I64 | Scalar::F64 | Scalar::Str
+        )
+    };
+    match (alone, place) {
+        (Type::Nullable(alone), place) => apart(alone, place),
+        (alone, Type::Nullable(place)) => apart(alone, place),
+        (Type::Scalar(alone), Type::Scalar(place)) => {
+            alone != place
+                && plain(alone)
+                && plain(place)
+                && (alone, place) != (&Scalar::I64, &Scalar::F64)
+        }
+        _ => parts_alike(alone, place)
+            .is_some_and(|parts| parts.into_iter().any(|(alone, place)| apart(alone, place))),
+    }
+}
+
+/// GEN-5l (R5): whether an argument of type `alone`, read again as `place`,
+/// is widened there. Its integer literals taken as `f64` are no widening:
+/// R3 has settled those. `None` where `alone` is not known.
+pub(super) fn adapted_widening(alone: &Type, place: &Type) -> Option<bool> {
+    (whole(alone) && same_outer(alone, place)).then(|| !literals_alone(alone, place))
+}
+
+/// GEN-5l.2, GEN-5e.3: which of two places takes each part of a value of type
+/// `alone` as it is where the other widens it. Two that each widen another
+/// part are not ordered.
+pub(super) fn alone_match<'t>(alone: &'t Type, left: &'t Type, right: &'t Type) -> Specific {
+    let payload = |ty: &'t Type| not_null(Some(ty)).unwrap_or(ty);
+    let parts = |place: &'t Type| parts_alike(payload(alone), payload(place));
+    let (Some(lefts), Some(rights)) = (parts(left), parts(right)) else {
+        return Specific::Same;
+    };
+    (lefts.into_iter().zip(rights)).fold(Specific::Same, |order, ((alone, left), (_, right))| {
+        let widens = |place| adapted_widening(alone, place);
+        order
+            .and(widening_order(widens(left), widens(right)))
+            .and(alone_match(alone, left, right))
+    })
+}
+
+/// Whether a value of type `alone` is one of `place` by its integer literals
+/// taken as `f64`, and in no other way.
+fn literals_alone(alone: &Type, place: &Type) -> bool {
+    agree(alone, place)
+        || matches!(
+            (alone, place),
+            (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::F64))
+        )
+        || parts_alike(alone, place).is_some_and(|parts| {
+            (parts.into_iter()).all(|(alone, place)| literals_alone(alone, place))
+        })
+}
