@@ -682,7 +682,35 @@ pub(crate) fn has_dependent_formatting(
     (module, declaration): (usize, usize),
     body: &crate::hir::Body,
 ) -> bool {
-    if program.modules[module].selecting[declaration]
+    dependent_formatting(
+        program,
+        &program.modules[module].selecting[declaration],
+        body,
+    )
+}
+
+/// FN-20: [`has_dependent_formatting`], for the `expect` lines of the
+/// declaration, read as the body `lines`.
+pub(crate) fn has_dependent_lines(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    lines: &crate::hir::Body,
+) -> bool {
+    let selecting = program.modules[module]
+        .expect_selecting
+        .get(declaration)
+        .map_or(&[][..], Vec::as_slice);
+    dependent_formatting(program, selecting, lines)
+}
+
+/// Whether `body`, whose calls `selecting` each instance selects, has a
+/// pattern or a text conversion that needs an instance's arguments.
+fn dependent_formatting(
+    program: &Program,
+    selecting: &[crate::program_tables::Selecting],
+    body: &crate::hir::Body,
+) -> bool {
+    if selecting
         .iter()
         .any(|call| deferred_pattern(program, call).is_some())
     {

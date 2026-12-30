@@ -1636,6 +1636,89 @@ fn wide(
     common::marked(&[("m.hgl", &source)]);
 }
 
+/// TYPE-1: an `atomic` and a window hide no key from the check of a struct
+/// application, a call's parameter or a call's result (#2195).
+#[test]
+fn atomics_and_windows_cannot_hide_an_invalid_key() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Whole<T> { items: atomic<set<T>> }
+struct Maybe<T> { items: atomic<set<T>>? }
+struct Keyed<T> { items: atomic<dict<T, i64>> }
+struct Recent<T> { items: rolling_window<set<T>, 3> }
+struct Bag<T> { items: set<T> }
+struct Outer<T> { bag: atomic<Bag<T>>? }
+struct Link<T> { value: T
+    names: set<i64>
+    next: atomic<Link<T>>? }
+fn fields(
+    a: Whole<f64>, #! type/key.unstable TYPE-1
+    b: Maybe<f64>, #! type/key.unstable TYPE-1
+    c: Keyed<f64>, #! type/key.unstable TYPE-1
+    d: Recent<f64>, #! type/key.unstable TYPE-1
+    e: Outer<f64>, #! type/key.unstable TYPE-1
+) {}
+fn safe(a: Whole<i64>, b: Maybe<i64>, c: Keyed<i64>, d: Recent<i64>, e: Outer<i64>, f: Link<f64>) {}
+fn whole<T>(y: T, x: atomic<set<T>>? = null) -> bool { when { return true } }
+fn recent<T>(y: T, x: rolling_window<set<T>, 3>? = null) -> bool { when { return true } }
+fn given_whole<T>(y: T, s: str) -> atomic<set<T>> { when { let z = 1 } }
+fn given_keyed<T>(y: T, s: str) -> atomic<dict<T, i64>> { when { let z = 1 } }
+fn given_recent<T>(y: T, s: str) -> rolling_window<set<T>, 3> { when { let z = 1 } }
+fn calls(y: f64, s: str) {
+    let a = whole(y) #! type/key.unstable TYPE-1
+    let b = recent(y) #! type/key.unstable TYPE-1
+    let c = given_whole(y, s) #! type/key.unstable TYPE-1
+    let d = given_keyed(y, s) #! type/key.unstable TYPE-1
+    let e = given_recent(y, s) #! type/key.unstable TYPE-1
+}
+fn safe_calls(y: i64, s: str) {
+    let a = whole(y)
+    let b = recent(y)
+    let c = given_whole(y, s)
+    let d = given_keyed(y, s)
+    let e = given_recent(y, s)
+}
+"#,
+    )]);
+}
+
+/// TYPE-1, GEN-7: a key whose type only the graph instance settles is held to
+/// the rule there: alone, inside a tuple, and in a tuple that a type pack
+/// captures (#2115).
+#[test]
+fn a_key_that_settles_in_a_graph_instance_is_checked() {
+    let mut source = String::from(
+        r#"module m
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+fn take<...Ts>(args: ...Ts) -> bool { when { return true } }
+"#,
+    );
+    let bodies = [
+        "let z = {chosen,}\n    return true",
+        "let z = {chosen: 1}\n    return true",
+        "let z = ({chosen,}, 1)\n    return true",
+        "return take(({chosen,}, 1))",
+        "return take(({chosen: 1}, 1))",
+        "return take({chosen,}, 1)",
+    ];
+    for (name, value, mark) in [
+        ("float", "1.5", " #! type/key.unstable TYPE-1"),
+        ("whole", "2", ""),
+    ] {
+        for (index, body) in bodies.iter().enumerate() {
+            source.push_str(&format!(
+                "fn {name}{index}<T>(const input: T) -> bool {{\n    \
+                 let chosen = if predicate(input) {{ {value} }}\n    {body}\n}}\n\
+                 fn run_{name}{index}() -> bool => {name}{index}(1){mark}\n"
+            ));
+        }
+    }
+    common::marked(&[("m.hgl", &source)]);
+}
+
 /// TYPE-1: generic structs, generic calls, operators, `instantiate`,
 /// generic bodies, and inferred braced sets/dictionaries reject unstable
 /// `f64`-containing keys and elements while accepting integer keys.

@@ -7,6 +7,7 @@
 #include <array>
 #include <functional>
 #include <optional>
+#include <source_location>
 #include <string>
 #include <utility>
 #include <vector>
@@ -312,6 +313,20 @@ TEST_CASE("SVC-13, item 2: a child that leaves the call out is no second call (C
         hold(branch<Maybe<false>>(wiring, open, opened.wake, open));
         see(wiring, "end", plan(wiring, start, {{5us, 1}}));
     });
+}
+
+TEST_CASE("ERR-17.5: a named channel keeps the bind site for later publication") {
+    Wire wire;
+    hgraph::Wiring wiring;
+    const hglrt::services::Composing composing;
+    const auto bind = std::source_location::current();
+    (void)channels::serve<wire_hgl, TS<i64>, TS<i64>>(wiring, wire.adaptors, "m::wire", {},
+                                                     {.names = {"wire_client", "wire", "", bind}});
+    using End = channels::End<TS<i64>, TS<i64>>;
+    const auto& site = channels::detail::found("m::wire", typeid(End));
+    const auto& end = channels::detail::end_of<TS<i64>, TS<i64>>(site);
+    CHECK(end.bind_site().line() == bind.line());
+    CHECK(std::string{end.bind_site().file_name()} == bind.file_name());
 }
 
 TEST_CASE("SVC-13, item 2: a second call in one graph fails its construction") {

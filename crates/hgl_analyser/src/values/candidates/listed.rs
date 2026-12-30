@@ -132,7 +132,7 @@ impl<'a> Typer<'a> {
         };
         answer.ruled_out |= self.fits_call(
             (tried.module, tried.candidate, tried.signature, &signature),
-            (reading.operator_declaration, reading.public),
+            (reading.operator, reading.public),
             &type_packs,
             (&tried.given, &tried.bound, &wanted),
             (reading.widening, reading.converting(), false),

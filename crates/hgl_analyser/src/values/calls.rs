@@ -6,8 +6,10 @@
 //! [`super::operators`].
 
 use super::arguments::{applies, given_none};
-use super::held::holds_trace;
-use super::held::{connection_in_ordinary, ordinary_place, written_struct_with_a_window};
+use super::held::{
+    connection_in_ordinary, holds_trace, null_is_omission, ordinary_place,
+    written_struct_with_a_window,
+};
 use super::operands::{generic_default, has_ordered_block};
 use super::shared_packs::{
     bind_packs, contextual_inputs, forwards_caller_pack, is_pack, packed_value_pattern,
@@ -36,7 +38,7 @@ use super::inference::{
 };
 use super::lifting::{fill_type, settle_type};
 use super::requests::PlaceBinding;
-use super::slots::{Slot, Takes, must_be_given, null_is_omission, present, takes_any_size};
+use super::slots::{Slot, Takes, must_be_given, present, takes_any_size};
 use super::unification::{
     TupleSplit, bare_parameter, expanded_pack, tuple_pack_cardinality, tuple_split, type_pack,
 };
@@ -87,10 +89,10 @@ impl FunctionCall<'_, '_> {
     /// parameter's type T". A type that names a generic parameter
     /// stands for its cells until they say what it is. The parts of a
     /// declared key are none of the caller's (TYPE-25.7).
-    fn taken(&self, parameter: &Parameter, ty: Type) -> Type {
+    fn taken(&self, program: &Program, parameter: &Parameter, ty: Type) -> Type {
         let ty = ty.without_declared_key();
         if self.evaluating && !parameter.constant && !matches!(ty, Type::Function(_)) {
-            trace_input_type(ty)
+            trace_input_type(program, ty)
         } else {
             ty
         }
@@ -494,7 +496,7 @@ impl<'a> Typer<'a> {
         let patterns: Vec<Type> = signature
             .parameters
             .iter()
-            .map(|parameter| call.taken(parameter, parameter.ty.clone()))
+            .map(|parameter| call.taken(program, parameter, parameter.ty.clone()))
             .collect();
         let late = expected.is_some_and(|ty| self.place_settles_late(ty));
         let places = Places {
@@ -663,14 +665,14 @@ impl<'a> Typer<'a> {
                 name: &parameter.name,
                 configuration: parameter.configuration,
                 constant: parameter.constant,
-                ty: call.taken(parameter, known(&parameter.ty)),
+                ty: call.taken(program, parameter, known(&parameter.ty)),
                 required: must_be_given(parameter),
                 pack: parameter.pack,
                 pack_bounds: call_pack_bounds(parameter, generics, None, enclosing, program).0,
                 written_out: None,
                 type_pack: type_pack(parameter, generics),
                 listed: call.listed,
-                omits_null: null_is_omission(parameter),
+                omits_null: null_is_omission(self.env.program, parameter),
                 any_size: takes_any_size(&parameter.ty),
             })
             .collect();
@@ -765,7 +767,7 @@ impl<'a> Typer<'a> {
                     written_out,
                     type_pack: type_pack(parameter, generics),
                     listed: call.listed,
-                    omits_null: null_is_omission(parameter),
+                    omits_null: null_is_omission(self.env.program, parameter),
                     // GEN-2b: what the call writes and what its place expects
                     // are found already, and no argument is read yet.
                     any_size: takes_any_size(&parameter.ty)

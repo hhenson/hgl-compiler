@@ -126,6 +126,7 @@ template <class T>
 struct Yielded {
     YieldTime time;
     T value;
+    std::source_location where{}; // ERR-17.3: the yield, before suspension
 };
 
 /// A source between two evaluations of its node: the payload it keeps for a
@@ -134,6 +135,7 @@ struct Yielded {
 template <class T>
 struct Source {
     std::optional<T> pending{};
+    std::source_location pending_at{};
     datetime target{};
     std::optional<datetime> previous{};
 };
@@ -162,12 +164,16 @@ void resume(Source<T>& source, datetime now, const Scheduler& scheduler, Step&& 
         }
         T due = std::move(*source.pending);
         source.pending.reset();
+        const CallSite site{CallSite::current.line() ? CallSite::current : source.pending_at};
         publish(std::move(due));
     }
     while (true) {
         std::optional<Yielded<T>> next = step();
         if (!next.has_value()) {
             return;
+        }
+        if (next->where.line()) {
+            where = next->where;
         }
         datetime target{};
         if (const duration* after = std::get_if<duration>(&next->time)) {
@@ -191,10 +197,12 @@ void resume(Source<T>& source, datetime now, const Scheduler& scheduler, Step&& 
             continue;
         }
         if (target == now) {
+            const CallSite site{CallSite::current.line() ? CallSite::current : next->where};
             publish(std::move(next->value));
             continue;
         }
         source.pending = std::move(next->value);
+        source.pending_at = next->where;
         source.target = target;
         scheduler.schedule(target);
         return;
