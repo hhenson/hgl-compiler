@@ -71,7 +71,7 @@ pub(crate) struct Host<V> {
     pub(crate) restart: bool,
     pub(crate) plan: Plan,
     pub(crate) result: Option<Link<V>>,
-    pub(crate) ports: Box<[(Source, Tell, Tell)]>,
+    pub(crate) ports: Box<[(Source, Tell, Option<Tell>)]>,
     pub(crate) errors: usize,
     pub(crate) splitters: usize,
 }
@@ -213,7 +213,8 @@ impl<V: CaptureValue> Host<V> {
                 || !self
                     .ports
                     .iter()
-                    .any(|(_, _, tell)| tell(&host, now, cx.report()) == (News::Value, true))
+                    .filter_map(|(_, _, tell)| tell.as_ref())
+                    .any(|tell| tell(&host, now, cx.report()) == (News::Value, true))
             {
                 return Flow::Idle;
             }

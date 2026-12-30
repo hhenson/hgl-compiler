@@ -10,12 +10,16 @@
 //! The body of a function written in place stays typed: its call holds it
 //! ([`super::Target::Anonymous`]).
 
+use std::collections::HashSet;
+
 use super::{Bind, Block, Calls, Lower, Pending, Propagation, Reads, Returns, Value};
 use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::nodes::{Local, Role};
 use crate::operations::Operations;
-use hgl_analyser::hir::{Body, Callee, Expectations, ExprKind, Node, Stmt, walk_statement_nodes};
+use hgl_analyser::hir::{
+    Body, Callee, Expectations, Expr, ExprKind, Node, Stmt, walk_statement_nodes,
+};
 use hgl_analyser::{DeclarationKind, LocalKind, Program, Role as Declared, Type};
 use hgl_diagnostics::Location;
 
@@ -213,7 +217,8 @@ impl Function {
 }
 
 /// FN-12, CTRL-12, EXPR-7, EXPR-17: every read must be a supported source,
-/// an index, a reference binding or an argument to another reader.
+/// an index, a reference binding, an argument to another reader or a
+/// result that can take ownership as it leaves the call.
 fn list_uses(lower: &Lower, calls: &mut [Option<Vec<ListCall>>], site: &mut usize) {
     if calls.iter().all(Option::is_none) {
         return;
@@ -228,9 +233,16 @@ fn list_uses(lower: &Lower, calls: &mut [Option<Vec<ListCall>>], site: &mut usiz
     }
     let mut reads = vec![0; calls.len()];
     let mut supported = vec![0; calls.len()];
+    let mut returned = HashSet::new();
+    let mut bound_callables = HashSet::new();
     walk_statement_nodes(&lower.body.statements, &mut |node| {
         let root = |expr: &hgl_analyser::hir::Expr| roots[expr.local_read()?];
         match node {
+            Node::Statement(Stmt::Return {
+                value: Some(value), ..
+            }) => {
+                returned_lists(value, lower.signature.result.as_ref(), &mut returned);
+            }
             Node::Statement(Stmt::Declare {
                 local,
                 value: Some(value),
@@ -261,13 +273,62 @@ fn list_uses(lower: &Lower, calls: &mut [Option<Vec<ListCall>>], site: &mut usiz
                     }
                 }
                 ExprKind::StaticCallable(callee) => {
-                    reject_captures(callee, &roots, calls);
+                    if !bound_callables.contains(&std::ptr::from_ref(expr)) {
+                        reject_captures(callee, &roots, calls);
+                    }
                 }
                 ExprKind::Call {
                     callee, arguments, ..
                 } => {
                     *site += 1;
-                    reject_captures(callee, &roots, calls);
+                    if let Callee::Anonymous(function) = callee {
+                        if let Some(bound) =
+                            crate::wire::anonymous_arguments(locals, function, arguments)
+                        {
+                            let slots = anonymous_list_calls(lower, function, site);
+                            for (index, arg) in bound.iter().enumerate() {
+                                let Some(slot) = root(&arg.value) else {
+                                    continue;
+                                };
+                                let forwarded = arg
+                                    .parameter
+                                    .and_then(|parameter| slots.get(parameter))
+                                    .and_then(Option::as_ref);
+                                if let Some(forwarded) = forwarded {
+                                    if let Some(uses) = &mut calls[slot] {
+                                        uses.extend(forwarded.iter().cloned());
+                                    }
+                                    supported[slot] += usize::from(index < arguments.len());
+                                } else {
+                                    calls[slot] = None;
+                                }
+                            }
+                        } else {
+                            reject_captures(callee, &roots, calls);
+                        }
+                        return;
+                    }
+                    let made = instances.find_call(lower.program, callee, arguments);
+                    if let Some(instance) = made {
+                        for (index, arg) in arguments.iter().enumerate() {
+                            if let ExprKind::StaticCallable(callback) = &arg.value.kind
+                                && let Callee::Anonymous(function) = callback.as_ref()
+                                && function.captures.iter().enumerate().all(|(offset, local)| {
+                                    roots[*local].is_none()
+                                        || arguments.get(index + 1 + offset).is_some_and(
+                                            |capture| {
+                                                capture.value.local_read() == Some(*local)
+                                                    && instance.parameter(capture).is_some()
+                                            },
+                                        )
+                                })
+                            {
+                                // FN-14: the analyser places the callback's
+                                // captured arguments immediately after it.
+                                bound_callables.insert(std::ptr::from_ref(&arg.value));
+                            }
+                        }
+                    }
                     for arg in arguments {
                         let Some(slot) = root(&arg.value) else {
                             continue;
@@ -275,7 +336,6 @@ fn list_uses(lower: &Lower, calls: &mut [Option<Vec<ListCall>>], site: &mut usiz
                         let Some(declaration) = callee.declaration() else {
                             continue;
                         };
-                        let made = instances.find_call(lower.program, callee, arguments);
                         let parameter = match made {
                             Some(instance) => instance.parameter(arg),
                             None => arg.parameter,
@@ -296,6 +356,8 @@ fn list_uses(lower: &Lower, calls: &mut [Option<Vec<ListCall>>], site: &mut usiz
                 _ => {
                     if let Some(slot) = expr.named_local().and_then(|local| roots[local]) {
                         reads[slot] += 1;
+                        supported[slot] +=
+                            usize::from(returned.contains(&std::ptr::from_ref(expr)));
                     }
                 }
             },
@@ -307,6 +369,54 @@ fn list_uses(lower: &Lower, calls: &mut [Option<Vec<ListCall>>], site: &mut usiz
             *uses = None;
         }
     }
+}
+
+/// FN-7, CTRL-10: a selected list result can take ownership at its return.
+fn returned_lists(value: &Expr, expected: Option<&Type>, returned: &mut HashSet<*const Expr>) {
+    if expected != Some(&value.ty) || !matches!(value.ty, Type::List { size: None, .. }) {
+        return;
+    }
+    match &value.kind {
+        ExprKind::If {
+            then, otherwise, ..
+        } => {
+            returned_lists(then, expected, returned);
+            if let Some(otherwise) = otherwise {
+                returned_lists(otherwise, expected, returned);
+            }
+        }
+        ExprKind::Block {
+            value: Some(last), ..
+        } => returned_lists(last, expected, returned),
+        ExprKind::Local(_) => {
+            returned.insert(std::ptr::from_ref(value));
+        }
+        _ => {}
+    }
+}
+
+/// FN-14: a callback runs inside this call. Its named readers contribute
+/// to the same plan, with distinct invocation sites for each callback.
+fn anonymous_list_calls(
+    outer: &Lower,
+    function: &hgl_analyser::hir::AnonymousFunction,
+    site: &mut usize,
+) -> Vec<Option<Vec<ListCall>>> {
+    let signature = crate::wire::anonymous_signature(function);
+    let copies = Copies::of(outer.program, &function.body);
+    let lower = Lower {
+        signature: &signature,
+        body: &function.body,
+        copies: &copies,
+        ..*outer
+    };
+    let mut calls: Vec<_> = signature
+        .parameters
+        .iter()
+        .map(|parameter| matches!(parameter.ty, Type::List { size: None, .. }).then(Vec::new))
+        .collect();
+    list_uses(&lower, &mut calls, site);
+    calls
 }
 
 /// FN-14: a closure captures a local without an explicit read.

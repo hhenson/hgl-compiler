@@ -28,7 +28,6 @@ use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 use super::admission::failure;
 use super::bodies::{BodyId, OutputKind, Sites, Table};
 use super::flow::{CallId, Certainty, Flow, Flows, Source, Summary};
-use super::timing::unsettled_report;
 use super::{Delivery, Id, Served, ServicePlan, short};
 use crate::codes;
 use crate::work::{Work, note};
@@ -75,6 +74,16 @@ pub(super) struct Connections<'r, 'a> {
     pub(super) flows: &'r Flows<'a>,
 }
 
+/// SVC-23, SVC-39, MESH-8: a feedback chosen at construction can
+/// break an otherwise certain cycle, including one through a host.
+fn direct(delivery: Option<Delivery>) -> Option<Certainty> {
+    match delivery {
+        Some(Delivery::FedBack) => None,
+        Some(Delivery::Wiring) => Some(Certainty::Possible),
+        _ => Some(Certainty::Certain),
+    }
+}
+
 impl Connections<'_, '_> {
     /// The steps of the entry, whose call does `entry`, and of each graph.
     pub(super) fn steps(&self, entry: &Summary, graphs: &[Option<Summary>]) -> Vec<Step> {
@@ -93,19 +102,23 @@ impl Connections<'_, '_> {
                     continue;
                 };
                 let kind = self.kind(instance);
-                if kind != InterfaceKind::Publish && provider.response != Some(Delivery::FedBack) {
+                if kind != InterfaceKind::Publish
+                    && let Some(certainty) = direct(provider.response)
+                {
                     steps.push(Step {
                         from: Vertex::Given(instance),
                         to: Vertex::Host(host),
-                        certainty: Certainty::Certain,
+                        certainty,
                         at,
                     });
                 }
-                if kind != InterfaceKind::Feed && provider.arrives != Some(Delivery::FedBack) {
+                if kind != InterfaceKind::Feed
+                    && let Some(certainty) = direct(provider.arrives)
+                {
                     steps.push(Step {
                         from: Vertex::Host(host),
                         to: Vertex::Sent(instance),
-                        certainty: Certainty::Certain,
+                        certainty,
                         at,
                     });
                 }
@@ -119,11 +132,11 @@ impl Connections<'_, '_> {
         let mut lead = |flow: &Flow, to: Vertex, at: Location| {
             for source in flow.sources() {
                 let from = self.vertex(source, graph);
-                if let (Some(certainty), Some(from)) = (flow.step(source), from) {
+                if let (Some(certainty), Some((from, direct))) = (flow.step(source), from) {
                     steps.push(Step {
                         from,
                         to,
-                        certainty,
+                        certainty: certainty.min(direct),
                         at,
                     });
                 }
@@ -153,21 +166,21 @@ impl Connections<'_, '_> {
 
     /// The vertex that `source` of the graph at `graph` reads. `None`
     /// where a feedback stands between.
-    fn vertex(&self, source: Source, graph: Option<usize>) -> Option<Vertex> {
+    fn vertex(&self, source: Source, graph: Option<usize>) -> Option<(Vertex, Certainty)> {
         match source {
             Source::Input(interface) => {
                 let served = self.served(graph, interface)?;
-                (served.arrives != Some(Delivery::FedBack)).then_some(Vertex::Sent(served.instance))
+                Some((Vertex::Sent(served.instance), direct(served.arrives)?))
             }
             Source::Given(call) => {
                 // MESH-3: a live result is read immediately. The key and
                 // its release cross a feedback, so there is no reverse edge.
                 if let Some(host) = self.plan.host(self.flows.call(call).interface) {
-                    return Some(Vertex::Host(host));
+                    return Some((Vertex::Host(host), Certainty::Certain));
                 }
                 let instance = self.instance(call, graph)?;
                 let served = self.plan.provider(instance)?;
-                (served.response != Some(Delivery::FedBack)).then_some(Vertex::Given(instance))
+                Some((Vertex::Given(instance), direct(served.response)?))
             }
             Source::Child => None,
         }
@@ -236,39 +249,31 @@ impl Connections<'_, '_> {
         sent.or_else(|| super::instance_of(self.program, self.table, call))
     }
 
-    /// A report for each group of `steps` in a cycle: a failure of
-    /// admission, or where only the building of a graph shows the cycle,
-    /// that it is not written yet.
-    pub(super) fn rejected(&self, steps: &[Step]) -> Vec<Diagnostic> {
+    /// SVC-39: check possible cycles again at construction.
+    pub(super) fn has_cycle(&self, steps: &[Step]) -> bool {
+        !self.cycles(steps).is_empty()
+    }
+
+    fn certain_cycles(&self, steps: &[Step]) -> Vec<Vec<Step>> {
         let certain: Vec<Step> = steps
             .iter()
             .filter(|step| step.certainty == Certainty::Certain)
             .copied()
             .collect();
-        let found = self.cycles(&certain);
-        if !found.is_empty() {
-            let report = |cycle: &Vec<Step>| {
-                let text = format!(
-                    "the connections of this run form a cycle, and no feedback stands on it: {}",
-                    self.text(cycle)
-                );
-                let report = failure(codes::local::CONNECTION_CYCLE, cycle[0].at, text, "SVC-39");
-                self.related(report, cycle)
-            };
-            return found.iter().map(report).collect();
-        }
+        self.cycles(&certain)
+    }
+
+    /// Only cycles that are already certain fail admission.
+    pub(super) fn rejected(&self, steps: &[Step]) -> Vec<Diagnostic> {
         let report = |cycle: &Vec<Step>| {
-            let open = cycle
-                .iter()
-                .find(|step| step.certainty == Certainty::Possible)
-                .unwrap_or(&cycle[0]);
-            let what = format!(
-                "whether the connections of this run form a cycle ({})",
+            let text = format!(
+                "the connections of this run form a cycle, and no feedback stands on it: {}",
                 self.text(cycle)
             );
-            self.related(unsettled_report(open.at, what, "SVC-39"), cycle)
+            let report = failure(codes::local::CONNECTION_CYCLE, cycle[0].at, text, "SVC-39");
+            self.related(report, cycle)
         };
-        self.cycles(steps).iter().map(report).collect()
+        self.certain_cycles(steps).iter().map(report).collect()
     }
 
     /// A report for each group of `steps` in a cycle, where each outermost
@@ -288,7 +293,7 @@ impl Connections<'_, '_> {
             );
             self.related(report.with_rule("SVC-39"), cycle)
         };
-        self.cycles(steps).iter().map(report).collect()
+        self.certain_cycles(steps).iter().map(report).collect()
     }
 
     fn cycles(&self, steps: &[Step]) -> Vec<Vec<Step>> {

@@ -154,6 +154,7 @@ impl Admission {
                 sends: Vec::new(),
                 entry: Sites::default(),
                 order: Vec::new(),
+                check_wiring: false,
                 composition: Vec::new(),
                 hosts: Vec::new(),
             },

@@ -648,6 +648,10 @@ impl Checker {
                 }
             }
             Wired::Capture { capture } => {
+                // ERR-7, ERR-8. Restart is evaluated in the parent before the inputs.
+                if let Some(restart) = &capture.restart {
+                    self.operand(space, restart);
+                }
                 for input in &capture.inputs {
                     self.result(space, &input.from);
                 }

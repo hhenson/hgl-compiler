@@ -27,8 +27,8 @@
 //!
 //! Once admitted, a run is timed: what its graphs depend on ([`flow`])
 //! says where a feedback stands and which adaptor is ranked first
-//! (SVC-22 to SVC-24, SVC-39 item 4). What is left has no cycle of
-//! connections (SVC-39).
+//! (SVC-22 to SVC-24, SVC-39 item 4). Where a cycle remains possible, the
+//! target checks the selected connections at construction (SVC-39).
 //!
 //! ```text
 //! ServicePlan and Flows --[timing]--> its feedbacks and order, or a report
@@ -94,7 +94,7 @@ pub struct Services {
     applications: BTreeMap<usize, ServicePlan>,
     /// The first report of each run that has no plan for it, by where the
     /// run is: it fails admission (RUN-2), or passes and is not written yet
-    /// (#2592, #2601).
+    /// (#2601).
     refused: Vec<(Location, Diagnostic)>,
 }
 
@@ -123,11 +123,15 @@ pub struct ServicePlan {
     /// The graphs, by their places in [`ServicePlan::graphs`], each after
     /// those whose `feed`, `subscribe` or `publish` it calls (SVC-22, SVC-39
     /// item 4). A call of a `request` may go against it (SVC-39 item 5).
+    /// When possible calls cycle, only certain calls constrain this order.
     /// This is the order to compose them in. An adaptor reads what its
     /// clients send or publish after they do, where [`Served::arrives`] is
     /// [`Delivery::Direct`], whatever its place here: one may both publish
     /// to an adaptor and read a `feed` of it.
     pub order: Vec<usize>,
+    /// Check the chosen calls and connections at construction (SVC-39).
+    /// Only certain calls constrain the order if the possible calls cycle.
+    pub check_wiring: bool,
     /// Composition order including the hosts (MESH-8). Filtering this to
     /// adaptors gives [`ServicePlan::order`].
     pub composition: Vec<Composition>,
@@ -215,6 +219,8 @@ pub enum Delivery {
     Direct,
     /// Through a feedback, one smallest step later (TIME-2).
     FedBack,
+    /// Follow the connections of the composed adaptor to decide (SVC-23).
+    Wiring,
 }
 
 /// What serves an instance in a run.
@@ -463,10 +469,9 @@ impl Services {
         (made, services)
     }
 
-    /// Times each plan: its feedbacks and the order of its graphs. One that
-    /// cannot be timed, or whose adaptors call in a cycle (SVC-39 item 4),
-    /// is taken out, and `diagnostics` says why. The `instances` are those
-    /// the plans were made with.
+    /// Times each plan and leaves uncertain decisions to construction.
+    /// Reports and removes runs with a known forbidden cycle (SVC-39).
+    /// The `instances` are those the plans were made with.
     pub(crate) fn time(
         &mut self,
         program: &Program,

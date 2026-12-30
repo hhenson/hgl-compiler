@@ -315,10 +315,21 @@ fn an_option_decides_the_feedback() {
     assert_eq!(failed(own, "x{deep: true}").len(), 1);
 }
 
+/// The one run must survive lowering, including all its adaptors.
+fn planned(source: &str) -> crate::services::ServicePlan {
+    let program = super::program(&[("m.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let (_, _, plan) = lowered.services.plans().next().expect("a plan");
+    assert_eq!(plan.order.len(), plan.graphs.len());
+    plan.clone()
+}
+
 /// SVC-23, SVC-39 with a value that only the building of the graph has:
-/// admitted, and not written yet (hgl-compiler#2592).
+/// admitted with the decision left to construction (hgl-compiler#2592).
 #[test]
-fn what_only_wiring_decides_is_not_written_yet() {
+fn what_only_wiring_decides_keeps_a_plan() {
     let counted = "const fn deep() -> bool {
     var n = 0
     while n < 1_000_000 { n += 1 }
@@ -331,9 +342,7 @@ fn what_only_wiring_decides_is_not_written_yet() {
     let n = if deep { count_of(s1.keys) } else { one() }
     s1 = known(n)
 }",
-            "services.wired_timing SVC-23 `bind x{deep: deep()}`: whether an output of `x` depends \
-             on `s1.keys` is known only as the graph is built, and the compiler does not write \
-             such a run yet (#2592)",
+            false,
         ),
         (
             "publish audit(event: i64)
@@ -341,19 +350,19 @@ fn events_of(events: dict<requestor_id, i64>) -> i64 { when valid(events) { retu
 adaptor x{deep: bool} serves audit, a {
     a = if deep { events_of(audit.event) } else { one() }
 }",
-            "services.wired_timing SVC-23 `bind x{deep: deep()}`: whether an output of `x` depends \
-             on `audit.event` is known only as the graph is built, and the compiler does not write \
-             such a run yet (#2592)",
+            false,
         ),
         (
             "adaptor x{deep: bool} serves a { a = if deep { a() } else { one() } }",
-            "services.wired_timing SVC-39 `a()`: whether the adaptors of this run call each other \
-             in a cycle (`x` calls `a`, which it serves itself) is known only as the graph is \
-             built, and the compiler does not write such a run yet (#2592)",
+            true,
         ),
     ] {
         let text = text(&format!("{counted}{adaptor}"), "x{deep: deep()}", "one()");
-        assert_eq!(reports(&[("m.hgl", &text)]), [expected]);
+        let plan = planned(&text);
+        assert_eq!(plan.check_wiring, expected);
+        if !expected {
+            assert_eq!(plan.graphs[0].serves[0].arrives, Some(Delivery::Wiring));
+        }
         assert!(failures(&[("m.hgl", &text)]).is_empty(), "admitted");
     }
 }
@@ -1545,10 +1554,39 @@ adaptor stub{from: i64 = 0} serves wire { wire = s1{path: \"b\"}(wire.send) }";
     );
 }
 
-/// A cycle that hangs on a value only the building of the graph has is
-/// admitted, and not written yet (hgl-compiler#2592).
+/// CTRL-1, SVC-39: a read in just one ordinary arm stays possible
+/// when the temporal child is judged whole, including at a return.
 #[test]
-fn a_cycle_that_only_wiring_decides_is_not_written_yet() {
+fn an_ordinary_choice_inside_a_child_can_leave_out_a_cycle() {
+    for body in [
+        "    let x = if on(y) { if take { e } else { y } } else { y }
+    return x",
+        "    if on(y) {
+        if take { return e }
+        return y
+    }
+    return y",
+    ] {
+        let client = spied("    return ask(pick(y, echo_sent(), choose())).request");
+        let source = format!(
+            "{client}const fn choose() -> bool {{
+    var i = 0
+    while i < 1_000_000 {{ i += 1 }}
+    return i < 2
+}}
+fn pick(y: i64, e: i64, const take: bool) -> i64 {{
+{body}
+}}
+"
+        );
+        assert!(planned(&source).check_wiring, "{body}");
+    }
+}
+
+/// A cycle that hangs on a value only the building of the graph has is
+/// admitted with the decision left to construction (hgl-compiler#2592).
+#[test]
+fn a_cycle_that_only_wiring_decides_is_checked_at_construction() {
     let text = spied(
         "    var x = y
     for i in 0..<size() { x = echo_sent() }
@@ -1562,17 +1600,24 @@ fn a_cycle_that_only_wiring_decides_is_not_written_yet() {
 }}
 "
     );
-    let found = reports(&[("m.hgl", &text)]);
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert!(
-        found[0].starts_with(
-            "services.wired_timing SVC-39 `ask(x)`: whether the connections of this run form a \
-             cycle (what `echo_sent` gives, the requests of `ask`, what is sent on `wire`, and \
-             back to what `echo_sent` gives) is known only as the graph is built"
-        ),
-        "{found:#?}"
-    );
+    assert!(planned(&text).check_wiring);
     assert!(failures(&[("m.hgl", &text)]).is_empty(), "admitted");
+}
+
+/// SVC-23, SVC-24, SVC-39: all the steps of the cycle are certain,
+/// but the selected request output can put a feedback on one of them.
+#[test]
+fn an_undecided_feedback_can_break_a_certain_cycle() {
+    let source = spied("    return ask(echo_sent()).request").replace(
+        "ask = acks(wire(total_of(ask.requests)))",
+        "let n = wire(total_of(ask.requests))
+    ask = if unknown() == 0 { acks(total_of(ask.requests)) } else { acks(n) }",
+    ) + PLACES;
+    let plan = planned(&source);
+    assert!(plan.check_wiring);
+    let request = &plan.graphs[1].serves[0];
+    assert_eq!(request.arrives, Some(Delivery::Wiring));
+    assert_eq!(request.response, Some(Delivery::Wiring));
 }
 
 /// A target ranks a temporal child as one node: where that alone closes a
@@ -1778,12 +1823,7 @@ fn an_element_of_a_connection_is_replaced() {
     xs[at] = {then}
     return ask(xs[0]).request"
         )) + PLACES;
-        let found = reports(&[("m.hgl", &text)]);
-        assert_eq!(found.len(), 1, "{then}: {found:#?}");
-        assert!(
-            found[0].starts_with("services.wired_timing SVC-39"),
-            "{then}: {found:#?}"
-        );
+        assert!(planned(&text).check_wiring, "{then}");
     }
 }
 
@@ -1856,12 +1896,7 @@ fn a_value_that_a_call_changes_is_not_known_after_it() {
     if {choice} {{ x = echo_sent() }}
     return ask(x).request"
         )) + PLACES;
-        let found = reports(&[("m.hgl", &text)]);
-        assert_eq!(found.len(), 1, "{call}: {found:#?}");
-        assert!(
-            found[0].starts_with("services.wired_timing SVC-39"),
-            "{call}: {found:#?}"
-        );
+        assert!(planned(&text).check_wiring, "{call}");
         assert!(failures(&[("m.hgl", &text)]).is_empty(), "{call}");
     }
     // What is given to another parameter stays known.
@@ -2075,8 +2110,7 @@ fn read_keyed(x: i64) -> i64 => keyed_km<{k}, N + 1>(x)"
 }
 
 /// SVC-39: an unmade pass-through graph that calls no service keeps its
-/// certain connection flow instead of degrading a certain cycle to build-only
-/// `services.wired_timing` (hgl-compiler#3054).
+/// certain connection flow and fails admission for a certain cycle (hgl-compiler#3054).
 #[test]
 fn an_unmade_pass_through_graph_keeps_certain_connection_cycles() {
     let helpers = "const fn same<T>(value: T) -> T => value
@@ -2101,7 +2135,7 @@ fn maybe<const K: i64>(x: i64, y: i64) -> i64 => if K > 0 { x } else { y }
     }
 
     // Non-cyclic uses of the same unmade pass-through graphs pass both
-    // admission (`hgl check`) and lowering without `services.wired_timing`.
+    // admission (`hgl check`) and lowering.
     for body in [
         "    return ask(relay<N + 1>(y)).request + echo_sent()",
         "    return ask(first<N + 1>(y, echo_sent())).request",
@@ -2111,18 +2145,13 @@ fn maybe<const K: i64>(x: i64, y: i64) -> i64 => if K > 0 { x } else { y }
     }
 
     // A branch whose condition depends on the unmade `const K` stays possible
-    // (`services.wired_timing` in lowering, admitted by `hgl check`).
+    // until construction.
     let conditional = format!(
         "{}{helpers}",
         spied("    return ask(maybe<N + 1>(echo_sent(), y)).request")
     );
     assert!(failures(&[("m.hgl", &conditional)]).is_empty(), "admitted");
-    let lowered_reports = reports(&[("m.hgl", &conditional)]);
-    assert_eq!(lowered_reports.len(), 1, "{lowered_reports:#?}");
-    assert!(
-        lowered_reports[0].starts_with("services.wired_timing SVC-39"),
-        "{lowered_reports:#?}"
-    );
+    assert!(planned(&conditional).check_wiring);
 
     // Combined unmade bound adaptor + unmade pass-through graph.
     let combined = text(
@@ -2309,7 +2338,7 @@ fn via_null<const M: i64>(x: i64, y: i64, const by: i64?) -> i64 => if by == nul
 
 /// FN-15, SVC-23: and so in the body of an adaptor.
 #[test]
-fn a_value_that_a_call_changes_decides_no_feedback() {
+fn a_value_that_a_call_changes_defers_the_feedback_decision() {
     for (value, call) in [("1", "clear(n)"), ("0", "raise(n)")] {
         let adaptor = format!(
             "{PLACES}adaptor x serves s1 {{
@@ -2319,12 +2348,8 @@ fn a_value_that_a_call_changes_decides_no_feedback() {
     s1 = known(c)
 }}"
         );
-        let found = reports(&[("m.hgl", &text(&adaptor, "x", "one()"))]);
-        assert_eq!(found.len(), 1, "{call}: {found:#?}");
-        assert!(
-            found[0].starts_with("services.wired_timing SVC-23"),
-            "{call}: {found:#?}"
-        );
+        let plan = planned(&text(&adaptor, "x", "one()"));
+        assert_eq!(plan.graphs[0].serves[0].arrives, Some(Delivery::Wiring));
     }
 }
 
@@ -2450,15 +2475,12 @@ fn the_locals_of_a_branch_end_with_it() {
         let source = client(branches, "y");
         let (found, bindings) = counted(Work::ArmBinding, || reports(&[("m.hgl", &source)]));
         assert!(found.is_empty(), "{found:#?}");
+        assert!(!planned(&source).check_wiring);
         bindings
     });
     assert!(once > 0 && twice <= 2 * once, "{once} and then {twice}");
     // What such a local gives stays in what it was assigned to.
-    let found = reports(&[("m.hgl", &client(2, "echo_sent()"))]);
-    assert!(
-        matches!(&found[..], [one] if one.starts_with("services.wired_timing")),
-        "{found:#?}"
-    );
+    assert!(planned(&client(2, "echo_sent()")).check_wiring);
 }
 
 /// SVC-23 item 1, MESH-3. Even a mesh that ignores the key carries

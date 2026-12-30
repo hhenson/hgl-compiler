@@ -1093,6 +1093,22 @@ test t {
     assert eval entry(id: ["a"]) == [_, ok(1.0)]
 }
 "#;
+    // MESH-8, SVC-39: a possible call back to price leaves the certain
+    // order intact and requires a check when the graph is composed.
+    let guarded = text
+        .replace(
+            r#"adaptor quotes serves own_of { own_of = owned(base("a")) }"#,
+            r#"const fn deep() -> bool {
+    var n = 0
+    while n < 1_000_000 { n += 1 }
+    return n > 5
+}
+adaptor quotes{ask_price: bool} serves own_of {
+    let amount = base("a")
+    own_of = if ask_price { owned(price("a")) } else { owned(amount) }
+}"#,
+        )
+        .replace("bind quotes", "bind quotes{ask_price: deep()}");
     let joined = text.replace("=> ok(own_of(id))", "{ base(id)\n return ok(own_of(id)) }");
     let direct = text.replace("owned(base(", "owned(price(");
 
@@ -1125,9 +1141,16 @@ adaptor quotes"#,
     return ask_price(inner)
 }",
         );
-    for separate in [text, &dispatched, &recursive] {
+    for (separate, check) in [
+        (text, false),
+        (guarded.as_str(), true),
+        (dispatched.as_str(), false),
+        (recursive.as_str(), false),
+    ] {
         lowered(separate, |lowered| {
             let (_, _, plan) = lowered.services.plans().next().expect("one run");
+            assert_eq!(plan.check_wiring, check);
+            assert_eq!(plan.order, [0]);
             let host =
                 |name| Composition::Host(plan.host(id(lowered.program, name)).expect("host"));
             assert_eq!(

@@ -352,6 +352,7 @@ impl Builder<'_, '_> {
                 bind_expression(&mut self.bound, value);
             }
             let mut input = Input::new(index, parameter, from, Some(position));
+            input.note_held(value);
             if let Some(reading) = reading {
                 input.reads = reading.reads.clone();
             }
@@ -402,7 +403,14 @@ impl Builder<'_, '_> {
             } else {
                 self.omitted(at, callee, declared, parameter, &mut order)
             };
-            inputs[index] = Some(Input::new(index, parameter, from, None));
+            let mut input = Input::new(index, parameter, from, None);
+            if matches!(input.from, Ok(Operand::Input { .. }))
+                && let Some(LeftOut::Default(default)) =
+                    left_out(program, callee, declared, parameter)
+            {
+                input.note_held(&default);
+            }
+            inputs[index] = Some(input);
         }
         if kind == Some(DeclarationKind::Mesh) {
             // MESH-1, condition 1: the key is the one parameter in parentheses.
@@ -520,6 +528,32 @@ fn leaves_out(program: &Program, ty: &Type, value: &Expr) -> bool {
 }
 
 impl Input {
+    /// TYPE-8, EXPR-2: the source type, null-only status and location
+    /// before conversion to the configuration parameter's type.
+    pub fn configuration_source(&self) -> Option<(&Type, bool, Location)> {
+        let value = match self.from.as_ref().ok()? {
+            Operand::Value { value } => &value.value,
+            Operand::Default { value, .. } => &value.value,
+            _ => {
+                let (ty, null, at) = self.held_value.as_deref()?;
+                return Some((ty, *null, *at));
+            }
+        };
+        Some((&value.ty, crate::code::null_only(value), value.at))
+    }
+
+    /// EXPR-2: an input already evaluated by the caller is held before
+    /// the conversion to the selected parameter type.
+    pub(super) fn note_held(&mut self, value: &Expr) {
+        if self.constant.is_some() && matches!(self.from, Ok(Operand::Input { .. })) {
+            self.held_value = Some(Box::new((
+                value.ty.clone(),
+                crate::code::null_only(value),
+                value.at,
+            )));
+        }
+    }
+
     pub(super) fn new(
         index: usize,
         parameter: &Parameter,
@@ -532,6 +566,7 @@ impl Input {
             written,
             reads: Vec::new(),
             entries: None,
+            held_value: None,
             constant: parameter
                 .constant
                 .then(|| (parameter.ty.clone(), parameter.at)),

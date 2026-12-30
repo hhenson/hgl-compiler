@@ -312,6 +312,16 @@ impl Instances {
         self.at(self.made.find(program, declaration, generics)?)
     }
 
+    /// GEN-8: the concrete definition selected for an explicit request.
+    pub fn find_request(
+        &self,
+        program: &Program,
+        request: &hgl_analyser::InstantiationRequest,
+    ) -> Option<&Instance> {
+        self.at(self.made.find_request(program, request)?)
+            .filter(|instance| instance.materialized)
+    }
+
     /// The concrete instance this analysed call requests, including any
     /// captured argument types and keys (FN-8, GEN-10).
     pub fn find_call(

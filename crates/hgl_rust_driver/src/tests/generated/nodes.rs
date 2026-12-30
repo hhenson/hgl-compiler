@@ -69,7 +69,10 @@ fn folded_condition(x: i64) -> i64 {
 fn folded_rhs(x: bool) -> bool {
     when { return !x || (if !(Marker is Marker) { true }) }
 }
+fn has_limit<const k: i64?>(x: i64) -> bool { when { return k != null } }
 test fitted_nulls {
+    assert eval has_limit<3>([1]) == [true]
+    assert eval has_limit<null>([1]) == [false]
     assert eval null_in_else([7, 8], [true, false]) == [7, 0]
     assert eval nested_null([7]) == [0]
     assert eval folded_nullable([7, 8], [true, false]) == [7, 0]
