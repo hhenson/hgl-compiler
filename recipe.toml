@@ -11,6 +11,7 @@
 #   hgraph-sdk          the hgraph SDK of HGRAPH_TAG and `with-sdk`, which runs a command with it
 #   *runtime-*          libhglrt with its tests, for ctest
 #   analyser-layers-base  the base's layers.toml, which check-analyser-layers compares with
+#   changed-test-paths  NUL-delimited paths for the pull request's packed Rust tests
 #
 # A step for all platforms names none, as in v2. v3 has no Windows host (hgl-ai#2596), and
 # the scripts that pack are for Linux and macOS.
@@ -150,6 +151,39 @@ parallel_safe = true
 memory_per_job_mib = 128
 memcap_gb = 1
 time = "10m"
+parser = "lines"
+needs = ["tool:git"]
+
+# The tester has the packed source and harnesses, and the builder has the base.
+[[step]]
+name = "changed-test-paths"
+on = ["pull-request"]
+paths = ["crates/*/tests/**", "crates/*/src/**"]
+env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
+run = '''
+set -eu
+ref=${HGL_AI_BASE_SHA:-none}
+if [ "$ref" = none ]; then
+  for candidate in refs/remotes/origin/main refs/heads/main; do
+    if git rev-parse --verify --quiet "$candidate^{commit}" >/dev/null; then
+      ref=$candidate
+      break
+    fi
+  done
+fi
+if [ "$ref" = none ]; then
+  echo 'No build base or main ref available for changed-test selection'
+  exit 1
+fi
+base=$(git merge-base HEAD "$ref")
+git diff --name-only -z --no-renames --diff-filter=AMT "$base" HEAD -- crates > "$HGL_AI_BUILD_DIR/changed-paths"
+'''
+artifacts = ["$HGL_AI_BUILD_DIR/changed-paths"]
+cargo_group = "changed-test-paths"
+parallel_safe = true
+memory_per_job_mib = 128
+memcap_gb = 1
+time = "5m"
 parser = "lines"
 needs = ["tool:git"]
 

@@ -23,6 +23,8 @@ use crate::{
 
 const MANIFEST: &str = "target/debug/programs.json";
 
+mod changed;
+
 /// A command to run from an unpacked test archive.
 #[derive(Subcommand)]
 pub(crate) enum PackCommand {
@@ -38,6 +40,8 @@ pub(crate) enum PackCommand {
         #[arg(long)]
         lists_passed: bool,
     },
+    /// Run tests from the build's NUL-delimited list of changed paths.
+    Changed { paths: PathBuf },
     /// Run the test programs for one crate.
     Crate { name: String },
     /// Run the gate, integration or full suite of SDK cases.
@@ -623,6 +627,9 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let exe = env::current_exe()?;
     let root = exe.parent().ok_or("pack launcher has no directory")?;
     let pack = read_pack(&root.join("tree"))?;
+    if let PackCommand::Changed { paths } = &mode {
+        return changed::run(root, &pack, paths);
+    }
     let tree = relocate(root, &pack)?;
     let lists_passed = matches!(
         mode,
@@ -633,6 +640,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     );
     let mut report = Report::default();
     let programs = match mode {
+        PackCommand::Changed { .. } => unreachable!(),
         PackCommand::All { shard, shards, .. } => {
             report = Report::from_env()?;
             if shard == 0 || shard > shards {

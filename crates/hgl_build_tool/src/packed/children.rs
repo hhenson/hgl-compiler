@@ -120,6 +120,34 @@ pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
     start(command, Escalation::Launcher)
 }
 
+/// Wait within the change-test budget, then kill and reap the test's group.
+pub(crate) fn wait_until(child: Child, deadline: Instant) -> Result<Option<ExitStatus>> {
+    let group = Pid::from_child(&child);
+    loop {
+        let ended = rustix::io::retry_on_intr(|| {
+            waitid(
+                WaitId::Pid(group),
+                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG,
+            )
+        })?;
+        if ended.is_some() || stopped() {
+            return wait(child).map(Some);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let killed = group_operation(
+                group,
+                "KILL",
+                kill_process_group(group, Signal::KILL),
+                &mut io::stderr(),
+            )?;
+            let status = wait(child)?;
+            return Ok((!killed).then_some(status));
+        }
+        sleep(remaining.min(Duration::from_millis(5)));
+    }
+}
+
 /// Register a new group without a window in which a stop could miss it.
 fn start(command: &mut Command, owner: Escalation) -> std::io::Result<Child> {
     let mut groups = GROUPS.lock().unwrap();

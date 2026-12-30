@@ -59,13 +59,46 @@ time = "40m"
 parser = "cargo"
 needs = ["step:check-lists", "tool:tar", "tool:git"]
 
+# Check only the changed Rust test sources before they join the landing stack.
+[[step]]
+name = "test-changed"
+on = ["pull-request"]
+paths = ["crates/*/tests/**", "crates/*/src/**"]
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed changed artifacts/changed-test-paths/changed-paths"
+parallel_safe = true
+memory_per_job_mib = 448
+job_budget_mib = 3072
+memcap_gb = 8
+# The launcher allows three minutes for the cases. Leave time to unpack,
+# relocate and stop a case at the deadline.
+time = "10m"
+parser = "cargo"
+needs = ["tool:tar"]
+
+# Measure the SDK cost on Ready using the fixture directory named in #4405.
+# The harness reports its own time after unpacking and relocation.
+[[step]]
+name = "measure-changed-sdk-fixture"
+on = ["pull-request"]
+paths = ["crates/hgl_build_tool/src/test_pack/changed.rs"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/tests/hgl_cli-test-hgraph --ignored --exact fixtures::struct_connections"
+platforms = ["linux"]
+env = { CXX = "g++-15", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", CMAKE_BUILD_PARALLEL_LEVEL = "3", HGL_CPP_FLAGS = "" }
+cargo_group = "sdk"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 3840
+memcap_gb = 8
+time = "10m"
+parser = "cargo"
+needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+
 # --- The workspace's tests ---
 # `check-lists` has passed the static list checks on this same pack, so `test` leaves them
 # out. `test-full` runs them again: its programs have other features.
 # The slow ones are `ignored` here and run in `test-full`. Both have the documentation
 # tests. v2's own command for Windows is gone: v3 has no Windows host.
-# A change on its own is compiled and its lists are checked; this step runs on the landing
-# stack (`train`), as the SDK step does.
+# The full workspace step runs on the landing stack (`train`), as the SDK step does.
 [[step]]
 name = "test"
 env = { HGL_AI_RETRY_PROGRAMS = "1" }

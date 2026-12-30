@@ -218,7 +218,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
 | `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them; reads the names a provider's object defines |
 | `proc-macro2` | `hgl_analyser`, `hgl_hgraph` and `hgl_rust` tests | lexes Rust source to count `WrittenForm::` at the body-tree boundary (#1552) and `ExprKind::` and `Callee::` at the graph lowering boundary (#1656, #3097) |
-| `syn` | `hgl_analyser`'s tests | parses the Rust files of the analyser and `hgl_program` for the same check's items that would hide a `WrittenForm` tag: imports, renames, aliases, constants and `impl`s (#1552) |
+| `syn` | `hgl_build_tool`, `hgl_analyser`'s tests | maps changed Rust files to packed test modules and parses Rust items that can hide a `WrittenForm` tag (#1552) |
 
 The hgraph target's build driver runs programs, not crates: GCC 15 or
 later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`
