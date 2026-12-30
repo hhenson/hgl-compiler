@@ -20,7 +20,8 @@ use super::requirements::{intersect_results, result_sets, trial_arguments};
 use super::shared_packs::with_written_packs;
 use super::slots::Takes;
 use super::unification::{
-    bare_parameter, has_tuple_equation, infer, settle_tuple_inputs, type_pack,
+    already_found, bare_parameter, has_tuple_equation, infer, infer_key_parts, settle_tuple_inputs,
+    type_pack,
 };
 use super::{SourceUse, Typer};
 use crate::body::TokenSite;
@@ -268,6 +269,8 @@ impl<'a> Typer<'a> {
         // The generic parameters an argument decided: what the call
         // writes, or its place expects, is not widened (GEN-2).
         let mut by_argument = vec![false; public.generics.len()];
+        let generics = &public.generics;
+        let fixed = already_found(generics, found);
         for (parameter, actual) in public.parameters.iter().zip(supplied) {
             let Some(actual) = *actual else {
                 continue;
@@ -281,7 +284,10 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let before: Vec<bool> = found.iter().map(Option::is_some).collect();
-            infer(&parameter.ty, actual, &public.generics, found);
+            // GEN-2b.8: one argument leaves the parts of a key open for another.
+            let pattern = &parameter.ty;
+            infer_key_parts(self.env.program, pattern, actual, generics, &fixed, found);
+            infer(pattern, actual, generics, found);
             for (generic, was) in before.into_iter().enumerate() {
                 by_argument[generic] |= !was && found[generic].is_some();
             }

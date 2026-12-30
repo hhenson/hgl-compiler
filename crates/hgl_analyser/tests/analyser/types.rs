@@ -2675,3 +2675,202 @@ const fn good() -> set<Node> => {Branch(id: "b"),}
         checked.report
     );
 }
+
+/// TYPE-1, GEN-10c: a constant argument selects the type of an indexed field,
+/// so it can put an `f64` in the key of the struct that passes it on (#3428).
+#[test]
+fn a_constant_argument_selects_the_type_of_a_key() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Pick<const k: i64, ...Ts> { value: Ts[k] }
+struct Bag<const k: i64> { items: set<Pick<k, i64, f64>> }
+struct Book<const k: i64> { items: dict<Pick<k, i64, f64>, i64> }
+struct Shelf<const k: i64> { bag: Bag<k>
+    book: Book<k> }
+fn bad_bag(x: Bag<1>) {} #! type/key.unstable TYPE-1
+fn bad_book(x: Book<1>) {} #! type/key.unstable TYPE-1
+fn bad_shelf(x: Shelf<1>) {} #! type/key.unstable TYPE-1
+fn good(x: Bag<0>, y: Book<0>, z: Shelf<0>) {}
+"#,
+    )]);
+}
+
+/// TYPE-1, GEN-10c: two applications of one struct in a key are two where
+/// they select two fields, whatever stands before the selecting argument and
+/// with a type parameter still free (#3429).
+#[test]
+fn each_selected_member_of_a_tuple_key_is_checked() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Pick<...Ts, const k: i64, const n: i64> { value: Ts[k] }
+struct Free<...Ts, U, const k: i64> { value: Ts[k] }
+struct Held<T> { value: T }
+struct Nested<...Ts, const k: i64> { value: Ts[k] }
+struct Through<const k: i64> { inner: Nested<Pick<i64, f64, k, 7>, str, 0> }
+fn last(x: set<tuple<Pick<i64, f64, 0, 7>, Pick<i64, f64, 1, 7>>>) {} #! type/key.unstable TYPE-1
+fn first(x: set<tuple<Pick<i64, f64, 1, 7>, Pick<i64, f64, 0, 7>>>) {} #! type/key.unstable TYPE-1
+fn whole(x: set<tuple<Pick<i64, f64, 0, 7>, Pick<i64, f64, 0, 8>>>) {}
+fn open_last<U>(x: set<tuple<Free<i64, f64, U, 0>, Free<i64, f64, U, 1>>>, y: Held<U>) {} #! type/key.unstable TYPE-1
+fn open_first<U>(x: set<tuple<Free<i64, f64, U, 1>, Free<i64, f64, U, 0>>>, y: Held<U>) {} #! type/key.unstable TYPE-1
+fn open_whole<U>(x: set<tuple<Free<i64, f64, U, 0>, Free<i64, str, U, 1>>>, y: Held<U>) {}
+fn through(x: set<tuple<Through<0>, Through<1>>>) {} #! type/key.unstable TYPE-1
+fn through_whole(x: set<tuple<Through<0>, Through<0>>>) {}
+"#,
+    )]);
+}
+
+/// GEN-2b.8, TYPE-25.8: a struct whose field is a `set<T>` has T in a key, so
+/// it gives the parts that a plain argument left open, in either order. One
+/// with no such field is the plain struct, from a function and an operator
+/// (#4432).
+#[test]
+fn a_struct_holding_a_key_decides_its_parts() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "struct Bucket<T> { items: set<T> }\n",
+        "struct Box<T> { value: T }\n",
+        "const fn keep_tuple<T>(x: tuple<T, Bucket<T>>) -> Bucket<T> => x[1]\n",
+        "const fn keep_args<T>(a: T, b: Bucket<T>) -> Bucket<T> => b\n",
+        "const fn keep_swapped<T>(b: Bucket<T>, a: T) -> Bucket<T> => b\n",
+        "const fn wrap_fallback<T>(items: set<T>, fallback: T) -> Box<T> => Box(value: fallback)\n",
+        "operator op_keep<T>(a: T, b: Bucket<T>) -> Bucket<T>\n",
+        "impl const fn op_keep<T>(a: T, b: Bucket<T>) -> Bucket<T> => b\n",
+        "operator op_swapped<T>(b: Bucket<T>, a: T) -> Bucket<T>\n",
+        "impl const fn op_swapped<T>(b: Bucket<T>, a: T) -> Bucket<T> => b\n",
+        "operator op_wrap<T>(items: set<T>, fallback: T) -> Box<T>\n",
+        "impl const fn op_wrap<T>(items: set<T>, fallback: T) -> Box<T> => Box(value: fallback)\n",
+        "const fn uses(bond: Bond, b: Bucket<Bond with key {.id}>, items: set<Bond with key {.id}>) {\n",
+        "    let r1 = keep_tuple((bond, b))\n",
+        "    let r2 = keep_args(bond, b)\n",
+        "    let r3 = keep_swapped(b, bond)\n",
+        "    let r4 = op_keep(bond, b)\n",
+        "    let r5 = op_swapped(b, bond)\n",
+        "    let r6 = wrap_fallback(items, bond)\n",
+        "    let r7 = op_wrap(items, bond)\n",
+        "}\n",
+        "const fn placed(bond: Bond, items: set<Bond with key {.id}>) -> Box<Bond> => wrap_fallback(items, bond)\n",
+        "const fn op_placed(bond: Bond, items: set<Bond with key {.id}>) -> Box<Bond> => op_wrap(items, bond)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let bucket = "Bucket<Bond with key {.id}>";
+    let expected = [
+        bucket,
+        bucket,
+        bucket,
+        bucket,
+        bucket,
+        "Box<Bond>",
+        "Box<Bond>",
+    ];
+    let expected: Vec<String> = (1..)
+        .zip(expected)
+        .map(|(index, ty)| format!("r{index}: {ty}"))
+        .collect();
+    assert_eq!(common::locals(&checked, "uses")[3..], expected);
+}
+
+/// GEN-2b.8: a type argument that the call writes leaves no parts open, for a
+/// key inside a struct too.
+#[test]
+fn a_written_argument_fixes_the_key_of_a_struct() {
+    let checked = module(concat!(
+        "struct Share { id: str }\n",
+        "struct Bucket<T> { items: set<T> }\n",
+        "const fn keep_args<T>(a: T, b: Bucket<T>) -> i64 => 1\n",
+        "const fn wrong(s: Share, b: Bucket<Share with key {.id}>) -> i64 => keep_args<Share>(s, b)\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
+}
+
+/// GEN-1a.3, GEN-5c.5, TYPE-25.3: a listed set whose key names a field that
+/// the type does not have is no type, and leaves the list to select (#4432).
+#[test]
+fn an_impossible_key_is_no_listed_result() {
+    let checked = module(concat!(
+        "struct Plain { name: str }\n",
+        "operator view_of<T, O>(x: T) -> O requires O in {set<T with key {.id}>, list<T>}\n",
+        "native impl const fn view_of<T>(x: T) -> set<T with key {.id}>\n",
+        "native impl const fn view_of<T>(x: T) -> list<T>\n",
+        "const fn plain(p: Plain) { let view = view_of<Plain>(p) }\n",
+        "const fn number() { let view = view_of<i64>(1) }\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (function, local) in [
+        ("plain", "view: list<Plain>"),
+        ("number", "view: list<i64>"),
+    ] {
+        let locals = common::locals(&checked, function);
+        assert_eq!(locals.last().map(String::as_str), Some(local));
+    }
+}
+
+/// The generic arguments of each service that `statements` calls or gives as
+/// a function, with its name.
+fn services_used(
+    checked: &Checked,
+    statements: &[hgl_analyser::hir::Stmt],
+) -> Vec<(String, String)> {
+    use hgl_analyser::hir::{ExprKind, walk_statements};
+    let mut found = Vec::new();
+    walk_statements(statements, &mut |value| {
+        let callee = match &value.kind {
+            ExprKind::Call { callee, .. } => callee,
+            ExprKind::StaticCallable(callee) => callee.as_ref(),
+            _ => return,
+        };
+        if let Some((module, declaration)) = callee.declaration() {
+            let name = &checked.program.modules[module].declarations[declaration].name;
+            if ["seen", "members"].contains(&name.as_str()) {
+                let generics: Vec<_> = callee.generics().iter().map(ToString::to_string).collect();
+                found.push((name.clone(), generics.join(", ")));
+            }
+        }
+    });
+    found
+}
+
+/// TYPE-25.8, SVC-3a, SVC-3b: a service given as a function, or used by an
+/// instance of a generic body, is the instance that a plain call of it is. A
+/// service with its parameter in a collection's key keeps the parts (#4041).
+#[test]
+fn a_service_given_as_a_function_drops_the_parts_it_does_not_use() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "subscribe seen<K>(x: atomic<K>) -> i64\n",
+        "subscribe members<K>(x: atomic<set<K>>) -> i64\n",
+        "fn callback(f: fn(x: atomic<Bond>) -> i64, b: atomic<Bond>) -> i64 => f(x: b)\n",
+        "fn over(f: fn(x: atomic<set<Bond with key {.id}>>) -> i64, b: atomic<set<Bond with key {.id}>>) -> i64 => f(x: b)\n",
+        "fn plain(b: atomic<Bond>) -> i64 => callback(seen<Bond>, b)\n",
+        "fn keyed(b: atomic<Bond>) -> i64 => callback(seen<Bond with key {.id}>, b)\n",
+        "fn held(b: atomic<set<Bond with key {.id}>>) -> i64 => over(members<Bond with key {.id}>, b)\n",
+        "fn both<K>(all: atomic<set<K>>, x: atomic<K>) -> i64 {\n",
+        "    let count = members<K>(all)\n",
+        "    return seen<K>(x)\n",
+        "}\n",
+        "fn outer(all: atomic<set<Bond with key {.id}>>, x: atomic<Bond>) -> i64 => both(all, x)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let used = |name: &str| services_used(&checked, &common::body(&checked, name).statements);
+    let seen = ("seen".to_string(), "Bond".to_string());
+    let members = ("members".to_string(), "Bond with key {.id}".to_string());
+    assert_eq!(used("plain"), [seen.clone()]);
+    assert_eq!(used("keyed"), [seen.clone()]);
+    assert_eq!(used("held"), [members.clone()]);
+
+    let mut made = None;
+    hgl_analyser::hir::walk_statements(&common::body(&checked, "outer").statements, &mut |value| {
+        if let hgl_analyser::hir::ExprKind::Call { callee, .. } = &value.kind {
+            made = callee
+                .declaration()
+                .map(|declaration| (declaration, callee.generics().to_vec()));
+        }
+    });
+    let (declaration, generics) = made.expect("`outer` calls `both`");
+    let inputs = hgl_analyser::InstanceInputs::default();
+    let (_, body) = common::instance(&checked.program, declaration, &generics, &[], inputs)
+        .expect("the instance of `both` is made");
+    assert_eq!(services_used(&checked, &body.statements), [members, seen]);
+}

@@ -137,7 +137,10 @@ pub(super) use super::selection::Settled;
 use super::selection::{self, Specific};
 use super::shared_packs::{is_pack, reopen_where};
 use super::slots::Takes;
-use super::unification::{bare_parameter, infer, infer_whole_packs, result_match, type_pack};
+use super::unification::{
+    bare_parameter, infer, infer_key_parts, infer_whole_packs, key_mentions, result_match,
+    type_pack,
+};
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
 use crate::body::{
@@ -4699,10 +4702,12 @@ fn instance<'s>(
     let resolved: Vec<Argument> = found.into_iter().collect::<Option<_>>()?;
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
     let pack_types = PackTypes::new(generics, &type_packs);
+    let program = typer.env.program;
     let mut taken = signature.clone();
     for parameter in &mut taken.parameters {
         if type_pack(parameter, generics).is_none() {
-            parameter.ty = placed(pack_types.project(&parameter.ty, &map).ok()?, &own);
+            let ty = pack_types.project(&parameter.ty, &map).ok()?;
+            parameter.ty = placed(program.normalize_keys(ty), &own);
         }
     }
     // A generic value parameter's type may name another generic
@@ -4756,7 +4761,10 @@ fn instance<'s>(
     taken.result = taken
         .result
         .as_ref()
-        .map(|result| pack_types.project(result, &map).map(|ty| placed(ty, &own)))
+        .map(|result| {
+            let projected = pack_types.project(result, &map);
+            projected.map(|ty| placed(program.normalize_keys(ty), &own))
+        })
         .transpose()
         .ok()?;
     trial.signature = Cow::Owned(taken);
@@ -4980,6 +4988,8 @@ fn candidate_bindings(
         .and_then(|(result, place)| {
             infer_from_place(result, place, wanted.explicit_result, generics, &mut found)
         });
+    let program = typer.env.program;
+    let fixed = fixed_key_parameters(program, signature, wanted, &found);
     // The generic parameters an argument decided: what the call writes,
     // or its place expects, is not widened (GEN-2).
     let mut by_argument = vec![false; generics.len()];
@@ -5131,13 +5141,14 @@ fn candidate_bindings(
                 tuple_inputs.push((&parameter.ty, actual));
             }
             let before: Vec<bool> = found.iter().map(Option::is_some).collect();
-            let fixed = counted_input(&parameter.ty, given, actual);
-            let input = fixed.as_ref().unwrap_or(actual);
+            let counted = counted_input(&parameter.ty, given, actual);
+            let input = counted.as_ref().unwrap_or(actual);
             // FN-3, TYPE-9: an ordinary value wired into a temporal
             // candidate's `atomic<V>` place says what V is.
             let payload = (!value_candidate && typer.wires_constant(&parameter.ty, &given.value))
                 .then(|| field_value_type(&parameter.ty));
             let pattern = payload.as_ref().unwrap_or(&parameter.ty);
+            infer_key_parts(program, pattern, input, generics, &fixed, &mut found);
             infer(pattern, input, generics, &mut found);
             if packs.iter().any(|&at| mentions(pattern, &[at])) {
                 pack_inputs.push((pattern.clone(), input.clone()));
@@ -5290,6 +5301,28 @@ fn candidate_bindings(
         type_packs,
         provisional_result.is_some() && !solved_result,
     ))
+}
+
+/// GEN-2b.8: the parameters in `found`, before an argument is read, whose key
+/// takes no parts from one: all where the call writes a type, and otherwise
+/// those that the result has in a key.
+fn fixed_key_parameters(
+    program: &Program,
+    signature: &Signature,
+    wanted: &Wanted,
+    found: &[Option<Argument>],
+) -> Vec<Location> {
+    let mut said = wanted.said.into_iter().flatten().flatten();
+    let written = wanted.explicit_result || said.any(|said| matches!(said, Argument::Type(_)));
+    let in_result = |at: Location| {
+        let result = signature.result.as_ref();
+        result.is_some_and(|result| key_mentions(program, result, at))
+    };
+    let known = signature.generics.iter().zip(found);
+    known
+        .filter(|(generic, known)| known.is_some() && (written || in_result(generic.at)))
+        .map(|(generic, _)| generic.at)
+        .collect()
 }
 
 /// ERR-12 and ERR-15: a result of a nullable value can supply the

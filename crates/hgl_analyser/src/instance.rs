@@ -127,6 +127,27 @@ impl InstanceArguments<'_> {
     }
 }
 
+/// TYPE-25.7: `ty`, written as a generic argument, as `place` gives it. The
+/// parameter that takes it can stand in a key, so it keeps the parts of one
+/// that the instance has an argument with (`types`).
+fn placed_argument(
+    ty: &Type,
+    types: &[(Location, &Argument)],
+    place: impl Fn(&Type) -> Type,
+) -> Type {
+    let brings_parts = |argument: &Argument| {
+        matches!(argument, Argument::Type(ty)
+            if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false))
+    };
+    if !types.iter().any(|(_, argument)| brings_parts(argument)) {
+        return place(ty);
+    }
+    match place(&Type::Set(Box::new(ty.clone()))) {
+        Type::Set(argument) => *argument,
+        _ => Type::Unknown,
+    }
+}
+
 /// Defaults with an instance's arguments in place.
 #[ext(InstanceDefaults)]
 impl Program {
@@ -1584,7 +1605,7 @@ fn place_callee(
         }
     };
     let place = |argument: &Argument| match argument {
-        Argument::Type(ty) => Argument::Type(place_type(ty)),
+        Argument::Type(ty) => Argument::Type(placed_argument(ty, instance.types, place_type)),
         Argument::Constant(c) if matches!(c.value, ConstantValue::Parameter { .. }) => {
             placed(argument, instance.types)
         }
@@ -1642,6 +1663,7 @@ fn place_callee(
             for answer in requirements {
                 place_answer(answer, instance);
             }
+            normalize_service(callee, instance.program);
         }
         Callee::Required {
             requirement,
@@ -1683,6 +1705,22 @@ fn place_callee(
         | Callee::UnreadWithConnection
         | Callee::UnreadWithoutResult
         | Callee::Unread => {}
+    }
+}
+
+/// TYPE-25.8: a service that a generic body calls, or gives as a function,
+/// keeps no part of a key that the body's argument brings and it does not use.
+fn normalize_service(callee: &mut Callee, program: &Program) {
+    if let Callee::Function {
+        module,
+        declaration,
+        generics,
+        type_packs,
+        ..
+    } = callee
+        && crate::services::parameter_kind(program, (*module, *declaration)).is_some()
+    {
+        program.normalize_service_arguments((*module, *declaration), generics, type_packs);
     }
 }
 

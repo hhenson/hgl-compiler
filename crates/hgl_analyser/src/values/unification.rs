@@ -21,25 +21,67 @@ pub(super) fn same_argument(one: &Argument, two: &Argument) -> Option<bool> {
 }
 
 /// GEN-2b.8: a position in a collection key decides even the absence
-/// of parts. A suffix on T supplies its own parts and leaves T plain.
-pub(super) fn key_mentions(pattern: &Type, at: Location) -> bool {
-    pattern.any_part(
-        &|part| match part {
-            Type::Set(key) | Type::Dict { key, .. } => key.any_part_within(
-                &|ty| matches!(ty, Type::Parameter { at: parameter, .. } if *parameter == at),
-                &|_| false,
-                &|ty| !matches!(ty, Type::Keyed(..) | Type::Named { .. }),
-            ),
-            _ => false,
-        },
-        &|_| false,
-    )
+/// of parts. A suffix on T supplies its own parts and leaves T plain. An
+/// argument of a struct stands in a key where the struct's own parameter
+/// does (TYPE-25.8): the T of a `Bucket<T>` with a field `items: set<T>`.
+pub(super) fn key_mentions(program: &Program, pattern: &Type, at: Location) -> bool {
+    in_key_position(program, pattern, at, false)
+}
+
+/// [`key_mentions`] of a part of a type, which stands in a key if `in_key`.
+fn in_key_position(program: &Program, pattern: &Type, at: Location, in_key: bool) -> bool {
+    let inside = |ty: &Type| in_key_position(program, ty, at, in_key);
+    match pattern {
+        Type::Parameter { at: parameter, .. } => in_key && *parameter == at,
+        Type::Set(key) => in_key_position(program, key, at, true),
+        Type::Dict { key, value } => in_key_position(program, key, at, true) || inside(value),
+        // The parts written replace those that the struct before them
+        // brings, and not those inside one of its own arguments.
+        Type::Keyed(base, _) => in_key_position(program, base, at, false),
+        Type::Named {
+            module,
+            declaration,
+            arguments,
+            widths,
+            ..
+        } => arguments.iter().enumerate().any(|(index, argument)| {
+            let Argument::Type(ty) = argument else {
+                return false;
+            };
+            if !mentions(ty, &[at]) {
+                return false;
+            }
+            let place = (index, arguments.len());
+            let keyed = program.argument_in_key((*module, *declaration), place, widths.as_deref());
+            in_key_position(program, ty, at, keyed)
+        }),
+        Type::Tuple(items) => items.iter().any(inside),
+        Type::PackMember { sequence, .. } => sequence.iter().flatten().any(inside),
+        Type::Function(function) => function.types().any(inside),
+        Type::Result { value, error } => inside(value) || inside(error),
+        Type::List { element: inner, .. }
+        | Type::Nullable(inner)
+        | Type::StripNull(inner)
+        | Type::Atomic(inner)
+        | Type::Delta(inner)
+        | Type::Endpoint(inner)
+        | Type::Trace { cell: inner, .. }
+        | Type::RollingWindow { value: inner, .. }
+        | Type::Expansion { pattern: inner, .. } => inside(inner),
+        Type::TypeValue
+        | Type::Scalar(_)
+        | Type::Signal
+        | Type::Error
+        | Type::ErrorContext
+        | Type::Unknown => false,
+    }
 }
 
 /// GEN-2b.8: a result such as list<Bond> fixes the value type, but
 /// set<T> can still supply the parts of Bond's key. Infer separately
 /// so a key never changes the underlying type or a fixed argument.
 pub(super) fn infer_key_parts(
+    program: &Program,
     pattern: &Type,
     actual: &Type,
     generics: &[GenericParameter],
@@ -54,13 +96,26 @@ pub(super) fn infer_key_parts(
     for (index, key) in keys.into_iter().enumerate() {
         if let (Some(Argument::Type(previous)), Some(Argument::Type(key))) = (&found[index], key)
             && !fixed.contains(&generics[index].at)
-            && key_mentions(pattern, generics[index].at)
+            && key_mentions(program, pattern, generics[index].at)
             && key != *previous
             && key.without_key_parts() == *previous
         {
             found[index] = Some(Argument::Type(key));
         }
     }
+}
+
+/// The parameters that `found` has an argument for: before any argument of
+/// the call is read, those that the call or its place decides (GEN-2b.8).
+pub(super) fn already_found(
+    generics: &[GenericParameter],
+    found: &[Option<Argument>],
+) -> Vec<Location> {
+    let known = generics.iter().zip(found);
+    known
+        .filter(|(_, argument)| argument.is_some())
+        .map(|(generic, _)| generic.at)
+        .collect()
 }
 
 /// Visit matching positions without letting an ordinary occurrence
@@ -107,11 +162,56 @@ fn collect_key_bindings(
         | (Type::Delta(item), Type::Delta(value)) => {
             collect_key_bindings(item, value, generics, found, in_key)
         }
+        // A `Bucket<T>` given where a `Bucket<T>?` is expected (TYPE-14).
+        (Type::Nullable(item), value) => collect_key_bindings(item, value, generics, found, in_key),
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                ..
+            },
+            Type::Named {
+                module: actual_module,
+                declaration: actual_declaration,
+                arguments: values,
+                ..
+            },
+        ) if (module, declaration) == (actual_module, actual_declaration) => {
+            for (argument, value) in aligned_arguments(arguments, values, generics) {
+                if let (Argument::Type(item), Argument::Type(value)) = (argument, value) {
+                    // TYPE-25.8: an application keeps the parts only of an
+                    // argument that its struct uses in a key.
+                    let keyed = *value != value.without_key_parts();
+                    collect_key_bindings(item, value, generics, found, keyed);
+                }
+            }
+        }
         (Type::Parameter { .. }, _) if in_key => {
             infer_with_parts(pattern, actual, generics, found, &mut |_, _| {})
         }
         _ => {}
     }
+}
+
+/// The arguments of two applications of one struct that stand in one place:
+/// all, or those before the first and after the last expansion of a pack.
+fn aligned_arguments<'t>(
+    patterns: &'t [Argument],
+    actuals: &'t [Argument],
+    generics: &[GenericParameter],
+) -> Vec<(&'t Argument, &'t Argument)> {
+    let expands = |argument: &Argument| matches!(argument, Argument::Type(ty) if expanded_pack(ty, generics).is_some());
+    let Some(before) = patterns.iter().position(expands) else {
+        return patterns.iter().zip(actuals).collect();
+    };
+    let last = patterns.iter().rposition(expands).unwrap_or(before);
+    let after = &patterns[last + 1..];
+    let Some(behind) = (actuals.len().checked_sub(after.len())).filter(|end| *end >= before) else {
+        return Vec::new();
+    };
+    let front = patterns[..before].iter().zip(actuals);
+    front.chain(after.iter().zip(&actuals[behind..])).collect()
 }
 
 /// Finds what generic parameters stand for from a field's type,

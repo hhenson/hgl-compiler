@@ -8,6 +8,7 @@
 
 use crate::declared::{MemberTypes, parents_above};
 use easy_ext::ext;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::body::{OwnerId, Site, Slot, TermKey};
@@ -115,9 +116,25 @@ fn form_problem(program: &Program, ty: &Type) -> Option<KeyProblem> {
     }
 }
 
+/// TYPE-25.3: whether the key `ty` names parts that its struct cannot give.
+/// One that waits for a type parameter is not told yet.
+pub(crate) fn has_invalid_parts(program: &Program, ty: &Type) -> bool {
+    form_problem(program, ty).is_some()
+}
+
 /// SVC-42 applies the collection rules to the declared subscription key.
 pub(crate) fn subscription_form(program: &Program, ty: &Type) -> Option<&'static str> {
     form_problem(program, ty).map(|problem| problem.code().0)
+}
+
+/// The value parameters that the constants written in `ty` name.
+fn constant_parameters(ty: &Type) -> HashSet<Location> {
+    let found = RefCell::new(HashSet::new());
+    ty.any_part(&|_| false, &|constant| {
+        found.borrow_mut().extend(key_parameters(&constant.value));
+        false
+    });
+    found.into_inner()
 }
 
 /// What floats a type stores.
@@ -137,13 +154,17 @@ impl StoredFloats {
             // TYPE-25.10: like an indexed pack, a field path needs
             // the concrete application. Resolve it on the bounded queue
             // below so recursive fields cannot recurse on this stack.
-            Type::Keyed(..) => result.indexed = true,
+            Type::Keyed(base, _) => {
+                result.indexed = true;
+                result.keys.extend(constant_parameters(base));
+            }
             Type::Parameter { at, .. } => {
                 result.parameters.insert((*at, usage));
             }
-            Type::PackMember { key, .. } => {
+            // The key, and each type that it can select, may name a value.
+            Type::PackMember { .. } => {
                 result.indexed = true;
-                result.keys.extend(key_parameters(&key.value));
+                result.keys.extend(constant_parameters(ty));
             }
             Type::Named {
                 widths,
@@ -168,6 +189,15 @@ impl StoredFloats {
                             read.taken_in(slot, arguments, widths.as_deref())
                     {
                         result.keys.extend(key_parameters(&argument.value));
+                    }
+                }
+                // An indexed member can select any type of a pack, so a value
+                // written in one can decide what is stored.
+                if info.indexed {
+                    for argument in arguments {
+                        if let Argument::Type(ty) = argument {
+                            result.keys.extend(constant_parameters(ty));
+                        }
                     }
                 }
                 for &(at, used) in &info.parameters {
@@ -229,6 +259,7 @@ impl FloatStorage {
         let mut unbound = HashSet::new();
         let mut projections = HashSet::new();
         let mut instances = 0;
+        let mut open_instances = 0;
         while let Some((ty, usage)) = pending.pop_front() {
             let summary = StoredFloats::of(&ty, usage, program, self);
             if summary.has_float {
@@ -265,16 +296,21 @@ impl FloatStorage {
                         continue;
                     };
                     let mut state = arguments.clone();
-                    for (generic, argument) in read.generics.iter().zip(&mut state) {
+                    let mut start = 0;
+                    for (slot, generic) in read.generics.iter().enumerate() {
+                        // GEN-10c: a pack takes any number of the arguments.
+                        let width = read.taken_in(slot, &arguments, widths.as_deref()).len();
+                        let taken = start..start + width;
+                        start = taken.end;
                         if matches!(generic.kind, GenericKind::Value(_))
                             && !self.structs[&(module, declaration, usage)]
                                 .keys
                                 .contains(&generic.at)
                         {
-                            *argument = Argument::Constant(crate::Constant {
+                            state[taken].fill(Argument::Constant(crate::Constant {
                                 text: "0".to_string(),
                                 value: ConstantValue::Int(0),
-                            });
+                            }));
                         }
                     }
                     let key = crate::instance_set::bounded_instance_key(
@@ -282,8 +318,7 @@ impl FloatStorage {
                         &state,
                         &[],
                         &[],
-                    )
-                    .ok_or(TypeStorageLimit)?;
+                    );
                     let state = Type::Named {
                         widths: widths.clone(),
                         name,
@@ -292,19 +327,37 @@ impl FloatStorage {
                         arguments: state,
                         kind: NamedKind::Struct,
                     };
-                    if state.identity().is_some() {
-                        if !seen.insert((key, usage, widths.clone())) {
+                    // Two open applications can select different members. A
+                    // later one that grows past a bound is left to the
+                    // instances, which have its arguments (GEN-7).
+                    let later_open =
+                        state.identity().is_none() && !unbound.insert((module, declaration, usage));
+                    let Some(key) = key else {
+                        if later_open {
                             continue;
                         }
-                    } else if !unbound.insert((module, declaration, usage)) {
+                        return Err(TypeStorageLimit);
+                    };
+                    if !seen.insert((key, usage, widths.clone())) {
                         continue;
                     }
-                    instances += 1;
-                    if instances > crate::INSTANCES {
-                        return Err(TypeStorageLimit);
+                    if later_open {
+                        open_instances += 1;
+                        if open_instances > crate::INSTANCES {
+                            continue;
+                        }
+                    } else {
+                        instances += 1;
+                        if instances > crate::INSTANCES {
+                            return Err(TypeStorageLimit);
+                        }
                     }
                     for projected in program.project_storage(read, &arguments, widths.as_deref()) {
-                        pending.push_back((projected.ok_or(TypeStorageLimit)?, usage));
+                        match projected {
+                            Some(ty) => pending.push_back((ty, usage)),
+                            None if later_open => {}
+                            None => return Err(TypeStorageLimit),
+                        }
                     }
                 }
                 _ => stored_parts(&ty, usage, |part, used| {
@@ -1430,8 +1483,7 @@ pub(crate) fn check_inferred_key(
         _ => return false,
     };
     // GEN-7: a known component can already disqualify the whole key.
-    !reject_key(program, (None, key), (at, dict), diagnostics)
-        && crate::type_facts::names_parameter(key)
+    !reject_key(program, (None, key), (at, dict), diagnostics) && names_a_parameter(key)
 }
 
 /// Checks a call's parameter and result types once its generic arguments and
@@ -1832,9 +1884,14 @@ fn names_a_parameter(ty: &Type) -> bool {
     )
 }
 
+/// Whether `ty` changes with the arguments given to the parameters `own`. A
+/// constant counts: the `k` of `Pick<k, i64, f64>` selects a field's type.
 fn depends_on_own(ty: &Type, own: &[Location]) -> bool {
     names_one_of(ty, own)
-        || ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+        || ty.any_part(
+            &|part| matches!(part, Type::PackMember { .. }),
+            &|constant| constant.value.names_one_of(own),
+        )
 }
 
 /// The types `arguments` give the pack at `slot`; `None` where one is none.
