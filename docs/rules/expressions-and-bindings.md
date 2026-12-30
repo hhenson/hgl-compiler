@@ -76,6 +76,7 @@ optimiser: done
 lowering: partial
 
 - A value `let` of a hook (#3296) or a value function (#3782) records `Own` or `Refer` in `hgl_lower::code`.
+- A value function records `Var` with its type in the local table and `Set` for whole-local assignments (#4426).
 - The copy rule says where a binding takes a copy, so that a later write does not change what it holds (`hgl_lower::copies`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -454,6 +455,7 @@ lowering: partial
 
 - The left operand of a graph compound assignment reads its leaf from the parents saved before the right operand runs (`hgl_lower::wire::children`).
 - One of an ordinary value marks the operand its candidate reads last (`code::Argument::last`, #3713).
+- A local compound assignment in a value function stores the call result with `Do` or uses the in-place `Append` plan (TYPE-1, #4426). The `functions` golden shows the operand marked `last`.
 - A whole atomic output uses the publication action with the compound call's target argument read last (TYPE-9, TIME-7).
 - Left in graph wiring: writes through list or dictionary indices and atomic fields.
 

@@ -8,8 +8,8 @@ use hgl_diagnostics::Location;
 use super::{Printer, Typed, at};
 use crate::Lowered;
 use crate::code::{
-    Block, Call, Change, Function, Instance, Raises, Source, StatementKind, Target, Value,
-    ValueKind,
+    Block, Call, Change, Function, Instance, Otherwise, Over, Raises, Source, StatementKind,
+    Target, Value, ValueKind,
 };
 use crate::nodes::{Demand, Guard, Local, Node, Role, Selects, Work};
 
@@ -273,6 +273,78 @@ impl Printer<'_> {
                         typed.statements.update(|count| count + 1);
                     }
                     out.push_str("typed\n");
+                }
+                StatementKind::Var { local, value } => {
+                    let _ = write!(out, "var #{local}");
+                    if let Some(value) = value {
+                        out.push(' ');
+                        self.site(out, value, indent + 2, values);
+                    } else {
+                        out.push('\n');
+                    }
+                }
+                StatementKind::Set { local, value } => {
+                    let _ = write!(out, "set #{local} ");
+                    self.site(out, value, indent + 2, values);
+                }
+                StatementKind::Do { effect, value } => {
+                    let _ = write!(out, "do {effect:?} ");
+                    self.site(out, value, indent + 2, values);
+                }
+                StatementKind::Append { local, kind, parts } => {
+                    let _ = writeln!(out, "append #{local} {kind:?}");
+                    for part in parts {
+                        let _ = write!(out, "{pad}  ");
+                        self.site(out, part, indent + 4, values);
+                    }
+                }
+                StatementKind::While { cond, body, .. } => {
+                    out.push_str("while ");
+                    self.site(out, cond, indent + 2, values);
+                    self.actions(out, body, indent + 2, values);
+                }
+                StatementKind::For { binds, over, body } => {
+                    out.push_str("for");
+                    for (id, bind) in binds {
+                        let _ = write!(out, " #{id} {bind:?}");
+                    }
+                    match over {
+                        Over::Range { from, to } => {
+                            out.push_str(" from ");
+                            self.site(out, from, indent + 2, values);
+                            let _ = write!(out, "{pad}to ");
+                            self.site(out, to, indent + 2, values);
+                        }
+                        Over::Values { value, temporary } => {
+                            out.push_str(if *temporary { " temporary " } else { " over " });
+                            self.site(out, value, indent + 2, values);
+                        }
+                    }
+                    self.actions(out, body, indent + 2, values);
+                }
+                StatementKind::Switch {
+                    reserve,
+                    on,
+                    cases,
+                    otherwise,
+                } => {
+                    out.push_str("switch ");
+                    self.site(out, on, indent + 2, values);
+                    self.actions(out, reserve, indent + 2, values);
+                    for (label, arm) in cases {
+                        let _ = write!(out, "{pad}case ");
+                        self.site(out, label, indent + 2, values);
+                        self.actions(out, arm, indent + 2, values);
+                    }
+                    out.push_str(&pad);
+                    match otherwise {
+                        Otherwise::Default(arm) => {
+                            out.push_str("default\n");
+                            self.actions(out, arm, indent + 2, values);
+                        }
+                        Otherwise::Covered => out.push_str("covered\n"),
+                        Otherwise::Unmatched => out.push_str("unmatched\n"),
+                    }
                 }
                 StatementKind::Leave => out.push_str("leave\n"),
                 StatementKind::Give(None) => out.push_str("give\n"),
