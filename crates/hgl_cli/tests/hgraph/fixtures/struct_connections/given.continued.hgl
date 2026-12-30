@@ -1,0 +1,163 @@
+module given.continued
+
+# FN-3, CTRL-5, TIME-9a.1: a returning `if` or `switch` that takes connections
+# with a plain abstract struct in them. Wiring evaluates its branches and what
+# follows them once, in the order written, and each branch knows the struct.
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+const fn counted(store: GlobalState, k: f64) -> f64 {
+    let last: f64 = get(store, "given_continued")
+    put(store, "given_continued", last * 10.0 + k)
+    return last * 10.0 + k
+}
+
+fn build(shape: Shape) -> f64 {
+    if shape is Square { return shape.side }
+    if shape is Round { return shape.radius }
+    return -1.0
+}
+
+fn scaled(x: f64, const by: f64) -> f64 { when { return x * by } }
+
+# The struct that the statements after an `if` know of `shape` is the one that
+# each branch which reaches them gives it.
+fn followed(b: bool, c: bool, round: Round, other: Round) -> f64 {
+    inject global_state
+    put(global_state, "given_continued", 0.0)
+    var shape: Shape = round
+    if b {
+        let first = counted(global_state, 1.0)
+        if c { return scaled(build(shape), first) }
+    } else {
+        shape = other
+        let second = counted(global_state, 2.0)
+    }
+    return measured(shape)
+}
+
+# A call of the store in the branch that the struct chooses.
+fn measured(shape: Shape) -> f64 {
+    inject global_state
+    if shape is Square { return scaled(shape.side, counted(global_state, 4.0)) }
+    if shape is Round { return scaled(shape.radius, counted(global_state, 3.0)) }
+    return -1.0
+}
+
+fn mixed(b: bool, c: bool, round: Round, square: Square) -> f64 {
+    var shape: Shape = round
+    if b { if c { return 1.0 } } else { shape = square }
+    return measured(shape)
+}
+
+# The branch that gives another struct is inside one that goes on.
+fn mixed_inside(b: bool, c: bool, round: Round, square: Square) -> f64 {
+    var shape: Shape = round
+    if b { return 1.0 } else {
+        if c { shape = square } else { if b { return 2.0 } }
+    }
+    return measured(shape)
+}
+
+fn mixed_value(b: bool, c: bool, round: Round, square: Square) -> f64 {
+    let shape: Shape = if b {
+        if c { return 1.0 }
+        round
+    } else { square }
+    return measured(shape)
+}
+
+fn mixed_case(choice: i64, round: Round, square: Square) -> f64 {
+    var shape: Shape = round
+    switch choice {
+        case 1: return 1.0
+        case 2: shape = square
+        default: let rest = 1
+    }
+    return measured(shape)
+}
+
+# One that is asked nothing has the declared fields, and follows its branch.
+fn named(shape: Shape) -> str { when valid(shape.name) { return shape.name } }
+
+fn mixed_fields(b: bool, c: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    if b { if c { return "none" } } else { shape = square }
+    return named(shape)
+}
+
+# The path that takes the other struct returns, so what follows has one struct.
+fn returned(b: bool, c: bool, round: Round, square: Square) -> f64 {
+    var shape: Shape = round
+    if b {
+        if c {
+            shape = square
+            return build(shape)
+        }
+    }
+    return build(shape)
+}
+
+# Only one branch goes on, and nothing is selected.
+fn one_way(b: bool, round: Round, square: Square) -> f64 {
+    var shape: Shape = round
+    if b { return 1.0 } else { shape = square }
+    return build(shape)
+}
+
+fn cased(choice: i64, round: Round) -> Shape {
+    inject global_state
+    put(global_state, "given_continued", 0.0)
+    let shape: Shape = round
+    switch choice {
+        case 1: return shape
+        case 2: let first = counted(global_state, 1.0)
+        default: let second = counted(global_state, 2.0)
+    }
+    let third = counted(global_state, 3.0)
+    return shape
+}
+
+fn case_radius(choice: i64, round: Round) -> f64 {
+    inject global_state
+    let chosen = cased(choice, round)
+    let calls: f64 = get(global_state, "given_continued")
+    return scaled(build(chosen), calls)
+}
+
+fn divided(b: bool, round: Round, const by: i64) -> f64 {
+    let shape: Shape = round
+    if b { return scaled(build(shape), if 6 // by == 2 { 2.0 } else { 3.0 }) }
+    return build(shape)
+}
+
+test wired_once {
+    let round = Round(name: "r", radius: 2.0)
+    let other = Round(name: "o", radius: 3.0)
+    assert eval followed(b: [true, _, false], c: [true, false], round: [round], other: [other]) == [2.0, 246.0, 369.0]
+    assert eval case_radius(choice: [1, 2, 3], round: [round]) == [246.0, 246.0, 246.0]
+}
+
+test one_connection_after_the_selection {
+    let round = Round(name: "r", radius: 2.0)
+    let square = Square(name: "s", side: 3.0)
+    assert raises("struct.unknown") { eval mixed(b: [true], c: [true], round: [round], square: [square]) }
+    assert raises("struct.unknown") { eval mixed_inside(b: [true], c: [true], round: [round], square: [square]) }
+    assert raises("struct.unknown") { eval mixed_value(b: [true], c: [true], round: [round], square: [square]) }
+    assert raises("struct.unknown") { eval mixed_case(choice: [1], round: [round], square: [square]) }
+    assert eval mixed_fields(b: [true, _, false], c: [true, false], round: [round], square: [square]) == ["none", "r", "s"]
+    assert eval returned(b: [true, _, false], c: [true, false], round: [round], square: [square]) == [3.0, 2.0, 2.0]
+    assert eval one_way(b: [true, false], round: [round], square: [square]) == [1.0, 3.0]
+}
+
+test work_that_can_fail {
+    let round = Round(name: "r", radius: 2.0)
+    assert eval divided(b: [true, false], round: [round], by: 3) == [4.0, 2.0]
+    assert raises("numeric.division_by_zero") { eval divided(b: [false], round: [round], by: 0) }
+}
+
+# eval-run: compiler, 3 tests: Returning selections over connections of a plain abstract struct, whose branches and what follows them are wired once, and what follows knows of each what all its branches give #2429

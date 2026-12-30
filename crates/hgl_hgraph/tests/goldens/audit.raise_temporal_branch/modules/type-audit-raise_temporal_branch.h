@@ -22,7 +22,7 @@ struct hglrt::delta_of<::hgl::audit_hgl::raise_temporal_branch_hgl::m_::Quote_hg
 namespace hgl::audit_hgl::raise_temporal_branch_hgl::m_
 {
 
-// struct Quote (TYPE-3), module audit.raise_temporal_branch, line 28
+// struct Quote (TYPE-3), module audit.raise_temporal_branch, line 29
 struct Quote_hgl
 {
     ::hgraph::Int price_hgl;

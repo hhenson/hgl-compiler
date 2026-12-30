@@ -12,7 +12,7 @@ analyser: done
 
 lowering: partial
 
-- Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
+- Lowering supplies the selected child graph and its captured locals to the hgraph printer. Every child is wired with the graph around it, before the run, whether or not it is ever selected (FN-3, FN-9, #2429).
 - `hgl_lower::references` tracks which captured inputs of a selection may flow to a `ref` parameter or whole-parameter designation follower (through aliases, nested selections, `reduce`/`map` callbacks, recursive graphs, generic instances, anonymous helpers, reference-preserving return-forwarding graphs, and cross-module graphs), stops backward reference demand at nullable widening including widened bindings and returns (TYPE-14), and records which of those inputs also require a value route (child projection, fixed-list iteration under CTRL-15, nullable widening, or non-whole node designation follower). So does one that an ordinary reader takes in any branch: its value has the sample of a selection, which its designation has not (CTRL-13, #2111).
 - One branch analysis covers captures, locals, wiring-time arms and every output
   expression (CTRL-1, CTRL-4, CTRL-13, CTRL-14). For both locals and temporaries,
@@ -73,12 +73,10 @@ hgraph: partial
   and no arrival in that cycle, the input counts as modified and the parent
   delta omits the child's arrival (hgl_spec#362, #1325). The child's own
   checked delta gives `value.unset_read`.
-- A child with fallible ordinary composition work is built when selected, and an
-  unselected child does not evaluate that work (#896, #1501, #2070, #2125, FN-9, ERR-5). Pass-through,
-  projected and forwarding results terminate at a child-owned forwarding node, as hgraph
-  requires of deferred children. One that gives what a selection in it gives says
-  on its boundary that it may forward, so it can stand beside a branch that
-  computes its result (CTRL-13, #2683).
+- Every branch is compiled in wiring, once. Its ordinary values and store calls are
+  evaluated then, and each start of the child is made from that wiring (FN-3, FN-9, RUN-4,
+  `demo.child_construction`, #2429). A branch that gives what a selection in it gives
+  can stand beside one that computes its result (CTRL-13, #2683).
 - At branch entry a valid window counts as modified and has no delta,
   even with a simultaneous arrival. The value includes that arrival,
   and a later arrival supplies a delta again (TYPE-11, ERR-14).
@@ -94,8 +92,8 @@ hgraph: partial
   TIME-10, TYPE-16, END-3). See TIME-10.
 - Mapping children start on entry (CTRL-7, MAP-7).
 - A fixed list, a struct or a tuple made of separate connections is an input of
-  a branch at each position, at any depth, in a branch with no result and in one
-  composed as it is selected too (`hglrt::branch_inputs`, #2049; EXPR-9, EXPR-15).
+  a branch at each position, at any depth, in a branch with no result too
+  (`hglrt::branch_inputs`, #2049; EXPR-9, EXPR-15).
   One given to a `signal` keeps its positions (TYPE-12). So has a branch of a selection that
   takes or gives a plain abstract struct (`GivenBranches`, TIME-9a.1). Tests:
   `review.split_inputs`, `given.split`.
@@ -199,11 +197,13 @@ lowering: partial
   statement with its value in the `if`'s place, then what follows (#1656,
   EXPR-2). An argument written before it must be a literal or a local that
   cannot fail and that neither the condition nor those statements name.
+  Where the second branch returns and has work whose order can show, the `if`
+  has a `let` of its own before the statement, as has each such `if` before it in
+  the statement (FN-3, `held_argument`).
   An earlier argument that acts or can fail, a constant or zoned literal
   included (UNIT-13, LEX-12), a continuing branch whose building as
   rewritten (its statements, later arguments and the calls around the `if`),
-  through the graphs it calls, checks a zoned literal, an `if` with no
-  `else`, a continuing branch that can also return or gives an ordinary
+  through the graphs it calls, checks a zoned literal, an `if` with no `else`, a continuing branch that can also return or gives an ordinary
   value, and an `if` anywhere but an argument keep the value refusal.
 - Left: a temporal return in a loop over an ordinary collection or an unresolved
   range (`UNROLLED_RETURN`), and the forms above that keep the value refusal
@@ -243,9 +243,9 @@ lowering: partial
 - A `switch` over a connection is lowered to a selection with a branch for each case and
   for `default` (`hgl_lower::selection`). Where the resolved labels cover the `bool` or
   enum selector, a missing `default` cannot fail (`graphs::switch_cases_cover`).
-- A wiring-time switch with a possible miss and no default defers its enclosing
-  temporal arm until selection. Enclosing composition still checks the temporal
-  selector and labels for fallible work (#1501, CTRL-2, FN-9, ERR-5).
+- An ordinary switch with no matching case and no default raises
+  `switch.unmatched` in wiring, in a temporal arm that is never selected too
+  (`audit.wiring_switch_in_temporal_arm`, FN-3, #1501, #2429).
 - An ordinary switch exposes the slot of a default binding used only as an
   anonymous call's capture after the switch. The default assigns that slot
   (UNIT-12, FN-14, #3444, tested in `hgl_lower` and `docs/cheat-sheet/branches.hgl`).
@@ -281,8 +281,8 @@ lowering: partial
 hgraph: partial
 
 - A graph unrolls an ordinary collection or a fixed-list connection.
-  Core mapping operators build live children on the shared run store at
-  entry and re-entry, keeping the child across updates (FN-9, MAP-7).
+  Core mapping operators wire their function once, before the run, and start a
+  child from that wiring at entry and re-entry, keeping it across updates (FN-3, MAP-7).
 - Left: Struct-field loops await #373. The
   corresponding Core mapping forms are tracked in #370. The target reports a list size left unresolved
   by constant evaluation (#240).
