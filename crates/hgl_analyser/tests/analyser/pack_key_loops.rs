@@ -494,3 +494,132 @@ test t {
         instance_with_keys(&checked, "collect_pack_labels", &keys);
     }
 }
+
+/// GEN-7b.3, GEN-10, GEN-17: an arbitrary key exists in its own pass.
+/// Its entry needs a stated operation or candidates for all types (#2687).
+#[test]
+fn a_key_loop_requires_the_operation_on_every_entry() {
+    for suffix in ["", ", bool"] {
+        for (condition, admitted) in [
+            ("", false),
+            ("requires each T in types(Ts) { shown(T) -> str }", true),
+            (
+                "requires each k in arg_keys(Ts) { shown(Ts[k]) -> str }",
+                true,
+            ),
+            // An arbitrary key might be nonzero, so str remains possible.
+            (
+                "requires each k in arg_keys(Ts) { Ts[k] in {i64, str} && (k != 0 || Ts[k] != str) }",
+                false,
+            ),
+            ("requires each T in types(Ts) { T in {i64} }", true),
+            ("requires each T in types(Ts) { T in {i64, str} }", false),
+            (
+                "requires each T in types(Ts) { T in {i64, str} && T != str }",
+                true,
+            ),
+            (
+                "requires each T in types(Ts) { T in {str} && T != str }",
+                false,
+            ),
+            (
+                "requires each k in arg_keys(Ts) { Ts[k] in {i64, str} && Ts[k] != str }",
+                true,
+            ),
+        ] {
+            let checked = module(&format!(
+                "operator shown<T>(value: T) -> str\n\
+                 impl const fn shown(value: i64) -> str => \"i64\"\n\
+                 const fn all<...Ts>(value: tuple<...Ts{suffix}>) -> str {condition} {{\n\
+                     var out = \"\"\n\
+                     for i in arg_keys(Ts) {{ out += shown(value[i]) }}\n\
+                     return out\n}}\n"
+            ));
+            if admitted {
+                assert!(
+                    checked.judged().is_empty(),
+                    "tuple<...Ts{suffix}> {condition}: {}",
+                    checked.report
+                );
+            } else {
+                assert_eq!(
+                    checked.judged().len(),
+                    1,
+                    "tuple<...Ts{suffix}> {condition}: {}",
+                    checked.report
+                );
+                assert!(
+                    checked.judged()[0].starts_with("m.hgl:6:32 operator/operator.no_candidate"),
+                    "{}",
+                    checked.report
+                );
+            }
+        }
+    }
+}
+
+/// GEN-7b, GEN-17: only the selected key excludes str. A trial can
+/// supply the compared position through a constant parameter (#2687).
+#[test]
+fn each_key_predicates_narrow_only_the_matching_position() {
+    for (parameters, condition, index, admitted) in [
+        ("...Ts{1:*}", "k != 0", 0, true),
+        ("...Ts{2:*}", "k != 0", 1, false),
+        ("const N: i64, ...Ts{1:*}", "k != N", 0, true),
+        ("const N: i64, ...Ts{2:*}", "k != N", 1, false),
+    ] {
+        let bound = if parameters.starts_with("const") {
+            "N in {0} && "
+        } else {
+            ""
+        };
+        let checked = module(&format!(
+            "operator shown<T>(value: T) -> str\n\
+             impl const fn shown(value: i64) -> str => \"i64\"\n\
+             const fn show_at<{parameters}>(x: tuple<...Ts>) -> str\n\
+             requires {bound}each k in arg_keys(Ts) {{ Ts[k] in {{i64, str}} && ({condition} || Ts[k] != str) }}\n\
+             => shown(x[{index}])\n"
+        ));
+        checked.assert_operator_admission(admitted);
+    }
+}
+
+/// GEN-17a.1, GEN-17b.2: Ps[0] names an integer key, but a tuple's
+/// first position can hold a named entry of the same pack (#2687).
+#[test]
+fn a_reflected_pack_distinguishes_integer_keys_from_positions() {
+    for (parameter, required, operand, admitted) in [
+        ("a: Ps[FIRST]", "FIRST in arg_keys(Ps) && ", "a", true),
+        ("a: tuple<...Ps>", "FIRST in arg_keys(Ps) && ", "a[0]", true),
+        ("a: tuple<...Ps>", "", "a[0]", false),
+    ] {
+        let checked = module(&format!(
+            "const FIRST: i64 = 0\n\
+             operator shown<T>(value: T) -> str\n\
+             impl const fn shown(value: i64) -> str => \"i64\"\n\
+             const fn show_at<...Ps{{1:*}}>(f: const fn(...{{Ps}}) -> i64, {parameter}) -> str\n\
+             requires {required}each k in arg_keys(Ps) {{ Ps[k] in {{i64, str}} && (k != 0 || Ps[k] != str) }}\n\
+             => shown({operand})\n"
+        ));
+        checked.assert_operator_admission(admitted);
+    }
+}
+
+/// GEN-17c, GEN-32: the unnamed argument supplies the guaranteed key
+/// for the tuple entry whose type determines the operator (#2687).
+#[test]
+fn an_unnamed_argument_supplies_the_required_tuple_key() {
+    module(
+        r#"
+const FIRST: i64 = 0
+operator shown<T>(value: T) -> str
+impl const fn shown(value: i64) -> str => "i64"
+const fn first<...Ps{1:*}>(a: tuple<...Ps>, entries: ...{Ps}) -> str
+    requires FIRST in arg_keys(Ps) && each k in arg_keys(Ps) {
+        Ps[k] in {i64, str} && (k != 0 || Ps[k] != str)
+    } => shown(a[0])
+test example { assert first((10,), 20) == "i64" }
+"#,
+    )
+    .assert_operator_admission(true);
+}

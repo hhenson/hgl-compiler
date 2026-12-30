@@ -435,6 +435,8 @@ pub mod codes {
     /// A set's element or a dictionary's key is `f64` or holds `f64` at any
     /// depth (TYPE-1).
     pub const KEY_UNSTABLE: &str = "key.unstable";
+    /// A key's abstract struct has a known descendant that holds `f64` (TYPE-1).
+    pub const KEY_UNSTABLE_STRUCT: &str = "key.unstable_struct";
     /// TYPE-25: invalid key owner, repeated part or invalid field path.
     pub const KEY_FORM: &str = "key.form";
     /// A cardinality's upper bound is below its lower (GEN-10).

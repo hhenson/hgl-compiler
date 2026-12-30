@@ -384,8 +384,7 @@ void publish_element(const hgraph::TSLInputView& list, i64 position, const Out& 
 /// (TIME-10).
 template <class Out>
 void select_element(const hgraph::TSLInputView& list, i64 index, const Out& out) {
-    const auto size = static_cast<i64>(list.size());
-    publish_element(list, index < 0 ? size + index : index, out);
+    publish_element(list, read_index(index, list.size()).value_or(-1), out);
 }
 
 } // namespace detail

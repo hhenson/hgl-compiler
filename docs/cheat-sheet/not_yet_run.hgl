@@ -43,23 +43,6 @@ test a_fixed_list_at_an_unsized_input {
     assert eval opening(pair: [[1.0, 2.0]]) == [1.0]
 }
 
-# GEN-21g
-fn marked(book: dict<str, f64>, symbol: str, price: f64) -> dict<str, f64> {
-    var next = book
-    next[symbol] = price
-    return next
-}
-fn opened(row: list<f64>, price: f64) -> list<f64> {
-    var next = row
-    next[0] = price
-    return next
-}
-
-test an_entry_given_another_connection {
-    assert eval marked(book: [{"a": 1.0}], symbol: ["a"], price: [9.0]) == [{"a": 9.0}]
-    assert eval opened(row: [[1.0, 2.0]], price: [9.0]) == [[9.0, 2.0]]
-}
-
 # EXPR-17, UNIT-12, CTRL-15: exporting a temporal case binding is not yet supported (#1042).
 fn selected(xs: list<i64, 2>, flag: bool, route: i64) -> list<i64, 2> =>
     [for item in xs: {
@@ -88,18 +71,4 @@ test the_first_rate_stays {
     assert low != high
     let held: set<Bond with key {type, .id}> = {low, high}
     assert held_rate(held) == 1.0
-}
-
-# UNIT-13, TYPE-10, TYPE-11: a size names a constant that a call gives. The
-# value of the constant is not worked out for the target yet (#240).
-const fn twice(count: i64) -> i64 => count * 2
-const SLOTS: i64 = twice(2)
-fn slotted(values: list<i64, SLOTS>) {}
-fn recent(price: i64) -> rolling_window<i64, SLOTS> {
-    when { return price }
-}
-fn recent_count(price: i64) -> i64 => len(recent(price))
-
-test a_window_sized_by_a_constant_that_a_call_gives {
-    assert eval recent_count(price: [1, 2, 3, 4]) == [_, _, _, 4]
 }

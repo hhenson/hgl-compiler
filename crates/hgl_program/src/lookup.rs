@@ -12,6 +12,7 @@ use crate::program::{
     Binding, Decision, Declaration, DeclarationKind, HiddenDeclaration, Module, NameUse,
     PairedDefaultName, PatternKey, PendingPattern, Phase, PreludeName, Program, Test,
 };
+use crate::program_tables::{ChangingSlots, Demands};
 use crate::types::{Argument, WrittenType, slot_of};
 
 /// The results of declaration, GEN-4 binding, UNIT-10 resolution, GEN-14
@@ -493,10 +494,22 @@ impl Program {
         })
     }
 
-    /// TIME-12: publish runtime store key terms and clear any cached owner index.
-    pub fn set_runtime_store_keys(&mut self, keys: HashSet<TermKey>) {
-        self.runtime_store_keys = keys;
+    /// FN-1, TIME-12: publish the const demands and store facts from the same
+    /// analysis, clearing the cached owner index for runtime store keys.
+    pub fn set_const_demands(
+        &mut self,
+        demands: Demands,
+        runtime_store_keys: HashSet<TermKey>,
+        generic_store_bodies: HashSet<(usize, usize)>,
+        generic_payload_bodies: HashSet<(usize, usize)>,
+        changing_store_slots: ChangingSlots,
+    ) {
+        self.const_demands = demands;
+        self.runtime_store_keys = runtime_store_keys;
         self.runtime_store_key_owners = std::sync::OnceLock::new();
+        self.generic_store_bodies = generic_store_bodies;
+        self.generic_payload_bodies = generic_payload_bodies;
+        self.changing_store_slots = changing_store_slots;
     }
 
     /// TIME-12: whether the store key expression at `at` (inside `owner`, when

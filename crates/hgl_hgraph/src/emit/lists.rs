@@ -465,9 +465,11 @@ impl Emitter<'_> {
     }
 
     /// EXPR-15: the target makes a connection of `ty` again with one part
-    /// replaced: a struct's, a tuple's or a fixed list's.
+    /// replaced (GEN-21g).
     pub(super) fn rebound_parent(&mut self, ty: &Type) -> bool {
-        self.structural_parent(ty) || (fixed_list(ty) && self.list_parent(ty))
+        self.structural_parent(ty)
+            || self.list_parent(ty)
+            || (matches!(ty, Type::Dict { .. }) && self.temporal_schema_of(ty).is_some())
     }
 
     /// EXPR-7, GEN-21, TIME-10: emit the node following a live index into a

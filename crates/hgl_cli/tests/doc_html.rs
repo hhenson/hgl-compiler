@@ -1061,6 +1061,11 @@ fn documentation_navigation_associates_external_candidates_and_signature_types()
     let types = fs::read_to_string(site.join("modules/mod-guide.types.html")).unwrap();
     assert!(api.contains("Declared in <a href=\"mod-guide.impls.html\">guide.impls</a>"));
     assert!(api.contains("External Price candidate."));
+    // SDOC-4: the same source site is displayed on both pages.
+    for page in [&api, &implementations] {
+        let choose = page.split_once("fn choose(value: ").unwrap().1;
+        assert!(choose.starts_with("<a href=\"mod-guide.types.html#decl-Price\">types::Price</a>"));
+    }
     assert!(implementations.contains("Candidates for other modules"));
     let contributions = implementations
         .split("<h2>Candidates for other modules</h2>")
@@ -1354,6 +1359,323 @@ run entry()
     internal_link_targets_exist(&private, &private_files);
 }
 
+/// The sample module's declarations, alongside the bundled core modules.
+fn sample_declarations(source: &Path) -> Vec<serde_json::Value> {
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        .args(["doc", "--format", "json"])
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let model: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    model["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|module| module["name"] == "sample")
+        .unwrap()["declarations"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// SDOC-3, SDOC-4: repeated headings share one table in signature order.
+/// The JSON model retains each section and its own keys.
+#[test]
+fn repeated_argument_sections_share_rows_and_keep_prose() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("sample.hgl");
+    fs::write(
+        &source,
+        r#"module sample
+
+/** Add.
+Args:
+    x: Left.
+    First note.
+Args:
+    y: Right.
+    Second note.
+*/
+export const fn add(x: i64, y: i64) -> i64 => x + y
+
+/** Pick.
+Type Args:
+    A: First type.
+    Third note.
+Type Args:
+    B: Second type.
+    Fourth note.
+Args:
+    Only prose.
+*/
+export const fn pick<A, B>(a: A, b: B) -> A => a
+"#,
+    )
+    .unwrap();
+    let site = write_site(root.path(), &source, &[]);
+    let page = fs::read_to_string(site.join("modules/mod-sample.html")).unwrap();
+    for (key, description) in [
+        ("x", "Left."),
+        ("y", "Right."),
+        ("A", "First type."),
+        ("B", "Second type."),
+    ] {
+        let row = format!("<th scope=\"row\"><code>{key}</code>");
+        assert_eq!(page.matches(&row).count(), 1);
+        let cells = page
+            .split_once(&row)
+            .unwrap()
+            .1
+            .split_once("</tr>")
+            .unwrap()
+            .0;
+        assert!(cells.contains(description), "{cells}");
+    }
+    let mut previous = 0;
+    for note in [
+        "First note.",
+        "Second note.",
+        "Third note.",
+        "Fourth note.",
+        "Only prose.",
+    ] {
+        assert_eq!(page.matches(note).count(), 1);
+        let at = page.find(note).unwrap();
+        assert!(previous < at);
+        previous = at;
+    }
+    assert!(page.rfind("</table>").unwrap() < page.find("Only prose.").unwrap());
+    let declarations = sample_declarations(&source);
+    for (item, heading, keys) in [(0, "Args:", ["x", "y"]), (1, "Type Args:", ["A", "B"])] {
+        let sections = &declarations[item]["documentation"]["sections"];
+        for (index, key) in keys.iter().enumerate() {
+            assert_eq!(sections[index]["heading"], heading);
+            assert_eq!(sections[index]["entries"][0]["key"], *key);
+        }
+    }
+}
+
+/// SDOC-7, SDOC-9: list indentation and authored section margins
+/// determine the placement of shown examples.
+#[test]
+fn shown_fences_keep_their_markdown_containers() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("sample.hgl");
+    fs::write(&source, include_str!("fixtures/doc_fences.hgl")).unwrap();
+    let site = write_site(root.path(), &source, &[]);
+    let page = fs::read_to_string(site.join("modules/mod-sample.html")).unwrap();
+    for name in ["first", "second", "loose", "x"] {
+        let article = page
+            .split_once(&format!("id=\"decl-{name}\""))
+            .unwrap()
+            .1
+            .split_once("</article>")
+            .unwrap()
+            .0;
+        assert_eq!(
+            article.matches("<figure data-example=\"shown\">").count(),
+            1,
+            "{article}"
+        );
+        assert!(!article.contains("~~~"));
+        if name == "x" {
+            assert_eq!(
+                article
+                    .matches("<figure data-example=\"runnable\">")
+                    .count(),
+                1
+            );
+        } else {
+            let item = article
+                .split_once("<li>")
+                .unwrap()
+                .1
+                .split_once("</li>")
+                .unwrap()
+                .0;
+            assert!(
+                item.contains("Demo") && item.contains("<figure data-example=\"shown\">"),
+                "{item}"
+            );
+        }
+    }
+    let declarations = sample_declarations(&source);
+    for name in ["first", "second", "loose"] {
+        let item = declarations
+            .iter()
+            .find(|item| item["name"] == name)
+            .unwrap();
+        assert_eq!(
+            item["documentation"]["examples"],
+            serde_json::json!([{"code":"assert true\n","position":null,"runnable":false}])
+        );
+    }
+}
+
+/// SDOC-8: a visible longer module path only wins when it has the subject.
+#[test]
+fn dotted_links_try_the_owner_after_a_missing_module_subject() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("source");
+    input(&source, "\n");
+    fs::write(
+        source.join("side.hgl"),
+        "module guide.types.Side\nexport const marker: i64 = 1\n",
+    )
+    .unwrap();
+    for import in ["", "use guide.types.Side as extra\n"] {
+        let api = API
+            .replace("module guide.api\n", &format!("module guide.api\n{import}"))
+            .replace(
+                "uses its full name.",
+                "uses its full name. See `guide.types.Side.marker`.",
+            );
+        fs::write(source.join("api.hgl"), api).unwrap();
+        let site = write_site(root.path(), &source, &[]);
+        let page = fs::read_to_string(site.join("modules/mod-guide.api.html")).unwrap();
+        assert_eq!(
+            page.matches(
+                "href=\"mod-guide.types.html#decl-sell\"><code>guide.types.Side.sell</code>"
+            )
+            .count(),
+            1
+        );
+        assert_eq!(page.matches("href=\"mod-guide.types.~53ide.html#decl-marker\"><code>guide.types.Side.marker</code>").count(), usize::from(!import.is_empty()));
+    }
+}
+
+/// SDOC-8, FN-4: the pair in the imported module occupies the name.
+/// Both links go to the longer module. The alias selects the enum member.
+#[test]
+fn dotted_module_pair_does_not_link_to_an_enum_member() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("types.hgl"), TYPES).unwrap();
+    fs::write(
+        source.join("side.hgl"),
+        r#"module guide.types.Side
+export const fn sell(value: i64) -> i64 => value
+export fn sell(value: i64) -> i64 {
+    when { return value }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        source.join("api.hgl"),
+        r#"module guide.api
+use guide.types as types
+use guide.types.Side as extra
+
+/** See `guide.types.Side.sell` and `types::Side.sell`. */
+export const price: i64 = 1
+"#,
+    )
+    .unwrap();
+    let site = write_site(root.path(), &source, &[]);
+    let page = fs::read_to_string(site.join("modules/mod-guide.api.html")).unwrap();
+    assert_eq!(
+        page.matches("<code>guide.types.Side.sell</code>").count(),
+        2
+    );
+    for anchor in ["decl-sell", "decl-sell-2"] {
+        let link = format!(
+            r#"<a href="mod-guide.types.~53ide.html#{anchor}"><code>guide.types.Side.sell</code></a>"#
+        );
+        assert!(page.contains(&link), "{page}");
+    }
+    assert!(page.contains("href=\"mod-guide.types.html#decl-sell\"><code>types::Side.sell</code>"));
+}
+
+/// SDOC-4, UNIT-10, UNIT-12: only the uses within each binding's scope
+/// stay plain. SDOC-8 still sees the formal in the comment.
+#[test]
+fn signatures_link_outer_names_at_their_written_sites() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("source");
+    fs::create_dir(&source).unwrap();
+    let types = format!(
+        "{}\n{}",
+        include_str!("fixtures/doc_item8/types.hgl"),
+        r#"
+export const initializers: i64 = {
+    let before = value
+    let value = value
+    value
+}
+export const after_loop: i64 = {
+    var acc = 0
+    for key, value in entries { acc = acc + value }
+    acc + value
+}
+export const fn after_pack<...Ps>(answer: i64 = count_values(...{for value in arg_keys(Ps): if value == value { 1 } else { 2 }}) + value, items: ...{Ps}) -> i64 => answer
+"#
+    );
+    fs::write(source.join("types.hgl"), types).unwrap();
+    fs::write(
+        source.join("consumer.hgl"),
+        r#"module consumer
+use guide.types as dep
+
+/** See `dep::Price`. */
+export const fn copy_price(dep: dep::Price) -> dep::Price => dep
+export const fn renamed(x: dep::Price) -> dep::Price => x
+export const summed: i64 = {
+    var acc = 0
+    for dep in [1, 2] { acc += dep }
+    acc + dep::value
+}
+export const control: i64 = {
+    var acc = 0
+    for item in [1, 2] { acc += item }
+    acc + dep::value
+}
+"#,
+    )
+    .unwrap();
+    let site = write_site(root.path(), &source, &[]);
+    let consumer = fs::read_to_string(site.join("modules/mod-consumer.html")).unwrap();
+    let types = fs::read_to_string(site.join("modules/mod-guide.types.html")).unwrap();
+    for (page, name, target, count) in [
+        (
+            &consumer,
+            "copy_price",
+            "mod-guide.types.html#decl-Price",
+            2,
+        ),
+        (&consumer, "renamed", "mod-guide.types.html#decl-Price", 2),
+        (&consumer, "summed", "mod-guide.types.html#decl-value", 1),
+        (&consumer, "control", "mod-guide.types.html#decl-value", 1),
+        (&types, "initializers", "#decl-value", 2),
+        (&types, "after_loop", "#decl-value", 1),
+        (&types, "after_pack", "#decl-value", 1),
+    ] {
+        let signature = page
+            .split_once(&format!("id=\"decl-{name}\""))
+            .unwrap()
+            .1
+            .split_once("</pre>")
+            .unwrap()
+            .0;
+        assert_eq!(
+            signature.matches(&format!("href=\"{target}\"")).count(),
+            count,
+            "{signature}"
+        );
+    }
+    assert!(consumer.contains("<code>dep::Price</code>"));
+    assert!(consumer.contains("copy_price(dep: <a "));
+    assert!(consumer.contains("for dep in [1, 2] { acc += dep }"));
+    assert!(types.contains("if value == value"));
+    assert!(types.contains("let value = <a href=\"#decl-value\">value</a>\n    value"));
+}
+
 /// SDOC-3, SDOC-7: a continuation, list item or quote stays Markdown prose.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
@@ -1386,7 +1708,7 @@ Notes for display:
 
     Authored section.
 */
-export const fn result(x: i64) -> i64 => x
+export const fn compute(x: i64) -> i64 => x
 "#,
     )
     .unwrap();

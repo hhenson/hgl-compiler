@@ -450,16 +450,19 @@ impl Emitter<'_> {
                         }
                     }
                     let mut port = printer.supply(self, scope, &input.from);
-                    if given.get(id) == Some(&Given::Whole) && admit.fallback.is_some() {
+                    // TIME-9a.3: a structure query waits for concrete fields
+                    // only where the graph knows a whole collection.
+                    let form = given.get(id).copied().unwrap_or(Given::AsDeclared);
+                    if form == Given::Structure
+                        || (form == Given::Whole && admit.fallback.is_some())
+                    {
                         port = Printer::hold(self, scope, "whole", "auto", port);
-                        let held = HeldBack::of(self, id, &port, at, &indent);
+                        let held = HeldBack::of(self, id, &port, at, &indent, form);
                         admission.push_str(&held.admission);
+                        bindings.push_str(&held.read);
                         held_back.push((slot, held));
                     }
-                    match given.get(id) {
-                        Some(given) => given.wired(self, port, at),
-                        None => port,
-                    }
+                    form.wired(self, port, at)
                 }
                 None => {
                     let ty = &local.ty;

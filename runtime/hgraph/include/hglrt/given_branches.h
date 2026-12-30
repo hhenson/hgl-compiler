@@ -175,7 +175,7 @@ class GivenBranches {
                 if (fallback_) {
                     take(*fallback_);
                 }
-                // One that a moving key selected has the declared fields alone.
+                // A live read carrying concrete fields can join just like a literal.
                 joined_ = whole ? selected_.common() : nullptr;
             }
         }
