@@ -28,7 +28,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::candidates::{is_integer_written, reads_open_value, typed_by_place};
-use super::dependent_packs::{PackTypes, names_pack, pack_and_callback};
+use super::dependent_packs::{PackTypes, given_generic, names_pack, pack_and_callback};
 use super::fit::{collected, entry_count, fixed_list_for_unsized, not_null, open, placed, whole};
 use super::forms::Taken;
 use super::held::{ordinary_place, publications, trace_input_type, trace_pack_type};
@@ -454,24 +454,13 @@ impl<'a> Typer<'a> {
         found: &mut [Option<Argument>],
         braces_only: bool,
     ) -> Vec<(usize, SourceUse)> {
-        let generics = &signature.generics;
         let mut named = Vec::new();
         for (brace, name, value) in self.call_entries(list) {
-            let Some(name) = name.filter(|_| brace || !braces_only) else {
+            let Some(name) = name else {
                 continue;
             };
-            // EXPR-10: only braces give a configuration parameter.
-            if brace
-                && signature.parameters.iter().any(|parameter| {
-                    parameter.configuration && parameter.name == name.text.as_ref()
-                })
-            {
-                continue;
-            }
-            let index = generics.iter().position(|generic| {
-                matches!(generic.kind, GenericKind::Value(_)) && generic.name == name.text.as_ref()
-            });
-            let Some(index) = index else {
+            let Some(index) = given_generic(signature, (brace, name.text.as_ref()), braces_only)
+            else {
                 continue;
             };
             // Given among the call's generic arguments too, `f<2>(N:

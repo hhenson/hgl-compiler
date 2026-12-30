@@ -352,6 +352,11 @@ impl<'a> Typer<'a> {
         if self.results.diagnostics.len() == reported {
             self.check_unreached_parameters(name, list, (module, declaration));
         }
+        // GEN-7c: the body is judged where it is declared, not in an instance.
+        if self.results.diagnostics.len() == reported && self.env.inputs.pack_inputs.is_none() {
+            let place = (given, expected);
+            self.pending_call_requires(name, (module, declaration), list, place);
+        }
         Some(call)
     }
 
@@ -3042,7 +3047,12 @@ impl<'a> Typer<'a> {
     /// GEN-8: a call of the function `name` leaves the generic parameters
     /// `unresolved` without a value. `laws` has a note for each that is left
     /// so for want of a law.
-    fn report_unresolved(&mut self, name: &TokenSite, unresolved: &[&str], laws: Vec<String>) {
+    pub(super) fn report_unresolved(
+        &mut self,
+        name: &TokenSite,
+        unresolved: &[&str],
+        laws: Vec<String>,
+    ) {
         let report = super::reports::unresolved_call(
             name.text.as_ref(),
             Location::new(self.env.file, name.span),

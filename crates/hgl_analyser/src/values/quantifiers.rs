@@ -27,24 +27,37 @@ use crate::types::{Argument, Constant, ConstantValue, GenericKind, GenericParame
 
 /// Keep the written alternative index so ranking and inference use exactly
 /// the same matching rules (GEN-10b). An equality has index zero.
-struct AnyOffer {
+pub(super) struct AnyOffer {
     element: usize,
     alternative: usize,
     // GEN-3c: one offer fills at most one open slot. Queue only
     // this change, so no sibling trial is built before it is charged.
-    binding: Option<(usize, Argument)>,
+    pub(super) binding: Option<(usize, Argument)>,
+}
+
+impl AnyOffer {
+    /// GEN-10b.5: the first element, and then the first alternative, go first.
+    pub(super) fn rank(&self) -> Rank {
+        (self.element, self.alternative)
+    }
 }
 
 /// GEN-10a: complete enumeration alone cannot refute a category
 /// test. In the callback pass, each body must be known false as well.
-struct Offers {
-    matches: Vec<AnyOffer>,
+pub(super) struct Offers {
+    pub(super) matches: Vec<AnyOffer>,
     /// Earliest element and alternative that have not been ruled out.
-    first_possible: Option<Rank>,
+    pub(super) first_possible: Option<Rank>,
     /// UNIT-13: a value equality can admit both signed-zero identities.
     tied_identity: bool,
-    complete: bool,
+    pub(super) complete: bool,
     refuted: bool,
+}
+
+/// GEN-3c.3: what is solved together, open slots and the conjuncts that read them.
+pub(super) struct Connected {
+    pub(super) slots: Vec<usize>,
+    pub(super) terms: Vec<SourceUse>,
 }
 
 /// UNIT-13, NUM-5: a zero's sign matters to constant identity,
@@ -109,7 +122,7 @@ pub(super) fn bind(
 
 /// GEN-3c.2, GEN-10b.1–2: only an equality or a membership in a set
 /// of types can offer a binding. Other bodies still test each trial.
-fn binding_any(term: &SourceUse) -> bool {
+pub(super) fn binding_any(term: &SourceUse) -> bool {
     if term.quantifier() != Some(CollectionMode::Any) {
         return false;
     }
@@ -289,7 +302,7 @@ pub(super) struct Witnesses<'a, 'p> {
 }
 
 type State = Vec<Option<Argument>>;
-type Rank = (usize, usize);
+pub(super) type Rank = (usize, usize);
 
 /// GEN-10b.5: the first ranks and the slots those ranks determine,
 /// shared by all trials in a group.
@@ -364,18 +377,33 @@ impl Witnesses<'_, '_> {
     /// reading the same known pack can be ranked independently. Keep
     /// filters, dependent value types and their inputs with each group.
     fn groups(&self, condition: &SourceUse, base: &[Option<Argument>]) -> Vec<Vec<SourceUse>> {
+        (self
+            .connected(condition, &|slot| base[slot].is_none())
+            .into_iter())
+        .map(|group| group.terms)
+        .filter(|terms| !terms.is_empty())
+        .collect()
+    }
+
+    /// The same with the slots of each group. `unsettled` says which slots connect.
+    pub(super) fn connected(
+        &self,
+        condition: &SourceUse,
+        unsettled: &dyn Fn(usize) -> bool,
+    ) -> Vec<Connected> {
+        let count = self.generics.len();
         let mut terms = Vec::new();
         super::requirements::conjoined_terms(
             condition,
             &|part| part.predicate() != Some(Predicate::And),
             &mut terms,
         );
-        let mut links = petgraph::unionfind::UnionFind::<usize>::new(base.len() + terms.len());
+        let mut links = petgraph::unionfind::UnionFind::<usize>::new(count + terms.len());
         let open = || {
             self.generics
                 .iter()
                 .enumerate()
-                .filter(|(i, g)| base[*i].is_none() && !matches!(g.kind, GenericKind::Pack { .. }))
+                .filter(|(i, g)| unsettled(*i) && !matches!(g.kind, GenericKind::Pack { .. }))
         };
         for (i, generic) in open() {
             if let GenericKind::Value(ty) = &generic.kind {
@@ -395,17 +423,23 @@ impl Witnesses<'_, '_> {
             }
         }
         for (n, term) in terms.iter().enumerate() {
-            for i in self.open_slots(term, base) {
-                links.union(i, base.len() + n);
+            for i in self.slots_of(term, unsettled) {
+                links.union(i, count + n);
             }
         }
         // Each union-find representative identifies one connected group.
-        let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+        let mut groups = std::collections::BTreeMap::<_, Connected>::new();
+        let new = || Connected {
+            slots: Vec::new(),
+            terms: Vec::new(),
+        };
+        for (i, _) in open() {
+            let group = groups.entry(links.find(i)).or_insert_with(new);
+            group.slots.push(i);
+        }
         for (n, term) in terms.into_iter().enumerate() {
-            groups
-                .entry(links.find(base.len() + n))
-                .or_default()
-                .push(term);
+            let group = groups.entry(links.find(count + n)).or_insert_with(new);
+            group.terms.push(term);
         }
         groups.into_values().collect()
     }
@@ -525,7 +559,11 @@ impl Witnesses<'_, '_> {
 
     /// GEN-10b.1–2: keep the first element and alternative of each
     /// distinct offer, including an exact match with the current state.
-    fn offers(&self, condition: &SourceUse, state: &[Option<Argument>]) -> Option<Offers> {
+    pub(super) fn offers(
+        &self,
+        condition: &SourceUse,
+        state: &[Option<Argument>],
+    ) -> Option<Offers> {
         let view = condition.iteration_domain()?;
         let body = condition.iteration_body()?.condition_term();
         let name = condition.quantifier_name()?;
@@ -632,14 +670,18 @@ impl Witnesses<'_, '_> {
 
     /// Open slots read by a term, including type patterns that carry
     /// generic values nested inside a written type (GEN-3c).
-    fn open_slots(&self, term: &SourceUse, state: &[Option<Argument>]) -> Vec<usize> {
+    pub(super) fn open_slots(&self, term: &SourceUse, state: &[Option<Argument>]) -> Vec<usize> {
+        self.slots_of(term, &|slot| state[slot].is_none())
+    }
+
+    fn slots_of(&self, term: &SourceUse, unsettled: &dyn Fn(usize) -> bool) -> Vec<usize> {
         let reads: Vec<_> = term.generic_reads(self.program).collect();
         let body = term.iteration_body().unwrap_or_else(|| term.clone());
         self.generics
             .iter()
             .enumerate()
             .filter(|(i, g)| {
-                state[*i].is_none()
+                unsettled(*i)
                     && !matches!(g.kind, GenericKind::Pack { .. })
                     && (reads.contains(&g.at) || body_mentions_generic(self.program, &body, g.at))
             })
@@ -691,7 +733,7 @@ impl Witnesses<'_, '_> {
         }
     }
 
-    fn can_supply_slot(&self, any: &SourceUse, body: &SourceUse, i: usize) -> bool {
+    pub(super) fn can_supply_slot(&self, any: &SourceUse, body: &SourceUse, i: usize) -> bool {
         // GEN-3c.2–3: reading an input to a value expression
         // does not let this quantifier supply that input.
         if let Some(typer) = self.typer
