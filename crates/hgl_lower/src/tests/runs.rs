@@ -18,6 +18,7 @@ use crate::wire::{Operand, Unwritten, Wire, Wired};
 
 const LIMITS: CallableLimits = CallableLimits {
     size: 128,
+    total: usize::MAX,
     depth: 16,
     growth: 16,
 };

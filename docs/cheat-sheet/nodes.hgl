@@ -44,6 +44,20 @@ fn guarded_parent<T>(w: Wrap<T>) -> i64 requires T == Quote {
     }
 }
 
+struct Bundle { parts: list<i64> }
+
+# ERR-14, FN-14. The alias keeps the endpoint until the function tests it.
+fn aliased_gap(h: Bundle) -> bool {
+    when valid(h.parts) {
+        let p = h.parts
+        return (fn() -> bool { return p == null })()
+    }
+}
+
+test child_alias_gap {
+    assert eval aliased_gap(h: [delta<Bundle>(parts: delta<list<i64>>(updated: {1: 9})), Bundle(parts: [4, 9])]) == [true, false]
+}
+
 fn bid_of(q: Quote) -> i64 => first_bid(q)
 fn constrained_bid_of(q: Quote) -> i64 => constrained_bid<Quote>(q)
 fn named_bid_of(q: Quote) -> i64 => named_bid<Quote, "bid">(q)

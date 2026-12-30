@@ -831,6 +831,57 @@ TEST_CASE("RED-3, TIME-10: switching between two leading gaps publishes the new 
     CHECK(selection_ticks == std::vector<std::tuple<i64, bool>>{{0, true}, {1, true}, {2, true}});
 }
 
+/// Writes position zero: `-1` a gap beside a held position one, `-2` a value
+/// and its loss in one evaluation, anything else that value.
+struct FirstPositionDriver {
+    static constexpr auto name = "test::first_position_driver";
+
+    static void eval(hgraph::In<"step", TS<i64>> step, hgraph::Out<Growing> out) {
+        if (step.value() == -1) {
+            hglrt::publish(out, list_delta<list<i64>>{.updated = {{1, 3}}});
+            return;
+        }
+        auto first = out[0];
+        first.set(step.value() == -2 ? i64{5} : step.value());
+        if (step.value() == -2) {
+            hglrt::fn_invalidate(first);
+        }
+    }
+};
+
+TEST_CASE("RED-2, RED-3, END-3: a first position given and lost in one cycle is a gap published again") {
+    selection_ticks.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        auto items = hgraph::wire<FirstPositionDriver>(
+            wiring, replayed(wiring, Dense<i64>{-1, -2, std::nullopt, 4, -2}));
+        auto zero = hgraph::wire<NullableDriver>(wiring, replayed(wiring, Dense<i64>{9}));
+        using Head = hglrt::ordered_reduce_detail::TreeHead<TS<i64>, Nullable>;
+        auto head = hgraph::wire<Head>(wiring, items, zero);
+        auto gap = hgraph::wire<hglrt::CompareNull<Nullable, true>>(wiring, head);
+        hgraph::wire<RecordBoolGlobal>(wiring, gap);
+    });
+    // 1us: the head was null, and the loss is told although no value was held. 4us: 4 is lost.
+    CHECK(selection_ticks ==
+          std::vector<std::tuple<i64, bool>>{{0, true}, {1, true}, {3, false}, {4, true}});
+}
+
+TEST_CASE("RED-3, TIME-10, CTRL-13: a first position lost as the fold moves to its list is a gap") {
+    selection_ticks.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        active_list_steps = {whole({2, 3}), whole({4, 6}), changed({.removed = {0}})};
+        auto left = hgraph::wire<ReplayList>(wiring, replayed(wiring, Dense<i64>{0}));
+        auto right = hgraph::wire<ReplayList>(wiring, replayed(wiring, Dense<i64>{1, 2}));
+        auto items = hgraph::wire<hglrt_test::SelectCollection<Growing>>(
+            wiring, replayed(wiring, Dense<i64>{1, 2, 1}), left, right);
+        auto zero = hgraph::wire<NullableDriver>(wiring, replayed(wiring, Dense<i64>{9}));
+        using Head = hglrt::ordered_reduce_detail::TreeHead<TS<i64>, Nullable>;
+        auto head = hgraph::wire<Head>(wiring, items.as<Growing>(), zero);
+        auto gap = hgraph::wire<hglrt::CompareNull<Nullable, true>>(wiring, head);
+        hgraph::wire<RecordBoolGlobal>(wiring, gap);
+    });
+    CHECK(selection_ticks == std::vector<std::tuple<i64, bool>>{{0, false}, {1, true}, {2, false}});
+}
+
 TEST_CASE("RED-2: MemberPresent emits only when selection changes") {
     selection_ticks.clear();
     const auto acc_flips = [](hgraph::Wiring& wiring, datetime) {

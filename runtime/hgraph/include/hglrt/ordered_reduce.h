@@ -207,7 +207,8 @@ struct TreeHead {
         }
         const auto first = items[0];
         // TIME-10: sample position zero even on a gap-to-gap rebind.
-        if (!out.valid() || items.base().delta_is_sampled_rebind() || first.modified() || detail::lost(first) ||
+        if (!out.valid() || items.base().delta_is_sampled_rebind() || first.modified() ||
+            detail::lost(items, first, 0) ||
             (!fn_valid(first) && endpoint_read<Nullable>::value(out).has_value())) {
             const auto value = fn_valid(first) ? whole<Member>::read(first) : std::nullopt;
             publisher<Nullable>::whole(out, value, std::source_location::current());

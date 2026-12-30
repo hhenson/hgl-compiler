@@ -347,8 +347,14 @@ impl Emitter<'_> {
             origins.join(", "),
             key_policy == "First"
         );
-        let compose =
-            super::control::composer(&child, &signature, &origins, scalars.into_iter(), &holds);
+        let compose = super::control::composer(
+            &child,
+            &signature,
+            &origins,
+            None,
+            scalars.into_iter(),
+            &holds,
+        );
         let preserve = !own_terminal;
         scope.before.push(format!(
             "const ::std::array<::hgraph::WiringPortRef, {}> {name}inputs_{{{}}};\n\

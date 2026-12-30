@@ -1169,10 +1169,6 @@ fn a_trace_goes_to_a_const_fn_and_nowhere_else() {
         "    let again = pass(seen)\n",
         "    let boxed = Boxed(value: seen)\n",
         "    let passed = through(seen)\n",
-        // Wrapped in a sequence, it goes no further.
-        "    let boxes = Boxed(value: [seen])\n",
-        "    let wrapped = through([seen])\n",
-        "    let pair = Boxed(value: (seen, 1))\n",
         "}\n",
     ));
     assert_eq!(
@@ -1181,27 +1177,21 @@ fn a_trace_goes_to_a_const_fn_and_nowhere_else() {
             // `timed(seen)`: a `list<tuple<datetime, i64>>` where a
             // `dict<duration, i64>` is expected.
             "m.hgl:37:18 type/type.mismatch EXPR-5",
+            "m.hgl:38:19 type/trace.escape TST-3",
             "m.hgl:39:29 type/trace.escape TST-3",
             "m.hgl:40:17 function-kind/call.role TST-3",
             "m.hgl:41:30 type/trace.escape TST-3",
             "m.hgl:42:18 function-kind/call.role TST-3",
-            "m.hgl:43:30 type/trace.escape TST-3",
-            "m.hgl:44:19 function-kind/call.role TST-3",
-            "m.hgl:45:29 type/trace.escape TST-3",
         ]
     );
     assert_eq!(
-        locals(&checked, "given")[..3],
-        [
-            "seen: trace of i64",
-            "spaced: trace of i64",
-            "listed: list<trace of i64>",
-        ]
+        locals(&checked, "given")[..2],
+        ["seen: trace of i64", "spaced: trace of i64"]
     );
 }
 
-/// TST-3 reports an eval trace at the name of its `var`, even when the
-/// trace is read from a `let` or wrapped in a list (hgl-compiler#2331).
+/// TST-3 reports a trace at the name of its `var`, even if copied
+/// from a `let`. A list reports the trace escape at its entry.
 #[test]
 fn trace_variable_rejects_eval_bindings() {
     let checked = module(
@@ -1222,7 +1212,7 @@ test copied {
         [
             "m.hgl:32:9 type/trace.variable TST-3",
             "m.hgl:38:9 type/trace.variable TST-3",
-            "m.hgl:39:9 type/trace.variable TST-3",
+            "m.hgl:39:19 type/trace.escape TST-3",
         ],
         "{}",
         checked.report
@@ -1643,5 +1633,395 @@ fn sequence_holes_keep_their_sites() {
             "m.hgl:2:28 type/trace.placeholder EXPR-8",
             "m.hgl:3:14 type/trace.placeholder EXPR-8",
         ]
+    );
+}
+
+/// TST-5, TYPE-8: each cell of an `any` trace is boxed independently.
+#[test]
+fn traces_of_any_admit_plain_cells() {
+    let checked = common::module(
+        r#"fn pass(x: any) -> i64 { when { return 1 } }
+fn boxed(x: i64) -> any { when { return x } }
+fn same<T>(x: T) -> T { when { return x } }
+test cells {
+    let one: any = 1
+    assert eval pass(x: [1, "a"]) == [1, 1]
+    assert eval pass(x: ["a", one]) == [1, 1]
+    assert eval pass(x: [one, "a"]) == [1, 1]
+    assert eval pass(x: [0s: 1, 1s: "a"]) == [0s: 1, 1s: 1]
+    assert eval boxed(x: [1, 2]) == [1, "a"]
+    assert eval same<any>([1, "a"]) == [1, "a"]
+    let inferred = eval same([1, 2.5])
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        locals(&checked, "cells"),
+        ["one: any", "inferred: trace of f64"]
+    );
+}
+
+/// EXPR-8: a place of type `any` is ordinary data, including nested entries.
+#[test]
+fn placeholders_reject_in_any() {
+    let checked = common::module(
+        "const fn listed(x: i64) -> any => [x, _]\nconst K: any = [_]\nconst L: list<any> = [[_]]\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:39 type/trace.placeholder EXPR-8",
+            "m.hgl:3:17 type/trace.placeholder EXPR-8",
+            "m.hgl:4:24 type/trace.placeholder EXPR-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TST-5, TST-7: replay needs ordinary data for both keys and cells.
+#[test]
+fn trace_replay_rejects_connections() {
+    let checked = common::module(
+        r#"fn pass(x: i64) -> i64 => x
+fn delay_key(x: duration) -> duration => x
+fn listed(x: list<i64>) -> i64 { when { return 1 } }
+struct Pair { value: i64 }
+fn paired(x: Pair) -> i64 { when { return 1 } }
+test cells {
+    assert eval pass(x: [pass(1)]) == [1]
+    assert eval pass(x: [0s: pass(1)]) == [0s: 1]
+    assert eval pass(x: [delay_key(0s): 1]) == [0s: 1]
+    assert eval listed(x: [[pass(1), 2]]) == [1]
+    assert eval paired(x: [Pair(value: pass(1))]) == [1]
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:26 phase/connection.as_constant TST-5",
+            "m.hgl:9:30 phase/connection.as_constant TST-5",
+            "m.hgl:10:26 phase/connection.as_constant TST-7",
+            "m.hgl:11:28 phase/connection.as_constant TST-5",
+            "m.hgl:12:28 phase/connection.as_constant TST-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-8: report a misplaced placeholder at the operand entry.
+#[test]
+fn ordinary_symbol_operands_reject_placeholders() {
+    let checked = common::module("test t { assert [1, _] == [1]\n let sum = 1 + [_] }\n");
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:21 type/trace.placeholder EXPR-8",
+            "m.hgl:3:17 type/trace.placeholder EXPR-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TST-3, TST-16, TYPE-14: a value candidate takes the publication list,
+/// and an eval can replay a bound trace of T at an input of T?.
+#[test]
+fn traces_fit_value_candidates_and_nullable_inputs() {
+    let checked = common::module(
+        r#"fn pass(x: i64) -> i64 => x
+fn nullable(x: i64?) -> i64? { when { return x } }
+operator pick(x: list<tuple<datetime, i64>>) -> i64
+impl const fn pick(x: list<tuple<datetime, i64>>) -> i64 => 1
+operator count<T>(x: list<T>) -> i64
+impl const fn count<T>(x: list<T>) -> i64 => 1
+test selected {
+    let seen = eval pass([1, 2])
+    assert pick(eval pass([1])) == 1
+    assert pick(seen) == 1
+    assert count(seen) == 1
+    assert eval nullable(seen) == [1, 2]
+    assert eval nullable([1, 2]) == [1, 2]
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TST-3: report the stored trace at its use in an ordinary value.
+#[test]
+fn traces_cannot_be_stored_in_ordinary_values() {
+    let checked = common::module(
+        r#"fn pass(x: i64) -> i64 => x
+test stored {
+    let seen = eval pass([1])
+    let list_value = [seen]
+    let tuple_value = (seen, 1)
+    let dict_value = ["a": seen]
+    let set_value = {seen,}
+    let boxed: any = seen
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:23 type/trace.escape TST-3",
+            "m.hgl:6:24 type/trace.escape TST-3",
+            "m.hgl:7:28 type/trace.escape TST-3",
+            "m.hgl:8:22 type/trace.escape TST-3",
+            "m.hgl:9:22 type/trace.escape TST-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TST-4: a candidate's option names never extend a trace comparison.
+#[test]
+fn trace_comparison_options_ignore_candidates() {
+    for (symbol, candidate) in [("==", "eq_"), ("!=", "ne_")] {
+        for implementation in [
+            String::new(),
+            format!(
+                "impl const fn {candidate}(lhs: Tick, rhs: Tick, scale: f64 = 1.0) -> bool => lhs.v {symbol} rhs.v * scale"
+            ),
+        ] {
+            let source = format!(
+                "struct Tick {{ v: f64 }}\n{implementation}\n\
+                 fn half(x: f64) -> f64 => x / 2.0\n\
+                 fn tick(x: f64) -> Tick => Tick(v: x)\n\
+                 test scaled {{\n\
+                 let seen = eval half([2.0])\n\
+                 let recorded = eval tick([1.0])\n\
+                 assert seen {symbol}{{scale: 2.0}} [1.0]\n\
+                 assert recorded {symbol}{{scale: 2.0}} [Tick(v: 1.0)]\n}}\n"
+            );
+            let checked = common::module(&source);
+            assert_eq!(
+                checked.summary(),
+                [
+                    "m.hgl:9:16 name/argument.unknown TST-4",
+                    "m.hgl:10:20 name/argument.unknown TST-4",
+                ],
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// TST-3, GEN-5: a trace argument still requires one selected value candidate.
+#[test]
+fn trace_arguments_preserve_candidate_role_and_ambiguity_checks() {
+    let checked = common::module(
+        r#"fn pass(x: i64) -> i64 => x
+operator live<T>(x: T) -> i64
+impl fn live<T>(x: T) -> i64 { when { return 1 } }
+operator overlapping(values: ...list<tuple<datetime, i64>>) -> i64
+impl const fn overlapping(values: ...list<tuple<datetime, i64>>{1:*}) -> i64 => 7
+impl const fn overlapping(values: ...list<tuple<datetime, i64>>{1}) -> i64 => 9
+test candidates {
+    let seen = eval pass([1])
+    let temporal = live(seen)
+    let tied = overlapping(seen)
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:20 function-kind/call.role GEN-5",
+            "m.hgl:11:16 operator/operator.ambiguous GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-8: an outer any context excludes trace placeholders at inner sequences.
+#[test]
+fn placeholders_reject_inside_inferred_entries_of_any() {
+    let checked = common::module("const K: any = [[_]]\n");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:2:18 type/trace.placeholder EXPR-8"]
+    );
+}
+
+/// TST-3: a comprehension stores its entry in an ordinary list.
+#[test]
+fn a_comprehension_cannot_store_a_trace() {
+    let checked = common::module(
+        "fn pass(x: i64) -> i64 => x\ntest stored {\n    let seen = eval pass([1])\n    let values = [for n in [1]: seen]\n}\n",
+    );
+    assert_eq!(checked.summary(), ["m.hgl:5:33 type/trace.escape TST-3"]);
+}
+
+/// EXPR-8, EXPR-13: a hole does not suppress diagnostics in other operands
+/// or in the configuration.
+#[test]
+fn operand_holes_keep_independent_diagnostics() {
+    let checked = common::module(
+        "test holes {\n    let first = missing + [_]\n    let second = 1 +{bogus: 2} [_]\n}\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:17 name/name.unknown UNIT-10",
+            "m.hgl:3:28 type/trace.placeholder EXPR-8",
+            "m.hgl:4:22 name/argument.unknown EXPR-10",
+            "m.hgl:4:33 type/trace.placeholder EXPR-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TST-4: a block tail can give a trace. Both supported option names are
+/// reserved for the intrinsic, whose tolerance execution is pending.
+#[test]
+fn configured_trace_comparisons_do_not_select_overloads() {
+    let checked = common::module(
+        r#"fn pass(x: f64) -> f64 => x
+test options {
+    let seen = eval pass([1.0])
+    assert ({
+        let saved = seen
+        saved
+    }) =={scale: 2.0} [1.0]
+    assert seen =={abs: 0.1} [1.0]
+    assert seen !={rel: 0.1} [1.0]
+}
+"#,
+    );
+    let codes: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "name/argument.unknown",
+            "local:operator/trace.tolerance_unsupported",
+            "local:operator/trace.tolerance_unsupported",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TST-4, EXPR-13: the pending tolerance does not mask errors in the eval
+/// target, option expression, or comparison operand.
+#[test]
+fn configured_traces_read_operands_and_option_values() {
+    let checked = common::module(
+        r#"fn pass(x: i64) -> i64 => x
+test options {
+    assert eval missing([1]) =={abs: 0.1} [1]
+    assert eval pass([1]) =={abs: "bad"} ["wrong"]
+}
+"#,
+    );
+    let sites: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.primary.as_str())
+        .collect();
+    assert_eq!(
+        sites,
+        ["missing", "\"bad\"", "\"wrong\""],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-8, TYPE-5: a brace beside a hole does not hide it, whether the
+/// other operand gives the brace its type or not.
+#[test]
+fn braced_operands_keep_their_holes() {
+    let checked = common::module(
+        "test holes {\n    let sets: list<set<i64>> = []\n    let typed = [_, {1, 2}] == sets\n    \
+         let untyped = [_, {1, 2}] == missing\n}\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:18 type/trace.placeholder EXPR-8",
+            "m.hgl:5:20 type/trace.placeholder EXPR-8",
+            "m.hgl:5:34 name/name.unknown UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-5, TST-4: ordinary block tails must not multiply equality reads.
+#[test]
+fn nested_boolean_blocks_do_not_need_trace_probes() {
+    std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+        .spawn(|| {
+            for local_tail in [false, true] {
+                let mut expression = "1 == 1".to_string();
+                for _ in 0..16 {
+                    if local_tail {
+                        expression = format!("({{ let done = {expression}\n done }}) == true");
+                    } else {
+                        expression = format!("({{ {expression} }}) == true");
+                    }
+                }
+                let checked = common::module(&format!("test nested {{ assert {expression} }}\n"));
+                assert_eq!(checked.summary(), NONE, "{}", checked.report);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// EXPR-5, TST-4: aliases that meet again are followed once. Without
+/// that, the walk doubles at each of the 40 declarations.
+#[test]
+fn converging_aliases_do_not_multiply_the_trace_walk() {
+    let mut block = "let a0 = true\n".to_string();
+    for next in 1..=40 {
+        let last = next - 1;
+        block += &format!("let a{next} = if true {{ a{last} }} else {{ a{last} }}\n");
+    }
+    let checked = common::module(&format!(
+        "test converging {{ assert ({{ {block} a40 }}) == true }}\n"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// EXPR-10, TST-4: report a duplicate tolerance and still read its value.
+#[test]
+fn trace_comparison_rejects_duplicate_tolerances() {
+    let checked = common::module(
+        r#"fn pass(x: f64) -> f64 => x
+test options {
+    let seen = eval pass([1.0])
+    assert seen =={abs: 0.1, abs: "bad"} [1.0]
+}
+"#,
+    );
+    let findings: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| (finding.primary.as_str(), finding.code.as_str()))
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            ("abs", "name/argument.duplicate"),
+            ("\"bad\"", "type/type.mismatch")
+        ],
+        "{}",
+        checked.report
     );
 }

@@ -18,21 +18,21 @@ struct impl_
         ::hgraph::Int count_hgl{};
     };
 
-    static void start([[maybe_unused]] ::hgraph::Scalar<"every", ::hgraph::TimeDelta> every_hgl, [[maybe_unused]] ::hgraph::Scalar<"times", ::hgraph::Int> times_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::NodeScheduler capability_03_)
+    static void start([[maybe_unused]] ::hgraph::Scalar<"every", ::hgraph::TimeDelta> every_hgl, [[maybe_unused]] ::hgraph::Scalar<"times", ::hgraph::Int> times_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::NodeScheduler capability_03_, [[maybe_unused]] ::hgraph::NodeView wake_node_)
     {
         state_.set(state_type_{});
         state_type_& kept_ = state_.modify();
         [[maybe_unused]] auto& count_hgl = kept_.count_hgl;
-        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_03_, ::hglrt::Hook::start};
+        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_03_, ::hglrt::Hook::start, {&wake_node_}};
         count_hgl = 0;
         ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, every_hgl.value(), ::hgraph::Str{"tick"}, false);
     }
 
-    static void eval([[maybe_unused]] ::hgraph::Scalar<"every", ::hgraph::TimeDelta> every_hgl, [[maybe_unused]] ::hgraph::Scalar<"times", ::hgraph::Int> times_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_03_)
+    static void eval([[maybe_unused]] ::hgraph::Scalar<"every", ::hgraph::TimeDelta> every_hgl, [[maybe_unused]] ::hgraph::Scalar<"times", ::hgraph::Int> times_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_03_, [[maybe_unused]] ::hgraph::NodeView wake_node_)
     {
         state_type_& kept_ = state_.modify();
         [[maybe_unused]] auto& count_hgl = kept_.count_hgl;
-        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_03_, ::hglrt::Hook::evaluation};
+        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_03_, ::hglrt::Hook::evaluation, {&wake_node_}};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = false;
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
@@ -81,15 +81,15 @@ struct impl_
 {
     static constexpr auto name = "demo.timing::empty_selected";
 
-    static void start([[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
+    static void start([[maybe_unused]] ::hgraph::NodeScheduler capability_01_, [[maybe_unused]] ::hgraph::NodeView wake_node_)
     {
-        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::start};
+        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::start, {&wake_node_}};
         ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hgraph::TimeDelta{2}, ::std::nullopt, false);
     }
 
-    static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> value_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
+    static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> value_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_, [[maybe_unused]] ::hgraph::NodeView wake_node_)
     {
-        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::evaluation};
+        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::evaluation, {&wake_node_}};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl));
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
@@ -127,19 +127,19 @@ struct impl_
         ::hglrt::InputRecord input_valid_0_{};
     };
 
-    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
+    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime start_now_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_, [[maybe_unused]] ::hgraph::NodeView wake_node_)
     {
         state_.set(state_type_{});
         state_.modify().start_time_ = start_now_;
-        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::start};
+        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::start, {&wake_node_}};
         ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hgraph::TimeDelta{2}, ::hgraph::Str{"with input"}, false);
         ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hgraph::TimeDelta{4}, ::hgraph::Str{"alone"}, false);
     }
 
-    static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> value_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
+    static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> value_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_, [[maybe_unused]] ::hgraph::NodeView wake_node_)
     {
         [[maybe_unused]] const ::hglrt::LossWatch input_loss_0_{value_hgl, state_.modify().input_valid_0_, state_.ref().start_time_};
-        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::evaluation};
+        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::evaluation, {&wake_node_}};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl, input_loss_0_));
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
@@ -184,15 +184,15 @@ struct impl_
 {
     static constexpr auto name = "demo.timing::scheduled_on_input";
 
-    static void start([[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
+    static void start([[maybe_unused]] ::hgraph::NodeScheduler capability_01_, [[maybe_unused]] ::hgraph::NodeView wake_node_)
     {
-        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::start};
+        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::start, {&wake_node_}};
         ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hgraph::TimeDelta{2}, ::std::nullopt, false);
     }
 
-    static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
+    static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_, [[maybe_unused]] ::hgraph::NodeView wake_node_)
     {
-        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::evaluation};
+        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::evaluation, {&wake_node_}};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(value_hgl) && ::hglrt::ticked(value_hgl));
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
@@ -221,16 +221,16 @@ struct impl_
 {
     static constexpr auto name = "demo.timing::pending";
 
-    static void start([[maybe_unused]] ::hgraph::NodeScheduler capability_00_)
+    static void start([[maybe_unused]] ::hgraph::NodeScheduler capability_00_, [[maybe_unused]] ::hgraph::NodeView wake_node_)
     {
-        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_00_, ::hglrt::Hook::start};
+        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_00_, ::hglrt::Hook::start, {&wake_node_}};
         ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hgraph::TimeDelta{1}, ::std::nullopt, false);
         ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hgraph::TimeDelta{3}, ::std::nullopt, false);
     }
 
-    static void eval([[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_00_)
+    static void eval([[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_00_, [[maybe_unused]] ::hgraph::NodeView wake_node_)
     {
-        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_00_, ::hglrt::Hook::evaluation};
+        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_00_, ::hglrt::Hook::evaluation, {&wake_node_}};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = false;
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
@@ -265,23 +265,23 @@ struct impl_
         ::hgraph::Int woken_hgl{};
     };
 
-    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
+    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_, [[maybe_unused]] ::hgraph::NodeView wake_node_)
     {
         state_.set(state_type_{});
         state_type_& kept_ = state_.modify();
         [[maybe_unused]] auto& woken_hgl = kept_.woken_hgl;
-        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::start};
+        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::start, {&wake_node_}};
         woken_hgl = 0;
         ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hgraph::TimeDelta{1}, ::std::nullopt, false);
         ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hgraph::TimeDelta{3}, ::std::nullopt, false);
         ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, ::hgraph::TimeDelta{5}, ::std::nullopt, false);
     }
 
-    static void eval([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
+    static void eval([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_, [[maybe_unused]] ::hgraph::NodeView wake_node_)
     {
         state_type_& kept_ = state_.modify();
         [[maybe_unused]] auto& woken_hgl = kept_.woken_hgl;
-        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::evaluation};
+        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::evaluation, {&wake_node_}};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = false;
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();
@@ -406,9 +406,9 @@ struct impl_
 {
     static constexpr auto name = "demo.timing::wake_after";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"delay", ::hgraph::TS<::hgraph::TimeDelta>> delay_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_)
+    static void eval([[maybe_unused]] ::hgraph::In<"delay", ::hgraph::TS<::hgraph::TimeDelta>> delay_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_, [[maybe_unused]] ::hgraph::NodeScheduler capability_01_, [[maybe_unused]] ::hgraph::NodeView wake_node_)
     {
-        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::evaluation};
+        [[maybe_unused]] const ::hglrt::Scheduler scheduler_hgl{capability_01_, ::hglrt::Hook::evaluation, {&wake_node_}};
         // TIME-9: what woke the node, read as it is entered.
         [[maybe_unused]] const bool input_woke_ = (::hglrt::fn_is_active(delay_hgl) && ::hglrt::ticked(delay_hgl));
         [[maybe_unused]] const bool timer_woke_ = scheduler_hgl.is_scheduled_now();

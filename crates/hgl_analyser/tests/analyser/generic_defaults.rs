@@ -488,3 +488,380 @@ fn a_written_argument_is_no_default_whatever_it_says() {
         );
     }
 }
+
+/// GEN-8, OPS-2: the result type of equality cannot hide a bad operand.
+#[test]
+fn folded_defaults_check_the_written_operators() {
+    for expression in [
+        r#"[1 + "a"] == [2]"#,
+        r#"1 + "a" == 2"#,
+        "@2026-09-03T09:30+01:00[Europe/London] == 1",
+    ] {
+        let checked = module(&format!(
+            "const fn n<const on: bool = {expression}>() -> bool => on\n"
+        ));
+        assert!(
+            checked.findings.iter().any(|finding| {
+                finding.at.starts_with("m.hgl:2:")
+                    && finding.code == "operator/operator.no_candidate"
+            }),
+            "{}",
+            checked.report
+        );
+    }
+    let checked = module(concat!(
+        "const fn n<const on: bool = [1 + 1] == [2]>() -> bool => on\n",
+        "const fn c() -> bool => n()\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-13, EXPR-6: substitution decides the comparison even if the
+/// connective skips it. A skipped division still cannot fail the call.
+#[test]
+fn skipped_comparisons_use_the_omitting_calls_types() {
+    let control = module("const G: bool = true || 1 == \"a\"\n");
+    assert!(control.rejected, "{}", control.report);
+    for left in [
+        "1",
+        "@2026-09-03T09:30+01:00[Europe/London]",
+        "@2026-09-03T09:30[Europe/London]",
+    ] {
+        let checked = module(&format!(
+            "const fn n<T, const x: T, const on: bool = true || {left} == x>() -> bool => on\n\
+             const fn c() -> bool => n<str, \"a\">()\n"
+        ));
+        assert!(
+            checked.findings.iter().any(|finding| {
+                finding.at.starts_with("m.hgl:3:")
+                    && finding.code == "operator/operator.no_candidate"
+            }),
+            "{}",
+            checked.report
+        );
+        assert!(
+            !checked.report.contains("generic.argument_constant"),
+            "{}",
+            checked.report
+        );
+    }
+    let checked = module(concat!(
+        "const fn n<T, const x: T, const on: bool = true || 1 == x>() -> bool => on\n",
+        "const fn integer() -> bool => n<i64, 2>()\n",
+        "const fn mixed() -> bool => n<f64, 2.0>()\n",
+        "const fn explicit() -> bool => n<str, \"a\", true>()\n",
+        "const fn skip<const x: i64, const on: bool = true || 1 // x == 0>() -> bool => on\n",
+        "const fn safe() -> bool => skip<0>()\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-5, EXPR-6: a candidate must admit the skipped comparison too.
+#[test]
+fn a_skipped_comparison_can_exclude_a_candidate() {
+    for (default, value, valid) in [
+        ("true", "\"a\"", true),
+        ("true || 1 == x", "2", true),
+        ("true || 1 == x", "\"a\"", false),
+    ] {
+        let checked = module(&format!(
+            "operator choose<T, const x: T>(v: T) -> bool\n\
+             impl const fn choose<T, const x: T, const on: bool = {default}>(v: T) -> bool => on\n\
+             const fn c() -> bool => choose({value}, x: {value})\n"
+        ));
+        if valid {
+            assert!(checked.summary().is_empty(), "{}", checked.report);
+        } else {
+            assert!(
+                checked.findings.iter().any(|finding| {
+                    finding.at.starts_with("m.hgl:4:")
+                        && finding.code == "operator/operator.no_candidate"
+                }),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-2b, GEN-10, GEN-13a: inference keeps the type of a marked
+/// struct slot, including a slot after a tuple pack.
+#[test]
+fn inferred_collections_keep_their_slot_type() {
+    for (signature, actual, accepted) in [
+        (
+            "<T, const k: list<i64>, ...As>(a: tuple<...As, Held<T, k>>)",
+            "tuple<i64, bool, Held<list<str>, []>>",
+            "tuple<i64, bool, Held<list<i64>, []>>",
+        ),
+        (
+            "<T, const k: set<str>>(a: Held<T, k>)",
+            "Held<list<i64>, [1]>",
+            "Held<list<i64>, [1]>",
+        ),
+    ] {
+        for operator in [false, true] {
+            let (prefix, code) = if operator {
+                (
+                    "operator take<A>(a: A) -> i64\nimpl ",
+                    "operator/operator.no_candidate",
+                )
+            } else {
+                ("", "type/type.mismatch")
+            };
+            for (ty, valid) in [(actual, false), (accepted, true)] {
+                let signature = if valid {
+                    signature.replace("set<str>", "list<i64>")
+                } else {
+                    signature.to_string()
+                };
+                let checked = module(&format!(
+                    "struct Held<T, const n: T> {{ v: i64 }}\n\
+                     {prefix}const fn take{signature} -> i64 => 1\n\
+                     const fn c(a: {ty}) -> i64 => take(a)\n"
+                ));
+                if valid {
+                    assert!(checked.summary().is_empty(), "{}", checked.report);
+                } else {
+                    assert!(
+                        checked.findings.iter().any(|finding| finding.code == code),
+                        "{}",
+                        checked.report
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// GEN-13b, TYPE-11: an unmarked slot keeps the supplied size's type.
+#[test]
+fn an_inferred_window_size_distinguishes_duration_from_ticks() {
+    for size in ["3", "3s"] {
+        let checked = module(&format!(
+            "struct Un<n> {{ w: rolling_window<f64, n> }}\n\
+             fn ticks<const n: i64>(x: Un<n>) -> i64 {{ when {{ return 1 }} }}\n\
+             fn window(x: Un<{size}>) -> i64 => ticks(x)\n"
+        ));
+        if size == "3" {
+            assert!(checked.summary().is_empty(), "{}", checked.report);
+        } else {
+            assert!(
+                checked.findings.iter().any(|finding| {
+                    finding.at.starts_with("m.hgl:4:") && finding.code == "type/type.mismatch"
+                }),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-8, OPS-2: a sibling reading an earlier parameter cannot defer
+/// a concrete error, even when no call ever takes the default.
+#[test]
+fn a_generic_read_does_not_hide_a_concrete_operator_failure() {
+    for (parameters, left) in [("const b: bool", "b"), ("T, const x: T", "1 == x")] {
+        let checked = module(&format!(
+            "const fn n<{parameters}, const on: bool = {left} || (1 + \"a\" == 2)>() -> bool => on\n"
+        ));
+        assert!(
+            checked.findings.iter().any(|finding| {
+                finding.primary == "+" && finding.code == "operator/operator.no_candidate"
+            }),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+const RESULT_OVERLOADS: &str = concat!(
+    "operator make<T>() -> T\n",
+    "impl const fn make() -> i64 => 1\n",
+    "impl const fn make() -> str => \"x\"\n",
+    "const fn pass<U>(v: U) -> U => v\n",
+    "const fn wrap<U>(v: U) -> list<U> => [v]\n",
+    "const fn same<U>(fixed: U, rest: ...U) -> U => fixed\n",
+);
+
+/// GEN-5, GEN-13: the requested result can decide an operator even
+/// when none of its operands reads a generic parameter.
+#[test]
+fn a_default_can_take_its_operator_result_from_the_call() {
+    let header = RESULT_OVERLOADS;
+    for (expression, integer, text, bad_type) in [
+        ("make()", "i64", "str", "bool"),
+        ("pass(make())", "i64", "str", "bool"),
+        ("pass(pass(make()))", "i64", "str", "bool"),
+        ("pass(v: make())", "i64", "str", "bool"),
+        ("same(make(), make())", "i64", "str", "bool"),
+        ("wrap(make())", "list<i64>", "list<str>", "list<bool>"),
+    ] {
+        let header = format!("{header}const fn n<T, const x: T = {expression}>() -> T => x\n");
+        let checked = module(&format!(
+            "{header}const fn integer() -> {integer} => n<{integer}>()\n\
+             const fn text() -> {text} => n<{text}>()\n\
+             const fn given() -> bool => n<bool, true>()\n"
+        ));
+        assert!(checked.summary().is_empty(), "{}", checked.report);
+
+        let bad = module(&format!(
+            "{header}const fn bad() -> {bad_type} => n<{bad_type}>()\n"
+        ));
+        assert!(
+            bad.findings.iter().any(|finding| {
+                finding.at.starts_with("m.hgl:9:")
+                    && finding.code == "operator/operator.no_candidate"
+            }),
+            "{}",
+            bad.report
+        );
+    }
+
+    let fixed = module(&format!(
+        "{header}const fn n<T, const x: T, const p: tuple<T, i64> = (x, make())>() -> bool => true\n"
+    ));
+    assert!(fixed.summary().is_empty(), "{}", fixed.report);
+
+    let child = module("const fn n<T, const x: T = (1 + \"a\") == 2>() -> T => x\n");
+    assert!(
+        child.findings.iter().any(|finding| {
+            finding.primary == "+" && finding.code == "operator/operator.no_candidate"
+        }),
+        "{}",
+        child.report
+    );
+}
+
+/// FN-8, GEN-5: isolate the operator in the pack from the fixed input.
+#[test]
+fn a_homogeneous_pack_entry_takes_the_requested_result() {
+    let header = format!(
+        "{RESULT_OVERLOADS}const fn n<T, const v: T, const x: T = same(v, make())>() -> T => x\n"
+    );
+    let good = module(&format!("{header}const fn good() -> i64 => n<i64, 1>()\n"));
+    assert!(good.summary().is_empty(), "{}", good.report);
+    let bad = module(&format!(
+        "{header}const fn bad() -> bool => n<bool, true>()\n"
+    ));
+    assert!(
+        bad.findings.iter().any(|finding| {
+            finding.at.starts_with("m.hgl:9:") && finding.code == "operator/operator.no_candidate"
+        }),
+        "{}",
+        bad.report
+    );
+}
+
+/// GEN-8, EXPR-8: only the first tuple entry needs the call's type.
+#[test]
+fn a_fixed_tuple_entry_is_checked_at_the_declaration() {
+    let header =
+        "const fn n<T, const x: T, const p: tuple<T, bool> = (x, 1 == \"a\")>() -> bool => true\n";
+    for calls in [
+        "",
+        concat!(
+            "const fn first() -> bool => n<i64, 1>()\n",
+            "const fn second() -> bool => n<str, \"s\">()\n",
+        ),
+    ] {
+        let checked = module(&format!("{header}{calls}"));
+        let mut errors = checked
+            .findings
+            .iter()
+            .filter(|finding| finding.code == "operator/operator.no_candidate");
+        assert!(
+            errors.next().is_some_and(|finding| {
+                finding.primary == "==" && finding.at.starts_with("m.hgl:2:")
+            }),
+            "{}",
+            checked.report
+        );
+        assert!(errors.next().is_none(), "{}", checked.report);
+    }
+}
+
+/// ERR-9, GEN-8: a concrete comparison fails at its declaration once,
+/// regardless of how many calls omit the default.
+#[test]
+fn a_known_operand_type_needs_no_diagnostic_at_each_omission() {
+    let checked = module(concat!(
+        "const fn n<const x: str, const on: bool = true || 1 == x>() -> bool => on\n",
+        "const fn first() -> bool => n<\"a\">()\n",
+        "const fn second() -> bool => n<\"b\">()\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "operator/operator.no_candidate");
+    assert_eq!(finding.primary, "==");
+    assert!(finding.at.starts_with("m.hgl:2:"), "{}", checked.report);
+}
+
+/// GEN-5, EXPR-6: folding cannot break a tie with a Core candidate.
+#[test]
+fn ambiguous_symbols_reject_defaults_and_exclude_candidates() {
+    let competing = "impl const fn and_(lhs: bool, rhs: bool) -> bool => false\n";
+    let checked = module(&format!(
+        "{competing}const fn n<const on: bool = true && false>() -> bool => on\n"
+    ));
+    assert!(
+        checked.findings.iter().any(|finding| {
+            finding.primary == "&&" && finding.code == "operator/operator.ambiguous"
+        }),
+        "{}",
+        checked.report
+    );
+    let candidate = concat!(
+        "operator choose<T, const x: T>(v: T) -> bool\n",
+        "impl const fn choose<T, const x: T, const on: bool = false && x>(v: T) -> bool => on\n",
+        "const fn c() -> bool => choose(true, x: true)\n",
+    );
+    let control = module(candidate);
+    assert!(control.summary().is_empty(), "{}", control.report);
+    let checked = module(&format!("{competing}{candidate}"));
+    assert!(
+        checked.findings.iter().any(|finding| {
+            finding.at.starts_with("m.hgl:5:") && finding.code == "operator/operator.no_candidate"
+        }),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-6g, EXPR-6: the operator alone declares the omitted option.
+/// Its own substitutions decide the comparison, unless the call supplies it.
+#[test]
+fn a_public_only_default_checks_operators_with_public_arguments() {
+    let checked = module(concat!(
+        "operator choose<T, const x: T, const on: bool = true || 1 == x>(v: T) -> bool\n",
+        "impl const fn choose<U, const x: U>(v: U) -> bool => true\n",
+        "const fn integer() -> bool => choose(2, x: 2)\n",
+        "const fn given() -> bool => choose(\"a\", x: \"a\", on: true)\n",
+        "const fn omitted() -> bool => choose(\"a\", x: \"a\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:31 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2b, GEN-5: an empty list inferred from the requested result
+/// keeps the element type of the struct slot that supplied it.
+#[test]
+fn the_requested_result_fixes_an_inferred_candidates_slot_type() {
+    let checked = module(concat!(
+        "struct Held<T, const n: T> { v: i64 }\n",
+        "operator made<R>() -> R\n",
+        "impl const fn made<T, const k: list<i64>>() -> Held<T, k> => Held<T, k>(v: 1)\n",
+        "const fn good() -> Held<list<i64>, []> => made()\n",
+        "const fn bad() -> Held<list<str>, []> => made()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:42 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}

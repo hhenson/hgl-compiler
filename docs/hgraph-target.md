@@ -618,7 +618,8 @@ builds the specification's rule, and the difference goes to the
 specification's issue tracker to be decided there, not here.
 
 Under CAP-4, the scheduler removes a wake from pending wakes when it
-starts its evaluation. `un_schedule()` cancels the next one, and
+starts its evaluation. With an omitted or null tag, `un_schedule()`
+cancels the earliest untagged pending wake, if any, and
 `is_scheduled_now` holds after `reset`. A tag, the empty one included, is
 given to hgraph as it is (hgraph#2001). The
 wall-clock option is hgraph's own, as CAP-4 has it since the owner's

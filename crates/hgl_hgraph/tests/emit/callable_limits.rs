@@ -1,11 +1,40 @@
 //! How far the target specializes calls that take a function: the limits on
-//! growth along one call chain, on size and on depth (FN-17).
+//! growth along one call chain, on copies per request and pass, and on depth (FN-17).
 
 use std::fmt::Write;
 
 use hgl_parser::Limits;
 
-use super::{Emitted, emit_with};
+use super::{Emitted, analysed, emit_under, emit_with};
+
+/// FN-17: one instance fits exactly. The next distinct call crosses the
+/// limit, and the last test can still use the first instance.
+#[test]
+fn callable_total_limit_reports_the_crossing_call() {
+    let source = r#"module m
+const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn identity(x: i64) -> i64 => x
+const fn twice(x: i64) -> i64 => x + x
+test first { assert apply(identity, 1) == 1 }
+test crossing { assert apply(twice, 2) == 4 }
+test reused { assert apply(identity, 3) == 3 }
+"#;
+    let limits = hgl_lower::instances::CallableLimits {
+        total: 7,
+        ..hgl_hgraph::CALLABLE_LIMITS
+    };
+    let emitted = emit_under(
+        analysed(&[("m.hgl", source)]),
+        &hgl_hgraph::runtime::provides,
+        false,
+        limits,
+    );
+    let expected = "m.hgl:6:24 the hgraph target does not write a function argument to `apply` whose specialization would take the total above 7 copied nodes yet";
+    assert_eq!(emitted.reported, [expected]);
+    assert_eq!(emitted.blocked("crossing").as_deref(), Some(expected));
+    assert_eq!(emitted.blocked("first"), None);
+    assert_eq!(emitted.blocked("reused"), None);
+}
 
 /// FN-17: the checker accepts the callable arguments. The target must
 /// finish when specializing a call keeps wrapping its current argument.
