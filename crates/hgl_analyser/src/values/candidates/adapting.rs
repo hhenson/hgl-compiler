@@ -222,24 +222,26 @@ impl<'n> WrittenTypes<'n> {
 /// literals its place can widen (GEN-5h.2): the type declared for each names a
 /// generic parameter that the place reaches. The literal of `scale: f64` is an
 /// `f64` in every place, and those of a call that gives a `bool` whatever its
-/// arguments are widened by that call alone: both are left out.
+/// arguments are widened by that call alone: both are left out. Each comes with
+/// its index.
 pub(super) fn placed_arguments<'e>(
     program: &Program,
     written: &WrittenTypes<'_>,
     value: &'e Expr,
-) -> impl Iterator<Item = &'e Expr> {
+) -> impl Iterator<Item = (usize, &'e Expr)> {
     let parts = generic_parts(program, value);
     parts.into_iter().flat_map(|parts| {
         let own = parts.reached(program, written);
         parts
             .arguments
             .iter()
-            .filter(move |argument| {
+            .enumerate()
+            .filter(move |(_, argument)| {
                 parts
                     .place(argument)
                     .is_some_and(|place| mentions(place, &own))
             })
-            .map(|argument| &argument.value)
+            .map(|(index, argument)| (index, &argument.value))
     })
 }
 

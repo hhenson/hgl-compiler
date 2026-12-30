@@ -771,6 +771,7 @@ impl Emitter<'_> {
             let (body, forwards_result) = self.branch_body(
                 scope,
                 branch,
+                at,
                 &key_type,
                 output.as_deref(),
                 &schemas,
@@ -1149,6 +1150,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         branch: &Branch,
+        at: Location,
         key_type: &str,
         output: Option<&str>,
         schemas: &[String],
@@ -1160,13 +1162,18 @@ impl Emitter<'_> {
         let indent = INDENT.repeat(3);
         let locals = &scope.body.locals;
         if let Key::Unmatched = branch.key {
+            let site = if self.position.is_some() {
+                format!(", {}", self.source_location(at))
+            } else {
+                String::new()
+            };
             let text = match output {
                 Some(schema) => format!(
-                    "{indent}return ::{}::unmatched<{key_type}, {schema}>({WIRING}, key_);\n",
+                    "{indent}return ::{}::unmatched<{key_type}, {schema}>({WIRING}, key_{site});\n",
                     runtime::NAMESPACE
                 ),
                 None => format!(
-                    "{indent}::{}::unmatched_sink<{key_type}>({WIRING}, key_);\n",
+                    "{indent}::{}::unmatched_sink<{key_type}>({WIRING}, key_{site});\n",
                     runtime::NAMESPACE
                 ),
             };

@@ -88,11 +88,14 @@ fn node(x: i64) -> i64 {
 ",
     );
     has(&unit, "static const char which_{};", 2);
-    has(
-        &unit,
-        "return ::hglrt::run_pools::constant(&which_, [&]() -> ::hglrt::BufferPool { return \
-         ::hglrt::fn_make_buffer_pool(65536, 2097152, 4194304); });",
-        1,
+    let make = "return ::hglrt::fn_make_buffer_pool(65536, 2097152, 4194304);";
+    has(&unit, make, 1);
+    let factory = unit.split_once(make).unwrap().0;
+    assert!(
+        factory.contains(
+            "return ::hglrt::run_pools::constant(&which_, [&]() -> ::hglrt::BufferPool { return "
+        ),
+        "{factory}"
     );
     has(&unit, "::hglrt::BufferPool value_", 0);
     has(
@@ -137,11 +140,18 @@ fn at_a() -> i64 => heard{{path: \"a\"}}()
         "= ::hglrt::given_pool(::hgl::m_hgl::m_::FEEDS_hgl());",
         2,
     );
-    has(
-        &unit,
-        "= ::hglrt::given_pool(::hglrt::fn_make_buffer_pool(",
-        4,
-    );
+    // ERR-17: each factory call has a source location of its own.
+    let factories = unit
+        .split("= ::hglrt::given_pool(")
+        .skip(1)
+        .filter(|arg| {
+            arg.split_once(");")
+                .unwrap()
+                .0
+                .contains("::hglrt::fn_make_buffer_pool(")
+        })
+        .count();
+    assert_eq!(factories, 4, "{unit}");
     has(&unit, "= ::hglrt::given_pool(::std::nullopt);", 2);
     has(&unit, "static const ::hglrt::BufferPool", 0);
 }

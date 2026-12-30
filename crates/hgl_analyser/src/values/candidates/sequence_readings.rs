@@ -670,7 +670,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let mut list = None;
-            self.fits_literal(&source, &any, true, |value| {
+            self.fits_literal(&source, None, &any, true, |value| {
                 list = Some(value.ty.clone());
                 true
             });

@@ -181,7 +181,7 @@ fn g(tick: signal) -> i64 => relay(tick)
             "12:34 type/signal.position",
             "13:30 type/signal.position",
             "14:30 type/signal.position",
-            "15:30 type/signal.position",
+            "15:30 type/type.not_ordinary",
             "16:39 type/signal.position",
             "17:30 type/signal.position",
         ]
@@ -222,7 +222,7 @@ fn f1(tick: signal? = null) -> f64 => local(tick)
             "15:30 type/signal.position",
             "16:38 type/signal.position",
             "17:30 type/signal.position",
-            "18:34 type/signal.position",
+            "18:34 type/type.not_ordinary",
             "19:30 type/signal.position",
             "20:39 type/signal.position",
         ]

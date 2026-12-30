@@ -26,7 +26,11 @@ use crate::sinks::{each_call, each_run_call};
 use crate::wire::Call;
 
 /// The key by which the analyser names `body` as a caller.
-fn caller(program: &Program, instances: &Instances, body: BodyId) -> Option<InstanceKey> {
+pub(crate) fn caller(
+    program: &Program,
+    instances: &Instances,
+    body: BodyId,
+) -> Option<InstanceKey> {
     match body {
         BodyId::Instance(position) => {
             let key = instances.at(position)?.key();
