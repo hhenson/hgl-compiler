@@ -14,8 +14,8 @@ use crate::reasons;
 use crate::selection::{Site, bind_expression};
 use crate::types::{fixed_list_size, may_hold_back, unwidened};
 use hgl_analyser::hir::{
-    Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, IfInference, Local, LocalId, Stmt,
-    Value, ValueCategory,
+    Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, IfInference, Local, LocalId,
+    Stmt, Value, ValueCategory,
 };
 use hgl_analyser::{Detail, EndpointShapes, LocalKind, Program, Type};
 use hgl_diagnostics::Location;
