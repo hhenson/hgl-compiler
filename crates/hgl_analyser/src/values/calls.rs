@@ -83,6 +83,21 @@ struct FunctionCall<'c, 'a> {
     listed: bool,
 }
 
+/// ERR-9: whether `ty`, the result of a call already rejected as unresolved,
+/// has no type for its nullable place to check again: a bare success, or an
+/// atomic of a type unknown where the place left that type open (GEN-2c).
+fn leaves_no_type(ty: &Type, fallback: Option<(&Type, &Type)>, expected: Option<&Type>) -> bool {
+    let atomic_of_unknown =
+        |ty: &Type| matches!(ty, Type::Atomic(inner) if **inner == Type::Unknown);
+    match ty {
+        Type::Result { value, .. } => {
+            (**value == Type::Unknown || atomic_of_unknown(value))
+                && fallback.is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
+        }
+        ty => atomic_of_unknown(ty) && expected.is_some_and(own_atomic_nullable),
+    }
+}
+
 impl FunctionCall<'_, '_> {
     /// What a parameter takes: its type, or in an eval a trace for
     /// one that is not `const`. TST-5: "Each cell is one cycle's
@@ -1540,21 +1555,8 @@ impl<'a> Typer<'a> {
         {
             return (kind, Type::Unknown);
         }
-        // An already-rejected bare success supplies no result type for
-        // the nullable place to check again (ERR-9). Nor does an atomic of
-        // a type unknown, where the place left that type open (GEN-2c).
-        let atomic_of_unknown =
-            |ty: &Type| matches!(ty, Type::Atomic(inner) if **inner == Type::Unknown);
-        let rejected = match &ty {
-            Type::Result { value, .. } => {
-                (**value == Type::Unknown || atomic_of_unknown(value))
-                    && read
-                        .result_fallback
-                        .is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
-            }
-            ty => atomic_of_unknown(ty) && call.expected.is_some_and(own_atomic_nullable),
-        };
-        if judgement.reports_unresolved && rejected {
+        if judgement.reports_unresolved && leaves_no_type(&ty, read.result_fallback, call.expected)
+        {
             return (kind, Type::Unknown);
         }
         (kind, ty)
