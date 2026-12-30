@@ -6,6 +6,7 @@
 
 use crate::constant::{ConstantLiterals, ConstantSubstitution};
 use easy_ext::ext;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -145,6 +146,13 @@ pub(crate) trait ValueCalls {
     /// The instance `call` makes, where its callee is generic or read in a
     /// test's view and the call says all of its arguments (GEN-7, TST-1).
     fn instance(&self, call: &Expr) -> Option<Arc<Instance>>;
+    /// FN-17, FN-18: the arguments of a parameter call in the slots of
+    /// the function supplied, whose configuration the template omits.
+    fn callback_arguments<'a>(
+        &self,
+        target: &Callee,
+        arguments: &'a [Argument],
+    ) -> Cow<'a, [Argument]>;
     /// What `callee` gives `parameter`, at `slot`, where the call leaves it
     /// out (UNIT-8): a default its operator owns, and one read for this
     /// call's generic arguments, among them.
@@ -1423,7 +1431,8 @@ impl<'a> Reader<'a> {
         // FN-17, FN-20: evaluate the outer condition with the function
         // given, keeping the arguments written at the parameter call.
         let supplied;
-        let (expression, callee) = if let Callee::Parameter { parameter, .. } = callee {
+        let placed_arguments;
+        let (reference, callee, arguments) = if let Callee::Parameter { parameter, .. } = callee {
             supplied = self.frame_value(*parameter).ok_or(Unread)?;
             let ExprKind::StaticCallable(target) = &supplied.kind else {
                 return Err(Unread);
@@ -1439,9 +1448,17 @@ impl<'a> Reader<'a> {
                 self.frame = caller;
                 return result;
             }
-            (supplied.as_ref(), target.as_ref())
+            placed_arguments = self
+                .value_calls
+                .ok_or(Unread)?
+                .callback_arguments(target, arguments);
+            (
+                supplied.as_ref(),
+                target.as_ref(),
+                placed_arguments.as_ref(),
+            )
         } else {
-            (expression, callee)
+            (expression, callee, arguments.as_slice())
         };
         let (module, declaration) = callee.declaration().ok_or(Unread)?;
         let id = (module, declaration);
@@ -1468,9 +1485,7 @@ impl<'a> Reader<'a> {
         // GEN-7: a generic function is run as its instance has it. Where the
         // call leaves an argument open, the declaration's own reading serves
         // but for what each instance selects.
-        let instance = self
-            .value_calls
-            .and_then(|calls| calls.instance(expression));
+        let instance = self.value_calls.and_then(|calls| calls.instance(reference));
         let none: &[Expectation] = &[];
         let stated = unit.expectations.get(declaration);
         let stated = stated.map_or(none, |stated| &stated.lines);

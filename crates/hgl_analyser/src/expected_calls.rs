@@ -27,6 +27,7 @@
 //! search ([`Line::Unsupported`]): it may be the first false one, and the code
 //! of a later one would then be the wrong one.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -40,6 +41,7 @@ use crate::hir::{
     Answer, Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value,
     needs_pack_inputs,
 };
+use crate::instance::InstanceReads;
 use crate::instance_set::{
     Instance, InstanceInputs, InstanceKey, InstanceState, bounded_instance_key,
     called_or_referenced, walk_body_calls, walk_nested_calls, whole_generics,
@@ -329,6 +331,30 @@ impl ValueCalls for Calls<'_> {
             .then(|| instance_of(self.0, call))
             .flatten()
             .map(|(_, instance)| instance)
+    }
+
+    fn callback_arguments<'a>(
+        &self,
+        target: &Callee,
+        arguments: &'a [Argument],
+    ) -> Cow<'a, [Argument]> {
+        // FN-18: reuse instance placement. Borrow the original arguments
+        // when no configuration can shift their slots.
+        if let Some((module, declaration)) = target.declaration()
+            && let Some(Detail::Callable(signature)) =
+                self.0.modules[module].details.get(declaration)
+            && signature
+                .parameters
+                .iter()
+                .any(|parameter| parameter.configuration)
+        {
+            let mut placed = arguments.to_vec();
+            self.0
+                .place_callback_slots(&mut target.clone(), &mut placed);
+            Cow::Owned(placed)
+        } else {
+            Cow::Borrowed(arguments)
+        }
     }
 
     fn omitted(&self, callee: &Callee, slot: usize, parameter: &Parameter) -> Option<Expr> {
@@ -938,7 +964,7 @@ impl<'a> Scan<'a> {
             }
             ExprKind::Call {
                 callee, arguments, ..
-            } => self.call(part, callee, arguments, bindings),
+            } => self.call(part, callee, arguments, bindings, 0),
             // TYPE-5: a field left out is given its default.
             ExprKind::Construct {
                 module,
@@ -988,13 +1014,15 @@ impl<'a> Scan<'a> {
     }
 
     /// `call`, a call of `callee`, or that function where what it is given
-    /// to calls it: `arguments` is then empty.
+    /// to calls it. In the latter case `fixed` counts the ordinary inputs
+    /// that the receiving template guarantees, with no expressions here.
     fn call(
         &mut self,
         call: &Expr,
         callee: &Callee,
         arguments: &[Argument],
         bindings: &'a [Given],
+        fixed: usize,
     ) {
         let program = self.program;
         if let Callee::Anonymous(function) = callee {
@@ -1009,7 +1037,8 @@ impl<'a> Scan<'a> {
                 {
                     // FN-17, UNIT-8: only omitted arguments use defaults.
                     // Forwarded callbacks still refer to the caller's slots.
-                    self.call(value, target, arguments, bindings);
+                    let placed = Calls(program).callback_arguments(target, arguments);
+                    self.call(value, target, &placed, bindings, fixed);
                 }
             } else {
                 self.unknown();
@@ -1074,21 +1103,42 @@ impl<'a> Scan<'a> {
                 && let Some(slot) = argument.parameter
                 && used.as_ref().is_none_or(|used| used.contains(&slot))
             {
-                self.call(&argument.value, given, &[], bindings);
+                // FN-17b: the helper supplies every fixed input of the
+                // template. Reflected inputs may still have defaults.
+                let inputs = unit.details.get(called.1).and_then(|detail| {
+                    let Detail::Callable(signature) = detail else {
+                        return None;
+                    };
+                    let Type::Function(template) = &signature.parameters.get(slot)?.ty else {
+                        return None;
+                    };
+                    Some(template.ordinary_parameters().count())
+                });
+                self.call(&argument.value, given, &[], bindings, inputs.unwrap_or(0));
             }
         }
-        self.omitted(called, callee, arguments);
+        self.omitted(called, callee, arguments, fixed);
     }
 
     /// The defaults that a call of `callee` leaves arguments to (UNIT-8).
-    fn omitted(&mut self, called: Declaration, callee: &Callee, arguments: &[Argument]) {
+    fn omitted(
+        &mut self,
+        called: Declaration,
+        callee: &Callee,
+        arguments: &[Argument],
+        mut fixed: usize,
+    ) {
         let unit = &self.program.modules[called.0];
         let Some(Detail::Callable(signature)) = unit.details.get(called.1) else {
             return;
         };
         for (slot, parameter) in signature.parameters.iter().enumerate() {
+            // FN-18: configuration never consumes a template input.
+            if !parameter.configuration && fixed > 0 {
+                fixed -= 1;
+                continue;
+            }
             let given = arguments.iter().any(|given| given.parameter == Some(slot));
-            // A function given takes its other arguments from its caller.
             let left = parameter.has_default || parameter.configuration;
             if !given
                 && left

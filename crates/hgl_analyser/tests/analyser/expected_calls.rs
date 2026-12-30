@@ -941,3 +941,48 @@ const fn closed() -> i64 => higher(fn(x: i64) -> bool => x < 0)
         ]
     );
 }
+
+/// FN-17, FN-18, FN-20: callback positions omit configuration. Only
+/// defaults the call actually uses can ask a provider (NATIVE-7, UNIT-8).
+#[test]
+fn configured_callbacks() {
+    let source = r#"native const fn native_val() -> i64
+const fn below{limit: i64 = 10}(x: i64 = 20) -> bool => x < limit
+const fn above{limit: i64 = 10}(x: i64 = 5) -> bool => x < limit
+const fn needs{limit: i64 = native_val()}(x: i64) -> bool => x < limit
+const fn skips{limit: i64 = 10}(x: i64 = native_val()) -> bool => false
+const fn checked(by: const fn(i64) -> bool, n: i64) -> i64
+    expect by(n) raises "order.lot"
+    expect n > 0 raises "order.price"
+=> n
+const fn calls() -> i64 =>
+    checked(below, 5) + checked(above, 20) + checked(needs, 0) + checked(skips, 0)
+const fn apply(by: const fn(i64) -> bool) -> bool => by(5)
+const fn relay(by: const fn(i64) -> bool) -> i64
+    expect apply(by) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn passed() -> i64 => relay(skips) + relay(needs)
+"#;
+    assert_eq!(
+        found(source),
+        [
+            "11 constraint/order.lot checked(above, 20)",
+            "11 constraint/order.price checked(needs, 0)",
+            "11 constraint/order.lot checked(skips, 0)",
+            "17 constraint/order.lot relay(skips)",
+            "17 constraint/order.price relay(needs)",
+        ]
+    );
+}
+
+/// COLL-1, TYPE-8, FN-20: len returns an i64 even through a callback.
+#[test]
+fn length_callback() {
+    let source = r#"const fn measured(by: const fn(str) -> i64, expected: any) -> i64
+    expect by("abc") == expected raises "order.lot"
+=> 1
+const fn calls() -> i64 => measured(len, 3) + measured(len, 3.0)
+"#;
+    assert_eq!(found(source), ["4 constraint/order.lot measured(len, 3.0)"]);
+}
