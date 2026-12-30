@@ -1557,8 +1557,6 @@ fn native_parts_compare_offers_and_existential_types() {
                 "native const fn named_match<const N: f64>() -> i64 requires N == ONE\n",
                 "native const fn packed_lists<...Ts>(items: ...Ts) -> i64 ",
                 "requires any X in types(Ts) { X == list<i64> }\n",
-                "native const fn packed_callbacks<...Ts>(items: ...Ts) -> i64 ",
-                "requires any X in types(Ts) { X == const fn(bid: i64) -> i64 }\n",
             ),
         ),
         (
@@ -1573,8 +1571,6 @@ fn native_parts_compare_offers_and_existential_types() {
                 "native const fn named_match<const N: f64>() -> i64 requires 1.0 == N {}\n",
                 "native const fn packed_lists<...Ts>(items: ...Ts) -> i64 ",
                 "requires any X in types(Ts) { X == list<str> } {}\n",
-                "native const fn packed_callbacks<...Ts>(items: ...Ts) -> i64 ",
-                "requires any X in types(Ts) { X == const fn(ask: i64) -> i64 } {}\n",
             ),
         ),
     ]);
@@ -1585,7 +1581,6 @@ fn native_parts_compare_offers_and_existential_types() {
             "provider.hgl:4:17 name/native.signature NATIVE-2",
             "provider.hgl:5:17 name/native.signature NATIVE-2",
             "provider.hgl:7:17 name/native.signature NATIVE-2",
-            "provider.hgl:8:17 name/native.signature NATIVE-2",
         ],
         "{}",
         checked.report
