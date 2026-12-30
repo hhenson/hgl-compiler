@@ -33,7 +33,7 @@ use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
 use super::expressions::ExpressionFit;
 use super::fit::{
-    accepts_float, collection_pattern, fitted_input_pattern, has_any_slot, is_integer_literal,
+    accepts_float, aggregate_pattern, fitted_input_pattern, has_any_slot, is_integer_literal,
     no_context, open, placed, whole,
 };
 use super::held::null_is_omission;
@@ -1041,7 +1041,7 @@ impl<'a> Typer<'a> {
             Some(Type::Parameter { .. })
         ) && let Some(shape) = self.symbolic_conversion_type(&pattern)
             && whole(&shape)
-            && collection_pattern(&shape)
+            && aggregate_pattern(&shape)
         {
             self.results.defer_type_fit();
             return shape;
@@ -1049,9 +1049,8 @@ impl<'a> Typer<'a> {
         pattern
     }
 
-    /// EXPR-9: a known public collection selects which reading of the
-    /// literal the candidate can take. GEN-8 fixes the element types only
-    /// where a written argument determines the collection.
+    /// EXPR-8, EXPR-9, ERR-2: a public type can guide a literal or tag.
+    /// GEN-8 fixes its entries only where a written argument determines them.
     fn type_written_collections(
         &mut self,
         public: &Signature,
@@ -1087,7 +1086,7 @@ impl<'a> Typer<'a> {
             }
             // ERR-2, GEN-8: a written type can complete the result
             // place of ok or err even when the payload is a variable.
-            let tagged = argument.explicit.is_none()
+            let tagged = !fixed
                 && !public_bindings.is_empty()
                 && argument.source().ungrouped().result_tag().is_some()
                 && matches!(
@@ -1100,7 +1099,7 @@ impl<'a> Typer<'a> {
             {
                 continue;
             }
-            let pattern = if keep && !tagged {
+            let pattern = if keep {
                 argument.by_place = false;
                 // GEN-5k, GEN-5l: the public place can take null without
                 // making a literal nullable. Only a nullable arm needs R4.
@@ -2810,7 +2809,7 @@ impl<'a> Typer<'a> {
                     // the operand without fitting its entries a second time
                     // against the rejected collection type in unselected.
                     if argument.retried
-                        && argument.explicit.as_ref().is_some_and(collection_pattern)
+                        && argument.explicit.as_ref().is_some_and(aggregate_pattern)
                     {
                         argument.explicit = None;
                         argument.symbolic_place = None;
@@ -3594,39 +3593,38 @@ fn written_bindings<'a>(
         .collect()
 }
 
-/// EXPR-9, GEN-8: a collection pattern ready to guide its literal entries.
+/// GEN-7e, GEN-8: a written type can still name the enclosing declaration.
+/// Only an unbound operator parameter leaves the aggregate open.
 fn known_collection(pattern: &Type, public: &Signature, fixed: bool) -> bool {
-    if !whole(pattern) {
+    if !whole(pattern) || !aggregate_pattern(pattern) {
         return false;
     }
-    if names_parameter(pattern) {
-        // GEN-7e, GEN-8: a written element type can still name the enclosing
-        // declaration. Only an unbound operator parameter leaves it open.
-        return fixed
-            && collection_pattern(pattern)
-            && !public
-                .generics
-                .iter()
-                .any(|generic| mentions(pattern, &[generic.at]));
+    if !names_parameter(pattern) {
+        return true;
     }
-    collection_pattern(pattern)
-        || matches!(
-            super::fit::not_null(Some(pattern)),
-            Some(Type::Tuple(_) | Type::Result { .. })
-        )
+    fixed
+        && !public
+            .generics
+            .iter()
+            .any(|generic| mentions(pattern, &[generic.at]))
 }
 
 /// GEN-8, EXPR-9: brackets can need a public reading even without a
-/// written generic. Braces name their kind, but their entries, like a
-/// tuple's (EXPR-5), can still need the types the call writes.
+/// written generic. A written type also guides brace and tuple entries
+/// (EXPR-5) and supplies both sides of a result tag (ERR-2).
 fn written_collection_literal(pattern: &Type, node: &SourceUse, fixed: bool) -> bool {
     contains_sequence(node.view())
         || fixed
             && (contains_braced_literal(node.view())
-                || matches!(super::fit::not_null(Some(pattern)), Some(Type::Tuple(_)))
-                    && super::operands::branch_has_tail(node, |tail| {
+                || match super::fit::not_null(Some(pattern)) {
+                    Some(Type::Tuple(_)) => super::operands::branch_has_tail(node, |tail| {
                         tail.view().aggregate() == Some(crate::body::terms::Aggregate::Product)
-                    }))
+                    }),
+                    Some(Type::Result { .. }) => {
+                        super::operands::branch_has_tail(node, |tail| tail.result_tag().is_some())
+                    }
+                    _ => false,
+                })
 }
 
 /// CTRL-10, GEN-8: the first read joins the arms before candidate selection.

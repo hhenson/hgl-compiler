@@ -95,6 +95,53 @@ test boxed_types {
     );
 }
 
+/// GEN-7e, GEN-8, EXPR-5, ERR-2: compare the actual literal inside the
+/// boxed argument, since substituting only the outer type can hide an i64.
+#[test]
+fn written_tuple_entries_and_result_payloads_match_direct_calls() {
+    for (pattern, literal) in [
+        ("tuple<i64, U>", "(1, 7)"),
+        ("tuple<i64, list<U>>", "(1, [7])"),
+        ("tuple<i64, dict<str, U>>", r#"(1, {"a": 7})"#),
+        ("result<U, str>", "ok(7)"),
+        ("result<bool, U>", "err(7)"),
+        ("result<dict<str, U>, str>", r#"ok({"a": 7})"#),
+        ("result<bool, dict<str, U>>", r#"err({"a": 7})"#),
+    ] {
+        let source = format!(
+            "operator store<U>(xs: ...{pattern}) -> any
+impl const fn store(xs: ...any) -> any => xs[0]
+const fn direct() -> any => store<f64>({literal})
+const fn boxed<T>() -> any requires T in {{f64, i64}} => store<T>({literal})
+const fn real() -> any => boxed<f64>()
+const fn integer() -> any => boxed<i64>()"
+        );
+        let checked = module(&source);
+        assert!(!checked.rejected, "{source}\n{}", checked.report);
+        let real = instance_called_by(&checked, body(&checked, "real"));
+        let integer = instance_called_by(&checked, body(&checked, "integer"));
+        for (read, ty) in [
+            (body(&checked, "direct"), "f64"),
+            (&real, "f64"),
+            (&integer, "i64"),
+        ] {
+            let input = operand(read);
+            assert_eq!(input.ty.to_string(), pattern.replace('U', ty), "{source}");
+            let entry = match &input.kind {
+                ExprKind::Tuple(entries) => &entries[1],
+                ExprKind::Tagged { payload, .. } => payload.as_ref(),
+                _ => panic!("expected a tuple or result in {source}"),
+            };
+            let number = match &entry.kind {
+                ExprKind::Pairs(entries) => &entries[0].1,
+                ExprKind::Sequence(entries) => &entries[0],
+                _ => entry,
+            };
+            assert_eq!(number.ty.to_string(), ty, "{source}");
+        }
+    }
+}
+
 /// GEN-7d, GEN-7e, GEN-8, EXPR-5: the written argument names the
 /// entire list. Its bound supplies the element type before boxing.
 #[test]

@@ -3423,16 +3423,16 @@ impl<'a> Typer<'a> {
             .cloned()
             .map(|mut given| {
                 // GEN-7e, GEN-8: an inferred brace schema still lets the
-                // candidate type the literal. A written symbolic collection
+                // candidate type the literal. A written symbolic aggregate
                 // needs its entries read in the projected type even when
                 // the candidate takes any (EXPR-5).
-                let mut fixed_collection = false;
+                let mut fixed_aggregate = false;
                 if let Some(schema) = &given.explicit {
                     let projected = in_place(schema);
-                    if super::fit::collection_pattern(&projected) {
+                    if super::fit::aggregate_pattern(&projected) {
                         if names_parameter(schema) && !given.by_place {
                             given.by_place = super::fit::has_any_slot(&projected);
-                            fixed_collection = !given.by_place;
+                            fixed_aggregate = !given.by_place;
                         }
                     } else {
                         given.by_place = false;
@@ -3472,7 +3472,7 @@ impl<'a> Typer<'a> {
                 // projected type. Rereading its name loses that projection.
                 let formal = matches!(&given.value.kind, ExprKind::StaticCallable(target)
                     if matches!(target.as_ref(), Callee::Parameter { .. }));
-                given.retried &= given.by_function && !formal || fixed_collection;
+                given.retried &= given.by_function && !formal || fixed_aggregate;
                 if let Some(callback) = &mut given.dependent_callback {
                     if let Type::Function(template) =
                         in_place(&Type::Function(Box::new(callback.template.clone())))
