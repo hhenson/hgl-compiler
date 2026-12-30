@@ -217,14 +217,14 @@ struct ChosenLeaf {
     using Field = hgraph::TsVar<"Field">;
     static constexpr auto name = "hgl.chosen_leaf";
 
-    static void start(hgraph::State<hgraph::Int> previous) { previous.set(-1); }
+    static void start(hgraph::State<hgraph::Int> previous) { previous.set(hgraph::Int{-1}); }
 
     static void eval(hgraph::In<"choose", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> choose,
                      hgraph::In<"fields", hgraph::TSL<Field, 2>, hgraph::InputValidity::Unchecked> fields,
                      hgraph::In<"keys", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
                      hgraph::Scalar<"missing", hgraph::Int> missing, hgraph::State<hgraph::Int> previous,
                      hgraph::Out<hgraph::TSL<Field, 1>> out) {
-        const i64 at = choose.valid() && choose.value() ? 1 : 0;
+        const hgraph::Int at = choose.valid() && choose.value() ? 1 : 0;
         const auto target = out.base().indexed_child_at(0);
         if (missing.value() == at) {
             clear_child(target);

@@ -381,6 +381,18 @@ void detail::clear_vacant_sizes(const hgraph::TSOutputView& part) {
         }
     } else if (part.schema()->is_unbounded_tsl() && !part.valid() && part.data_view().indexed_child_count() != 0) {
         withdraw(part);
+        // IDX-7: invalidating an already invalid row can leave its storage
+        // untouched. Its end moved even though it lost no value. Wake the
+        // row's readers without publishing a value on its parent.
+        if (part.data_view().indexed_child_count() != 0) {
+            clear_silent_sizes(part);
+        }
+        const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
+        if (owner.bound() && !owner.forwarding()) {
+            const auto& data = owner.data_view();
+            const auto& ops = data.ops();
+            ops.mutable_tracking_impl(ops.context, data.mutable_data())->observers.notify(part.evaluation_time());
+        }
     }
 }
 

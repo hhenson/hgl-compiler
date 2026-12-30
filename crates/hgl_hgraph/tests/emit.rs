@@ -2274,6 +2274,49 @@ fn a_live_index_selects_a_lists_child() {
     assert_eq!(emitted.blocked("observed"), None);
 }
 
+/// TIME-9a.3, IDX-7: the generated guard input and its runtime writer
+/// agree on Int. The concrete field switch lives in the runtime, so pin
+/// its startup write here too. State::set deduces the literal's type.
+#[test]
+fn chosen_leaf_and_structure_guard_scalar_types() {
+    let unit = module(
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+fn size(key: str, first: Round, second: Round) -> i64 {
+    var book: dict<str, Shape> = {"x": first}
+    book[key] = second
+    return len(book)
+}
+"#,
+    );
+    assert!(unit.contains("::hglrt::structure_held_back_port("));
+    assert!(unit.contains("::hgraph::In<\"held_back_0\", ::hgraph::TS<::hgraph::Int>,"));
+    let given = include_str!("../../../runtime/hgraph/include/hglrt/given.h");
+    in_order(
+        given,
+        &[
+            "using StructureState = hgraph::TS<hgraph::Int>;",
+            "publish_guard(hgraph::Out<StructureState>& out, hgraph::Int state,",
+            "out.set(state);",
+        ],
+    );
+    let made = include_str!("../../../runtime/hgraph/src/made.cpp");
+    in_order(
+        made,
+        &[
+            "struct ChosenLeaf {",
+            "static void start(hgraph::State<hgraph::Int> previous) { previous.set(hgraph::Int{-1}); }",
+            "hgraph::TSL<Field, 2>",
+            "hgraph::State<hgraph::Int> previous,",
+            "hgraph::Out<hgraph::TSL<Field, 1>> out",
+            "const hgraph::Int at =",
+            "write_child(target, fields.base().indexed_child_at(",
+            "previous.set(at);",
+        ],
+    );
+}
+
 /// EXPR-15: "`point.x = price` rebinds `point` to a new connection". A
 /// field or a tuple position of a `var` connection, at any depth, is a new
 /// structural port that the `var` is given; the `let` taken before keeps
