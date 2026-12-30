@@ -88,9 +88,9 @@ enum LambdaKind {
 /// generic body. Requirement matching still uses that source place.
 #[derive(Clone, Copy)]
 pub(super) struct ReplayedCall<'a> {
-    arguments: &'a [hir::Argument],
-    contextual: &'a [bool],
-    source_expected: Option<&'a Type>,
+    pub(super) arguments: &'a [hir::Argument],
+    pub(super) contextual: &'a [bool],
+    pub(super) source_expected: Option<&'a Type>,
 }
 
 /// Whether a named operator can select its candidate with the current inputs.
@@ -1837,7 +1837,12 @@ impl<'a> Typer<'a> {
     /// is not settled. That dependency must settle before the call can
     /// choose a place for the literal. An empty list or null itself can
     /// still need the candidate's type.
-    fn contextual_operator_argument_pending(&self, argument: &Expr, replaying: bool) -> bool {
+    /// Whether a contextual argument still needs its type to settle.
+    pub(super) fn contextual_operator_argument_pending(
+        &self,
+        argument: &Expr,
+        replaying: bool,
+    ) -> bool {
         let mut pending = false;
         argument.walk(&mut |value| {
             if pending {
@@ -1858,108 +1863,6 @@ impl<'a> Typer<'a> {
             pending = dependency || (replaying && contextual_type_is_pending(self, value));
         });
         pending
-    }
-
-    /// GEN-5 and GEN-7: reapply named selection to the original written
-    /// call with the types and categories of its settled arguments.
-    pub(super) fn settle_operator(&mut self, call: &Expr) -> Option<(ExprKind, Type)> {
-        let ExprKind::Call {
-            callee: Callee::DeferredOperator(deferred),
-            arguments,
-            form,
-            ..
-        } = &call.kind
-        else {
-            return None;
-        };
-        let ready = arguments
-            .iter()
-            .zip(&deferred.contextual)
-            .all(|(argument, contextual)| {
-                if *contextual {
-                    !self.contextual_operator_argument_pending(&argument.value, true)
-                } else {
-                    whole(&argument.value.ty)
-                        && self.category(&argument.value) != ValueCategory::Unsettled
-                }
-            });
-        if !ready {
-            return None;
-        }
-        if *form != Form::Named {
-            let node = self.retained_operand(Read::Logic, deferred.list)?.retain();
-            return self.settle_logic(*form, deferred.identity, &node, arguments);
-        }
-        // EXPR-2: a deferred named call records the list, even for ().
-        let application = self
-            .retained_operand(Read::Operator, deferred.list)?
-            .retain();
-        // GEN-7, GEN-14: an undecided run that has no constructor arm has no
-        // separate unqualified name for replay.
-        let list = application.construction();
-        if !deferred.captured
-            && matches!(list.term(), crate::body::Term::Select { .. })
-            && !list.qualified()
-        {
-            return None;
-        }
-        let callable = if deferred.captured {
-            Some(super::operands::arguments_of(&list).into_iter().next()?.1)
-        } else {
-            None
-        };
-        let named = callable
-            .clone()
-            .or_else(|| list.callee())
-            .unwrap_or_else(|| list.clone());
-        let name = named.name()?;
-        let map: Vec<_> = self
-            .env
-            .instance()
-            .iter()
-            .map(|(at, argument)| (*at, argument))
-            .collect();
-        let expected = deferred
-            .expected
-            .as_ref()
-            .map(|ty| substitute_within(ty, &map));
-        let written = deferred.generics.as_ref().map(|given| CallArguments {
-            at: given.at,
-            arguments: given
-                .arguments
-                .iter()
-                .map(|(at, argument)| (*at, crate::instance::placed(argument, &map)))
-                .collect(),
-            declined: given.declined.clone(),
-        });
-        // IDX-1, IDX-6, GEN-19b/d/e: the settled owner can make
-        // this call a member or index read before candidate selection.
-        if callable.is_none()
-            && let Some(read) =
-                self.settled_projection(deferred, list.view(), &name, written.as_ref(), arguments)
-        {
-            return Some(read);
-        }
-        self.index_instance_locals();
-        let captured = callable.as_ref().map(|node| node.site());
-        let lifted = deferred.lifted.then(|| list.at());
-        let selected = self.with_position(Modes::CALLABLE, captured, |typer| {
-            typer.with_position(Modes::LIFTED_CALL, lifted, |typer| {
-                typer.call_operator_with(
-                    &name,
-                    &list,
-                    deferred.identity,
-                    expected.as_ref(),
-                    written.as_ref(),
-                    OperatorRead::Replay(ReplayedCall {
-                        arguments,
-                        contextual: &deferred.contextual,
-                        source_expected: deferred.expected.as_ref(),
-                    }),
-                )
-            })
-        });
-        Some(selected)
     }
 
     /// Read the arguments in source order. The public reading of a

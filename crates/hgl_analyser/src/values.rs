@@ -36,7 +36,6 @@ use crate::values::reports::EqualityRecords;
 use crate::values::tables::InstanceSiteReads;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
@@ -71,7 +70,7 @@ pub(crate) use requirements::{
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
 mod anonymous;
-pub(crate) use anonymous::remap_locals;
+pub(crate) use anonymous::{remap_locals, used_function_parameters};
 // The modules' declarations as each application sees them (UNIT-14).
 mod application_views;
 pub(crate) use application_views::declared_in_view;
@@ -1858,47 +1857,6 @@ impl<'a> Typer<'a> {
         let mut typer = Self::bare(program, module, declaration, signature, tables, diagnostics);
         typer.prepare_body();
         typer
-    }
-
-    /// Reads a body after the lexical parameter and application checks.
-    fn read(
-        env: Env<'a>,
-        selecting: &'a RefCell<Vec<Selecting>>,
-        diagnostics: &'a mut Diagnostics,
-    ) -> Typer<'a> {
-        let mut typer = Self::from_env(
-            Env {
-                body: BodyKind::Ordinary,
-                inputs: InstanceInputs::default(),
-                ..env.clone()
-            },
-            selecting,
-            diagnostics,
-        );
-        typer.prepare_body();
-        // Header checks use the lexical types. The body gets its fixed inputs afterwards.
-        typer.env = Rc::new(env);
-        typer
-    }
-
-    fn prepare_body(&mut self) {
-        for parameter in &self.env.signature.parameters {
-            // What a pack holds is for the pass that reads calls.
-            let ty = match parameter.pack {
-                Some(_) => Type::Unknown,
-                None => parameter.ty.without_declared_key(),
-            };
-            // FN-15: "In the function the parameter is a `var`, whose
-            // first value is the place's".
-            let kind = if parameter.var {
-                LocalKind::Var
-            } else {
-                LocalKind::Parameter
-            };
-            self.declare(&parameter.name, parameter.at, kind, ty, true);
-        }
-        self.bind_required();
-        self.applications();
     }
 
     /// Records resolved non-generic body written types so `Module::written`
