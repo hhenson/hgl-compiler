@@ -1,0 +1,66 @@
+module demo.window_arguments
+
+# eval-run: compiler, 5 tests: list bindings in helpers called with a window (#4397)
+# TYPE-11, FN-12, EXPR-17: a lifted value call visits the samples oldest first
+# and publishes an owning result on each tick.
+const fn squares(xs: list<i64>) -> list<i64> => [for x in xs: x * x]
+fn squared(w: rolling_window<i64, 2, 1>) -> list<i64> => squares(w)
+
+test list_comprehension {
+    assert eval squared([2, 3, 4]) == [[4], [4, 9], [9, 16]]
+}
+
+# EXPR-3, CTRL-12, EXPR-7: an alias supports iteration, length and indexing.
+const fn indexed_sum(xs: list<i64>) -> i64 {
+    let ys = xs
+    var total = 0
+    for i in 0..<len(ys) { total += (i + 1) * ys[i] }
+    return total
+}
+fn indexed(w: rolling_window<i64, 2, 1>) -> i64 => indexed_sum(w)
+
+test alias_and_indexed_loop {
+    assert eval indexed([2, 3, 4]) == [2, 8, 11]
+}
+
+# FN-14, FN-17, EXPR-17: nested comprehensions and a callback both read xs.
+const fn invoke(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+const fn nested(xs: list<i64>) -> list<i64> =>
+    [for x in xs: indexed_sum([for y in xs: invoke(fn(n) => n + xs[0], x * y)])]
+fn nested_reads(w: rolling_window<i64, 2, 1>) -> list<i64> => nested(w)
+
+test nesting_and_capture {
+    assert eval nested_reads([2, 3, 4]) == [[6], [22, 30], [42, 53]]
+}
+
+# CTRL-6, CTRL-10, FN-8: selected branches give ordinary lists and a call
+# takes a list through a named option.
+const fn option{xs: list<i64> = []}(offset: i64) -> i64 => offset + xs[0]
+const fn selected(xs: list<i64>) -> list<i64> {
+    switch len(xs) {
+        case 1:
+            return xs
+        default:
+            return if xs[0] == 2 { xs } else { [option{xs: xs}(10)] }
+    }
+}
+fn branch_values(w: rolling_window<i64, 2, 1>) -> list<i64> => selected(w)
+
+test branches_and_option {
+    assert eval branch_values([2, 3, 4]) == [[2], [2, 3], [13]]
+}
+
+# EXPR-17, CTRL-12: the list comprehension also accepts set members and
+# dictionary entries. Their entries read the window argument by index.
+const fn collection_entries(xs: list<i64>) -> list<i64> {
+    let members: set<i64> = {2,}
+    let entries: dict<i64, i64> = {3: 4}
+    let from_set = [for factor in members: factor * xs[0]]
+    let from_dict = [for key, value in entries: key * xs[0] + value]
+    return [from_set[0], from_dict[0], len(xs)]
+}
+fn collections(w: rolling_window<i64, 2, 1>) -> list<i64> => collection_entries(w)
+
+test set_and_dictionary_iterables {
+    assert eval collections([2, 3, 4]) == [[4, 10, 1], [4, 10, 2], [6, 13, 2]]
+}

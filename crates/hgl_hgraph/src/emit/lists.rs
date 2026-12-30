@@ -167,11 +167,11 @@ impl Emitter<'_> {
     ) -> String {
         let names: Vec<_> = bindings.iter().map(|&local| scope.local(local)).collect();
         let source = self.expression(scope, sequence);
-        // CTRL-12: a dictionary that is a place is visited where it
-        // is, as `for` visits it, not in a copy: copying a dictionary
-        // can change its order of traversal on some libraries. A
-        // snapshot is held only where a name could change it.
-        let in_place = matches!(sequence.ty, Type::Dict { .. })
+        // CTRL-12, EXPR-17: visit a stable list or dictionary in place.
+        // A list may be a borrowed window read, and a dictionary copy
+        // can change traversal order. Keep a snapshot if an entry can
+        // modify the source.
+        let in_place = matches!(sequence.ty, Type::List { .. } | Type::Dict { .. })
             && !bindings.iter().any(|&local| scope.copies.copied(local))
             && self.refers(sequence);
         let source_value = if in_place {
