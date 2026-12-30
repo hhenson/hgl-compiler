@@ -19,8 +19,8 @@
 //! | A native type of a module's (NATIVE-6) | Its provider's own, `::hgl_native::demo_hgl::wires_hgl::n_::Wire_hgl` (`natives`) |
 //! | A struct, a set, a dictionary, a delta | `composites`' |
 //!
-//! Every other type is not written yet: a window, a trace and anything
-//! temporal.
+//! Test-local optional recordings are written by [`Emitter::written_type`].
+//! Other temporal types have no ordinary value type here.
 
 use hgl_analyser::{ConstantValue, DeclarationKind, Detail, Program, Scalar, Type};
 use hgl_diagnostics::Location;
@@ -268,6 +268,15 @@ impl Emitter<'_> {
     /// The C++ type of `ty`, or, for one not written yet, the reason
     /// reported at `at` and `None`.
     pub(super) fn written_type(&mut self, ty: &Type, at: Location) -> Option<String> {
+        // CTRL-10, TST-16: a missing arm can leave a test-local recording
+        // absent. Keep the recording until the value call reads it.
+        if let Type::Nullable(inner) = ty
+            && let Some(result) = inner.trace_payload()
+        {
+            let (_, types) = self.trace_types(&result, at)?;
+            let recording = names::testing("Recording");
+            return Some(format!("::std::optional<{recording}<{types}>>"));
+        }
         if self.refuses_native(ty, at) {
             return None;
         }

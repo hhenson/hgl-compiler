@@ -844,6 +844,15 @@ impl Emitter<'_> {
         ty: &Type,
         at: Location,
     ) -> String {
+        // ERR-12, TST-16: the optional supplies the recording's exact
+        // type. A recording has no ordinary HGL type to name here.
+        if matches!(ty, Type::Trace { .. }) {
+            let place = self.source_location(at);
+            return format!(
+                "::{}::require_non_null({value}, {place})",
+                runtime::NAMESPACE
+            );
+        }
         let Some(ty) = self.written_type(ty, at) else {
             return "0".to_string();
         };

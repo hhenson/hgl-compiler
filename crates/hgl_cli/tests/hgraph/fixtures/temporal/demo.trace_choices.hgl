@@ -1,6 +1,6 @@
 module demo.trace_choices
 
-# eval-run: compiler, 3 tests: Check that the analyser inserts publication reads before boxing conditional arms as any.
+# eval-run: compiler, 5 tests: Check publication reads before boxing and checked reads of optional recordings.
 # TST-16, CTRL-10, TYPE-8: the selected recording is a publication list
 # before the value function receives it as any.
 fn pass(x: i64) -> i64 => x
@@ -9,6 +9,23 @@ const fn matches_first(x: any) -> bool => x == [(@1970-01-01T00:00:00.000001Z, 1
 test plain {
     let seen = eval pass([1])
     assert matches_first(seen)
+}
+
+# CTRL-10, ERR-12, TST-16: preserve the checked read of the missing arm.
+test checked_block {
+    let seen = eval pass([1])
+    assert matches_first({ if true { seen } })
+    assert matches_first(if false { 0 } else { if true { seen } })
+    assert raises("value.null") { matches_first({ if false { seen } }) }
+}
+
+# CTRL-10, TST-16: the inferred binding still holds an optional recording.
+test optional_binding {
+    let seen = eval pass([1])
+    let saved = if true { seen }
+    let absent = if false { seen }
+    assert matches_first(saved)
+    assert raises("value.null") { matches_first(absent) }
 }
 
 test conditional {

@@ -1825,6 +1825,79 @@ struct Holder { value: any }
     );
 }
 
+/// TST-3, CTRL-10, ERR-12: neither the optional trace nor a checked
+/// read of a conditional box can be stored as ordinary data.
+#[test]
+fn omitted_else_does_not_hide_a_trace_escape() {
+    let checked = common::module(
+        r#"fn pass(x: i64) -> i64 => x
+test stored {
+    let seen = eval pass([1])
+    let boxed: any = { if true { seen } }
+    let nested: any = if false { 1 } else { if true { seen } }
+    let maybe: any? = if true { seen }
+    let xs = [if true { seen }]
+    let saved = if true { seen }
+    let held: any = saved
+    let items: list<any> = [{ if true { seen } }]
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:22 type/trace.escape TST-3",
+            "m.hgl:6:23 type/trace.escape TST-3",
+            "m.hgl:7:23 type/trace.escape TST-3",
+            "m.hgl:8:15 type/trace.escape TST-3",
+            "m.hgl:10:21 type/trace.escape TST-3",
+            "m.hgl:11:29 type/trace.escape TST-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TST-16, ERR-12: a checked box contains the publication read in its
+/// selected arm. An optional recording itself must be read first.
+#[test]
+fn a_missing_trace_arm_keeps_its_checked_read() {
+    let checked = common::module(
+        r#"fn pass(x: i64) -> i64 => x
+const fn accept(x: any) -> bool => true
+test selected {
+    let seen = eval pass([1])
+    let saved = if true { seen }
+    let direct = accept({ if true { seen } })
+    let nested = accept(if false { 1 } else { if true { seen } })
+    let bound = accept(saved)
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let module = checked.program.module("m").unwrap();
+    let body = module.test_bodies[0].as_ref().unwrap();
+    let reads = |index: usize| {
+        let Stmt::Declare {
+            value: Some(value), ..
+        } = &body.statements[index]
+        else {
+            panic!("expected a call binding");
+        };
+        let mut order = Vec::new();
+        value.walk(&mut |expr| match expr.kind {
+            ExprKind::NullRead { .. } => order.push("checked"),
+            ExprKind::Publications(_) => order.push("listed"),
+            _ => {}
+        });
+        order
+    };
+    // The walk visits the outer operation first.
+    assert_eq!(reads(2), ["checked", "listed"]);
+    assert_eq!(reads(3), ["checked", "listed"]);
+    assert_eq!(reads(4), ["listed", "checked"]);
+}
+
 /// TST-16, CTRL-10: convert both trace arms before boxing. An earlier
 /// trace binding in a block does not make its ordinary result a trace.
 #[test]

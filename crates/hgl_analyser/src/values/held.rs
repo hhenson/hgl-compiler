@@ -5,7 +5,7 @@
 
 use crate::declared::names_parameter;
 use crate::hir;
-use crate::hir::{ExprKind, ValueCategory};
+use crate::hir::ExprKind;
 use crate::key_types::UnstableFloats;
 use crate::layout_queries::LayoutChecks;
 use crate::types::{
@@ -646,18 +646,31 @@ fn has_outside_a_delta(program: &Program, asked: (Id, usize)) -> bool {
 /// TST-3, CTRL-10: an `any` join can hide the trace returned by a
 /// branch. Only result paths matter, never guards or earlier statements.
 pub(super) fn boxed_trace(value: &hir::Expr) -> bool {
-    matches!(
+    if !matches!(
         super::fit::not_null(Some(&value.ty)),
         Some(Type::Scalar(Scalar::Any))
-    ) && value
-        .kind
-        .branch_values()
-        .is_some_and(|arms| arms.into_iter().any(trace_result))
+    ) {
+        return false;
+    }
+    match &value.kind {
+        // ERR-12, TYPE-8: a block can read an any? or box a whole
+        // nullable before its enclosing place sees the block's tail.
+        ExprKind::NullRead { value: inner, .. } | ExprKind::Widen(inner) => trace_result(inner),
+        _ => value
+            .kind
+            .branch_values()
+            .is_some_and(|arms| arms.into_iter().any(trace_result)),
+    }
 }
 
-/// TST-3: a trace used directly or selected into an ordinary box.
+/// CTRL-10: an inferred conditional with no else can hold a nullable trace.
+fn trace_type(ty: &Type) -> bool {
+    matches!(super::fit::not_null(Some(ty)), Some(Type::Trace { .. }))
+}
+
+/// TST-3: a trace used directly, optionally or selected into an ordinary box.
 pub(super) fn trace_result(value: &hir::Expr) -> bool {
-    matches!(value.ty, Type::Trace { .. }) || boxed_trace(value)
+    trace_type(&value.ty) || boxed_trace(value)
 }
 
 /// True when the value is a trace or holds one at any depth.
@@ -679,6 +692,23 @@ pub(super) fn publications(mut value: hir::Expr) -> hir::Expr {
         list_branch_traces(&mut value);
         return value;
     }
+    // TST-3, ERR-12: a recording exists only in a test. Read an
+    // inferred optional recording before asking for its publications.
+    if let Type::Nullable(payload) = &value.ty
+        && matches!(**payload, Type::Trace { .. })
+    {
+        let ty = (**payload).clone();
+        let at = value.at;
+        value = hir::Expr::unsettled(
+            ExprKind::NullRead {
+                value: Box::new(value),
+                raise: hir::Raise::Test,
+                code: hir::NULL_READ_CODE,
+            },
+            ty,
+            at,
+        );
+    }
     let Type::Trace { cell, .. } = &value.ty else {
         return value;
     };
@@ -690,13 +720,7 @@ pub(super) fn publications(mut value: hir::Expr) -> hir::Expr {
         size: None,
     };
     let at = value.at;
-    hir::Expr {
-        kind: ExprKind::Publications(Box::new(value)),
-        ty,
-        at,
-        category: ValueCategory::Unsettled,
-        widened: false,
-    }
+    hir::Expr::unsettled(ExprKind::Publications(Box::new(value)), ty, at)
 }
 
 /// TST-16: keep each block and its statements in the selected arm.
@@ -706,19 +730,29 @@ fn list_branch_traces(value: &mut hir::Expr) {
             value: Some(tail), ..
         } => {
             list_branch_traces(tail);
-            if matches!(value.ty, Type::Trace { .. }) {
+            if trace_type(&value.ty) {
                 value.ty = tail.ty.clone();
             }
         }
+        // ERR-12: keep the checked read and its failure site around the
+        // optional box. Only the selected arm supplies publications.
+        ExprKind::NullRead { value: inner, .. } if !trace_type(&value.ty) => {
+            list_branch_traces(inner);
+        }
+        // TYPE-8: the whole nullable recording cannot itself be boxed.
+        ExprKind::Widen(inner) if trace_type(&inner.ty) => {
+            let empty = hir::Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
+            *value = publications(std::mem::replace(inner.as_mut(), empty));
+        }
         ExprKind::If {
             then, otherwise, ..
-        } if !matches!(value.ty, Type::Trace { .. }) => {
+        } if !trace_type(&value.ty) => {
             list_branch_traces(then);
             if let Some(other) = otherwise {
                 list_branch_traces(other);
             }
         }
-        _ if matches!(value.ty, Type::Trace { .. }) => {
+        _ if trace_type(&value.ty) => {
             let empty = hir::Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
             *value = publications(std::mem::replace(value, empty));
         }

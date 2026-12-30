@@ -192,6 +192,28 @@ fn conditional_trace_is_refused_once_at_the_origin() {
     );
 }
 
+/// CTRL-10, TST-16, ERR-12: a missing arm leaves a nullable recording.
+/// Its checked read must happen before the call extracts publications.
+#[test]
+fn an_optional_recording_is_read_before_listing_publications() {
+    let cpp = written(
+        "const fn accept(x: any) -> bool => true
+test optional_binding {
+    let seen = eval pass([1])
+    let saved = if true { seen }
+    assert accept(saved)
+}",
+    );
+    assert!(
+        cpp.contains("::std::optional<::hglrt::testing::Recording<"),
+        "{cpp}"
+    );
+    assert!(
+        cpp.contains("::testing::publications(::hglrt::require_non_null(saved_hgl,"),
+        "{cpp}"
+    );
+}
+
 /// CTRL-10, TST-4, TST-16: a block with just a tail preserves the
 /// trace binding and the harness's first-mismatch report.
 #[test]

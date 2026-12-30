@@ -53,7 +53,7 @@ analyser: partial
 - An eval of a target with a result is a trace of the result's type, bound with `let` and compared; a trace stored in a field, collection (including comprehension entries), tuple or `any`, or given to a temporal function, reports `trace.escape`; a `const fn`, including a selected value candidate, takes the list of publications (TST-16)
 - A `var` declared with an `eval` or `run` trace reports `trace.variable` at its name.
 - An `assert` outside a test's own statements is `assert.position`, the code proposed, at the word: in a function, a helper or an anonymous function of a test among them, in a declaration's expression, in an `instantiate` item, and in an application. What it holds is not read. A block in an option of a test's `bind` is among the test's own statements, and an `assert` there is typed as any is (SVC-11 item 2)
-- Assigning a trace to an existing variable or place reports `trace.escape`. Storage checks follow block tails and conditional arms through an explicit or inferred `any` (CTRL-10, TYPE-8).
+- Assigning a trace to an existing variable or place reports `trace.escape`. Storage checks follow block tails and conditional arms through an explicit or inferred `any`, including optional traces and checked reads after an omitted `else` (CTRL-10, TYPE-8, ERR-12).
 
 hgl-rust: partial
 
@@ -301,13 +301,14 @@ hgraph: done
 analyser: done
 
 - A trace given to a `const fn`, an eval or a `let` bound to one, is a `list<tuple<datetime, delta<T>>>` there: it is held to the parameter's type and says what a generic parameter is; an `atomic<W?>` trace holds `delta<atomic<W?>>` and a window's holds its arrivals (`delta<atomic<V>>` for nullable V)
-- When an argument selects a trace through blocks or conditionals of type `any`, the selected trace becomes its publication list before boxing (CTRL-10, TYPE-8).
+- When an argument selects a trace through blocks or conditionals of type `any`, the selected trace becomes its publication list before boxing (CTRL-10, TYPE-8). A checked read still fails on a missing arm (ERR-12).
 - A sequence written as a `const fn`'s argument is the list it is written as
 - A trace nested in a value such as `[seen]` reports `trace.escape` at the entry (TST-3).
 
 hgraph: partial
 
 - Exposes a recorded trace to a value helper as a list of timestamp and delta pairs.
+  An inferred optional recording is checked for presence before extracting its publications (CTRL-10, ERR-12).
   A dictionary of windows passes the arrival for each updated key and an empty
   dictionary delta when a child only expires (TYPE-11, TYPE-16, CEVAL-4).
   A list, a fixed list and a tuple of windows pass each position's arrival
