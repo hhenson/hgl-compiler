@@ -1126,7 +1126,14 @@ mod tests {
         std::os::unix::fs::symlink("../..", root.join("up")).unwrap();
         let workspace = project.path().join("workspace");
         fs::create_dir_all(workspace.join("modules")).unwrap();
-        let build = Workspace::open(Some(&workspace), &[], project.path(), false).unwrap();
+        let build = Workspace::open(
+            Some(&workspace),
+            &[],
+            project.path(),
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         let wrapper = workspace.join(CORE_WRAPPER);
         fs::write(&wrapper, "// edited wrapper\n").unwrap();
         let scan = || Files::read(BTreeSet::from([root.clone()])).unwrap();
@@ -1413,7 +1420,14 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         std::os::unix::fs::symlink("../..", root.join("up")).unwrap();
         let out = project.path().join("build");
-        let mut workspace = Workspace::open(Some(&out), &[], project.path(), false).unwrap();
+        let mut workspace = Workspace::open(
+            Some(&out),
+            &[],
+            project.path(),
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         let files = Files::read(BTreeSet::from([root])).unwrap();
         workspace.inputs.extend(files.input_paths()).unwrap();
 

@@ -792,6 +792,7 @@ pub(super) fn key(
     toolchain: &str,
     cache: &Path,
     debug: bool,
+    optimisation: hgl_driver::target::Optimisation,
     replacements: &Replacements<'_>,
 ) -> Result<String, String> {
     let mut hash = blake3::Hasher::new();
@@ -806,6 +807,7 @@ pub(super) fn key(
     add(toolchain.as_bytes());
     add(cache.as_os_str().as_encoded_bytes());
     add(&[u8::from(debug)]);
+    add(optimisation.name().as_bytes());
     add(&(limits.nesting_limit as u64).to_le_bytes());
     add(&(limits.tree_depth_limit as u64).to_le_bytes());
     // A build made without a check says nothing of what the check denies, so
@@ -904,7 +906,14 @@ mod tests {
             std::os::unix::fs::symlink("../../build", providers.join("up")).unwrap();
             move || Files::read(BTreeSet::from([providers.clone()])).unwrap()
         };
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         let output = hgl_hgraph::Output {
             files: vec![],
             units: vec![],
@@ -997,10 +1006,16 @@ mod tests {
                 source.as_path()
             };
             let roots = [SourcePath::given(path.to_owned())];
-            let workspace = Workspace::open(Some(root), &roots, root, false)
-                .unwrap()
-                .protect(&[input])
-                .unwrap();
+            let workspace = Workspace::open(
+                Some(root),
+                &roots,
+                root,
+                false,
+                hgl_driver::target::Optimisation::None,
+            )
+            .unwrap()
+            .protect(&[input])
+            .unwrap();
             let build = PreviousBuild::read(&workspace).unwrap();
             let protected = root.join(name);
             let expected = fs::read(&protected).unwrap();

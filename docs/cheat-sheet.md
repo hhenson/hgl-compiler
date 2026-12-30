@@ -3,6 +3,12 @@
 For somebody who has forgotten the spelling. The code is in [tested sources](cheat-sheet/).
 **Not yet** is what the present release refuses, with its issue. **In hgraph** is the name there, in Python unless it says C++; "none" where it has no such form.
 
+## Native commands
+
+| Write | Get |
+| --- | --- |
+| `hgl run --optimise full` | Build and run at the highest optimisation level. See the [checked payments desk example](../examples/payments-desk/README.md). |
+
 ## Which spelling
 
 | Spelling | What it is | Why |

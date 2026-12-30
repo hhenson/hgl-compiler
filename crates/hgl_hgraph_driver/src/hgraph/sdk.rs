@@ -44,6 +44,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use hgl_driver::target::Optimisation;
 use serde_json::Value;
 use walkdir::WalkDir;
 
@@ -261,7 +262,17 @@ fn cmake_ninja(ninja: &Path, _: &Path) -> Result<PathBuf, String> {
 
 /// A version of what is made for a toolchain: raised when what this
 /// driver makes changes, so that what an older `hgl` made is not used.
-const FORMAT: u32 = 7;
+const FORMAT: u32 = 8;
+
+/// The compiler flag for a generated program's optimisation level.
+fn optimisation_flag(level: Optimisation) -> String {
+    match level {
+        Optimisation::None => "-O0",
+        Optimisation::Normal => "-O2",
+        Optimisation::Full => "-O3",
+    }
+    .to_string()
+}
 
 /// The family of compilers a platform builds the hgraph target with
 /// (`docs/hgraph-target.md`): GCC on Linux, Apple clang on macOS. Each way
@@ -509,7 +520,7 @@ pub(super) struct Toolchain {
     ninja: Option<PathBuf>,
     /// The selected `ld.lld`'s version, empty if it reports none.
     lld: Option<String>,
-    /// What `HGL_CPP_FLAGS` adds, and for a debug build `-O0 -g`.
+    /// What `HGL_CPP_FLAGS` adds, preceded by the flags of a debug build.
     flags: Vec<String>,
     /// True for a debug build: generated units and the runtime library
     /// are built for debugging, whichever build of hgraph's libraries
@@ -569,9 +580,10 @@ impl Toolchain {
     ) -> Result<Toolchain, String> {
         let mut toolchain = Toolchain::with(hgraph, no_pch, interrupt)?;
         if debug {
-            toolchain
-                .flags
-                .extend(["-O0".to_string(), "-g".to_string()]);
+            toolchain.flags.splice(
+                ..0,
+                [optimisation_flag(Optimisation::None), "-g".to_string()],
+            );
             toolchain.debug = true;
         }
         Ok(toolchain)
@@ -774,7 +786,29 @@ impl Toolchain {
     /// Reads a toolchain that has already been prepared. Its description
     /// is published by an atomic rename after preparation succeeds.
     pub(super) fn prepared(&self, cache: &Path, key: &str) -> Option<Description> {
-        let description = cached_description(&toolchain_directory(cache, key))?;
+        self.prepared_in(&toolchain_directory(cache, key))
+    }
+
+    /// Reads the settings used to build a cached program.
+    pub(super) fn prepared_program(
+        &self,
+        cache: &Path,
+        key: &str,
+        level: Optimisation,
+    ) -> Option<Description> {
+        let mut description = self.prepared(cache, key)?;
+        if level != Optimisation::None {
+            if !self.no_pch {
+                return self.prepared_in(&toolchain_directory(cache, key).join(level.name()));
+            }
+            *description.compile.first_mut()? = optimisation_flag(level);
+        }
+        Some(description)
+    }
+
+    /// Read the description only if its precompiled header is ready too.
+    fn prepared_in(&self, directory: &Path) -> Option<Description> {
+        let description = cached_description(directory)?;
         match &description.header {
             None if self.no_pch => Some(description),
             Some(header) if !self.no_pch => {
@@ -974,6 +1008,46 @@ impl Toolchain {
         .iter()
         .map(|directory| directory.display().to_string())
         .collect();
+        // Put defaults before CMake's flags, which include the expert overrides.
+        description.compile.splice(
+            ..0,
+            [
+                optimisation_flag(Optimisation::None),
+                "-ffp-contract=off".to_string(),
+            ],
+        );
+        Ok(description)
+    }
+
+    /// Selects the generated program's flags and the matching runtime header.
+    /// The SDK description and linked runtime library are shared across levels.
+    pub(super) fn optimised_description(
+        &self,
+        cache: &Path,
+        key: &str,
+        mut description: Description,
+        level: Optimisation,
+        interrupt: &Interrupt,
+    ) -> Result<Description, String> {
+        if level == Optimisation::None {
+            return Ok(description);
+        }
+        let flag = description.compile.first_mut().ok_or_else(|| {
+            "the cached C++ toolchain description has no optimisation setting".to_string()
+        })?;
+        *flag = optimisation_flag(level);
+        if self.no_pch {
+            return Ok(description);
+        }
+        let directory = toolchain_directory(cache, key).join(level.name());
+        fs::create_dir_all(&directory)
+            .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
+        let held = lock(&directory)?;
+        if let Some(cached) = self.prepared_in(&directory) {
+            return Ok(cached);
+        }
+        description.header = self.precompile(&directory, &description, &held, interrupt)?;
+        description.save(&directory.join(DESCRIPTION))?;
         Ok(description)
     }
 
@@ -3374,7 +3448,14 @@ mod tests {
             std::os::unix::fs::symlink("../store", cache.join(super::TOOLCHAINS)).unwrap();
         }
         let out = project.path().join("build");
-        let workspace = Workspace::open(Some(&out), &[], &cache, false).unwrap();
+        let workspace = Workspace::open(
+            Some(&out),
+            &[],
+            &cache,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         let header = out.join("version.h");
         fs::write(&header, "first").unwrap();
         let key = || toolchain.try_key(&cache).unwrap();

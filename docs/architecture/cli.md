@@ -259,10 +259,26 @@ nothing.
 - It is no part of a build's identity: another number builds nothing again.
 - It is not a limit across commands: two commands run at once each take N.
 
+## Native optimisation
+
+Use `--optimise <LEVEL>` with `hgl build`, `hgl run` or `hgl test --target TARGET`.
+The levels are `none`, `normal` and `full`. Builds and application runs default
+to `normal`. Running tests defaults to `none` to keep compile time down.
+Use `hgl build --tests` to keep a compiled test inventory at the build level.
+
+Debug builds use `none`. A different level together with `--debug-build` or
+`hgl build --debug` is a command-line error. The level is a command-line
+setting and applies to the generated program.
+
+The native cache distinguishes levels. In hgraph, a directory named with
+`--out` or `--keep` retains the existing workspace layout and rebuilds affected
+artifacts when used at a different level. Use a separate directory for each
+level to keep multiple builds explicitly.
+
 ## Precompiled C++ header
 
 By default, `hgl build`, `hgl test --target hgraph` and `hgl run` precompile
-the runtime header once per toolchain. A large build can also precompile
+the runtime header once per toolchain and optimisation level. A large build can also precompile
 the generated Core header once in the workspace. Use `--no-pch` to skip
 both when a compiler cache such as ccache bypasses those compilations.
 Set `HGL_NO_PCH=true` for the same effect across commands, including commands

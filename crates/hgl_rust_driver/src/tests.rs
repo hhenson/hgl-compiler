@@ -18,7 +18,7 @@ use std::sync::Barrier;
 use hgl_diagnostics::Location;
 use hgl_driver::launch::run_cases;
 use hgl_driver::record::TestRecord;
-use hgl_driver::target::LimitArgs;
+use hgl_driver::target::{LimitArgs, Optimisation};
 use hgl_parser::Limits;
 use hgl_rust::{Crate, File, Test};
 use hgl_source::Span;
@@ -181,7 +181,7 @@ fn build_and_run(
     recording: bool,
 ) -> Result<(usize, Vec<(CaseOutcome, TestRecord)>), String> {
     let workspace = Workspace::open(args.keep.as_deref(), &args.roots)?;
-    let built = workspace.build(output, args.jobs)?;
+    let built = workspace.build(output, args.jobs, args.optimisation)?;
     let host = Host {
         directory: &workspace.directory,
         executable: &|_| built.executable.clone(),
@@ -199,6 +199,7 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
     TestArgs {
         roots: vec![SourcePath::given(root.to_path_buf())],
         debug_build: None,
+        optimisation: Optimisation::None,
         keep: Some(keep.to_path_buf()),
         record: None,
         results_json: None,
@@ -250,6 +251,30 @@ fn said(outcome: &CaseOutcome) -> &str {
     match outcome {
         CaseOutcome::Passed => "passed",
         other => other.reason().unwrap(),
+    }
+}
+
+/// The level changes generated crates and keeps carried crates at level three.
+#[test]
+fn optimisation_applies_to_generated_rust_packages() {
+    let output = written_by_hand();
+    for (level, expected) in [(Optimisation::Normal, 2), (Optimisation::Full, 3)] {
+        let manifests = crate::manifests::of(&output, &Default::default(), level);
+        let root = manifests
+            .iter()
+            .find(|file| file.path == "Cargo.toml")
+            .unwrap();
+        let manifest: toml::Table = root.text.parse().unwrap();
+        let packages = &manifest["profile"]["dev"]["package"];
+        for generated in &output.crates {
+            assert_eq!(
+                packages[generated.name.as_str()]["opt-level"].as_integer(),
+                Some(expected)
+            );
+        }
+        for runtime in hgl_rust::runtime::CRATES {
+            assert_eq!(packages[runtime.name]["opt-level"].as_integer(), Some(3));
+        }
     }
 }
 

@@ -901,6 +901,16 @@ Module and type headers use quoted sibling names. Test entries usually
 include only the SDK's host header. Provider includes, debug builds and
 custom `HGL_CPP_FLAGS` bypass sharing.
 
+The generated program's optimisation level comes from
+[`--optimise`](cli.md#native-optimisation). The hgraph driver maps `none` to
+`-O0`, `normal` to `-O2` and `full` to `-O3`. It disables floating-point
+contraction in generated programs across the three levels. Expert flags in
+`HGL_CPP_FLAGS` follow the program defaults.
+
+The default program workspace and the build stamp include the level. Each
+level has a matching precompiled header when that feature is enabled. The
+levels share the toolchain's Release runtime library.
+
 Compare complete gates from the same pack on the same host with fresh
 workspaces. Check each case outcome, read `SDK units compiled` and sum
 the user and system CPU seconds across SDK jobs. The Ninja table counts

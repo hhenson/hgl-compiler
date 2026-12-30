@@ -200,12 +200,16 @@ The application makes a payment each second. The third needs 525 cents, and
 450 are left:
 
 ```console
-$ hgl run .
+$ hgl run . --optimise full
 1970-01-01T00:00:01.000004Z  delta<dict<str, str>>(updated: ["EUR": "reserved 325, 675 left"], removed: [])
 1970-01-01T00:00:02.000004Z  delta<dict<str, str>>(updated: ["CHF": "reserved 225, 450 left"], removed: [])
 1970-01-01T00:00:03.000004Z  delta<dict<str, str>>(updated: ["USD": "not paid: treasury.short"], removed: [])
 ran examples.payments_desk.backtest on hgraph: 3 publications
 ```
+
+The application normally uses `normal` optimisation. The command above
+selects `full`. Use `hgl test . --target hgraph --optimise normal` to run the
+tests with the application's usual optimisation level.
 
 ### Left out
 
