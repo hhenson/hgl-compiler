@@ -385,7 +385,7 @@ fn test(
             }
         }
     };
-    execute_harness(tree, program, report, configure, |child| {
+    execute_harness(tree, program, report, None, configure, |child| {
         children::wait(child).map(Some)
     })?
     .ok_or_else(|| "workspace harness did not return a status".into())
@@ -395,6 +395,7 @@ fn execute_harness(
     tree: &Path,
     program: &Program,
     report: &Report,
+    case: Option<&str>,
     configure: impl FnOnce(&mut Command),
     wait: impl FnOnce(Child) -> Result<Option<ExitStatus>>,
 ) -> HarnessResult<Option<u8>> {
@@ -402,11 +403,12 @@ fn execute_harness(
     let mut command = Command::new(&path);
     command.current_dir(tree.join(&program.crate_dir));
     configure(&mut command);
+    let case = case.map_or_else(String::new, |name| format!("::{name}"));
     let header = if program.kind == "doc" {
         command.env("RUSTDOC_DOCTEST_BIN_PATH", &path);
         format!("   {}", program.label)
     } else {
-        format!("     Running {} ({})", program.label, path.display())
+        format!("     Running {}{case} ({})", program.label, path.display())
     };
     // Keep each Cargo record together.
     let mut log = Report::capture(&mut command)?;
@@ -415,7 +417,11 @@ fn execute_harness(
         Err(error) if children::stopped() => return Err(error.into()),
         Err(error) => {
             let mut output = io::stdout().lock();
-            writeln!(output, "error: could not start {}: {error}", path.display())?;
+            writeln!(
+                output,
+                "error: could not start {}{case}: {error}",
+                path.display()
+            )?;
             report.result(output, &program.id(), false)?;
             return Ok(Some(1));
         }
@@ -436,7 +442,7 @@ fn execute_harness(
     if !status.success() {
         writeln!(
             output,
-            "error: {} of {} failed ({status})",
+            "error: {}{case} of {} failed ({status})",
             program.label,
             program.crate_dir.display()
         )?;

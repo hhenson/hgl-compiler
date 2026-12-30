@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{Read, Seek};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -16,13 +18,17 @@ use serde_json::Value;
 use super::{Pack, Program, Report, Result, children, execute_harness, relocate};
 
 const LIMIT: Duration = Duration::from_secs(180);
+const DISCOVERY_LIMIT: Duration = Duration::from_secs(30);
 const CHANGED_PATHS: &str = "target/debug/changed-test-paths";
 const PLAN: &str = "target/debug/changed-test-cases.json";
 
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 enum Plan {
     NoBase,
-    Compared(Vec<(usize, String)>),
+    Compared {
+        cases: Vec<(usize, String)>,
+        deferred_harnesses: Vec<String>,
+    },
 }
 
 impl Plan {
@@ -103,21 +109,78 @@ fn discover(
     program: &Program,
     source: &Path,
     files: &BTreeSet<PathBuf>,
-) -> Result<Vec<String>> {
+    deadline: Instant,
+) -> Result<Option<Vec<String>>> {
     let krate = source.join(&program.crate_dir);
+    let mut command = Command::new(tree.join(&program.path));
+    command.current_dir(&krate).arg("--list");
+    let ignored = discovery_output(command.args(["--ignored", "--format=terse"]), deadline)?;
+    let Some(ignored) = ignored else {
+        return Ok(None);
+    };
+    let ignored = std::str::from_utf8(&ignored)?.lines().filter_map(|line| {
+        line.strip_suffix(": test")
+            .or_else(|| line.strip_suffix(": benchmark"))
+    });
+    // Libtest's discovery JSON does not escape ignore reasons. Exclude
+    // the ignored names before requesting source locations.
+    let mut command = Command::new(tree.join(&program.path));
     // Only the compiled libtest executable sees the unstable-options
     // override. No compiler or test body runs during discovery.
-    let output = crate::output(
-        Command::new(tree.join(&program.path))
+    let output = discovery_output(
+        command
             .current_dir(&krate)
             .env("RUSTC_BOOTSTRAP", "1")
-            .args(["-Z", "unstable-options", "--list", "--format=json"]),
+            .args(["-Z", "unstable-options", "--list", "--format=json", "--exact"])
+            .args(ignored.flat_map(|name| ["--skip", name])),
+        deadline,
     )?;
-    Ok(cases(&output.stdout)?
+    let Some(output) = output else {
+        return Ok(None);
+    };
+    let selected = cases(&output)?
         .into_iter()
         .filter(|case| from_changed_file(case, files, source, &krate))
         .map(|case| case.name)
-        .collect())
+        .collect();
+    Ok(Some(selected))
+}
+
+fn discovery_output(command: &mut Command, deadline: Instant) -> Result<Option<Vec<u8>>> {
+    if Instant::now() >= deadline {
+        return Ok(None);
+    }
+    let mut log = Report::capture(command)?;
+    let child = command.process_group(0).spawn()?;
+    let Some(status) = children::wait_until(child, deadline)? else {
+        return Ok(None);
+    };
+    log.rewind()?;
+    let mut output = Vec::new();
+    log.read_to_end(&mut output)?;
+    if !status.success() {
+        return Err(format!(
+            "could not list {} ({status}): {}",
+            command.get_program().to_string_lossy(),
+            String::from_utf8_lossy(&output)
+        )
+        .into());
+    }
+    Ok(Some(output))
+}
+
+fn filename_filter(files: &BTreeSet<PathBuf>) -> Result<Option<regex::bytes::Regex>> {
+    if files.is_empty() || files.iter().any(|file| file.to_str().is_none()) {
+        return Ok(None);
+    }
+    let names = files
+        .iter()
+        .filter_map(|file| file.file_name()?.to_str())
+        .map(regex::escape)
+        .collect::<BTreeSet<_>>();
+    Ok(Some(regex::bytes::Regex::new(
+        &names.into_iter().collect::<Vec<_>>().join("|"),
+    )?))
 }
 
 /// Pack the changed paths and corresponding cases while Git and the
@@ -137,19 +200,26 @@ fn pack_cases_for_diff(
         return Plan::NoBase.write(tree);
     };
     let files = rust_files(&diff, source);
+    let filter = filename_filter(&files)?;
+    let deadline = start + DISCOVERY_LIMIT;
     let mut plan = Vec::new();
+    let mut deferred_harnesses = Vec::new();
     for (index, program) in pack.programs.iter().enumerate() {
-        if program.kind != "doc"
-            && program.crate_dir.starts_with("crates")
-            && files
-                .iter()
-                .any(|file| file.starts_with(source.join(&program.crate_dir)))
+        if files.is_empty() || program.kind == "doc" || !program.crate_dir.starts_with("crates") {
+            continue;
+        }
+        // A source path in a compiled descriptor must contain the file name.
+        // This prefilter avoids listing unrelated harnesses, even across crates.
+        if Instant::now() < deadline
+            && let Some(filter) = &filter
+            && !filter.is_match(&fs::read(tree.join(&program.path))?)
         {
-            plan.extend(
-                discover(tree, program, source, &files)?
-                    .into_iter()
-                    .map(|name| (index, name)),
-            );
+            continue;
+        }
+        if let Some(cases) = discover(tree, program, source, &files, deadline)? {
+            plan.extend(cases.into_iter().map(|name| (index, name)));
+        } else {
+            deferred_harnesses.push(program.id());
         }
     }
     println!(
@@ -158,7 +228,11 @@ fn pack_cases_for_diff(
         start.elapsed()
     );
     fs::write(tree.join(CHANGED_PATHS), diff)?;
-    Plan::Compared(plan).write(tree)
+    Plan::Compared {
+        cases: plan,
+        deferred_harnesses,
+    }
+    .write(tree)
 }
 
 /// Run exact cases from the plan and report the cases deferred at the deadline.
@@ -168,11 +242,21 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
             println!("no base given: the change's own tests were not run");
             return Ok(0);
         }
-        Plan::Compared(cases) if cases.is_empty() => {
-            println!("No changed Rust tests");
-            return Ok(0);
+        Plan::Compared {
+            cases,
+            deferred_harnesses,
+        } => {
+            for harness in &deferred_harnesses {
+                println!("Deferred discovery: {harness} (case names unavailable)");
+            }
+            if cases.is_empty() {
+                if deferred_harnesses.is_empty() {
+                    println!("No changed Rust tests");
+                }
+                return Ok(0);
+            }
+            cases
         }
-        Plan::Compared(cases) => cases,
     };
     let start = Instant::now();
     let deadline = start + LIMIT;
@@ -190,6 +274,7 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
                 &tree,
                 program,
                 &report,
+                Some(&name),
                 |command| {
                     command.args(["--exact", "--color=never", "--", &name]);
                 },
@@ -209,45 +294,8 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
     Ok(u8::from(failed))
 }
 
-#[test]
-fn selects_only_compiled_non_ignored_cases_from_changed_files() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let source = temp.path().canonicalize()?;
-    let krate = source.join("crates/sample");
-    fs::create_dir_all(krate.join("tests"))?;
-    fs::write(krate.join("tests/selected.rs"), "")?;
-    fs::write(krate.join("tests/inactive.rs"), "")?;
-    let listed = br#"{"type":"test","event":"discovered","name":"alias::case","ignore":false,"source_path":"crates/sample/tests/selected.rs"}
-{"type":"test","event":"discovered","name":"alias::ignored","ignore":true,"source_path":"tests/selected.rs"}
-{"type":"suite","event":"completed","tests":2,"benchmarks":0,"total":2,"ignored":1}
-"#;
-    let changed = |file| rust_files(file, &source);
-    let files = changed(b"crates/sample/tests/selected.rs\0");
-    let cases = cases(listed)?;
-    assert_eq!(cases[0].name, "alias::case");
-    assert!(from_changed_file(&cases[0], &files, &source, &krate));
-    assert!(!from_changed_file(&cases[1], &files, &source, &krate));
-    assert!(!from_changed_file(
-        &cases[0],
-        &changed(b"crates/sample/tests/inactive.rs\0"),
-        &source,
-        &krate,
-    ));
-    let plan = Plan::Compared(
-        cases
-            .into_iter()
-            .filter(|case| from_changed_file(case, &files, &source, &krate))
-            .map(|case| (0, case.name))
-            .collect(),
-    );
-    fs::create_dir_all(source.join("target/debug"))?;
-    plan.write(&source)?;
-    assert_eq!(
-        Plan::read(&source)?,
-        Plan::Compared(vec![(0, "alias::case".into())])
-    );
-    Ok(())
-}
+#[cfg(test)]
+mod fixture;
 
 #[cfg(test)]
 mod tests {
@@ -280,8 +328,59 @@ mod tests {
         fs::create_dir_all(tree.join("target/debug"))?;
         let pack = pack_without_harnesses();
         pack_cases_for_diff(&tree, root.path(), &pack, Some(b"README.md\0".to_vec()))?;
-        assert_eq!(Plan::read(&tree)?, Plan::Compared(Vec::new()));
+        assert_eq!(
+            Plan::read(&tree)?,
+            Plan::Compared {
+                cases: Vec::new(),
+                deferred_harnesses: Vec::new(),
+            }
+        );
         assert_eq!(run(root.path(), &pack)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_compared_pack_runs_the_case_from_the_edited_source() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        let tree = root.join("tree");
+        let crate_dir = PathBuf::from("crates/hgl_build_tool");
+        let work = tree.join(&crate_dir);
+        fs::create_dir_all(&work)?;
+        fs::create_dir_all(tree.join("target/debug"))?;
+        fs::write(work.join("changed-test-fixture-input"), "")?;
+        let binary = PathBuf::from("target/debug/fixture-harness");
+        std::os::unix::fs::symlink(env::current_exe()?, tree.join(&binary))?;
+        let pack = Pack {
+            place: "x".repeat(root.as_os_str().len() + 1 + 8),
+            binaries: Vec::new(),
+            programs: vec![Program {
+                crate_dir: crate_dir.clone(),
+                kind: "bin".into(),
+                label: "unittests src/main.rs".into(),
+                path: binary,
+            }],
+        };
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .canonicalize()?;
+        let edited = b"crates/hgl_build_tool/src/test_pack/changed/fixture.rs\0";
+        pack_cases_for_diff(&tree, &source, &pack, Some(edited.to_vec()))?;
+        assert_eq!(
+            Plan::read(&tree)?,
+            Plan::Compared {
+                cases: vec![(0, "test_pack::changed::fixture::selected".into())],
+                deferred_harnesses: Vec::new(),
+            }
+        );
+        assert_eq!(run(&root, &pack)?, 0);
+        let result = root
+            .join("zzzzzzzz")
+            .join(crate_dir)
+            .join("changed-test-fixture-output");
+        assert_eq!(fs::read_to_string(result)?, "selected");
         Ok(())
     }
 
