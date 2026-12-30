@@ -55,6 +55,8 @@ pub(super) struct Flow {
     present: Vec<Fact>,
     /// Inferred bindings whose type depends on per-instance operator selection.
     provisional_locals: HashMap<LocalId, Type>,
+    /// Immutable bindings whose initializer has already been rejected (ERR-9).
+    rejected_locals: HashSet<Location>,
     /// Inferred bindings of a generic value parameter of no one known
     /// type, each with where that is declared (GEN-7d).
     untyped_locals: HashMap<LocalId, Location>,
@@ -528,6 +530,24 @@ impl Flow {
     /// The local's type waits for an instance's selection, `ty` until then.
     pub(super) fn record_provisional(&mut self, local: LocalId, ty: Type) {
         self.provisional_locals.insert(local, ty);
+    }
+
+    /// Remember a rejected initializer while this reading owns the binding.
+    pub(super) fn record_rejected_local(&mut self, local: LocalId) {
+        self.rejected_locals.insert(self.locals[local].at);
+    }
+
+    /// Whether an expression's root reads an already rejected binding.
+    pub(super) fn reads_rejected_local(&self, value: &Expr) -> bool {
+        let root = value.place_root();
+        if let ExprKind::Block {
+            value: Some(tail), ..
+        } = &root.kind
+        {
+            return self.reads_rejected_local(tail);
+        }
+        matches!(root.kind, ExprKind::Local(local) | ExprKind::Narrowed(local)
+            if self.locals.get(local).is_some_and(|local| self.rejected_locals.contains(&local.at)))
     }
 
     /// The local holds the generic value parameter declared at `parameter`,
