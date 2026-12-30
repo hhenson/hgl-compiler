@@ -64,7 +64,7 @@ use crate::choice::{Arm, Block, Choice};
 use crate::each::{Each, Over};
 use crate::instances::Instances;
 use crate::runs::{CoreCall, Given, Mode, RunPlan, Trace};
-use crate::selection::{Branch, Built, Captures, Graph, Key, Output, Selection, Step};
+use crate::selection::{Branch, Captures, Graph, Key, Output, Selection, Step};
 use crate::services::{BodyId, Id};
 use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
@@ -509,8 +509,13 @@ impl<'a> Printer<'a> {
         let mut line = Line::default();
         let from = self.taken(&mut line, block.from.as_ref());
         line.text = format!(
-            "{} = block{from} {}",
+            "{} = block{from}{} {}",
             self.outputs(block.gives.as_slice()),
+            if block.shared.is_some() {
+                " shared"
+            } else {
+                ""
+            },
             at(block.at)
         );
         self.flush(out, indent, line);
@@ -750,9 +755,6 @@ impl<'a> Printer<'a> {
                     .map(|input| format!("p{}: {}", input.parameter, self.ty(&input.ty)))
                     .collect();
                 let _ = write!(text, " ({})", inputs.join(", "));
-                if arm.built.on_activation() || !arm.built.only.is_empty() {
-                    let _ = write!(text, " {}", built(&arm.built));
-                }
             }
             let structs: Vec<_> = plan
                 .structs
@@ -1050,7 +1052,7 @@ impl<'a> Printer<'a> {
         let key = self.operand(&mut line, &selection.key);
         let gives = self.outputs(&selection.gives);
         line.text = format!(
-            "{gives} = selection {} {key}: {} {}{} {} {}",
+            "{gives} = selection {} {key}: {} {}{} {} {}{}",
             selection.form.keyword(),
             self.ty(&selection.key_ty),
             at(selection.key_at),
@@ -1060,7 +1062,19 @@ impl<'a> Printer<'a> {
                 ""
             },
             self.captures(&selection.captures, Names::Locals),
-            at(selection.at)
+            at(selection.at),
+            selection
+                .shared
+                .as_ref()
+                .map_or_else(String::new, |shared| {
+                    let rehearsed = if shared.rehearsed { " rehearsed" } else { "" };
+                    let settles: Vec<_> = shared.settles.iter().map(ToString::to_string).collect();
+                    let settles = match settles.as_slice() {
+                        [] => String::new(),
+                        _ => format!(" settles [{}]", settles.join(", ")),
+                    };
+                    format!(" shared{rehearsed}{settles} {}", at(shared.mark))
+                })
         );
         self.flush(out, indent, line);
         for branch in &selection.branches {
@@ -1082,10 +1096,9 @@ impl<'a> Printer<'a> {
             .map(|source| self.operand(&mut line, source))
             .collect();
         line.text = format!(
-            "branch {key} declares [{}] sources [{}] {}",
+            "branch {key} declares [{}] sources [{}]",
             declares.join(", "),
-            sources.join(", "),
-            built(&branch.built)
+            sources.join(", ")
         );
         self.flush(out, indent, line);
         self.graph_at(out, indent + INDENT, "body", &branch.body, Names::Locals);
@@ -1278,30 +1291,6 @@ impl Line {
             .push(hgl_analyser::dump_payload(&format!("{k} {label}"), value));
         k
     }
-}
-
-fn built(built: &Built) -> String {
-    let mut text = String::from("built");
-    if built.live_store {
-        text.push_str(" live_store");
-    }
-    if let Some(location) = built.fallible {
-        let _ = write!(text, " fallible {}", at(location));
-    }
-    for only in &built.only {
-        let (module, test) = only.program;
-        let _ = write!(text, " in {module}");
-        if let Some(test) = test {
-            let _ = write!(text, " test {test}");
-        }
-        if only.live_store {
-            text.push_str(" live_store");
-        }
-        if let Some(location) = only.fallible {
-            let _ = write!(text, " fallible {}", at(location));
-        }
-    }
-    text
 }
 
 fn unwritten(error: &Unwritten) -> String {

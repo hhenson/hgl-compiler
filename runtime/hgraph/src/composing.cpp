@@ -143,13 +143,6 @@ std::vector<std::string_view> graphs_being_wired() {
     return wiring_graphs;
 }
 
-WiredWithin::WiredWithin(std::vector<std::string_view> within)
-    : before_(std::exchange(wiring_graphs, std::move(within))) {}
-
-WiredWithin::~WiredWithin() {
-    wiring_graphs = std::move(before_);
-}
-
 WithinStack::WithinStack(std::optional<Stack> found)
     : before_(std::exchange(
           held_to(),

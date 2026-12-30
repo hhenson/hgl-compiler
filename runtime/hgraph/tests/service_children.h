@@ -74,24 +74,11 @@ const WiringInstance* child_node(Wiring& wiring, hgraph::WiringPortRef result) {
     return port.node();
 }
 
-/// `Child` with `argument` while `on` is 1, and `Idle` while it is 0; `Child`
-/// is composed as the run selects it where `deferred`.
+/// `Child` with `argument` while `on` is 1, and `Idle` while it is 0.
 template <class Child, class Other = Idle>
-hgraph::WiringPortRef switched(Wiring& wiring, const Port<TS<i64>>& on, const Port<TS<i64>>& argument,
-                               bool deferred = false) {
+hgraph::WiringPortRef switched(Wiring& wiring, const Port<TS<i64>>& on, const Port<TS<i64>>& argument) {
     std::vector<hgraph::SwitchBranchGraph> branches;
-    if (deferred) {
-        hgraph::SwitchBranchGraph branch;
-        branch.key = hgraph::Value{i64{1}};
-        branch.boundary = hgraph::boundary_of<Child>();
-        branch.compose = services::deferred_composer(
-            [](Wiring& live) { return hglrt::compile_deferred_subgraph<Child>("test::child", live); },
-            {doubled, recent, scaled});
-        branch.checkpoint_signature = "test.services.child";
-        branches.push_back(std::move(branch));
-    } else {
-        branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<Child>(wiring)});
-    }
+    branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<Child>(wiring)});
     branches.push_back({hgraph::Value{i64{0}}, hgraph::compile_subgraph<Other>(wiring)});
     const std::array<hgraph::WiringPortRef, 1> inputs{argument.erased()};
     return hgraph::compiled::switch_(wiring, on.erased(), inputs, std::move(branches));
@@ -118,10 +105,10 @@ using Clients = std::function<Children(Wiring&)>;
 
 /// One client in a branch that is selected while `on` is 1.
 template <class Child = Calls>
-Clients in_switch(const Dense<i64>& argument, const Dense<i64>& on, bool deferred = false) {
+Clients in_switch(const Dense<i64>& argument, const Dense<i64>& on) {
     return [=](Wiring& wiring) {
         return Children{child_node<TS<i64>>(
-            wiring, switched<Child>(wiring, replayed(wiring, on), replayed(wiring, argument), deferred))};
+            wiring, switched<Child>(wiring, replayed(wiring, on), replayed(wiring, argument)))};
     };
 }
 

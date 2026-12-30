@@ -101,6 +101,7 @@ pub mod statement;
 pub mod store;
 pub mod types;
 pub mod wire;
+mod wired_calls;
 mod work;
 pub mod writes;
 

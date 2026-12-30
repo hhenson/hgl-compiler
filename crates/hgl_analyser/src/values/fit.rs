@@ -1858,11 +1858,18 @@ pub(super) fn open(ty: &Type) -> bool {
     matches!(ty, Type::Unknown)
 }
 
-/// EXPR-9: the public collection places for brackets and braces.
-pub(super) fn collection_pattern(pattern: &Type) -> bool {
+/// EXPR-5, EXPR-9, ERR-2: public places that type literal entries or
+/// a result payload, including when an instance supplies their types.
+pub(super) fn aggregate_pattern(pattern: &Type) -> bool {
     matches!(
         not_null(Some(pattern)),
-        Some(Type::List { .. } | Type::Set(_) | Type::Dict { .. })
+        Some(
+            Type::List { .. }
+                | Type::Set(_)
+                | Type::Dict { .. }
+                | Type::Tuple(_)
+                | Type::Result { .. }
+        )
     )
 }
 

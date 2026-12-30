@@ -126,8 +126,12 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
         attempt.ended = true;
         attempt.ended_at = now;
         attempt.remember_origin(part, raised, now, event);
-        // ERR-8: a designation written in the pass that failed stands, though
-        // its reader is after the node that failed and did not run.
+        // ERR-8: preserve the last write even if failure cut off the reader.
+        // Only ReturnedDesignation schedules the holder. It runs after the
+        // producer, so it cannot observe an intermediate write (TIME-2, TIME-7).
+        // A service reply cannot re-enter the host: services::close ranks
+        // the reply before the host or feedback delays it to the next cycle.
+        // If the holder is already due, its reader saw this same final state.
         if (attempt.reader && attempt.holder) {
             const auto returned = hgraph::NodeView{*attempt.reader}.input(now).indexed_child_at(0);
             const auto held = hgraph::NodeView{*attempt.holder}.output(now);
@@ -137,8 +141,7 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
                     attempt.designated = true;
                 }
             } else if (attempt.designated) {
-                // A withdrawal in that pass stands too (END-4). The holder may
-                // be due from an earlier write, and then publishes none.
+                // A withdrawal in that pass stands too (END-4).
                 attempt.designated = false;
                 attempt.designation.reset();
                 if (held.valid()) {

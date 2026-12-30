@@ -1,0 +1,209 @@
+module demo.child_construction
+
+# FN-3, FN-9, RUN-4 (#2429): wiring evaluates the whole of a graph function once,
+# before the run: every branch of a temporal `if` and the function given to an
+# operator that makes children, whether or not a child is ever made of it.
+
+fn scale(n: i64, const k: i64) -> i64 { when { return n * k } }
+
+fn quote(b: bool, n: i64) -> i64 {
+    inject global_state
+    if b {
+        let k: i64 = get(global_state, "construction_factor")
+        scale(n, k)
+    } else { n }
+}
+
+fn early(b: bool, n: i64) -> i64 {
+    inject global_state
+    let k: i64 = get(global_state, "construction_factor")
+    if b { scale(n, k) } else { n }
+}
+
+fn watch(b: bool, n: i64) -> str? {
+    let seen = capture(quote, b, n)
+    return seen.error.code
+}
+
+fn scaled(b: bool, n: i64) -> i64 {
+    inject global_state
+    if b {
+        let factors: list<i64> = get(global_state, "construction_factors")
+        var total = n
+        for k in factors { total = scale(total, k) }
+        total
+    } else { scale(n, 1) }
+}
+
+fn save(factors: list<i64>) {
+    inject global_state
+    when { put(global_state, "construction_factors", factors) }
+}
+
+fn stored(b: bool, n: i64, factors: list<i64>) -> i64 {
+    inject global_state
+    put(global_state, "construction_factors", [2, 3])
+    save(factors)
+    return scaled(b, n)
+}
+
+const fn share(d: i64) -> i64 => 6 // d
+
+fn chosen(b: bool, n: i64, const d: i64) -> i64 {
+    if b {
+        if share(d) > 3 { scale(n, 2) } else { n }
+    } else { n }
+}
+
+fn read_factor(n: i64) -> i64 {
+    inject global_state
+    when {
+        let k: i64 = get(global_state, "construction_factor")
+        return n * k
+    }
+}
+
+fn later(b: bool, n: i64) -> i64 {
+    if b { read_factor(n) } else { n }
+}
+
+fn watch_later(b: bool, n: i64) -> str? {
+    let seen = capture(later, b, n)
+    return seen.error.code
+}
+
+# No capture sees a failure in wiring (RUN-4, ERR-8).
+test a_read_in_a_branch_fails_at_startup {
+    assert raises("value.missing_key") { eval watch(b: [false, true], n: [7, 8]) }
+    assert raises("value.missing_key") { eval watch(b: [false, false], n: [7, 8]) }
+}
+
+test a_read_in_a_handler_fails_in_its_cycle {
+    assert eval watch_later(b: [false, true], n: [7, 8]) == [_, "value.missing_key"]
+}
+
+test a_read_before_a_branch_fails_at_startup {
+    assert raises("value.missing_key") { eval early(b: [false, false], n: [7, 8]) }
+}
+
+test an_iterable_in_a_branch_fails_at_startup {
+    assert raises("value.missing_key") { eval scaled(b: [false, true], n: [7, 8]) }
+    assert raises("value.missing_key") { eval scaled(b: [false, false], n: [7, 8]) }
+}
+
+# Two passes at each start of the arm, though the store has three factors by the
+# second.
+test each_start_has_the_same_nodes {
+    assert eval stored(b: [false, true, _, false, true], n: [1, _, 10, _, _],
+        factors: [[2, 3], _, [2, 3, 5], _, _]) == [1, 6, 60, 10, 60]
+}
+
+test an_ordinary_condition_in_a_branch_fails_at_startup {
+    assert raises("numeric.division_by_zero") { eval chosen(b: [false, false], n: [7, 8], d: 0) }
+    assert raises("numeric.division_by_zero") { eval chosen(b: [false, true], n: [7, 8], d: 0) }
+    assert eval chosen(b: [false, true], n: [7, 8], d: 1) == [7, 16]
+}
+
+# CTRL-7: the function given to an operator that makes children.
+fn failing(n: i64) -> i64 {
+    let k = 1 // 0
+    return scale(n, k)
+}
+fn mapped_failure(items: dict<str, i64>) -> dict<str, i64> => map(failing, items)
+fn listed_failure(items: list<i64>) -> list<i64> => map(failing, items)
+fn reduced_failure(items: list<i64>, zero: i64) -> i64 =>
+    reduce(fn(total: i64, item: i64) -> i64 {
+        let k = 1 // 0
+        return scale(total + item, k)
+    }, items, zero)
+
+test a_mapped_function_fails_at_startup {
+    assert raises("numeric.division_by_zero") { eval mapped_failure(items: [{:}]) }
+    assert raises("numeric.division_by_zero") { eval listed_failure(items: [[]]) }
+}
+
+test a_reducing_function_fails_at_startup {
+    assert raises("numeric.division_by_zero") { eval reduced_failure(items: [[]], zero: [0]) }
+}
+
+fn seen_now(pulse: i64) -> i64 {
+    inject global_state
+    when { return get<i64>(global_state, "construction_seen") }
+}
+
+fn marking(n: i64) -> i64 {
+    inject global_state
+    put(global_state, "construction_seen", 1)
+    return n
+}
+fn held_after(items: dict<str, i64>, pulse: i64) -> i64 {
+    when modified(items) || modified(pulse) { return len(items) }
+}
+fn marked(items: dict<str, i64>, pulse: i64) -> i64 =>
+    seen_now(pulse) * 10 + held_after(map(marking, items), pulse)
+
+test a_mapped_function_puts_though_no_child_is_made {
+    assert eval marked(items: [{:}], pulse: [0]) == [10]
+}
+
+fn unselected_put(b: bool, pulse: i64) -> i64 {
+    inject global_state
+    if b { put(global_state, "construction_seen", 9) }
+    return seen_now(pulse)
+}
+
+test an_unselected_branch_puts {
+    assert eval unselected_put(b: [false], pulse: [0]) == [9]
+}
+
+# TIME-5: a node's `start` runs at each start of the child, and reads the store
+# as it is then.
+fn read_at_start(pulse: i64) -> i64 {
+    state seen: i64 = -1
+    inject global_state
+    start { seen = get<i64>(global_state, "construction_seen") }
+    when { return seen }
+}
+fn write_seen(value: i64) {
+    inject global_state
+    when { put(global_state, "construction_seen", value) }
+}
+fn restarted(b: bool, pulse: i64, value: i64) -> i64 {
+    inject global_state
+    put(global_state, "construction_seen", 3)
+    write_seen(value)
+    if b { read_at_start(pulse) } else { pulse }
+}
+
+test a_start_reads_the_store_at_each_start {
+    assert eval restarted(b: [true, false, _, true], pulse: [0], value: [_, _, 5]) == [3, 0, _, 5]
+}
+
+# EXPR-2: the store calls of two branches in one expression, in the order written.
+# A captured call has the run's store too (ERR-8).
+fn counted(n: i64) -> i64 {
+    inject global_state
+    let k: i64 = get(global_state, "construction_count")
+    put(global_state, "construction_count", k + 1)
+    return scale(n, k)
+}
+const fn joined(left: i64, right: i64) -> i64 => left * 10 + right
+fn ordered(b: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "construction_count", 1)
+    return joined(if b { counted(n) } else { n }, if b { counted(n) } else { n })
+}
+fn captured(b: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "construction_factor", 3)
+    return capture(quote, b, n).value
+}
+
+test two_branches_in_one_expression_are_wired_in_order {
+    assert eval ordered(b: [true, false, true], n: [1]) == [12, 11, 12]
+}
+
+test a_captured_branch_reads_the_run_store {
+    assert eval captured(b: [false, true], n: [7, 8]) == [7, 24]
+}
+# eval-run: compiler, 13 tests: Ordinary values and store calls of every branch and mapped function, evaluated once in wiring #2429

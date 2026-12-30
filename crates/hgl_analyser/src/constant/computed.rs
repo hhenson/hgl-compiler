@@ -60,9 +60,6 @@ pub(super) struct Calls {
     /// The defaults being evaluated, so that one that leads back to itself,
     /// which is reported as that (UNIT-8), ends here.
     defaults: RefCell<Vec<(OwnerId, Use)>>,
-    /// TYPE-8: the type each parameter and `let` in reach holds in its box,
-    /// the innermost call's last.
-    boxes: RefCell<Vec<(Location, Option<String>)>>,
 }
 
 impl Calls {
@@ -75,31 +72,6 @@ impl Calls {
         used.set(total);
         Ok(())
     }
-}
-
-/// Reads with `follow` what is in reach of `locals`, whose boxes are known
-/// there ([`contained`]).
-fn boxing<T>(
-    locals: impl Iterator<Item = (Location, Option<String>)>,
-    scope: &Scope,
-    follow: impl FnOnce() -> T,
-) -> T {
-    let Some(calls) = &scope.constants.followed else {
-        return follow();
-    };
-    let outer = calls.boxes.borrow().len();
-    calls.boxes.borrow_mut().extend(locals);
-    let read = follow();
-    calls.boxes.borrow_mut().truncate(outer);
-    read
-}
-
-/// The type held in the box that the parameter or the `let` declared `at`
-/// is, in the innermost call that has one.
-pub(super) fn contained(at: Location, scope: &Scope) -> Option<String> {
-    let boxes = scope.constants.followed.as_ref()?.boxes.borrow();
-    let (_, contained) = boxes.iter().rev().find(|(declared, _)| *declared == at)?;
-    contained.clone()
 }
 
 /// Counts a copy of `value`, which a name stands for, where `scope` follows
@@ -117,11 +89,13 @@ pub(super) fn copies(value: &ConstantValue, scope: &Scope) -> Result<(), Fault> 
         Calls::spend(&calls.copied, own, COPIED)?;
         match value {
             ConstantValue::Unary(_, of)
-            | ConstantValue::Field(of, _)
+            | ConstantValue::Boxed(_, of, _)
+            | ConstantValue::BoxRead(_, of)
+            | ConstantValue::Field(of, _, _)
             | ConstantValue::Octets { read: of, .. }
             | ConstantValue::Constructed { from: of, .. } => waiting.push(of),
             ConstantValue::Binary(_, left, right)
-            | ConstantValue::Entry(left, right)
+            | ConstantValue::Entry(left, right, _)
             | ConstantValue::RangeLength(left, right) => waiting.extend([&**left, &**right]),
             ConstantValue::Choice(parts) => waiting.extend(parts.iter()),
             ConstantValue::List(values)
@@ -210,12 +184,8 @@ pub(super) fn settled(read: Typed, ty: &Type, scope: &Scope) -> Option<Typed> {
 
 /// `read` as a value of `ty`, with the type its box holds (TYPE-8).
 pub(super) fn placed(read: Typed, ty: &Type, scope: &Scope) -> Result<Typed, Fault> {
-    let boxed = read.contained_at(ty);
     let value = fit(read, Some(ty), scope.program)?;
-    Ok(Typed {
-        boxed,
-        ..Typed::of(value, Some(ty.clone()))
-    })
+    Ok(Typed::of(value, Some(ty.clone())))
 }
 
 /// Whether evaluating `used`, given to a place of the type `expected`, fails
@@ -356,13 +326,15 @@ enum End {
 /// does fail is held as [`failing`], which waits for nothing.
 fn may_fail(value: &ConstantValue) -> bool {
     match value {
-        ConstantValue::Entry(of, _) if matches!(&**of, ConstantValue::List(of) if of.is_empty()) => {
-            true
-        }
+        _ if is_failure(value) => true,
         ConstantValue::Binary(operator, left, right) => {
             !gives_a_bool(*operator) || may_fail(left) || may_fail(right)
         }
-        ConstantValue::Unary(UnaryOperator::Not, of) | ConstantValue::Field(of, _) => may_fail(of),
+        ConstantValue::BoxRead(true, _) => true,
+        ConstantValue::Unary(UnaryOperator::Not, of)
+        | ConstantValue::Boxed(_, of, _)
+        | ConstantValue::BoxRead(false, of)
+        | ConstantValue::Field(of, _, _) => may_fail(of),
         ConstantValue::Unary(..)
         | ConstantValue::Entry(..)
         | ConstantValue::Constructed { .. }
@@ -400,14 +372,16 @@ fn evaluates(value: &ConstantValue, part: &ConstantValue) -> bool {
     }
     match value {
         ConstantValue::Unary(_, of)
-        | ConstantValue::Field(of, _)
+        | ConstantValue::Boxed(_, of, _)
+        | ConstantValue::BoxRead(_, of)
+        | ConstantValue::Field(of, _, _)
         | ConstantValue::Octets { read: of, .. }
         | ConstantValue::Constructed { from: of, .. } => evaluates(of, part),
         ConstantValue::Binary(BinaryOperator::And | BinaryOperator::Or, left, _) => {
             evaluates(left, part)
         }
         ConstantValue::Binary(_, left, right)
-        | ConstantValue::Entry(left, right)
+        | ConstantValue::Entry(left, right, _)
         | ConstantValue::RangeLength(left, right) => {
             evaluates(left, part) || evaluates(right, part)
         }
@@ -470,10 +444,7 @@ fn after(
             return Ok(read);
         }
         let read = fitted(read, ty, scope)?;
-        Ok(Typed {
-            boxed: read.boxed,
-            ..Typed::of(owing(owed, read.value, scope)?, read.ty)
-        })
+        Ok(Typed::of(owing(owed, read.value, scope)?, read.ty))
     };
     Ok(match end {
         End::Return(read) => End::Return(held(read, result)?),
@@ -489,7 +460,14 @@ pub(super) fn failing() -> ConstantValue {
     ConstantValue::Entry(
         Box::new(ConstantValue::List(Vec::new())),
         Box::new(ConstantValue::Int(0)),
+        Default::default(),
     )
+}
+
+/// The failure kept by [`failing`] has no value for any instance.
+pub(super) fn is_failure(value: &ConstantValue) -> bool {
+    matches!(value, ConstantValue::Entry(of, _, _)
+        if matches!(&**of, ConstantValue::List(items) if items.is_empty()))
 }
 
 /// What a statement that ends so owes, its own value dropped: `true`, or an
@@ -691,7 +669,6 @@ fn evaluated(
         }
         locals.push((declared, read));
     }
-    let boxes = locals.iter().map(|(at, read)| (*at, read.boxed.clone()));
     let given: Vec<(Location, Argument)> = (locals.iter())
         .map(|(at, read)| (*at, constant(read.value.clone())))
         .collect();
@@ -709,7 +686,7 @@ fn evaluated(
         ..inside
     };
     let types = (Some(result), Some(result));
-    let mut end = boxing(boxes, &scope, || region(root, types.0, types.1, &scope))?;
+    let mut end = region(root, types.0, types.1, &scope)?;
     for (_, given) in &locals {
         end = after(&given.value, end, types, &scope)?;
     }
@@ -861,31 +838,13 @@ fn joined(
         },
         _ => Ok(failing()),
     };
-    let boxed = held_by_both(&then, &otherwise);
     let choice = ConstantValue::Choice(Box::new([guard, kept(then)?, kept(otherwise)?]));
-    let read = Typed {
-        boxed,
-        ..Typed::of(choice, Some(ty))
-    };
+    let read = Typed::of(choice, Some(ty));
     Ok(if returned {
         End::Return(read)
     } else {
         End::Tail(read)
     })
-}
-
-/// TYPE-8: the type that the boxes of a choice hold. One of two boxes that
-/// hold different types says neither, and an arm that fails holds none.
-fn held_by_both(then: &Option<Typed>, otherwise: &Option<Typed>) -> Option<String> {
-    let mut boxes = [then, otherwise]
-        .into_iter()
-        .flatten()
-        .filter(|read| !read.failed)
-        .map(|read| read.boxed.as_ref());
-    let first = boxes.next()??;
-    boxes
-        .all(|other| other == Some(first))
-        .then(|| first.clone())
 }
 
 /// Follows the region at `at`, whose own value has the type `expected`.
@@ -938,7 +897,7 @@ fn statements(
                     return Err(Fault::NotConstant);
                 }
                 let declared = Location::new(scope.file, name.span);
-                let (ty, boxed) = (read.ty, read.boxed);
+                let ty = read.ty;
                 let owed = read.value.clone();
                 let local = constant(read.value);
                 let mut arguments = scope.arguments.to_vec();
@@ -955,9 +914,7 @@ fn statements(
                     arguments: &arguments,
                     ..*scope
                 };
-                let end = boxing([(declared, boxed)].into_iter(), scope, || {
-                    statements(at, rest, tail, (expected, result), &inner)
-                })?;
+                let end = statements(at, rest, tail, (expected, result), &inner)?;
                 return after(&owed, end, (expected, result), scope);
             }
             Term::Leave { .. } => return last(step, None, result, scope),

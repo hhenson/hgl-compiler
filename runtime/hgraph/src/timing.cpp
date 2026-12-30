@@ -102,6 +102,24 @@ std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime n
     return had;
 }
 
+/// END-5, END-7: a child with no value can still be allocated to keep
+/// vacant list sizes. Its parent ticks only if the child held a value.
+template <class View>
+bool lost_part(const View& child) {
+    const auto& part = child.data_view();
+    const auto now = child.evaluation_time();
+    const auto lost = [&] {
+        if constexpr (requires { lost_in_cycle(child, false); }) {
+            return lost_in_cycle(child, false);
+        } else {
+            return had_value(part, now, false);
+        }
+    }();
+    // A clear can discard the slots that would have proved a loss.
+    // An unbound part with no data supplies no evidence of one.
+    return lost == true || (!lost.has_value() && part.valid() && part.tracking().cleared_at(now));
+}
+
 /// TIME-7, END-5, END-7: a write reached this valid endpoint. A held
 /// sibling can keep it valid through a resize that published nothing.
 /// Ask each part about its own publication or loss, down to the list
@@ -114,6 +132,34 @@ bool changed(const View& view) {
         }
     }
     const auto* schema = view.schema();
+    if (schema->kind == hgraph::TSTypeKind::TSD) {
+        // TIME-7, END-5: a value can come or go while its key stays.
+        // Check the value delta, then only the entries written this cycle.
+        const auto data = view.data_view().as_dict();
+        const auto now = view.evaluation_time();
+        if (data.structural_delta_current(now)) {
+            const auto added = data.added_keys();
+            const auto removed = data.removed_keys();
+            if (added.begin() != added.end() || removed.begin() != removed.end()) {
+                return true;
+            }
+        }
+        // A dictionary can publish on its own, including its first empty value.
+        if (!data.modified(now) || data.next_modified_slot() == hgraph::TS_DATA_NO_CHILD_ID) {
+            return true;
+        }
+        const auto entries = view.as_dict();
+        for (auto slot = data.next_modified_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+             slot = data.next_modified_slot(slot)) {
+            if (data.slot_live(slot)) {
+                const auto child = entries.at(data.key_at_slot(slot));
+                if (holds_value(child.data_view()) ? changed(child) : lost_part(child)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
     if (schema->kind != hgraph::TSTypeKind::TSB && schema->kind != hgraph::TSTypeKind::TSL) {
         return true;
     }
@@ -123,11 +169,9 @@ bool changed(const View& view) {
     if (count == 0 || (schema->is_unbounded_tsl() && data.as_list().previous_size(now) != count)) {
         return true;
     }
-    if (schema->kind == hgraph::TSTypeKind::TSL) {
-        const auto kind = schema->element_ts()->kind;
-        if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL) {
-            return true;
-        }
+    if (schema->kind == hgraph::TSTypeKind::TSL &&
+        !detail::ListGrowth::tracks_positions(schema->element_ts()->kind)) {
+        return true;
     }
     const auto* positions = schema->kind == hgraph::TSTypeKind::TSL
                                 ? detail::ListGrowth::positions(data, now, false)
@@ -157,16 +201,7 @@ bool changed(const View& view) {
                 continue;
             }
         }
-        const auto lost = [&] {
-            if constexpr (requires { lost_in_cycle(child, false); }) {
-                return lost_in_cycle(child, false);
-            } else {
-                return had_value(part, now, false);
-            }
-        }();
-        // A clear can discard the slots that would have proved a loss.
-        // An unbound part with no data supplies no evidence of one.
-        if (lost == true || (!lost.has_value() && part.valid() && part.tracking().cleared_at(now))) {
+        if (lost_part(child)) {
             return true;
         }
     }
