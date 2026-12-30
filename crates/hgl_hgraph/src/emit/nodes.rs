@@ -33,7 +33,7 @@ use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{Call, Endpoint, Lent, Pass};
 use hgl_lower::nodes::{self, Demand, Reason, Selects, Timer, When, Work};
-use hgl_lower::types::{read_whole_all_valid, read_with_children};
+use hgl_lower::types::{fixed_list_size, read_whole_all_valid, read_with_children};
 
 use super::Emitter;
 use super::expectations::Guard;
@@ -1088,19 +1088,16 @@ impl Emitter<'_> {
         ));
         // TIME-3, END-7: a struct, tuple or fixed list can stay valid on
         // one part while another changes binding or size without ticking.
-        // A growing list can also stay valid through a resize inside a row.
+        // A growing list or dictionary can also stay valid through a resize
+        // inside a row or entry.
         // Such an input needs a wake test even where it needs no loss record.
         // A node following a designation asked in `designation_prologue`.
         let needs_wake = runs_unasked
             && !designated.holds()
             && (!context.loses.is_empty()
-                || waking.iter().any(|&local| {
-                    let ty = &physical.parameters[local].ty;
-                    read_whole_all_valid(program, ty)
-                        || matches!(ty, Type::List { element, .. }
-                            if matches!(element.as_ref(), Type::List { .. })
-                                || read_whole_all_valid(program, element))
-                }));
+                || waking
+                    .iter()
+                    .any(|&local| needs_wake_check(program, &physical.parameters[local].ty)));
         if !watched.is_empty() || needs_wake {
             let mut wakes = also_woken.clone();
             wakes.extend(waking.iter().map(|&local| context.input_woke(body, local)));
@@ -2320,6 +2317,33 @@ pub(super) fn unique(
     }
     text.push_str(&format!("{INDENT}}}()"));
     text
+}
+
+/// TIME-3, TIME-7: a dictionary, on its own or as a list row, needs the
+/// resize check only if an entry can contain a growing list. A tuple of
+/// scalars in an entry cannot cause a silent resize.
+fn needs_wake_check(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    if read_whole_all_valid(program, ty) {
+        return true;
+    }
+    let collection = if let Type::List { element, .. } = ty {
+        let row = element.as_ref();
+        if matches!(row, Type::List { .. }) || read_whole_all_valid(program, row) {
+            return true;
+        }
+        row
+    } else {
+        ty
+    };
+    let Type::Dict { value, .. } = collection else {
+        return false;
+    };
+    super::nullables::holds_part(
+        program,
+        value,
+        &|part| matches!(part, Type::List { size, .. } if fixed_list_size(size.as_ref()).is_none()),
+        &mut Vec::new(),
+    )
 }
 
 /// Whether the guards of `handler` let nothing of it run in an evaluation

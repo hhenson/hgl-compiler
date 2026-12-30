@@ -3516,6 +3516,27 @@ export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
     }
 }
 
+/// TIME-3, TIME-7 (#4469): only a growing list in a dictionary entry
+/// can cause a resize that the generated reader must filter.
+#[test]
+fn dictionary_wake_checks_follow_growing_lists() {
+    for (ty, guarded) in [
+        ("dict<str, tuple<i64, str>>", false),
+        ("dict<str, list<i64, 2>>", false),
+        ("dict<str, Row>", true),
+        ("list<dict<str, Row>>", true),
+        ("dict<i64, dict<str, Row>>", true),
+    ] {
+        let source = format!(
+            "module m\nstruct Row {{\n    values: list<i64>\n}}\n\
+             export fn watch(book: {ty}) -> bool {{ when {{ return modified(book) }} }}\n"
+        );
+        let unit = keyed_unit(&source, ty);
+        let checks_wake = unit.contains("::hglrt::ticked(book_hgl)");
+        assert_eq!(checks_wake, guarded, "{ty}\n{unit}");
+    }
+}
+
 /// The text of `modules/mod-m.cpp` emitted for `source`, which reports
 /// nothing; `case` names the case in a failure.
 fn keyed_unit(source: &str, case: &str) -> String {
