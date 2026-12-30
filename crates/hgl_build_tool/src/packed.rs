@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 
 use crate::Result;
 
+#[cfg(unix)]
+pub(super) mod objects;
 pub(crate) mod programs;
 mod timing;
 
@@ -109,9 +111,24 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
     let plan = sdk_plan(suite, standalone.is_some(), report.enabled);
     children::watch()?;
     let timings = tempfile::tempdir()?;
+    // Full (nightly) and custom flags (including sanitizers) bypass sharing.
+    let share = matches!(suite, Suite::Gate)
+        && env::var_os("HGL_CPP_FLAGS").is_none_or(|flags| flags.is_empty())
+        && env::var_os("HGL_SDK_OBJECTS").is_none_or(|value| value != "0");
+    let store = share.then(tempfile::tempdir).transpose()?;
     let clock = Instant::now();
     let start = timing::now();
-    let run = |job| run_job(job, jobs, root, standalone, &report, timings.path());
+    let run = |job| {
+        run_job(
+            job,
+            jobs,
+            root,
+            standalone,
+            &report,
+            timings.path(),
+            store.as_ref().map(tempfile::TempDir::path),
+        )
+    };
     let result = report.run(
         io::stdout(),
         &plan,
@@ -141,6 +158,7 @@ fn run_job(
     standalone: Option<&Path>,
     report: &programs::Report,
     timings: &Path,
+    store: Option<&Path>,
 ) -> Result<u8> {
     let hgl = root.join("target/debug/hgl");
     let core = root.join("spec/hgl_core");
@@ -194,6 +212,14 @@ fn run_job(
             command
         }
     };
+    command
+        .env_remove("HGL_PACKED_CXX")
+        .env_remove("HGL_PACKED_OBJECTS");
+    if let Some(store) = store {
+        command
+            .env("HGL_PACKED_CXX", env::current_exe()?)
+            .env("HGL_PACKED_OBJECTS", store);
+    }
     command
         .env("HGL_PACKED_SDK_TIMING", timings)
         .env("TMPDIR", work.path())

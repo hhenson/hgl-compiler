@@ -208,8 +208,8 @@ parser = "cargo"
 needs = ["tool:cargo", "tool:git", "tool:tar"]
 
 # --- The SDK and the runtime library ---
-# The SDK for the tests, and what the steps below share. `with-sdk` is for the tester,
-# which starts a program without a shell.
+# The SDK for the tests, and what the steps below share. The archive also
+# carries the launcher for the Linux train's standalone SDK suites.
 [[step]]
 name = "hgraph-sdk"
 run = '''
@@ -224,9 +224,10 @@ cp -R "$sdk/." "$pack/sdk/"
 # The builder's SDKs are read-only, and a retry removes this copy.
 chmod -R u+w "$pack/sdk"
 cp scripts/pack/with-sdk "$pack/with-sdk"
+cp scripts/pack/run-linux-sdk-suite "$pack/run-linux-sdk-suite"
 cp scripts/pack/pack-runtime "$HGL_AI_BUILD_DIR/pack-runtime"
-chmod +x "$pack/with-sdk" "$HGL_AI_BUILD_DIR/pack-runtime"
-tar -cf "$pack.tar" -C "$pack" sdk with-sdk
+chmod +x "$pack/with-sdk" "$pack/run-linux-sdk-suite" "$HGL_AI_BUILD_DIR/pack-runtime"
+tar -cf "$pack.tar" -C "$pack" sdk with-sdk run-linux-sdk-suite
 '''
 platforms = ["linux", "macos"]
 artifacts = ["$HGL_AI_BUILD_DIR/hgraph-sdk.tar"]

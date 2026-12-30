@@ -204,9 +204,9 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 [[step]]
 name = "sdk-integration"
 on = ["train"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk integration"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && ./run-linux-sdk-suite integration"
 platforms = ["linux"]
-env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+env = { HGL_AI_RETRY_PROGRAMS = "1" }
 cargo_group = "sdk"
 parallel_safe = true
 memory_per_job_mib = 1280
@@ -219,9 +219,9 @@ needs = ["step:check-lists", "step:sdk-plain", "sdk:hgraph-deps", "tool:g++-15",
 [[step]]
 name = "sdk-remaining"
 on = ["train"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk remaining"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && ./run-linux-sdk-suite remaining"
 platforms = ["linux"]
-env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+env = { HGL_AI_RETRY_PROGRAMS = "1" }
 cargo_group = "sdk"
 parallel_safe = true
 # The measured configuration uses three native jobs. Document cases use only one.

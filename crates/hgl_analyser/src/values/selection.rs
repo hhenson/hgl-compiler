@@ -14,7 +14,7 @@ use petgraph::{
 
 use crate::declared::{names_parameter, substitute_with_packs};
 use crate::hir::{Expr, ExprKind, TypePackArgument, Value, ValueCategory};
-use crate::program::{Declaration, DeclarationKind, OperatorRef, Program, Role};
+use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
 use crate::type_facts::mentions_any;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
@@ -192,32 +192,25 @@ impl<'a, P> Selector<'a, P> {
             return found.clone();
         }
         let mut candidates = Vec::new();
-        for (module, declared) in program.modules.iter().enumerate() {
-            for (declaration, candidate) in declared.declarations.iter().enumerate() {
-                // GEN-5: "A call in a value function or a runtime body
-                // selects among the value candidates. A call in a test's
-                // or an application's value code (TST-3, UNIT-14)
-                // selects among all of them ... A call in composition
-                // selects among all of them".
-                let admitted = match candidate.kind.candidate() {
-                    Some((Role::Value, Some(of))) => of == operator,
-                    Some((Role::Temporal, Some(of))) => all && of == operator,
-                    _ => false,
-                };
-                // TST-1: a test-declared candidate is visible to every test
-                // of its module and to the bodies those tests call.
-                // UNIT-14: an application's is visible to it alone.
-                if admitted && (declared.application || candidate.test_owner.is_some()) {
-                    program.record_private_operator_use(caller);
-                }
-                if !admitted
-                    || !crate::TestCandidateScope::sees(program, test_candidates, module, candidate)
-                {
-                    continue;
-                }
-                if let Some(Detail::Callable(signature)) = declared.details.get(declaration) {
-                    candidates.push((module, declaration, signature));
-                }
+        // GEN-5: "A call in a value function or a runtime body selects among
+        // the value candidates. A call in a test's or an application's value
+        // code (TST-3, UNIT-14) selects among all of them ... A call in
+        // composition selects among all of them".
+        for (module, declaration, candidate) in
+            crate::test_candidates::operator_candidates(program, operator, all)
+        {
+            let declared = &program.modules[module];
+            // TST-1: a test-declared candidate is visible to every test
+            // of its module and to the bodies those tests call.
+            // UNIT-14: an application's is visible to it alone.
+            if declared.application || candidate.test_owner.is_some() {
+                program.record_private_operator_use(caller);
+            }
+            if !crate::TestCandidateScope::sees(program, test_candidates, module, candidate) {
+                continue;
+            }
+            if let Some(Detail::Callable(signature)) = declared.details.get(declaration) {
+                candidates.push((module, declaration, signature));
             }
         }
         self.candidates.insert(key, candidates.clone());
@@ -383,16 +376,6 @@ impl<'a> RankingType<'a> {
             WrittenValue::Generic
         } else {
             WrittenValue::Fixed
-        }
-    }
-
-    /// The same of a list's size, which may be left out or `unbounded`.
-    fn size(self, size: &Option<Constant>) -> WrittenValue {
-        match size {
-            Some(size) if !matches!(size.value, ConstantValue::Unbounded) => {
-                self.written_value(size)
-            }
-            _ => WrittenValue::Unsized,
         }
     }
 
@@ -651,6 +634,16 @@ fn specificity(
             supplied_part(index),
         )
     };
+    // GEN-12a.4, GEN-12b.2: unequal fixed values tie in specificity,
+    // but the candidates then differ in more than variable sharing.
+    let compare_values = |l: Option<&Constant>, r: Option<&Constant>| {
+        let a = l.map_or(WrittenValue::Unsized, |v| left.written_value(v));
+        let b = r.map_or(WrittenValue::Unsized, |v| right.written_value(v));
+        if a == WrittenValue::Fixed && b == WrittenValue::Fixed && l != r {
+            occurrences.other_types.set(true);
+        }
+        value_specificity(a, b)
+    };
     // GEN-5, TYPE-16: a bare `W` is admitted where a `delta<atomic<W?>>`
     // is expected, as a `T` is where a `T?` is. Beside a pattern that is
     // no delta, variable, or nullable, the delta is compared as its twin
@@ -725,14 +718,8 @@ fn specificity(
             let least = minimum.as_ref().unwrap_or(maximum);
             let other_least = other_minimum.as_ref().unwrap_or(other_maximum);
             compare(value, other_value, 0)
-                .and(value_specificity(
-                    left.written_value(maximum),
-                    right.written_value(other_maximum),
-                ))
-                .and(value_specificity(
-                    left.written_value(least),
-                    right.written_value(other_least),
-                ))
+                .and(compare_values(Some(maximum), Some(other_maximum)))
+                .and(compare_values(Some(least), Some(other_least)))
         }
         (
             Type::List { element, size },
@@ -743,8 +730,11 @@ fn specificity(
         ) => {
             // GEN-5n, GEN-12a.4, TYPE-10: a size written outranks a generic
             // one, and either an unsized list, which also admits a fixed size.
-            compare(element, other_element, 0)
-                .and(value_specificity(left.size(size), right.size(other_size)))
+            let bounded = |size: &&Constant| !matches!(size.value, ConstantValue::Unbounded);
+            compare(element, other_element, 0).and(compare_values(
+                size.as_ref().filter(bounded),
+                other_size.as_ref().filter(bounded),
+            ))
         }
         (Type::Tuple(left_elements), Type::Tuple(right_elements))
             if left_elements.len() == right_elements.len() =>
@@ -801,7 +791,7 @@ fn specificity(
                     (Argument::Type(left), Argument::Type(right)) => compare(left, right, index),
                     // GEN-12a.4: a value is a part as a type is.
                     (Argument::Constant(l), Argument::Constant(r)) => {
-                        value_specificity(left.written_value(l), right.written_value(r))
+                        compare_values(Some(l), Some(r))
                     }
                     _ => Specific::Same,
                 }))
@@ -855,7 +845,11 @@ fn specificity(
         // Two types with no variable in them: one type, where both
         // candidates admit the call.
         (left, right) if left == right => Specific::Same,
-        _ if let Some(order) = parent_specificity(parent_order, left, right, supplied) => order,
+        _ if let Some(order) = parent_specificity(parent_order, left, right, supplied) => {
+            // GEN-12b.2: unrelated parents are still distinct types.
+            occurrences.other_types.set(true);
+            order
+        }
         // Of another shape. GEN-5: "Concrete types outrank variables".
         (left, right) => match (names_parameter(left), names_parameter(right)) {
             (false, true) => Specific::More,

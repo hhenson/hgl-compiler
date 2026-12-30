@@ -95,6 +95,7 @@ sdk_tests! {
 const UNIX_SDK_TESTS: &[&str] = &[
     "an_interrupt_of_hgl_alone_stops_a_run_in_real_time",
     "build_reuse::writes_ninjas_compilation_database_without_rebuilding",
+    "build_reuse::packed_objects_match_uncached_builds",
     "build_reuse::named_tests_extend_partial_builds",
     "build_reuse::runs_extend_the_application_inventory",
     "build_reuse::build_debug_reports_the_application_launch",
@@ -115,58 +116,40 @@ fn every_checked_document_has_an_ignored_test() {
         .expect("the test program lists its tests");
     assert!(listed.status.success());
     let ignored = String::from_utf8_lossy(&listed.stdout);
+    let inventory: BTreeSet<_> = ignored
+        .lines()
+        .filter_map(|line| line.strip_suffix(": test"))
+        .collect();
     // An exact libtest filter with no match succeeds. Check the
     // SDK lists here so a rename cannot silently narrow coverage.
     let gate = include_str!("gate.txt");
     let integration = include_str!("integration.txt");
     assert!(!gate.is_empty());
     assert!(!integration.is_empty());
-    let sdk_tests = || gate.lines().chain(integration.lines());
+    let mut sdk_tests: BTreeSet<_> = gate.lines().chain(integration.lines()).collect();
     for test in UNIX_SDK_TESTS {
         assert!(
-            sdk_tests().any(|line| line == *test),
+            sdk_tests.contains(test),
             "{test} is missing from the SDK lists"
         );
     }
-    for test in sdk_tests() {
+    for &test in &sdk_tests {
         if !cfg!(unix) && UNIX_SDK_TESTS.contains(&test) {
             continue;
         }
         assert!(
-            ignored
-                .lines()
-                .any(|line| line.strip_suffix(": test") == Some(test)),
+            inventory.contains(test),
             "missing ignored SDK test {test}"
         );
     }
     let problems = unregistered(&checked_documents(), REGISTERED, &ignored);
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
     if cfg!(all(target_os = "linux", not(feature = "nightly"))) {
-        sdk_lists_partition_the_train_inventory(&ignored);
-    }
-}
-
-/// Every ignored SDK case in the Linux train pack belongs to exactly one list.
-fn sdk_lists_partition_the_train_inventory(inventory: &str) {
-    let inventory: BTreeSet<_> = inventory
-        .lines()
-        .filter_map(|line| line.strip_suffix(": test"))
-        .collect();
-    let mut listed = BTreeSet::new();
-    for list in [
-        include_str!("gate.txt"),
-        include_str!("integration.txt"),
-        include_str!("remaining.txt"),
-    ] {
-        assert!(!list.is_empty());
-        for name in list.lines() {
-            listed.insert(name);
+        for test in include_str!("remaining.txt").lines() {
+            assert!(inventory.contains(test), "missing ignored SDK test {test}");
+            sdk_tests.insert(test);
         }
+        let missing: Vec<_> = inventory.difference(&sdk_tests).collect();
+        assert!(missing.is_empty(), "unlisted ignored SDK tests: {missing:?}");
     }
-    let missing: Vec<_> = inventory.difference(&listed).collect();
-    let unknown: Vec<_> = listed.difference(&inventory).collect();
-    assert!(
-        missing.is_empty() && unknown.is_empty(),
-        "unlisted ignored SDK tests: {missing:?}; unknown list entries: {unknown:?}"
-    );
 }

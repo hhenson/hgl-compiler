@@ -18,7 +18,7 @@ fn all(orders: dict<str, atomic<Order>>) -> list<Order> {
     when { return [for symbol, order in orders: order] }
 }
 fn again(orders: dict<str, atomic<Order>>) -> dict<str, atomic<Order>> {
-    when { for symbol, order in orders { return delta<dict<str, atomic<Order>>>(updated: [symbol: order]) } }
+    when { for symbol, order in orders { return delta<dict<str, atomic<Order>>>(updated: {symbol: order}) } }
 }
 const fn sum(xs: list<i64>) -> i64 {
     var total = 0
@@ -34,9 +34,9 @@ fn windows(ws: dict<str, rolling_window<i64, 3, 1>>) -> i64 {
 fn window_list(ws: list<rolling_window<i64, 3, 1>>) -> list<i64> {
     when { for w in ws { return w } }
 }
-fn wsrc(v: i64) -> dict<str, rolling_window<i64, 3, 1>> { when { return delta<dict<str, rolling_window<i64, 3, 1>>>(updated: ["a": v]) } }
-fn lsrc(v: i64) -> list<rolling_window<i64, 3, 1>> { when { return delta<list<rolling_window<i64, 3, 1>>>(updated: [0: v]) } }
-fn osrc(v: i64) -> dict<str, atomic<Order>> { when { return delta<dict<str, atomic<Order>>>(updated: ["a": Order(quantity: v)]) } }
+fn wsrc(v: i64) -> dict<str, rolling_window<i64, 3, 1>> { when { return delta<dict<str, rolling_window<i64, 3, 1>>>(updated: {"a": v}) } }
+fn lsrc(v: i64) -> list<rolling_window<i64, 3, 1>> { when { return delta<list<rolling_window<i64, 3, 1>>>(updated: {0: v}) } }
+fn osrc(v: i64) -> dict<str, atomic<Order>> { when { return delta<dict<str, atomic<Order>>>(updated: {"a": Order(quantity: v)}) } }
 fn f_latest(v: i64) -> Order => latest(osrc(v))
 fn f_all(v: i64) -> list<Order> => all(osrc(v))
 fn f_windows(v: i64) -> i64 => windows(wsrc(v))
