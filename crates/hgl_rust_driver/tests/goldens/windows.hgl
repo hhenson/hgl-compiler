@@ -1,6 +1,8 @@
 module desk.windows
 
-const fn alert(price: f64, average: f64) -> str =>
+const fn worth(price: f64, shares: i64) -> f64 => price * shares
+
+const fn alarm(price: f64, average: f64) -> str =>
     if price - average > 3.0 { "ALARM" } else { "quiet" }
 
 # The desk of the videos: the average is of its own last three prices.
@@ -12,10 +14,20 @@ fn average(window: rolling_window<f64, 3>) -> f64 {
     when all_valid(window) { return (window[0] + window[1] + window[2]) / 3.0 }
 }
 
-fn desk(price: f64) -> str => alert(price, average(last_three(price)))
+const fn screen(value: f64, alert: str) -> str => format("{} {}", value, alert)
+
+fn desk(price: f64, shares: i64) -> str {
+    let value = worth(price, shares)
+    let alert = alarm(price, average(last_three(price)))
+    return screen(value, alert)
+}
 
 test the_desk_averages_its_own_prices {
-    assert eval desk(price: [48.0, 50.0, 52.0, 57.0, _, 56.0]) == [_, _, "quiet", "ALARM", _, "quiet"]
+    # At 4us the shares alone tick, and the average is the one held.
+    assert eval desk(
+        price:  [48.0, 50.0, 52.0, 57.0, _, 56.0],
+        shares: [100, _, _, _, 120, _],
+    ) == [_, _, "5200.0 quiet", "5700.0 ALARM", "6840.0 ALARM", "6720.0 quiet"]
 }
 
 fn pair(price: i64) -> rolling_window<i64, 2, 1> {

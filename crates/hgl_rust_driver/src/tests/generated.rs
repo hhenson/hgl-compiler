@@ -139,6 +139,16 @@ fn record(directory: &Path, files: &[(&str, &str)]) -> String {
     record
 }
 
+/// Holds the program `source` to `expected`, hgraph's record of it. Nor does
+/// Cargo or the compiler warn of anything.
+fn one_record_on_both_targets(source: &str, expected: &str) {
+    let directory = scratch();
+    let made = record(directory.path(), &[("shared.hgl", source)]);
+    let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
+    assert_eq!(made, expected);
+    assert_eq!(built_by_hand(&directory.path().join("w")), "");
+}
+
 /// CEVAL-1 to CEVAL-3, TST-6, TST-7: every trace publishes what it does on hgraph, and
 /// at the same times.
 #[test]

@@ -608,7 +608,7 @@ hgl-rust: partial
   as its input, with the analysed bounds. A graph passes one on. A node reads the
   held list whole, by index and by length, and fails with `value.unset_read`
   below the minimum (#4507).
-- Left: windows of any other type, in a struct's field, given to a lifted call,
+- Left: windows of any other type, `CmpResult` among them, in a struct's field, given to a lifted call,
   as an input or a result of an `eval`, and their arrival and removed value.
 
 ## TYPE-12

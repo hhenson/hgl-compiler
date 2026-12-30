@@ -76,6 +76,9 @@ fn own(x: i64) -> rolling_window<i64, 2, 1> {
         return held[0]
     }
 }
+fn counted(x: i64) -> rolling_window<CmpResult, 2> { when { return CmpResult.less } }
+fn timed(x: i64) -> rolling_window<CmpResult, 2s, 0s> { when { return CmpResult.less } }
+fn read(w: rolling_window<CmpResult, 2>) -> bool { when { return all_valid(w) } }
 test given { eval latest([1]) }
 test gives { eval pair([1]) }
 ",
@@ -88,8 +91,11 @@ test gives { eval pair([1]) }
             "6: the type `list<i64>`",
             "7: a `Typed` expression",
             "12: a read of the node's own window",
-            "16: the type `rolling_window<i64, 2>`",
-            "17: the record of a result of type `rolling_window<i64, 2>`",
+            "16: the type `rolling_window<CmpResult, 2>` of the result",
+            "17: the type `rolling_window<CmpResult, 2s, 0s>` of the result",
+            "18: the type `rolling_window<CmpResult, 2>` of the input `w`",
+            "19: the type `rolling_window<i64, 2>`",
+            "20: the record of a result of type `rolling_window<i64, 2>`",
         ]
     );
 }

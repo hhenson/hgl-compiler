@@ -9,17 +9,10 @@ use super::*;
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn rolling_windows_have_one_record_on_both_targets() {
-    let source = include_str!("../../../tests/goldens/windows.hgl");
-    let directory = scratch();
-    let made = record(directory.path(), &[("windows.hgl", source)]);
-    let expected = include_str!("../../../tests/goldens/windows.txt").replacen(
-        "target hgraph\n",
-        "target hgl-rust\n",
-        1,
+    one_record_on_both_targets(
+        include_str!("../../../tests/goldens/windows.hgl"),
+        include_str!("../../../tests/goldens/windows.txt"),
     );
-    assert_eq!(made, expected);
-    // Nor does Cargo or the compiler warn of anything.
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// FN-3, UNIT-7, ERR-17, EXPR-2: a graph that gives a window compiles where a

@@ -9,7 +9,7 @@
 
 use hgl_analyser::{ConstantValue, Type};
 
-use crate::graphs::scalar_type;
+use crate::graphs::{CMP, scalar_type};
 
 /// What a window is bounded by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,8 +32,8 @@ pub(crate) struct Window {
 
 impl Window {
     /// The window that `ty` is. `None` for any other type, and for a window
-    /// that is not written: one of no scalar, or with a bound that is no
-    /// known constant.
+    /// that is not written: one of no scalar, of a `CmpResult`, which the
+    /// engine keeps in no window, or with a bound that is no known constant.
     pub(crate) fn of(ty: &Type) -> Option<Self> {
         let Type::RollingWindow {
             value,
@@ -53,7 +53,7 @@ impl Window {
             _ => return None,
         };
         Some(Self {
-            element: scalar_type(value)?,
+            element: scalar_type(value).filter(|&element| element != CMP)?,
             kind,
             maximum,
             minimum,
