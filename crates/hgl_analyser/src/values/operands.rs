@@ -143,29 +143,31 @@ pub(crate) fn native_relation(
     );
     clauses
         .into_iter()
-        .map(|condition| match (condition.predicate(), condition.predicate_pair()) {
-            (Some(Predicate::Membership), Some((left, right))) => {
-                let right = right.ungrouped();
-                if right.constraint_set() {
-                    Relation::Membership(
-                        condition.used,
-                        left.ungrouped().used,
-                        right.parts().map(|part| part.ungrouped().used).collect(),
-                    )
-                } else {
-                    Relation::Other(condition.used, condition.predicate())
+        .map(
+            |condition| match (condition.predicate(), condition.predicate_pair()) {
+                (Some(Predicate::Membership), Some((left, right))) => {
+                    let right = right.ungrouped();
+                    if right.constraint_set() {
+                        Relation::Membership(
+                            condition.used,
+                            left.ungrouped().used,
+                            right.parts().map(|part| part.ungrouped().used).collect(),
+                        )
+                    } else {
+                        Relation::Other(condition.used, condition.predicate())
+                    }
                 }
-            }
-            (Some(op @ (Predicate::Equal | Predicate::NotEqual)), Some((left, right))) => {
-                Relation::Comparison(
-                    op,
-                    left.ungrouped().used,
-                    right.ungrouped().used,
-                    condition.used,
-                )
-            }
-            _ => Relation::Other(condition.used, condition.predicate()),
-        })
+                (Some(op @ (Predicate::Equal | Predicate::NotEqual)), Some((left, right))) => {
+                    Relation::Comparison(
+                        op,
+                        left.ungrouped().used,
+                        right.ungrouped().used,
+                        condition.used,
+                    )
+                }
+                _ => Relation::Other(condition.used, condition.predicate()),
+            },
+        )
         .collect()
 }
 

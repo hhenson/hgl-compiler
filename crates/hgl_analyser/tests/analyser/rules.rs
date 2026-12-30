@@ -1533,8 +1533,14 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
 #[test]
 fn native_candidate_completion_respects_imports_in_deferred_constraints() {
     let checked = check(&[
-        ("first.hgl", "module first\nexport struct Item { value: i64 }\n"),
-        ("second.hgl", "module second\nexport struct Item { value: i64 }\n"),
+        (
+            "first.hgl",
+            "module first\nexport struct Item { value: i64 }\n",
+        ),
+        (
+            "second.hgl",
+            "module second\nexport struct Item { value: i64 }\n",
+        ),
         (
             "interface.hgl",
             concat!(

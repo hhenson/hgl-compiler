@@ -661,12 +661,10 @@ fn constraint<'a>(
                     let atom = match &signature.generics[a].kind {
                         // GEN-3 and UNIT-13: compare the expression's
                         // value without changing the arithmetic it uses.
-                        GenericKind::Value(_) => {
-                            constant::read((owner, operand), None, &scope)
-                                .ok()
-                                .filter(|value| value.same(value) == Some(true))
-                                .map(|value| Constraint::Value(a, value, predicate))
-                        }
+                        GenericKind::Value(_) => constant::read((owner, operand), None, &scope)
+                            .ok()
+                            .filter(|value| value.same(value) == Some(true))
+                            .map(|value| Constraint::Value(a, value, predicate)),
                         _ => ty(operand).map(|ty| Constraint::Types(a, vec![ty], predicate)),
                     };
                     if atom.is_some() {
