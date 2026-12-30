@@ -192,9 +192,14 @@ fn existential_type_operand(condition: &SourceUse) -> Option<Use> {
     let (left, right) = body.predicate_pair()?;
     let left = left.ungrouped();
     let right = right.ungrouped();
-    if left.bare_name() == Some(bound) && (right.is_name() || right.named_type()) {
+    let names_type = |node: &SourceUse| {
+        node.is_name()
+            || node.named_type()
+            || walk::form(node.body(), node.used) == crate::body::WrittenForm::ScalarType
+    };
+    if left.bare_name() == Some(bound) && names_type(&right) {
         Some(right.used)
-    } else if right.bare_name() == Some(bound) && (left.is_name() || left.named_type()) {
+    } else if right.bare_name() == Some(bound) && names_type(&left) {
         Some(left.used)
     } else {
         None
@@ -789,15 +794,7 @@ impl SourceUse {
 
     /// GEN-3: generic parameters read in this condition.
     pub(crate) fn generic_reads(&self, program: &Program) -> impl Iterator<Item = Location> {
-        walk::references(self.body(), self.used).filter_map(move |used| {
-            match program.binding_of(self.owner, used) {
-                Some(Binding::Local {
-                    at,
-                    kind: crate::program::LocalKind::GenericParameter,
-                }) => Some(*at),
-                _ => None,
-            }
-        })
+        crate::constant::generic_reads(program, (self.owner, self.used))
     }
 
     /// GEN-3: a generic option can occupy a written type name. A lexical

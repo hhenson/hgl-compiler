@@ -3043,6 +3043,36 @@ fn equated(
     Ok((left, right))
 }
 
+/// GEN-3: the generic bindings a written expression reads.
+pub(crate) fn generic_reads(
+    program: &Program,
+    (owner, used): (OwnerId, Use),
+) -> impl Iterator<Item = Location> + '_ {
+    let body = program.body_tree.owner(owner);
+    walk::references(body, used).filter_map(move |used| match program.binding_of(owner, used) {
+        Some(Binding::Local {
+            at,
+            kind: LocalKind::GenericParameter,
+        }) => Some(*at),
+        _ => None,
+    })
+}
+
+/// GEN-6e, GEN-6f: a standalone candidate comparison selects a
+/// candidate without supplying an omitted option.
+pub(crate) fn value_offer_eligible(
+    program: &Program,
+    kind: DeclarationKind,
+    operand: (OwnerId, Use),
+    has_keys: bool,
+    is_own: impl FnMut(Location) -> bool,
+) -> bool {
+    has_keys
+        || (kind.candidate().is_none()
+            && !matches!(kind, DeclarationKind::NativeCandidateImplementation(_)))
+        || generic_reads(program, operand).any(is_own)
+}
+
 /// GEN-3: whether two operands a `requires` compares are equal, by "the
 /// `==` a program evaluates", with the arguments `scope` gives the
 /// declaration's generic parameters. `None` where an operand is no

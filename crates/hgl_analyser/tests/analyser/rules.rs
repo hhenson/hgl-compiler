@@ -1552,6 +1552,8 @@ fn native_parts_compare_offers_and_existential_types() {
                 "native const fn nonzero<const N: f64>() -> i64 requires N != 0.0\n",
                 "native const fn packed<...Ts>(items: ...Ts) -> i64 ",
                 "requires any X in types(Ts) { X == i64 }\n",
+                "const ONE: i64 = 1\n",
+                "native const fn named<const N: f64>() -> i64 requires N == ONE\n",
             ),
         ),
         (
@@ -1562,6 +1564,7 @@ fn native_parts_compare_offers_and_existential_types() {
                 "native const fn nonzero<const N: f64>() -> i64 requires N != -0.0 {}\n",
                 "native const fn packed<...Ts>(items: ...Ts) -> i64 ",
                 "requires any X in types(Ts) { X == str } {}\n",
+                "native const fn named<const N: f64>() -> i64 requires N == 1 {}\n",
             ),
         ),
     ]);
@@ -1570,6 +1573,7 @@ fn native_parts_compare_offers_and_existential_types() {
         [
             "provider.hgl:2:17 name/native.signature NATIVE-2",
             "provider.hgl:4:17 name/native.signature NATIVE-2",
+            "provider.hgl:5:17 name/native.signature NATIVE-2",
         ],
         "{}",
         checked.report

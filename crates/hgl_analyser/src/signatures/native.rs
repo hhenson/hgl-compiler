@@ -520,7 +520,13 @@ enum Constraint<'a> {
 
 struct ValueConstraint {
     tested: Typed,
-    offered: Option<ConstantValue>,
+    offered: Offer,
+}
+
+enum Offer {
+    Unavailable,
+    Deferred,
+    Value(ConstantValue),
 }
 
 /// The relation and its directly named generic slots, when available.
@@ -564,9 +570,12 @@ impl Constraint<'_> {
                 // GEN-3c: two tests can admit the same explicit values
                 // yet offer different bindings, such as opposite zeros.
                 let offers_match = match (&value.offered, &other.offered) {
-                    (Some(value), Some(other)) => value.same(&other.substituted(&rename)),
-                    (None, None) => Some(true),
-                    _ => None,
+                    (Offer::Value(value), Offer::Value(other)) => {
+                        value.same(&other.substituted(&rename))
+                    }
+                    (Offer::Unavailable, Offer::Unavailable) => Some(true),
+                    (Offer::Deferred, _) | (_, Offer::Deferred) => None,
+                    _ => Some(false),
                 };
                 if offers_match == Some(false) {
                     return Some(false);
@@ -735,8 +744,14 @@ fn constraint<'a>(
                         // GEN-3 and UNIT-13: compare the expression's
                         // value without changing the arithmetic it uses.
                         GenericKind::Value(expected) => {
-                            value_constraint(declaration, operand, expected, equal, &scope)
-                                .map(|value| Constraint::Value(a, Box::new(value), predicate))
+                            value_constraint(
+                                (declaration, signature),
+                                operand,
+                                expected,
+                                equal,
+                                &scope,
+                            )
+                            .map(|value| Constraint::Value(a, Box::new(value), predicate))
                         }
                         _ => ty(operand).map(|ty| Constraint::Types(a, vec![ty], predicate)),
                     };
@@ -766,38 +781,36 @@ fn constraint<'a>(
 /// GEN-3c: the test reads unhinted arithmetic, while a positive
 /// equality evaluates its offer at the receiving generic's type.
 fn value_constraint(
-    declaration: &Declaration,
+    (declaration, signature): (&Declaration, &Signature),
     operand: Use,
     expected: &Type,
     equal: bool,
     scope: &Scope,
 ) -> Option<ValueConstraint> {
     let owner = declaration.owner?;
-    let body = scope.program.body_tree.owner(owner);
-    let tested = constant::typed((owner, operand), None, scope).ok()?;
+    let operand = (owner, operand);
+    let tested = constant::typed(operand, None, scope).ok()?;
     tested.value.same(&tested.value).filter(|same| *same)?;
-    let candidate = declaration.kind.candidate().is_some()
-        || matches!(
+    let eligible = equal
+        && constant::value_offer_eligible(
+            scope.program,
             declaration.kind,
-            DeclarationKind::NativeCandidateImplementation(_)
+            operand,
+            false,
+            |at| signature.generics.iter().any(|generic| generic.at == at),
         );
-    let reads_generic = || {
-        walk::references(body, operand).any(|used| {
-            matches!(
-                scope.program.binding_of(owner, used),
-                Some(Binding::Local {
-                    kind: LocalKind::GenericParameter,
-                    ..
-                })
-            )
-        })
-    };
-    // GEN-6e, GEN-6f: a standalone candidate comparison selects an
-    // implementation without offering a value for an omitted option.
-    let offered = if equal && (!candidate || reads_generic()) {
-        constant::read((owner, operand), Some(expected), scope).ok()
+    let offered = if eligible {
+        match constant::read(operand, Some(expected), scope) {
+            Ok(value) if value.same(&value) == Some(true) => Offer::Value(value),
+            Err(constant::Fault::Mismatch(_))
+                if tested.value.key().is_some() && expected.identity().is_some() =>
+            {
+                Offer::Unavailable
+            }
+            _ => Offer::Deferred,
+        }
     } else {
-        None
+        Offer::Unavailable
     };
     Some(ValueConstraint { tested, offered })
 }
@@ -813,6 +826,9 @@ fn constraint_tokens(
     let body = program.body_tree.owner(owner);
     let known_type = nominal.and_then(|used| {
         let ty = &program.written_of(owner, used)?.ty;
+        if !comparable_constraint_member(ty) {
+            return None;
+        }
         let identity = ty.identity()?;
         Some((body.origin(used.at).span, identity))
     });
