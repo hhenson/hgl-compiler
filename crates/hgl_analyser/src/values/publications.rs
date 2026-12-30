@@ -79,10 +79,11 @@ impl Typer<'_> {
         } else {
             self.expression(node, Some(&whole))
         };
-        // TIME-9a.3: atomic publication requires the whole value.
-        if matches!(result.omission_removed(), Type::Atomic(_))
-            && self.results.diagnostics.len() == mark.results.diagnostics
-            && self.reject_abstract_read(&value)
+        // TIME-9a.3, TYPE-12: atomic publication requires the whole value.
+        if self.results.diagnostics.len() == mark.results.diagnostics
+            && (self.reject_window_publication(&value, result)
+                || matches!(result.omission_removed(), Type::Atomic(_))
+                    && self.reject_abstract_read(&value))
         {
             return (value, Publication::Whole);
         }

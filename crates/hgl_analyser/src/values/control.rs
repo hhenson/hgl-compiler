@@ -1799,6 +1799,11 @@ impl<'a> Typer<'a> {
                 let present = typer.flow.present().len();
                 let (value, _) =
                     typer.expression_with_fit(entry, element.as_ref(), ValueUse::Required, fit);
+                // EXPR-17, TYPE-12: the expansion wraps the entries in
+                // a block, so check the value at each pass before fitting.
+                if !typer.modes.graph() && typer.reject_window_value(&value) {
+                    element = Some(Type::Unknown);
+                }
                 let ty = element.get_or_insert_with(|| value.ty.clone());
                 let pattern = fit.input_type(&value, ty);
                 let value = typer.with_input_fit_report(fit, |typer| {

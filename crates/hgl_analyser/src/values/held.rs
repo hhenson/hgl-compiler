@@ -448,6 +448,54 @@ pub(super) fn has_abstract_child(program: &Program, ty: &Type) -> bool {
 }
 
 impl super::Typer<'_> {
+    /// TYPE-12, CTRL-10: a join or box can hide the actual child behind
+    /// its abstract parent or `any`. Follow only the paths giving the
+    /// value, and report once at the operand the consumer takes.
+    pub(super) fn reject_window_value(&mut self, value: &hir::Expr) -> bool {
+        self.reject_window_path(value, value.at)
+    }
+
+    fn reject_window_path(&mut self, value: &hir::Expr, at: Location) -> bool {
+        if value.ty == Type::Unknown {
+            return false;
+        }
+        if self.reject_window_read(&value.ty, at) {
+            return true;
+        }
+        // A graph can wire an entry as its abstract parent. Only when
+        // the enclosing literal is itself read whole do its entries need
+        // values. Do not inspect a projection's receiver or a call's inputs.
+        let mut reads = |entry: &hir::Expr| self.reject_window_path(entry, at);
+        match &value.kind {
+            ExprKind::Widen(inner)
+            | ExprKind::NullableValue(inner)
+            | ExprKind::NullRead { value: inner, .. } => reads(inner),
+            ExprKind::Construct { arguments, .. } => arguments.iter().any(|arg| reads(&arg.value)),
+            ExprKind::Tuple(parts) | ExprKind::Sequence(parts) => parts.iter().any(reads),
+            ExprKind::Pairs(parts) => parts.iter().any(|(key, value)| reads(key) || reads(value)),
+            ExprKind::ListComprehension { entry, .. } => reads(entry),
+            _ => value
+                .kind
+                .branch_values()
+                .is_some_and(|arms| arms.into_iter().any(reads)),
+        }
+    }
+
+    /// TIME-7, TYPE-12: publishing a whole payload or boxing it as
+    /// `any` reads the value. A structural result can forward its children.
+    pub(super) fn reject_window_publication(&mut self, value: &hir::Expr, result: &Type) -> bool {
+        let whole = matches!(
+            result.omission_removed(),
+            Type::Atomic(_) | Type::Scalar(Scalar::Any)
+        );
+        // TIME-7: a node can pass an input on to its own type or the
+        // nullable of it. Publishing a child as its parent takes a value.
+        let changes_type = !self.modes.graph()
+            && result != &value.ty
+            && !matches!(result, Type::Nullable(inner) if **inner == value.ty);
+        (whole || changes_type) && self.reject_window_value(value)
+    }
+
     /// TYPE-12: check the actual type at a place that takes a whole value.
     /// An abstract parameter can hide a window in its child's fields.
     pub(super) fn reject_window_read(&mut self, ty: &Type, at: Location) -> bool {

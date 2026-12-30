@@ -609,7 +609,8 @@ analyser: partial
 - A hook's value locals, a source's working `let`, `state` and `cache` reject a struct with a window in an own, inherited or nested field outside a `delta` (`type.not_ordinary`). This includes computed lets and instances whose input is a bare `T`. Inferred endpoint aliases keep the input or child, including a field selected through an alias of a homogeneous pack entry before fitting (ERR-14, FN-19, SOURCE-1, #2528, #3062).
 - For a window given as a generic argument, the ordinary field `value: T` holds the list even when another field uses `delta<T>`. The latter keeps the window's arrival type (TYPE-11, TYPE-16, #3062).
 - Written ordinary positions, including value signatures and atomic payloads, reject a named type with a window in an instantiated own, inherited or nested field outside a `delta` argument. An explicit atomic type argument counts where its parameter is used outside a delta (#2066).
-- Value calls in graphs and hooks reject the actual argument of a struct with such a field, including through a generic or abstract parameter. Literal entries and hook loop items also require whole values. A graph can wire the connection to a temporal parameter. Tests: `window_values` (#4282).
+- Value calls in graphs and hooks check the actual argument, including inferred packs and joins at an abstract parent or `any`. Hook literals and loop items, result payloads, atomic publications and `convert<list<Shape>>` also require whole values. A graph wires struct, tuple, list, comprehension and ordinary-keyed dictionary entries as connections. Sets and dictionaries with connected keys take values whole (TYPE-5, EXPR-8, EXPR-9, EXPR-17, #4282). Tests: `window_values`.
+- Left: checking remaining whole-value reads, including conversions and implicit reads deferred to candidate or pack selection.
 
 lowering: partial
 

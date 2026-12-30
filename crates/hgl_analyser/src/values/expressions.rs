@@ -735,7 +735,7 @@ impl<'a> Typer<'a> {
         // EXPR-34, TYPE-12: a hook tests the value, whereas a graph
         // can test the build-time shape of a plain struct.
         if self.results.diagnostics.len() == before
-            && (self.reads_children() && self.reject_window_read(&value.ty, value.at)
+            && (self.reads_children() && self.reject_window_value(&value)
                 || self.reject_abstract_read(&value))
         {
             return (ExprKind::Unread, failed);
@@ -857,7 +857,7 @@ impl<'a> Typer<'a> {
         }
         let mut refused = false;
         let mut check = |typer: &mut Self, value: &Expr| {
-            if typer.reject_window_read(&value.ty, value.at) {
+            if typer.reject_window_value(value) {
                 refused = true;
             } else {
                 typer.reject_abstract_read(value);
@@ -876,22 +876,40 @@ impl<'a> Typer<'a> {
                     }
                 }
             }
-            ExprKind::Construct { arguments, .. } => {
+            // TYPE-5, EXPR-8, EXPR-9, EXPR-17: composition wires
+            // structural entries. A set or a connected dictionary key
+            // instead makes a lifted call that takes the values whole.
+            ExprKind::Construct { arguments, .. } if !self.modes.graph() => {
                 for argument in arguments {
                     check(self, &argument.value);
                 }
             }
-            ExprKind::ListComprehension { entry, .. } => check(self, entry),
-            ExprKind::Tuple(parts) | ExprKind::Sequence(parts) => {
+            ExprKind::ListComprehension { entry, .. } if !self.modes.graph() => check(self, entry),
+            ExprKind::Tuple(parts) if !self.modes.graph() => {
+                for part in parts {
+                    check(self, part);
+                }
+            }
+            ExprKind::Sequence(parts)
+                if !self.modes.graph() || matches!(expression.ty, Type::Set(_)) =>
+            {
                 for part in parts {
                     check(self, part);
                 }
             }
             ExprKind::Pairs(parts) => {
+                let reads_values =
+                    !self.modes.graph() || parts.iter().any(|(key, _)| self.composes(key));
                 for (key, value) in parts {
                     check(self, key);
-                    check(self, value);
+                    if reads_values {
+                        check(self, value);
+                    }
                 }
+            }
+            // ERR-2, OPS-6: both forms take the payload as a value.
+            ExprKind::Tagged { payload, .. } | ExprKind::ParentList(payload) => {
+                check(self, payload)
             }
             ExprKind::Binary { left, right, .. } => {
                 check(self, left);

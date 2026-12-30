@@ -1567,6 +1567,24 @@ impl<'a> Typer<'a> {
         self.fit_prepared_argument_as(value, slot, traced, takes, None)
     }
 
+    /// TYPE-12, FN-1: a value function takes a whole argument even
+    /// when a heterogeneous pack supplies no type to fit it to.
+    pub(super) fn check_value_argument(
+        &mut self,
+        value: Expr,
+        slot: &Slot<'_>,
+        takes: Takes,
+    ) -> Expr {
+        if slot.listed
+            && takes == Takes::Parameters
+            && !matches!(slot.ty, Type::Endpoint(_))
+            && self.reject_window_value(&value)
+        {
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
+        }
+        value
+    }
+
     fn fit_prepared_argument_as(
         &mut self,
         value: Expr,
@@ -1577,13 +1595,7 @@ impl<'a> Typer<'a> {
     ) -> Expr {
         // TYPE-12: check before inference can reject the generic result
         // or a fit can widen a concrete child to its abstract parent.
-        if slot.listed
-            && takes == Takes::Parameters
-            && !matches!(slot.ty, Type::Endpoint(_))
-            && self.reject_window_read(&value.ty, value.at)
-        {
-            return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
-        }
+        let value = self.check_value_argument(value, slot, takes);
         // FN-12: a window's connection given to a value function's
         // `list<V>` in composition (`lifted_window`), and an atomic
         // given to a lifted value helper that takes its payload whole

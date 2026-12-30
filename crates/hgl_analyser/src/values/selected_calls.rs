@@ -686,7 +686,7 @@ impl<'a> Typer<'a> {
                 self.env.program,
                 (candidate.module, candidate.declaration),
             )
-            && self.reject_window_read(&input.ty, input.at)
+            && self.reject_window_value(&input)
         {
             return Expr::unsettled(ExprKind::Unread, Type::Unknown, input.at);
         }

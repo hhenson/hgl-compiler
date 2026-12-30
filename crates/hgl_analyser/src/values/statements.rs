@@ -805,14 +805,10 @@ impl<'a> Typer<'a> {
         if !kept && self.modes.hook().is_none() && !self.modes.generating() {
             return ty;
         }
-        if self.reject_window_read(&ty, at) {
-            return Type::Unknown;
-        }
         // TYPE-12: a written abstract type may hide the initializer's
         // concrete fields. Report at the read if the annotation was legal.
-        if let Some(value) = initial
-            && value.ty != ty
-            && self.reject_window_read(&value.ty, value.at)
+        if self.reject_window_read(&ty, at)
+            || initial.is_some_and(|value| self.reject_window_value(value))
         {
             return Type::Unknown;
         }
@@ -1020,10 +1016,7 @@ impl<'a> Typer<'a> {
     /// TYPE-12, TIME-9a: a hook assignment reads its right hand side
     /// whole. TIME-7 publications take their own path.
     fn fit_assignment(&mut self, value: Expr, ty: &Type, place: &str) -> Expr {
-        if self.reads_children()
-            && *ty != Type::Unknown
-            && self.reject_window_read(&value.ty, value.at)
-        {
+        if self.reads_children() && *ty != Type::Unknown && self.reject_window_value(&value) {
             return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
         }
         self.reject_abstract_read(&value);
@@ -1669,9 +1662,16 @@ impl<'a> Typer<'a> {
             // TIME-7: a place in `out` passes on an input of its type.
             None if is_out => {
                 let value = self.expression(value, Some(&target.ty));
-                let whole = ordinary_place(self.env.program, &target.ty);
-                let value = self.relayed(value, &whole);
-                self.fit(value, &target.ty, "the type of the place")
+                // TYPE-9: the place can already have the payload type
+                // of an atomic child. Consult its declared endpoint.
+                let declared = self.child_type(&target);
+                if self.reject_window_publication(&value, declared.as_ref().unwrap_or(&target.ty)) {
+                    value
+                } else {
+                    let whole = ordinary_place(self.env.program, &target.ty);
+                    let value = self.relayed(value, &whole);
+                    self.fit(value, &target.ty, "the type of the place")
+                }
             }
             None => {
                 let value = self.expression(value, Some(&target.ty));
