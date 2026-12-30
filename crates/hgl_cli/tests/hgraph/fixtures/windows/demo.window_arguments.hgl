@@ -1,6 +1,6 @@
 module demo.window_arguments
 
-# eval-run: compiler, 9 tests: list bindings in helpers called with a window (#4397)
+# eval-run: compiler, 11 tests: list bindings in helpers called with a window (#4397)
 # TYPE-11, FN-12, EXPR-17: a lifted value call visits the samples oldest first
 # and publishes an owning result on each tick.
 const fn squares(xs: list<i64>) -> list<i64> => [for x in xs: x * x]
@@ -104,4 +104,44 @@ const fn mutated() -> list<i64> {
 
 test changing_source {
     assert mutated() == [1, 2]
+}
+
+# EXPR-2, EXPR-7, FN-12: evaluate the list before the index or later
+# argument. Both operations can read a window without copying its samples.
+const fn pick(xs: list<i64>, i: i64) -> i64 => xs[i]
+const fn sequenced(xs: list<i64>) -> i64 {
+    var seen: list<i64> = []
+    let indexed = xs[{
+        append(seen, 1)
+        0 - 1
+    }]
+    let forwarded = pick(xs, {
+        append(seen, 2)
+        0 - 1
+    })
+    return indexed + forwarded + len(seen)
+}
+fn sequenced_reads(w: rolling_window<i64, 2, 1>) -> i64 => sequenced(w)
+
+test ordered_window_operands {
+    assert eval sequenced_reads([2, 3, 4]) == [6, 8, 10]
+    assert sequenced([3, 4]) == 10
+}
+
+# EXPR-2: the negative index observes the end as it was before each append.
+const fn changed_operands() -> list<i64> {
+    var xs: list<i64> = [1, 2]
+    let indexed = xs[{
+        append(xs, 9)
+        0 - 1
+    }]
+    let forwarded = pick(xs, {
+        append(xs, 10)
+        0 - 1
+    })
+    return [indexed, forwarded, len(xs)]
+}
+
+test ordered_mutable_list_operands {
+    assert changed_operands() == [2, 9, 4]
 }
