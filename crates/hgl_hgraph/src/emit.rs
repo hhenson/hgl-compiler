@@ -61,7 +61,7 @@ mod configuration;
 mod control;
 mod each;
 mod endpoints;
-mod equality;
+pub(crate) mod equality;
 mod expectations;
 mod expressions;
 mod formatting;
@@ -147,6 +147,8 @@ pub(crate) struct Piece {
     /// and the declarations of the program it names, whose definitions
     /// it needs, an instance by its suffix (GEN-2).
     pub(crate) reach: Reach,
+    /// TYPE-8, TST-1: payloads to check again in a calling test's view.
+    pub(crate) boxes: Vec<(Location, Vec<hgl_analyser::Type>)>,
     /// For a test, where each of its statements starts: the line of
     /// its text, counted from 0, and the place in the source.
     pub(crate) statements: Vec<(usize, Location)>,
@@ -204,6 +206,7 @@ pub(crate) fn module(
         program,
         module: index,
         abstract_structs: composites::abstract_structs(program),
+        boxed_applications: Default::default(),
         struct_schemas: Vec::new(),
         provides,
         natives,
@@ -286,6 +289,8 @@ struct Emitter<'a> {
     module: usize,
     /// Structs represented by an abstract class with indirect storage.
     abstract_structs: std::collections::HashSet<(usize, usize)>,
+    /// Generic applications available to a boxed abstract parent (TYPE-3).
+    boxed_applications: std::cell::OnceCell<Vec<hgl_analyser::Type>>,
     /// TYPE-9: completed temporal schemas by full struct application.
     /// A shared child needs one expansion across the module's pieces.
     struct_schemas: Vec<(hgl_analyser::Type, forms::StructSchema)>,

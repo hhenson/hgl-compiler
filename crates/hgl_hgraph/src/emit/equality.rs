@@ -91,30 +91,127 @@ impl Comparison {
 }
 
 impl Emitter<'_> {
-    /// TYPE-8, OPS-2: a box's erased comparison uses C++ equality. Refuse
-    /// a struct whose HGL equality selects a program candidate, including
-    /// in a boxed collection or other composite.
+    /// TYPE-8, OPS-2: a box erases the selection for its whole value
+    /// and every part. Copying an existing box erases nothing further.
     pub(super) fn check_boxed_equality(&mut self, ty: &Type, at: Location) -> bool {
+        if *ty == Type::Scalar(hgl_analyser::Scalar::Any) {
+            return true;
+        }
         let mut walk = PartWalk::new(ty);
         while let Some(part) = walk.waiting.pop() {
-            if matches!(
-                part,
-                Type::Named {
-                    kind: NamedKind::Struct,
-                    ..
-                }
-            ) && self
+            if self
                 .equality
-                .has_declared_equality(&part, self.candidate_scope)
+                .needs_equality_check(&part, self.candidate_scope)
             {
                 self.refuse(at, reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]));
                 return false;
             }
-            for child in boxed_parts(self.program, &part) {
-                walk.visit(child);
+            if let Type::Named {
+                module,
+                declaration,
+                ..
+            } = &part
+                && self.abstract_structs.contains(&(*module, *declaration))
+            {
+                self.boxed_leaves(&part, (*module, *declaration), &mut walk);
+            } else {
+                for child in boxed_parts(self.program, &part) {
+                    walk.visit(child);
+                }
             }
         }
+        self.piece.boxes.push((at, walk.visited));
         true
+    }
+
+    /// TYPE-3, TYPE-6: an abstract value compares as its concrete leaf.
+    /// Infer through all ancestors, as for registration. A leaf can also
+    /// have parameters absent from the parent, fixed only at its use.
+    fn boxed_leaves(&self, parent: &Type, owner: (usize, usize), walk: &mut PartWalk) {
+        let program = self.program;
+        let applied = self
+            .boxed_applications
+            .get_or_init(|| self.struct_applications());
+        for leaf in applied {
+            if let Type::Named {
+                module,
+                declaration,
+                ..
+            } = leaf
+                && !self.abstract_structs.contains(&(*module, *declaration))
+                && hgl_lower::types::inherits(program, leaf, parent)
+            {
+                walk.visit(leaf.clone());
+            }
+        }
+        // TYPE-6: a recursive leaf can give its parent ever larger
+        // arguments. Only infer new leaves for applications the program
+        // actually uses, or the first visit to this parent declaration.
+        if !applied.contains(parent) && !walk.parents.insert(owner) {
+            return;
+        }
+        for (module, unit) in program.modules.iter().enumerate() {
+            for (declaration, detail) in unit.details.iter().enumerate() {
+                let owner = (module, declaration);
+                if !matches!(detail, Detail::Struct(_)) || self.abstract_structs.contains(&owner) {
+                    continue;
+                }
+                for pattern in hgl_lower::types::ancestors(program, owner) {
+                    if let Some(leaf) =
+                        hgl_analyser::infer_struct_from_parent(program, owner, &pattern, parent)
+                    {
+                        walk.visit(leaf);
+                    }
+                }
+            }
+        }
+    }
+
+    /// GEN-2, TYPE-3: a constructor may infer its arguments, or acquire
+    /// them only in a generic function's instance.
+    fn struct_applications(&self) -> Vec<Type> {
+        let mut applications = std::collections::BTreeMap::new();
+        let mut note = |ty: &Type| {
+            hgl_lower::types::walk_types(ty, &mut |part| {
+                if matches!(part, Type::Named { kind: NamedKind::Struct, arguments, .. } if !arguments.is_empty())
+                    && let Some(key) = part.identity()
+                {
+                    applications.entry(key).or_insert_with(|| part.clone());
+                }
+            });
+        };
+        for (module, unit) in self.program.modules.iter().enumerate() {
+            for (_, applied) in &unit.struct_applications {
+                note(&applied.ty);
+            }
+            for default in unit
+                .constants
+                .iter()
+                .flatten()
+                .chain(unit.defaults.iter().flatten().flatten())
+            {
+                default.value.walk(&mut |expr| note(&expr.ty));
+            }
+            if let Some(run) = &unit.run_body {
+                run.call.walk(&mut |expr| note(&expr.ty));
+            }
+            let instances = (0..unit.declarations.len())
+                .flat_map(|index| self.instances.declared(module, index))
+                .map(|instance| &instance.body);
+            for body in unit
+                .bodies
+                .iter()
+                .flatten()
+                .chain(unit.statement_bodies())
+                .chain(instances)
+            {
+                for local in &body.locals {
+                    note(&local.ty);
+                }
+                hgl_analyser::hir::walk_statements(&body.statements, &mut |expr| note(&expr.ty));
+            }
+        }
+        applications.into_values().collect()
     }
 
     /// Core's structural `==` of two values of `ty`, where a part of
@@ -426,6 +523,24 @@ impl Emitter<'_> {
     }
 }
 
+/// TST-1, TYPE-8: a shared helper was written in its own candidate
+/// view. Check the same payloads in the view of a test that calls it.
+pub(crate) fn test_refusal(
+    piece: &super::Piece,
+    equality: &hgl_analyser::EqualityLookup<'_>,
+    scope: TestCandidateScope,
+) -> Option<hgl_diagnostics::Diagnostic> {
+    piece.boxes.iter().find_map(|(at, parts)| {
+        let part = parts
+            .iter()
+            .find(|part| equality.needs_equality_check(part, Some(scope)))?;
+        Some(super::unsupported(
+            *at,
+            reasons::with(&reasons::BOXED_EQUALITY, &[&parts[0], part]),
+        ))
+    })
+}
+
 /// The parts reached by C++ equality inside an erased box (TYPE-8).
 fn boxed_parts(program: &Program, ty: &Type) -> Vec<Type> {
     match ty {
@@ -444,6 +559,8 @@ fn boxed_parts(program: &Program, ty: &Type) -> Vec<Type> {
 struct PartWalk {
     /// Types already scheduled, including those already expanded.
     visited: Vec<Type>,
+    /// Parent declarations expanded beyond the known generic applications.
+    parents: std::collections::BTreeSet<(usize, usize)>,
     /// Types whose outgoing edges are still to be read.
     waiting: Vec<Type>,
 }
@@ -452,6 +569,7 @@ impl PartWalk {
     fn new(root: &Type) -> Self {
         Self {
             visited: vec![root.clone()],
+            parents: Default::default(),
             waiting: vec![root.clone()],
         }
     }

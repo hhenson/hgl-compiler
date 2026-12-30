@@ -52,14 +52,17 @@ impl<'p> EqualityLookup<'p> {
         }
     }
 
-    /// OPS-2, OPS-12: whether two values select a program equality
-    /// candidate, directly or through core's `compare_` default.
-    pub fn has_declared_equality(&self, ty: &Type, scope: Option<TestCandidateScope>) -> bool {
+    /// OPS-2, OPS-12, GEN-5: only a core selection permits ordinary
+    /// equality. A tie cannot fall back to structural equality either.
+    pub fn needs_equality_check(&self, ty: &Type, scope: Option<TestCandidateScope>) -> bool {
+        let needs_check = |program| {
+            matches!(
+                part_equality(program, ty, scope),
+                PartEquality::Declared(_) | PartEquality::Unselected
+            )
+        };
         if self.program.equality(ty, scope).is_some() {
-            return matches!(
-                part_equality(self.program, ty, scope),
-                PartEquality::Declared(_)
-            );
+            return needs_check(self.program);
         }
         let Some((module, declaration)) = complement(self.program) else {
             return false;
@@ -82,10 +85,7 @@ impl<'p> EqualityLookup<'p> {
                 readers.scoped_reader(&unit.declarations[declaration], scope, &mut diagnostics);
             typer.note_equality(ty.clone());
         }
-        matches!(
-            part_equality(isolated, ty, scope),
-            PartEquality::Declared(_)
-        )
+        isolated.equality(ty, scope).is_some() && needs_check(isolated)
     }
 }
 

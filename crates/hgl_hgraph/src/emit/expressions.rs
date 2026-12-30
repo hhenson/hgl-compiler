@@ -245,7 +245,8 @@ impl Emitter<'_> {
                 format!("({left} {symbol} {right})")
             }
             K::Do(block, tail, _) if block.statements.is_empty() => match tail {
-                Some(tail) => self.code_value(scope, tail),
+                Some(tail) if self.accepts(&value.ty, tail) => self.code_value(scope, tail),
+                Some(_) => "0".to_string(),
                 None => self.missing_reason(at, &reasons::EMPTY_VALUE_BLOCK),
             },
             K::If(arms, Flow::Plain) => {
@@ -782,7 +783,7 @@ impl Emitter<'_> {
         let mut text = format!("::std::optional<{ty}> {held};\n");
         // The place an assignment writes is not what these statements write.
         let assigning = scope.assigning.take();
-        self.settled(scope, value, Some((&ty, &held)), 0, &mut text);
+        self.settled(scope, value, Some((expected, &ty, &held)), 0, &mut text);
         scope.assigning = assigning;
         scope.before.push(text);
         format!("{ty}(*::std::move({held}))")
@@ -1018,7 +1019,13 @@ impl Emitter<'_> {
             );
             return false;
         }
-        !(boxed(expected) || optional) || is_null || self.check_boxed_equality(value_ty, at)
+        // TYPE-8, TYPE-14: widening to any? boxes only a present payload.
+        // A whole nullable going into any has its own Convert expression.
+        let payload = match value_ty {
+            Type::Nullable(inner) if optional => inner.as_ref(),
+            _ => value_ty,
+        };
+        !(boxed(expected) || optional) || is_null || self.check_boxed_equality(payload, at)
     }
 
     /// `left == right` or `left != right` where at least one operand is

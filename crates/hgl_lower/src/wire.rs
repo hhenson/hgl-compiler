@@ -349,6 +349,10 @@ pub struct Input {
     pub written: Option<usize>,
     /// The ordinary type to hold for a const parameter (EXPR-2).
     pub constant: Option<(Type, Location)>,
+    /// EXPR-2, TYPE-8: a held configuration has lost its expression by
+    /// the time it reaches the parameter. Keep its original type, whether
+    /// it can only be null, and the site of the conversion.
+    held_value: Option<Box<(Type, bool, Location)>>,
     /// TYPE-10: a fixed list passed to an unsized ordinary parameter gives its entries.
     pub entries: Option<(Type, Location)>,
 }

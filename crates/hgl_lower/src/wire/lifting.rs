@@ -264,6 +264,7 @@ impl Builder<'_, '_> {
                 (local, read)
             } else {
                 admits.push(None);
+                input.note_held(arg);
                 (arg.ty.clone(), arg.ty.clone())
             };
             inputs[index] = Some(input);
@@ -318,17 +319,21 @@ impl Builder<'_, '_> {
                 }
             };
             let ty = default.ty.clone();
-            let from = if let Some(slot) = defaults.iter().position(|p| *p == declared) {
-                Operand::Input {
-                    index: given.len() + slot,
-                }
-            } else {
-                order.failing += usize::from(may_fail(&default));
-                default_operand(declared, default)
-            };
-            // FN-6: hold a const input as the selected parameter type.
-            // The default itself may still need widening to that type.
-            inputs[index] = Some(Input::new(index, &taken, Ok(from), None));
+            // FN-6: the default may still need widening to the selected type.
+            inputs[index] = Some(
+                if let Some(slot) = defaults.iter().position(|p| *p == declared) {
+                    let from = Operand::Input {
+                        index: given.len() + slot,
+                    };
+                    let mut input = Input::new(index, &taken, Ok(from), None);
+                    input.note_held(&default);
+                    input
+                } else {
+                    order.failing += usize::from(may_fail(&default));
+                    let from = default_operand(declared, default);
+                    Input::new(index, &taken, Ok(from), None)
+                },
+            );
             admits.push(None);
             synthetic.push(Argument {
                 parameter: Some(declared),

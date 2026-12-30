@@ -308,8 +308,10 @@ hgraph: partial
   result compares its tags, then the active value or error. Each compared type is one
   helper, written once, and whether its parts declare one is found in one walk; a fixed-size list part is given to an unsized list parameter as a
   list (TYPE-10). Example: `examples/generic-stats` (`Quote`).
-- Boxing into `any` refuses a struct whose selected program equality would
-  be bypassed by the erased box's comparison (TYPE-8, #2083).
+- Boxing into `any` refuses a declared or ambiguous equality on the whole
+  value or any part, including concrete descendants of an abstract struct.
+  This also applies to helpers reached by a test with its own equality
+  candidates (TYPE-8, TST-1, #2083, #4393).
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 

@@ -45,6 +45,42 @@ struct Blocks {
     instances: Vec<Option<Diagnostic>>,
 }
 
+/// TST-1, TST-14: only a calling test is blocked by an equality
+/// declared in its view. Keep the shared declaration available.
+pub(crate) fn check_test_boxes(
+    program: &Program,
+    written: &mut [Written],
+    equality: &hgl_analyser::EqualityLookup<'_>,
+    diagnostics: &mut hgl_diagnostics::Diagnostics,
+) {
+    for (index, unit) in program.modules.iter().enumerate() {
+        let Some(scope) = hgl_analyser::TestCandidateScope::of(program, unit, true) else {
+            continue;
+        };
+        for test in 0..written[index].tests.len() {
+            let pieces = &*written;
+            let root = &pieces[index].tests[test].reach;
+            if root.broken.is_some() {
+                continue;
+            }
+            let mut reached = BTreeSet::new();
+            follow_uses(root.uses.iter().cloned().collect(), &mut reached, |used| {
+                used_pieces(pieces, used).map(|piece| &piece.reach)
+            });
+            let refusal = reached
+                .iter()
+                .flat_map(|used| used_pieces(pieces, used))
+                .find_map(|piece| crate::emit::equality::test_refusal(piece, equality, scope));
+            if let Some(report) = refusal {
+                written[index].tests[test].reach.broken = Some(report.clone());
+                if !diagnostics.as_slice().contains(&report) {
+                    diagnostics.emit(report);
+                }
+            }
+        }
+    }
+}
+
 /// The target's output for `program`, whose modules were written as
 /// `written`, and the form that blocks each piece of a module other
 /// than core's that is blocked by a piece it names: core's pieces are
