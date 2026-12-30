@@ -876,7 +876,7 @@ pub fn local_warning(
 /// `include_str!` puts a file's text in the compiler when the compiler
 /// is built, so the module is the one at the `spec/hgl_core` pin. A
 /// test fails when the pin adds a file this list does not have.
-pub const CORE_FILES: [(&str, &str); 24] = [
+pub const CORE_FILES: [(&str, &str); 25] = [
     (
         "<core>/core/calendar.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/calendar.hgl"),
@@ -916,6 +916,10 @@ pub const CORE_FILES: [(&str, &str); 24] = [
     (
         "<core>/core/mapping.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/mapping.hgl"),
+    ),
+    (
+        "<core>/core/null_sink.hgl",
+        include_str!("../../../spec/hgl_core/hgl/core/null_sink.hgl"),
     ),
     // OPS-6 to OPS-8: ByteOrder, for an `i64` and its bytes.
     (
