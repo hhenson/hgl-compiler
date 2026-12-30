@@ -87,7 +87,7 @@ impl Traced {
 
     /// `hgl arguments`, with no number of jobs in its environment.
     fn hgl(&self, arguments: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_hgl"));
+        let mut command = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
         command
             .args(arguments)
             .env(super::common::PROGRESS, "off")

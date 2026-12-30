@@ -4,7 +4,6 @@
 //! short.
 
 use hgl_analyser::ServiceInstances;
-use std::path::PathBuf;
 
 use hgl_analyser::hir::{Expr, ExprKind, ServiceMember, walk_statements};
 use hgl_analyser::{Detail, Program};
@@ -113,7 +112,7 @@ fn golden(name: &str, files: &[(&str, &str)]) {
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let printed = printed(&sources, &lowered);
-    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let file = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("src/tests/goldens")
         .join(format!("services_{name}.lowered"));
     if std::env::var_os("HGL_UPDATE_GOLDENS").is_some() {
@@ -281,14 +280,11 @@ fn a_test_with_no_bind_fails() {
     );
 }
 
-/// A module whose `VENUE` is a constant (UNIT-13) that a branch of a helper
-/// gives, which lowering does not work out.
+/// A module whose `VENUE` is a constant (UNIT-13) that a generic helper
+/// gives, which the constant reader does not follow.
 const UNREAD: &str = r#"module m
-const fn pick(prod: bool) -> str {
-    if prod { return "venue.a" }
-    return "venue.b"
-}
-const VENUE: str = pick(true)
+const fn same<T>(value: T) -> T => value
+const VENUE: str = same("venue.a")
 subscribe quotes(symbol: str) -> f64
 channel wire(send: i64) -> i64
 fn all(keys: set<str>) -> dict<str, f64> { when { } }
@@ -367,12 +363,9 @@ fn a_path_not_worked_out_and_not_reached_is_admitted() {
 /// A graph or an adaptor called with `N` has an instance, which reads it, and
 /// one called with `N + 1` has none (GEN-2, UNIT-13).
 const UNMADE: &str = r#"module m
-const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
-const M: i64 = two(false)
+const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
+const M: i64 = same(3)
 subscribe quotes(symbol: str) -> f64
 subscribe lots<const K: i64>(symbol: str) -> f64
 subscribe second<const K: i64>(symbol: str) -> f64
@@ -1290,11 +1283,8 @@ fn an_unmade_bound_adaptor_checks_gen7_body_and_channel_sites() {
     let gen7 = |header: &str, ty: &str, arg: &str, body_call: &str, footer: &str| {
         format!(
             r#"{header}
-const fn two(on: bool) -> i64 {{
-    if on {{ return 2 }}
-    return 3
-}}
-const N: i64 = two(true)
+const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 feed numbers<T, const K: i64>() -> T
 fn quiet<R>(x: i64) -> R {{ when valid(x) {{ }} }}
 const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
@@ -1343,11 +1333,8 @@ fn entry() -> {ty} => numbers<{ty}, {arg}>()
     let channels = |bind: &str, arg: &str| {
         format!(
             r#"module m
-const fn two(on: bool) -> i64 {{
-    if on {{ return 2 }}
-    return 3
-}}
-const N: i64 = two(true)
+const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 feed heard<const K: i64, const M: i64>() -> i64
 channel wire(send: i64) -> i64
 adaptor repeated<const K: i64, const M: i64> serves heard<K, M> {{

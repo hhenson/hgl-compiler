@@ -344,7 +344,7 @@ fn doc_and_emit_leave_owners_out() {
 /// as its build: here no SDK, status 2.
 #[test]
 fn an_example_application_runs_beside_the_examples_rejection_case() {
-    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let examples = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../examples");
     let missing = argument(&scratch("examples_run").join("no-such-sdk"));
     let output = hgl_with(
         &[
@@ -702,7 +702,7 @@ fn a_case_meets_another_modules_example_candidate() {
 /// so it meets what core imports too (TST-13).
 #[test]
 fn a_case_meets_what_core_imports() {
-    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/hgl");
+    let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/hgl");
     assert!(
         core.is_dir(),
         "no core sources; run `git submodule update --init`"
@@ -863,7 +863,7 @@ fn a_case_meets_a_store_use_through_a_parameter() {
 /// it is ambiguous only with another module's candidate (UNIT-11, GEN-6).
 #[test]
 fn a_case_of_core_meets_every_module() {
-    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/hgl");
+    let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/hgl");
     assert!(
         core.is_dir(),
         "no core sources; run `git submodule update --init`"

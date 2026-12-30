@@ -16,17 +16,18 @@
 
 use crate::values::instance_requests::InstanceRequests;
 use crate::values::part_equalities::PartEqualities;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
 
 use crate::body::OwnerId;
 use crate::hir::{Answer, Body, Callee, DefaultExpr};
-use crate::program::{Module, Program};
+use crate::program::{Module, Phase, Program};
 use crate::types::{Argument, Detail, Signature};
 use crate::{InstanceInputs, TestCandidateScope, codes};
 
+use super::expectations::has_lines;
 use super::fit::whole;
 use super::{Env, Tables, Typer, lifting, tables};
 use crate::instance_set::{called_or_referenced, walk_body_calls};
@@ -163,26 +164,76 @@ impl<'a> Values<'a> {
     }
 }
 
-/// What reading the body of a declaration reports in `view`. A generic body
-/// is judged there for each instance the application makes (GEN-7).
+/// The body of `declaration` read where it is declared, as `view` sees it,
+/// with what it and the `expect` lines report put in `diagnostics`. `None`
+/// for a declaration whose body was not read in the ordinary view.
+pub(crate) fn declared_in_view(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    view: TestCandidateScope,
+    diagnostics: &mut Diagnostics,
+) -> Option<Body> {
+    let unit = &program.modules[module];
+    let Detail::Callable(signature) = &unit.details[declaration] else {
+        return None;
+    };
+    unit.bodies[declaration].as_ref()?;
+    let (written, calls) = tables(unit);
+    let selecting = RefCell::new(Vec::new());
+    let found = Tables {
+        annotations: &written,
+        applications: &calls,
+        selecting: &selecting,
+    };
+    let declared = &unit.declarations[declaration];
+    let phase = unit.phases[declaration];
+    // GEN-7, TYPE-18: what a generic body leaves to its instances is left
+    // here too. The ordinary reading has recorded it.
+    let (type_fit, field_loop, keys) = (Cell::new(false), Cell::new(false), RefCell::default());
+    let env = Env::new(program, unit, declared, signature, found).with_test_candidates(Some(view));
+    let mut typer = Typer::read(env, found.selecting, diagnostics);
+    let generic = !signature.generics.is_empty();
+    typer.results.collect_deferrals(
+        declaration,
+        &type_fit,
+        &field_loop,
+        generic.then_some(&keys),
+    );
+    let mut body = typer.body_at_phase(phase)?;
+    lifting::record(program, &mut body, phase == Some(Phase::Graph));
+    if has_lines(program, declared) {
+        let env =
+            Env::new(program, unit, declared, signature, found).with_test_candidates(Some(view));
+        Typer::from_env(env, found.selecting, diagnostics).expectations(phase);
+    }
+    Some(body)
+}
+
+/// What reading the body of a declaration reports in `view`: where it is
+/// declared, a generic body too, whether or not a call makes an instance of
+/// it (GEN-7). The walk of the instances judges each the application makes.
 fn body_reports(
     program: &Program,
     (module, declaration): (usize, usize),
     view: TestCandidateScope,
 ) -> Diagnostics {
+    let mut reports = Diagnostics::new();
     let generic = matches!(
         &program.modules[module].details[declaration],
         Detail::Callable(signature) if !signature.generics.is_empty()
     );
+    if generic {
+        declared_in_view(program, (module, declaration), view, &mut reports);
+        return reports;
+    }
     let inputs = InstanceInputs {
         test_candidates: Some(view),
         ..InstanceInputs::default()
     };
-    (!generic)
-        .then(|| program.make_instance((module, declaration), &[], &[], inputs))
-        .flatten()
-        .map(|id| program.instance(id).faults().body.clone())
-        .unwrap_or_default()
+    if let Some(id) = program.make_instance((module, declaration), &[], &[], inputs) {
+        reports.clone_from(&program.instance(id).faults().body);
+    }
+    reports
 }
 
 /// Emits the errors of `reports` that are not reported yet, where they are

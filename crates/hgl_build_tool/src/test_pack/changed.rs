@@ -313,7 +313,7 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
     };
     let start = Instant::now();
     let deadline = start + LIMIT;
-    let tree = relocate(root, pack)?;
+    let tree = relocate(root)?;
     children::watch()?;
     let report = Report::default();
     let mut failed = false;
@@ -404,8 +404,6 @@ mod tests {
 
     fn pack_without_harnesses() -> Pack {
         Pack {
-            place: String::new(),
-            binaries: Vec::new(),
             programs: Vec::new(),
         }
     }
@@ -454,8 +452,6 @@ mod tests {
         let binary = PathBuf::from("target/debug/fixture-harness");
         std::os::unix::fs::symlink(env::current_exe()?, tree.join(&binary))?;
         let pack = Pack {
-            place: "x".repeat(root.as_os_str().len() + 1 + 8),
-            binaries: Vec::new(),
             programs: vec![Program {
                 crate_dir: crate_dir.clone(),
                 kind: "bin".into(),
@@ -463,10 +459,8 @@ mod tests {
                 path: binary,
             }],
         };
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .unwrap()
+        let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("../..")
             .canonicalize()?;
         let edited = b"crates/hgl_build_tool/src/test_pack/changed/fixture.rs\0";
         pack_cases_for_diff(&tree, &source, &pack, Some(edited.to_vec()))?;
@@ -479,8 +473,12 @@ mod tests {
             }
         );
         assert_eq!(run(&root, &pack)?, 0);
-        let result = root
-            .join("zzzzzzzz")
+        let relocated = fs::read_dir(&root)?
+            .next()
+            .transpose()?
+            .ok_or("expected a relocated tree")?;
+        let result = relocated
+            .path()
             .join(crate_dir)
             .join("changed-test-fixture-output");
         assert_eq!(fs::read_to_string(result)?, "selected");
