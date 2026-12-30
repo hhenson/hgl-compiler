@@ -35,4 +35,33 @@ test after_an_early_return {
     assert eval early(q: [null, quote(3, 4), null]) == [-1, 4, -1]
 }
 
-# eval-run: compiler, 3 tests: The payload port that hgraph's `TS` of an optional struct is projected to (#2309, #2744)
+# EXPR-6, ERR-12: publish the short-circuit value or the selected payload test.
+fn above(x: i64?) -> bool => x != null && x > 3
+fn absent_or_above(x: i64?) -> bool => x == null || x > 3
+fn all_above(enabled: bool, x: i64?) -> bool => enabled && null != x && x > 3
+fn grouped_and(enabled: bool, x: i64?) -> bool => (enabled && x != null) && x > 3
+fn grouped_or(enabled: bool, x: i64?) -> bool => enabled || (x == null || x > 3)
+
+fn guarded_selector(x: i64?) -> bool => x != null && (if x > 3 { true } else { false })
+
+fn above_payload(x: i64) -> bool {
+    when { return x > 3 }
+}
+fn guarded_argument(x: i64?) -> bool => x != null && above_payload(x)
+fn guarded_generic<const missing: i64?>(x: i64?) -> bool => x != missing && x > 3
+
+test temporal_null_guards {
+    assert eval above(x: [null, 5, 2, null, 7]) == [false, true, false, false, true]
+    assert eval absent_or_above(x: [null, 5, 2, null, 7]) == [true, true, false, true, true]
+    assert eval all_above(enabled: [true, true, false, true], x: [null, 5, 5, 7]) ==
+        [false, true, false, true]
+    assert eval grouped_and(enabled: [true, true, false, true], x: [null, 5, 5, 7]) ==
+        [false, true, false, true]
+    assert eval grouped_or(enabled: [false, false, true, false], x: [null, 2, 2, 2]) ==
+        [true, false, true, false]
+    assert eval guarded_selector(x: [null, 5, 2, null]) == [false, true, false, false]
+    assert eval guarded_argument(x: [null, 5, 2, null]) == [false, true, false, false]
+    assert eval guarded_generic<null>(x: [null, 5, 2, null]) == [false, true, false, false]
+}
+
+# eval-run: compiler, 4 tests: The payload port that hgraph's `TS` of an optional struct is projected to (#2309, #2744) and temporal Boolean guards around nullable payload reads (#4317)
