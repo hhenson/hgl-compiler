@@ -31,6 +31,20 @@ fn named_bid<T, const f: str>(q: T) -> i64 requires T in {Quote} {
     when valid(getattr_(q, f)) && valid([]) { return getattr_(q, f) }
 }
 
+struct TwoSided {
+    bid: i64
+    ask: i64
+}
+
+# TIME-1, TIME-9. One field of an entry is read while its sibling has no value.
+fn entry_bid(book: dict<str, TwoSided>) -> i64 {
+    when valid(book["a"].bid) { return book["a"].bid }
+}
+
+test a_partial_entry {
+    assert eval entry_bid(book: [delta<dict<str, TwoSided>>(updated: {"a": delta<TwoSided>(bid: 7)})]) == [7]
+}
+
 struct Wrap<T> { item: T }
 
 # ERR-14, TIME-9. A valid child makes the containing endpoint valid.
