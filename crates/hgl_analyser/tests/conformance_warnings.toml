@@ -75,6 +75,7 @@ warnings = [
     "runtime/captured_reference.hgl | observed_designation_errors | name.hides_declaration | 1",
     "runtime/captured_reference.hgl | ordinary_designation_error | name.hides_declaration | 1",
     "runtime/captured_reference.hgl | presence_in_capture | name.hides_declaration | 1",
+    "runtime/compound_assignment.hgl | with_fee | name.hides_declaration | 1",
     "runtime/comprehension_phases.hgl | switch_over_list | name.hides_declaration | 1",
     "runtime/comprehension_phases.hgl | switch_over_range | name.hides_declaration | 1",
     "runtime/conditional_graphs.hgl | compare_list_readers | name.hides_declaration | 1",
