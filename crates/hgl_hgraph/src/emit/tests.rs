@@ -30,7 +30,7 @@
 //! the call leaves out as configuration, and written ahead of the test.
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Cell, Expr, ExprKind, Node, Stmt};
+use hgl_analyser::hir::{Cell, Expr, ExprKind, Node, Publication, Stmt};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::instances::trace_payload;
@@ -408,6 +408,33 @@ impl Emitter<'_> {
         }
     }
 
+    /// Recover the result type for an expectation of a recorded delta.
+    /// TST-5 and TYPE-16: the publication type alone cannot distinguish
+    /// a trace of a collection from a trace whose value is its delta.
+    fn expected_delta(
+        &self,
+        scope: &Scope<'_>,
+        opposite: &Side,
+        source: Node<'_>,
+    ) -> Option<Type> {
+        let plan = self.runs.test(self.module, self.test?)?;
+        let ty = match opposite {
+            Side::Eval(at) => {
+                let run = plan.eval_in(*at, source)?.as_ref().ok()?;
+                &run.record.as_ref()?.ty
+            }
+            Side::Local(local) => {
+                let origin = plan.trace_origin(*local, &scope.body.locals)?;
+                if origin.kind != TraceKind::Recording {
+                    return None;
+                }
+                origin.ty
+            }
+            Side::Cells { .. } => return None,
+        };
+        matches!(ty, Type::Delta(_)).then(|| ty.clone())
+    }
+
     /// The trace of `cells`, written at `at`, of `ty`.
     fn trace_cells(
         &mut self,
@@ -431,7 +458,7 @@ impl Emitter<'_> {
             } in cells
             {
                 written_cells.push(match cell {
-                    Some(cell) => self.trace_cell(scope, ty, cell, *publication),
+                    Some(cell) => self.expected_cell(scope, ty, cell, *publication),
                     None => "::std::nullopt".to_string(),
                 });
             }
@@ -446,22 +473,66 @@ impl Emitter<'_> {
                 return self.missing(at, "this timed trace");
             };
             let key = self.expression(scope, time);
-            let published = self.trace_cell(scope, ty, published, cell.publication);
+            let published = self.expected_cell(scope, ty, published, cell.publication);
             entries.push(format!("{{{library}::TraceKey{{{key}}}, {published}}}"));
         }
         format!("{library}::Timed<{written}>{{{{{}}}}}", entries.join(", "))
     }
 
+    /// A distinct delta publishes whole when it is the result type (TYPE-16).
+    fn expected_cell(
+        &mut self,
+        scope: &mut Scope<'_>,
+        ty: &Type,
+        value: &Expr,
+        publication: Publication,
+    ) -> String {
+        let publication = if matches!(ty, Type::Delta(_)) {
+            if &value.ty != ty {
+                return self.missing(
+                    value.at,
+                    "a whole value in an expectation of a delta result",
+                );
+            }
+            Publication::Whole
+        } else {
+            publication
+        };
+        self.trace_cell(scope, ty, value, publication)
+    }
+
     /// A trace in a comparison or binding (TST-4, TST-16).
-    fn compared(&mut self, scope: &mut Scope, side: &Side, statement: &Stmt) -> String {
+    fn compared(
+        &mut self,
+        scope: &mut Scope,
+        side: &Side,
+        statement: &Stmt,
+        opposite: Option<&Side>,
+    ) -> String {
         match side {
             Side::Eval(at) => self.eval(scope, *at, Node::Statement(statement)),
-            Side::Cells { at, ty, cells } => self.trace_cells(scope, cells, *at, ty),
+            Side::Cells { at, ty, cells } => {
+                let delta = opposite
+                    .and_then(|other| self.expected_delta(scope, other, Node::Statement(statement)));
+                self.trace_cells(scope, cells, *at, delta.as_ref().unwrap_or(ty))
+            }
             Side::Local(local) => {
                 scope.read = true;
                 scope.local(*local)
             }
         }
+    }
+
+    /// Write a value operand using the opposite recording's result type
+    /// for an expected delta (TST-5).
+    fn compared_expression(&mut self, scope: &mut Scope, value: &Expr, other: &Expr) -> String {
+        if let Some(Side::Cells { at, cells, .. }) = Side::of(value)
+            && let Some(opposite) = Side::of(other)
+            && let Some(ty) = self.expected_delta(scope, &opposite, Node::Expression(other))
+        {
+            return self.trace_cells(scope, &cells, at, &ty);
+        }
+        self.expression(scope, value)
     }
 }
 
@@ -522,13 +593,13 @@ impl Family for Tests {
                 negated,
             } => {
                 scope.acted = true;
-                let left = emitter.expression(scope, left);
-                let right = emitter.expression(scope, right);
+                let written_left = emitter.compared_expression(scope, left, right);
+                let written_right = emitter.compared_expression(scope, right, left);
                 let held_left = names::temporary("left", emitter.temporary());
                 let held_right = names::temporary("right", emitter.temporary());
                 let not = if *negated { "!" } else { "" };
                 Some(format!(
-                    "[&]() -> bool {{ const auto {held_left} = {left}; const auto {held_right} = {right}; return {not}{}({held_left}, {held_right}); }}()",
+                    "[&]() -> bool {{ const auto {held_left} = {written_left}; const auto {held_right} = {written_right}; return {not}{}({held_left}, {held_right}); }}()",
                     names::testing("same")
                 ))
             }
@@ -618,7 +689,7 @@ impl Family for Tests {
                 let written = match value {
                     Some(side) => {
                         scope.acted = matches!(side, Side::Eval(_));
-                        emitter.compared(scope, side, statement)
+                        emitter.compared(scope, side, statement, None)
                     }
                     None => emitter.expression(scope, initializer),
                 };
@@ -656,8 +727,8 @@ impl Family for Tests {
             TestStatement::Other(_) => return false,
         };
         let inner = INDENT.repeat(depth + 1);
-        let left = emitter.compared(scope, left, statement);
-        let right = emitter.compared(scope, right, statement);
+        let written_left = emitter.compared(scope, left, statement, Some(right));
+        let written_right = emitter.compared(scope, right, statement, Some(left));
         let held_left = names::temporary("left", emitter.temporary());
         let held_right = names::temporary("right", emitter.temporary());
         let expect = if *negated {
@@ -666,7 +737,7 @@ impl Family for Tests {
             names::testing("expect_same")
         };
         text.push_str(&format!(
-            "{indent}[&] {{\n{inner}const auto {held_left} = {left};\n{inner}const auto {held_right} = {right};\n{inner}{expect}({held_left}, {held_right});\n{indent}}}();\n"
+            "{indent}[&] {{\n{inner}const auto {held_left} = {written_left};\n{inner}const auto {held_right} = {written_right};\n{inner}{expect}({held_left}, {held_right});\n{indent}}}();\n"
         ));
         true
     }

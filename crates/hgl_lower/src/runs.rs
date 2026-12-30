@@ -369,7 +369,8 @@ pub enum Side {
 }
 
 impl Side {
-    fn of(value: &Expr) -> Option<Self> {
+    /// Classify a typed expression that supplies a trace (TST-4, TST-16).
+    pub fn of(value: &Expr) -> Option<Self> {
         match &value.kind {
             // CTRL-10: an empty value block only supplies its tail.
             ExprKind::Block {

@@ -3687,6 +3687,40 @@ fn a_trace_of_a_dictionary_of_atomic_structs_is_written() {
     }
 }
 
+/// TST-5 to TST-7, TYPE-16: a written expectation uses the recording's
+/// delta value type for both dense and timed cells.
+#[test]
+fn expectations_of_delta_results_are_written_with_delta_cells() {
+    let emitted = emit_with(
+        &[(
+            "demo.delta_results.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/collections/demo.delta_results.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in ["dictionary_result", "list_result", "set_result"] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
+
+    let contains = |part: &str| {
+        emitted
+            .output
+            .files
+            .iter()
+            .any(|file| file.text.contains(part))
+    };
+    for (form, delta) in [
+        ("Dense", "::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>"),
+        ("Timed", "::hglrt::list_delta<::hglrt::list<::hgraph::Int>>"),
+        ("Dense", "::hglrt::set_delta<::hgraph::Int>"),
+    ] {
+        assert!(contains(&format!("testing::{form}<{delta}>{{")), "{delta}");
+        assert!(contains(&format!("testing::evaluate<{delta}>(")), "{delta}");
+    }
+    assert!(contains("}, ::std::nullopt, ::hglrt::dict_delta<"));
+}
+
 /// The temporal forms of a list and of a tuple (`lists`): published whole
 /// and by delta, read whole and by child, a child wired, a list replayed
 /// and recorded, and the value an eval's result holds kept for a cell
