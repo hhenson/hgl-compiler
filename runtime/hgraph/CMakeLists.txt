@@ -209,6 +209,7 @@ add_library(hglrt SHARED
     src/map_entries.cpp
     src/output.cpp
     src/record.cpp
+    src/rounds.cpp
     src/scalar.cpp
     src/service_channels.cpp
     src/services.cpp
@@ -355,6 +356,7 @@ if(BUILD_TESTING)
         tests/connector_tests.cpp
         tests/connector_token_tests.cpp
         tests/conversion_tests.cpp
+        tests/dispatch_tests.cpp
         tests/endpoint_tests.cpp
         tests/failure_tests.cpp
         tests/formatting_tests.cpp
@@ -385,6 +387,7 @@ if(BUILD_TESTING)
         tests/publish_tests.cpp
         tests/record_tests.cpp
         tests/references_tests.cpp
+        tests/rounds_tests.cpp
         tests/scalar_tests.cpp
         tests/scheduler_tests.cpp
         tests/service_channels_calls_tests.cpp

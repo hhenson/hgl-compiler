@@ -17,7 +17,7 @@ use super::requests::{Unfit, from_place};
 use super::requirements::{Required, StatedUse, passes_value_on, requirement_inputs};
 use super::selection::Settled;
 use super::slots::Takes;
-use super::unification::{infer, type_pack};
+use super::unification::{infer, infer_key_parts, type_pack};
 use crate::constant::Fault;
 use crate::declared::{same_type, substitute_with_members, substitute_within, weight};
 use crate::hir::{Callee, Expr, ExprKind, Form};
@@ -677,6 +677,19 @@ impl<'a> Typer<'a> {
             input
         };
         let parameter = &candidate.signature.parameters[index];
+        // TYPE-12, TIME-9a.3: a value candidate reads the connection
+        // unless the core operation takes only a list size or dictionary keys.
+        if candidate.value
+            && !matches!(ty, Type::Endpoint(_))
+            && !super::held::structure_only(
+                &input.ty,
+                self.env.program,
+                (candidate.module, candidate.declaration),
+            )
+            && self.reject_window_value(&input)
+        {
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, input.at);
+        }
         let place = format!("the parameter `{}`", parameter.name);
         if matches!(input.kind, ExprKind::StaticCallable(_)) {
             input
@@ -1358,7 +1371,10 @@ impl<'a> Typer<'a> {
                 .iter()
                 .find(|given| given.key.public_parameter(public) == Some(index));
             if let Some(argument) = argument.filter(|argument| !argument.by_place) {
-                infer(&parameter.ty, argument.ty(), &public.generics, &mut found);
+                let (program, generics) = (self.env.program, &public.generics);
+                let (pattern, actual) = (&parameter.ty, argument.ty());
+                infer_key_parts(program, pattern, actual, generics, &[], &mut found);
+                infer(pattern, actual, generics, &mut found);
             }
         }
         let explicit: Vec<Argument> = found

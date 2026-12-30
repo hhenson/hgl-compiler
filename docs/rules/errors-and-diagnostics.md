@@ -184,9 +184,11 @@ hgraph: partial
   first reference and cleared on withdrawal inside the boundary too (TIME-10,
   FN-16, #2105).
 - `.value` is an output of the boundary's own. It takes the sample of a change of
-  branch inside the call (CTRL-13) and keeps its last value after the part stops
-  (ERR-8). Where the call may return a designation, a node beside it publishes that
-  one, and a `ref` input given `.value` takes it: a `ref` result, or a graph that
+  branch inside the call (CTRL-13). After failure it continues to observe an
+  outside endpoint through a returned reference. For the part's own endpoint it
+  keeps the last value without a tick. A new part takes over when its result
+  holds a value (ERR-8.5, #4492). A node beside the boundary publishes the
+  designation for a `ref` input given `.value`. This covers a `ref` result or a graph that
   gives on one, an argument, a part of one or a temporal selection, also through
   nested captures (`hglrt::designated`, FN-16, TIME-10, #2111). `.error` has none.
   An argument given on is a reference only where the caller gives one, such as a
@@ -241,15 +243,20 @@ lowering: done
 hgraph: partial
 
 - The host stops the failed part before its next sibling runs (TIME-2).
-  A selector in the enclosing graph starts a fresh part on the next input
-  tick unless restart is disabled. Two distinct live switch branches share
+  A selector in the enclosing graph starts a fresh part. Two distinct live switch branches share
   one compiled graph so consecutive input ticks can each start a fresh part.
-  A `ref` argument restarts the part on a new designation that wakes an
-  active reference input. An ordinary argument restarts it on value ticks, not
+  An ordinary argument restarts it on value ticks, not
   on a move of the designation beside it (#2111)
   (`captured_reference.hgl`, `fixtures::captures`, TIME-10).
-  A parent node retains both outputs. A feed read inside contributes a tick
-  too, including one that a map callback reads (SVC-4).
+  A parent node retains both outputs. A feed that a map callback reads
+  contributes a tick too (SVC-4).
+- After failure an outside endpoint returned by reference still supplies
+  publications, withdrawals (END-4) and silent key changes (SET-1). Each position of a tuple or fixed list made
+  of separate connections counts by itself (EXPR-9). A withdrawal in the
+  failing pass clears the value (ERR-8.1). Selecting an empty endpoint in a successor
+  leaves the outside observation in place until the successor has a value.
+  Its first publication takes precedence over a simultaneous endpoint tick
+  (CTRL-13, `review.capture_results`).
 - On restart, the captured part samples its ordinary input bindings with
   a whole delta and the restart time (CTRL-2, with the window exception).
   An inner capture starting in the same cycle also samples inputs from outside
@@ -262,19 +269,16 @@ hgraph: partial
   part restores the reference and follows clears. A new request client samples
   a held argument when it joins. The raising node's wiring slot identifies
   errors across attempts. Nested graphs keep their own identities.
-- `capture(map, f, xs)` includes the keyed map and all its members in the
-  part. A fresh result replaces retained window history, keys and fields.
+- `capture(map, f, xs)`: a fresh result replaces retained window history, keys and fields.
   Key-set notifications follow membership even before a first value (SET-1).
   A silent successor leaves those keys in place until it has a value.
 - Three traces in the pinned core still assume a surviving child (hgl_core#884).
   The replacement assertions in `hgl_cli/tests/fixtures/probe.captured_function.hgl`
   run with the helpers assembled by `hgl_cli/tests/hgraph/captured_functions.rs`.
 - The first part starts with its parent before evaluation, including in runs
-  with no cycles. No capture sees a failure in wiring (RUN-4). HGL start and stop failures
+  with no cycles. HGL start and stop failures
   escape enclosing boundaries with their raise sites (ERR-17). Host exceptions
   remain #2079.
-- An input reader that missed an evaluation can still observe the loss of
-  a published empty list when it grows to vacant positions (TIME-3, END-7, #2982).
 - A writer's completed shrink clears dropped empty children before a capture
   resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
 - Left: Capture support follows the unsupported callable and instance limits
@@ -283,9 +287,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The first part starts with its parent. Evaluation failure stops it after
-  completed writes, including the other due map members (MAP-12). A new
-  part starts in the next cycle with an input publication unless restart
-  is disabled. Further walks in the failure cycle cannot restart it.
+  completed writes, including the other due map members (MAP-12). Restarts
+  follow conditions 3 and 4. Further walks in the failure cycle cannot restart it.
   Lifecycle failures and panics escape without publishing a new error.
   The host retains the error site and time and copies scalar results and
   dictionary entries, including vacant keys. A fresh empty dictionary
@@ -465,7 +468,7 @@ analyser: partial
 - A candidate keeps operands whole where possible. Equal minimum arrangements of result reads are `operator.ambiguous`. [Compiler issue #356](https://github.com/hhenson/hgl-compiler/issues/356)
 - A named operator requirement keeps every supplied result or nullable operand whole, consistently for concrete and generic candidates, container projections, quantified requirements, generic functions and recorded answers (GEN-16). Required calls cannot materialize implicit reads; ordinary operator calls retain them. Core's nullable mixed-tuple guard is hgl_core#212.
 - Where a requirement's candidates tie on a nullable operand, the requirement has no one answer: in a generic candidate's `requires`, that requirement is not answered by reading the tied `T?` to bind a parameter from the `T` (GEN-5, GEN-16, ERR-12; #1760). A read is refused only where some reading of the call leaves the `T?` whole, ties the requirement there on the operands as supplied and with the result arrow as asked, and lets the operator's and the candidate's conditions hold but for the tie; a requirement or relation that fails there, though the read gives it other types, calls for the read, and no tie refuses it (#1832). Other candidates, operands, disjuncts, quantifier passes and called-for reads are unaffected, and a reading that keeps a refused parameter whole is still tried. A tie below a requirement refuses its read only where, read, the candidate's conditions hold by the requirement that tied: one the read brings to hold by another disjunct or another pass of an `any` is answered (#1886). The conditions are judged with the generics the read call binds: from the result asked once read, then from the operands in parameter order, and a parameter only they bind, `K` of `K == T`, by them (GEN-2, GEN-3); a candidate that does not fit the read call as any call's candidate must, its operands, the parameters it leaves out and the result that call asks for once read (the success alone of a `result<T, error>` it is tried for, and a value pack bound by its operands as read), answers no read, and the tie stands (GEN-5 A3 to A5, GEN-8). Whether a requirement ties below itself is told for the outer reads it is asked with: a kept answer is not replayed for others. A candidate's requirement that spells its inferred type pack in a tuple or a struct application, as `tuple<A, ...Ts>` and `Packed<bool, ...Ts, A>` do, is asked and judged with the pack's types in place, beside a quantified conjunct and inside one too (GEN-10; #1837, #1843). On a pass of `each E in types(Us)` or `any E in types(Us)`, `E` is the entry of `Us` that a read changes (#1845). On a pass of `each k in arg_keys(Us)`, `Us[k]` is the entry the key names, read as the pack is, under `strip_null` too, and `Ts[k]` of another pack the entry of `Ts` the key names (GEN-17; #1903). A nested operator's public pack or scalar is read from the operands the outer read changes, and split by the arrow as read; one that only the arrow binds is no operand's read (GEN-10; #1902). A nested tie replay checks omitted generic value defaults against the parameter types it resolves (GEN-13, #1971). A search for such a reading that passes the compiler's bound reports local `reading.limit`. A named call or `!=` with no other candidate is `operator.no_candidate`; `==` of the tied pair is `operator.ambiguous`.
-- Among admitted operator candidates, fewer result reads take precedence over GEN-5 ranking. Equal counts use normal candidate ranking. [Compiler issue #429](https://github.com/hhenson/hgl-compiler/issues/429)
+- Among admitted operator candidates, fewer result reads take precedence over GEN-5 ranking. This includes calls where keeping a result whole widens a literal inside an inferred constructor or generic call (GEN-5h, #4490). Equal counts use normal candidate ranking. [Compiler issue #429](https://github.com/hhenson/hgl-compiler/issues/429)
 - A checked child supplies its payload type to ordinary parameter inference. A candidate with a result slot can keep the whole read, and ranking counts each checked child consumed as an ordinary operand (ERR-14).
 
 lowering: done

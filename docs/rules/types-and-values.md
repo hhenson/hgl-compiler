@@ -13,6 +13,7 @@ analyser: partial
 - Written entries, dictionary indexes and subscription arguments check for a concrete descendant that holds an `f64` before widening (#3878). A written key type warns when a known unstable descendant can occupy an abstract part. This report and the rejection suggest the parts that the key can go by, `Instrument with key {.id}` (TYPE-25), in a tuple and through a field too. A key with parts is asked only for those. The run-time failure suggests no parts yet (#4408). The written parts that a key can go by stay. For each struct in the key, a search adds at most eight more fields, the nearest first, and leaves out one that no path can lead through, such as a list of the abstract struct. Tests: `types::a_part_with_no_path_onward_gives_way_to_other_fields`, `types::a_suggestion_is_small_where_paths_double_at_each_level`, `types::an_unstable_key_suggests_its_parts`, `types::stable_parts_of_an_abstract_key_accept_an_unstable_struct`.
 - A generic field's set element or dictionary key is checked through nested applications, even when another argument is still free (TYPE-14, #3422).
 - So is one inside an `atomic` or a window, in a field and in a call's parameter or result (#2195). A set or a dictionary whose key settles only in a graph instance is checked there, inside a tuple and a pack's capture too (GEN-7, #2115). Tests: `types`.
+- A constant argument that selects a field's type, the `k` of `Pick<k, i64, f64>`, decides whether a key holds an `f64`, in a struct that passes it on and where the struct's type pack stands before it (GEN-10c, #3428, #3429). Two applications in one key are each checked, with a type parameter still free too. Tests: `types::a_constant_argument_selects_the_type_of_a_key`, `types::each_selected_member_of_a_tuple_key_is_checked`.
 - `is_contiguous` is the one member of a `bytes`, a `bool` that is read and never assigned: of a value, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (TYPE-24, #2824). Tests: `bytes_members`.
 - Left: Key, equality and ordering capabilities.
 
@@ -607,24 +608,23 @@ hgl-rust: partial
 
 parser: done
 
-- `endpoint<T>` is a type of one argument; `ref` starts no type, so `ref<f64>`, `list<ref<f64>>` and `ref<ref<f64>>` are syntax errors
+- `endpoint<T>` is a type of one argument; `ref` starts no type, so `ref<f64>` is a syntax error
 
 analyser: partial
 
-- Native value declarations accept an endpoint as the element of a positional or named endpoint pack under FN-8. Endpoint types in ordinary storage and results reject.
-
-- `ref` is no type but a mark of a node's parameter and result, whose type is the T after it (FN-16); a graph gives a `ref` parameter of T a connection of T
+- Native value declarations accept an endpoint as the element of a positional or named endpoint pack under FN-8.
 - A `signal` parameter marked `ref` is `ref.position` (FN-16)
 - In a graph a temporal operator candidate's `signal` parameter, an option among them, takes a connection of any type, as a function's does: it is matched and bound so (GEN-5, GEN-6)
 - `rolling_window`, `atomic` and `signal` kept out of keys, payloads, window values, constant configuration and value functions; `signal` only as a temporal function's input; `endpoint<T>` only as the whole type of a native value function's parameter without a `const` mark (`endpoint.position`)
 - A borrowed endpoint default is checked as an endpoint binding and rejects an ordinary value (TIME-9, UNIT-8).
-- An argument given to a `signal` is read with nothing expected of it, so an operator, a list or an `if` there is judged as written: `count(x + 1)`, and `[a, b]` of two types rejects (EXPR-9, CTRL-13, #725)
+- An argument given to a `signal` is read with nothing expected of it, so an operator, a list or an `if` there is judged as written (EXPR-9, CTRL-13, #725)
 - An instance that binds a type parameter, or an entry of a type pack, to `signal` rejects at the call with `signal.position` where the signature of a temporal function gives it another place than a whole input: a result, a part of another type or a `const` parameter. A temporal function type admits a signal as a fixed input or a member of its named input pack. A `const fn` type rejects both (FN-1, FN-17, GEN-10, #3193). Left: a value function given a `signal` for its T, which is `type.not_ordinary` (FN-1, #3113).
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
 - A hook's value locals, a source's working `let`, `state` and `cache` reject a struct with a window in an own, inherited or nested field outside a `delta` (`type.not_ordinary`). This includes computed lets and instances whose input is a bare `T`. Inferred endpoint aliases keep the input or child, including a field selected through an alias of a homogeneous pack entry before fitting (ERR-14, FN-19, SOURCE-1, #2528, #3062).
 - For a window given as a generic argument, the ordinary field `value: T` holds the list even when another field uses `delta<T>`. The latter keeps the window's arrival type (TYPE-11, TYPE-16, #3062).
-- Written ordinary positions, including value signatures and atomic payloads, reject a named type with a window in an instantiated own, inherited or nested field outside a `delta` argument. An explicit atomic type argument counts where its parameter is used outside a delta (#2066).
-- Left: checking every read of such a struct as a whole value, including lifted calls, literal entries and loop items.
+- Written ordinary positions, including value signatures and atomic payloads, reject a named type with a window in an instantiated own, inherited or nested field outside a `delta` argument (#2066).
+- Value calls in graphs and hooks check the actual argument, including inferred packs and joins at an abstract parent or `any`. Ordinary hook literals, result payloads, atomic publications and `convert<list<Shape>>` also require whole values. A loop binds a child and checks it where a whole value is needed (TIME-9a). A dictionary, list or list comprehension published by `return` or `out =` writes each entry to its own place, including a constructed struct or a forwarded child (TIME-7). A graph wires struct, tuple, list, comprehension and ordinary-keyed dictionary entries as connections. Sets and dictionaries with connected keys take values whole (TYPE-5, EXPR-8, EXPR-9, EXPR-17, #4282). Tests: `window_values`.
+- Left: checking remaining whole-value reads, including conversions and implicit reads deferred to candidate or pack selection.
 
 lowering: partial
 
@@ -637,8 +637,7 @@ hgraph: partial
   parameter's payload type in ordinary code. Endpoint arguments are borrowed by
   supported natives.
 - Maps a temporal parameter or configuration of `signal` or `signal?` to hgraph's
-  `SIGNAL`. A supplied connection is observed for publications without reading its
-  payload. An omitted optional signal never ticks (UNIT-8, END-2).
+  `SIGNAL`. An omitted optional signal never ticks (UNIT-8, END-2).
 - Writes a temporal dictionary with a window as its value type and the
   corresponding `delta<dict<K, rolling_window<...>>>` (#1325).
 - Writes reference designations of struct fields, including nested fields, and of
@@ -962,6 +961,7 @@ parser: done
 analyser: partial
 
 - Check repeated and overlapping parts, field paths, terminal field stability and collection identity. Loop bindings, dictionary indices and collection entries use ordinary values. Generic substitution carries parts through key positions (#3884).
+- A struct argument that its struct uses in a key, the `Bond with key {.id}` of a `Bucket` with a field `items: set<T>`, gives a call's T its parts, after a plain argument too. A struct that does not use it is the plain one in an operator's result as in a function's (conditions 7 and 8, GEN-2b.8, #4432). A listed result whose key names a part that the type lacks is passed over (condition 3, GEN-1a.3, GEN-5c.5). Tests: `types::a_struct_holding_a_key_decides_its_parts`, `types::an_impossible_key_is_no_listed_result`.
 - EXPR-9, EXPR-22 and TYPE-16h compare constant keys by their declared parts, including nested fields, null paths, constructor defaults and the type that an `any` contains (TYPE-8). A mesh's key without `type` can warn `mesh.key_struct` (GEN-40).
 
 hgraph: planned

@@ -59,6 +59,20 @@ time = "40m"
 parser = "cargo"
 needs = ["step:check-lists", "tool:tar", "tool:git"]
 
+# Check each changed fixture program with the packed compiler, without the SDK.
+[[step]]
+name = "check-changed-fixtures"
+on = ["pull-request"]
+paths = ["crates/*/tests/**/*.hgl", "runtime/**/tests/**/*.hgl"]
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed check-fixtures"
+parallel_safe = true
+memory_per_job_mib = 448
+job_budget_mib = 3072
+memcap_gb = 8
+time = "10m"
+parser = "lines"
+needs = ["tool:tar"]
+
 # Check only the changed Rust test sources before they join the landing stack.
 # SDK fixtures stay on the stack. The Ready probe for struct_connections
 # took 264.5 s with three jobs, including unpacking (#4405).
@@ -179,7 +193,10 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 # part of hgl's runtime key, and prepares its own runtime library (#3791).
 # The SDK harness uses gate.txt. Integration waits for both gate steps and
 # runs integration.txt serially. Nightly and release run the full suites.
-# Keep the existing job and memory grants for each half.
+# Neither half waits for `test`: they unpack the archives themselves and use
+# nothing it leaves (#4499). With `test` and both runtime tests beside them,
+# the job budgets add up to 37.25 GiB and the caps to 52 GB on Linux, 56 GB
+# on macOS. Keep the existing job and memory grants for each half.
 [[step]]
 name = "gate-core"
 on = ["main", "train", "workflow-dispatch"]
@@ -193,7 +210,7 @@ job_budget_mib = 15360
 memcap_gb = 18 # #2975
 time = "210m"
 parser = "cargo"
-needs = ["step:check-lists", "step:test", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "gate-sdk"
@@ -332,7 +349,7 @@ job_budget_mib = 15360
 memcap_gb = 20
 time = "150m"
 parser = "cargo"
-needs = ["step:check-lists", "step:test", "sdk:hgraph-deps", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-gate-sdk"

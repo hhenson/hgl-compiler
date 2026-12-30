@@ -162,6 +162,7 @@ struct Unstated {
 
 /// GEN-2b.8: explicit arguments and a known result key fix key parts.
 fn fixed_key_parameters(
+    program: &Program,
     signature: &Signature,
     found: &[Option<Argument>],
     expected: Option<&Type>,
@@ -173,10 +174,9 @@ fn fixed_key_parameters(
         .filter(|(generic, argument)| {
             argument.is_some()
                 || expected.is_some_and(|ty| !open(ty))
-                    && signature
-                        .result
-                        .as_ref()
-                        .is_some_and(|result| super::unification::key_mentions(result, generic.at))
+                    && signature.result.as_ref().is_some_and(|result| {
+                        super::unification::key_mentions(program, result, generic.at)
+                    })
         })
         .map(|(generic, _)| generic.at)
         .collect()
@@ -481,7 +481,7 @@ impl<'a> Typer<'a> {
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
         // What the call writes is found already, and is not changed.
-        let fixed_keys = fixed_key_parameters(signature, &found, expected);
+        let fixed_keys = fixed_key_parameters(program, signature, &found, expected);
         let result_fallback = signature
             .result
             .as_ref()
@@ -4834,6 +4834,56 @@ pub(crate) mod tests {
         }
     }
 
+    /// A pair whose callback takes its parameter type from the call.
+    const PAIR_T: &str = concat!(
+        "const fn ap<T>(f: const fn(T) -> T, x: T) -> T => f(x)\n",
+        "fn ap<T>(f: fn(T) -> T, x: T) -> T => f(x)\n",
+        "fn later(n: i64) -> i64 { when { return n + 10 } }\n",
+    );
+
+    /// Calls of `ap` nested `depth` deep, each in the pure callback of the
+    /// one around it.
+    fn pure_callbacks(depth: usize) -> String {
+        let mut nested = "1".to_string();
+        for i in 0..depth {
+            nested = format!("ap(fn(n{i}) => n{i} + {nested}, 1)");
+        }
+        nested
+    }
+
+    /// FN-4 and FN-17: a small form of the nightly test below, for the
+    /// ordinary set. A read of each callback again for every level around it
+    /// passes this limit at depth 8 already (#4508).
+    #[test]
+    fn nested_generic_callbacks_keep_bounded_reads_at_depth_8() {
+        let depth = 8;
+        let expr = pure_callbacks(depth);
+        let body = format!("{PAIR_T}fn g(tick: i64) -> i64 => tick + {expr}\n");
+        let (diagnostics, _, probes, reads) = check_with_read_counts(&body);
+        assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
+        assert!(probes <= depth, "probes={probes} > {depth}");
+        assert!(reads <= 3 * depth, "reads={reads} > {}", 3 * depth);
+    }
+
+    /// FN-4, GEN-5h: while the role of `ap` is probed, `Pair(first: n, second: 1)`
+    /// is still read as the `Pair<T, f64>` of a temporal candidate: the `T` is
+    /// the same in both, and the literal alone is widened. So the callback is
+    /// known to be temporal.
+    #[test]
+    fn a_probed_callback_widens_a_literal_beside_an_undecided_type() {
+        let body = concat!(
+            "struct Pair<A, B> {\n    first: A\n    second: B\n}\n",
+            "operator op<U, B>(a: U, b: B) -> U\n",
+            "impl fn op<U>(a: U, b: Pair<U, f64>) -> U => a\n",
+            "const fn ap<T>(f: const fn(T) -> T, x: T) -> T => f(x)\n",
+            "fn ap<T>(f: fn(T) -> T, x: T) -> T => f(x)\n",
+            "fn g(tick: i64) -> i64 =>\n",
+            "    tick + ap(fn(n) => op(n, Pair(first: n, second: 1)), 1)\n",
+        );
+        let (diagnostics, ..) = check_with_read_counts(body);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    }
+
     /// FN-4 and FN-17: generic pair and non-pair callbacks with inferred
     /// parameter or result types keep bounded reads at depths 16 and 32.
     #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
@@ -4842,11 +4892,6 @@ pub(crate) mod tests {
         let pair_r = concat!(
             "const fn ap<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)\n",
             "fn ap<R>(f: fn(i64) -> R, x: i64) -> R => f(x)\n",
-            "fn later(n: i64) -> i64 { when { return n + 10 } }\n",
-        );
-        let pair_t = concat!(
-            "const fn ap<T>(f: const fn(T) -> T, x: T) -> T => f(x)\n",
-            "fn ap<T>(f: fn(T) -> T, x: T) -> T => f(x)\n",
             "fn later(n: i64) -> i64 { when { return n + 10 } }\n",
         );
         let pair_tr = concat!(
@@ -4862,9 +4907,7 @@ pub(crate) mod tests {
             let later = (0..depth).fold("1".to_string(), |acc, i| {
                 format!("ap(fn(n{i}) => later(n{i}) + {acc}, 1)")
             });
-            let pure = (0..depth).fold("1".to_string(), |acc, i| {
-                format!("ap(fn(n{i}) => n{i} + {acc}, 1)")
-            });
+            let pure = pure_callbacks(depth);
             let blocked = (0..depth).fold("1".to_string(), |inner, i| {
                 format!("ap(fn(n{i}) => later(n{i}) + {inner}, {{ 1 }})")
             });
@@ -4873,9 +4916,9 @@ pub(crate) mod tests {
             });
             for (name, header, expr, max_probes, max_reads) in [
                 ("pair_r", pair_r, &later, depth, 2 * depth),
-                ("pair_t", pair_t, &later, depth, 2 * depth),
+                ("pair_t", PAIR_T, &later, depth, 2 * depth),
                 ("pure_pair_r", pair_r, &pure, depth, 3 * depth),
-                ("pure_pair_t", pair_t, &pure, depth, 3 * depth),
+                ("pure_pair_t", PAIR_T, &pure, depth, 3 * depth),
                 ("nonpair_r", nonpair_r, &later, 0, depth),
                 ("later_block", pair_tr, &blocked, depth, 2 * depth),
                 ("earlier_block", pair_tr, &blocked_first, depth, 3 * depth),

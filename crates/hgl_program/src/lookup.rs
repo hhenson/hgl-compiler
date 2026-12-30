@@ -259,16 +259,26 @@ impl Program {
         for (index, argument) in arguments.iter_mut().enumerate() {
             if let Argument::Type(ty) = argument
                 && ty.any_part(&|part| matches!(part, crate::Type::Keyed(..)), &|_| false)
-                && !match widths {
-                    // GEN-10d: an inferred split names each argument's parameter.
-                    Some(widths) => slot_of(widths, index).is_some_and(|slot| {
-                        self.parameter_in_key(module, declaration, slot, widths.len())
-                    }),
-                    None => self.parameter_in_key(module, declaration, index, count),
-                }
+                && !self.argument_in_key((module, declaration), (index, count), widths)
             {
                 *ty = ty.without_key_parts();
             }
+        }
+    }
+
+    /// TYPE-25.8: whether the parameter that takes the argument at `index`,
+    /// of the `count` of an application, stands in a key of the declaration.
+    pub fn argument_in_key(
+        &self,
+        (module, declaration): (usize, usize),
+        (index, count): (usize, usize),
+        widths: Option<&[usize]>,
+    ) -> bool {
+        match widths {
+            // GEN-10d: an inferred split names each argument's parameter.
+            Some(widths) => slot_of(widths, index)
+                .is_some_and(|slot| self.parameter_in_key(module, declaration, slot, widths.len())),
+            None => self.parameter_in_key(module, declaration, index, count),
         }
     }
 

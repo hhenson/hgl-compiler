@@ -48,6 +48,20 @@ class ComposedGraph {
 void check_graph_body(std::source_location where = std::source_location::current());
 
 namespace detail {
+/// While it lives, the graphs being wired are counted from none (GEN-39g.6: "The
+/// bound of FN-3 on graph calls inside one another counts afresh in each
+/// layout"). The check of the stack stays.
+class CountedAfresh {
+  public:
+    CountedAfresh();
+    ~CountedAfresh();
+    CountedAfresh(const CountedAfresh&) = delete;
+    CountedAfresh& operator=(const CountedAfresh&) = delete;
+
+  private:
+    std::vector<std::string_view> around_;
+};
+
 /// The names of the graphs being wired on this thread, the outermost first.
 [[nodiscard]] std::vector<std::string_view> graphs_being_wired();
 

@@ -1,0 +1,16 @@
+module m
+
+# eval-run: compiler, 1 test: CTRL-16 keeps the runtime guard on the index past the pass limit (#4491).
+fn sum_prefix(xs: list<f64, 2>) -> f64 {
+    var total = xs[0]
+    for i in 0..<5000 {
+        if i < 2 {
+            total = total + xs[i]
+        }
+    }
+    return total
+}
+
+test prefix {
+    assert (eval sum_prefix([[1.0, 2.0]])) == [4.0]
+}

@@ -11,11 +11,15 @@ impl const fn combined(a: str, b: str) -> str => a + b
 # GEN-39a–d. A new descendant needs a candidate or a default.
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
-struct Option : Instrument { on: atomic<Instrument?> = null }
+struct Option : Instrument {}
 dispatch label(what: atomic<Instrument>) -> str
 impl fn label(what: atomic<Share>) -> str => what.id
-# GEN-39g. The underlying instrument is a part of the option.
-impl fn label(what: atomic<Option>) -> str => label(not_null(what.on))
+impl fn label(what: atomic<Option>) -> str => what.id
+# GEN-39e. The argument has the abstract type at this call.
+fn instrument_label(what: atomic<Instrument>) -> str => label(what)
+test labels {
+    assert eval instrument_label([Share(id: "a"), Option(id: "b")]) == ["a", "b"]
+}
 test uncovered {
     struct Bond : Instrument {}
     # expect-error(operator, "impl.missing")
@@ -26,9 +30,20 @@ test uncovered {
 mesh price(id: str) -> result<f64, error>
 fn quote(id: str) -> result<f64, error> => price{path: "b"}(id)
 # GEN-40, TYPE-25. Two values of one struct and one `id` ask for one member.
-mesh worth(what: atomic<Instrument> with key {type, .id}) -> result<f64, error> => price(what.id)
-impl fn worth(what: atomic<Option>) -> result<f64, error> => worth(not_null(what.on))
-fn worth_of(share: atomic<Share>) -> result<f64, error> => worth(share)
+abstract struct Contract { id: str }
+struct Future : Contract {}
+struct Warrant : Contract { on: atomic<Contract?> = null }
+mesh worth(what: atomic<Contract> with key {type, .id}) -> result<f64, error> => price(what.id)
+impl fn worth(what: atomic<Warrant>) -> result<f64, error> => worth(not_null(what.on))
+fn worth_of(future: atomic<Future>) -> result<f64, error> => worth(future)
+
+# GEN-39g. A candidate calls its own dispatch on a part of the value.
+dispatch depth(what: atomic<Contract>) -> i64 => 0
+impl fn depth(what: atomic<Warrant>) -> i64 => depth(not_null(what.on)) + 1
+fn contract_depth(what: atomic<Contract>) -> i64 => depth(what)
+test depths {
+    assert eval contract_depth([Warrant(id: "b", on: Future(id: "a"))]) == [1]
+}
 
 # MESH-8. A run that asks for the price must bind a provider of the rate.
 feed rate() -> f64
@@ -157,6 +172,8 @@ struct Bounds<A, B> {
     high: B
 }
 
+const fn make_bounds<A, B>(low: A, high: B) -> Bounds<A, B> => Bounds(low: low, high: high)
+
 operator range_kind<T>(bounds: T) -> str
 impl const fn range_kind(bounds: Bounds<f64, i64>) -> str => "mixed"
 impl const fn range_kind(bounds: Bounds<f64, f64>) -> str => "real"
@@ -169,6 +186,7 @@ impl const fn batch_precision(data: list<f64>) -> str => "real batch"
 
 test integer_literal_selection {
     assert range_kind(Bounds(low: 1, high: 2)) == "real"
+    assert range_kind(make_bounds(1, 2)) == "real"
     assert batch_precision([1, 2]) == "integer pair"
     assert batch_precision([1, 2, 3]) == "real batch"
 }

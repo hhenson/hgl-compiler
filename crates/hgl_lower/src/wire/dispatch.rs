@@ -39,8 +39,9 @@ pub(crate) fn programs(program: &Program) -> BTreeSet<ProgramId> {
 /// a round. A target gives it to its table of layouts, which in the engine is
 /// `hgl_engine::Layouts`. That fails with
 /// [`codes::GRAPH_INSTANCE_LIMIT`](crate::codes::GRAPH_INSTANCE_LIMIT) at the
-/// call that asks for one more. A layout is wired inside the one that refers
-/// to it first, so this bounds the depth of wiring too.
+/// call that asks for one more. The engine wires a layout inside the one that
+/// refers to it first, so this bounds the depth of its wiring too. The hgraph
+/// target gives it to `hglrt::Round`, which wires them one after another.
 pub const LAYOUTS: usize = 256;
 
 /// What a call of a dispatch chooses. The call's own inputs are those of the
@@ -51,10 +52,16 @@ pub struct Dispatched {
     /// The dispatch with this call's generic arguments, as a failure names it
     /// (GEN-39f.2).
     pub name: String,
+    /// GEN-39a.4: the public result after substitution, before any contextual read.
+    pub result: Option<Type>,
     /// The place of the selector among the call's inputs.
     pub selector: usize,
     /// The struct S of the `atomic<S>` that the selector's connection has.
     pub given: Type,
+    /// The struct S that the dispatch declares its selector as the `atomic`
+    /// of. The calls on one round can each give another struct below it, and
+    /// share their layouts (GEN-39g.6).
+    pub declared: Type,
     /// What the programs that make this call choose. Empty where none does:
     /// the graph is then wired in no run.
     pub plans: Vec<Plan>,
@@ -218,6 +225,10 @@ impl Builder<'_, '_> {
         // GEN-39e.4: the connection keeps the type that it is given with. A
         // view of it as the declared parent would be a copy.
         let parameter = &mut public.signature.parameters[selector];
+        let Type::Atomic(struct_declared) = &parameter.ty else {
+            return Err(unknown());
+        };
+        let struct_declared = struct_declared.as_ref().clone();
         if let Some(known) = known {
             parameter.ty = Type::Atomic(Box::new(known));
         }
@@ -257,8 +268,10 @@ impl Builder<'_, '_> {
         {
             call.dispatch = Some(Box::new(Dispatched {
                 name: program.instance_text(id, callee.generics(), callee.type_packs()),
+                result: public.signature.result,
                 selector,
                 given,
+                declared: struct_declared,
                 plans,
             }));
         }

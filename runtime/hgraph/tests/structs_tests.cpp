@@ -291,6 +291,34 @@ struct LoseQuote {
     }
 };
 
+/// ERR-15: sample on every step, including those with no publication.
+struct WatchSuccess {
+    static constexpr auto name = "test::watch_success";
+    static inline std::vector<std::optional<t::Quote>> seen;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>>,
+                     hgraph::In<"quote", hgraph::TS<hglrt::result<t::Quote>>, hgraph::InputValidity::Unchecked> quote) {
+        if (quote.valid()) {
+            seen.push_back(hglrt::checked_whole(quote).value());
+        } else {
+            seen.push_back(std::nullopt);
+        }
+    }
+};
+
+TEST_CASE("GEN-39b, ERR-15: a partial candidate result withholds or withdraws success") {
+    LoseQuote::script = {{1, std::nullopt}, {std::nullopt, 2}, {3, std::nullopt, {"ask"}}, {std::nullopt, 4}};
+    WatchSuccess::seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto steps = replayed(wiring, {0, 1, 2, 3});
+        const auto quote = hgraph::wire<LoseQuote>(wiring, steps);
+        const auto outcome = hglrt::dispatch_result<hgraph::TS<hglrt::result<t::Quote>>>(wiring, quote);
+        hgraph::wire<WatchSuccess>(wiring, steps, outcome);
+    });
+    CHECK(WatchSuccess::seen == std::vector<std::optional<t::Quote>>{
+                                    std::nullopt, t::Quote{1, 2}, std::nullopt, t::Quote{3, 4}});
+}
+
 /// What `WatchQuote` sees of `script`, published a delta a cycle.
 std::vector<QuoteSeen> lost_quotes(std::vector<t::d_::Quote> script) {
     Dense<i64> steps;

@@ -1,0 +1,4 @@
+module expected
+
+# expect-error(type, "type.mismatch")
+const n: i64 = true
