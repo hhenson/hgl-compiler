@@ -1,6 +1,6 @@
 //! ERR-12, TYPE-9: null tests on atomic connections in the graph analyser.
 
-use crate::common::{Checked, body, call_generics, module, monomorphise};
+use crate::common::{body, call_generics, call_generics_in_instances, module, monomorphise};
 use hgl_analyser::hir::{Body, ExprKind, walk_statements};
 use hgl_analyser::{Argument, Constant, ConstantValue, Type};
 
@@ -251,27 +251,6 @@ const SAME: &str = "struct Quote { bid: i64 }
 fn same<T>(x: atomic<T>) -> atomic<T> { when { return x } }
 ";
 
-/// The generic arguments of each call in the instances of `function`.
-fn generics_in_instances(checked: &Checked, function: &str) -> Vec<Vec<String>> {
-    let program = &checked.program;
-    monomorphise(program);
-    let module = program.module_index("m").expect("the test module");
-    let declaration = program.modules[module]
-        .declarations
-        .iter()
-        .position(|declaration| declaration.name == function)
-        .expect("the generic graph");
-    let mut found = Vec::new();
-    for &id in program.instances().of_declaration((module, declaration)) {
-        walk_statements(&program.instance(id).body().statements, &mut |expr| {
-            if let ExprKind::Call { callee, .. } = &expr.kind {
-                found.push(callee.generics().iter().map(ToString::to_string).collect());
-            }
-        });
-    }
-    found
-}
-
 /// GEN-2c, TYPE-9 (#4535): an `i64?` place takes an `i64` and an `i64?`, so
 /// the argument of an `atomic<T>` decides T, and its `?` is kept. No null is
 /// read on the way.
@@ -319,27 +298,37 @@ fn keyed(x: atomic<dict<str, i64?>>) -> atomic<dict<str, i64?>> => same(x)
     }
 }
 
-/// GEN-2b, GEN-2c: two atomic arguments decide T as two bare ones do, in
-/// both orders. An `atomic<T?>` still takes the `?` for its own.
+/// GEN-2b, FN-11, ERR-15: the first of two arguments decides T, bare or in an
+/// atomic. A connection that can be null is then rejected at a T that is not.
+/// An `atomic<T?>` still takes the `?` for its own.
 #[test]
-fn atomic_arguments_decide_as_bare_ones_do() {
-    let checked = module(
-        "fn whole<T>(a: atomic<T>, b: atomic<T>) -> atomic<T> { when { return a } }
-fn bare<T>(a: T, b: T) -> T => a
-fn under<T>(x: atomic<T?>) -> bool { when { return x == null } }
-fn whole_first(v: i64, n: i64?) -> i64? => whole(n, v)
-fn whole_last(v: i64, n: i64?) -> i64? => whole(v, n)
-fn bare_first(v: i64, n: i64?) -> i64? => bare(n, v)
-fn bare_last(v: i64, n: i64?) -> i64? => bare(v, n)
-fn stripped(x: i64?) -> bool => under(x)
-",
-    );
-    let generics = |caller, callee| call_generics(&checked, caller, callee);
-    assert_eq!(generics("whole_first", "whole"), [["i64?"]]);
-    for (atomic, plain) in [("whole_first", "bare_first"), ("whole_last", "bare_last")] {
-        assert_eq!(generics(atomic, "whole"), generics(plain, "bare"));
+fn a_nullable_connection_never_meets_a_settled_plain_parameter() {
+    for (parameter, result) in [("atomic<T>", "atomic<T>"), ("T", "T")] {
+        let checked = module(&format!(
+            "fn pair<T>(a: {parameter}, b: {parameter}) -> {result} {{ when {{ return a }} }}
+fn one<T>(x: {parameter}) -> {result} {{ when {{ return x }} }}
+fn under<T>(x: atomic<T?>) -> bool {{ when {{ return x == null }} }}
+fn nullable_first(v: i64, n: i64?) -> i64? => pair(n, v)
+fn stripped(n: i64?) -> bool => under(n)
+fn plain_first(v: i64, n: i64?) -> i64? => pair(v, n)
+fn written(n: i64?) -> i64? => one<i64>(n)
+fn placed(n: i64?) -> i64 => one(n)
+"
+        ));
+        assert_eq!(
+            checked.summary(),
+            [
+                "m.hgl:7:52 type/type.mismatch ERR-15",
+                "m.hgl:8:41 type/type.mismatch ERR-15",
+                "m.hgl:9:34 type/type.mismatch ERR-15",
+            ],
+            "{parameter}: {}",
+            checked.report
+        );
+        let generics = |caller, callee| call_generics(&checked, caller, callee);
+        assert_eq!(generics("nullable_first", "pair"), [["i64?"]]);
+        assert_eq!(generics("stripped", "under"), [["i64"]]);
     }
-    assert_eq!(generics("stripped", "under"), [["i64"]]);
 }
 
 /// GEN-2c, GEN-5: a candidate that takes an `atomic<T>` keeps the `?` too.
@@ -355,23 +344,37 @@ fn placed(x: i64?) -> i64? => keep(x)
     assert_eq!(call_generics(&checked, "placed", "keep"), [["i64?"]]);
 }
 
-/// GEN-2c, GEN-8: the place alone does not say which of the two T is.
+/// GEN-2b, GEN-5: where no argument makes T nullable, an `i64?` place says the
+/// payload, and an integer literal takes it (UNIT-13).
 #[test]
-fn a_nullable_place_alone_does_not_decide_an_atomic_result() {
-    let checked = module(
-        "fn none<T>(n: i64) -> atomic<T> {
+fn a_nullable_place_decides_an_atomic_result_no_argument_does() {
+    let checked = module(&format!(
+        "{SAME}\
+fn none<T>(n: i64) -> atomic<T> {{
     inject out
-    when { if n < 0 { invalidate(out) } }
-}
-fn placed(n: i64) -> i64? => none(n)
-",
-    );
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:6:30 type/generic.unresolved GEN-8"],
-        "{}",
-        checked.report
-    );
+    when {{ if n < 0 {{ invalidate(out) }} }}
+}}
+operator held<T>(x: atomic<T>) -> atomic<T>
+impl fn held<T>(x: atomic<T>) -> atomic<T> {{ when {{ return x }} }}
+fn made(n: i64) -> i64? => none(n)
+fn literal() -> f64? => same(1)
+fn selected() -> f64? => held(1)
+fn kept(x: i64?) -> i64? => held(x)
+"
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (caller, callee, expected) in [
+        ("made", "none", "i64"),
+        ("literal", "same", "f64"),
+        ("selected", "held", "f64"),
+        ("kept", "held", "i64?"),
+    ] {
+        assert_eq!(
+            call_generics(&checked, caller, callee),
+            [[expected]],
+            "{caller}"
+        );
+    }
 }
 
 /// GEN-7, TYPE-9: an instance keeps what the declaration settled, though its
@@ -393,7 +396,8 @@ fn use_plain(n: i64) -> i64? => plain<i64?>(n)
 "
     ));
     assert!(checked.findings.is_empty(), "{}", checked.report);
-    for name in ["given", "made", "plain"] {
-        assert_eq!(generics_in_instances(&checked, name), [["i64?"]], "{name}");
+    for (caller, callee) in [("given", "same"), ("made", "none"), ("plain", "none")] {
+        let generics = call_generics_in_instances(&checked, caller, callee);
+        assert_eq!(generics, [["i64?"]], "{caller}");
     }
 }

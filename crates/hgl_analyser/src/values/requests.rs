@@ -20,8 +20,8 @@ use super::requirements::{intersect_results, result_sets, trial_arguments};
 use super::shared_packs::with_written_packs;
 use super::slots::Takes;
 use super::unification::{
-    already_found, bare_parameter, has_tuple_equation, infer, infer_key_parts, settle_tuple_inputs,
-    type_pack,
+    already_found, atomic_result_input, bare_parameter, has_tuple_equation, infer, infer_key_parts,
+    settle_tuple_inputs, type_pack,
 };
 use super::{SourceUse, Typer};
 use crate::body::TokenSite;
@@ -217,7 +217,8 @@ pub(super) fn written_packs(
 
 /// What the place a call stands in says of the operator's generic
 /// parameters (GEN-2). The candidate can resolve a result parameter
-/// from its own inputs where the place leaves its type open.
+/// from its own inputs where the place leaves its type open. So it does the
+/// `T` of an `atomic<T>` at an `i64?` where an input says T (TYPE-9).
 pub(super) fn from_place(
     public: &Signature,
     expected: Option<&Type>,
@@ -225,6 +226,7 @@ pub(super) fn from_place(
 ) {
     if let (Some(result), Some(expected)) = (&public.result, expected)
         && !no_context(expected)
+        && atomic_result_input(public, expected, found).is_none()
     {
         let _ = infer_from_place(result, expected, false, &public.generics, found);
     }

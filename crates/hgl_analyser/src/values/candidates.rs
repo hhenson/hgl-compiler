@@ -137,7 +137,7 @@ use super::selection::{self, Specific};
 use super::shared_packs::{is_pack, reopen_where};
 use super::slots::Takes;
 use super::unification::{
-    bare_parameter, infer, infer_key_parts, infer_whole_packs, open_result_parameter, result_match,
+    atomic_result_input, bare_parameter, infer, infer_key_parts, infer_whole_packs, result_match,
     type_pack,
 };
 use super::{Candidate, Typer};
@@ -934,7 +934,7 @@ impl<'a> Typer<'a> {
                 let parameter = signature
                     .result
                     .as_ref()
-                    .and_then(|result| open_result_parameter(result, &signature.generics));
+                    .and_then(|result| bare_parameter(result, &signature.generics));
                 // An input mentioning this parameter may already decide it.
                 parameter.is_some_and(|index| {
                     let at = signature.generics[index].at;
@@ -4900,6 +4900,27 @@ fn counted_input(pattern: &Type, given: &Given, actual: &Type) -> Option<Type> {
     }
 }
 
+/// The nullable type that the arguments, in declared order, decide for the
+/// generic parameter at `index` (GEN-2b), or `None` where they decide another.
+fn nullable_input(
+    signature: &Signature,
+    (given, bound): (&[Given], &[Place]),
+    index: usize,
+) -> Option<Argument> {
+    let generics = &signature.generics;
+    let mut found = vec![None; generics.len()];
+    for (slot, parameter) in signature.parameters.iter().enumerate() {
+        for (given, place) in given.iter().zip(bound) {
+            if place.parameter() == Some(slot) {
+                infer(&parameter.ty, given.inference_type(), generics, &mut found);
+            }
+        }
+    }
+    found[index]
+        .take()
+        .filter(|decided| matches!(decided, Argument::Type(Type::Nullable(_))))
+}
+
 /// Infer a candidate's generic parameters from the requested result and
 /// the arguments known so far. Unresolved parameters can still provide
 /// the known parts of a function template (FN-17, GEN-2, GEN-6).
@@ -4970,13 +4991,17 @@ fn candidate_bindings(
     // str) -> V` is the `i64?` that `get<i64?>(global_state, key)`
     // writes (core's CAP-6).
     let open_result = listed::bind_listed(listed, signature, &mut found);
-    let result_fallback = signature
-        .result
-        .as_ref()
-        .zip(wanted.place.filter(|_| listed.is_none()))
-        .and_then(|(result, place)| {
-            infer_from_place(result, place, wanted.explicit_result, generics, &mut found)
-        });
+    let result = signature.result.as_ref();
+    let result = result.zip(wanted.place.filter(|_| listed.is_none()));
+    if let Some((_, place)) = result.filter(|_| !wanted.explicit_result)
+        && let Some(index) = atomic_result_input(signature, place, &found)
+        && let Some(nullable) = nullable_input(signature, (given, bound), index)
+    {
+        found[index] = Some(nullable);
+    }
+    let result_fallback = result.and_then(|(result, place)| {
+        infer_from_place(result, place, wanted.explicit_result, generics, &mut found)
+    });
     let program = typer.env.program;
     let candidate = (signature, declaration);
     let fixed = listed::fix_key_parts(program, candidate, wanted.said, &mut found);
@@ -5194,7 +5219,7 @@ fn candidate_bindings(
     let provisional_result = result_fallback.and_then(|(result, place)| {
         let provisional = match place {
             Type::Nullable(_) => {
-                open_result_parameter(result, generics).filter(|&index| found[index].is_none())
+                bare_parameter(result, generics).filter(|&index| found[index].is_none())
             }
             _ => None,
         };

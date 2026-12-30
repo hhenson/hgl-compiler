@@ -40,8 +40,8 @@ use super::lifting::{fill_type, settle_type};
 use super::requests::PlaceBinding;
 use super::slots::{Slot, Takes, must_be_given, present, takes_any_size};
 use super::unification::{
-    TupleSplit, bare_parameter, expanded_pack, own_atomic_nullable, tuple_pack_cardinality,
-    tuple_split, type_pack,
+    TupleSplit, atomic_result_input, bare_parameter, expanded_pack, tuple_pack_cardinality,
+    tuple_split, type_pack, whole_parameter,
 };
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_with_packs, substitute_within};
@@ -81,21 +81,6 @@ struct FunctionCall<'c, 'a> {
     /// is an eval's target is lifted (FN-4), and its parameters take
     /// traces as any target's do (TST-5).
     listed: bool,
-}
-
-/// ERR-9: whether `ty`, the result of a call already rejected as unresolved,
-/// has no type for its nullable place to check again: a bare success, or an
-/// atomic of a type unknown where the place left that type open (GEN-2c).
-fn leaves_no_type(ty: &Type, fallback: Option<(&Type, &Type)>, expected: Option<&Type>) -> bool {
-    let atomic_of_unknown =
-        |ty: &Type| matches!(ty, Type::Atomic(inner) if **inner == Type::Unknown);
-    match ty {
-        Type::Result { value, .. } => {
-            (**value == Type::Unknown || atomic_of_unknown(value))
-                && fallback.is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
-        }
-        ty => atomic_of_unknown(ty) && expected.is_some_and(own_atomic_nullable),
-    }
 }
 
 impl FunctionCall<'_, '_> {
@@ -491,7 +476,7 @@ impl<'a> Typer<'a> {
         let rejected_generics =
             braces_only && (self.results.diagnostics.len() != reported || mistyped);
 
-        let expected = self.binding_place(call, given, &found);
+        let expected = self.inference_place(call, given, &mut found, reads_activity);
         let call = FunctionCall { expected, ..call };
 
         // The requested output: `let names: list<str> = repeat(3)` says
@@ -575,6 +560,36 @@ impl<'a> Typer<'a> {
             return self.rejected_function_call(call, read, computed, rejected_generics);
         }
         self.judge_function_call(call, read)
+    }
+
+    /// [`Typer::binding_place`], after what goes before it: a nullable
+    /// argument that decides the `T` of an `atomic<T>` result whose place is
+    /// an `i64?` ([`atomic_result_input`]). The call is read on trial with no
+    /// place for that alone.
+    fn inference_place<'c>(
+        &mut self,
+        call: FunctionCall<'c, 'a>,
+        given: Option<&CallArguments>,
+        found: &mut [Option<Argument>],
+        reads_activity: bool,
+    ) -> Option<&'c Type> {
+        let place = self.binding_place(call, given, found)?;
+        if let Some(index) = atomic_result_input(call.signature, place, found)
+            && self.may_reread()
+        {
+            let mark = self.mark();
+            let flags = (call.evaluating, reads_activity);
+            let (kind, _) =
+                self.call_function_with(call.name, call.list, call.callee, None, given, flags);
+            self.take_back(mark, false);
+            if let ExprKind::Call { callee: read, .. } = &kind
+                && let Some(Argument::Type(ty @ Type::Nullable(_))) = read.generics().get(index)
+                && whole(ty)
+            {
+                found[index] = Some(Argument::Type(ty.clone()));
+            }
+        }
+        Some(place)
     }
 
     /// The place of `call`, where it can bind the result. GEN-11a, condition
@@ -1192,6 +1207,10 @@ impl<'a> Typer<'a> {
                     continue;
                 }
                 let pattern = &patterns[index];
+                let name = &signature.parameters[index].name;
+                if self.reject_settled_null(pattern, &argument.value, (generics, found), name) {
+                    continue;
+                }
                 let actual = self.inferred_from(listed, &argument.value, Takes::Parameters);
                 let actual =
                     self.inference_input(pattern, &actual, generics, found, read.result_fallback);
@@ -1215,6 +1234,46 @@ impl<'a> Typer<'a> {
                 }
             }
         }
+    }
+
+    /// FN-11, ERR-15: a connection of `T?` given to a parameter declared `T`
+    /// or `atomic<T>` rejects where T was decided as a type that is not
+    /// nullable (GEN-2b). True where it is reported.
+    fn reject_settled_null(
+        &mut self,
+        pattern: &Type,
+        value: &Expr,
+        (generics, found): (&[GenericParameter], &[Option<Argument>]),
+        name: &str,
+    ) -> bool {
+        let ExprKind::NullRead { value: given, .. } = &value.kind else {
+            return false;
+        };
+        let Some(Argument::Type(decided)) =
+            whole_parameter(pattern, generics).and_then(|index| found[index].as_ref())
+        else {
+            return false;
+        };
+        if matches!(decided, Type::Nullable(_))
+            || matches!(given.kind, ExprKind::Raised { .. })
+            || !self.composes(given)
+        {
+            return false;
+        }
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                value.at,
+                format!(
+                    "this is a connection of `{}`, and the parameter `{name}` is `{decided}`",
+                    given.ty
+                ),
+                "ERR-15",
+            )
+            .with_note("a connection that can publish a null is given to a nullable parameter"),
+        );
+        true
     }
 
     /// GEN-18b, condition 5: a law that an instance may yet settle keeps
@@ -1555,7 +1614,11 @@ impl<'a> Typer<'a> {
         {
             return (kind, Type::Unknown);
         }
-        if judgement.reports_unresolved && leaves_no_type(&ty, read.result_fallback, call.expected)
+        // ERR-9: the call already rejected its unresolved bare success. Do
+        // not check that success again against the nullable place.
+        if judgement.reports_unresolved
+            && matches!(&ty, Type::Result { value, .. } if **value == Type::Unknown)
+            && (read.result_fallback).is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
         {
             return (kind, Type::Unknown);
         }

@@ -1484,7 +1484,7 @@ fn settled_results(
             Type::Result { value, error } if **error == Type::Error => value.as_ref(),
             other => other,
         };
-        let Some(index) = unification::open_result_parameter(success, &callee.generics) else {
+        let Some(index) = unification::whole_parameter(success, &callee.generics) else {
             return;
         };
         let atomic = matches!(success, Type::Atomic(_));
