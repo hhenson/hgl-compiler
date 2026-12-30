@@ -828,6 +828,37 @@ const fn tuple_set_brackets(row: str) -> i64 => take_tuple_set<i64>(([row], true
     );
 }
 
+/// GEN-2b, GEN-7, GEN-8, ERR-9: recovering a rejected collection must
+/// not repeat the call's mismatch at the entry, including in a pack.
+#[test]
+fn written_collection_mismatch_is_reported_once_in_generic_bodies_and_packs() {
+    for pack in ["", "..."] {
+        for literal in [r#"{"row": row}"#, r#"["row": row]"#] {
+            let source = format!(
+                r#"operator take_dict<U>(xs: {pack}dict<str, list<U>>) -> i64
+impl const fn take_dict<U>(xs: {pack}dict<str, list<U>>) -> i64 => 1
+const fn direct(row: list<str, 2>) -> i64 => take_dict<i64>({literal})
+const fn generic<T>(row: list<str, 2>) -> i64
+requires T in {{i64, f64}}
+=> take_dict<T>({literal})"#
+            );
+            let checked = module(&source);
+            let [direct, generic] = checked.findings.as_slice() else {
+                panic!("{source}\n{}", checked.report);
+            };
+            for (finding, line) in [(direct, "m.hgl:4:"), (generic, "m.hgl:7:")] {
+                assert!(finding.at.starts_with(line), "{source}\n{}", checked.report);
+                assert_eq!(finding.primary, "take_dict", "{source}\n{}", checked.report);
+                assert_eq!(
+                    finding.code, "operator/operator.no_candidate",
+                    "{source}\n{}",
+                    checked.report
+                );
+            }
+        }
+    }
+}
+
 /// GEN-5k, GEN-8, EXPR-5: a nullable parameter formed from a written
 /// payload type gives both the literal and the null branch their place.
 #[test]

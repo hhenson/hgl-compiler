@@ -360,7 +360,7 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         let said = (request.explicit.as_slice(), request.pack.as_ref());
-        if !self.written_operator_inputs_fit((name, operator), public, said, &given) {
+        if !self.written_operator_inputs_fit((name, operator), public, said, &mut given) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         // MAP-2, FN-17: core's private `at_position` is selected by the
@@ -2664,7 +2664,7 @@ impl<'a> Typer<'a> {
         (name, operator): (&TokenSite, OperatorRef),
         public: &Signature,
         (explicit, pack): (&[Option<Argument>], Option<&hir::TypePackArgument>),
-        given: &[Given],
+        given: &mut [Given],
     ) -> bool {
         let written: Vec<_> = public
             .generics
@@ -2681,11 +2681,12 @@ impl<'a> Typer<'a> {
         let pack_at = pack.map(|pack| public.generics[pack.parameter].at);
         let inputs: Vec<_> = given
             .iter()
-            .filter_map(|argument| {
+            .enumerate()
+            .filter_map(|(index, argument)| {
                 let parameter = written_input_parameter(public, &argument.key)?;
                 let fixed = mentions(&parameter.ty, &written)
                     || !argument.by_function && mentions(&parameter.ty, pack_at.as_slice());
-                (fixed && argument.dependent_callback.is_none()).then_some((argument, parameter))
+                (fixed && argument.dependent_callback.is_none()).then_some((index, parameter))
             })
             .collect();
         if inputs.is_empty() {
@@ -2722,7 +2723,8 @@ impl<'a> Typer<'a> {
         } else {
             super::expressions::ExpressionFit::OperatorInput(at)
         };
-        for (argument, parameter) in inputs {
+        for (index, parameter) in inputs {
+            let argument = &mut given[index];
             let ty = packs.project(&parameter.ty, &bindings);
             let ty = placed(ty.unwrap_or(Type::Unknown), &own);
             let ty = if argument.retried {
@@ -2801,6 +2803,15 @@ impl<'a> Typer<'a> {
                         && signature_fit
                         && report.code.as_str() == codes::TYPE_MISMATCH
                 {
+                    // GEN-2b, ERR-9: the call owns this mismatch. Recover
+                    // the operand without fitting its entries a second time
+                    // against the rejected collection type in unselected.
+                    if argument.retried
+                        && argument.explicit.as_ref().is_some_and(collection_pattern)
+                    {
+                        argument.explicit = None;
+                        argument.symbolic_place = None;
+                    }
                     mismatches.push(report);
                 } else {
                     rejected.push(report);
