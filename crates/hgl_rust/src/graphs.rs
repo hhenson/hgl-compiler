@@ -155,6 +155,8 @@ pub(crate) struct Writer<'a> {
     /// The types of the nodes of lifted calls so far, and how many there are.
     nodes: String,
     node_count: usize,
+    /// Return immediately on construction failure. A failed plan never runs.
+    abort: String,
     piece: Piece,
 }
 
@@ -171,6 +173,7 @@ impl<'a> Writer<'a> {
             inputs: Vec::new(),
             nodes: String::new(),
             node_count: 0,
+            abort: "return;".into(),
             piece: Piece::default(),
         }
     }
@@ -223,7 +226,10 @@ impl<'a> Writer<'a> {
             let _ = write!(parameters, ", {}: {ty}", self.locals[local]);
         }
         let result = match &signature.result {
-            Some(ty) => format!(" -> {}", self.wire_type(ty, declared.at)),
+            Some(ty) => {
+                self.abort = format!("return {};", self.silent(ty, declared.at));
+                format!(" -> {}", self.wire_type(ty, declared.at))
+            }
             None => String::new(),
         };
         let body = self.statements(&graph.graph.body, 1, signature.result.is_some());
@@ -343,7 +349,7 @@ impl<'a> Writer<'a> {
     fn wire(&mut self, wire: &Wire, depth: usize, ends: bool) -> String {
         let made = self.wired(wire);
         let indent = indent(depth);
-        match &wire.gives {
+        let mut text = match &wire.gives {
             Some(Output::Var(local)) => {
                 let name = &self.locals[*local];
                 let binds = match (wire.declares.is_some(), self.vars[*local]) {
@@ -363,7 +369,18 @@ impl<'a> Writer<'a> {
                 format!("{indent}let {} = {made};\n", names::temporary(name.0))
             }
             None => format!("{indent}{made};\n"),
+        };
+        // ERR-17. A tail call already returns directly to its caller.
+        if matches!(wire.what, Wired::Call { .. })
+            && !matches!(wire.gives, Some(Output::Returned(_)))
+        {
+            let _ = writeln!(
+                text,
+                "{indent}if wiring.failure().is_some() {{\n{indent}    {}\n{indent}}}",
+                self.abort
+            );
         }
+        text
     }
 
     /// The Rust expression of what `wire` connects.
@@ -621,12 +638,18 @@ impl<'a> Writer<'a> {
         node.wired(&ty, row)
     }
 
-    /// FN-11. Evaluate a fallback in the run method, only on a missing input.
-    fn fallback(&mut self, operand: &Operand, at: Location) -> String {
+    /// UNIT-7, FN-11. Lower the default in its own scope. A missing input
+    /// takes the same numeric conversion as an ordinary argument (EXPR-5).
+    fn fallback(&mut self, operand: &Operand, at: Location, expected: Option<&str>) -> String {
         if let Some((locals, value)) = operand.lowered_default(self.lowered) {
             let piece =
                 crate::nodes::expression(self.lowered, self.names, self.module, &locals, &value);
-            self.piece.expression(piece)
+            let expression = self.piece.expression(piece);
+            if expected == Some("f64") && scalar_type(&value.ty) == Some("i64") {
+                format!("({expression} as f64)")
+            } else {
+                expression
+            }
         } else {
             self.operand(operand, at)
         }
@@ -659,11 +682,11 @@ impl<'a> Writer<'a> {
                 {
                     return literal;
                 }
-                // UNIT-7, ERR-17. A construction fault prevents the plan from
-                // running. Wiring retains the first fault and finishes the graph.
-                let expression = self.fallback(operand, at);
+                // UNIT-7, ERR-17. Stop this graph at the first failing default.
+                let expression = self.fallback(operand, at, None);
                 format!(
-                    "(|| -> ::std::result::Result<_, ::hgl_engine::Fault> {{ Ok({expression}) }})().unwrap_or_else(|fault| {{ wiring.fail(fault); ::std::default::Default::default() }})"
+                    "match (|| -> ::std::result::Result<_, ::hgl_engine::Fault> {{ Ok({expression}) }})() {{ Ok(value) => value, Err(fault) => {{ wiring.fail(fault); {} }} }}",
+                    self.abort
                 )
             }
             Operand::Input { index, .. } if *index < self.inputs.len() => {

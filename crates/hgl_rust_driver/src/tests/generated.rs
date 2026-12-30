@@ -563,6 +563,16 @@ fn quotient(x: i64, y: i64) -> f64 => x /{zero: .fail} y
 const fn checked(x: i64, y: i64 = 0) -> f64 => x /{zero: .fail} y
 const fn bad(n: i64 = 1 // choose<i64>(0)) -> i64 => n
 const fn guarded(value: i64, step: i64 = bad()) -> i64 => value + step
+const fn fitted<T>(value: T, fallback: T = 1) -> T => fallback
+fn widened(x: f64, y: f64) -> f64 => fitted<f64>(x, y)
+const fn overflow() -> i64 => 9223372036854775807 + choose<i64>(1)
+const fn ordered(tick: i64, left: i64 = overflow(), right: i64 = bad()) -> i64 => tick + left + right
+fn reversed(tick: i64, l: i64, r: i64) -> i64 => ordered(tick, right: r, left: l)
+fn inner(x: i64) -> i64 => guarded(x)
+fn outer(x: i64) -> i64 {
+    let first = inner(x)
+    return ordered(first)
+}
 
 test defaults {
     assert with_default<i64>() == 1
@@ -570,6 +580,10 @@ test defaults {
     assert eval shifted([1]) == [3]
     assert eval offset([1, 2], [_, 5]) == [3, 7]
     assert raises("numeric.division_by_zero") { assert bad() == 0 }
+    assert eval widened([2.0, 3.0], [_, 4.0]) == [1.0, 4.0]
+    assert raises("numeric.division_by_zero") { eval reversed([1, 2], [_, 3], [_, 4]) }
+    assert eval reversed([_, 2], [_, 3], [1, 4]) == [_, 9]
+    assert raises("numeric.division_by_zero") { eval outer([1]) }
     assert eval guarded([1], [5]) == [6]
     assert raises("numeric.division_by_zero") { eval guarded([1, 2], [_, 5]) }
     assert raises("numeric.division_by_zero") { eval guarded(value: [1]) }

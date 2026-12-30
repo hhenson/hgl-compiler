@@ -318,8 +318,8 @@ fn each_test_calls_its_own_helper() {
     );
     assert_eq!(said, [""; 0]);
     for part in [
-        "\nfn own(wiring: &mut Wiring, n: i64) {\n    crate::quiet(wiring, n);\n}\n",
-        "\nfn own_(wiring: &mut Wiring, n: i64) {\n    crate::quiet(wiring, 2);\n}\n",
+        "\nfn own(wiring: &mut Wiring, n: i64) {\n    crate::quiet(wiring, n);\n    if wiring.failure().is_some() {\n        return;\n    }\n}\n",
+        "\nfn own_(wiring: &mut Wiring, n: i64) {\n    crate::quiet(wiring, 2);\n    if wiring.failure().is_some() {\n        return;\n    }\n}\n",
         "    pub fn one(test",
         "            crate::own(wiring, 1);\n",
         "    pub fn quiet(test",
@@ -495,7 +495,9 @@ fn arguments_are_wired_as_written_and_given_by_parameter() {
     assert_eq!(said, [""; 0]);
     let expected = "fn swapped(wiring: &mut Wiring, value: Wire<i64>) -> Wire<i64> {\n    \
                     let temp0 = crate::one(wiring, value);\n    \
+                    if wiring.failure().is_some() {\n        return wiring.replay::<i64>(vec![]);\n    }\n    \
                     let temp1 = crate::two(wiring, value);\n    \
+                    if wiring.failure().is_some() {\n        return wiring.replay::<i64>(vec![]);\n    }\n    \
                     crate::pair(wiring, temp1, temp0, -7, -0.5)\n}\n";
     assert!(text.contains(expected), "{text}");
 }
@@ -549,7 +551,8 @@ fn a_loop_over_a_range_is_rusts() {
     assert_eq!(said, [""; 0]);
     let expected = "    let mut last = value;\n    \
                     for k in -3_i64..5000000000 {\n        \
-                    last = crate::taken(wiring, last, k);\n    }\n    \
+                    last = crate::taken(wiring, last, k);\n        \
+                    if wiring.failure().is_some() {\n            return wiring.replay::<i64>(vec![]);\n        }\n    }\n    \
                     for k in n..4 {\n        return last;\n    }\n    value\n}\n";
     assert!(text.contains(expected), "{text}");
 }
@@ -711,6 +714,7 @@ fn a_trace_is_a_replay() {
             "test.eval::<{ty}>(1, |wiring| {{\n\
              let input0 = wiring.replay::<{ty}>(vec![{cells}]);\n\
              let temp0 = crate::{function}(wiring, input0);\n\
+             if wiring.failure().is_some() {{\nreturn;\n\
              wiring.result(temp0);"
         )
     });
@@ -751,9 +755,9 @@ fn traces_are_wired_as_written_and_given_by_parameter() {
     assert_eq!(
         written[1],
         "test.eval::<()>(1, |wiring| {\n\
-         let input0 = wiring.replay::<i64>(vec![(0, 1)]);\ncrate::sink(wiring, input0);\n\
+         let input0 = wiring.replay::<i64>(vec![(0, 1)]);\ncrate::sink(wiring, input0);\nif wiring.failure().is_some() {\nreturn;\n\
          test.eval::<()>(2, |wiring| {\n\
-         let input0 = wiring.replay::<i64>(vec![(0, 2)]);\ncrate::sink(wiring, input0);"
+         let input0 = wiring.replay::<i64>(vec![(0, 2)]);\ncrate::sink(wiring, input0);\nif wiring.failure().is_some() {\nreturn;"
     );
 }
 
@@ -1103,4 +1107,19 @@ fn make_adjusted(x: i64, const n: i64) -> i64 => adjusted(x,
         said,
         ["4: an ordinary value that is no literal and no local"]
     );
+}
+
+/// ERR-17, UNIT-7. Keeping the first code alone would still let a later
+/// default run indefinitely. Leave the graph before evaluating that default.
+#[test]
+fn a_failed_default_returns_from_construction() {
+    let (text, said) = module(
+        "module m\n\
+         const fn step() -> i64 => 1 + 1\n\
+         const fn offset(x: i64, a: i64 = step(), b: i64 = step()) -> i64 => x + a + b\n\
+         fn shifted(x: i64) -> i64 => offset(x)\n",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    let exit = "wiring.fail(fault); return wiring.replay::<i64>(vec![]);";
+    assert_eq!(text.matches(exit).count(), 2, "{text}");
 }

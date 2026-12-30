@@ -269,7 +269,7 @@ impl Writer<'_> {
 
     /// CTRL-13, UNIT-8: a connection that never ticks. That of a struct is a
     /// null, which offers no struct (TIME-9a.1).
-    fn silent(&mut self, ty: &Type, at: Location) -> String {
+    pub(super) fn silent(&mut self, ty: &Type, at: Location) -> String {
         if let Some(held) = struct_of(ty) {
             self.carries(held, at);
             return format!("{WIRE}::default()");

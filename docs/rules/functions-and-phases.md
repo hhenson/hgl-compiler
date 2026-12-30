@@ -165,9 +165,13 @@ hgl-rust: partial
 
 - Scalar natives and concrete HGL functions lift over active inputs. Boolean
   packs admit each connected operand. Equal calls share the first site (FN-3).
-- Omitted scalar defaults run in their declaration scope during composition.
-  A connected input uses its fallback only when missing and after all required
-  inputs are valid. Delayed admission and collection inputs remain unsupported.
+- Omitted scalar defaults of lifted value functions run in their declaration
+  scope during composition. A fault stops composition through nested calls.
+  Omitted non-const temporal inputs still require a supported literal or a
+  silent connection.
+- After all required inputs are valid, missing connected inputs take their
+  defaults in written argument order (EXPR-2, FN-11). Delayed admission and
+  collection inputs remain unsupported.
 
 ## FN-7
 

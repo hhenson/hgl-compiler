@@ -231,17 +231,13 @@ impl Operand {
         let Operand::Default { value, .. } = self else {
             return None;
         };
-        let body = value.as_ref().clone().into_body();
-        let copies = crate::copies::Copies::of(lowered.program, &body);
-        let pending = crate::code::Pending::default();
-        let values = crate::code::Values::settled(
+        let (body, value) = crate::code::Pending::default().lower_default(
             lowered.program,
-            &body,
             &lowered.instances,
             &lowered.operations,
-            &copies,
-            &pending,
+            &crate::calls::DefaultValue::Declared(value),
+            false,
         );
-        Some((crate::code::locals(&body), values.value(&value.value)))
+        Some((crate::code::locals(&body), value))
     }
 }

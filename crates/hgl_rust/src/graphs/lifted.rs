@@ -148,23 +148,8 @@ impl Writer<'_> {
                 let fallback = admit
                     .fallback
                     .as_ref()
-                    .map(|operand| self.fallback(operand, at));
-                Some((wire_ty, fallback))
-            } else {
-                None
-            };
-            ordered.push((slot, input, from, ty, wire));
-        }
-        ordered.sort_by_key(|entry| entry.0);
-        for (slot, input, from, ty, wire) in ordered {
-            let port = format!("p{slot}");
-            if let Some((wire_ty, fallback)) = wire {
-                let _ = write!(ports.types, "{wire_ty}, ");
-                let _ = write!(ports.views, "In<'_, {wire_ty}>, ");
-                let _ = write!(ports.names, "{port}, ");
-                let _ = write!(ports.wires, "{from}, ");
-                let _ = write!(ports.endpoints, "{from}.node(), ");
-                ports.shape.push('w');
+                    .map(|operand| self.fallback(operand, at, Some(ty)));
+                let port = format!("p{slot}");
                 let mut value = format!("{port}.value().cloned()");
                 if wire_ty != ty {
                     value.push_str(".map(|v| v as f64)");
@@ -178,6 +163,22 @@ impl Writer<'_> {
                 } else {
                     ports.guards.push(format!("let Some({port}) = {value}"));
                 }
+                Some(wire_ty)
+            } else {
+                None
+            };
+            ordered.push((slot, input, from, ty, wire));
+        }
+        ordered.sort_by_key(|entry| entry.0);
+        for (slot, input, from, ty, wire) in ordered {
+            let port = format!("p{slot}");
+            if let Some(wire_ty) = wire {
+                let _ = write!(ports.types, "{wire_ty}, ");
+                let _ = write!(ports.views, "In<'_, {wire_ty}>, ");
+                let _ = write!(ports.names, "{port}, ");
+                let _ = write!(ports.wires, "{from}, ");
+                let _ = write!(ports.endpoints, "{from}.node(), ");
+                ports.shape.push('w');
                 ports.arguments.push(port);
             } else {
                 ports.shape.push('c');

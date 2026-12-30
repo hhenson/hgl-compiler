@@ -6,9 +6,33 @@ use super::{
     Policy::{Invalid, Zero},
 };
 
+// NUM-3, NUM-12. A single divisor test and calculation per operand pair.
+// Only .fail propagates the fault to the enclosing operation.
+macro_rules! numbers {
+    (@checked $zero:literal, $calculate:literal) => {
+        concat!("hgl_value_rules::convert::checked_division(", $zero, ", || ", $calculate, ")")
+    };
+    ($($entry:expr,)* ; $(($name:literal, $inputs:expr, $zero:literal, $calculate:literal)),* $(,)?) => {
+        &[
+            $($entry,)*
+            $(
+                Native::new($name, $inputs, "f64",
+                    concat!("if ", $zero, " { f64::NAN } else { ", $calculate, " }"))
+                    .with_policy(Zero(Some("nan"))),
+                Native::new($name, $inputs, "result<f64, error>",
+                    numbers!(@checked $zero, $calculate))
+                    .with_policy(Zero(Some("error"))),
+                Native::new($name, $inputs, "f64",
+                    numbers!(@checked $zero, $calculate))
+                    .with_policy(Zero(Some("fail"))).raises(),
+            )*
+        ]
+    };
+}
+
 /// The numeric and Boolean declarations with Rust bodies (NUM-3, NUM-12).
 #[rustfmt::skip]
-pub(super) const WRITTEN: &[Native] = &[
+pub(super) const WRITTEN: &[Native] = numbers![
     Native::new("add_", &["i64", "i64"], "i64", "hgl_value_rules::add(lhs, rhs)").raises(),
     Native::new("add_", &["f64", "f64"], "f64", "lhs + rhs"),
     Native::new("add_", &["i64", "f64"], "f64", "lhs as f64 + rhs"),
@@ -35,18 +59,8 @@ pub(super) const WRITTEN: &[Native] = &[
     Native::new("mod_", &["f64", "i64"], "f64", "hgl_value_rules::modulo_f64(lhs, rhs as f64)").with_policy(Zero(Some("ieee"))),
 
     // NUM-3, NUM-9, NUM-10, NUM-12: .error returns a zero divisor as result data.
-    Native::new("div_", &["i64", "i64"], "result<f64, error>", "hgl_value_rules::convert::checked_division(rhs == 0, || hgl_value_rules::divide(lhs, rhs))").with_policy(Zero(Some("error"))),
-    Native::new("div_", &["f64", "f64"], "result<f64, error>", "hgl_value_rules::convert::checked_division(rhs == 0.0, || lhs / rhs)").with_policy(Zero(Some("error"))),
-    Native::new("div_", &["i64", "f64"], "result<f64, error>", "hgl_value_rules::convert::checked_division(rhs == 0.0, || lhs as f64 / rhs)").with_policy(Zero(Some("error"))),
-    Native::new("div_", &["f64", "i64"], "result<f64, error>", "hgl_value_rules::convert::checked_division(rhs == 0, || lhs / rhs as f64)").with_policy(Zero(Some("error"))),
     Native::new("floordiv_", &["i64", "i64"], "result<i64, error>", "hgl_value_rules::convert::checked_floor_divide(lhs, rhs)").with_policy(Zero(Some("error"))).raises(),
-    Native::new("floordiv_", &["f64", "f64"], "result<f64, error>", "hgl_value_rules::convert::checked_division(rhs == 0.0, || hgl_value_rules::floor_divide_f64(lhs, rhs))").with_policy(Zero(Some("error"))),
-    Native::new("floordiv_", &["i64", "f64"], "result<f64, error>", "hgl_value_rules::convert::checked_division(rhs == 0.0, || hgl_value_rules::floor_divide_f64(lhs as f64, rhs))").with_policy(Zero(Some("error"))),
-    Native::new("floordiv_", &["f64", "i64"], "result<f64, error>", "hgl_value_rules::convert::checked_division(rhs == 0, || hgl_value_rules::floor_divide_f64(lhs, rhs as f64))").with_policy(Zero(Some("error"))),
     Native::new("mod_", &["i64", "i64"], "result<i64, error>", "hgl_value_rules::modulo(lhs, rhs)").with_policy(Zero(Some("error"))),
-    Native::new("mod_", &["f64", "f64"], "result<f64, error>", "hgl_value_rules::convert::checked_division(rhs == 0.0, || hgl_value_rules::modulo_f64(lhs, rhs))").with_policy(Zero(Some("error"))),
-    Native::new("mod_", &["i64", "f64"], "result<f64, error>", "hgl_value_rules::convert::checked_division(rhs == 0.0, || hgl_value_rules::modulo_f64(lhs as f64, rhs))").with_policy(Zero(Some("error"))),
-    Native::new("mod_", &["f64", "i64"], "result<f64, error>", "hgl_value_rules::convert::checked_division(rhs == 0, || hgl_value_rules::modulo_f64(lhs, rhs as f64))").with_policy(Zero(Some("error"))),
 
     // NUM-6, OPS-3, OPS-12: typed outcomes for ordinary and lifted comparisons.
     Native::new("compare_", &["i64", "f64"], "CmpResult", "hgl_value_rules::compare::i64_f64(lhs, rhs)"),
@@ -82,27 +96,17 @@ pub(super) const WRITTEN: &[Native] = &[
     Native::new("all_", &["bool"], "bool", "hgl_value_rules::compare::all(values)"),
     Native::new("any_", &["bool"], "bool", "hgl_value_rules::compare::any(values)"),
 
-    // NUM-3, NUM-12. Both signs of zero select the explicit policy.
-    Native::new("div_", &["i64", "i64"], "f64", "if rhs == 0 { f64::NAN } else { hgl_value_rules::divide(lhs, rhs) }").with_policy(Zero(Some("nan"))),
-    Native::new("div_", &["i64", "i64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0, || hgl_value_rules::divide(lhs, rhs))").with_policy(Zero(Some("fail"))).raises(),
-    Native::new("div_", &["f64", "f64"], "f64", "if rhs == 0.0 { f64::NAN } else { lhs / rhs }").with_policy(Zero(Some("nan"))),
-    Native::new("div_", &["f64", "f64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0.0, || lhs / rhs)").with_policy(Zero(Some("fail"))).raises(),
-    Native::new("div_", &["i64", "f64"], "f64", "if rhs == 0.0 { f64::NAN } else { lhs as f64 / rhs }").with_policy(Zero(Some("nan"))),
-    Native::new("div_", &["i64", "f64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0.0, || lhs as f64 / rhs)").with_policy(Zero(Some("fail"))).raises(),
-    Native::new("div_", &["f64", "i64"], "f64", "if rhs == 0 { f64::NAN } else { lhs / rhs as f64 }").with_policy(Zero(Some("nan"))),
-    Native::new("div_", &["f64", "i64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0, || lhs / rhs as f64)").with_policy(Zero(Some("fail"))).raises(),
-    Native::new("floordiv_", &["f64", "f64"], "f64", "if rhs == 0.0 { f64::NAN } else { hgl_value_rules::floor_divide_f64(lhs, rhs) }").with_policy(Zero(Some("nan"))),
-    Native::new("floordiv_", &["f64", "f64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0.0, || hgl_value_rules::floor_divide_f64(lhs, rhs))").with_policy(Zero(Some("fail"))).raises(),
-    Native::new("floordiv_", &["i64", "f64"], "f64", "if rhs == 0.0 { f64::NAN } else { hgl_value_rules::floor_divide_f64(lhs as f64, rhs) }").with_policy(Zero(Some("nan"))),
-    Native::new("floordiv_", &["i64", "f64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0.0, || hgl_value_rules::floor_divide_f64(lhs as f64, rhs))").with_policy(Zero(Some("fail"))).raises(),
-    Native::new("floordiv_", &["f64", "i64"], "f64", "if rhs == 0 { f64::NAN } else { hgl_value_rules::floor_divide_f64(lhs, rhs as f64) }").with_policy(Zero(Some("nan"))),
-    Native::new("floordiv_", &["f64", "i64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0, || hgl_value_rules::floor_divide_f64(lhs, rhs as f64))").with_policy(Zero(Some("fail"))).raises(),
-    Native::new("mod_", &["f64", "f64"], "f64", "if rhs == 0.0 { f64::NAN } else { hgl_value_rules::modulo_f64(lhs, rhs) }").with_policy(Zero(Some("nan"))),
-    Native::new("mod_", &["f64", "f64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0.0, || hgl_value_rules::modulo_f64(lhs, rhs))").with_policy(Zero(Some("fail"))).raises(),
-    Native::new("mod_", &["i64", "f64"], "f64", "if rhs == 0.0 { f64::NAN } else { hgl_value_rules::modulo_f64(lhs as f64, rhs) }").with_policy(Zero(Some("nan"))),
-    Native::new("mod_", &["i64", "f64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0.0, || hgl_value_rules::modulo_f64(lhs as f64, rhs))").with_policy(Zero(Some("fail"))).raises(),
-    Native::new("mod_", &["f64", "i64"], "f64", "if rhs == 0 { f64::NAN } else { hgl_value_rules::modulo_f64(lhs, rhs as f64) }").with_policy(Zero(Some("nan"))),
-    Native::new("mod_", &["f64", "i64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0, || hgl_value_rules::modulo_f64(lhs, rhs as f64))").with_policy(Zero(Some("fail"))).raises(),
+    ;
+    ("div_", &["i64", "i64"], "rhs == 0", "hgl_value_rules::divide(lhs, rhs)"),
+    ("div_", &["f64", "f64"], "rhs == 0.0", "lhs / rhs"),
+    ("div_", &["i64", "f64"], "rhs == 0.0", "lhs as f64 / rhs"),
+    ("div_", &["f64", "i64"], "rhs == 0", "lhs / rhs as f64"),
+    ("floordiv_", &["f64", "f64"], "rhs == 0.0", "hgl_value_rules::floor_divide_f64(lhs, rhs)"),
+    ("floordiv_", &["i64", "f64"], "rhs == 0.0", "hgl_value_rules::floor_divide_f64(lhs as f64, rhs)"),
+    ("floordiv_", &["f64", "i64"], "rhs == 0", "hgl_value_rules::floor_divide_f64(lhs, rhs as f64)"),
+    ("mod_", &["f64", "f64"], "rhs == 0.0", "hgl_value_rules::modulo_f64(lhs, rhs)"),
+    ("mod_", &["i64", "f64"], "rhs == 0.0", "hgl_value_rules::modulo_f64(lhs as f64, rhs)"),
+    ("mod_", &["f64", "i64"], "rhs == 0", "hgl_value_rules::modulo_f64(lhs, rhs as f64)"),
 ];
 
 #[cfg(test)]
