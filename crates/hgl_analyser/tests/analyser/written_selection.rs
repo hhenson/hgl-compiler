@@ -784,6 +784,50 @@ const fn rejects() -> i64 => two_items<i64>(([1], true))",
     assert_eq!(finding.primary, "two_items", "{}", checked.report);
 }
 
+/// GEN-2b.5, GEN-8: a written input type checks collection entries
+/// uniformly in both literal spellings, including inside tuples.
+#[test]
+fn written_operator_input_checks_braced_and_bracketed_collections() {
+    let checked = module(
+        "operator take_dict<T>(x: dict<str, list<T>>) -> i64
+impl const fn take_dict<T>(x: dict<str, list<T>>) -> i64 => 1
+operator take_set<T>(x: set<T>) -> i64
+impl const fn take_set<T>(x: set<T>) -> i64 => 1
+operator take_tuple_dict<T>(x: tuple<dict<str, list<T>>, bool>) -> i64
+impl const fn take_tuple_dict<T>(x: tuple<dict<str, list<T>>, bool>) -> i64 => 1
+operator take_tuple_set<T>(x: tuple<set<T>, bool>) -> i64
+impl const fn take_tuple_set<T>(x: tuple<set<T>, bool>) -> i64 => 1
+const fn dict_braces(row: list<str, 2>) -> i64 => take_dict<i64>({\"row\": row})
+const fn dict_brackets(row: list<str, 2>) -> i64 => take_dict<i64>([\"row\": row])
+const fn set_braces(row: str) -> i64 => take_set<i64>({row})
+const fn set_brackets(row: str) -> i64 => take_set<i64>([row])
+const fn tuple_dict_braces(row: list<str, 2>) -> i64 => take_tuple_dict<i64>(({\"row\": row}, true))
+const fn tuple_dict_brackets(row: list<str, 2>) -> i64 => take_tuple_dict<i64>(([\"row\": row], true))
+const fn tuple_set_braces(row: str) -> i64 => take_tuple_set<i64>(({row}, true))
+const fn tuple_set_brackets(row: str) -> i64 => take_tuple_set<i64>(([row], true))",
+    );
+    let diagnostics: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| (finding.primary.as_str(), finding.code.as_str()))
+        .collect();
+    assert_eq!(
+        diagnostics,
+        [
+            ("take_dict", "operator/operator.no_candidate"),
+            ("take_dict", "operator/operator.no_candidate"),
+            ("take_set", "operator/operator.no_candidate"),
+            ("take_set", "operator/operator.no_candidate"),
+            ("take_tuple_dict", "operator/operator.no_candidate"),
+            ("take_tuple_dict", "operator/operator.no_candidate"),
+            ("take_tuple_set", "operator/operator.no_candidate"),
+            ("take_tuple_set", "operator/operator.no_candidate"),
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
 /// GEN-5k, GEN-8, EXPR-5: a nullable parameter formed from a written
 /// payload type gives both the literal and the null branch their place.
 #[test]

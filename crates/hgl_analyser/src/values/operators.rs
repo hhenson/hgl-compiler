@@ -31,6 +31,7 @@ use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 use super::call_terms::Wanted;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
+use super::expressions::ExpressionFit;
 use super::fit::{
     accepts_float, fitted_input_pattern, is_integer_literal, no_context, open, placed, whole,
 };
@@ -59,6 +60,8 @@ struct OperatorContext<'a> {
     /// they fix where `generics` is not known (GEN-8).
     said: &'a [Option<Argument>],
     brace_schemas: &'a [Option<Type>],
+    /// GEN-2b: where a written input fit failure belongs in the committed read.
+    call_at: Option<Location>,
     probing_callback: bool,
     /// One for each of the operator's parameters ([`lambda_kinds`]).
     lambda_kinds: &'a [LambdaKind],
@@ -672,6 +675,7 @@ impl<'a> Typer<'a> {
                     generics: Some(&inferred),
                     said: &request.explicit,
                     brace_schemas,
+                    call_at: None,
                     probing_callback: true,
                     lambda_kinds: &request.lambda_kinds,
                 },
@@ -965,6 +969,7 @@ impl<'a> Typer<'a> {
                 generics: context.as_deref(),
                 said: &request.explicit,
                 brace_schemas: &brace_schemas,
+                call_at: Some(Location::new(self.env.file, request.call.name.span)),
                 probing_callback: false,
                 lambda_kinds: &request.lambda_kinds,
             },
@@ -1928,6 +1933,7 @@ impl<'a> Typer<'a> {
             generics: context,
             said,
             brace_schemas,
+            call_at,
             probing_callback,
             lambda_kinds,
         }: OperatorContext,
@@ -2260,8 +2266,11 @@ impl<'a> Typer<'a> {
                         explicit: Some(ty.clone()),
                         ..Given::witness(key, value)
                     }
-                } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
-                    let mut given = self.give_in(key, node, Some(schema));
+                } else if let Some(slot) = public_slot
+                    && let Some(Some(schema)) = brace_schemas.get(slot)
+                {
+                    let fit = self.written_brace_fit(operator, public, slot, said, call_at);
+                    let mut given = self.give_in(key, node, Some((schema, fit)));
                     // TYPE-5, FN-17: during a callback probe the schema makes
                     // shorthand readable without fixing neighboring literals.
                     if !probing_callback {
@@ -2291,7 +2300,7 @@ impl<'a> Typer<'a> {
                     }
                 } else {
                     let hint = written_branch_collection(public, said, &key, &node);
-                    self.give_in(key, node, hint.as_ref())
+                    self.give_in(key, node, hint.as_ref().map(|ty| (ty, ExpressionFit::InputPattern)))
                 }
             })
             .collect()
@@ -2529,6 +2538,27 @@ impl<'a> Typer<'a> {
         self.give_in(key, node, None)
     }
 
+    /// GEN-2b, GEN-8: a brace schema can fit written public input types
+    /// on the first read, before the candidate is selected.
+    fn written_brace_fit(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        slot: usize,
+        said: &[Option<Argument>],
+        call_at: Option<Location>,
+    ) -> ExpressionFit {
+        if let Some(at) = call_at
+            && !super::position_selection::is_position_selection(self.env.program, operator)
+            && public.generics.iter().zip(said).any(|(generic, argument)| {
+                argument.is_some() && mentions(&public.parameters[slot].ty, &[generic.at])
+            })
+        {
+            return ExpressionFit::OperatorInput(at);
+        }
+        ExpressionFit::InputPattern
+    }
+
     /// True when `node` is a call named for an operator, not for a
     /// callback parameter or a function, whose result is its own to
     /// resolve.
@@ -2551,7 +2581,12 @@ impl<'a> Typer<'a> {
 
     /// A first reading with an optional hint. The caller decides which
     /// parts of that hint constrain candidate selection.
-    fn give_in(&mut self, key: Key, node: SourceUse, hint: Option<&Type>) -> Given {
+    fn give_in(
+        &mut self,
+        key: Key,
+        node: SourceUse,
+        hint: Option<(&Type, ExpressionFit)>,
+    ) -> Given {
         if hint.is_none()
             && let Some(given) = self.sliced_operand(&key, &node)
         {
@@ -2560,11 +2595,7 @@ impl<'a> Typer<'a> {
         let mut by_place = typed_by_place(&node);
         let mark = self.mark();
         let value = match hint {
-            Some(ty) => self.read_source_with_fit(
-                &node,
-                Some(ty),
-                super::expressions::ExpressionFit::InputPattern,
-            ),
+            Some((ty, fit)) => self.read_source_with_fit(&node, Some(ty), fit),
             None => self.read_source(&node, Some(&Type::Unknown)),
         };
         // GEN-2e, GEN-5h: a constructor without written generic arguments
