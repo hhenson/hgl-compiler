@@ -2540,6 +2540,16 @@ impl<'a> Typer<'a> {
             ),
             None => self.read_source(&node, Some(&Type::Unknown)),
         };
+        // GEN-2e, GEN-5h: a constructor without written generic arguments
+        // can take the type of its fields from a candidate's input.
+        by_place |= hint.is_none()
+            && matches!(
+                value.kind,
+                ExprKind::Construct {
+                    infer_types: true,
+                    ..
+                }
+            );
         // GEN-2, GEN-5: a nested call whose result nothing but its place
         // says, and which reported nothing, is read as the type the
         // candidate's input fixes, as a literal is.

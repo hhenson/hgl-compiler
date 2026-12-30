@@ -4,11 +4,11 @@
 
 #![forbid(unsafe_code)]
 
-mod activity;
 #[path = "../common/mod.rs"]
 #[macro_use]
 #[expect(dead_code, reason = "the counts and the bench have the rest")]
 mod common;
+mod activity;
 mod branches;
 mod capture;
 mod drivers;
