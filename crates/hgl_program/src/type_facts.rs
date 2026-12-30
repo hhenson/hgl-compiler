@@ -1239,6 +1239,17 @@ mod tests {
         assert_eq!(test(&[1, 2, 1]).same(&test(&[1, 1, 2])), Some(true));
         assert_eq!(test(&[1, 2]).same(&test(&[1, 1, 2])), None);
         assert_eq!(test(&[1, 1, 2]).same(&test(&[1, 2, 2])), None);
+
+        // GEN-10: twice 2^62 types, less the one that another parameter takes,
+        // are 2^63 - 1: more than an `i64` holds on the way.
+        let types: Vec<Type> = [1, 1].map(spread).into();
+        let width = |_| Some(crate::types::PackPositions::known(1 << 62));
+        let left = crate::types::PackPositions::of(&types)
+            .less(1)
+            .placed(&width);
+        let has = |key: i64| left.has(&ConstantValue::Int(key));
+        assert_eq!(has(i64::MAX - 1), Some(true));
+        assert_eq!(has(i64::MAX), Some(false));
     }
 
     /// NUM-5, UNIT-13: the two zeros are one number and two constants, so a

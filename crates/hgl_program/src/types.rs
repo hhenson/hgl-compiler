@@ -1840,8 +1840,10 @@ pub struct FieldAgreement {
 #[derive(Debug, Clone)]
 pub struct PackPositions {
     /// The types written out, less those that the struct's other parameters
-    /// take from the packs passed on. So it can be below zero.
-    fixed: i64,
+    /// take from the packs passed on. So it can be below zero. It is wider
+    /// than a key and a cardinality (GEN-10), so that no sum of them wraps or
+    /// stops at a count that a key can still reach.
+    fixed: i128,
     /// Each pack passed on, and how many times.
     passed_on: Vec<(Location, usize)>,
 }
@@ -1864,9 +1866,13 @@ impl PackPositions {
     /// `count` types and no pack passed on.
     pub fn known(count: usize) -> Self {
         Self {
-            fixed: i64::try_from(count).unwrap_or(i64::MAX),
+            fixed: Self::wide(count),
             passed_on: Vec::new(),
         }
+    }
+
+    fn wide(count: usize) -> i128 {
+        i128::try_from(count).unwrap_or(i128::MAX)
     }
 
     /// The positions of `types`, where a pack passed on stands as its
@@ -1885,8 +1891,7 @@ impl PackPositions {
     /// These without the `count` types that other parameters take (GEN-10d).
     #[must_use]
     pub fn less(mut self, count: usize) -> Self {
-        let count = i64::try_from(count).unwrap_or(i64::MAX);
-        self.fixed = self.fixed.saturating_sub(count);
+        self.fixed = self.fixed.saturating_sub(Self::wide(count));
         self
     }
 
@@ -1898,7 +1903,7 @@ impl PackPositions {
     }
 
     /// The one pack passed on, once, and how many types there are beside it.
-    pub fn single(&self) -> Option<(Location, i64)> {
+    pub fn single(&self) -> Option<(Location, i128)> {
         match self.passed_on[..] {
             [(pack, 1)] => Some((pack, self.fixed)),
             _ => None,
@@ -1921,8 +1926,7 @@ impl PackPositions {
                 placed.pass_on(pack, times);
                 continue;
             };
-            let many = i64::try_from(times).unwrap_or(i64::MAX);
-            let fixed = given.fixed.saturating_mul(many);
+            let fixed = given.fixed.saturating_mul(Self::wide(times));
             placed.fixed = placed.fixed.saturating_add(fixed);
             for (source, each) in given.passed_on {
                 placed.pass_on(source, each.saturating_mul(times));
@@ -1936,7 +1940,7 @@ impl PackPositions {
         match key {
             ConstantValue::Str(_) => Some(false),
             ConstantValue::Int(position) if *position < 0 => Some(false),
-            ConstantValue::Int(position) if *position < self.fixed => Some(true),
+            ConstantValue::Int(position) if i128::from(*position) < self.fixed => Some(true),
             ConstantValue::Int(_) => self.passed_on.is_empty().then_some(false),
             _ => None,
         }

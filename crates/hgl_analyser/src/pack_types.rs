@@ -5,13 +5,14 @@ use std::cell::{Cell, RefCell};
 
 use hgl_diagnostics::Location;
 
+pub(crate) use crate::declared::type_pack_bounds;
 use crate::declared::{expand_pattern, substitute_storage_members, weight};
 use crate::hir::TypePackArgument;
 use crate::program::Program;
 use crate::substitution::{TypePart, for_each_part, place_pack_keys};
 use crate::types::{
-    Argument as GenericArgument, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
-    PackPositions, Type,
+    Argument as GenericArgument, Constant, ConstantValue, Detail, GenericParameter, PackPositions,
+    Type,
 };
 
 /// Generic type packs read in the scope of one specialization.
@@ -369,39 +370,6 @@ pub(crate) fn pack_name(pattern: &Type, at: Location) -> Option<String> {
         &|_| false,
     );
     name.into_inner()
-}
-
-/// GEN-10: explicit bounds guarantee lengths; fixed tuple items do not.
-/// A `tuple<Us>` parameter admits the empty pack (EXPR-8), so it proves
-/// no lower bound of its own.
-pub(crate) fn type_pack_bounds(program: &Program, at: Location) -> Option<(u64, Option<u64>)> {
-    for detail in program.modules.iter().flat_map(|module| &module.details) {
-        let (generics, parameters) = match detail {
-            Detail::Callable(signature) => (&signature.generics, &signature.parameters[..]),
-            Detail::Struct(structure) => (&structure.generics, &[][..]),
-            _ => continue,
-        };
-        let Some(generic) = generics.iter().find(|generic| generic.at == at) else {
-            continue;
-        };
-        let GenericKind::Pack {
-            mut minimum,
-            mut maximum,
-        } = generic.kind
-        else {
-            return None;
-        };
-        for parameter in parameters {
-            if parameter.pack.is_some()
-                && matches!(parameter.ty, Type::Parameter { at: declared, .. } if declared == at)
-            {
-                minimum = minimum.max(parameter.pack_bounds.0);
-                maximum = maximum.into_iter().chain(parameter.pack_bounds.1).min();
-            }
-        }
-        return Some((minimum, maximum));
-    }
-    None
 }
 
 /// GEN-17a: whether the type pack declared at `at` can carry named entries

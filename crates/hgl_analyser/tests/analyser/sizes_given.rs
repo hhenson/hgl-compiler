@@ -1054,6 +1054,62 @@ fn an_inherited_size_waits_for_a_pack_passed_on_past_the_parents_own() {
     }
 }
 
+/// GEN-10d, GEN-17c, TYPE-4, TYPE-10, ERR-9: an inherited size that the pack
+/// alone selects is held where the element's type is still open, and one that
+/// another parent gives is reported at that parent and not at each use.
+#[test]
+fn a_deferred_size_is_held_apart_from_its_element_and_other_parents() {
+    let shared = concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: 2, false: -1}\n",
+        "abstract struct First<A, ...Ps> {\n    first: A\n",
+        "    items: list<A, WIDTHS[FIRST in arg_keys(Ps)]>\n}\n",
+    );
+    let checked = module(&format!(
+        "{shared}struct One<...Us{{1}}> : First<...Us> {{ n: i64 = 0 }}\n\
+         fn bad<T>(x: One<T>) {{}}\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:9:14 type/list.size TYPE-10"],
+        "{}",
+        checked.report
+    );
+
+    let checked = module(&format!(
+        "{shared}abstract struct Fixed<const N: i64> {{ other: list<i64, N> }}\n\
+         struct Two<...Us{{2}}> : First<...Us>, Fixed<-1> {{ n: i64 = 0 }}\n\
+         fn once(x: Two<i64, str>) {{}}\n\
+         fn again(x: Two<str, i64>) {{}}\n"
+    ));
+    let summary = checked.summary();
+    assert!(
+        matches!(summary.as_slice(), [found]
+            if found.starts_with("m.hgl:9:") && found.ends_with("type/list.size TYPE-10")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10d, GEN-17c, TYPE-10: a constant behind a pack of an exact width is the
+/// parameter's that stands there, so a size that asks for it is told.
+#[test]
+fn a_size_reads_a_key_behind_a_spread_of_exact_width() {
+    let reads = |size: i64| {
+        module(&format!(
+            "const WIDTHS: dict<bool, i64> = {{true: 2, false: 3}}\n\
+             struct S<A, const K: i64, ...Ps> {{\n    first: A\n    \
+             items: list<i64, WIDTHS[K in arg_keys(Ps)]>\n}}\n\
+             const fn read<...Us{{1}}>(x: S<...Us, 0, str>) -> list<i64, {size}> => x.items\n"
+        ))
+    };
+    let checked = reads(2);
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    let checked = reads(3);
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/type.mismatch"], "{}", checked.report);
+}
+
 /// GEN-10d, GEN-17c, TYPE-10: two applications that pass the same packs on in
 /// another order have fields of one size.
 #[test]

@@ -38,8 +38,8 @@ use crate::type_facts::symbolic;
 use crate::type_parts::too_large;
 
 use crate::types::{
-    Argument, CallArguments, Constant, ConstantValue, Detail, NamedKind, Scalar, Signature, Type,
-    WrittenType,
+    Argument, CallArguments, Constant, ConstantValue, Detail, Member, NamedKind, Scalar, Signature,
+    Type, WrittenType,
 };
 use crate::{codes, error};
 
@@ -954,44 +954,60 @@ fn struct_fault(
     // GEN-10d, GEN-17c: a pack takes a sequence of the arguments, which
     // says which of its keys it has.
     let binding = MemberBinding::of(read, arguments, widths.as_deref())?;
+    let at = (path, depth);
+    read.members.iter().find_map(|member| {
+        if !holds_unknown(&member.ty) {
+            return member_fault(program, &binding, member, at, seen);
+        }
+        // TYPE-4, GEN-10d: a field that its struct leaves unknown is held in
+        // the parent that has its type, as these arguments apply it.
+        let held = |place: &dyn Fn(&Type) -> Type, seen: &mut Vec<Type>| {
+            let deferred = program.deferred_member(read, member, place, DEPTH)?;
+            member_fault(program, &deferred.binding()?, deferred.member, at, seen)
+        };
+        let fault = held(&|ty| program.specialize_member(&binding, ty), seen)?;
+        // One that the parent has as it is written is reported there.
+        held(&Type::clone, &mut Vec::new())
+            .is_none()
+            .then_some(fault)
+    })
+}
+
+/// The first fault in `member`, a field of the struct that `binding` applies,
+/// which is the type of the field `path` leads to, `depth` structs down.
+fn member_fault(
+    program: &Program,
+    binding: &MemberBinding<'_>,
+    member: &Member,
+    (path, depth): (&[String], usize),
+    seen: &mut Vec<Type>,
+) -> Option<Fault> {
     // A pack passed on past the struct's own leaves open what each takes: that
     // is held once an instance or a call gives its types.
     let split = binding.split(program);
-    let packs = if split {
-        Vec::new()
+    let (map, packs) = if split {
+        (binding.told_singles(program), Vec::new())
     } else {
-        binding.pack_places()
+        (binding.singles().to_vec(), binding.pack_places())
     };
-    let map = binding.singles();
     let own: Vec<Location> = (map.iter().map(|(at, _)| *at))
         .chain(packs.iter().copied())
         .collect();
-    let place = |ty: &Type| Some(program.specialize_member(&binding, ty));
+    let place = |ty: &Type| Some(program.specialize_member(binding, ty));
     let project = (!split).then_some(SizeProjection {
         packs: &packs,
         place: &place,
     });
-    let found = read.members.iter().find_map(|member| {
-        let mut path = path.to_vec();
-        path.push(member.name.clone());
-        fault_in(
-            program,
-            &member.ty,
-            (map, &own),
-            (&path, depth + 1),
-            seen,
-            project,
-        )
-    });
-    // TYPE-4, GEN-10d: a field that a parent leaves unknown is held in the
-    // parent, as these arguments apply it.
-    if found.is_some() || !read.members.iter().any(|member| holds_unknown(&member.ty)) {
-        return found;
-    }
-    read.parents.iter().find_map(|parent| {
-        let parent = program.specialize_member(&binding, parent);
-        struct_fault(program, &parent, path, depth + 1, seen)
-    })
+    let mut path = path.to_vec();
+    path.push(member.name.clone());
+    fault_in(
+        program,
+        &member.ty,
+        (&map, &own),
+        (&path, depth + 1),
+        seen,
+        project,
+    )
 }
 
 /// True when `ty` names a generic parameter, as a type or in a

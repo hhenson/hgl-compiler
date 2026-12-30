@@ -686,11 +686,19 @@ impl<'a> MemberBinding<'a> {
         })
     }
 
-    /// True where `ty` asks nothing of the struct's parameters but how many
-    /// types its one pack takes, which a [`Self::split`] application tells too.
-    fn counts_only(&self, ty: &Type) -> bool {
-        let singles: Vec<Location> = self.map.iter().map(|(at, _)| *at).collect();
-        self.packs.len() == 1 && !names_parameter(ty) && !mentions(ty, &singles)
+    /// True where a [`Self::split`] application tells what `ty` asks of the
+    /// struct's parameters: how many types its one pack takes, and the
+    /// parameters that no spread fills or may fill ([`Settled`]).
+    fn tells(&self, program: &Program, ty: &Type) -> bool {
+        let [pack] = &self.packs[..] else {
+            return false;
+        };
+        let settled = Settled::of(program, self.read, self.arguments);
+        let open: Vec<Location> = (self.read.generics.iter().zip(&settled.fixed))
+            .filter(|(generic, given)| generic.at != pack.at && given.is_none())
+            .map(|(generic, _)| generic.at)
+            .collect();
+        !names_one_of(ty, &[pack.at]) && !mentions(ty, &open)
     }
 
     /// True where a pack passed on can give an argument to a parameter that is
@@ -699,35 +707,162 @@ impl<'a> MemberBinding<'a> {
         self.flat && splits_pack(self.read, self.arguments, &|at| program.is_type_pack(at))
     }
 
-    /// GEN-10d: [`Self::singles`] of a [`Self::split`] application, without the
-    /// constants that a pack passed on can move to another parameter: one
-    /// before the struct's pack is told where no such pack precedes it, and
-    /// one after it where none follows.
-    fn told_singles(&self, program: &Program) -> Vec<(Location, &'a Argument)> {
-        let spread = |argument: &Argument| match argument {
-            Argument::Type(Type::Expansion { .. }) => true,
-            Argument::Type(Type::Parameter { at, .. }) => program.is_type_pack(*at),
-            _ => false,
+    /// GEN-10d: [`Self::singles`] of a [`Self::split`] application, each with
+    /// the argument it takes past the spreads of an exact width ([`Settled`]).
+    /// One that a spread fills keeps the spread, and one that is not told is
+    /// left out.
+    pub(crate) fn told_singles(&self, program: &Program) -> Vec<(Location, &'a Argument)> {
+        let settled = Settled::of(program, self.read, self.arguments);
+        let given = |at: Location| {
+            let slot = (self.read.generics.iter()).position(|generic| generic.at == at)?;
+            settled.fixed[slot]
         };
-        let is_pack = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
-        let generics = &self.read.generics;
-        let pack = generics.iter().position(is_pack);
-        let told = |at: Location| {
-            let Some(slot) = generics.iter().position(|generic| generic.at == at) else {
-                return false;
-            };
-            let place = self.read.taken(slot, self.arguments.len()).start;
-            let crossed = if pack.is_none_or(|pack| slot < pack) {
-                self.arguments.get(..=place)
-            } else {
-                self.arguments.get(place..)
-            };
-            crossed.is_some_and(|crossed| !crossed.iter().any(spread))
-        };
-        (self.map.iter().copied())
-            .filter(|(at, argument)| !matches!(argument, Argument::Constant(_)) || told(*at))
+        (self.map.iter())
+            .filter_map(|&(at, counted)| {
+                let spread = Some(counted).filter(|given| spread_pack(program, given).is_some());
+                Some((at, given(at).or(spread)?))
+            })
             .collect()
     }
+}
+
+/// The parent that has the type of a member its child leaves unknown
+/// ([`Program::deferred_member`]).
+pub(crate) struct DeferredMember<'p> {
+    /// What the parent is applied to.
+    arguments: Vec<Argument>,
+    widths: Option<StructWidths>,
+    parent: &'p StructType,
+    /// The member as the parent has it.
+    pub(crate) member: &'p Member,
+}
+
+impl DeferredMember<'_> {
+    pub(crate) fn binding(&self) -> Option<MemberBinding<'_>> {
+        MemberBinding::of(self.parent, &self.arguments, self.widths.as_deref())
+    }
+}
+
+/// The type pack that `ty`, one of a struct's arguments, spreads, held as the
+/// pack's own parameter or as an expansion (GEN-10d, GEN-30).
+pub(crate) fn spread_source(program: &Program, ty: &Type) -> Option<Location> {
+    match ty {
+        Type::Expansion { pack, .. } => Some(*pack),
+        Type::Parameter { at, .. } => type_pack_bounds(program, *at).map(|_| *at),
+        _ => None,
+    }
+}
+
+/// [`spread_source`] of a generic argument.
+pub(crate) fn spread_pack(program: &Program, argument: &Argument) -> Option<Location> {
+    match argument {
+        Argument::Type(ty) => spread_source(program, ty),
+        Argument::Constant(_) | Argument::NoResult => None,
+    }
+}
+
+/// What an application gives each parameter of a struct with a type pack, as
+/// far as it is told before the lengths of the packs spread in it are. The
+/// parameters before the struct's pack are counted from the front and those
+/// after it from the back, past a spread of an exact width: `T` is the `B` of
+/// `<A, B, ...Ps>` for `S<...Us, T>` where `Us` holds one type (GEN-10d).
+pub(crate) struct Settled<'g> {
+    /// The argument each parameter takes. `None` for a pack, and for one that a
+    /// spread fills or may fill.
+    pub(crate) fixed: Vec<Option<&'g Argument>>,
+    /// The arguments the struct's pack takes: those between what the parameters
+    /// on its two sides take. `None` where a spread may fill the pack and
+    /// another parameter, and for two packs, which divide the arguments
+    /// between them no one way.
+    pub(crate) packed: Option<&'g [Argument]>,
+}
+
+impl<'g> Settled<'g> {
+    pub(crate) fn of(program: &Program, read: &StructType, arguments: &'g [Argument]) -> Self {
+        let packed = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
+        let count = read.generics.len();
+        let first = read.generics.iter().position(packed).unwrap_or(count);
+        let last = read.generics.iter().rposition(packed).unwrap_or(count);
+        let front: Vec<usize> = (0..first).collect();
+        let back: Vec<usize> = (last + 1..count).rev().collect();
+        let mut fixed = vec![None; count];
+        let before = fill(program, &front, arguments.iter(), &mut fixed);
+        let after = fill(program, &back, arguments.iter().rev(), &mut fixed);
+        let packed = match (before, after) {
+            (Some(before), Some(after)) if first == last => {
+                arguments.get(before..arguments.len().saturating_sub(after))
+            }
+            _ => None,
+        };
+        Self { fixed, packed }
+    }
+}
+
+/// Gives the parameters `slots` of `fixed`, in their order, the `arguments` in
+/// theirs, as far as the widths of the packs spread among those are exact.
+/// How many arguments they take, a spread as one, where the last of them ends
+/// with the last of `slots`. `None` where it does not, or that is not told.
+fn fill<'g>(
+    program: &Program,
+    slots: &[usize],
+    arguments: impl Iterator<Item = &'g Argument>,
+    fixed: &mut [Option<&'g Argument>],
+) -> Option<usize> {
+    let mut at = 0usize;
+    let mut taken = 0usize;
+    for argument in arguments {
+        let Some(&slot) = slots.get(at) else {
+            break;
+        };
+        let width = match spread_pack(program, argument) {
+            None => {
+                fixed[slot] = Some(argument);
+                1
+            }
+            Some(pack) => match type_pack_bounds(program, pack) {
+                Some((least, Some(most))) if least == most => {
+                    usize::try_from(least).unwrap_or(usize::MAX)
+                }
+                _ => return None,
+            },
+        };
+        taken += 1;
+        at = at.saturating_add(width);
+    }
+    (at == slots.len()).then_some(taken)
+}
+
+/// GEN-10: explicit bounds guarantee lengths; fixed tuple items do not.
+/// A `tuple<Us>` parameter admits the empty pack (EXPR-8), so it proves
+/// no lower bound of its own.
+pub(crate) fn type_pack_bounds(program: &Program, at: Location) -> Option<(u64, Option<u64>)> {
+    for detail in program.modules.iter().flat_map(|module| &module.details) {
+        let (generics, parameters) = match detail {
+            Detail::Callable(signature) => (&signature.generics, &signature.parameters[..]),
+            Detail::Struct(structure) => (&structure.generics, &[][..]),
+            _ => continue,
+        };
+        let Some(generic) = generics.iter().find(|generic| generic.at == at) else {
+            continue;
+        };
+        let GenericKind::Pack {
+            mut minimum,
+            mut maximum,
+        } = generic.kind
+        else {
+            return None;
+        };
+        for parameter in parameters {
+            if parameter.pack.is_some()
+                && matches!(parameter.ty, Type::Parameter { at: declared, .. } if declared == at)
+            {
+                minimum = minimum.max(parameter.pack_bounds.0);
+                maximum = maximum.into_iter().chain(parameter.pack_bounds.1).min();
+            }
+        }
+        return Some((minimum, maximum));
+    }
+    None
 }
 
 /// Gives `visit` each struct that `ty` inherits from until it answers
@@ -892,7 +1027,7 @@ impl Program {
     /// The type of `member` of the struct that `binding` applies.
     pub(crate) fn member_type(&self, binding: &MemberBinding<'_>, member: &Member) -> Type {
         let inherited = if holds_unknown(&member.ty) {
-            self.inherited_type(binding, member, DEPTH)
+            self.inherited_type(binding, member)
         } else {
             None
         };
@@ -901,13 +1036,12 @@ impl Program {
         // the struct's own pack.
         if tests_a_pack_key(&ty) && binding.split(self) {
             let width = |at: Location| {
-                let generic = self.generic_at(at)?;
-                match generic.kind {
-                    GenericKind::Pack {
-                        minimum,
-                        maximum: Some(maximum),
-                    } if minimum == maximum && !generic.keyed_by_name => {
-                        Some(PackPositions::known(usize::try_from(minimum).ok()?))
+                if self.generic_at(at)?.keyed_by_name {
+                    return None;
+                }
+                match type_pack_bounds(self, at)? {
+                    (least, Some(most)) if least == most => {
+                        Some(PackPositions::known(usize::try_from(least).ok()?))
                     }
                     _ => None,
                 }
@@ -923,18 +1057,35 @@ impl Program {
     }
 
     /// TYPE-4, GEN-10d: the type of an inherited `member` that its struct leaves
-    /// unknown, as where a pack is passed on over a fixed parameter of the
-    /// parent ([`Structs::in_place`]). The parent is applied again with the
-    /// arguments of `binding`. `None` where they do not tell it either.
+    /// unknown ([`Program::deferred_member`]), with the arguments of `binding`.
+    /// `None` where they do not tell it either.
     pub(crate) fn inherited_type(
         &self,
         binding: &MemberBinding<'_>,
         member: &Member,
-        depth: usize,
     ) -> Option<Type> {
+        let place = |ty: &Type| self.specialize_member(binding, ty);
+        let deferred = self.deferred_member(binding.read, member, &place, DEPTH)?;
+        let applied = deferred.binding()?;
+        let ty = &deferred.member.ty;
+        (!applied.split(self) || tests_a_pack_key(ty) && applied.tells(self, ty))
+            .then(|| self.specialize_member(&applied, ty))
+    }
+
+    /// TYPE-4, GEN-10d: where a `member` that the struct `read` leaves unknown
+    /// comes from, as where a pack is passed on over a fixed parameter of the
+    /// parent ([`Structs::in_place`]). `place` puts the arguments of `read` in
+    /// a parent it writes.
+    pub(crate) fn deferred_member(
+        &self,
+        read: &StructType,
+        member: &Member,
+        place: &dyn Fn(&Type) -> Type,
+        depth: usize,
+    ) -> Option<DeferredMember<'_>> {
         // A struct that inherits from itself has been reported (TYPE-6).
         let depth = depth.checked_sub(1)?;
-        let (parent, above, member) = binding.read.parents.iter().find_map(|parent| {
+        let (parent, above, member) = read.parents.iter().find_map(|parent| {
             let Type::Named {
                 module,
                 declaration,
@@ -950,19 +1101,23 @@ impl Program {
             let same = |each: &&Member| each.at == member.at && each.name == member.name;
             Some((parent, above, above.members.iter().find(same)?))
         })?;
-        let parent = self.specialize_member(binding, parent);
         let Type::Named {
             arguments, widths, ..
-        } = &parent
+        } = place(parent)
         else {
             return None;
         };
-        let applied = MemberBinding::of(above, arguments, widths.as_deref())?;
-        if holds_unknown(&member.ty) {
-            return self.inherited_type(&applied, member, depth);
+        if !holds_unknown(&member.ty) {
+            return Some(DeferredMember {
+                arguments,
+                widths,
+                parent: above,
+                member,
+            });
         }
-        (!applied.split(self) || applied.counts_only(&member.ty))
-            .then(|| self.specialize_member(&applied, &member.ty))
+        let applied = MemberBinding::of(above, &arguments, widths.as_deref())?;
+        let place = |ty: &Type| self.specialize_member(&applied, ty);
+        self.deferred_member(above, member, &place, depth)
     }
 
     /// `ty`, a member's type or a parent, with `binding`'s arguments in
@@ -1126,9 +1281,9 @@ impl Program {
             && self.generic_at(pack).is_some_and(|generic| !generic.keyed_by_name)
         {
             let rest = match key {
-                ConstantValue::Int(position) => {
-                    position.checked_sub(written).map(ConstantValue::Int)
-                }
+                ConstantValue::Int(position) => i64::try_from(i128::from(*position) - written)
+                    .ok()
+                    .map(ConstantValue::Int),
                 // A key that is still open has no known distance to go.
                 key => (written == 0).then(|| key.clone()),
             };
@@ -1624,14 +1779,15 @@ impl Structs<'_> {
     /// with a pack passed on past the struct's own ([`splits_pack`]),
     /// a type that names a parameter is not known here. The arguments of an
     /// application tell it ([`Program::inherited_type`]). A size that only
-    /// asks how many types the pack takes is kept in either case.
+    /// asks how many types the pack takes, or for a parameter that no spread can
+    /// fill, is kept in either case.
     fn in_place(&self, ty: &Type, id: Id, arguments: &[Argument]) -> Type {
         let Some(read) = self.struct_type(id) else {
             return ty.clone();
         };
         let binding = MemberBinding::of(read, arguments, None).filter(|binding| {
             !splits_pack(read, arguments, &|at| self.packs.contains_key(&at))
-                || tests_a_pack_key(ty) && binding.counts_only(ty)
+                || tests_a_pack_key(ty) && binding.tells(self.program, ty)
         });
         match binding {
             Some(binding) => self.program.specialize_member(&binding, ty),
