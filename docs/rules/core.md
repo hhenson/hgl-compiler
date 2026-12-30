@@ -1582,8 +1582,8 @@ lowering: partial
 
 hgraph: partial
 
-- Fixed-size list `map` runs its HGL candidates. C++ wires a keyed map over one or more split dictionaries, and a positional map over one split growing list, each of a function with a result or with none (#3149).
-- Left: several split growing lists (#370). A map that splits a set, `map(price, wanted)`, has not been run on this target (#4519).
+- Fixed-size list `map` runs its HGL candidates. C++ wires a keyed map over one or more split dictionaries and sets, and a positional map over one split growing list, each of a function with a result or with none (#3149).
+- Left: several split growing lists (#370).
 
 ## MAP-2
 
@@ -1595,6 +1595,7 @@ analyser: done
 
 lowering: partial
 
+- A `set<K>` splits for a parameter that is a K, an `atomic<K>` or the `T?` of one (#4519).
 - Gives each map child's inputs after splitting, and the whole inputs every child takes (`hgl_lower::wire::mapping`).
 - Tracks which split dictionary arguments feed reference readers through the callback, including nested keyed maps and a reader of just a projected dictionary entry or tuple position (EXPR-7, FN-16).
 - A callback's parameter of `T?` takes a whole `T`, and splits a `dict<K, T>` or a `list<T>`. An ordinary `T` widens on the child's call (#1562). An omission-only input binds directly when its built-in shape establishes that it is non-ordinary, including lists, dictionaries and tuples whose children establish that (TYPE-12, TYPE-14, #3294).
@@ -1604,6 +1605,8 @@ hgraph: partial
 
 - A fixed-size map binds positional and named inputs, splits the fitted list inputs, and supplies whole inputs to each child. An explicitly specialized operator can supply the callback's member types (FN-17). An omitted callback input uses the callback's default (FN-8, UNIT-8).
 - The native keyed map binds the callback's checked arguments, passes the selected entry from each split dictionary, and gives each whole input to every child.
+- A split set is the dictionary of its members, a node's own (`map_members`). A member ticks as its child starts or as it enters, and not where it stays as the set comes to be another one (#4519). Tests: `demo.map_over_sets.hgl`, `keyed_tests.cpp`.
+- Left: a set whose members are sets, which this target writes as no connection.
 - Switching a split dictionary samples its held entries once, including equal values. Ordinary writes reach only the changed entries (END-2, END-5, TIME-10, #2061).
 - A split given to a `ref` reader carries the selected dictionary entry's designation into the child (END-10, #2061).
 - The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
@@ -1620,11 +1623,11 @@ analyser: done
 
 analyser: done
 
-- An explicit key set supplies K. Otherwise the first split dictionary in callback parameter order supplies K, shared by the other split dictionaries. The keyed candidate requires an injected parameter to have type K. The selected result carries the key type (`call_inputs`). A map with no result has that of its first split dictionary (#3149).
+- An explicit key set supplies K. Otherwise the first split dictionary or set in callback parameter order supplies K, shared by the other split ones. The keyed candidate requires an injected parameter to have type K. The selected result carries the key type (`call_inputs`). A map with no result has that of its first split dictionary or set (#3149).
 
 hgraph: done
 
-- The child takes its key as a K, and a map whose children give an R is a `dict<K, R>`. One whose children give nothing but hold a client is keyed by the K of its first split dictionary. Tests: `no_result_maps::a_map_has_the_key_type_of_its_split_dictionary`.
+- The child takes its key as a K, and a map whose children give an R is a `dict<K, R>`. One whose children give nothing but hold a client is keyed by the K of its first split dictionary or set. Tests: `no_result_maps::a_map_has_the_key_type_of_its_split_dictionary`.
 
 ## MAP-5
 
@@ -1636,6 +1639,7 @@ lowering: partial
 hgraph: partial
 
 - When `keys` is omitted or written as `null`, an inner join uses the intersection, an outer join uses the union, and a left join uses the first split dictionary in callback parameter order. An explicit nonnullable set takes precedence and has no children before it becomes valid.
+- A split set takes part in the join as its own key set (#4519).
 - A change of explicit set or split dictionary reconciles membership by key, independent of insertion order (#2061).
 - Left: the forms the `lowering` entry reports.
 
@@ -1675,6 +1679,7 @@ hgl-rust: partial
 hgraph: partial
 
 - A keyed map with an outer join, left join, or explicit keys leaves a split input invalid while its selected key has no entry. A `ref` reader also sees an invalid input until the entry appears (FN-16, END-10, #2061).
+- A split set that lacks the key gives an invalid input in the same way, until the member enters (#4519).
 - A lifted child takes null for a missing entry at a parameter of `T?` (FN-11, #1562).
 - Left: missing entries under joins of growing lists (#370).
 

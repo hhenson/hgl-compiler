@@ -290,6 +290,42 @@ TEST_CASE("a reference split distinguishes invalidation from an empty publicatio
         {true, false}, {false, true}, {true, true}, {true, false}, {false, true}, {true, false}});
 }
 
+// ---- The dictionary that a split set reads as ---------------------------------
+
+using OwnMembers = hglrt::dict<i64, i64>;
+using OwnMembersDelta = hglrt::dict_delta<i64, i64>;
+using OwnMembersSchema = hgraph::TSD<i64, hgraph::TS<i64>>;
+
+struct ReadOwnMembers {
+    static constexpr auto name = "test::read_own_members";
+    static inline std::vector<Seen<OwnMembers, OwnMembersDelta>> seen;
+
+    static void eval(hgraph::In<"members", OwnMembersSchema, hgraph::InputValidity::Unchecked> members,
+                     hgraph::DateTime now) {
+        seen.push_back(seen_of(now, members));
+    }
+};
+
+TEST_CASE("a split set reads as the dictionary of its members, each ticking as it enters (MAP-2, MAP-5, TIME-9)") {
+    ReadOwnMembers::seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto members = hgraph::wire<WriteMembers>(wiring, replayed(wiring, Dense<i64>{1, 2, 5, 4, 6, 1}));
+        const auto split = hglrt::map_members<OwnMembersSchema>(wiring, members.erased());
+        // Its keys and entries are a node's own, which a map can split as they are.
+        CHECK(hglrt::key_sets_detail::owned_dictionary(split));
+        hgraph::wire<ReadOwnMembers>(wiring, hgraph::Port<OwnMembersSchema>{wiring, split});
+    });
+    CHECK(ReadOwnMembers::seen ==
+          std::vector<Seen<OwnMembers, OwnMembersDelta>>{
+              {start, true, true, OwnMembers{{1, 1}}, OwnMembersDelta{{{1, 1}}, {}}},
+              {start + 1us, true, true, OwnMembers{{1, 1}, {2, 2}}, OwnMembersDelta{{{2, 2}}, {}}},
+              {start + 2us, true, true, OwnMembers{{3, 3}}, OwnMembersDelta{{{3, 3}}, {1, 2}}},
+              {start + 3us, false, false, std::nullopt, std::nullopt},
+              {start + 4us, true, true, OwnMembers{}, OwnMembersDelta{}},
+              {start + 5us, true, true, OwnMembers{{1, 1}}, OwnMembersDelta{{{1, 1}}, {}}},
+          });
+}
+
 // ---- A dictionary whose values are nullable ---------------------------------
 
 using OptionalBook = hglrt::dict<str, std::optional<i64>>;

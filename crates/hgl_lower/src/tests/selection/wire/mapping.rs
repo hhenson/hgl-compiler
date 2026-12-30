@@ -487,3 +487,75 @@ fn whole(xs: dict<str, i64>) -> dict<str, i64> => capture(map, price, xs).value
         Ok(Operand::Input { index: 0 })
     ));
 }
+
+/// MAP-1, MAP-2, MAP-4, MAP-9: a set splits for a parameter that is its member,
+/// the atomic of it or the `T?` of one, and gives the key type. One of the
+/// parameter's own type goes whole to each child.
+#[test]
+fn a_map_splits_a_set_for_its_member() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+struct Pair { first: i64 }
+fn price(id: str) -> i64 { when { return 1 } }
+fn worth(pair: atomic<Pair>) -> i64 { when { return 1 } }
+fn sized(id: str?, size: i64) -> i64 { when valid([]) { return 1 } }
+fn after(all: set<i64>, key: str, id: str) { when { debug_print("{}", id) } }
+fn plain(wanted: set<str>) -> dict<str, i64> => map(price, wanted)
+fn atomics(wanted: set<Pair>) -> dict<Pair, i64> => map(worth, wanted)
+fn beside(wanted: set<str>, sizes: dict<str, i64>) -> dict<str, i64> => map(sized, wanted, sizes)
+fn chosen(wanted: set<str>, only: set<str>) -> dict<str, i64> => map{keys: only}(price, wanted)
+fn told(all: set<i64>, wanted: set<str>) { map(after, all, wanted) }
+"#,
+    )]);
+    for (graph, sources, keys) in [
+        ("plain", "set", false),
+        ("atomics", "set", false),
+        ("beside", "set split", false),
+        ("chosen", "set", true),
+        ("told", "whole key set", false),
+    ] {
+        let run = At::new(&program, graph, 0).lower(0).steps;
+        let [.., Step::KeyedMap(map)] = run.as_slice() else {
+            panic!("{graph}: {run:?}")
+        };
+        assert!(!map.positional, "{graph}");
+        assert_eq!(map.keys.is_some(), keys, "{graph}");
+        let given: Vec<_> = map
+            .inputs
+            .iter()
+            .map(|input| match &input.source {
+                MapSource::Key => "key",
+                source if source.split_set().is_some() => "set",
+                MapSource::Split(_) => "split",
+                MapSource::Whole(_) => "whole",
+                other => panic!("{graph}: {other:?}"),
+            })
+            .collect();
+        assert_eq!(given.join(" "), sources, "{graph}");
+    }
+}
+
+/// MAP-2, FN-16: a reference reader takes the designation of its member, which
+/// the map's own dictionary holds. No child designates a part of the set, so
+/// the enclosing map does not need the entry that the set is.
+#[test]
+fn a_split_set_is_not_designated_by_its_reader() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn observe(ref id: str) -> i64 { when modified(id) { return 1 } }
+fn one(wanted: set<str>) -> dict<str, i64> => map(observe, wanted)
+fn rows(all: dict<str, set<str>>) -> dict<str, dict<str, i64>> => map(one, all)
+"#,
+    )]);
+    for (graph, designated) in [("one", vec![0]), ("rows", vec![])] {
+        let at = At::new(&program, graph, 0);
+        let run = steps(&program, graph);
+        let [Step::KeyedMap(map)] = run.as_slice() else {
+            panic!("{graph}: {run:?}")
+        };
+        let found = crate::references::map_split_references(&program, &at.instances, at.body, map);
+        assert_eq!(found.into_iter().collect::<Vec<_>>(), designated, "{graph}");
+    }
+}
