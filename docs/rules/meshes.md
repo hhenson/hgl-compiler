@@ -105,5 +105,5 @@ diagnostics: partial
 
 lowering: done
 
-- `mesh.no_ask` is told at the function that a run statement takes, by `hgl check` and by a build, for each mesh that it calls through the graphs below it. None is told where the run may ask more than is known: below a graph or an adaptor with no instance, or where the run fails admission. `@suppress_warning` before that function acknowledges it (ERR-10).
+- `mesh.no_ask` is told at the function that a run statement takes, by `hgl check`, `emit`, `build`, `run` and `test`, for each mesh that it calls through the graphs below it. None is told where the run may ask more than is known: below a graph or an adaptor with no instance, or where the run fails admission. `@suppress_warning` before that function acknowledges it (ERR-10).
 - An admitted run keeps this warning when a target cannot write the graph, for example when a cycle appears only with a temporal child treated as one node.

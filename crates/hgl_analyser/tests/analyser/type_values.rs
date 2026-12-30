@@ -2596,7 +2596,9 @@ struct S {{
         );
         let checked = common::check_broken(&[("m.hgl", &source)]);
         assert_eq!(checked.front_end_errors > 0, arguments.is_empty());
-        assert!(checked.findings.is_empty(), "{}", checked.report);
+        // UNIT-13, TYPE-10: a size admits no `if`.
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "type/list.size");
         let written = checked
             .program
             .module("m")
