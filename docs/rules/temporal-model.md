@@ -152,12 +152,13 @@ hgraph: partial
 
 hgl-rust: partial
 
+- `when modified(p)` observes the loss of a part when the composite stays valid (END-3, END-4).
 - Runs generated scalar handlers in lowered order. The engine skips passive
   input publications and cycles with no wake. A return skips later handlers.
   The generated records for gated, both and quiet match hgraph's.
 - A node with only `modified([])` and no timer has no active input or runnable
   handler. A resultless node with this selector still retains its inputs.
-- Left: timer wakes, switched inputs and reference and composite endpoint views.
+- Left: timer wakes, switched inputs, reference views and other composite endpoint views.
 
 ## TIME-4
 
@@ -249,6 +250,8 @@ hgl-rust: partial
 
 analyser: partial
 
+- After `invalidate(out[key])`, a direct write or an explicit delta update that supplies the same constant key is `out.write_after_invalidate` (END-4, END-11). An invalidated list entry starts with zero positions. Both write forms track later resizes by key (TYPE-16e).
+  A later dynamic key can replace an update (EXPR-9). The write still rejects if every possible replacement supplies the invalidated place. Otherwise the run checks it, as it does whole dictionary replacements.
 - For list deltas after invalidation, removals preserve the sizes of children known to be unset, even when they have slots. Writes through dictionary keys preserve sibling list sizes, and a reduction that empties the list on every branch gives it a value (TYPE-16e, TYPE-16h).
 - A nonempty fixed list with no valid position is itself unset, so removing it from its parent list preserves the sizes it holds (TIME-9, TYPE-16h).
 - The declared type determines whether a nullable input, child or homogeneous pack entry can pass on (GEN-7q.5, FN-19). An instance supplies list sizes and element types for comparison with the destination and settles which tuple positions overlap (TYPE-10, GEN-10, EXPR-7). An atomic result takes a whole list even when the element type is generic (TYPE-9).
