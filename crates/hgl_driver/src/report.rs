@@ -171,7 +171,7 @@ pub fn print_test_prevention(sources: &SourceMap, report: &Report, summary: bool
     ExitCode::from(EXIT_REJECTED)
 }
 
-/// TST-14, TST-15: after prepare_all validated the selectors, a selection
+/// TST-14, TST-15: after the runner validated the selectors, a selection
 /// with no executable needs only the rejection outcomes already computed.
 /// Leave the complete inventory intact when a target still needs it.
 /// `warn` shows the program's warnings before the outcomes, given what the

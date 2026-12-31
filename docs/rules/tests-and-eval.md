@@ -285,7 +285,7 @@ runner: done
 
 - Invalid metadata and surviving-source errors stop the run, and nothing is then executed, and are errors of `check` and `build` (#1940); selectors; counts of rejection cases and of tests passed, failed and not run
 - The given source roots determine which modules' named tests and documentation examples are checked and run.
-- Declaration-owned rejection cases run with every test-kind or name selector, within the selected paths (#2395).
+- Declaration-owned rejection cases run with every test-kind or name selector, within the selected paths (#2395). Both target drivers apply the selection before judging owners (#4898).
 
 hgraph: partial
 

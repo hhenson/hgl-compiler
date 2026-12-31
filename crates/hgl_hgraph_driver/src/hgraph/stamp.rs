@@ -202,7 +202,11 @@ impl PreviousBuild {
     /// The complete case inventory for an active snapshot, even if only
     /// some of its test executables were built.
     pub(super) fn test_inventory(&self, key: &str) -> Option<&Program> {
-        if self.active && self.stamp.key == key && self.stamp.has_case_sites() {
+        if self.active
+            && self.stamp.key == key
+            && self.stamp.has_case_sites()
+            && self.stamp.program.rejection_owners.is_some()
+        {
             self.stamp
                 .program
                 .tests
@@ -496,9 +500,15 @@ impl Stamp {
         // TST-13, TST-14: ordinary commands must check rejection owners
         // omitted by a test build, whatever their recorded outcome.
         if match request {
-            Request::Build(want_tests) => want_tests != tests.is_some(),
-            Request::Named(_) => tests.is_none(),
-            Request::Run(_) => cases.iter().any(|case| case.kind == CaseKind::Rejection),
+            Request::Build(want_tests) => {
+                want_tests != tests.is_some()
+                    || want_tests && self.program.rejection_owners.is_none()
+            }
+            Request::Named(_) => tests.is_none() || self.program.rejection_owners.is_none(),
+            Request::Run(_) => self.program.rejection_owners.as_ref().map_or_else(
+                || cases.iter().any(|case| case.kind == CaseKind::Rejection),
+                |owners| !owners.is_empty(),
+            ),
         } {
             return false;
         }
@@ -726,6 +736,8 @@ impl Stamp {
                 units: Vec::new(),
                 applications: Vec::new(),
                 tests: None,
+                rejection_owners: None,
+                rejections: Vec::new(),
                 warnings: Default::default(),
             },
         });
@@ -938,6 +950,8 @@ mod tests {
             units: vec![],
             applications: vec![],
             tests: None,
+            rejection_owners: None,
+            rejections: Vec::new(),
             warnings: Default::default(),
         };
         let save = |wrapper: Option<&str>| {

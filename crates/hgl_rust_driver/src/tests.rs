@@ -793,3 +793,55 @@ fn the_emitted_workspace_builds_and_a_fault_in_it_is_ours() {
         assert!(reason.contains(part), "{part}\n{reason}");
     }
 }
+
+/// TST-14, TST-17: a kept Cargo workspace serves changing selections.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn selected_rejections_are_checked_with_a_cold_or_kept_workspace() {
+    let directory = scratch();
+    let source = directory.path().join("m.hgl");
+    fs::write(
+        &source,
+        r#"module m
+test unit { assert true }
+integration_test live {
+    # expect-error(type, "type.mismatch")
+    assert true
+}
+"#,
+    )
+    .unwrap();
+    let cold = arguments(&source, &directory.path().join("cold"));
+    let mut kept = arguments(&source, &directory.path().join("kept"));
+    let result = directory.path().join("result.json");
+    kept.results_json = Some(result.clone());
+    let selection = Selection {
+        tests: vec!["unit".into(), "live".into()],
+        ..Selection::default()
+    };
+    assert_eq!(
+        test(&cold, &selection, None, None).unwrap(),
+        ExitCode::from(hgl_driver::EXIT_REJECTED)
+    );
+    assert_eq!(
+        test(&kept, &Selection::default(), None, None).unwrap(),
+        ExitCode::SUCCESS
+    );
+    let said = fs::read_to_string(&result).unwrap();
+    assert!(
+        said.contains(r#""name":"unit""#) && !said.contains(r#""name":"live""#),
+        "{said}"
+    );
+    fs::remove_file(&result).unwrap();
+    assert_eq!(
+        test(&kept, &selection, None, None).unwrap(),
+        ExitCode::from(hgl_driver::EXIT_REJECTED)
+    );
+    let said = fs::read_to_string(result).unwrap();
+    assert!(
+        said.contains(r#""name":"unit""#)
+            && said.contains(r#""name":"live""#)
+            && said.contains("not reported"),
+        "{said}"
+    );
+}

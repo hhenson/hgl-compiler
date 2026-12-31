@@ -1,6 +1,7 @@
 //! Core's executable cases through the Rust driver. The builder runs this
 //! with the other tests that need Cargo, in hgl-rust-cargo.
 
+use hgl_driver::launch::select_tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write as _;

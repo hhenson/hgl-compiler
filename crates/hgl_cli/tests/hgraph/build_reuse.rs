@@ -2052,7 +2052,7 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
             "integration_test integration_second { assert true }\n",
             "integration_test rejected_integration {\n",
             "    # expect-error(type, \"type.mismatch\")\n",
-            "    assert 1\n",
+            "    assert true\n",
             "}\n",
         ),
     );
@@ -2060,16 +2060,26 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     let source = argument(&root.join("src"));
     let workspace = argument(&ninja.workspace);
     let run = |options: &[&str]| {
-        success(
-            ninja
-                .hgl(&["test", &source, "--target", "hgraph", "--keep", &workspace])
-                .args(options)
-                .output()
-                .unwrap(),
-        )
+        ninja
+            .hgl(&["test", &source, "--target", "hgraph", "--keep", &workspace])
+            .args(options)
+            .output()
+            .unwrap()
     };
 
-    let written = run(&["--test-path", &first]);
+    let cold = run(&["--test", "rejected_integration"]);
+    let written = text(&cold.stdout);
+    assert_eq!(
+        cold.status.code(),
+        Some(1),
+        "{written}{}",
+        text(&cold.stderr)
+    );
+    assert!(written.contains("FAILED   rejection   selected.second::rejected_integration"));
+    assert_eq!(written.matches(": not reported").count(), 1, "{written}");
+    assert_eq!(ninja.calls(), 0);
+
+    let written = success(run(&["--test-path", &first]));
     assert!(
         written.contains("passed   executable  selected.first::unit\n"),
         "{written}"
@@ -2079,7 +2089,21 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     assert!(!written.contains("outside_mismatch"), "{written}");
     assert_eq!(ninja.calls(), 1);
 
-    let written = run(&["--test-path", &second, "--integration-only"]);
+    let stamp: Value =
+        serde_json::from_slice(&fs::read(ninja.workspace.join(".hgl-built.json")).unwrap())
+            .unwrap();
+    let cases = stamp["program"]["tests"].as_array().unwrap();
+    assert_eq!(cases.len(), 4);
+    assert!(cases.iter().all(|case| case["kind"] == "executable"));
+
+    let selected = run(&["--test-path", &second, "--integration-only"]);
+    let written = text(&selected.stdout);
+    assert_eq!(
+        selected.status.code(),
+        Some(1),
+        "{written}{}",
+        text(&selected.stderr)
+    );
     assert!(
         written.contains("passed   executable  selected.second::integration_second\n"),
         "{written}"
@@ -2088,12 +2112,21 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     assert!(!written.contains("failing_unit"), "{written}");
     assert!(written.contains("const fn outside_mismatch\n"), "{written}");
     assert!(
-        written.contains("passed   rejection   selected.second::rejected_integration\n"),
+        written.contains("FAILED   rejection   selected.second::rejected_integration\n"),
         "{written}"
     );
     assert_eq!(ninja.calls(), 1);
 
-    let written = run(&["--integration-only"]);
+    assert_eq!(written.matches(": not reported").count(), 1, "{written}");
+
+    let selected = run(&["--integration-only"]);
+    let written = text(&selected.stdout);
+    assert_eq!(
+        selected.status.code(),
+        Some(1),
+        "{written}{}",
+        text(&selected.stderr)
+    );
     assert!(
         written.contains("passed   executable  selected.first::integration_first\n"),
         "{written}"
@@ -2104,6 +2137,9 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     );
     assert!(!written.contains("failing_unit"), "{written}");
     assert!(written.contains("const fn outside_mismatch\n"), "{written}");
+    let unknown = run(&["--test", "absent"]);
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(text(&unknown.stderr).contains("no test is named `absent`"));
     assert_eq!(ninja.calls(), 1);
 }
 
