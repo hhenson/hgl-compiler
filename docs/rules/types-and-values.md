@@ -815,7 +815,8 @@ hgraph: partial
   including behind an atomic field), and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
   `TS` source) are declined, as is a connection of a tuple given where its
-  `T?` is expected. A tuple input with an atomic struct position can be
+  `T?` is expected (#1605). A value function's `T?` takes either as it is
+  (FN-11), also from a fixed-size `map` (MAP-2, #1564). A tuple input with an atomic struct position can be
   omitted. Its `?` marks omission, and hgraph still declines a comparison
   of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
   position, a delta published to a nonempty nullable tuple or to a value that

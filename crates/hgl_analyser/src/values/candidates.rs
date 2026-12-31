@@ -3349,13 +3349,7 @@ impl<'a> Typer<'a> {
         if !self.modes.trying_member() {
             return ty;
         }
-        let map: Vec<_> = self
-            .env
-            .instance()
-            .iter()
-            .map(|(at, arg)| (*at, arg))
-            .collect();
-        self.env.program.specialize_type(&ty, &map)
+        self.env.instance_type(&ty)
     }
 
     /// The candidate the call `selecting` selects in one instance of the
@@ -3543,6 +3537,13 @@ impl<'a> Typer<'a> {
         let past_requiring = self.solver.past_requiring();
         let cycles_before = self.solver.cycles();
         let diagnostics_before = self.results.diagnostics.len();
+        // TIME-1, ERR-12: an instance reads operands again with no hook and
+        // no guards around them.
+        if self.modes.hook().is_none() && !selecting.graph {
+            for given in &given {
+                self.keep_guarded_reads(&given.value);
+            }
+        }
         let ((mut selected, untold), unjudged) = self.with_call_requirements(
             operator,
             &given,

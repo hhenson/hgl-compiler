@@ -109,4 +109,18 @@ impl BinaryOperator {
             BinaryOperator::Or => "||",
         }
     }
+
+    /// True for the operators that compare their operands.
+    pub fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            BinaryOperator::Equal
+                | BinaryOperator::NotEqual
+                | BinaryOperator::Less
+                | BinaryOperator::LessEqual
+                | BinaryOperator::Greater
+                | BinaryOperator::GreaterEqual
+                | BinaryOperator::Compare
+        )
+    }
 }

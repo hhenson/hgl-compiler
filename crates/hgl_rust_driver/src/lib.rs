@@ -289,9 +289,8 @@ fn test_case(case: &Case, output: &Output, sources: &SourceMap) -> TestCase {
             Some(blocked) => Action::Checked(CaseOutcome::blocked(blocked, sources)),
             None => Action::Run(NativeTest {
                 module: test.module.clone(),
-                // A module's tests are launched together. The path names
-                // their results files, which are numbered.
-                stem: test.module.clone(),
+                // Keep numbered results files clear of Windows device names.
+                stem: format!("test-{}", test.module),
                 timeout: test.limit(),
                 // ERR-1, TST-3: the host numbers statements from one,
                 // including those sharing an HGL source line.
