@@ -510,6 +510,21 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
             "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\nimpl const fn p(f: const fn(i64) -> bool, g: const fn(str) -> bool) -> i64 => 1\n",
             "3:43",
         ),
+        // GEN-17: a callback that is written whole decides the pack, also
+        // beside one that reflects a pack of the candidate, or a tuple.
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool, x: Ps[1]) -> i64\nimpl const fn p<...Qs>(f: const fn(i64) -> bool, g: const fn(...{Qs}) -> bool, x: any) -> i64 => 1\n",
+            "3:80",
+        ),
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: tuple<...Ps>) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: tuple<str>) -> i64 => 1\n",
+            "3:17",
+        ),
+        // GEN-17a: the first callback names the entries.
+        (
+            "const label: str = \"b\"\noperator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool, x: Ps[label]) -> i64\nimpl const fn p(f: const fn(a: i64) -> bool, g: const fn(b: i64) -> bool, x: i64) -> i64 => 1\n",
+            "4:75",
+        ),
         // GEN-10: no split gives the `i64` between two packs, and one pack has
         // one sequence.
         (
@@ -568,6 +583,12 @@ fn a_candidate_binds_the_operators_generic_parameters() {
         "impl const fn first(f: const fn(i64) -> bool, x: i64) -> i64 => x\n",
         "operator both<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> i64) -> i64\n",
         "impl const fn both(f: const fn(i64) -> bool, g: const fn(i64) -> i64) -> i64 => 1\n",
+        // GEN-17a, FN-17b.2: the first callback names the entries, and the
+        // function given is free to name one that it leaves unnamed.
+        "const label: str = \"a\"\n",
+        "operator named<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool, x: Ps[label]) -> i64\n",
+        "impl const fn named(f: const fn(a: i64) -> bool, g: const fn(b: i64) -> bool, x: i64) -> i64 => x\n",
+        "impl const fn named(f: const fn(str) -> bool, g: const fn(str) -> bool, x: str) -> i64 => 1\n",
         "operator split<...As, ...Bs>(x: tuple<...As, i64, ...Bs>) -> i64\n",
         "impl const fn split(x: tuple<str, i64, bool>) -> i64 => 1\n",
         "operator repeat<...As, ...Bs>(x: tuple<...As, bool, ...Bs, ...As>) -> i64\n",
@@ -614,6 +635,91 @@ fn a_nullable_input_never_hides_the_type_of_another() {
     }
 }
 
+/// GEN-10, GEN-13: the number of ways to split a tuple over several packs does
+/// not hide a fixed entry that no split gives.
+#[test]
+fn a_fixed_entry_after_many_packs_is_compared() {
+    let entries = vec!["str"; 40].join(", ");
+    for (generics, pattern) in [
+        (
+            "...As, ...Bs, ...Cs, ...Ds",
+            "...As, ...Bs, ...Cs, ...Ds, i64",
+        ),
+        ("...As, ...Bs, ...Cs", "...As, ...Bs, ...Cs, ...As, i64"),
+    ] {
+        let program = |last: &str| {
+            format!(
+                "operator p<{generics}>(x: tuple<{pattern}>) -> i64\nimpl const fn p(x: tuple<{entries}, {last}>) -> i64 => 1\n"
+            )
+        };
+        let checked = module(&program("str"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:3:17 operator/impl.parameter GEN-6"],
+            "{pattern}: {}",
+            checked.report
+        );
+        let checked = module(&program("i64"));
+        assert_eq!(checked.summary(), NONE, "{pattern}: {}", checked.report);
+    }
+}
+
+/// GEN-6b.5, GEN-17: the operator's condition is judged with the inputs that
+/// the candidate's callback writes. A name that the callback leaves out is
+/// still free (FN-17b.2).
+#[test]
+fn a_written_callback_honours_the_operators_requires() {
+    for (requires, candidate, rejects) in [
+        ("Ps[0] == i64", "p(f: const fn(str) -> bool)", true),
+        ("Ps[0] == i64", "p(f: const fn(i64) -> bool)", false),
+        (
+            "Ps[0] == i64",
+            "p<...Qs>(f: const fn(str, ...{Qs}) -> bool)",
+            true,
+        ),
+        (
+            "Ps[0] == i64",
+            "p<...Qs>(f: const fn(i64, ...{Qs}) -> bool)",
+            false,
+        ),
+        (
+            "each T in types(Ps) { T == i64 }",
+            "p(f: const fn(i64, str) -> bool)",
+            true,
+        ),
+        (
+            "\"a\" in arg_keys(Ps)",
+            "p(f: const fn(b: i64) -> bool)",
+            true,
+        ),
+        (
+            "\"a\" in arg_keys(Ps)",
+            "p(f: const fn(a: i64) -> bool)",
+            false,
+        ),
+        (
+            "\"a\" in arg_keys(Ps)",
+            "p(f: const fn(i64) -> bool)",
+            false,
+        ),
+    ] {
+        let checked = module(&format!(
+            "operator p<...Ps>(f: const fn(...{{Ps}}) -> bool) -> i64 requires {requires}\nimpl const fn {candidate} -> i64 => 1\n"
+        ));
+        let expected: &[&str] = if rejects {
+            &["m.hgl:3:15 operator/impl.requires GEN-6"]
+        } else {
+            &[]
+        };
+        assert_eq!(
+            checked.summary(),
+            expected,
+            "{requires}, {candidate}: {}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-6b.4, GEN-6d, GEN-17: the result is judged with the types that the
 /// parameters bind together, an `any` beside an `i64` and the member of a
 /// written callback among them.
@@ -627,6 +733,10 @@ fn an_input_that_binds_a_type_leaves_the_result_checked() {
         (
             "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[0]) -> Ps[0]\nimpl const fn p(f: const fn(i64) -> bool, x: i64) -> str => \"bad\"\n",
             "3:54",
+        ),
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool) -> tuple<...Ps>\nimpl const fn p(f: const fn(i64, i64) -> bool) -> tuple<i64, str> => (1, \"bad\")\n",
+            "3:51",
         ),
     ] {
         let checked = module(text);

@@ -20,6 +20,7 @@ use crate::declared::{
     MemberTypes, lone_parameter, mentions, result_types_differ, substitute_within,
     symbolic_argument,
 };
+use crate::hir::TypePackArgument;
 use crate::program::{Declaration, OperatorRef, Program, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Parameter,
@@ -140,7 +141,7 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
                 program,
                 (readers(index), candidate, signature),
                 (readers(operator.module), declared, public),
-                (&bindings, &parameters.captured),
+                (&bindings, &parameters.known_packs()),
             );
             if let Some(problem) = other_input(
                 (declared, public),
@@ -308,21 +309,32 @@ fn violates_requirement(
     let Some(condition) = declared.written_condition(program) else {
         return false;
     };
-    let violates = |arguments: &[Argument]| {
-        let packs = &parameters.captured;
-        in_scope(
-            program,
-            owner,
-            public,
-            (arguments, packs),
-            constants,
-            |scope| {
-                declared_condition(scope, owner, (arguments, packs), &condition) == Some(false)
-                    || excluded_shape(program, &condition, scope.arguments)
-            },
-        )
+    let known = parameters.known_packs();
+    let keyed = parameters.keyed_packs();
+    let terms = member_terms(program, public, &condition, &known);
+    let violates = |arguments: &[Argument], map: &[(Location, &Argument)]| {
+        let placed = |packs: &[TypePackArgument]| {
+            let mut packs = packs.to_vec();
+            for pack in &mut packs {
+                pack.place_types(|ty| substitute_within(ty, map));
+            }
+            packs
+        };
+        let packs = placed(&keyed);
+        let given = (arguments, packs.as_slice());
+        in_scope(program, owner, public, given, constants, |scope| {
+            declared_condition(scope, owner, given, &condition) == Some(false)
+                || excluded_shape(program, &condition, scope.arguments)
+        }) || !terms.is_empty() && {
+            let packs = placed(&known);
+            let given = (arguments, packs.as_slice());
+            in_scope(program, owner, public, given, constants, |scope| {
+                let fails = |term| declared_condition(scope, owner, given, term) == Some(false);
+                terms.iter().any(fails)
+            })
+        }
     };
-    if violates(&arguments) {
+    if violates(&arguments, &[]) {
         return true;
     }
     if signature.generics.is_empty() || candidate.written_condition(program).is_none() {
@@ -355,8 +367,50 @@ fn violates_requirement(
                 .iter()
                 .map(|arg| crate::substitution::placed(arg, &map))
                 .collect();
-            violates(&placed)
+            violates(&placed, &map)
         })
+}
+
+/// GEN-6b.5, GEN-17b: the conjuncts of an operator's condition that ask for no
+/// key of a pack. What they read of an input that a callback leaves unnamed is
+/// its type, under its position. A conjunct that spreads a pack of which only
+/// the first types are known is left out.
+fn member_terms(
+    program: &Program,
+    public: &Signature,
+    condition: &super::SourceUse,
+    packs: &[TypePackArgument],
+) -> Vec<super::SourceUse> {
+    let mut terms = Vec::new();
+    if packs.is_empty() {
+        return terms;
+    }
+    conjoined_terms(
+        condition,
+        &|term| term.predicate() != Some(Predicate::And),
+        &mut terms,
+    );
+    let open: Vec<_> = packs
+        .iter()
+        .filter(|pack| pack.forwarded_from.is_some() && !pack.holds_its_source())
+        .map(|pack| public.generics[pack.parameter].at)
+        .collect();
+    let spreads_open = |ty: &Type| {
+        ty.any_part(
+            &|part| open.iter().any(|at| crate::declared::spreads(part, *at)),
+            &|_| false,
+        )
+    };
+    terms.retain(|term| {
+        !term.operations().any(|node| {
+            program
+                .written_of(node.owner, node.used)
+                .is_some_and(|written| spreads_open(&written.ty))
+                || super::requirements::pack_view(node)
+                    .is_some_and(|(view, _)| view.bare_name() == Some("arg_keys"))
+        })
+    });
+    terms
 }
 
 /// Read in the scope of the declaration `owner`, `arguments` given to its
@@ -365,7 +419,7 @@ fn in_scope<T>(
     program: &Program,
     owner: (usize, usize),
     signature: &Signature,
-    (arguments, captured): (&[Argument], &[crate::hir::TypePackArgument]),
+    (arguments, captured): (&[Argument], &[TypePackArgument]),
     constants: &Constants,
     read: impl FnOnce(&Scope<'_>) -> T,
 ) -> T {
@@ -700,7 +754,7 @@ fn result_constraints(
     program: &Program,
     (module, candidate, signature): (&BareReaders, &Declaration, &Signature),
     (owner, operator, contract): (&BareReaders, &Declaration, &Signature),
-    (bindings, captured): (&[(Location, &Argument)], &[crate::hir::TypePackArgument]),
+    (bindings, captured): (&[(Location, &Argument)], &[TypePackArgument]),
 ) -> Constraints {
     let mut links = petgraph::unionfind::UnionFind::<usize>::new(signature.generics.len());
     let mut assigned = Vec::new();
@@ -797,8 +851,7 @@ fn result_constraints(
         };
     let own = unresolved(module, candidate, signature, false);
     let public = unresolved(owner, operator, contract, true);
-    let in_pack =
-        |at, pack: &crate::hir::TypePackArgument| pack.types.iter().any(|ty| mentions(ty, &[at]));
+    let in_pack = |at, pack: &TypePackArgument| pack.types.iter().any(|ty| mentions(ty, &[at]));
     let made_public = |at: Location| {
         bindings
             .iter()

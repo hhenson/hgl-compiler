@@ -44,7 +44,7 @@ fn result_in_candidate(
         .filter(|pack| names_one_of(result, &[pack.at]))
         .map_or(1, |pack| pack.count.saturating_mul(weight(pack.element)))
         .max(captured_weight(&parameters.captured))
-        .max(captured_weight(&parameters.written));
+        .max(captured_weight(&parameters.reflected));
     substitute_with_packs(result, bindings, &member, &sequence, pack_weight)
 }
 
@@ -202,13 +202,14 @@ pub(in crate::values) fn operator_types<'a>(
     } = paired_inputs(public, candidate, role)?;
     let mut arguments = operator_bindings(public, &inputs);
     normalized_binding(public, candidate, &mut arguments);
-    let captured = crate::values::unification::tuple_pack_bindings(
+    let mut captured = crate::values::unification::tuple_pack_bindings(
         &public.generics,
         &mut arguments,
         &candidate.generics,
     );
+    let reflected = reflected_packs(&written_packs(public, &inputs), &mut captured);
     let mut parameters = ParameterTypes::new(arguments, packs, tuple_pack, captured);
-    parameters.written = written_packs(public, &inputs);
+    parameters.reflected = reflected;
     Ok((parameters, inputs))
 }
 
@@ -579,8 +580,8 @@ pub(in crate::values) struct ParameterTypes<'a> {
     pub(in crate::values) arguments: Vec<Argument>,
     packs: HashMap<Location, &'a ReflectedPack>,
     pub(in crate::values) captured: Vec<hir::TypePackArgument>,
-    /// See [`written_packs`]. Empty for a dispatch and a mesh.
-    written: Vec<hir::TypePackArgument>,
+    /// See [`reflected_packs`]. Empty for a dispatch and a mesh.
+    reflected: Vec<hir::TypePackArgument>,
     tuple_pack: Option<HomogeneousPack<'a>>,
 }
 
@@ -610,6 +611,59 @@ fn written_packs(public: &Signature, inputs: &[Input<'_>]) -> Vec<hir::TypePackA
         .collect()
 }
 
+/// GEN-2, GEN-17: one binding for each pack that callbacks reflect. A tuple or
+/// a callback that is written whole decides its types; such a binding is among
+/// `captured` too, as every pack whose sequence is known. Otherwise it has the
+/// longest list that a callback writes, and is open after that.
+///
+/// The first callback names the entries (GEN-17a). A `Position` key is of an
+/// entry that it leaves unnamed: the function given is free to name it
+/// (FN-17b.2).
+fn reflected_packs(
+    written: &[hir::TypePackArgument],
+    captured: &mut Vec<hir::TypePackArgument>,
+) -> Vec<hir::TypePackArgument> {
+    let mut reflected: Vec<hir::TypePackArgument> = Vec::new();
+    for first in written {
+        let index = first.parameter;
+        if reflected.iter().any(|pack| pack.parameter == index) {
+            continue;
+        }
+        let of_pack = || written.iter().filter(|pack| pack.parameter == index);
+        let tuple = captured.iter().position(|pack| pack.parameter == index);
+        let decided = tuple
+            .map(|at| &captured[at])
+            .into_iter()
+            .chain(of_pack())
+            .find(|pack| pack.forwarded_from.is_none());
+        let longest = of_pack().rev().max_by_key(|pack| pack.types.len());
+        let mut pack = decided.or(longest).unwrap_or(first).clone();
+        pack.keys = (0..pack.types.len())
+            .map(|at| match first.keys.get(at) {
+                Some(name @ hir::PackKey::Name(_)) => name.clone(),
+                _ => hir::PackKey::Position(at),
+            })
+            .collect();
+        if pack.forwarded_from.is_none() {
+            match tuple {
+                None => captured.push(pack.clone()),
+                Some(at) if captured[at].forwarded_from.is_none() => captured[at] = pack.clone(),
+                // The candidate's own pack stands in the tuple.
+                Some(_) => {}
+            }
+        }
+        reflected.push(pack);
+    }
+    reflected
+}
+
+/// Whether an entry of a pack that callbacks reflect has no name yet.
+fn has_free_name(pack: &hir::TypePackArgument) -> bool {
+    pack.keys
+        .iter()
+        .any(|key| matches!(key, hir::PackKey::Position(_)))
+}
+
 impl<'a> ParameterTypes<'a> {
     /// A generic parameter that no input decides stays open.
     fn new(
@@ -625,7 +679,7 @@ impl<'a> ParameterTypes<'a> {
                 .collect(),
             packs,
             captured,
-            written: Vec::new(),
+            reflected: Vec::new(),
             tuple_pack,
         }
     }
@@ -681,7 +735,7 @@ impl ParameterTypes<'_> {
             (&self.packs, &self.captured),
             (
                 &|at, key, symbolic| self.member(public, at, key, symbolic),
-                captured_weight(&self.written),
+                captured_weight(&self.reflected),
             ),
             &input.parameter.ty,
             None,
@@ -691,7 +745,7 @@ impl ParameterTypes<'_> {
             (&mut bound, &input.parameter.ty, &input.given.ty)
             && let Some(pack) = &template.named_pack
         {
-            self.share_written(public, pack.at, bound, given);
+            self.share_reflected(public, pack.at, bound, given);
         }
         bound
     }
@@ -699,8 +753,7 @@ impl ParameterTypes<'_> {
     /// GEN-17: the type of the member at `key` of the operator's pack `at`,
     /// whose form in the candidate's own pack is `symbolic`. A member that a
     /// callback writes is known, and one that nothing says yet is open. `None`
-    /// is for a key that the pack has not, every callback being written whole
-    /// (GEN-17b.5).
+    /// is for a key that the pack has not (GEN-17b.5).
     fn member(
         &self,
         public: &Signature,
@@ -708,59 +761,82 @@ impl ParameterTypes<'_> {
         key: &Constant,
         symbolic: Option<Type>,
     ) -> Option<Type> {
-        let packs = self.written_as(public, at);
+        let open = || Some(symbolic.unwrap_or(Type::Unknown));
+        let Some(pack) = self.reflected_pack(public, at) else {
+            return open();
+        };
         // GEN-17a: a named input has its name for a key and no position, and
         // no entry of a reflected pack is counted from the end.
-        if let Some(wanted) = hir::PackKey::from_constant(&key.value) {
-            let written = packs.iter().find_map(|pack| {
-                let entry = pack.keys.iter().position(|key| *key == wanted)?;
-                pack.types.get(entry)
-            });
-            if let Some(ty) = written {
-                return Some(ty.clone());
-            }
+        if let Some(wanted) = hir::PackKey::from_constant(&key.value)
+            && let Some(entry) = pack.keys.iter().position(|key| *key == wanted)
+        {
+            return pack.types.get(entry).cloned();
         }
-        let known = matches!(key.value, ConstantValue::Int(_) | ConstantValue::Str(_));
-        let whole = !packs.is_empty() && packs.iter().all(|pack| pack.forwarded_from.is_none());
-        (!(known && whole)).then(|| symbolic.unwrap_or(Type::Unknown))
+        let whole = pack.forwarded_from.is_none();
+        let missing = match &key.value {
+            ConstantValue::Int(position) => {
+                whole || usize::try_from(*position).map_or(true, |at| at < pack.types.len())
+            }
+            // An entry without a name can have this one.
+            ConstantValue::Str(_) => whole && !has_free_name(pack),
+            _ => false,
+        };
+        if missing { None } else { open() }
     }
 
-    /// What each callback writes of the operator's pack `at`, those that are
-    /// written whole first.
-    fn written_as(&self, public: &Signature, at: Location) -> Vec<&hir::TypePackArgument> {
-        let mut packs: Vec<_> = self
-            .written
+    /// What the callbacks make of the operator's pack `at`.
+    fn reflected_pack(&self, public: &Signature, at: Location) -> Option<&hir::TypePackArgument> {
+        self.reflected
             .iter()
-            .filter(|pack| public.generics[pack.parameter].at == at)
-            .collect();
-        packs.sort_by_key(|pack| pack.forwarded_from.is_some());
+            .find(|pack| public.generics[pack.parameter].at == at)
+    }
+
+    /// GEN-6b.5: each pack of the operator that the inputs say something of,
+    /// also one that is open after what a callback writes.
+    pub(in crate::values) fn known_packs(&self) -> Vec<hir::TypePackArgument> {
+        let open = self
+            .reflected
+            .iter()
+            .filter(|pack| pack.forwarded_from.is_some() && !self.captures(pack.parameter));
+        self.captured.iter().chain(open).cloned().collect()
+    }
+
+    /// GEN-17a, FN-17b.2: the packs whose sequence is known, for a requirement
+    /// that reads their keys. The name of an entry that the first callback
+    /// leaves unnamed is still to come.
+    pub(in crate::values) fn keyed_packs(&self) -> Vec<hir::TypePackArgument> {
+        let mut packs = self.captured.clone();
+        for pack in &mut packs {
+            let reflects = |own: &hir::TypePackArgument| own.parameter == pack.parameter;
+            if !self.reflected.iter().any(reflects) {
+                continue;
+            }
+            let unnamed = |key: &hir::PackKey| matches!(key, hir::PackKey::Position(_));
+            if let Some(start) = pack.keys.iter().position(unnamed) {
+                let named = pack.keys[start..].iter().filter(|key| !unnamed(key));
+                pack.pending_keys = Some(Box::new(hir::PendingPackKeys {
+                    start,
+                    present: named.cloned().collect(),
+                    absent: Vec::new(),
+                }));
+            }
+        }
         packs
     }
 
-    /// GEN-6b.1, GEN-17: several callbacks reflect one pack of the operator,
-    /// so each takes the inputs that another writes. `bound` is the operator's
-    /// type for the callback that the candidate writes as `given`.
-    fn share_written(
+    /// GEN-6b.1, GEN-17: each callback that reflects a pack of the operator
+    /// takes the inputs that the pack has. `bound` is the operator's type for
+    /// the callback that the candidate writes as `given`. Names are not
+    /// compared: the first callback gives the pack its keys (GEN-17a).
+    fn share_reflected(
         &self,
         public: &Signature,
         at: Location,
         bound: &mut FunctionType,
         given: &FunctionType,
     ) {
-        let packs = self.written_as(public, at);
-        // The one that says the most: one written whole, or the longest.
-        let Some(first) = packs.first().filter(|_| packs.len() > 1) else {
+        let Some(pack) = self.reflected_pack(public, at) else {
             return;
-        };
-        let whole = first.forwarded_from.is_none();
-        let shared = if whole {
-            *first
-        } else {
-            packs
-                .iter()
-                .copied()
-                .max_by_key(|pack| pack.types.len())
-                .unwrap_or(*first)
         };
         let written = given
             .ordinary_parameters()
@@ -768,14 +844,15 @@ impl ParameterTypes<'_> {
             .saturating_sub(bound.ordinary_parameters().count());
         // A callback that reflects a pack of its own after what it writes can
         // still take the rest, but no fewer inputs than it writes.
-        let closed = whole && (given.named_pack.is_none() || written > shared.types.len());
+        let closed = pack.forwarded_from.is_none()
+            && (given.named_pack.is_none() || written > pack.types.len());
         let count = if closed {
-            shared.types.len()
+            pack.types.len()
         } else {
-            written.min(shared.types.len())
+            written.min(pack.types.len())
         };
         bound.parameters.extend(
-            shared.types[..count]
+            pack.types[..count]
                 .iter()
                 .map(|ty| FunctionParameter::Fixed {
                     name: None,

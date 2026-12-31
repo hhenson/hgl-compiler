@@ -233,7 +233,7 @@ impl Comparison<'_> {
         }
     }
 
-    /// See [`Places::split`].
+    /// See [`Places::reaches`] and [`Places::split`].
     fn same_sequence<T>(
         &self,
         expected: &[T],
@@ -246,9 +246,12 @@ impl Comparison<'_> {
             pack,
             fits,
             repeats,
-            left: std::cell::Cell::new(SPLITS),
+            left: std::cell::Cell::new(COMPARISONS),
         };
-        places.split(expected, given, &mut vec![None; self.packs.len()])
+        let split = places.split(expected, given, &mut vec![None; self.packs.len()]);
+        // A search that ended early has not compared the repeated packs. The
+        // rest of the split is still decided.
+        split.unwrap_or_else(|| places.reaches(expected, given))
     }
 
     /// FN-17: the inputs and the result of a function type. Its `const` is a
@@ -279,9 +282,9 @@ impl Comparison<'_> {
     }
 }
 
-/// The most places and widths that are tried to split one sequence. A search
-/// that comes to it has not shown that no split fits (GEN-13).
-const SPLITS: usize = 4096;
+/// The most entries that a search for the sequence of a repeated pack compares
+/// (GEN-13).
+const COMPARISONS: usize = 1 << 18;
 
 /// How the places of a sequence that holds unresolved packs are compared.
 struct Places<'f, T> {
@@ -293,37 +296,80 @@ struct Places<'f, T> {
     /// Whether two entries that the candidate gives one pack are the same.
     /// `None` for a place that writes a pattern for its pack.
     repeats: &'f dyn Fn(&T, &T, &T) -> Option<bool>,
-    /// The places and widths left to try.
+    /// The comparisons left to make.
     left: std::cell::Cell<usize>,
 }
 
 impl<T> Places<'_, T> {
-    /// GEN-10: whether `expected` can be `given` with some sequence for each
-    /// unresolved pack, one pack having one sequence wherever it stands.
-    /// `found` has what each pack takes so far.
-    fn split<'t>(&self, expected: &[T], given: &'t [T], found: &mut [Option<&'t [T]>]) -> bool {
-        let Some(left) = self.left.get().checked_sub(1) else {
-            return true;
-        };
-        self.left.set(left);
+    /// GEN-10: whether `given` can be split over the places of `expected`,
+    /// each fixed place taking one entry that fits it and each pack any number.
+    /// It does not ask that a repeated pack has one sequence.
+    fn reaches(&self, expected: &[T], given: &[T]) -> bool {
+        // Whether the places so far can take the first entries, by their number.
+        let mut taken = vec![false; given.len() + 1];
+        taken[0] = true;
+        for place in expected {
+            let pack = (self.pack)(place).is_some();
+            let mut next = if pack {
+                taken.clone()
+            } else {
+                vec![false; taken.len()]
+            };
+            for (index, one) in given.iter().enumerate() {
+                let before = if pack { next[index] } else { taken[index] };
+                if before && !next[index + 1] {
+                    next[index + 1] = (self.fits)(place, one);
+                }
+            }
+            taken = next;
+        }
+        taken[given.len()]
+    }
+
+    /// GEN-10: whether `expected` can be `given` with one sequence for each
+    /// unresolved pack, wherever it stands. `found` has what each pack takes so
+    /// far. `None` where the comparisons ran out first.
+    fn split<'t>(
+        &self,
+        expected: &[T],
+        given: &'t [T],
+        found: &mut [Option<&'t [T]>],
+    ) -> Option<bool> {
+        let cost = expected.len().saturating_mul(given.len()).max(1);
+        self.left.set(self.left.get().checked_sub(cost)?);
+        let repeated = expected.iter().enumerate().any(|(at, place)| {
+            (self.pack)(place).is_some_and(|index| {
+                let same = |earlier: &T| (self.pack)(earlier) == Some(index);
+                found[index].is_some() || expected[..at].iter().any(same)
+            })
+        });
+        if !repeated {
+            return Some(self.reaches(expected, given));
+        }
         let width = |index: usize| found[index].map(<[T]>::len);
         let widths = tuple_split(expected, given.len(), self.pack, width);
         if matches!(widths, TupleSplit::Impossible) {
-            return false;
+            return Some(false);
         }
         let Some((place, rest)) = expected.split_first() else {
-            return true;
+            return Some(given.is_empty());
         };
         let Some(index) = (self.pack)(place) else {
-            return given.split_first().is_some_and(|(one, after)| {
-                (self.fits)(place, one) && self.split(rest, after, found)
-            });
+            return match given.split_first() {
+                Some((one, after)) if (self.fits)(place, one) => self.split(rest, after, found),
+                _ => Some(false),
+            };
         };
         if let Some(earlier) = found[index] {
             let (taken, after) = given.split_at(earlier.len());
-            return taken.iter().zip(earlier).all(|(one, other)| {
+            let same = taken.iter().zip(earlier).all(|(one, other)| {
                 (self.fits)(place, one) && (self.repeats)(place, one, other) != Some(false)
-            }) && self.split(rest, after, found);
+            });
+            return if same {
+                self.split(rest, after, found)
+            } else {
+                Some(false)
+            };
         }
         let tried = match widths {
             TupleSplit::Inferred { width, .. } => width..=width,
@@ -338,10 +384,10 @@ impl<T> Places<'_, T> {
             found[index] = Some(taken);
             let fits = self.split(rest, after, found);
             found[index] = None;
-            if fits {
-                return true;
+            if fits != Some(false) {
+                return fits;
             }
         }
-        false
+        Some(false)
     }
 }
