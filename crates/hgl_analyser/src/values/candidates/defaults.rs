@@ -606,19 +606,7 @@ impl Typer<'_> {
         written: Option<&[Option<Argument>]>,
     ) -> Vec<Argument> {
         let (asked, _) = self.trial_public_arguments(trial, written);
-        let own = |name: &str| {
-            let mut declared = trial.declared.generics.iter();
-            let index = declared.position(|own| own.name == name)?;
-            trial.generics.get(index)
-        };
-        (trial.public.generics.iter().enumerate())
-            .map(|(slot, parameter)| {
-                own(&parameter.name)
-                    .or_else(|| asked.get(slot))
-                    .cloned()
-                    .unwrap_or(Argument::Type(Type::Unknown))
-            })
-            .collect()
+        operator_bindings(trial.declared, trial.generics, trial.public, &asked)
     }
 
     /// GEN-6g: an option absent from the implementation has no slot in
@@ -756,25 +744,16 @@ impl Typer<'_> {
         map: &[(Location, &Argument)],
         check: impl FnOnce(&mut Typer<'_>) -> R,
     ) -> R {
-        let at = default.at();
-        let program = self.env.program;
-        let signature = in_instance(signature, map);
-        // GEN-8: explicit arguments inside the initializer use the same
-        // substitution as references to the surrounding generic parameters.
-        crate::values::tables::project_operand(
-            module,
-            &[default.view()],
-            !map.is_empty(),
-            |arg| crate::substitution::placed(arg, map),
-            |ty| program.specialize_type(ty, map),
-            |tables| {
-                let env = crate::values::Env::new(program, module, owner, &signature, tables)
-                    .with_arguments(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect());
-                let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-                let mut reader = Typer::from_env(env, tables.selecting, &mut diagnostics);
+        projected_default(
+            self.env.program,
+            (module, owner, signature),
+            default,
+            map,
+            None,
+            |reader| {
                 reader.checking_defaults.clone_from(&self.checking_defaults);
-                reader.checking_defaults.push(at);
-                check(&mut reader)
+                reader.checking_defaults.push(default.at());
+                check(reader)
             },
         )
     }
@@ -794,21 +773,10 @@ impl Typer<'_> {
     /// GEN-6g: keep the public slot when the operator supplies the default.
     pub(in crate::values) fn candidate_default_source(
         &self,
-        ((candidate, _), (operator, public)): Implementation<'_>,
+        implementation: Implementation<'_>,
         generic: &GenericParameter,
     ) -> Option<(Option<usize>, SourceUse)> {
-        let program = self.env.program;
-        if let Some(own) = generic_default(program, candidate, generic) {
-            return Some((None, own));
-        }
-        let (slot, theirs) = public.generics.iter().enumerate().find(|(_, theirs)| {
-            theirs.name == generic.name && matches!(theirs.kind, GenericKind::Value(_))
-        })?;
-        // GEN-18: a law of the operator's own callback parameter is
-        // read with the candidate that writes it.
-        generic_default(program, operator, theirs)
-            .filter(|default| crate::laws::predicate(default.body(), default.used).is_none())
-            .map(|source| (Some(slot), source))
+        default_source(self.env.program, implementation, generic)
     }
 
     /// GEN-2d, EXPR-5: `default`, of the generic value parameter declared
@@ -1691,4 +1659,154 @@ impl<'s> Admissions<'s> {
         let at = (self.possible.iter()).position(|(_, chosen)| !pending && fails(chosen))?;
         Some(self.possible.swap_remove(at).1)
     }
+}
+
+/// GEN-6g: a candidate's own default takes precedence over an inherited one.
+fn default_source(
+    program: &Program,
+    ((candidate, _), (operator, public)): Implementation<'_>,
+    generic: &GenericParameter,
+) -> Option<(Option<usize>, SourceUse)> {
+    if let Some(own) = generic_default(program, candidate, generic) {
+        return Some((None, own));
+    }
+    let (slot, theirs) = public.generics.iter().enumerate().find(|(_, theirs)| {
+        theirs.name == generic.name && matches!(theirs.kind, GenericKind::Value(_))
+    })?;
+    // GEN-18: a law of the operator's own callback parameter is
+    // read with the candidate that writes it.
+    generic_default(program, operator, theirs)
+        .filter(|default| crate::laws::predicate(default.body(), default.used).is_none())
+        .map(|source| (Some(slot), source))
+}
+
+/// GEN-6g: match candidate slots by name and keep public-only arguments.
+fn operator_bindings(
+    declared: &Signature,
+    arguments: &[Argument],
+    public: &Signature,
+    asked: &[Argument],
+) -> Vec<Argument> {
+    let own = |name: &str| {
+        let mut declared = declared.generics.iter();
+        let index = declared.position(|own| own.name == name)?;
+        arguments.get(index)
+    };
+    (public.generics.iter().enumerate())
+        .map(|(slot, parameter)| {
+            own(&parameter.name)
+                .or_else(|| asked.get(slot))
+                .cloned()
+                .unwrap_or(Argument::Type(Type::Unknown))
+        })
+        .collect()
+}
+
+/// GEN-8: use the same defining scope and substitutions when checking a
+/// default and when computing its value after function bodies are available.
+fn projected_default<R>(
+    program: &Program,
+    (module, owner, signature): (&crate::Module, &Declaration, &Signature),
+    default: &SourceUse,
+    map: &[(Location, &Argument)],
+    view: Option<crate::TestCandidateScope>,
+    check: impl FnOnce(&mut Typer<'_>) -> R,
+) -> R {
+    let signature = in_instance(signature, map);
+    // GEN-8: explicit arguments inside the initializer use the same
+    // substitution as references to the surrounding generic parameters.
+    crate::values::tables::project_operand(
+        module,
+        &[default.view()],
+        !map.is_empty(),
+        |arg| crate::substitution::placed(arg, map),
+        |ty| program.specialize_type(ty, map),
+        |tables| {
+            let env = crate::values::Env::new(program, module, owner, &signature, tables)
+                .with_test_candidates(view)
+                .with_arguments(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect());
+            let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+            let mut reader = Typer::from_env(env, tables.selecting, &mut diagnostics);
+            check(&mut reader)
+        },
+    )
+}
+
+/// GEN-2d, GEN-5: select the default's calls with the result type and
+/// written type arguments that the enclosing call supplies.
+pub(crate) fn instance_default(
+    program: &Program,
+    callee: &Callee,
+    arguments: &[Argument],
+    index: usize,
+) -> Option<(Expr, Type)> {
+    let (module, declaration) = callee.declaration()?;
+    let module = &program.modules[module];
+    let owner = &module.declarations[declaration];
+    let Detail::Callable(signature) = &module.details[declaration] else {
+        return None;
+    };
+    let generic = signature.generics.get(index)?;
+    let GenericKind::Value(ty) = &generic.kind else {
+        return None;
+    };
+    let map: Vec<_> = signature
+        .generics
+        .iter()
+        .map(|g| g.at)
+        .zip(arguments)
+        .collect();
+    let expected = program.specialize_type(ty, &map);
+    if !whole(&expected) || names_parameter(&expected) {
+        return None;
+    }
+    // GEN-6g: the candidate supplies the place, but the operator owns
+    // the names in an inherited initializer, including its type arguments.
+    let inherited;
+    let (scope, default, bindings) = if let Callee::Candidate {
+        operator: (unit, slot),
+        operator_generics,
+        ..
+    } = callee
+    {
+        let unit = &program.modules[*unit];
+        let operator = &unit.declarations[*slot];
+        let Detail::Callable(public) = &unit.details[*slot] else {
+            return None;
+        };
+        let implementation = ((owner, signature), (operator, public));
+        let (source, default) = default_source(program, implementation, generic)?;
+        if source.is_some() {
+            inherited = operator_bindings(signature, arguments, public, operator_generics);
+            let bindings = public
+                .generics
+                .iter()
+                .map(|g| g.at)
+                .zip(&inherited)
+                .collect();
+            ((unit, operator, public), default, bindings)
+        } else {
+            ((module, owner, signature), default, map)
+        }
+    } else {
+        (
+            (module, owner, signature),
+            generic_default(program, owner, generic)?,
+            map,
+        )
+    };
+    let expression = projected_default(
+        program,
+        scope,
+        &default,
+        &bindings,
+        callee.test_candidates(),
+        |reader| {
+            reader.checking_defaults.push(default.at());
+            let read = reader.read_source(&default, Some(&expected));
+            let fitted = reader.fit(read, &expected, "a generic default");
+            (!reader.results.diagnostics.has_errors()).then_some(fitted)
+        },
+    )?;
+    Some((expression, expected))
 }
