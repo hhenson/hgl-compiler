@@ -280,8 +280,38 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let owner = self.env.declaration.typing_owner();
         let branches = super::tables::type_test_branches(program, owner);
+        let mut applications = Vec::new();
         for (at, ty) in program.owner_types(owner, branches) {
-            self.check_struct_applications(at, ty);
+            let mut found = Vec::new();
+            struct_applications(ty, &mut found);
+            if !found.is_empty() {
+                applications.push((at, found));
+            }
+        }
+        // CTRL-16, GEN-7a condition 5: even a concrete requirement can
+        // belong to an arm or loop that only the instance composes.
+        let places: Vec<_> = applications
+            .iter()
+            .filter_map(|(at, found)| {
+                found
+                    .iter()
+                    .any(|(callee, _, _)| required(program, *callee).is_some())
+                    .then_some(*at)
+            })
+            .collect();
+        let selection = if places.is_empty() {
+            None
+        } else {
+            declaration_index(program, self.env.declaration).map(|callee| {
+                branch_types::InstanceBranches::at_declaration(program, callee, &places)
+            })
+        };
+        let generic = !self.env.signature.generics.is_empty();
+        for (at, found) in applications {
+            let check = selection.as_ref().is_none_or(|branches| {
+                branches.composes(at) && !(generic && branches.awaits_instance(at))
+            });
+            self.check_applications_at(at, &found, check);
         }
     }
 
@@ -293,7 +323,11 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let site = super::tables::branch_site(program, branch.owner, branch.used);
         let within = program.written_in_branch(site);
-        let written = program.types_in_branch(site, &within);
+        // CTRL-16, GEN-7j: select the inner arms before checking spreads
+        // or requirements, using the bindings of this reading's pass.
+        let written = program.types_in_branch(site, |key| {
+            within(key) && self.composes_in_branch(site, key)
+        });
         // CTRL-16, GEN-17: sizes and keys depend on the same loop pass.
         let instance = !self.env.instance().is_empty();
         let given: Vec<_> = self
@@ -315,9 +349,7 @@ impl<'a> Typer<'a> {
             return;
         }
         for (key, written) in written.types {
-            if let Some(ty) = self.env.written_at(key)
-                && self.composes_in_branch(site, key)
-            {
+            if let Some(ty) = self.env.written_at(key) {
                 let ty = self.project_pack_pass_type(ty, written.at);
                 self.check_struct_applications(written.at, &ty);
                 if sized {
@@ -336,9 +368,6 @@ impl<'a> Typer<'a> {
             let Some(call) = self.env.call_at(key) else {
                 continue;
             };
-            if !self.composes_in_branch(site, key) {
-                continue;
-            }
             for (at, argument) in &call.arguments {
                 if let Argument::Type(ty) = argument {
                     let ty = self.project_pack_pass_type(ty, *at);
@@ -361,6 +390,17 @@ impl<'a> Typer<'a> {
     pub(super) fn check_struct_applications(&mut self, at: Location, ty: &Type) {
         let mut found = Vec::new();
         struct_applications(ty, &mut found);
+        self.check_applications_at(at, &found, true);
+    }
+
+    /// GEN-3, GEN-7c: check forwarding even when the instance walk
+    /// will check the requirements of the selected applications.
+    fn check_applications_at(
+        &mut self,
+        at: Location,
+        found: &[applied::StructApplication],
+        check_requires: bool,
+    ) {
         for (position, (struct_, arguments, widths)) in found.iter().enumerate() {
             let deferred = arguments.iter().any(|argument| match argument {
                 Argument::Type(ty) => crate::constant::type_has_deferred_query(ty),
@@ -377,7 +417,7 @@ impl<'a> Typer<'a> {
                     .filter(|prior| **prior == found[position])
                     .count()
             });
-            if !deferred && required(self.env.program, *struct_).is_some() {
+            if check_requires && !deferred && required(self.env.program, *struct_).is_some() {
                 self.struct_requires_met(at, *struct_, arguments, widths.as_deref(), false);
             }
         }

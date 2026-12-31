@@ -325,12 +325,12 @@ impl InstanceChain<'_> {
 
     /// Checks inherited field agreement (TYPE-4), the pack members that the
     /// fields select (GEN-17), deltas (TYPE-16) of the
-    /// terms that `judged` admits, and other written types in this instance.
+    /// terms that `branches` admits, and other written types in this instance.
     /// Returns true if any check rejects the instance.
     pub(in crate::values) fn rejects_types(
         &self,
         program: &Program,
-        judged: impl Fn(TermKey) -> bool,
+        branches: &branch_types::InstanceBranches,
         project: impl Fn(&Type) -> Option<Type>,
         diagnostics: &mut Diagnostics,
     ) -> bool {
@@ -351,7 +351,13 @@ impl InstanceChain<'_> {
             }
         }
         let mut deltas = Diagnostics::new();
-        crate::type_values::instance_deltas(program, callee, judged, &project, &mut deltas);
+        crate::type_values::instance_deltas(
+            program,
+            callee,
+            |key| branches.leave_to_each_instance(program, key),
+            &project,
+            &mut deltas,
+        );
         if deltas.has_errors() {
             let paths = self.paths(program, self.from);
             for report in deltas.as_slice() {
@@ -359,7 +365,7 @@ impl InstanceChain<'_> {
             }
             return true;
         }
-        let reports = written_type_reports(program, self.made, project);
+        let reports = written_type_reports(program, self.made, branches, project);
         if reports.has_errors() {
             emit_type_reports(&reports, &self.paths(program, self.from), diagnostics);
         }
@@ -502,6 +508,7 @@ pub(in crate::values) fn body_already_reported(
 fn written_type_reports(
     program: &Program,
     made: &Made,
+    branches: &branch_types::InstanceBranches,
     project: impl Fn(&Type) -> Option<Type>,
 ) -> Diagnostics {
     let mut reports = Diagnostics::new();
@@ -512,6 +519,7 @@ fn written_type_reports(
             program,
             made.callee,
             (&made.generics, &made.type_packs),
+            |at| branches.composes(at),
             project,
             &mut reports,
         );
