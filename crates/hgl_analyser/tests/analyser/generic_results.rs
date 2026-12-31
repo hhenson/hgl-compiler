@@ -772,6 +772,7 @@ fn open_delta_findings(call: &str) -> Vec<(String, String)> {
          const fn boxed<T>(change: Box<delta<T>>) -> i64 => 1\n\
          const fn whole<T>(change: list<delta<atomic<T>>>) -> i64 => 1\n\
          const fn twice<T>(change: delta<delta<T>>) -> i64 => 1\n\
+         const fn maybe_twice<T>(change: delta<delta<T>>?) -> i64 => 1\n\
          const fn twices<T>(change: list<delta<delta<T>>>) -> i64 => 1\n\
          const fn twice_boxed<T>(change: Box<delta<delta<T>>>) -> i64 => 1\n\
          const fn own<T>(change: delta<list<T>>) -> i64 => 1\n\
@@ -806,6 +807,13 @@ fn a_plain_value_leaves_a_nested_delta_parameter_unresolved() {
         ("twice", "u"),
         ("twice", "(1, 2)"),
         ("twice", "if n > 0 { (1, 2) } else { (3, 4) }"),
+        // CTRL-10: an `if` with no `else` is null where it does not hold.
+        ("maybe_twice", "if n > 0 { (1, 2) }"),
+        (
+            "maybe_twice",
+            "if n > 0 { (1, 2) } else if n < 0 { (3, 4) }",
+        ),
+        ("maybe_twice", "if n > 0 { u }"),
         ("twices", "[(1, 2), (3, 4)]"),
         ("twice_boxed", "Box(v: (1, 2))"),
         ("twices", "xs"),
@@ -815,6 +823,7 @@ fn a_plain_value_leaves_a_nested_delta_parameter_unresolved() {
         ("pair", "(1, 2)"),
         ("pair", "p"),
         ("wide", "(1, 2)"),
+        ("wide", "if n > 0 { (1, 2) } else { (3, 4) }"),
         ("sum", "t"),
         ("sized", "s"),
     ] {
@@ -837,6 +846,8 @@ fn a_nested_delta_parameter_takes_a_plain_value_once_resolved() {
         "twice<i64>(n)",
         "twice<tuple<i64, i64>>(u)",
         "twice<tuple<i64, i64>>((1, 2))",
+        "maybe_twice<tuple<i64, i64>>(if n > 0 { (1, 2) })",
+        "maybe_twice<tuple<i64, i64>>(if n > 0 { u })",
         "twices<tuple<i64, i64>>([(1, 2), (3, 4)])",
         "twice_boxed<tuple<i64, i64>>(Box(v: (1, 2)))",
         "each<i64>(xs)",
@@ -846,6 +857,7 @@ fn a_nested_delta_parameter_takes_a_plain_value_once_resolved() {
         "whole(xs)",
         "pair<i64>((1, 2))",
         "wide<i64>((1, 2))",
+        "wide<i64>(if n > 0 { (1, 2) } else { (3, 4) })",
         "sum<1, 2>(t)",
     ] {
         assert_eq!(open_delta_findings(call), [], "{call}");
@@ -863,6 +875,8 @@ fn a_value_that_fits_no_nested_delta_is_a_mismatch() {
         ("twice", "xs"),
         ("twice", "p"),
         ("twice", "[1, 2]"),
+        ("maybe_twice", "if n > 0 { p }"),
+        ("maybe_twice", "if n > 0 { (1, 2) } else { p }"),
         ("twices", "[p]"),
         ("twices", "[(1, 2), p]"),
         ("twice_boxed", "Box(v: p)"),
@@ -871,6 +885,7 @@ fn a_value_that_fits_no_nested_delta_is_a_mismatch() {
         ("pair", "(\"a\", 2)"),
         ("pair", "(1, 2, 3)"),
         ("wide", "p"),
+        ("wide", "if n > 0 { (1, 2) } else { p }"),
         ("sum", "w"),
     ] {
         assert_eq!(

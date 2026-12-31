@@ -271,6 +271,7 @@ results_writers = 1
 "channel_sites" = 15
 "pools" = 15
 "service_instances" = 15
+"trace_order" = 15
 # 16 Output
 "open_calls" = 16
 "monomorphise" = 16

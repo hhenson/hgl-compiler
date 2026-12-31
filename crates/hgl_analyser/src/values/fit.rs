@@ -284,11 +284,21 @@ impl<'a> Typer<'a> {
             self.results.defer_type_fit();
             return value;
         }
-        if boxes && matches!(&value.ty, Type::Nullable(t) if **t != any) {
+        // TYPE-8, TYPE-11, TYPE-16b: keep the source type even when a
+        // container holds the delta. At an any? place only a present
+        // nullable payload is boxed (TYPE-14).
+        let optional = optional_box(expected);
+        let nullable = matches!(&value.ty, Type::Nullable(t) if **t != any);
+        if (boxes && nullable) || ((boxes || optional) && value.ty.contains_window_delta()) {
+            let ty = if optional && nullable {
+                expected.clone()
+            } else {
+                any
+            };
             return Expr {
                 at: value.at,
                 kind: ExprKind::Widen(Box::new(value)),
-                ty: any,
+                ty,
                 category: ValueCategory::Unsettled,
                 widened: false,
             };
@@ -809,13 +819,22 @@ impl<'a> Typer<'a> {
     /// EXPR-5, TYPE-14: whether `value`, of the type `actual`, fits
     /// `expected`. The place types each entry of a tuple written out, so
     /// `(1, 2)` fits a `tuple<f64, i64?>` that a held `tuple<i64, i64>`
-    /// does not.
+    /// does not. It types each branch of an `if` too, but for one that
+    /// returns (CTRL-10).
     pub(super) fn admits_tuple(&self, expected: &Type, value: &Expr, actual: &Type) -> bool {
         if self.admits(expected, actual)
             || fits_declared_input_pattern(actual, expected)
             || is_integer_literal(value) && accepts_float(expected)
         {
             return true;
+        }
+        if matches!(value.kind, ExprKind::Block { returns: true, .. }) {
+            return true;
+        }
+        if let Some(branches) = value.kind.branch_values() {
+            return !branches.is_empty()
+                && (branches.into_iter())
+                    .all(|branch| self.admits_tuple(expected, branch, &branch.ty));
         }
         match (expected, &value.kind, actual) {
             (Type::Tuple(places), ExprKind::Tuple(entries), Type::Tuple(types))
@@ -835,31 +854,30 @@ impl<'a> Typer<'a> {
     /// fits its open `delta<delta<T>>` in `expected` for no T
     /// ([`nested_delta_refuses`]). A tuple written out there takes the type
     /// of the `updated` of a tuple's delta, so it fits for some T. The parts
-    /// of a literal, a block, an `if` and a construction that writes no type
-    /// arguments take their places from `expected` too (EXPR-9, CTRL-10). A
-    /// held value has the type it has.
+    /// of a literal, an `ok` or `err` and a construction that writes no type
+    /// arguments take their places from `expected` too (EXPR-9, ERR-2). So
+    /// does each branch that an `if` has, with an `else` or none, but for one
+    /// that returns (CTRL-10). A held value has the type it has.
     pub(super) fn open_delta_refuses(&self, expected: &Type, value: &Expr, actual: &Type) -> bool {
         let refuses =
             |expected: &Type, part: &Expr| self.open_delta_refuses(expected, part, &part.ty);
+        if matches!(value.kind, ExprKind::Block { returns: true, .. }) {
+            return false;
+        }
+        if let Some(branches) = value.kind.branch_values() {
+            return (branches.into_iter()).any(|branch| refuses(expected, branch));
+        }
         let place: &Type = match expected {
             Type::Nullable(inner) => inner,
             other => other,
         };
         match (place, &value.kind) {
-            (
-                _,
-                ExprKind::Block {
-                    value: Some(tail), ..
-                },
-            ) => refuses(place, tail),
-            (
-                _,
-                ExprKind::If {
-                    then,
-                    otherwise: Some(otherwise),
-                    ..
-                },
-            ) => refuses(place, then) || refuses(place, otherwise),
+            (_, ExprKind::NullableValue(inner) | ExprKind::NullRead { value: inner, .. }) => {
+                refuses(expected, inner)
+            }
+            (Type::Result { value, error }, ExprKind::Tagged { success, payload }) => {
+                refuses(if *success { value } else { error }, payload)
+            }
             (Type::Delta(_), ExprKind::Tuple(_)) => false,
             (Type::Tuple(places), ExprKind::Tuple(entries)) if places.len() == entries.len() => {
                 (places.iter().zip(entries)).any(|(place, entry)| refuses(place, entry))
