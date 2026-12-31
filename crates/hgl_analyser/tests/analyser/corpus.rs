@@ -203,11 +203,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.generic_requires_in_pass",
-        "GEN-7c, GEN-7j: what a callee requires of a loop's name (#2787)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_nullable_fits",
         "GEN-5c, GEN-5d: a `T?` argument read for an operator's candidate (hgl_spec#564)",
     ),
@@ -511,6 +506,20 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
         let modules = 1 + files.len() - parts;
         let checked = check_broken(files);
         let (mut expected, mut found) = stated_and_found(files, &checked);
+        // GEN-7c.5: the annotation marks the declaration. The diagnostic
+        // points to the call inside it, as it does outside a loop.
+        if module == "examples.generic_requires_in_pass" {
+            let unstated = declaration_lines(first_text, "unstated");
+            let lines = split_lines(first_text);
+            let call = unstated
+                .clone()
+                .find(|&line| lines[line - 1].contains("scaled<k>"))
+                .unwrap();
+            let at = |line| format!("{first_file}:{line} constraint/requires.unmet");
+            if let Some(entry) = expected.iter_mut().find(|e| **e == at(unstated.start)) {
+                *entry = at(call);
+            }
+        }
         // FN-7, FN-17: `examples.function_parameters` is checked except for
         // two rejections not built yet, each the only one its declaration
         // states: the connection a direct call gives a `const` parameter

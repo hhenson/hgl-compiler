@@ -1240,13 +1240,13 @@ pub(super) fn forwarded_parameter(argument: &Argument) -> Option<Location> {
     }
 }
 
-/// GEN-7c: a trial may use the value's own type. It proves no
-/// conversions into the receiving slot (EXPR-5).
+/// GEN-7c, GEN-13b: check the forwarded types and record the type
+/// each marked slot gives its value after nullable promotion (EXPR-5).
 pub(super) fn plain_forwarding(
     program: &Program,
     callee: (usize, usize),
     original: &[Argument],
-    value_types: &[(usize, Type)],
+    value_types: &mut [(usize, Type)],
     own: &[Location],
 ) -> bool {
     let Some((parameters, _)) = required(program, callee) else {
@@ -1270,7 +1270,7 @@ pub(super) fn plain_forwarding(
             let GenericKind::Value(mark) = &parameter.kind else {
                 return false;
             };
-            let Some((_, actual)) = value_types.iter().find(|(index, _)| *index == slot) else {
+            let Some((_, actual)) = value_types.iter_mut().find(|(index, _)| *index == slot) else {
                 return *mark == Type::Unknown && forwarded_parameter(argument).is_none();
             };
             // GEN-7c.2, GEN-13b: an unmarked struct slot keeps the
@@ -1285,6 +1285,12 @@ pub(super) fn plain_forwarding(
             plain_value_type(actual)
                 && (*mark == Type::Unknown
                     || declared_value_type(program, parameter, &given).is_some_and(|expected| {
+                        if let Type::Nullable(inner) = &expected
+                            && same_type(actual, inner) == Some(true)
+                        {
+                            *actual = expected;
+                            return true;
+                        }
                         plain_value_type(&expected) && same_type(actual, &expected) == Some(true)
                     }))
         })
