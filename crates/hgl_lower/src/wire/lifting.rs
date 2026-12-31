@@ -59,7 +59,11 @@ pub struct Lifted {
 impl Lifted {
     /// FN-3, FN-6, FN-17: the selected body, including static functions and
     /// ordered packs. Lowering positions and analyser IDs are different.
-    pub fn identity(&self, program: &Program, instances: &Instances) -> String {
+    ///
+    /// `apart` holds the parameters whose reads the target wires ahead of the
+    /// node. The node is then the one given what such a read gives, so they
+    /// are no part of what it is (ERR-15).
+    pub fn identity(&self, program: &Program, instances: &Instances, apart: &[usize]) -> String {
         let call = &self.call;
         let mut key = match call.instance.and_then(|index| instances.at(index)) {
             Some(instance) => format!("instance {}", instance.id.index()),
@@ -100,6 +104,9 @@ impl Lifted {
         // parameters. Keep the expanded slots, including scalar arguments.
         for input in &call.inputs {
             key.push_str(&format!(" slot {}", input.parameter));
+            if apart.contains(&input.parameter) {
+                continue;
+            }
             for read in &input.reads {
                 key.push_str(&format!(" read {} {:?}", input.parameter, read.kind));
             }
@@ -333,9 +340,12 @@ impl Builder<'_, '_> {
                 // What is sliced, the first ordinary parameter, follows FN-11.
                 let ordinary =
                     (signature.parameters.iter()).position(|parameter| !parameter.configuration);
+                // FN-3, ERR-15: a saved result taken as its nullable is asked
+                // as the nullable that the call gives.
+                let asked = if input.reads.is_empty() { ty } else { &arg.ty };
                 let waits = *form == Form::Slice
                     && ordinary != Some(index)
-                    && !matches!(ty.omission_removed(), Type::Nullable(_));
+                    && !matches!(asked.omission_removed(), Type::Nullable(_));
                 let omitted = omitted.filter(|_| !waits);
                 let fallback = omitted.map(|omitted| match omitted {
                     LeftOut::Default(default) => default_operand(original(index), default),
