@@ -430,17 +430,26 @@ impl Typer<'_> {
                 && found[slot].is_none()
                 && !held.contains(&generics[slot].at)
             {
-                // GEN-3c.4, GEN-10b.1, UNIT-13: either sign passes the
-                // equality. Let the first fitting type supply the identity
-                // and check this conjunct as a filter on its offer.
+                // GEN-3c.3–4, GEN-13c: leave distinct identities that
+                // compare equal for the witness search. A negated type
+                // test can rule out one sign without offering the other.
                 if let Argument::Constant(constant) = &value
                     && quantifiers::contains_float_zero(&constant.value)
                     && terms.iter().any(|other| {
-                        quantifiers::type_witness_mentions(
+                        if quantifiers::type_witness_mentions(
                             self.env.program,
                             other,
                             generics[slot].at,
                         ) && self.witness_can_supply_value(other, generics, slot)
+                        {
+                            return true;
+                        }
+                        matches!(
+                            self.value_equality(declaration, generics, other, found, &[]),
+                            Some((index, Some(Argument::Constant(peer))))
+                                if index == slot && peer != *constant
+                                    && peer.value.equals(&constant.value) == Some(true)
+                        )
                     })
                 {
                     continue;

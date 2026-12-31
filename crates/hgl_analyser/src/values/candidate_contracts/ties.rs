@@ -1443,16 +1443,22 @@ fn record_tied_call<'t>(
     let outcome = judge_witness(typer, operator, public, candidates, witness, &given, ties);
     // GEN-6e: only a generic value option can be read by a guard.
     // Keep the omitted call's outcome for the configuration search.
-    let mut tried = Vec::new();
     let mut budget = MAX_CONFIG_TRIALS;
-    for (_, _, signature) in candidates {
+    let base = given.len();
+    let mut tried = Vec::new();
+    for &(module, index, signature) in candidates {
+        let program = typer.env.program;
+        let candidate = &program.modules[module].declarations[index];
+        // GEN-6e, GEN-6h.2: seed the shared required options together.
+        // Keep sets separate so another overload's keys cannot spoil a call.
+        let mut options = Vec::new();
+        let mut seeds = Vec::new();
         for generic in &signature.generics {
             let GenericKind::Value(ty) = &generic.kind else {
                 continue;
             };
             let key = Key::Generic(generic.name.clone());
-            if tried.contains(&(&generic.name, ty))
-                || !whole(ty)
+            if !whole(ty)
                 || names_parameter(ty)
                 || candidates
                     .iter()
@@ -1463,30 +1469,70 @@ fn record_tied_call<'t>(
             {
                 continue;
             }
-            tried.push((&generic.name, ty));
-            for value in witness_constants(typer, candidates, &key, ty) {
-                if budget == 0 {
+            let values = witness_constants(typer, candidates, &key, ty);
+            if let Some(seed) = values.first()
+                && crate::values::operands::generic_default(program, candidate, generic).is_none()
+            {
+                seeds.push(generic_input(declaration.at, key.clone(), ty, seed.clone()));
+            }
+            options.push((key, ty, values));
+        }
+        let mut judge = |extras: &[Given]| {
+            if budget == 0 {
+                return false;
+            }
+            budget -= 1;
+            given.extend_from_slice(extras);
+            judge_witness(typer, operator, public, candidates, witness, &given, ties);
+            given.truncate(base);
+            true
+        };
+        if seeds.len() > 1 && !judge(&seeds) {
+            return outcome;
+        }
+        for (key, ty, values) in options {
+            let single = !tried.contains(&(key.clone(), ty));
+            if single {
+                tried.push((key.clone(), ty));
+            }
+            let mut together: Vec<_> = seeds
+                .iter()
+                .filter(|seed| seed.key != key)
+                .cloned()
+                .collect();
+            for value in values {
+                let input = generic_input(declaration.at, key.clone(), ty, value);
+                // A guard or an input may already supply the siblings.
+                if single && !judge(std::slice::from_ref(&input)) {
                     return outcome;
                 }
-                budget -= 1;
-                let mut input = Given::witness(
-                    key.clone(),
-                    Expr {
-                        kind: ExprKind::Unread,
-                        ty: ty.clone(),
-                        at: declaration.at,
-                        category: ValueCategory::Value,
-                        widened: false,
-                    },
-                );
-                supply_constant(&mut input, value);
-                given.push(input);
-                judge_witness(typer, operator, public, candidates, witness, &given, ties);
-                given.pop();
+                if !together.is_empty() && !seeds.contains(&input) {
+                    together.push(input);
+                    if !judge(&together) {
+                        return outcome;
+                    }
+                    together.pop();
+                }
             }
         }
     }
     outcome
+}
+
+/// GEN-6e: a synthetic generic option has a single constant reading.
+fn generic_input(at: Location, key: Key, ty: &Type, value: Constant) -> Given {
+    let mut input = Given::witness(
+        key,
+        Expr {
+            kind: ExprKind::Unread,
+            ty: ty.clone(),
+            at,
+            category: ValueCategory::Value,
+            widened: false,
+        },
+    );
+    supply_constant(&mut input, value);
+    input
 }
 
 fn supply_constant(input: &mut Given, value: Constant) {

@@ -477,9 +477,25 @@ impl Witnesses<'_, '_> {
         close: &dyn Fn(&mut [Option<Argument>]),
         refutes: &Refutes<'_>,
     ) -> bool {
-        if !may_bind(self.program, self.declaration) {
+        let quantified = may_bind(self.program, self.declaration);
+        let groups = if quantified {
+            self.groups(condition, found)
+        } else if self.typer.is_none() {
             return false;
-        }
+        } else {
+            // GEN-3c.2–4: keep filters such as !(Z<k> == Z<-0.0>)
+            // with the offers even when k occurs only in a type argument.
+            let mut terms = Vec::new();
+            super::requirements::conjoined_terms(
+                condition,
+                &|part| part.predicate() != Some(Predicate::And),
+                &mut terms,
+            );
+            if !self.has_deferred_zero(&terms, found) {
+                return false;
+            }
+            vec![terms]
+        };
         // Evidence collected outside a call still has a bounded search.
         // During a call, retries and type-only probes share its counter.
         let _standalone = self
@@ -495,9 +511,9 @@ impl Witnesses<'_, '_> {
         let mut offered = false;
         let mut exhaustive = true;
         let mut failed = false;
-        for terms in self.groups(condition, found) {
+        for terms in groups {
             let anys: Vec<_> = terms.iter().filter(|t| binding_any(t)).collect();
-            if anys.is_empty() {
+            if quantified && anys.is_empty() && !self.has_deferred_zero(&terms, found) {
                 failed |= terms.iter().any(|term| refutes(term, found));
                 continue;
             }
@@ -731,6 +747,14 @@ impl Witnesses<'_, '_> {
             .zip(self.generics)
             .map(|(n, g)| n == 1 && matches!(g.kind, GenericKind::Plain | GenericKind::Type))
             .collect()
+    }
+
+    /// GEN-3c.3, GEN-15a.1: even without an `any`, competing
+    /// zero identities need the same conjunct filters and path limit.
+    fn has_deferred_zero(&self, terms: &[SourceUse], state: &[Option<Argument>]) -> bool {
+        let mut offers = Vec::new();
+        self.offer_deferred_zeros(terms, state, &mut offers);
+        !offers.is_empty()
     }
 
     /// GEN-2d.2, GEN-3c.3–4, UNIT-13: a plain zero equality waits
@@ -996,9 +1020,17 @@ impl Witnesses<'_, '_> {
             // GEN-10b.1,5: a partial sibling list can omit the first
             // fitting element until a plain equality unlocks it. Search
             // these offers on the same charged paths as the siblings.
-            if strict.is_none() && slots.iter().any(|&i| state[i].is_none()) {
+            if strict.is_none() && (anys.is_empty() || slots.iter().any(|&i| state[i].is_none())) {
                 let before = other.len();
                 self.offer_deferred_zeros(terms, &state, &mut other);
+                // With only plain equalities, bind one slot at a time.
+                // Permuting the slots would repeat the same trials.
+                if anys.is_empty()
+                    && let Some((first, _)) = other.first()
+                {
+                    let slot = *first;
+                    other.retain(|(index, _)| *index == slot);
+                }
                 unchanged &= other.len() == before;
             }
             let visited = strict.is_none() && unchanged;

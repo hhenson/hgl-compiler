@@ -462,7 +462,7 @@ impl ResultRequirement {
                 packs.push(reflected_argument(
                     index,
                     template,
-                    callback,
+                    &callback.ty,
                     bound.reflected,
                 ));
             }

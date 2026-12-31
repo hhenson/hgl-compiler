@@ -116,6 +116,7 @@ pub(crate) fn check_candidate_contracts(
                 }
             };
             settle_absent_result(public, signature, &mut parameters.arguments);
+            settle_output(public, signature, &mut parameters.arguments);
             let bindings = parameters.bindings(public);
             if let Some(choice) = choice
                 && let Some(problem) = dispatch::bound_inputs(
@@ -213,6 +214,30 @@ fn core_read(
     )
 }
 
+/// GEN-1.2, GEN-6d.1: infer each output slot once before projecting
+/// the result. Every occurrence and the public condition use that binding.
+fn settle_output(public: &Signature, signature: &Signature, arguments: &mut [Argument]) {
+    // GEN-6b: the implementation also supplies output-only parameters.
+    // Never use its result to overwrite a binding established by an input.
+    if let (Some(pattern), Some(result)) = (&public.result, &signature.result) {
+        let mut found = vec![None; public.generics.len()];
+        let pattern = super::candidates::success_pattern(pattern, result);
+        super::unification::infer(pattern, result, &public.generics, &mut found);
+        for ((generic, argument), inferred) in public.generics.iter().zip(arguments).zip(found) {
+            if !matches!(generic.kind, GenericKind::Pack { .. })
+                && !public
+                    .parameters
+                    .iter()
+                    .any(|input| mentions(&input.ty, &[generic.at]))
+                && matches!(argument, Argument::Type(Type::Unknown))
+                && let Some(inferred) = inferred
+            {
+                *argument = inferred;
+            }
+        }
+    }
+}
+
 /// GEN-6: the candidate's own result can settle an otherwise unbound
 /// result-only parameter.
 fn settle_absent_result(public: &Signature, candidate: &Signature, arguments: &mut [Argument]) {
@@ -261,27 +286,7 @@ fn violates_requirement(
     parameters: &super::candidates::ParameterTypes,
     constants: &Constants,
 ) -> bool {
-    let mut arguments = parameters.arguments.clone();
-    // GEN-6b: the implementation also supplies output-only parameters.
-    // Never use its result to overwrite a binding established by an input.
-    if let (Some(pattern), Some(result)) = (&public.result, &signature.result) {
-        let mut found = vec![None; public.generics.len()];
-        let pattern = super::candidates::success_pattern(pattern, result);
-        super::unification::infer(pattern, result, &public.generics, &mut found);
-        for ((generic, argument), inferred) in public.generics.iter().zip(&mut arguments).zip(found)
-        {
-            if !matches!(generic.kind, GenericKind::Pack { .. })
-                && !public
-                    .parameters
-                    .iter()
-                    .any(|input| mentions(&input.ty, &[generic.at]))
-                && matches!(argument, Argument::Type(Type::Unknown))
-                && let Some(inferred) = inferred
-            {
-                *argument = inferred;
-            }
-        }
-    }
+    let arguments = &parameters.arguments;
     let owner = (operator.module, operator.declaration);
     let declared = &program.modules[owner.0].declarations[owner.1];
     let Some(condition) = declared.written_condition(program) else {
@@ -301,7 +306,7 @@ fn violates_requirement(
             },
         )
     };
-    if violates(&arguments) {
+    if violates(arguments) {
         return true;
     }
     if signature.generics.is_empty() || candidate.written_condition(program).is_none() {
@@ -555,7 +560,18 @@ fn projected_equality(
     } else {
         (slot(&right)?, left)
     };
-    // GEN-3c: a nested extent such as N in list<i64, N> can still be open.
+    // GEN-3c, GEN-6d.1: A == list<B> fixes the outer shape even
+    // while B is open. Leave the nested slots to their own constraints.
+    if let Argument::Type(ty) = &other
+        && super::fit::whole(ty)
+        && !mentions(ty, &[candidate.generics[index].at])
+        && matches!(
+            candidate.generics[index].kind,
+            GenericKind::Type | GenericKind::Plain
+        )
+    {
+        return Some((index, other));
+    }
     let known = super::requirements::all_known(std::slice::from_ref(&other));
     (known || slot(&other).is_some()).then_some((index, other))
 }

@@ -210,3 +210,65 @@ test operator_with_its_pack_written {
     assert passes(filled<i64, str>, (3, "east"))
     assert !passes(filled<i64, str>, (0, "east"))
 }
+
+# GEN-7c, GEN-13b. Prove both requirements at the forwarding call.
+const fn labelled<T, Name>(x: T) -> T requires T == i64 && type(Name) == str => x
+const fn labelled_count<U, Label>(x: U) -> U
+    requires U in {i64} && type(Label) == str => labelled<U, Label>(x)
+
+const fn optional_count<const M: i64?>() -> bool requires type(M) == i64? => true
+const fn given_count<const N: i64>() -> bool => optional_count<N>()
+
+test forwarded_counts {
+    assert labelled_count<i64, "orders">(3) == 3
+    assert given_count<3>()
+}
+
+# GEN-29a. A tuple equality fixes the argument types and count.
+const fn row_width<...Ts{2}>(entries: ...Ts) -> i64 => 2
+const fn fixed_row<...Us>(row: tuple<...Us>) -> i64
+    requires tuple<...Us> == tuple<i64, str> => row_width<...Us>(1, "east")
+
+# GEN-7c, GEN-10a. At least one entry remains after the exception.
+const fn has_text<...Ts>(cells: ...Ts) -> bool requires any T in types(Ts) { T == str } => true
+const fn text_after_id<...Us{2}>(cells: ...Us) -> bool
+    requires each k in arg_keys(Us) { k == 0 || Us[k] == str } => has_text(...cells)
+
+# GEN-7c.5. A pass supplies the key. The declaration supplies the type bound.
+const fn price_weight<const K: str, T>(price: T) -> f64
+    requires K in {"bid", "ask"} && T in {i64, f64} => 0.5
+
+const fn total_weight<T, ...Ps>(price: T, entries: ...{Ps}) -> f64 requires T in {i64, f64} {
+    var sum = 0.0
+    for k in arg_keys(Ps) { sum = sum + price_weight<k>(price) }
+    return sum
+}
+
+test forwarded_rows {
+    assert fixed_row((4, "west")) == 2
+    assert text_after_id(1, "east")
+    assert total_weight(3, bid: 1, ask: 2) == 1.0
+}
+
+# GEN-7c, FN-19b. Both reflected inputs are known at the call to checked_sum.
+const fn checked_sum<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)
+const fn add_counts(a: i64, b: i64) -> i64 => a + b
+const fn unchecked_counts<...As>(args: ...{As}) -> i64 {
+    # expect-error(constraint, "requires.unmet")
+    return checked_sum(add_counts, ...args)
+}
+
+# GEN-3c, GEN-13c. Only the type test distinguishes the two zeros.
+struct ZeroTag<const k: f64> { v: i64 }
+const fn positive_zero<const k: f64>() -> f64
+    requires k == -0.0 && k == 0.0 && !(ZeroTag<k> == ZeroTag<-0.0>) => k
+
+test a_filtered_zero {
+    assert positive_zero() == 0.0
+}
+
+# GEN-1, GEN-6d. The first entry fixes R for both entries.
+operator same_pair<R>(x: i64) -> tuple<R, R>
+# expect-error(operator, "impl.result")
+impl const fn same_pair(x: i64) -> tuple<i64, str> => (x, "a")
