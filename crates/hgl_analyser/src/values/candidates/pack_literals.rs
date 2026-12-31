@@ -486,14 +486,20 @@ pub(super) struct PackLiteral {
 
 /// What the search over a candidate's pack literals reads.
 pub(super) struct PackLiteralSearch<'s> {
+    /// The module that declares the candidate, by its position in the program.
     pub(super) module: usize,
+    /// The candidate's position among its module's declarations.
     pub(super) declaration: usize,
+    /// The candidate's signature as declared.
     pub(super) signature: &'s Signature,
+    /// What the trial gives each generic parameter, in declared order.
     pub(super) generics: &'s [Argument],
     sets: &'s [super::super::requirements::EachMemberSet],
     map: &'s [(Location, &'s Argument)],
     own: &'s [Location],
+    /// The literals the dependent packs capture, in the order of the arguments.
     pub(super) literals: &'s [PackLiteral],
+    /// The call's arguments, in the order written.
     pub(super) given: &'s [Given],
     /// Each literal's own reading, a list, in the order of `literals`.
     own_readings: &'s [Type],
@@ -635,6 +641,7 @@ enum LiteralTypes {
 #[derive(Default)]
 pub(super) struct Found {
     readings: Vec<Vec<Type>>,
+    /// Whether the construct's allowance was spent before the search ended.
     pub(super) spent: bool,
     /// A possible reading was ruled out by another requirement, not by its type.
     condition_failed: bool,
