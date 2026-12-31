@@ -3126,8 +3126,8 @@ fn a_pack_with_no_entry_has_no_key() {
              const fn relay<...Us>(rest: tuple<...Us>, f: const fn(...{{Us}}{bounds}) -> i64) -> i64 {stated} => need(rest, f)\n"
         )
     };
-    // GEN-7a.1 (#1776): a function type that settles every type, as `{0}`
-    // does, is refused after `rest`, so another parameter says it here.
+    // GEN-7a.1, GEN-10 (#3011): a sibling callback can also establish
+    // that the pack has no entries.
     let empty = |asked: &str| {
         program("", "", asked).replace(
             "(...{Us}) -> i64) -> i64  =>",
@@ -3137,6 +3137,7 @@ fn a_pack_with_no_entry_has_no_key() {
     let not = "!(\"a\" in arg_keys(Ts))";
     let b = "requires \"b\" in arg_keys(Us)";
     each_is(&[
+        (program("{0}", "", not), true),
         (empty(not), true),
         (empty("!(0 in arg_keys(Ts))"), true),
         (empty("\"a\" in arg_keys(Ts)"), false),
