@@ -26,7 +26,7 @@
 # macOS, as the SDK's is (scripts/provision-hgraph-sdk.sh).
 #
 # What it gives: the shared library `libhglrt.so` (`libhglrt.dylib` on
-# macOS; target `hglrt`), whose one header for generated code is
+# macOS; target `hglrt`), whose common header for generated code is
 # <hglrt/hglrt.h>, in the build tree and where it is installed. It exports
 # no CMake package: `hgl` links the installed files.
 cmake_minimum_required(VERSION 3.25)
