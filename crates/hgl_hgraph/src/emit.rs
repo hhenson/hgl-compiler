@@ -196,6 +196,7 @@ pub(crate) struct Piece {
 /// `lowered` gives the instances of generic declarations the program asks
 /// for, each written in its declaration's module, the readers of its
 /// nodes, and the plan of each eval's run.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn module(
     lowered: &hgl_lower::Lowered,
     index: usize,
@@ -203,6 +204,7 @@ pub(crate) fn module(
     natives: &provider::Natives,
     equality: &equality::Boxes<'_>,
     positions: crate::Positions<'_>,
+    lifts: &mut std::collections::HashMap<String, usize>,
     diagnostics: &mut Diagnostics,
 ) -> Written {
     let program = lowered.program;
@@ -222,6 +224,7 @@ pub(crate) fn module(
         equality,
         position: positions.source,
         debugger: positions.debugger,
+        lifts,
         instances,
         readers,
         runs,
@@ -323,6 +326,8 @@ struct Emitter<'a> {
     position: Option<crate::SourcePosition<'a>>,
     /// Whether to add HGL positions for debugger stepping.
     debugger: bool,
+    /// FN-3: the program-wide number for each lowered lift identity.
+    lifts: &'a mut std::collections::HashMap<String, usize>,
     /// The instances of generic declarations the program asks for.
     instances: &'a Instances,
     /// Schema variants for contextual reads in a node.

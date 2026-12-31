@@ -767,14 +767,31 @@ pub fn visit_selected(
 /// The generic arguments of each call of the function or the candidate
 /// `callee` in `caller` of module `m`, one entry for a call.
 pub fn call_generics(checked: &Checked, caller: &str, callee: &str) -> Vec<Vec<String>> {
+    generics_of_calls(&checked.program, body(checked, caller), callee)
+}
+
+/// The same for the calls in the instances of `caller`.
+pub fn call_generics_in_instances(
+    checked: &Checked,
+    caller: &str,
+    callee: &str,
+) -> Vec<Vec<String>> {
     let mut found = Vec::new();
-    walk_statement_nodes(&body(checked, caller).statements, &mut |node| {
+    each_instance_body(checked, caller, &mut |program, body| {
+        found.extend(generics_of_calls(program, body, callee));
+    });
+    found
+}
+
+fn generics_of_calls(program: &Program, body: &Body, callee: &str) -> Vec<Vec<String>> {
+    let mut found = Vec::new();
+    walk_statement_nodes(&body.statements, &mut |node| {
         if let Node::Expression(Expr {
             kind: ExprKind::Call { callee: called, .. },
             ..
         }) = node
             && let Some((module, declaration)) = called.declaration()
-            && checked.program.modules[module].declarations[declaration].name == callee
+            && program.modules[module].declarations[declaration].name == callee
         {
             found.push(called.generics().iter().map(ToString::to_string).collect());
         }
@@ -782,10 +799,8 @@ pub fn call_generics(checked: &Checked, caller: &str, callee: &str) -> Vec<Vec<S
     found
 }
 
-/// Each candidate that the instances of `function` of module `m` select, its
-/// anonymous functions included: its role, its name with its generic
-/// arguments, and its parameter types.
-pub fn selected_in_instances(checked: &Checked, function: &str) -> Vec<String> {
+/// Visits the body of each instance of `function` of module `m`.
+fn each_instance_body(checked: &Checked, function: &str, visit: &mut dyn FnMut(&Program, &Body)) {
     monomorphise(&checked.program);
     let program = &checked.program;
     let module = program.modules.iter().position(|unit| unit.path == "m");
@@ -799,10 +814,19 @@ pub fn selected_in_instances(checked: &Checked, function: &str) -> Vec<String> {
         .instances()
         .of_declaration((module, declaration))
         .to_vec();
-    let mut found = Vec::new();
     for id in made {
-        candidates_of(program, program.instance(id).body(), &mut found);
+        visit(program, program.instance(id).body());
     }
+}
+
+/// Each candidate that the instances of `function` of module `m` select, its
+/// anonymous functions included: its role, its name with its generic
+/// arguments, and its parameter types.
+pub fn selected_in_instances(checked: &Checked, function: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    each_instance_body(checked, function, &mut |program, body| {
+        candidates_of(program, body, &mut found);
+    });
     found
 }
 

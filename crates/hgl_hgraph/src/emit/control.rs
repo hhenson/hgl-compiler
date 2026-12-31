@@ -922,16 +922,15 @@ impl Emitter<'_> {
             // CTRL-2, EXPR-9, EXPR-15: a branch has an input at each position of
             // a connection made of separate ones. The one that fails takes the
             // key first and reads no other input.
-            let (compile, shapes) = if takes_key {
-                ("::hgraph::compile_subgraph".to_string(), None)
+            let (compile, inputs) = if takes_key {
+                ("compile_child", "::hglrt::Calls::inputs(inputs_, true)")
             } else {
-                let compile = format!("::{}::compile_branch", runtime::NAMESPACE);
-                (compile, Some("shaped_.shapes".to_string()))
+                ("compile_branch", "shaped_")
             };
-            let mut arguments = vec![WIRING.to_string()];
-            arguments.extend(shapes);
+            let mut arguments = vec![WIRING.to_string(), inputs.to_string()];
             arguments.extend(given_values);
-            let graph_call = once(format!("{compile}<{graph}>({})", arguments.join(", ")));
+            let arguments = arguments.join(", ");
+            let graph_call = once(format!("::hglrt::{compile}<{graph}>({arguments})"));
             match (&branch.key, case) {
                 // CTRL-6: "Switch labels are typed source constants ...
                 // compared by resolved value": hgraph's `switch_` selects

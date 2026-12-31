@@ -12,6 +12,7 @@
 //! | `return [1, 2]` for it (TIME-7) | `::hglrt::publish(out, ...)` |
 //! | `delta_value(x)` (TYPE-16) | `hglrt::fn_delta_value(x)`: the whole collection |
 //! | `pair[0]`, `items[1]` of one in a graph (EXPR-7) | `hglrt::atomic_field<0, S>(wiring_, port)`, `hglrt::atomic_element<S>(wiring_, port, 1)`: a node that publishes the part at each whole publication |
+//! | `book[key]`, `legs[key].qty` of one in a graph (EXPR-7, GEN-21b) | `hglrt::atomic_entry<S, std::index_sequence<0>>(wiring_, port, key)`: a node that reads the entry, or the part of it at those positions, as the whole or the key ticks |
 //! | A trace of it (TST-5) | cells of `hglrt::atomic_trace<::hglrt::list<Int>>` |
 //!
 //! An atomic of a nullable composite, `atomic<Quote?>` or
