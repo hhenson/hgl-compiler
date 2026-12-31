@@ -210,16 +210,55 @@ fn engine_order_on_the_sdk() {
     assert!(made.contains("broke order.near\n"), "{made}");
 
     // MAP-7, TIME-5. Stop observations are outside the result trace.
-    let split = super::formatting::run_test_case(
-        &kept,
-        &root.join("results"),
-        "probe.engine_order",
-        "split_at_stop",
+    for (case, expected) in [
+        ("split_at_stop", "run 7\nstop 42\n"),
+        ("split_departure", "close 1 7 8 9\narrival\n"),
+        ("other_key_before_removal", "quiet 7 1\n"),
+        ("equal_switch", "switched 7 1\n"),
+        ("price_repeat", "repeat 7 1\n"),
+        ("captured_arrival", "captured arrival\n"),
+        ("sold_behind", "separate 9 1\n"),
+        ("history_ab_bb_ab", "side 2\nside 2\n"),
+        ("history_ab_bb_bb", "side 2\nside 2\n"),
+    ] {
+        let split = super::formatting::run_test_case(
+            &kept,
+            &root.join("results"),
+            "probe.engine_order",
+            case,
+        );
+        assert!(split.status.success(), "{}", text(&split.stderr));
+        assert_eq!(text(&split.stdout), expected, "{case}");
+    }
+}
+
+/// RUN-1, MAP-7, TIME-5. One publication, one visit and one stop.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn split_departure_on_the_application_host() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("split_departure");
+    write(
+        &root,
+        "probe.engine_order.hgl",
+        include_str!("../fixtures/probe.engine_order.hgl"),
     );
-    assert!(split.status.success(), "{}", text(&split.stderr));
-    // HGraph #2151 misses the first arrival. The Rust engine checks
-    // MAP-7's 42 in map_ends::stop_finds_a_new_split_before_gather.
-    assert_eq!(text(&split.stdout), "run 7\nstop absent\n");
+    write(
+        &root,
+        "app.hgl",
+        "application probe.departure\nuse probe.engine_order::{departing}\neval departing()\n",
+    );
+    let output = hgl_in(&["run", &argument(&root), "--target", "hgraph"], &[], &[]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let said = text(&output.stdout);
+    assert_eq!(
+        said.matches("close 1 7 8 9\narrival\n").count(),
+        1,
+        "{said}"
+    );
+    assert!(said.contains("1 publication"), "{said}");
 }
 
 /// Records `NAME.hgl` of the Rust driver's goldens, with `more` after it, on

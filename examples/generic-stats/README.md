@@ -357,6 +357,20 @@ fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
 fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
 ```
 
+The graph visits both fields of an atomic amount. Only the pass for
+`minor` wires a subtraction, so the currency text never enters the
+calculation ([CTRL-15][control], [CTRL-16][control]).
+
+```hgl
+fn minor_change(sample: atomic<Money>, previous: i64) -> i64 {
+    var change = previous
+    for name, value in sample {
+        if name == "minor" { change = value - previous }
+    }
+    return change
+}
+```
+
 `changed_fields` is instantiated for `Money`, whose fields are compared
 in declaration order. Each audit row starts with the names of the
 changed fields. The pack `...Ts` supplies the types of the remaining
