@@ -1,0 +1,63 @@
+# Time
+
+The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mean.
+
+| Write | Get | Rule |
+| --- | --- | --- |
+| `@2026-07-24`, `@12:00` | `date`, `time` | [LEX-11][lex] |
+| `@2026-07-24T12:00Z`, `@2026-07-24T12:00+04:00` | `datetime`, an instant | [LEX-11][lex] |
+| `@2026-07-24T12:00` | `civil_datetime`: no zone, no instant | [LEX-11][lex] |
+| `@2026-07-24T12:00[Europe/London]`, `@1883-11-02T00:03:58[America/New_York]` | `zoned_datetime`: a repeated hour's first, a skipped one moved on. A historical offset can print seconds (such as `-04:56:02`). It is no compile-time constant, nor is one computed from it: `hour_of<zoned>()` rejects. Write the offset where one is needed | [LEX-12][lex], [TYPE-2][types] |
+| `@2026-07-24T12:00 + 100s` | Add a duration. A sign immediately after an offsetless date-time begins an offset if at least two digits follow it | [LEX-18][lex] |
+| `@2026-07-24T12:00+01:00[Europe/London]` | The same, its offset checked; a written offset stays whole minutes (`±HH:MM`) | [LEX-12][lex], [LEX-19][lex] |
+| `day.year`, `noon.hour`, `getattr_(day, "month")` | A part, an `i64`: `year`, `month`, `day`; `hour`, `minute`, `second`, `microsecond`. Read-only. A `date` has the first three, a `time` or a `zoned_time` the last four, the others all seven | [TYPE-2][types], [IDX-8][idx] |
+| `offset.hour`, `written.hour` | 8 and 12: a `datetime` is read in UTC, a `zoned_datetime` in its zone | [TYPE-2][types], [IDX-8][idx] |
+| `fn month_of(trade: date) -> i64 => trade.month` | In a graph, a tick each time the date ticks, with an equal month too. Of a connection of a `date?` it rejects: test for `null`, or read it in a node | [EXPR-7][expr], [GEN-19][gen] |
+| `1h30m`, `500ms` | `duration`: `d` `h` `m` `s` `ms` `us` | [LEX-13][lex] |
+| `3M`, `1B` | `tenor`: `Y` `M` `W` `D`, or `B` business days | [LEX-28][lex] |
+| `rolling_window<f64, 3>`, `rolling_window<f64, 3, 2>` | The last 3 ticks, read once it holds 3; read from 2 | [TYPE-11][types] |
+| `rolling_window<f64, 2s, 0s>` | The last 2 seconds, read from the first tick | [TYPE-11][types] |
+| `let window = convert<rolling_window<f64, 3>>(price)` | A window of the written sizes, by your own `impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min>` | [GEN-8][gen], [TYPE-11][types] |
+| `rolling_window<f64?, 3, 1>`, `rolling_window<set<i64>, 3, 1>` | A price that can be null: a null takes its place and counts. A set, list, dictionary or tuple is held whole | [TYPE-11][types] |
+| `struct Asks { prices: rolling_window<f64?, 3, 1> }` | The same window as a struct's field: `asks.prices` keeps each arrival, a null too | [TYPE-9][types], [TYPE-11][types] |
+| `fn count_held(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)` | Count the held readings once the window reaches its minimum. An omitted window gives no count | [TYPE-11][types], [TYPE-14][types], [FN-12][fn] |
+| `xs: list<Recent, 2>?`, `eval recent_count(xs: null)` | A field of `Recent` is a window. The checker accepts `len(xs)` and a bare `null` leaves the input out. The hgraph target does **not yet** emit this list shape (#4750) | [TYPE-14][types], [TYPE-10][types] |
+| `delta_value(xs).size_modified`, `eval length_change(xs: null)` | Of `xs: list<rolling_window<i64, 2>>?`: the list's new length where this cycle changed it (2 for a list cut from 3 to 2), otherwise null. In a test, a bare `null` leaves the input out, and `[null]` rejects. A `list<i64>?` can publish a null: its delta has just `value`, and it takes `[null]` | [TYPE-14][types], [TYPE-16][types], [TST-5][tst] |
+| `const fn sum_a(prices: dict<str, list<f64>>) -> f64 => total(prices["a"])` | Pass a dictionary of windows to a value function. Each valid window must reach its minimum before the function receives the lists | [TYPE-11][types], [FN-12][fn] |
+| `fn sum_recent(price: f64) -> f64 => total(recent(price))` | Pass the window that an operator gives to a value function that takes a list. It waits for the window's minimum | [GEN-5c][gen], [FN-12][fn] |
+| `from_two(price)[-1]` | The newest value of a window, in a graph too; `[0]` the oldest. Waits for its minimum. Read the same way of a `rolling_window<...>?` parameter, `prices[-1]`: never, if it is left out | [TYPE-11][types], [GEN-21][gen] |
+| `fn previous(price: f64) -> f64 {`<br>&nbsp;&nbsp;`state held: f64? = null`<br>&nbsp;&nbsp;`when { let before = held`<br>&nbsp;&nbsp;&nbsp;&nbsp;`held = price`<br>&nbsp;&nbsp;&nbsp;&nbsp;`if before != null { return before } } }` | A node and its `state`, kept between ticks.<br>It gives the value before: there is no `lag` ([std 1][s1]) | [TIME-6][time] |
+| `inject out`<br>`when modified(price) { out[name] = price }` | One entry of the result, and the others stay; `out[0] = price` a position of a list, `out.bid = price` a field, `out[name].bid = price` a field of an entry. On hgraph, and an entry of a dictionary or a field of one on hgl-rust | [TIME-7][time] |
+| `out = price`<br>`if price < 0.0 { invalidate(out) }` | A node's result cleared, after a write or alone.<br>A write after `invalidate(out)` in one evaluation is an error | [TIME-7][time] |
+| `out.bid = 1.0`<br>`invalidate(out.ask)` | One field's value cleared, as `invalidate(out[1])` does a position's. The others stay | [END-11][end] |
+| `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time] |
+
+| Write | Get | In hgraph | Rule |
+| --- | --- | --- | --- |
+| `@08:00[Europe/London]`, `@[Europe/London]` | `zoned_time`, `timezone` | `ZonedTime`, `ZoneId` | [LEX-11][lex], [TYPE-2][types] |
+| `day_of_week(day)` | `DayOfWeek.friday` | `weekday`, a number | [TEN-11][ten], [TEN-12][ten] |
+| `business_day(Weekdays(), day)` | Whether it is one; your own calendar has a candidate of this | none | [TEN-5][ten] |
+| `roll(Rolling.following, Weekdays(), @2026-07-25)` | The day moved to a business day | none | [TEN-7][ten] |
+| `earliest_start`, `latest_end`, `smallest_step` | A run's bounds, and the least time between two cycles; `never` and `forever` are just outside | `MIN_ST`, `MAX_ET`, `MIN_TD`; `MIN_DT`, `MAX_DT` | [CRUN-2][crun], [CRUN-3][crun] |
+
+## Also not yet
+
+| Write | What is missing | Rule |
+| --- | --- | --- |
+| `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
+| `end_of_month(day)` | **Not yet** ([core 744][c744]) | [TEN-10][ten] |
+
+[crun]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
+[end]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-endpoints.md
+[expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
+[fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
+[gen]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[idx]: https://github.com/hhenson/hgl_core/blob/main/spec/indexing-and-members.md
+[lex]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-text.md
+[ten]: https://github.com/hhenson/hgl_core/blob/main/spec/tenor-operations.md
+[time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
+[tst]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
+[types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
+[c744]: https://github.com/hhenson/hgl_core/issues/744
+[i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
+[s1]: https://github.com/hhenson/hgl_std/issues/1

@@ -54,6 +54,7 @@ paths = [
 ]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed run target/debug/hgl_build_tool check-lists --pins --programs target/debug/tests"
 platforms = ["linux"]
+cargo_group = "pins"
 parallel_safe = true
 memory_per_job_mib = 512
 job_budget_mib = 3072
@@ -90,7 +91,8 @@ parallel_safe = true
 memory_per_job_mib = 448
 job_budget_mib = 3072
 memcap_gb = 8
-# The launcher budgets three minutes from relocation. Leave time to unpack
+# The launcher runs a case per job (#4635), and the analyser's deadline checks alone.
+# It budgets three minutes from relocation. Leave time to unpack
 # and stop a case at the deadline.
 time = "10m"
 parser = "cargo"
@@ -178,11 +180,15 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 # The slow ones are `ignored` here and run in `test-full`. Both have the documentation
 # tests. v2's own command for Windows is gone: v3 has no Windows host.
 # The full workspace step runs on the landing stack (`train`), as the SDK step does.
+# The tester never runs two steps of one `cargo_group` together, and a step without one is
+# in the group `default`. These share nothing with the steps there, nor do the pins, so
+# each has a group of its own and waits for `check-lists` alone (#4676).
 [[step]]
 name = "test"
 env = { HGL_AI_RETRY_PROGRAMS = "1" }
 on = ["main", "train", "workflow-dispatch"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed all --lists-passed"
+cargo_group = "workspace-tests"
 parallel_safe = true
 memory_per_job_mib = 448
 job_budget_mib = 5376
@@ -199,6 +205,7 @@ name = "test-full"
 env = { HGL_AI_RETRY_PROGRAMS = "1" }
 on = ["nightly", "release"]
 run = "tar -xf artifacts/test-full-programs/test-full-programs.tar.gz && ./hgl-tests packed all"
+cargo_group = "workspace-tests"
 parallel_safe = true
 memory_per_job_mib = 512
 job_budget_mib = 6144
@@ -281,7 +288,8 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 # nothing it leaves (#4499). With `test` and both runtime tests beside them,
 # the job budgets add up to 37.25 GiB and the caps to 52 GB on Linux, 56 GB
 # on macOS. Where a fixture changed, `gate-changed-fixtures` adds 10 GiB and
-# 14 GB. Keep the existing job and memory grants for each half.
+# 14 GB. `check-lists-pins`, which no landing stack runs, adds 3 GiB and 8 GB (#4676).
+# Keep the existing job and memory grants for each half.
 [[step]]
 name = "gate-core"
 on = ["main", "train", "workflow-dispatch"]
