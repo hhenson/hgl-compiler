@@ -394,7 +394,8 @@ test a_ratio_check_runs_alongside_raw_fills {
 
 The size of a batch need not be written out. A value function of constants
 computes it where the call is compiled, so `quiet` is a `list<f64, 4>`
-([GEN-8][generics]):
+([GEN-8][generics]). The same calculation inside `ok` supplies a fixed
+result to `usable_size`.
 
 ```hgl
 /** How many readings a batch holds for so many venues, two from each. */
@@ -405,7 +406,12 @@ const VENUES: i64 = 2
 /** A batch of one size that repeats a quiet market's reading. */
 const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..<N: reading]
 
+/** A fixed batch size can also arrive as a successful result (FN-1, ERR-2). */
+const fn usable_size(const size: result<i64, error>) -> bool => is_ok(size)
+const fn has_batch_size(const venues: i64) -> bool => usable_size(ok(readings_for(venues)))
+
 test a_batch_size_is_computed_from_the_venues {
+    assert has_batch_size(VENUES)
     let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
     assert mean(quiet) == 2.5
 }

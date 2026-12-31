@@ -1473,6 +1473,10 @@ impl InstanceWalk<'_> {
         let mut exhausted = false;
         let made_here = |call: &&Made| !replaced.contains(&call.at) && branches.composes(call.at);
         for call in inner.iter().filter(made_here) {
+            // TST-1, UNIT-14: use the same candidates for folding and selection.
+            let test_candidates = call.test_candidates.or(made.test_candidates);
+            self.module_constants.see(test_candidates);
+            let known = (program, &self.module_constants);
             // A call of an operation the body requires is a call of
             // the candidate this instance's caller answers it with
             // (GEN-16); any other has the instance's arguments and
@@ -1504,7 +1508,7 @@ impl InstanceWalk<'_> {
                                 placed(ty, declared)
                             }))
                         }
-                        _ => given_in(program, argument, map, declared),
+                        _ => given_in(known, argument, map, declared),
                     };
                     let judged = self.reached.judging.contains(&call.callee);
                     let packs = (map, enclosing_packs);
@@ -1531,6 +1535,15 @@ impl InstanceWalk<'_> {
                         .any(|earlier| earlier.primary == call.at);
                     if let Some(report) =
                         argument_fails(program, call, map, declared, &self.module_constants)
+                            .or_else(|| {
+                                super::sizes::forwarded_size(
+                                    program,
+                                    call.callee,
+                                    call.at,
+                                    &generics,
+                                    &applied,
+                                )
+                            })
                             .filter(|_| !rejected_there)
                     {
                         for &root in from {
@@ -1555,7 +1568,7 @@ impl InstanceWalk<'_> {
                             .iter()
                             .map(|answer| {
                                 answered_in(
-                                    program,
+                                    known,
                                     answer,
                                     map,
                                     declared,
@@ -1579,7 +1592,6 @@ impl InstanceWalk<'_> {
             if crate::services::parameter_kind(program, callee).is_some() {
                 program.normalize_service_arguments(callee, &mut generics, &mut type_packs);
             }
-            let test_candidates = call.test_candidates.or(made.test_candidates);
             // GEN-16, OPS-2, GEN-7: only the answer tells us that this
             // required call compares parts. Its part calls are concrete
             // already, just like those of a comparison read in the instance.

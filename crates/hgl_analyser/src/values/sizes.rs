@@ -714,6 +714,36 @@ pub(super) fn call_sizes(
     }
 }
 
+/// GEN-7l, TYPE-10, TYPE-11: a call that forwards a constant can
+/// settle a signature size even if the callee has no body to check.
+pub(super) fn forwarded_size(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    at: Location,
+    given: &[Argument],
+    packs: &[crate::hir::TypePackArgument],
+) -> Option<Diagnostic> {
+    if !given
+        .iter()
+        .any(|argument| matches!(argument, Argument::Constant(_)))
+    {
+        return None;
+    }
+    let unit = &program.modules[module];
+    let Detail::Callable(signature) = unit.details.get(declaration)? else {
+        return None;
+    };
+    let mut diagnostics = Diagnostics::new();
+    call_sizes(
+        program,
+        (at, &unit.declarations[declaration].name),
+        signature,
+        (&generic_places(signature), given, packs),
+        &mut diagnostics,
+    );
+    diagnostics.as_slice().first().cloned()
+}
+
 /// Where each generic parameter of `signature` is declared. An instance's
 /// generic arguments are aligned with every generic of the signature, a pack
 /// keeping a placeholder, so a value parameter declared after a pack, given by
@@ -1091,7 +1121,7 @@ fn fault_in(
         // refer to its module constant by name. Read that part before
         // judging the operation, leaving pending reads alone.
         let known = (program, &crate::constant::Constants::default());
-        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known);
+        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known, None);
         // EXPR-9: braces in it that repeat a member or a key fail too.
         matches!(
             unvalued,

@@ -97,6 +97,7 @@ parser: done
 
 analyser: partial
 
+- An equality can decide the guard of a constant `if` in a generic argument. Tests in `constant_parts`.
 - In `requires`, equality and inequality can compare a concrete value parameter with a boxed constant or compare an integer with a float (GEN-3c, GEN-13, TYPE-8, OPS-2). The parameter keeps its declared type. Defaults and binding offers still have to fit that type.
 - A Boolean generic argument comparing two optional boxes can wait for calls to supply their values. Each enclosing `!` stays in the instance key and negates the result when the parameter is read (EXPR-6, GEN-8, GEN-13, TYPE-14, #4363). Tested in `analyser_generic_instances` and `audit.pany_values`.
 - When binding a callback or forwarding a pack selects a call whose `requires` fails, the analyser reports that rejection at the making call and skips the rejected instance's body (FN-4, FN-19, ERR-9). Test in `forwarding_walk`.
@@ -281,6 +282,8 @@ analyser: partial
 
 analyser: partial
 
+- Forwarded constants are checked against the callee’s signature sizes (GEN-7l, TYPE-10, TYPE-11). A guard can compare named structs with known fields, including nested fields, using core equality (NUM-5). Folding waits for unresolved fields or a visible user comparison that can take the operands at any depth. It uses the caller’s equality selection for structural parts, including dictionary values. Dictionary keys and set members use key equality (OPS-2, OPS-12, GEN-6, TST-1, UNIT-14). Checks for failed operations and repeated keys use the same guard decision (ERR-9, EXPR-9, CTRL-10). Tests in `constant_parts`.
+- A dependent named spread leaves the written arguments subject to declaration checks. Binding the callback’s inputs waits for the spread keys (GEN-7c, FN-19). Tests in `dependent_packs`.
 - Each instance supplies the payload type for a fixed store key in a directly called anonymous function. A conflict is reported at the later call outside generic bodies (TIME-12, CAP-6, #4729).
 - An operator operand written as a keyed dictionary takes its place from the candidate in each membership trial. Every listed type must admit the call at the declaration, and each instance selects its own candidate (GEN-3b, GEN-7b, GEN-7e, EXPR-9, #4211).
 - A written type reaches tuple entries and the payload of `ok` or `err` in each instance, including a dictionary nested inside the argument and passed through `...any`. When one tuple entry resolves to `any`, boxing the tuple preserves the written types of the other entries (GEN-5g, GEN-7e, GEN-8, EXPR-5, ERR-2, #4468). Tests include `pass_selection` and `demo.written_selection`.

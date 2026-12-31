@@ -873,7 +873,19 @@ const fn twice_of(n: i64) -> i64 => n * 2
 const fn sized_by<const n: i64>(lots: i64) -> i64 => lots * n
 const fn stepped(lots: i64, const step: i64) -> i64 => lots + step
 
+# FN-1, ERR-2: the tag takes its type from the fixed parameter.
+const fn fixed_success(const r: result<i64, error>) -> bool => is_ok(r)
+const fn fixed_tag() -> bool => fixed_success(ok(1))
+
+# FN-1, GEN-16b: the requirement supplies a value operation.
+operator advance<T>(x: T) -> T
+impl const fn advance(x: i64) -> i64 => x + 1
+const fn keep_fixed<T>(const x: T) -> T => x
+const fn next_fixed<T>(const a: T) -> T requires advance(T) -> T => keep_fixed(advance(a))
+
 test a_computed_constant {
+    assert next_fixed(3) == 4
+    assert fixed_tag()
     assert sized_by<twice_of(RUNGS)>(3) == 12
     assert stepped(3, step: twice_of(RUNGS)) == 7
 }
