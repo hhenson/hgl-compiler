@@ -226,6 +226,7 @@ pub(crate) fn held_argument(
         kind: LocalKind::Let,
         ty: found.ty.clone(),
         category: ValueCategory::Connection,
+        holds: None,
     });
     let read = Expr {
         kind: ExprKind::Local(local),

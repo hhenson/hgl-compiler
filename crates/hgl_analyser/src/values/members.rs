@@ -31,7 +31,6 @@ use super::read_state::{BoundPack, PackSlice};
 use super::unification::type_pack;
 
 use super::modes::{CapturePlace, Modes};
-use super::null_tests::proof_binding;
 use super::read_state::EntryKey;
 use super::{Read, Typer};
 use crate::constant::Fault;
@@ -796,7 +795,7 @@ impl<'a> Typer<'a> {
                 Type::Result { value, error } if matches!(name, "value" | "error") => {
                     let sides = ((**value).clone(), (**error).clone());
                     // An implicit read cannot transfer a binding's fact.
-                    let variant_proven = variant_proven && proof_binding(&base).is_some();
+                    let variant_proven = variant_proven && self.proof_binding(&base).is_some();
                     return self.payload(base, name, at, sides, variant_proven);
                 }
                 // ERR-15: "What a member or an index is read from ...

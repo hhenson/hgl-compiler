@@ -463,6 +463,58 @@ fn a_loop_form_over_a_dictionary_literal_has_its_extent() {
     );
 }
 
+/// EXPR-17, UNIT-13: a constant read by its name makes the passes of the
+/// value it is written with, through each constant that only names it.
+#[test]
+fn a_loop_form_over_a_named_constant_has_its_extent() {
+    let checked = module(concat!(
+        "const book: dict<i64, i64> = {0: 10, 1: 20}\n",
+        "const alias: dict<i64, i64> = book\n",
+        "const fn fixed() -> list<i64, 2> => [for k, v in book: v]\n",
+        "const fn aliased() -> list<i64, 2> => [for k, v in alias: v]\n",
+        "const fn wrong() -> list<i64, 3> => [for k, v in book: v]\n",
+        "const fn named_wrong() -> list<i64, 3> => [for k, v in alias: v]\n",
+        "const items: list<i64> = [1, 2]\n",
+        "const tags: set<i64> = {1, 2}\n",
+        "const fn listed() -> list<i64, 2> => [for x in items: x]\n",
+        "const fn members() -> list<i64, 2> => [for x in tags: x]\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:37 type/type.mismatch EXPR-5",
+            "m.hgl:7:43 type/type.mismatch EXPR-5"
+        ]
+    );
+}
+
+/// EXPR-17, UNIT-13: a constant's own initializer can loop over another
+/// constant, whichever of the two is written first.
+#[test]
+fn a_loop_form_in_a_constant_has_the_extent_of_the_constant_it_names() {
+    let checked = module(concat!(
+        "const early: list<i64, 2> = [for k, v in alias: v]\n",
+        "const wrong: list<i64, 3> = [for k, v in book: v]\n",
+        "const alias: dict<i64, i64> = book\n",
+        "const book: dict<i64, i64> = {0: 10, 1: 20}\n",
+        "const later: list<i64, 2> = [for k, v in book: v]\n",
+    ));
+    assert_eq!(checked.summary(), ["m.hgl:3:29 type/type.mismatch EXPR-5"]);
+}
+
+/// EXPR-9, EXPR-17, TYPE-10: keys whose identities are not known can be one key,
+/// so the entries written do not say how many passes there are.
+/// The list has no size, which a fixed-size place rejects.
+#[test]
+fn a_loop_form_over_a_constant_with_an_unread_key_has_no_extent() {
+    let checked = module(concat!(
+        "const fn same<T>(x: T) -> T => x\n",
+        "const book: dict<i64, i64> = {same(0): 10, 0: 20}\n",
+        "const fn fixed() -> list<i64, 2> => [for k, v in book: v]\n",
+    ));
+    assert_eq!(checked.summary(), ["m.hgl:4:37 type/type.mismatch TYPE-10"]);
+}
+
 // ---- Places inside a value ----
 
 /// EXPR-3: "An assignment may name a place inside a value, at any

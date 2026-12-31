@@ -895,6 +895,7 @@ mod tests {
             ty: Type::Scalar(Scalar::I64),
             at: Location::new(file, Span::new(0, 0)),
             category: ValueCategory::Connection,
+            holds: None,
         };
         let locals = vec![
             make("unique"),
