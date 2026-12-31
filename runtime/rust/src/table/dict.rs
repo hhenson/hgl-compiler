@@ -176,10 +176,7 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
     pub fn evaluate<R>(&mut self, now: Time, run: impl FnOnce(&mut Write<'_, K, V>) -> R) -> R {
         assert!(now <= FOREVER);
         self.begin(now);
-        run(&mut Write {
-            dict: self,
-            barred: false,
-        })
+        run(&mut Write { dict: self })
     }
 
     /// The start of an evaluation. [`finish`](Self::finish) ends it.
@@ -240,6 +237,23 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
     pub(super) fn remove(&mut self, key: &K) -> bool {
         let at = self.table.find(key);
         at.inspect(|at| self.table.leave(*at)).is_some()
+    }
+
+    /// END-11, END-4. Invalidates one entry and bars a write of it. Gives whether
+    /// the key was there. Where it was not, nothing has changed but the bar.
+    pub(super) fn invalidate_entry(&mut self, key: K) -> bool {
+        let (at, _) = self.slot(key, false);
+        let table = &mut self.table;
+        let held = table.held(at);
+        if held {
+            table.invalidate(at);
+        } else {
+            let wrote = table.wrote;
+            table.mark(at, 0, INVALIDATED);
+            table.wrote = wrote;
+        }
+        table.barred = true;
+        held
     }
 
     /// MAP-10. Membership and its own publication time and delta.
@@ -325,7 +339,6 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
 /// cannot forget to settle the stamps.
 pub struct Write<'a, K: Eq + Hash + Default, V> {
     dict: &'a mut Dict<K, V>,
-    barred: bool,
 }
 
 impl<K: Eq + Hash + Default, V> Drop for Write<'_, K, V> {
@@ -351,13 +364,8 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
 
     /// TIME-7. Publish one entry. A removal permits a later write.
     pub fn set(&mut self, key: K, value: V) -> Result<(), &'static str> {
-        self.dict.table.check_write()?;
         // Reject a barred write before moving a removed entry.
-        if self.barred
-            && let Some(at) = self.dict.table.locate(&key, hash(&key))
-        {
-            self.dict.table.check_entry(at)?;
-        }
+        self.dict.table.admit(std::iter::once(&key))?;
         self.dict.set(key, value);
         Ok(())
     }
@@ -369,7 +377,7 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
         let Some(at) = self.dict.table.resolve(id) else {
             return Ok(false);
         };
-        if self.barred {
+        if self.dict.table.barred {
             self.dict.table.check_entry(at)?;
         }
         self.dict.put(at, value);
@@ -384,16 +392,7 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
     /// END-11, END-4. Invalidate only this child. Remember the barrier
     /// even for an absent key, without publishing or adding that key.
     pub fn invalidate_entry(&mut self, key: K) {
-        let (at, _) = self.dict.slot(key, false);
-        let table = &mut self.dict.table;
-        if table.held(at) {
-            table.invalidate(at);
-        } else {
-            let wrote = table.wrote;
-            table.mark(at, 0, INVALIDATED);
-            table.wrote = wrote;
-        }
-        self.barred = true;
+        self.dict.invalidate_entry(key);
     }
 
     /// END-4. Clear both planes and bar writes to the whole or any part.
@@ -403,16 +402,7 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
 
     // Check the entire write before applying any of it (TIME-7).
     fn check(&self, updates: &[(K, V)]) -> Result<(), &'static str> {
-        let table = &self.dict.table;
-        table.check_write()?;
-        if self.barred {
-            for (key, _) in updates {
-                if let Some(at) = table.locate(key, hash(key)) {
-                    table.check_entry(at)?;
-                }
-            }
-        }
-        Ok(())
+        self.dict.table.admit(updates.iter().map(|(key, _)| key))
     }
 
     fn update(&mut self, updates: &[(K, V)]) -> Result<(), &'static str> {

@@ -12,6 +12,7 @@ use hgl_lower::nodes::Role;
 
 use super::Writer;
 use super::values::Repr;
+use crate::collections::Keyed;
 use crate::composites;
 use crate::program::place;
 
@@ -50,8 +51,9 @@ impl Writer<'_> {
         Some(format!("{held}.cloned().collect::<::std::vec::Vec<_>>()"))
     }
 
-    /// TIME-9, END-9. A window is all valid from its minimum on, an input with
-    /// parts where each of them is valid, and any other where it is valid itself.
+    /// TIME-9, END-7, END-9. A window is all valid from its minimum on, an input with
+    /// parts or a dictionary where each of them is valid, and any other where it is
+    /// valid itself.
     pub(super) fn all_valid(&mut self, locals: &[LocalId], at: Location) -> String {
         if locals
             .iter()
@@ -65,7 +67,9 @@ impl Writer<'_> {
                 let view = self.view(local);
                 if self.composite(local).is_some() {
                     format!("{}::all_valid(&{view})", composites::PATH)
-                } else if self.is_window(local) {
+                } else if self.is_window(local)
+                    || matches!(self.keyed(local), Some(Keyed::Dict(..)))
+                {
                     format!("{view}.all_valid()")
                 } else {
                     format!("{view}.valid()")
@@ -120,7 +124,8 @@ impl Writer<'_> {
         )
     }
 
-    /// COLL-1. The length of the one argument of `call`, a list.
+    /// COLL-1. The length of the one argument of `call`, a list, a set or a
+    /// dictionary.
     pub(super) fn length(&mut self, call: &Call, depth: usize) -> String {
         let [argument] = call.arguments.as_slice() else {
             return self.missing(call.site, "this call of `len`");
@@ -128,7 +133,12 @@ impl Writer<'_> {
         let value = &argument.value;
         let count = if let Some(local) = self.window(value) {
             format!("{}.count()", self.held(local, value.at))
-        } else if matches!(Repr::of(&value.ty), Some(Repr::Elements(_))) {
+        } else if let Some(held) = self.keyed_view(value) {
+            format!("{held}.size()")
+        } else if matches!(
+            Repr::of(&value.ty),
+            Some(Repr::Elements(_) | Repr::Entries(..))
+        ) {
             format!("{}.len()", self.list(value, false, depth))
         } else {
             return self.missing(
@@ -141,7 +151,7 @@ impl Writer<'_> {
 
     /// A list that is only looked at: a local by its name, unless what is
     /// evaluated after it `changes` a local.
-    fn list(&mut self, value: &Value, changes: bool, depth: usize) -> String {
+    pub(super) fn list(&mut self, value: &Value, changes: bool, depth: usize) -> String {
         match value.kind {
             ValueKind::Read(local)
                 if !changes && matches!(self.bindings[local].role, Role::Plain | Role::Setting) =>

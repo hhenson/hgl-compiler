@@ -12,6 +12,7 @@ use super::*;
 mod arithmetic;
 mod composites;
 mod format;
+mod keyed;
 mod nodes;
 mod shapes;
 mod sinks;
