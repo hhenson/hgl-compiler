@@ -178,7 +178,7 @@ pub(super) struct StructSchema {
 /// The records made by naming a schema's types, including those of
 /// substituted fields and held parents (TYPE-3, TYPE-9, TYPE-14).
 #[derive(Default)]
-struct SchemaNotes {
+pub(super) struct SchemaNotes {
     uses: BTreeSet<Used>,
     types: BTreeSet<(usize, usize)>,
     applied_parents: BTreeMap<String, Type>,
@@ -189,7 +189,7 @@ struct SchemaNotes {
 impl SchemaNotes {
     /// Start with empty records so a dependency already noted by the caller
     /// is still captured. Nested schemas contribute to the enclosing one.
-    fn replace(piece: &mut Piece, previous: Self) -> Self {
+    pub(super) fn replace(piece: &mut Piece, previous: Self) -> Self {
         Self {
             uses: std::mem::replace(&mut piece.reach.uses, previous.uses),
             types: std::mem::replace(&mut piece.types, previous.types),
@@ -202,7 +202,7 @@ impl SchemaNotes {
     }
 
     /// Record the same dependencies on each piece that uses the schema.
-    fn replay(&self, piece: &mut Piece) {
+    pub(super) fn replay(&self, piece: &mut Piece) {
         piece.reach.uses.extend(self.uses.iter().cloned());
         piece.types.extend(self.types.iter().copied());
         piece.applied_parents.extend(self.applied_parents.clone());

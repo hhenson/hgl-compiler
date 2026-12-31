@@ -197,10 +197,10 @@ pub fn ancestors(program: &Program, (module, declaration): (usize, usize)) -> Ve
     found
 }
 
-/// True where the struct type `ty` inherits from `ancestor`, with the
-/// arguments `ty` gives it (TYPE-3).
-pub fn inherits(program: &Program, ty: &Type, ancestor: &Type) -> bool {
-    let Type::Named {
+/// The abstract structs that the struct type `ty` inherits from, at any depth,
+/// with the arguments `ty` gives them (TYPE-3). None for any other type.
+pub fn applied_ancestors(program: &Program, ty: &Type) -> impl Iterator<Item = Type> {
+    let applied = if let Type::Named {
         widths,
         module,
         declaration,
@@ -208,17 +208,25 @@ pub fn inherits(program: &Program, ty: &Type, ancestor: &Type) -> bool {
         kind: NamedKind::Struct,
         ..
     } = ty
-    else {
-        return false;
+        && let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
+    {
+        Some((read, arguments, widths, (*module, *declaration)))
+    } else {
+        None
     };
-    let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
-        return false;
-    };
-    ancestors(program, (*module, *declaration))
-        .iter()
-        .any(|parent| {
-            program
-                .checked_struct_type_in(read, arguments, widths.as_deref(), parent)
-                .is_some_and(|parent| parent == *ancestor)
+    applied
+        .into_iter()
+        .flat_map(move |(read, arguments, widths, owner)| {
+            ancestors(program, owner)
+                .into_iter()
+                .filter_map(move |parent| {
+                    program.checked_struct_type_in(read, arguments, widths.as_deref(), &parent)
+                })
         })
+}
+
+/// True where the struct type `ty` inherits from `ancestor`, with the
+/// arguments `ty` gives it (TYPE-3).
+pub fn inherits(program: &Program, ty: &Type, ancestor: &Type) -> bool {
+    applied_ancestors(program, ty).any(|parent| parent == *ancestor)
 }
