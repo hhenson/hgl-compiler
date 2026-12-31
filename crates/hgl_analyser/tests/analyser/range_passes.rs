@@ -230,6 +230,8 @@ fn a_loop_of_too_many_passes_tells_the_limit() {
         "    var sum = xs[0]\n",
         "    for i in 0..<4097 {\n",
         "        let ys = [for n in names: if i == 0 && n == \"bid\" { xs[0] } else { xs[1] }]\n",
+        "        let local_names = names\n",
+        "        let zs = [for n in local_names: if i == 0 && n == \"bid\" { xs[0] } else { xs[1] }]\n",
         "        sum = sum + xs[i]\n",
         "    }\n",
         "    return sum\n",

@@ -29,7 +29,7 @@ use crate::body::{
 use crate::hir::{Expr, LocalId, PackKey, ValueCategory};
 use crate::program::{Binding, LocalKind};
 use crate::program_tables::Entry;
-use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Type};
 use crate::{codes, error, local_error};
 
 /// How many passes are looked at for one index of a loop that is read once.
@@ -65,20 +65,20 @@ impl Typer<'_> {
         name: Location,
         body: &SourceUse,
     ) -> Option<RangePasses> {
-        let passes = self.range_bounds(domain)?;
-        if !self.needs_passes(body, name) {
-            return None;
-        }
+        let mut passes = self.range_bounds(domain)?;
         if let RangePasses::Known(values) = &passes {
             let count = i128::from(values.end) - i128::from(values.start);
             let around: i128 = (self.flow.range_counts().iter())
                 .map(|&count| count as i128)
                 .product();
             if count * around > crate::INSTANCES as i128 {
-                return Some(RangePasses::TooMany);
+                passes = RangePasses::TooMany;
             }
         }
-        Some(passes)
+        // CTRL-16, EXPR-7: past the limit a speculative field pass
+        // cannot select a branch and would disable ordinary index checks.
+        let speculate = !matches!(passes, RangePasses::TooMany);
+        self.needs_passes(body, name, speculate).then_some(passes)
     }
 
     /// Reads one of `count` passes, in which `name` is `value`.
@@ -189,7 +189,7 @@ impl Typer<'_> {
 
     /// Whether `body` uses the name declared at `name` where a constant
     /// decides what is composed, or how it is typed (CTRL-16).
-    fn needs_passes(&mut self, body: &SourceUse, name: Location) -> bool {
+    fn needs_passes(&mut self, body: &SourceUse, name: Location, speculate: bool) -> bool {
         // GEN-14: `f<i>(x)` is also two comparisons until it is decided, and
         // both readings stand at one place. Each term is looked at.
         let parts: Vec<SourceUse> = walk::reached(body.body(), [body.used])
@@ -226,18 +226,24 @@ impl Typer<'_> {
             };
             if is_range(&domain) {
                 names.push(at);
-            } else if self.known_type(&domain).is_none_or(|ty| {
-                let ty = atomic_payload(indexed_payload(&ty));
-                !iterates(ty) && !matches!(ty, Type::Tuple(_))
-            }) {
-                // CTRL-16: a known collection needs no field passes.
-                // Keep ordinary range index checks even past the pass limit.
-                fields.push(at);
+            } else {
+                let ty = self.known_type(&domain);
+                let field = match ty.as_ref().map(|ty| atomic_payload(indexed_payload(ty))) {
+                    Some(Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }) => true,
+                    Some(ty) if iterates(ty) || matches!(ty, Type::Tuple(_)) => false,
+                    _ => speculate,
+                };
+                if field {
+                    fields.push(at);
+                }
             }
         }
         parts
             .iter()
-            .any(|part| self.needs_constant(part, name, &names, &fields))
+            .any(|part| self.needs_constant(part, name, &names, &fields, speculate))
     }
 
     /// Whether `part` itself asks for the name at `name` as a constant.
@@ -248,6 +254,7 @@ impl Typer<'_> {
         name: Location,
         names: &[Location],
         fields: &[Location],
+        speculate: bool,
     ) -> bool {
         let program = self.env.program;
         let bindings = |node: &SourceUse| -> Vec<(Location, LocalKind)> {
@@ -300,7 +307,11 @@ impl Typer<'_> {
                 }
                 match (binders.as_slice(), part.iteration_body()) {
                     ([binder], Some(body)) => binder.name.as_ref().is_some_and(|inner| {
-                        self.needs_passes(&body, Location::new(self.env.file, inner.span))
+                        self.needs_passes(
+                            &body,
+                            Location::new(self.env.file, inner.span),
+                            speculate,
+                        )
                     }),
                     _ => false,
                 }

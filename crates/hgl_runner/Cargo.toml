@@ -7,6 +7,10 @@ license.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[features]
+# Include the extended test suite in cargo test.
+nightly = []
+
 [dependencies]
 serde.workspace = true
 hgl_source.workspace = true
@@ -14,6 +18,11 @@ hgl_diagnostics.workspace = true
 hgl_lexer.workspace = true
 hgl_parser.workspace = true
 hgl_analyser.workspace = true
+
+[dev-dependencies]
+hgl_test_paths.workspace = true
+# Reads a source tree and supplies core as the compiler commands do.
+hgl_driver.workspace = true
 
 [lints]
 workspace = true
