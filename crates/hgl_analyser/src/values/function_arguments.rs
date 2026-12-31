@@ -824,7 +824,10 @@ impl<'a> Typer<'a> {
         }
         // GEN-7, D2: a candidate that is not known to fit is none.
         let tied: &[Chosen] = if unknown { &[] } else { &matches };
-        let report = self.callback_refusal(name, at, tied);
+        let report = (tied.is_empty())
+            .then(|| self.unordered_comparison(&name.text, at, &given))
+            .flatten()
+            .unwrap_or_else(|| self.callback_refusal(name, at, tied));
         self.results.diagnostics.emit(report);
         None
     }
@@ -1082,7 +1085,7 @@ impl<'a> Typer<'a> {
                     && !reference_result_decides(public, generic, template)
             })
         {
-            self.unresolved_reference(node, name);
+            self.unresolved_reference(node, name, None);
             return None;
         }
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
@@ -1296,7 +1299,10 @@ impl<'a> Typer<'a> {
         // GEN-2d: replay has the final inputs and captured packs.
         // No equation is waiting for a later graph argument here.
         let (_, defaulted) = self.callback_defaults(
-            node.at(),
+            (
+                node.at(),
+                !node.is_name() || declared.kind == crate::DeclarationKind::Operator,
+            ),
             declared,
             &signature.generics,
             &[],
@@ -1310,10 +1316,11 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-        let Some(generics) = found.into_iter().collect::<Option<Vec<_>>>() else {
-            self.unresolved_reference(node, name);
+        if let Some(index) = found.iter().position(Option::is_none) {
+            self.unresolved_reference(node, name, Some(&signature.generics[index].name));
             return None;
-        };
+        }
+        let generics = found.into_iter().collect::<Option<Vec<_>>>()?;
         Some(ReferenceArguments {
             generics,
             type_packs,

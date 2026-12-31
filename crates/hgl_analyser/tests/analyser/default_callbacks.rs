@@ -309,3 +309,39 @@ const fn again(n: i64) -> bool => first()
         checked.report,
     );
 }
+
+/// FN-17d.3–4, GEN-2d.1: a bare reference needs a template binding,
+/// including when the reference appears inside a generic value default.
+#[test]
+fn bare_callbacks_report_unresolved_generics_at_the_reference() {
+    for (generic, parameter, body) in [("const x: i64 = three()", "x", "x"), ("T", "T", "3")] {
+        let prelude = format!(
+            "module m\nconst fn three() -> i64 => 3\n\
+             const fn called<{generic}>() -> i64 => {body}\n\
+             const fn apply(f: const fn() -> i64) -> i64 => f()\n"
+        );
+        for (declaration, column) in [
+            ("const fn rejected() -> i64 => apply(called)", 37),
+            (
+                "const fn outer<const y: i64 = apply(called)>() -> i64 => y",
+                37,
+            ),
+        ] {
+            let source = format!("{prelude}{declaration}\n");
+            let checked = check(&[("m.hgl", &source)]);
+            assert_eq!(
+                checked.summary(),
+                [format!("m.hgl:5:{column} type/generic.unresolved FN-17")],
+                "{}",
+                checked.report,
+            );
+            assert!(
+                checked
+                    .report
+                    .contains(&format!("generic `{parameter}` unresolved")),
+                "{}",
+                checked.report,
+            );
+        }
+    }
+}

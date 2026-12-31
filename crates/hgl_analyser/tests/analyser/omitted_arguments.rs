@@ -140,6 +140,24 @@ fn a_default_is_taken_where_nothing_binds() {
     );
 }
 
+/// GEN-2d, GEN-3c, GEN-7: either operand can supply a constant. Check
+/// the result argument after a default and after a second equality (#5105).
+#[test]
+fn a_value_equality_copies_the_constant_in_either_direction() {
+    assert_locals(
+        "const fn linked<const N: i64, const M: i64 = 3>() -> Size<N>
+             requires N == M => Size<N>(v: 1)
+         const fn chained<const N: i64 = 2, const K: i64, const M: i64 = N>() -> Size<M>
+             requires K == N && K == 3 => Size<M>(v: 1)
+         const fn f() -> i64 {
+             let a = linked()
+             let b = chained()
+             return 1
+         }",
+        &["a: Size<3>", "b: Size<3>"],
+    );
+}
+
 /// GEN-2d, conditions 3 to 5: a default that names a parameter is of what
 /// that one takes, and the `requires` binds from the defaults last (#1119).
 /// The order of the parameters decides nothing.
