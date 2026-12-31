@@ -11,7 +11,7 @@ An interface input ends with its type followed by `)`. A trailing comma here is 
 | `export request approve{timeout: duration = approval_limit()}(cost: i64) -> response<i64, i64>` | `approve(cost)`: a `response`, its `.request` and its `.outcome`, a `result` | `approve.requests`; reply under both IDs. The default is `1s`. A computed zero or negative default fails at declaration | [SVC-6][svc], [SVC-7][svc] |
 | `export request place{timeout: duration = 1s}(order: atomic<Order>) -> response<atomic<Order>, i64>` | `place(order)`: a struct is sent whole, as an `atomic` | `place.requests`; a dictionary of results | [SVC-42][svc], [TYPE-9][types] |
 | `export publish audit(event: Event)` | `audit(event)`, which gives nothing | `audit.event`, a dictionary by client; nothing | [SVC-9][svc] |
-| `channel wire(command: str) -> i64` | `wire("go")`, only in an adaptor’s body itself, at most once per adaptor graph. An ordinary `if` or `switch` counts only the chosen branch. A temporal one counts every branch. | what was sent; the arrivals | [SVC-13][svc], [SVC-40][svc] |
+| `channel wire(command: str) -> i64` | `wire("go")`, only in an adaptor’s body itself, at most once per adaptor graph. An ordinary `if` or `switch` counts only the chosen branch. A temporal one counts every branch. A loop counts calls per pass, including none for zero passes. | what was sent; the arrivals | [SVC-13][svc], [SVC-40][svc] |
 
 | Write | Get | Rule |
 | --- | --- | --- |

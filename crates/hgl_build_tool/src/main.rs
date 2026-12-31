@@ -17,6 +17,7 @@ mod file_length;
 mod launch;
 mod list_checks;
 mod packed;
+mod pr_steps;
 mod records;
 mod release;
 #[cfg(unix)]
@@ -52,6 +53,8 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Mode {
+    /// Generate the pull-request pack producer and its checks in both recipes.
+    GeneratePrSteps,
     /// Run the workspace harnesses listed by Cargo on standard input, then doctests.
     #[cfg(unix)]
     TestWorkspace {
@@ -62,12 +65,18 @@ enum Mode {
     #[cfg(unix)]
     PackTests {
         archive: PathBuf,
+        /// Select the programs used by the pull-request checks.
+        #[arg(long)]
+        pull_request: bool,
         #[arg(last = true)]
         cargo_options: Vec<OsString>,
     },
     /// Relocate an unpacked test archive and run a command from it.
     #[cfg(unix)]
     Packed {
+        /// Accept a reduced archive for a pull-request check.
+        #[arg(long)]
+        pull_request: bool,
         #[command(subcommand)]
         command: test_pack::PackCommand,
     },
@@ -77,6 +86,15 @@ enum Mode {
     PackedCompile {
         #[arg(last = true, required = true)]
         command: Vec<OsString>,
+    },
+    /// Compare a packed gate with the preceding group’s saved step logs.
+    #[cfg(unix)]
+    ComparePackedObjects {
+        previous: PathBuf,
+        current: PathBuf,
+        /// Include keys requested by the other gate in the preceding group.
+        #[arg(long)]
+        other_gate: Option<PathBuf>,
     },
     /// Run a selection of SDK and Core checks in a relocated pack.
     PackedSdk { suite: packed::Suite },
@@ -223,17 +241,30 @@ fn check_status(passed: bool) -> u8 {
 
 fn run(mode: Mode) -> Result<u8> {
     match mode {
+        Mode::GeneratePrSteps => pr_steps::write()?,
         #[cfg(unix)]
         Mode::TestWorkspace { cargo_options } => return test_pack::cargo_workspace(&cargo_options),
         #[cfg(unix)]
         Mode::PackTests {
             archive,
+            pull_request,
             cargo_options,
-        } => test_pack::create(&archive, &cargo_options)?,
+        } => test_pack::create(&archive, &cargo_options, pull_request)?,
         #[cfg(unix)]
-        Mode::Packed { command } => return test_pack::run(command),
+        Mode::Packed {
+            command,
+            pull_request,
+        } => return test_pack::run(command, pull_request),
         #[cfg(unix)]
         Mode::PackedCompile { command } => return packed::objects::compile(&command),
+        #[cfg(unix)]
+        Mode::ComparePackedObjects {
+            previous,
+            current,
+            other_gate,
+        } => {
+            packed::objects::compare_logs(&previous, &current, other_gate.as_deref())?;
+        }
         Mode::PackedSdk { suite } => return packed::sdk(suite, &std::env::current_dir()?, None),
         Mode::CheckCore {
             hgl,

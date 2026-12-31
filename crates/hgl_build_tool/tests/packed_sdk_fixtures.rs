@@ -39,7 +39,7 @@ fn unpacked(root: &Path, changed: &[&str], present: &[&str], harness: &str) {
     script(&debug.join("tests/hgl_cli-test-hgraph"), harness);
     fs::write(
         debug.join("programs.json"),
-        r#"{"programs":[{"crate_dir":"crates/hgl_cli","kind":"test","label":"tests/hgraph.rs","path":"target/debug/tests/hgl_cli-test-hgraph"}]}"#,
+        r#"{"kind":"full","programs":[{"crate_dir":"crates/hgl_cli","kind":"test","label":"tests/hgraph.rs","path":"target/debug/tests/hgl_cli-test-hgraph"}]}"#,
     )
     .unwrap();
     fs::write(
