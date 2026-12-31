@@ -98,7 +98,7 @@ fn ratio(prices: list<i64, 2>) -> i64 {
     when all_valid(prices) { return prices[1] // prices[0] }
 }
 
-fn quote_failed(bid: i64, ask: i64) -> str {
+fn quote_failed(bid: i64, ask: i64) -> str? {
     let seen = capture(ratio, [bid, ask])
     return seen.error.code
 }

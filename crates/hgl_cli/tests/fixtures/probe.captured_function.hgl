@@ -15,7 +15,7 @@ fn guarded(step: fn(i64) -> i64, value: i64) -> i64? {
     return seen.value
 }
 
-fn failed(step: fn(i64) -> i64, value: i64) -> str {
+fn failed(step: fn(i64) -> i64, value: i64) -> str? {
     let seen = capture(step, value)
     return seen.error.code
 }
@@ -28,9 +28,9 @@ test node_value { assert eval a_node([5, 0, 2]) == [2, _, 5] }
 test graph_value { assert eval a_graph([5, 0, 2]) == [3, _, 6] }
 test operator_value { assert eval an_operator([5, 0, 2]) == [2, _, 5] }
 
-fn node_code(value: i64) -> str => failed(node, value)
-fn graph_code(value: i64) -> str => failed(composed, value)
-fn operator_code(value: i64) -> str => failed(pick, value)
+fn node_code(value: i64) -> str? => failed(node, value)
+fn graph_code(value: i64) -> str? => failed(composed, value)
+fn operator_code(value: i64) -> str? => failed(pick, value)
 
 test node_error { assert eval node_code([5, 0, 2]) == [_, "numeric.division_by_zero", _] }
 test graph_error { assert eval graph_code([5, 0, 2]) == [_, "numeric.division_by_zero", _] }
@@ -142,7 +142,7 @@ test replayed_capture_operands {
 # FN-14, FN-17: an anonymous function, and what it captures of the graph it
 # is written in: a connection, a configuration, or both.
 fn anonymous(value: i64) -> i64? => guarded(fn(x) => node(x) + 1, value)
-fn anonymous_code(value: i64) -> str => failed(fn(x) => node(x) + 1, value)
+fn anonymous_code(value: i64) -> str? => failed(fn(x) => node(x) + 1, value)
 fn anonymous_value(value: i64) -> i64? => lifted(fn(x) => 10 // x, value)
 fn over(top: i64, value: i64) -> i64? => guarded(fn(x) => top // x, value)
 fn over_constant(value: i64, const top: i64) -> i64? => lifted(fn(x) => top // x, value)
@@ -166,9 +166,9 @@ test in_a_branch { assert eval branch([true, _, _, false], [20, _, _, _], [5, 0,
 
 # ERR-14: an absent captured `i64?` fails as it does given to a named function.
 const fn divided(x: i64, top: i64?) -> i64 => top // x
-fn lifted_code(step: const fn(i64) -> i64, value: i64) -> str => capture(step, value).error.code
-fn absent_named(value: i64, top: i64?) -> str => capture(divided, value, top).error.code
-fn absent_captured(value: i64, top: i64?) -> str => lifted_code(fn(x) => top // x, value)
+fn lifted_code(step: const fn(i64) -> i64, value: i64) -> str? => capture(step, value).error.code
+fn absent_named(value: i64, top: i64?) -> str? => capture(divided, value, top).error.code
+fn absent_captured(value: i64, top: i64?) -> str? => lifted_code(fn(x) => top // x, value)
 
 test absent_given { assert eval absent_named([5, _, 0], [_, 10, _]) == ["value.null", _, "numeric.division_by_zero"] }
 test absent_capture { assert eval absent_captured([5, _, 0], [_, 10, _]) == ["value.null", _, "numeric.division_by_zero"] }
@@ -190,9 +190,9 @@ fn checked(ref target: i64, permit: i64)
     when modified(target) && valid([]) { }
 }
 
-fn watched(step: fn(i64), value: i64) -> str => capture(step, value).error.code
+fn watched(step: fn(i64), value: i64) -> str? => capture(step, value).error.code
 
-fn gate(sel: i64, a: i64, permit: i64) -> str {
+fn gate(sel: i64, a: i64, permit: i64) -> str? {
     let target = designate(sel, a)
     return watched(fn(p) => checked(target, p), permit)
 }

@@ -36,11 +36,12 @@ fn a_nullable_taken_whole_outranks_a_read_beside_a_result() {
     assert_eq!(selected(&checked, "calls"), ["noted(i64, i64?)"; 2]);
 }
 
-/// GEN-5k, FN-6: the same in composition, over two connections.
+/// GEN-5d, FN-6: in composition a candidate that would read a connection is
+/// no candidate, whether the call gives a result beside it or not.
 #[test]
 fn a_nullable_connection_is_taken_whole_beside_a_result() {
     let checked = module(&format!(
-        "{GENERIC}fn calls(id: result<i64, error>, limit: i64?) -> str => noted(id, limit)\n"
+        "{GENERIC}fn calls(id: i64, limit: i64?) -> str => noted(id, limit)\n"
     ));
     assert!(checked.findings.is_empty(), "{}", checked.report);
     assert_eq!(selected(&checked, "calls"), ["lifted noted(i64, T)"]);

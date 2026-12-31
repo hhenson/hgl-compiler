@@ -298,7 +298,7 @@ fn widened_ordinary(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
     assert!(messages.next().is_none(), "{errors}");
 }
 
-/// ERR-7, ERR-12: a graph reads the first nullable port inside the
+/// ERR-7, ERR-15: a graph takes the first result as its `T?` inside the
 /// boundary. The reader runs once, in the child before the call (#1656).
 #[test]
 fn a_captured_reader_precedes_the_child_call() {
@@ -307,8 +307,8 @@ fn a_captured_reader_precedes_the_child_call() {
         &directory,
         "m.hgl",
         "module m
-fn twice(n: i64, k: i64) -> i64 => n + k
-fn bounded(k: i64, n: i64?) -> i64 => capture(twice, n, k).value
+fn twice(n: i64?, k: i64) -> i64 => k
+fn bounded(k: i64, n: result<i64, error>) -> i64 => capture(twice, n, k).value
 ",
     );
     let out = directory.join("out");
@@ -437,19 +437,14 @@ fn a_refused_capture_does_not_hide_struct_widening() {
     );
 }
 
-/// ERR-12: a refused operand does not suppress a separate reader's schema.
+/// ERR-7, ERR-12: a refused capture of a nullable is reported, and its place
+/// takes the connection as it is, with no reader of its own.
 #[test]
-fn a_nullable_reader_keeps_its_refused_input() {
-    check_input(
-        "21:33",
-        &[
-            "a `capture` of a call of this",
-            "a temporal value of `list<i64>?`",
-        ],
-    );
+fn a_nullable_capture_reports_its_refusal_alone() {
+    check_input("21:34", &["a `capture` of a call of this"]);
 }
 
-/// ERR-15: both result projections report the form after the schema.
+/// ERR-15: each result taken as a nullable reports the form after the schema.
 #[test]
 fn unsupported_projections_identify_the_result_read() {
     check_input(
@@ -460,10 +455,10 @@ fn unsupported_projections_identify_the_result_read() {
         ],
     );
     check_input(
-        "31:38",
+        "31:39",
         &[
-            "a temporal value of `list<set<set<i64>>>`",
-            "a call's result connection taken as its T",
+            "a temporal value of `list<set<set<i64>>>?`",
+            "a result connection taken as its `T?`",
         ],
     );
 }

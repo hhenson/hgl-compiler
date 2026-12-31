@@ -172,16 +172,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "TEN-10: Core does not declare `end_of_month` yet (hgl_core#744)",
     ),
     (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.result_connections",
-        "ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
-    ),
-    (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.result_whole_payload",
-        "ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_whole_read",
         "TIME-7, GEN-7q: an input returned to a result of its type passes on its delta (#2417)",
@@ -210,16 +200,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_requires_in_pass",
         "GEN-7c, GEN-7j: what a callee requires of a loop's name (#2787)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_nullable_fits",
-        "GEN-5c, GEN-5d: a `T?` argument read for an operator's candidate (hgl_spec#564)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_nullable_output",
-        "GEN-5c, ERR-15: a candidate that gives the value of a nullable or `result` output (hgl_spec#564)",
     ),
     (
         "hgl_spec/spec/language/temporal-model.md",

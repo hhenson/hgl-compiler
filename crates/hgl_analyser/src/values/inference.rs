@@ -2652,6 +2652,7 @@ impl<'a> Typer<'a> {
         let actual = without_later_parts(actual, unsettled, (node, pattern), generics);
         let field_pattern = self.payload_pattern(takes == Takes::Fields, value, pattern);
         let pattern = field_pattern.as_ref().unwrap_or(pattern);
+        let pattern = self.success_pattern(pattern, value, &actual);
         let actual = self.inference_input(
             pattern,
             &actual,

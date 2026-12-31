@@ -25,7 +25,7 @@ pub(crate) use lifting::lifted;
 pub use lifting::{Admits, Lifted, binary_symbol};
 pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
 pub use reads::property;
-pub use reads::{Read, ReadKind, null_test, watches_failure};
+pub use reads::{Read, ReadKind, null_test};
 
 pub use anonymous::{anonymous_arguments, anonymous_signature};
 pub(crate) use calls::default_operand;

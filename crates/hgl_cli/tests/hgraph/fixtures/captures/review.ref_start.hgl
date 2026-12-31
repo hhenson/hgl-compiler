@@ -177,7 +177,7 @@ fn designates_at_start(ref x: i64, y: i64, z: i64) -> ref i64 {
 fn designated_ordinary_handler(s: i64, y: i64, z: i64) -> i64 =>
     follow_i64(designates_at_start(never_publishes(s), y, z))
 
-fn watched_permit(ref x: i64, r: i64, permit: i64) -> bool
+fn watched_permit(ref x: i64, r: i64?, permit: i64) -> bool
     expect permit == 1 raises "review.closed"
 {
     when modified(x) && valid([]) { return true }
@@ -186,14 +186,14 @@ fn watched_permit(ref x: i64, r: i64, permit: i64) -> bool
 fn watched_ordinary(s: i64, permit: i64, r: i64?) -> bool =>
     watched_permit(never_publishes(s), r, permit)
 
-fn watched_present(ref x: i64, r: i64) -> bool {
+fn watched_present(ref x: i64, r: i64?) -> bool {
     when valid([]) { return valid(x) }
 }
 
 fn watched_present_ordinary(s: i64, r: i64?) -> bool =>
     watched_present(never_publishes(s), r)
 
-fn watched_alarm(ref x: i64, r: i64, const delay: duration) -> i64 {
+fn watched_alarm(ref x: i64, r: i64?, const delay: duration) -> i64 {
     inject alarm
     start { schedule(alarm, delay) }
     when scheduled() && modified([]) && valid([]) { return 200 }

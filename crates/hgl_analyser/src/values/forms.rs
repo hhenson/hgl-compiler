@@ -13,9 +13,13 @@
 //! Each is recorded as an expression of its own, [`ExprKind::Raised`],
 //! [`ExprKind::OrNull`] or [`ExprKind::NullRead`], with where a failure
 //! is raised ([`Raise`]), so that a target reads what the place takes and
-//! decides none of it. In composition, where the value is a connection,
-//! which node raises is settled once the categories are
-//! (`lifting::record`).
+//! decides none of it.
+//!
+//! In composition a connection is not read by its place (ERR-15). It is
+//! taken as the table of that rule has it ([`Typer::connection_taken`]):
+//! as it is, as a `T?`, or made a success, none of which can fail. Any
+//! other place rejects it. One whose category only settles with the graph
+//! is checked then (`lifting::connection_reads`).
 
 use hgl_diagnostics::{Category, Location};
 
@@ -65,6 +69,8 @@ pub(super) enum Taken {
     Nullable,
     /// A `T?`'s T: its value, a null failing the read.
     Read,
+    /// A connection of T made the success that `ok` of it gives.
+    Success,
 }
 
 impl<'a> Typer<'a> {
@@ -115,7 +121,95 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// `value` in the form `taken` says its place takes ([`Typer::taken`]).
+    /// What a place that expects `expected` takes of `value`: of an
+    /// ordinary value the form [`Typer::taken`] gives, and of a connection
+    /// in composition the one [`Typer::connection_taken`] gives.
+    pub(super) fn taken_of(&self, expected: &Type, value: &Expr) -> Option<Taken> {
+        self.taken_as(expected, &value.ty, self.composes(value))
+    }
+
+    /// [`Typer::taken_of`] for a type alone, of a `connection` or of an
+    /// ordinary value.
+    pub(super) fn taken_as(&self, expected: &Type, ty: &Type, connection: bool) -> Option<Taken> {
+        if connection {
+            self.connection_taken(expected, ty)
+        } else {
+            self.taken(expected, ty)
+        }
+    }
+
+    /// ERR-15's table of a connection of a T, a `T?`, a `result<T, error>`
+    /// or a `result<T?, error>`, T not nullable. Either result is taken as
+    /// a `T?`: "A success's value, a null included; null for a failure". A
+    /// T is made a success where a `result<T, error>` is expected, and a
+    /// `T?` where a `result<T?, error>` is: "A connection of T given where
+    /// `result<T?, error>` is expected is not widened first and then made a
+    /// success". `None` where the place takes the connection itself, or
+    /// where it rejects it.
+    fn connection_taken(&self, expected: &Type, ty: &Type) -> Option<Taken> {
+        // TYPE-14: a `?` that marks omission is no part of what is published.
+        let given = super::held::omission_removed(self.env.program, ty);
+        if self.admits(expected, given) || !whole(given) {
+            return None;
+        }
+        match (expected, given) {
+            (Type::Nullable(inner), Type::Result { value, error }) if **error == Type::Error => {
+                let success: &Type = match value.as_ref() {
+                    Type::Nullable(payload) => payload,
+                    value => value,
+                };
+                self.admits(inner, success).then_some(Taken::Nullable)
+            }
+            (Type::Result { value, error }, given)
+                if **error == Type::Error
+                    && !matches!(given, Type::Result { .. })
+                    && self.admits(value, given)
+                    && !self.widened_payload(value, given) =>
+            {
+                Some(Taken::Success)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `payload`, the type of a success, takes a `given` only by
+    /// widening it: to a `T?`, to `any` or to a struct it inherits from.
+    fn widened_payload(&self, payload: &Type, given: &Type) -> bool {
+        match (payload, given) {
+            (Type::Nullable(payload), Type::Nullable(given)) => {
+                self.widened_payload(payload, given)
+            }
+            (Type::Nullable(_), _) => true,
+            (Type::Scalar(Scalar::Any), given) => *given != Type::Scalar(Scalar::Any),
+            _ => self.widens(given, payload),
+        }
+    }
+
+    /// The part of a parameter's `pattern` that `value`, of type `actual`,
+    /// says the generics of: of a `result<T, error>` its T, where `value` is
+    /// a connection that the place makes a success (GEN-5d, ERR-15).
+    pub(super) fn success_pattern<'p>(
+        &self,
+        pattern: &'p Type,
+        value: &Expr,
+        actual: &Type,
+    ) -> &'p Type {
+        match pattern {
+            Type::Result {
+                value: success,
+                error,
+            } if **error == Type::Error
+                && whole(actual)
+                && !matches!(actual.omission_removed(), Type::Result { .. })
+                && self.composes(value) =>
+            {
+                success
+            }
+            _ => pattern,
+        }
+    }
+
+    /// `value` in the form `taken` says its place takes ([`Typer::taken_of`]).
     /// A result raised where its error may not be is reported
     /// (`result.propagation_type`), and is taken all the same, so that
     /// nothing more is reported of it (ERR-9).
@@ -188,6 +282,22 @@ impl<'a> Typer<'a> {
                 };
                 (kind, *payload)
             }
+            (Taken::Success, ty) => {
+                let success = super::held::omission_removed(self.env.program, &ty).clone();
+                return Expr {
+                    kind: ExprKind::Tagged {
+                        success: true,
+                        payload: Box::new(value),
+                    },
+                    ty: Type::Result {
+                        value: Box::new(success),
+                        error: Box::new(Type::Error),
+                    },
+                    at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                };
+            }
             _ => return value,
         };
         if let Some(reports) = self.results.reports() {
@@ -196,7 +306,7 @@ impl<'a> Typer<'a> {
                 Taken::Value => Read::ResultValue,
                 Taken::Nullable => Read::ResultNullable,
                 Taken::Read => Read::NullableValue,
-                Taken::ValueRead => unreachable!("handled as two reads above"),
+                Taken::ValueRead | Taken::Success => unreachable!("handled above"),
             };
             reports.push(super::read_results::Event::Read(at, read));
         }
@@ -261,8 +371,9 @@ impl<'a> Typer<'a> {
     /// T is not nullable, it expects the `T?`: `checked(value) == null`
     /// tests for a failure. Where T is nullable that place expects T, and
     /// takes the T form: the comparison is of a success's value, and a
-    /// failure is raised"). A checked temporal read offers the same
-    /// forms (ERR-14).
+    /// failure is raised"). A connection of either result takes the
+    /// nullable there. A checked temporal read offers the same forms
+    /// (ERR-14).
     pub(super) fn compared_with_null(
         &mut self,
         value: Expr,
@@ -291,7 +402,9 @@ impl<'a> Typer<'a> {
                 value: success,
                 error,
             } if whole(&value.ty) && !open(success) => {
-                if matches!(**success, Type::Nullable(_)) || **error != Type::Error {
+                if **error != Type::Error
+                    || matches!(**success, Type::Nullable(_)) && !self.composes(&value)
+                {
                     self.take_with(value, Taken::Value, context)
                 } else {
                     self.take_with(value, Taken::Nullable, context)

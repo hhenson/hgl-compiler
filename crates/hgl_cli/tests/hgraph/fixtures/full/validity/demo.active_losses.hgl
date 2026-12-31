@@ -68,7 +68,7 @@ test list_empty {
     assert eval on_list(active: [[], []]) == ["valid", "alarm"]
 }
 
-fn see(xs: list<i64>, spare: i64) -> bool {
+fn see(xs: list<i64>, spare: i64?) -> bool {
     when valid([]) {
         passivate(spare)
         return valid(xs)
@@ -138,7 +138,7 @@ test no_change_after_a_pause_leaves_the_alarm {
 }
 
 # ERR-8: a new part samples the permit even if the old one passivated it.
-fn guarded(xs: list<i64>, permit: i64, spare: i64) -> bool
+fn guarded(xs: list<i64>, permit: i64, spare: i64?) -> bool
     expect permit == 1 raises "review.closed"
 {
     when valid([]) {

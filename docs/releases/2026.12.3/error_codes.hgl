@@ -9,7 +9,7 @@ const fn lots(quantity: i64) -> result<i64, error> {
     return ok(quantity // 100)
 }
 
-fn accepted(quantity: i64) -> i64 => lots(quantity)
+fn accepted(quantity: i64) -> i64 { when { return lots(quantity) } }
 
 test a_declared_code_is_raised_and_tested {
     assert eval accepted(quantity: [200, 300]) == [2, 3]

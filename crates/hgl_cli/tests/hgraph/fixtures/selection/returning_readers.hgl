@@ -1,14 +1,14 @@
 module returning_readers
 
-# ERR-12, END-4 (#3733): watch must see the loss of the original input.
-fn feed(flag: bool) -> i64? {
+# ERR-15, END-4 (#3733): watch must see the loss of the original input.
+fn feed(flag: bool) -> result<i64, error> {
     inject out
     when {
-        if flag { return 7 }
+        if flag { return ok(7) }
         else { invalidate(out) }
     }
 }
-fn watch(x: i64, pulse: bool) -> bool {
+fn watch(x: i64?, pulse: bool) -> bool {
     when valid(pulse) { return valid(x) }
 }
 

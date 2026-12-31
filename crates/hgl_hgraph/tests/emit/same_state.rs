@@ -73,20 +73,20 @@ fn both() -> i64 => beat(3) + beat("a")
     );
 }
 
-/// ERR-12: a candidate's reader variant, for an argument whose payload it
-/// reads, holds a state beside the candidate's own.
+/// ERR-15: a candidate's reader variant, for a result it is given as its
+/// `T?`, holds a state beside the candidate's own.
 #[test]
 fn reader_variants_of_candidates_register_their_own_state() {
     distinct(
         r#"module demo.same_state
 operator counted<T>(v: T) -> i64
-impl fn counted(v: i64) -> i64 { state n: i64 = 0
+impl fn counted(v: i64?) -> i64 { state n: i64 = 0
     when { n += 1
         return n } }
-impl fn counted(v: str) -> i64 { state n: i64 = 0
+impl fn counted(v: str?) -> i64 { state n: i64 = 0
     when { n += 10
         return n } }
-fn both(x: i64?, y: str?) -> i64 => counted(x) + counted(y)
+fn both(x: result<i64, error>, y: result<str, error>) -> i64 => counted(x) + counted(y)
 "#,
         4,
     );

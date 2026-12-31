@@ -2746,6 +2746,5 @@ analyser: partial
 
 hgraph: partial
 
-- Writes `ok_value` of a `result<i64?, error>`, `err_value` of a result whose error is an enum, and `not_null` of a plain T and of a `result<T, error>` where a T is expected.
+- Writes `ok_value` of a `result<i64?, error>`, `err_value` of a result whose error is an enum, and `not_null` of a plain T, of a `result<T, error>` and of a `result<i64?, error>` where a T is expected.
 - Writes `not_null` of an `atomic<T?>` for a composite T, and of a result with no T expected, whose result is the `result`.
-- Left: `not_null` of a `result<i64?, error>` where an `i64` is expected (#2157).

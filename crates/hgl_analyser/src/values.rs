@@ -512,8 +512,8 @@ pub(crate) fn check(
         }
         let mut other = read.read_other_bodies(&tree);
         read.read_defaults(&mut declarations);
-        declarations.lift_bodies(program, module);
-        other.lift(program);
+        declarations.lift_bodies(program, module, diagnostics);
+        other.lift(program, diagnostics);
         declarations.lift_conditions_and_defaults(program);
         if let Some(positions) = published {
             for &position in positions {
@@ -1091,7 +1091,7 @@ impl ModuleRead<'_> {
 }
 
 impl DeclarationBodies {
-    fn lift_bodies(&mut self, program: &Program, module: &Module) {
+    fn lift_bodies(&mut self, program: &Program, module: &Module, diagnostics: &mut Diagnostics) {
         // What each expression is and which calls are lifted (FN-3,
         // FN-6), written on what was read for the stages after this
         // one. Only a graph's body composes.
@@ -1099,6 +1099,9 @@ impl DeclarationBodies {
             if let Some(body) = body {
                 let graph = module.phases.get(position) == Some(&Some(Phase::Graph));
                 lifting::record(program, body, graph);
+                if graph {
+                    lifting::connection_reads(program, body, diagnostics);
+                }
             }
         }
     }
@@ -1128,7 +1131,7 @@ impl DeclarationBodies {
 }
 
 impl OtherBodies {
-    fn lift(&mut self, program: &Program) {
+    fn lift(&mut self, program: &Program, diagnostics: &mut Diagnostics) {
         for body in self
             .test_bodies
             .iter_mut()
@@ -1137,6 +1140,8 @@ impl OtherBodies {
             .flatten()
         {
             lifting::record(program, body, false);
+            // FN-17: a callback given here can compose a graph of its own.
+            lifting::connection_reads(program, body, diagnostics);
         }
         if let Some(run) = &mut self.run_body {
             lifting::record_run(program, run);

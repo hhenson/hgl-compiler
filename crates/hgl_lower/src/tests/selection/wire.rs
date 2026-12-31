@@ -273,25 +273,23 @@ const LIFTING: &str = r#"module m
 const fn scaled(a: i64, b: i64 = 2, c: i64 = 3) -> i64 => a * b + c
 fn lifted(n: i64, k: i64) -> i64 => scaled(b: k, a: n + 1)
 fn nested(n: i64, k: i64) -> i64 => capture(scaled, n + 1, k).value
-fn twice(n: i64, k: i64) -> i64 => n + k
-fn bounded(k: i64, n: i64?) -> i64 => capture(twice, n, k).value
+fn twice(n: i64?, k: i64) -> i64 => k
+fn bounded(k: i64, n: result<i64, error>) -> i64 => capture(twice, n, k).value
 fn configured(n: i64, const k: i64) -> i64 {
     let remainder = 10 % k
     return n + remainder
 }
 fn guarded(n: i64, const k: i64) -> i64 => capture(configured, n, k).value
-fn direct(n: i64?) -> i64 => n
-fn consumer(n: i64) -> i64 { when { return n } }
-fn consume(n: i64?) -> i64 => consumer(n)
-fn tagged(const tag: f64, x: i64?) -> i64? => x
-fn wrap<const k: f64>(x: i64?) -> i64 => consumer(tagged(k, x))
-fn finite(x: i64?) -> i64 => wrap<1.0>(x)
-fn nan(x: i64?) -> i64 => wrap<0.0 / 0.0>(x)
-fn require(n: i64?) -> i64 => scaled(n)
+fn direct(n: result<i64, error>) -> i64? => n
+fn made(n: i64) -> result<i64, error> => n
+fn consumer(n: i64?) -> i64 { when { return n } }
+fn consume(n: result<i64, error>) -> i64 => consumer(n)
+const fn or_zero(a: i64?) -> i64 => if a == null { 0 } else { a }
+fn require(n: result<i64, error>) -> i64 => or_zero(n)
 const fn attempt(n: i64) -> result<i64, error> => ok(n)
-fn produce(n: i64) -> i64 => attempt(n)
+fn produce(n: i64) -> i64? => attempt(n)
 fn node(n: i64) -> result<i64, error> { when { return attempt(n) } }
-fn publish(n: i64) -> i64 => node(n)
+fn publish(n: i64) -> i64? => node(n)
 fn member(e: error) -> str => e.context.phase
 "#;
 
@@ -363,7 +361,6 @@ fn named(xs: atomic<list<i64>?>) -> list<i64> => slice(xs, 1)
             read.kind,
             wire::ReadKind::NullRead(hgl_analyser::hir::Raise::Reader)
         );
-        assert_eq!(wire::watches_failure(reads), Some(reads.as_slice()));
     }
 }
 
@@ -610,41 +607,33 @@ fn a_node_callback_reads_the_promised_result_after_tagging() {
     let source = "module m
 operator parse_entry<T>(x: T) -> result<i64, error>
 impl fn parse_entry(x: i64) -> i64 { when { return -x } }
-fn required_value(x: i64, decode: fn(i64) -> result<i64, error>) -> i64 => decode(x)
 fn optional_value(x: i64, decode: fn(i64) -> result<i64, error>) -> i64? => decode(x)
-fn plain(x: i64) -> i64 => required_value(x, parse_entry)
 fn nullable(x: i64) -> i64? => optional_value(x, parse_entry)";
     let program = program(&[("m.hgl", source)]);
-    for name in ["plain", "nullable"] {
-        let at = At::new(&program, name, 0);
-        let instance = crate::tests::returned_instance(&program, &at.instances, at.body);
-        let site = crate::selection::Site {
-            locals: &instance.body.locals,
-            statements: &instance.body.statements,
-            result: instance.signature.result.as_ref(),
-            ..at.site(false, true)
-        };
-        let run = crate::tests::value(&site, returned(&instance.body)).unwrap();
-        let reads: Vec<_> = run
-            .steps
-            .iter()
-            .filter_map(|step| match step {
-                Step::Wire(Wire {
-                    what: Wired::Read { reads, .. },
-                    ..
-                }) => Some(reads[0].kind),
-                _ => None,
-            })
-            .collect();
-        let [ReadKind::Tagged, read] = reads.as_slice() else {
-            panic!("{name}: expected a success tag followed by a read, got {reads:?}")
-        };
-        if name == "plain" {
-            assert!(matches!(read, ReadKind::Raised(_)));
-        } else {
-            assert_eq!(*read, ReadKind::OrNull);
-        }
-    }
+    let at = At::new(&program, "nullable", 0);
+    let instance = crate::tests::returned_instance(&program, &at.instances, at.body);
+    let site = crate::selection::Site {
+        locals: &instance.body.locals,
+        statements: &instance.body.statements,
+        result: instance.signature.result.as_ref(),
+        ..at.site(false, true)
+    };
+    let run = crate::tests::value(&site, returned(&instance.body)).unwrap();
+    let reads: Vec<_> = run
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Wire(Wire {
+                what: Wired::Read { reads, .. },
+                ..
+            }) => Some(reads[0].kind),
+            _ => None,
+        })
+        .collect();
+    let [ReadKind::Tagged, read] = reads.as_slice() else {
+        panic!("expected a success tag followed by a read, got {reads:?}")
+    };
+    assert_eq!(*read, ReadKind::OrNull);
 }
 
 /// ERR-12, ERR-15: a read belongs to the producer, its consumer or a
@@ -666,7 +655,13 @@ fn contextual_reads_are_placed_once() {
             Wired::Lifted { lifted } if name == "require" => &lifted.call,
             _ => panic!("consumer"),
         };
-        assert!(wire::watches_failure(&call.inputs[0].reads).is_some());
+        assert!(matches!(
+            call.inputs[0].reads.as_slice(),
+            [wire::Read {
+                kind: ReadKind::OrNull,
+                ..
+            }]
+        ));
         assert!(call.publishes.is_empty());
     }
     for name in ["produce", "publish"] {
@@ -682,7 +677,7 @@ fn contextual_reads_are_placed_once() {
         assert!(matches!(
             call.publishes.as_slice(),
             [wire::Read {
-                kind: ReadKind::Raised(_),
+                kind: ReadKind::OrNull,
                 ..
             }]
         ));
@@ -711,7 +706,7 @@ fn contextual_reads_are_placed_once() {
             })
         ]
     ));
-    for (name, count) in [("direct", 1), ("member", 3)] {
+    for (name, count) in [("direct", 1), ("made", 1), ("member", 3)] {
         let run = steps(&program, name);
         let [
             Step::Wire(Wire {
@@ -724,85 +719,8 @@ fn contextual_reads_are_placed_once() {
         };
         assert_eq!(reads.len(), count);
     }
-    specialized_contextual_reads(&program);
 }
 
-/// ERR-12, GEN-13, UNIT-13: each specialization retains the watch at
-/// the consumer, including a NaN nested in the connection's producer.
-fn specialized_contextual_reads(program: &hgl_analyser::Program) {
-    use hgl_analyser::hir::{ExprKind, Raise, Value};
-
-    let at = At::new(program, "consume", 0);
-    let [(finite_at, finite), (nan_at, nan)] =
-        [("finite", false), ("nan", true)].map(|(name, nan)| {
-            let root = returned(crate::tests::body(program, "m", name));
-            let ExprKind::Call {
-                callee, arguments, ..
-            } = &root.kind
-            else {
-                panic!("{name} calls wrap");
-            };
-            let instance = at.instances.find_call(program, callee, arguments).unwrap();
-            let value = returned(&instance.body);
-            let mut tags = Vec::new();
-            value.walk(&mut |part| {
-                if let ExprKind::Literal(Value::Float(tag)) = part.kind {
-                    tags.push(tag);
-                }
-            });
-            let [tag] = tags.as_slice() else {
-                panic!("{name}: one substituted tag");
-            };
-            if nan {
-                assert!(tag.is_nan());
-            } else {
-                assert_eq!(*tag, 1.0);
-            }
-            let site = crate::selection::Site {
-                locals: &instance.body.locals,
-                statements: &instance.body.statements,
-                result: instance.signature.result.as_ref(),
-                ..at.site(false, true)
-            };
-            let run = crate::tests::value(&site, value).unwrap();
-            assert_eq!(run.steps.len(), 2, "{name}: just tagged and consumer");
-            let [
-                Step::Wire(Wire {
-                    what: Wired::Call { call: tagged },
-                    gives: Some(Output::Value { name: temp, .. }),
-                    ..
-                }),
-                Step::Wire(Wire {
-                    what: Wired::Call { call: consumer },
-                    ..
-                }),
-            ] = run.steps.as_slice()
-            else {
-                panic!("{name}: tagged followed directly by consumer");
-            };
-            let (module, declaration) = tagged.callee.declaration().unwrap();
-            assert_eq!(
-                program.modules[module].declarations[declaration].name,
-                "tagged"
-            );
-            let variant = consumer.variant.expect("collected consumer variant");
-            let [input] = consumer.inputs.as_slice() else {
-                panic!("{name}: one consumer input");
-            };
-            assert!(matches!(input.from, Ok(Operand::Temp { name }) if name == *temp));
-            let [read] = input.reads.as_slice() else {
-                panic!("{name}: one consumer read");
-            };
-            assert_eq!(read.kind, wire::ReadKind::NullRead(Raise::Reader));
-            assert_eq!(
-                wire::watches_failure(&input.reads),
-                Some(input.reads.as_slice())
-            );
-            ((read.at, read.input_at), variant)
-        });
-    assert_eq!(finite_at, nan_at);
-    assert_ne!(finite, nan);
-}
 mod mapping;
 
 mod comprehension;

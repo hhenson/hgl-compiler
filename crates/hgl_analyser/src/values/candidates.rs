@@ -129,7 +129,7 @@ use super::inference::{
 use super::lifting::preferred_call_role;
 use super::operators::ReflectedCall;
 use super::read_results::Event;
-use super::requests::{Requested, from_place};
+use super::requests::{OutputForm, Requested, from_place};
 use super::requirement_solver::{AdmissionFrame, Testing, Unjudged};
 use super::requirements::{Condition, GuardFacts, Unvalued, holds, intersect_results};
 pub(super) use super::selection::Settled;
@@ -1068,7 +1068,8 @@ impl<'a> Typer<'a> {
         if let Some(result @ Type::Result { value, error }) = not_null(wanted.place)
             && **error == Type::Error
             && (wanted.lifted.as_ref()).is_none_or(|lifted| {
-                self.result_passes(&lifted.place, result, options.requirement_probe)
+                let form = self.output_form(false, given, options.requirement_probe);
+                self.result_passes(&lifted.place, result, form)
             })
         {
             let payload = Wanted {
@@ -1715,7 +1716,7 @@ impl<'a> Typer<'a> {
                     && given.explicit.is_none()
                     && (given.reads_child()
                         || matches!(given.ty(), Type::Result { .. })
-                            && self.taken(ty, given.ty()).is_some()))
+                            && self.taken_given(ty, given).is_some()))
                 .then_some(position)
             })
             .collect()
@@ -1737,7 +1738,7 @@ impl<'a> Typer<'a> {
         let reads_nullable = given.iter().zip(bound).any(|(given, &place)| {
             // CTRL-10: an `if` its place types can be a `T?` too.
             parameter_type(&taken.signature, &taken.type_packs, place)
-                .is_some_and(|ty| self.taken(ty, given.ty()) == Some(Taken::Read))
+                .is_some_and(|ty| self.taken_given(ty, given) == Some(Taken::Read))
         });
         let valued_anonymous_parameters = given
             .iter()
@@ -2517,8 +2518,19 @@ impl<'a> Typer<'a> {
         {
             return Ok(false);
         }
-        let result_fits =
-            self.candidate_result_admits(wanted, signature.result.as_ref(), requirement_probe);
+        let temporal = candidate.kind.role() == Some(Role::Temporal);
+        let form = match self.output_form(temporal, given, requirement_probe) {
+            // GEN-5c, condition 4: a candidate that guarantees the success of
+            // the result its operator declares is asked for that alone.
+            OutputForm::Connection { .. } => OutputForm::Connection {
+                makes_success: !matches!(
+                    not_null(public.result.as_ref()),
+                    Some(Type::Result { .. })
+                ),
+            },
+            form => form,
+        };
+        let result_fits = self.candidate_result_admits(wanted, signature.result.as_ref(), form);
         // The operator's own requirement of its result.
         let among = match (&wanted.among, &signature.result) {
             (Some(among), Some(result)) => among.contains(result),
@@ -2944,16 +2956,42 @@ impl<'a> Typer<'a> {
             || value_candidate
                 && place.parameter().is_some()
                 && self.lifted_atomic(ty, true, &given.value, Takes::Parameters)
-            || converting
-                && place.parameter().is_some()
-                // ERR-12: fixing the operand type still permits reading its payload.
-                && self.taken(ty, given.ty()).is_some_and(|form| {
-                    given.explicit.is_none() || form == Taken::Read
+            || place.parameter().is_some()
+                // ERR-12: fixing the operand type still permits reading its
+                // payload. A connection fits only as ERR-15's table has it,
+                // and one made a success is not read (GEN-5d).
+                && self.taken_given(ty, given).is_some_and(|form| {
+                    (converting || form == Taken::Success)
+                        && (given.explicit.is_none() || form == Taken::Read)
                 })
             || widening
                 && given.explicit.is_none()
                 && is_integer_literal(&given.value)
                 && accepts_float(ty)
+    }
+
+    /// What a parameter of type `ty` takes of `given`, as an ordinary value
+    /// or as a connection (ERR-12, ERR-15, GEN-5d).
+    pub(super) fn taken_given(&self, ty: &Type, given: &Given) -> Option<Taken> {
+        self.taken_as(ty, given.ty(), self.composes(&given.value))
+    }
+
+    /// How the result of a candidate's call given `given` meets the place
+    /// that asks for it (GEN-5c, conditions 2 and 3): the call gives a
+    /// connection in composition where the candidate is `temporal`, or where
+    /// a connection it is given lifts it (FN-6).
+    pub(super) fn output_form(&self, temporal: bool, given: &[Given], probe: bool) -> OutputForm {
+        if probe {
+            OutputForm::Written
+        } else if self.in_composition()
+            && (temporal || given.iter().any(|given| self.composes(&given.value)))
+        {
+            OutputForm::Connection {
+                makes_success: true,
+            }
+        } else {
+            OutputForm::Value
+        }
     }
 
     /// Candidate-only context may choose a collection reading or extent.
@@ -3027,6 +3065,7 @@ impl<'a> Typer<'a> {
     ) -> Option<Result<Vec<Given>, Failure>> {
         let program = self.env.program;
         let candidate = &program.modules[module].declarations[declaration];
+        let arguments = given;
         let functions = given
             .iter()
             .zip(bound)
@@ -3207,7 +3246,8 @@ impl<'a> Typer<'a> {
             if !self.take_back(mark, false) {
                 let partial = in_instance(signature, &map);
                 let value_candidate = candidate.kind.role() == Some(Role::Value);
-                if !self.candidate_result_admits(wanted, partial.result.as_ref(), false)
+                let form = self.output_form(!value_candidate, arguments, false);
+                if !self.candidate_result_admits(wanted, partial.result.as_ref(), form)
                     || !checking.iter().zip(bound).all(|(other, &slot)| {
                         other.by_function
                             || parameter_type(&partial, &type_packs, slot).is_none_or(|ty| {
@@ -5111,6 +5151,7 @@ fn candidate_bindings(
             let payload = (!value_candidate && typer.wires_constant(&parameter.ty, &given.value))
                 .then(|| field_value_type(&parameter.ty));
             let pattern = payload.as_ref().unwrap_or(&parameter.ty);
+            let pattern = typer.success_pattern(pattern, &given.value, input);
             infer_key_parts(program, pattern, input, generics, &fixed, &mut found);
             infer(pattern, input, generics, &mut found);
             if packs.iter().any(|&at| mentions(pattern, &[at])) {

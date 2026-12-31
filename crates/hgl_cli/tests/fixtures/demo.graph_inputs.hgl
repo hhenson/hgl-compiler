@@ -16,9 +16,9 @@ struct Quote { amount: i64 }
 native fn fetch(x: i64) -> Quote
 fn widen(x: i64) -> Quote? => capture(fetch, x).value
 
-# ERR-12. Report the failed capture and the unsupported reader schema.
+# ERR-7. Report the failed capture alone.
 native fn items(x: i64) -> list<i64>?
-fn read(x: i64) -> list<i64> => capture(items, x).value
+fn read(x: i64) -> list<i64>? => capture(items, x).value
 
 # ERR-15. Neither projection has a supported result schema.
 fn node(x: i64) -> result<list<i64>, error> { when { return ok([x]) } }
@@ -28,7 +28,7 @@ fn optional(x: i64) -> i64 {
 }
 fn other(x: i64) -> result<list<set<set<i64>>>, error> { when { return err(error(message: "bad")) } }
 fn raised(x: i64) -> i64 {
-    let items: list<set<set<i64>>> = other(x)
+    let items: list<set<set<i64>>>? = other(x)
     return x
 }
 

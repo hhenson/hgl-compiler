@@ -201,7 +201,7 @@ fn returning_loops_keep_reads_at_the_consumer() {
     assert!(calls.len() >= 6, "{graphs}");
     for call in calls {
         assert!(
-            call.contains("variant ") && call.contains("reads [NullRead(Reader)"),
+            call.contains("variant ") && call.contains("reads [OrNull"),
             "{call}"
         );
     }

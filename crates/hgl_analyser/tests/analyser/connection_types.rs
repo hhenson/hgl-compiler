@@ -1,0 +1,320 @@
+//! ERR-12, ERR-15: what a place in a graph takes of a connection. A place
+//! reads no connection: it takes one as ERR-15's table has it, or rejects.
+
+use crate::common::{NONE, as_annotated, module, selected};
+
+/// Nodes and functions the programs below call.
+const PRICES: &str = r#"module m
+
+struct Leg { price: i64 }
+
+fn quote(x: i64) -> result<i64, error> { when { return ok(x) } }
+fn find(x: i64) -> result<i64?, error> { when { return ok(x) } }
+fn maybe(x: i64) -> i64? { when { return x } }
+const fn checked(x: i64) -> result<i64, error> => ok(x)
+
+fn use_price(price: i64) -> i64 { when { return price } }
+fn unread(main: i64, other: i64) -> i64 { when modified(main) { return main } }
+const fn doubled(price: i64) -> i64 => price * 2
+fn relayed(price: i64) -> i64 => price
+fn packed(prices: ...i64{2}) -> i64 { when { return 1 } }
+fn keep(r: result<i64, error>) -> result<i64, error> => r
+fn keep_nullable(r: result<i64?, error>) -> result<i64?, error> => r
+fn shown(p: i64?) -> i64? => p
+"#;
+
+/// Checks `text` below [`PRICES`] against its `# expect-error` lines.
+#[track_caller]
+fn annotated(text: &str) {
+    as_annotated("m.hgl", &format!("{PRICES}{text}"));
+}
+
+/// ERR-12, ERR-15, FN-11: each place that expects a T rejects a connection
+/// of a `T?` or of a result, "though no failure or null would ever be
+/// published", and whether or not anything reads it. The binding that holds
+/// one is accepted, and the use rejects.
+#[test]
+fn a_place_of_a_value_rejects_a_connection_of_a_nullable_or_a_result() {
+    annotated(
+        r#"
+fn argument(x: i64) -> i64 {
+    # expect-error(type, "type.mismatch")
+    return use_price(quote(x))
+}
+fn held(x: i64) -> i64 {
+    let r = quote(x)
+    # expect-error(type, "type.mismatch")
+    return use_price(r)
+}
+fn returned(x: i64) -> i64 {
+    # expect-error(type, "type.mismatch")
+    return quote(x)
+}
+fn of_a_lifted_call(x: i64) -> i64 {
+    # expect-error(type, "type.mismatch")
+    return checked(x)
+}
+fn nullable(p: i64?) -> i64 {
+    # expect-error(type, "type.mismatch")
+    return p
+}
+fn nullable_success(x: i64) -> i64 {
+    # expect-error(type, "type.mismatch")
+    return find(x)
+}
+fn passive(main: i64, other: i64?) -> i64 {
+    # expect-error(type, "type.mismatch")
+    return unread(main, other)
+}
+fn captured(main: i64, other: i64?) -> i64 {
+    # expect-error(type, "type.mismatch")
+    let seen = capture(unread, main, other)
+    return seen.value
+}
+fn lifted(p: i64?) -> i64 {
+    # expect-error(type, "type.mismatch")
+    return doubled(p)
+}
+fn to_a_graph(p: i64?) -> i64 {
+    # expect-error(type, "type.mismatch")
+    return relayed(p)
+}
+fn in_a_pack(x: i64, p: i64?) -> i64 {
+    # expect-error(type, "type.mismatch")
+    return packed(x, p)
+}
+fn typed_local(x: i64) -> i64 {
+    # expect-error(type, "type.mismatch")
+    let price: i64 = quote(x)
+    return x
+}
+fn assigned(x: i64, p: i64?) -> i64 {
+    var price: i64 = x
+    # expect-error(type, "type.mismatch")
+    price = p
+    return price
+}
+fn field(p: i64?) -> i64 {
+    # expect-error(type, "type.mismatch")
+    let leg = Leg(price: p)
+    return 1
+}
+fn condition(b: bool?) -> i64 {
+    # expect-error(type, "type.mismatch")
+    return if b { 1 } else { 0 }
+}
+fn failing_condition(b: result<bool, error>) -> i64 {
+    # expect-error(type, "type.mismatch")
+    return if b { 1 } else { 0 }
+}
+"#,
+    );
+}
+
+/// ERR-15's table: a T or a result where a `T?` is expected, and a T or a
+/// `T?` made a success, at an argument, a binding and a return.
+#[test]
+fn a_connection_is_taken_as_the_table_has_it() {
+    annotated(
+        r#"
+fn as_nullable(x: i64) -> i64? => quote(x)
+fn from_nullable_success(x: i64) -> i64? => find(x)
+fn widened(x: i64) -> i64? => x
+fn to_nullable(x: i64) -> i64? => shown(quote(x))
+fn success(x: i64) -> result<i64, error> => x
+fn success_argument(x: i64) -> result<i64, error> => keep(x)
+fn success_binding(x: i64) -> result<i64, error> {
+    let r: result<i64, error> = x
+    return r
+}
+fn nullable_success(p: i64?) -> result<i64?, error> => p
+fn nullable_argument(p: i64?) -> result<i64?, error> => keep_nullable(p)
+fn tested(r: result<i64?, error>) -> bool => r == null
+fn explicit(p: i64?) -> result<i64?, error> => ok(p)
+
+# "A connection of T given where `result<T?, error>` is expected is not
+# widened first and then made a success."
+fn widened_first(x: i64) -> result<i64?, error> {
+    # expect-error(type, "type.mismatch")
+    return x
+}
+fn narrowed(p: i64?) -> result<i64, error> {
+    # expect-error(type, "type.mismatch")
+    return p
+}
+fn narrowed_payload(p: i64?) -> result<i64, error> {
+    # expect-error(type, "type.mismatch")
+    return ok(p)
+}
+fn other_payload(r: result<i64, error>) -> result<i64?, error> {
+    # expect-error(type, "type.mismatch")
+    return r
+}
+"#,
+    );
+}
+
+/// ERR-12: a null test proves a connection a T. ERR-15: an ordinary value,
+/// one of a handler or of the graph's building among them, is still read.
+#[test]
+fn a_proved_connection_and_an_ordinary_value_are_given_as_a_value() {
+    annotated(
+        r#"
+fn guarded(p: i64?) -> i64 => if p != null { use_price(p) } else { 0 }
+fn returned_early(p: i64?) -> i64 {
+    if p == null { return 0 }
+    return use_price(p)
+}
+fn in_a_handler(p: i64?, r: result<i64, error>) -> i64 {
+    when {
+        let price: i64 = p
+        return price + doubled(r)
+    }
+}
+fn built(const p: i64?) -> i64 {
+    let price: i64 = p
+    return use_price(price)
+}
+"#,
+    );
+}
+
+/// TIME-9, ERR-15: a child selected through a nullable is a connection of its
+/// own, and its selection reads nothing. A result has no child.
+#[test]
+fn a_child_is_selected_through_a_nullable_and_not_through_a_result() {
+    annotated(
+        r#"
+fn child(leg: Leg?) -> i64 => leg.price
+fn position(rows: list<i64, 2>?) -> i64 => rows[0]
+fn of_a_result(leg: result<Leg, error>) -> i64 {
+    # expect-error(type, "type.mismatch")
+    return leg.price
+}
+"#,
+    );
+}
+
+/// GEN-5c, GEN-5d: a connection that does not fit rules the candidate out,
+/// by an argument (A5) or by what its place asks of the result (A4), before
+/// the rest are ranked.
+#[test]
+fn an_unfit_connection_drops_the_candidate_and_not_the_call() {
+    let checked = module(
+        "operator cost<A, B>(r: A, p: B) -> i64\n\
+         impl const fn cost(r: result<i64, error>, p: i64) -> i64 => 1\n\
+         impl const fn cost(r: i64?, p: i64?) -> i64 => 2\n\
+         fn wired(r: result<i64, error>, p: i64?) -> i64 => cost(r, p)\n\
+         fn read(r: result<i64, error>, p: i64?) -> i64 { when { return cost(r, p) } }\n\
+         operator made<T>(x: i64) -> T\n\
+         impl fn made(x: i64) -> i64? { when { return x } }\n\
+         impl fn made(x: i64) -> f64 { when { return 1.0 } }\n\
+         fn asked(x: i64) -> f64 => made(x)\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "wired"),
+        ["lifted cost(i64?, i64?)"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        selected(&checked, "read"),
+        ["cost(result<i64, error>, i64)"]
+    );
+}
+
+/// GEN-5c, condition 3, and GEN-5d: with no candidate left the call rejects
+/// as the operator's, not at the argument or the place.
+#[test]
+fn a_call_with_no_fitting_candidate_rejects() {
+    annotated(
+        r#"
+operator ra<L, R, O>(lhs: L, rhs: R) -> O
+impl fn ra<L, R>(lhs: L, rhs: R) -> L requires L == R { when valid(lhs) { return lhs } }
+fn beside_a_nullable(l: i64, r: i64?) -> i64 {
+    # expect-error(operator, "operator.no_candidate")
+    return ra(l, r)
+}
+fn beside_a_result(l: i64, r: result<i64, error>) -> i64 {
+    # expect-error(operator, "operator.no_candidate")
+    return ra(l, r)
+}
+
+operator wrap<P, A>(arg: A) -> P
+impl fn wrap<T>(arg: T) -> T? { when { return null } }
+fn written(x: i64) -> i64 {
+    # expect-error(operator, "operator.no_candidate")
+    return wrap<i64>(x)
+}
+fn placed(x: i64) -> i64 {
+    # expect-error(operator, "operator.no_candidate")
+    return wrap(x)
+}
+
+# ERR-12: only a direct test of the binding against null proves it.
+fn other_binding(x: i64?, y: i64?) -> bool {
+    # expect-error(operator, "operator.no_candidate")
+    return x != null && y > 3
+}
+fn wrong_side(x: i64?) -> bool {
+    # expect-error(operator, "operator.no_candidate")
+    return x == null && x > 3
+}
+fn against_an_option<const missing: i64?>(x: i64?) -> bool {
+    # expect-error(operator, "operator.no_candidate")
+    return x != missing && x > 3
+}
+"#,
+    );
+}
+
+/// GEN-5l, condition 1: the type an argument is, or its nullable, stands
+/// before a success made of it.
+#[test]
+fn a_connection_made_a_success_ranks_last() {
+    let checked = module(
+        "operator fee<A>(p: A) -> i64\n\
+         impl const fn fee(p: i64?) -> i64 => 3\n\
+         impl const fn fee(p: result<i64, error>) -> i64 => 4\n\
+         operator toll<A>(p: A) -> i64\n\
+         impl const fn toll<T>(p: T) -> i64 => 1\n\
+         impl const fn toll(p: result<i64, error>) -> i64 => 4\n\
+         operator either<T>(value: T) -> i64\n\
+         impl const fn either(value: i64?) -> i64 => 1\n\
+         impl const fn either(value: result<i64?, error>) -> i64 => 2\n\
+         operator told<T>(value: T) -> i64\n\
+         impl const fn told(value: result<i64?, error>) -> i64 => 1\n\
+         fn bill(x: i64) -> i64 => fee(x)\n\
+         fn whole(r: result<i64, error>) -> i64 => fee(r)\n\
+         fn passed(x: i64) -> i64 => toll(x)\n\
+         fn exact(p: i64?) -> i64 => either(p)\n\
+         fn wrapped(p: i64?) -> i64 => told(p)\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (function, candidate) in [
+        ("bill", "lifted fee(i64?)"),
+        ("whole", "lifted fee(result<i64, error>)"),
+        ("passed", "lifted toll(T)"),
+        ("exact", "lifted either(i64?)"),
+        ("wrapped", "lifted told(result<i64?, error>)"),
+    ] {
+        assert_eq!(selected(&checked, function), [candidate], "{function}");
+    }
+}
+
+/// GEN-7, D1: a generic graph is judged where it is declared, for every type
+/// its parameter can be: a `list<T>?` is no `list<T>`.
+#[test]
+fn a_generic_graph_rejects_where_it_is_declared() {
+    annotated(
+        r#"
+fn first_of<T>(xs: list<T>?) -> list<T> {
+    # expect-error(type, "type.mismatch")
+    return xs
+}
+fn success<T>(x: T) -> result<T, error> => x
+fn made(x: i64) -> result<i64, error> => success(x)
+"#,
+    );
+}

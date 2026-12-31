@@ -66,7 +66,7 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
             "{\n",
             "    when modified(x) && valid([]) { return y }\n",
             "}\n",
-            "fn watched(ref x: i64, r: i64, permit: i64) -> bool\n",
+            "fn watched(ref x: i64, r: i64?, permit: i64) -> bool\n",
             "    expect permit == 1 raises \"review.closed\"\n",
             "{\n",
             "    when modified(x) && valid([]) { return true }\n",
@@ -177,14 +177,10 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
         "{designated}"
     );
 
-    // hgl-compiler#2098: so does the wake guard of a node with a
-    // failure-watched input (ERR-12), the instance `watching` reads.
-    let reader = unit
-        .match_indices("namespace n_::watched_hgl")
-        .map(|(at, _)| &unit[at..])
-        .map(|rest| &rest[..rest.find("namespace w_").expect("node ends")])
-        .find(|node| node.contains("hgl.failure.input"))
-        .expect("the reading instance of `watched`");
+    // hgl-compiler#2098: so does the wake guard of a node with a nullable
+    // input that no handler reads (ERR-12). Nothing watches it for a null.
+    assert!(!unit.contains("hgl.failure.input"), "{unit}");
+    let reader = between(unit, "namespace n_::watched_hgl", "namespace w_");
     let watched_guard = reader
         .find(
             "if (!(ref_start_designated_ || (::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl, input_loss_0_))))",
@@ -466,13 +462,13 @@ fn an_unticked_initial_designation_passes_every_start_guard_on_a_controlled_view
             "{\n",
             "    when modified(x) && valid([]) { return y }\n",
             "}\n",
-            "fn watched(ref x: i64, r: i64, permit: i64) -> bool\n",
+            "fn watched(ref x: i64, r: i64?, permit: i64) -> bool\n",
             "    expect permit == 1 raises \"review.closed\"\n",
             "{\n",
             "    when modified(x) && valid([]) { return true }\n",
             "}\n",
             "fn watching(x: i64, permit: i64, r: i64?) -> bool => watched(x, r, permit)\n",
-            "fn watched_alarm(ref x: i64, r: i64, const delay: duration) -> i64 {\n",
+            "fn watched_alarm(ref x: i64, r: i64?, const delay: duration) -> i64 {\n",
             "    inject alarm\n",
             "    start { schedule(alarm, delay) }\n",
             "    when scheduled() && modified([]) && valid([]) { return 200 }\n",
@@ -504,8 +500,8 @@ fn an_unticked_initial_designation_passes_every_start_guard_on_a_controlled_view
         "{prologue}"
     );
 
-    // The failure-watched wake guard (`nodes.rs`), on `watching`'s instance.
-    let reader = eval_with(unit, "namespace n_::watched_hgl", "hgl.failure.input");
+    // The node's own wake guard (`nodes.rs`), beside a nullable input.
+    let reader = eval_with(unit, "namespace n_::watched_hgl", "permit_hgl");
     assert!(
         entered(reader, &view(true, &["x_hgl"], false)).is_some(),
         "{reader}"
@@ -517,7 +513,7 @@ fn an_unticked_initial_designation_passes_every_start_guard_on_a_controlled_view
 
     // TIME-11: with a coincident due alarm, the designation is the input
     // wake, so `when valid([])` runs and the alarm's handler does not.
-    let reader = eval_with(unit, "namespace n_::watched_alarm_hgl", "hgl.failure.input");
+    let reader = eval_with(unit, "namespace n_::watched_alarm_hgl", "r_hgl");
     let locals = entered(reader, &view(true, &["x_hgl", "r_hgl"], true)).expect("start cycle runs");
     let local = |name: &str| {
         locals

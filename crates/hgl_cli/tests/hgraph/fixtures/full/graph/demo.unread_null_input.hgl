@@ -1,29 +1,28 @@
 module demo.unread_null_input
 
 # CONF-4: the message is this compiler runtime's wording, so one case
-# keeps it here (hgl_core#511 ruling, comment 59448). The capture gives a
-# connection of `i64?` to a parameter of `i64`. ERR-12 rejects that; until
-# the compiler does (#2157), a null fails the node, though it reads no value.
+# keeps it here (hgl_core#511 ruling, comment 59448). ERR-12: a null that a
+# node is given fails nothing until its handler reads it as an `i64`.
 
-fn unread(main: i64, other: i64) -> i64 {
-    when modified(main) { return main }
+fn read_on(pulse: bool, other: i64?) -> i64 {
+    when modified(pulse) { return other }
 }
 
-fn node_error(main: i64, other: i64?) -> error =>
-    capture(unread, main, other).error
+fn node_error(pulse: bool, other: i64?) -> error =>
+    capture(read_on, pulse, other).error
 
-# ERR-8.3, CTRL-2: `main` starts a new part at 2us. It samples the null
-# that `other` still holds, so it fails again in that cycle.
-test unpublished_and_retained {
+# ERR-8.3: each `pulse` starts a new part, which samples the null that `other`
+# still holds and fails on its read.
+test a_null_fails_where_it_is_read {
     let failure = error(message: "a null value was read", code: "value.null")
-    assert eval node_error(main: [_, _, 3, 4, 5], other: [1, null, _, null, 2]) ==
-        [_, failure, failure, failure, _]
+    assert eval node_error(pulse: [_, _, true, true], other: [1, null, _, null]) ==
+        [_, _, failure, failure]
 }
 
-# The control: `other` holds a value when the new part starts at 2us.
-test a_value_at_the_restart_is_no_failure {
+# The control: a value takes the place of the null before the read.
+test a_null_replaced_before_the_read_is_no_failure {
     let failure = error(message: "a null value was read", code: "value.null")
-    assert eval node_error(main: [_, _, 3, 4], other: [1, null, 2, _]) ==
-        [_, failure, _, _]
+    assert eval node_error(pulse: [_, _, true, true], other: [1, null, 2, null]) ==
+        [_, _, _, failure]
 }
 # eval-run: compiler, 2 tests: CONF-4 wording case from hgl_core#511 ruling, comment 59448

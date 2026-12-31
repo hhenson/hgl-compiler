@@ -63,7 +63,7 @@ fn cap_restart(s: str) -> str {
 }
 
 # ERR-7, EXPR-35: a live zero step is still a catchable execution failure.
-fn slice_error(s: str, step: i64) -> str =>
+fn slice_error(s: str, step: i64) -> str? =>
     capture{restart: false}(slice, s, step: step).error.code
 
 fn mapped(d: dict<str, i64>) -> dict<str, i64> {
