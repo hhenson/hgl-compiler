@@ -203,7 +203,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | Arguments evaluated in the order written | EXPR-2, EXPR-13 |
 | `ok`, `err`, `is_ok`, `is_err`, `.value`, `.error`, `error(...)`, `?` in a value function, including tag proofs where paths meet | ERR-2, ERR-3, ERR-4, ERR-5 |
 | A failure with its code, reported at the statement of the test that ran | ERR-1, EXPR-3 |
-| `assert`; `assert raises` | TST-4, TST-10, TST-11 |
+| `assert`; `assert raises` with the full decoded code | TST-4, TST-10, TST-11, ERR-16 |
 | A call of core's native candidates and functions, the library's | NATIVE-7, OPS-4 |
 | A struct, a generic one and an abstract one, with `==` of each field; its construction by named fields, defaults and nulls, in the order written; its fields read and assigned; structs in lists, tuples, optionals, sets and dictionaries; a candidate of an operator over one | TYPE-3, TYPE-4, TYPE-5, OPS-2, GEN-4 |
 | A set and a dictionary, in no order, equal whatever the order; their literals; a strict read that fails with `value.missing_key`, an assignment that adds a key, core's `get`; `for` over each | TYPE-14, EXPR-3, EXPR-9, ERR-6, CTRL-12, OPS-2 |

@@ -521,6 +521,10 @@ analyser: done
 - `error_code.duplicate`: a second block (the later one, whose codes the module does not take), a code written twice, an execution code of the catalogue, and a code a module it imports declares.
 - `error_code.unknown`: a `code` of `error(...)` written as a string literal that the module does not accept; one given any other way is not checked. `assert raises` takes an accepted code (TST-10), and so does an `expect` line (FN-20).
 
+hgraph: done
+
+- Guards and `assert raises` keep every byte of the decoded code, including U+0000 (FN-20, TST-10). A computed code reaches `capture` even when no module declares it (`hgl_cli`'s `expect_guards`, #4866).
+
 ## ERR-17
 
 lowering: partial
