@@ -1847,7 +1847,8 @@ hgl-rust: partial
 
 hgraph: partial
 
-- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2). The pinned nullable tree forwards an invalid intermediate result even when the next member is valid (#4879, `demo.nullable_tree`).
+- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2).
+- The pinned nullable tree forwards an invalid intermediate result even when the next member is valid (#4879). When the core pin fixes this, move [the standalone reproducer](../../crates/hgl_cli/tests/fixtures/demo.nullable_tree.hgl) into the hgraph `fixtures/collections` suite.
 - The nullable growing-list tree groups from the left, starting at position zero, even when it holds a gap. Only an empty list uses the supplied identity. The candidate must preserve the actual collection type through selection to exclude fixed lists (hgl_core#871). Other native trees await #370.
 
 hgl-rust: partial
