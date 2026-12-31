@@ -2,6 +2,7 @@
 //! local manifests and a lock, and never resolves releases here. A tree the
 //! lock holds that is not in the cache is fetched at its commit (LIB-11).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -169,14 +170,21 @@ fn roots(
     warnings: &mut Vec<String>,
     report: &mut dyn FnMut(Event),
 ) -> Result<Vec<SourcePath>, String> {
-    let mine = tree(project, TreeKind::Project, None);
-    let mut roots = source_roots(project, &mine)?;
-    if test && let Some(tests) = &project.tests {
-        let mine = tree(project, TreeKind::Tests, None);
-        roots.extend(tests.iter().map(|path| root(&mine, path)));
-    }
+    // Before anything is fetched: a project with no `source` has no roots.
+    let own = source(project)?;
     let locked = hgl_fetch::locked(project, test, missing, cache, report)?;
     warnings.extend(locked.warnings);
+    let uses: BTreeSet<String> = locked
+        .libraries
+        .iter()
+        .map(|held| held.library.name.clone())
+        .collect();
+    let mine = tree(project, TreeKind::Project, None, uses.clone());
+    let mut roots: Vec<SourcePath> = own.iter().map(|path| root(&mine, path)).collect();
+    if test && let Some(tests) = &project.tests {
+        let mine = tree(project, TreeKind::Tests, None, uses);
+        roots.extend(tests.iter().map(|path| root(&mine, path)));
+    }
     let compiler = compiler_release();
     for held in locked.libraries {
         let name = &held.library.name;
@@ -199,28 +207,33 @@ fn roots(
             Source::Release { release, .. } => (TreeKind::Fetched, Some(release.to_string())),
             Source::Rev { rev, .. } => (TreeKind::Fetched, Some(rev.clone())),
         };
-        roots.extend(source_roots(&manifest, &tree(&manifest, kind, release))?);
+        let tree = tree(&manifest, kind, release, BTreeSet::new());
+        roots.extend(source(&manifest)?.iter().map(|path| root(&tree, path)));
     }
     Ok(roots)
 }
 
-/// LIB-6: every source directory is relative to its own manifest.
-fn source_roots(manifest: &Manifest, tree: &Arc<Tree>) -> Result<Vec<SourcePath>, String> {
-    let source = manifest
-        .source
-        .as_ref()
-        .ok_or_else(|| format!("{}: missing `source`", manifest.file.display()))?;
-    Ok(source.iter().map(|path| root(tree, path)).collect())
+/// The source directories a manifest names, which it has to (LIB-6).
+fn source(manifest: &Manifest) -> Result<&[PathBuf], String> {
+    let source = manifest.source.as_deref();
+    source.ok_or_else(|| format!("{}: missing `source`", manifest.file.display()))
 }
 
-/// The tree `manifest` heads.
-fn tree(manifest: &Manifest, kind: TreeKind, release: Option<String>) -> Arc<Tree> {
+/// The tree `manifest` heads, with the names of the libraries it `uses` where
+/// it is the project's.
+fn tree(
+    manifest: &Manifest,
+    kind: TreeKind,
+    release: Option<String>,
+    uses: BTreeSet<String>,
+) -> Arc<Tree> {
     Arc::new(Tree {
         directory: manifest.directory().to_path_buf(),
         manifest: manifest.file.clone(),
         library: manifest.library.as_ref().map(|table| table.name.clone()),
         release,
         kind,
+        uses,
     })
 }
 
@@ -354,6 +367,12 @@ mod tests {
             let Ok(mut found) = discover_sources(&roots, |_, _, _| {}) else {
                 panic!("the roots hold sources");
             };
+            let names: &[&str] = if test {
+                &["far", "local", "probe"]
+            } else {
+                &["far", "local"]
+            };
+            let uses: BTreeSet<String> = names.iter().map(ToString::to_string).collect();
             let mut wanted: Vec<_> = wanted
                 .into_iter()
                 .map(|(source, (name, directory, kind))| SourcePath {
@@ -364,6 +383,10 @@ mod tests {
                         library: Some(name.to_string()),
                         release: (*kind == TreeKind::Fetched).then(|| COMMIT.to_string()),
                         kind: *kind,
+                        uses: match kind {
+                            TreeKind::Project | TreeKind::Tests => uses.clone(),
+                            TreeKind::Path | TreeKind::Fetched => BTreeSet::new(),
+                        },
                     })),
                 })
                 .collect();

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use crate::error::{Error, Reader};
 use crate::lock::{Library, Source};
-use crate::manifest::{Entries, Manifest, Requirement, check_commit};
+use crate::manifest::{Entries, Manifest, Requirement, Wanted, check_commit};
 
 /// What the caller gives for a library: its own manifest, and the commit of
 /// the tree that holds it.
@@ -62,13 +62,9 @@ where
     let mut named: BTreeMap<String, Vec<Named>> = BTreeMap::new();
     let mut queue = VecDeque::new();
     for (name, wanted) in &wanted {
-        let entry = Named {
-            requirement: wanted.requirement.clone(),
-            file: project.file.clone(),
-            key: format!("{}.{name}", wanted.table),
-        };
-        named.insert(name.clone(), vec![entry.clone()]);
-        queue.push_back((name.clone(), entry));
+        let held = project_entries(project, name, wanted);
+        queue.extend(held.iter().map(|entry| (name.clone(), entry.clone())));
+        named.insert(name.clone(), held);
     }
     let mut trees: BTreeMap<String, Vec<(Named, Tree)>> = BTreeMap::new();
     while let Some((name, entry)) = queue.pop_front() {
@@ -90,11 +86,7 @@ where
                 key: format!("dependencies.{dependency}"),
             };
             // Which tree would serve the project's own modules is open.
-            if project
-                .library
-                .as_ref()
-                .is_some_and(|own| own.name == *dependency)
-            {
+            if project.is_library(dependency) {
                 return Err(
                     next.refuse("names the project's own library, which is not supported yet")
                 );
@@ -162,6 +154,29 @@ where
     Ok(libraries)
 }
 
+/// The project's entries for `name`: the one that counts, and then the lesser
+/// release where its two tables name two, as a release that is not used counts
+/// with what it names (LIB-3).
+fn project_entries(project: &Manifest, name: &str, wanted: &Wanted) -> Vec<Named> {
+    let named = |table: &str, requirement: &Requirement| Named {
+        requirement: requirement.clone(),
+        file: project.file.clone(),
+        key: format!("{table}.{name}"),
+    };
+    let mut held = vec![named(wanted.table, &wanted.requirement)];
+    for (table, entries) in [
+        ("dependencies", &project.dependencies),
+        ("test-dependencies", &project.test_dependencies),
+    ] {
+        if let Some(entry) = entries.get(name)
+            && entry.release() != wanted.requirement.release()
+        {
+            held.push(named(table, entry));
+        }
+    }
+    held
+}
+
 /// The libraries `entries` name, those that these name, and so on.
 fn reached(entries: &Entries, used: &BTreeMap<String, (Named, Tree)>) -> BTreeSet<String> {
     let mut reached = BTreeSet::new();
@@ -207,44 +222,26 @@ impl Manifest {
         Ok(())
     }
 
-    /// Checks the library's own name against its entry (LIB-2, LIB-7). Its
-    /// modules begin with the name, so it is one name of a module path (LIB-16).
+    /// Checks the library's own name against its entry (LIB-2, LIB-7).
     pub fn check_library_name(&self, name: &str) -> Result<(), Error> {
         match &self.library {
-            None => {
-                return Err(Error::new(
-                    &self.file,
-                    Some("library"),
-                    format!(
-                        "is missing: a library's manifest has a `[library]` table, and `{name}` is named"
-                    ),
-                ));
-            }
-            Some(table) if table.name != name => {
-                return Err(Error::new(
-                    &self.file,
-                    Some("library.name"),
-                    format!(
-                        "is `{}`, but it is named `{name}` where it is listed",
-                        table.name
-                    ),
-                ));
-            }
-            Some(_) => {}
-        }
-        let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        if !is_name {
-            return Err(Error::new(
+            None => Err(Error::new(
+                &self.file,
+                Some("library"),
+                format!(
+                    "is missing: a library's manifest has a `[library]` table, and `{name}` is named"
+                ),
+            )),
+            Some(table) if table.name != name => Err(Error::new(
                 &self.file,
                 Some("library.name"),
                 format!(
-                    "is `{name}`, which is not one name of a module path: ASCII letters, digits \
-                     and `_`, not beginning with a digit"
+                    "is `{}`, but it is named `{name}` where it is listed",
+                    table.name
                 ),
-            ));
+            )),
+            Some(_) => Ok(()),
         }
-        Ok(())
     }
 }
 

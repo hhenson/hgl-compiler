@@ -5,7 +5,8 @@
 //! typed values. It has no command of its own, uses no network and reads no
 //! file beyond the ones it is told to with [`find_manifest`] and
 //! [`Manifest::read`]. Two entries that name directories are compared by where
-//! the directories are. Fetching a library,
+//! the directories are. A library's name is an identifier as [`hgl_lexer`] has it.
+//! Fetching a library,
 //! the cache and every command that uses these types are other crates' work.
 //!
 //! * [`Release`]: a release `YEAR.MONTH.COUNT`, compared number by number, and
@@ -15,7 +16,8 @@
 //!   key; a key the compiler does not know is a [`Warning`].
 //! * [`edit_project`]: edits to release requirements for add and update (LIB-12).
 //! * [`resolve`]: which tree each library of a build uses (LIB-3, LIB-9).
-//! * [`Lock`]: the lock, read and written, and [`check_in_step`] (LIB-10).
+//! * [`Lock`]: the lock, read and written, [`check_in_step`] and
+//!   [`unread_libraries`] (LIB-10).
 //!
 //! # For readers coming from C++
 //!
@@ -35,7 +37,7 @@ mod tests;
 
 pub use edit::{Edit, edit_project};
 pub use error::{Error, Warning};
-pub use lock::{Library, Lock, OutOfStep, Source, check_in_step};
+pub use lock::{Library, Lock, OutOfStep, Source, check_in_step, unread_libraries};
 pub use manifest::{
     Entries, LOCK_FILE, LibraryTable, MANIFEST_FILE, Manifest, Parsed, Requirement, STD_ADDRESS,
     find_manifest, is_remote,

@@ -31,8 +31,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use hgl_manifest::{
-    LOCK_FILE, Library, Lock, MANIFEST_FILE, Manifest, Release, Requirement, STD_ADDRESS, Source,
-    Tree, check_in_step, compiler_release, find_manifest, is_remote, resolve,
+    LOCK_FILE, Library, Lock, MANIFEST_FILE, Manifest, Release, Requirement, Source, Tree,
+    check_in_step, compiler_release, find_manifest, is_remote, resolve,
 };
 use tempfile::TempDir;
 
@@ -43,7 +43,7 @@ pub use locked::{Locked, LockedLibrary, Missing, Namer, locked};
 
 use choose::Selections;
 use git::Want;
-use locked::path_manifests;
+use locked::{Stopped, path_manifests, walk};
 
 /// The variables that name a repository, which `git` is run without.
 /// Tests clear them too, for the repositories they make.
@@ -254,20 +254,26 @@ fn attempt(
     // A lock in step is kept: it may hold a later release than the
     // manifest's minimum, which a lock written anew would not (LIB-3).
     if in_step {
-        let kept = fetcher.keep_all(paths);
+        let kept = match &old {
+            Some(lock) => fetcher.keep_all(lock, paths),
+            None => Ok(true),
+        };
         if fetcher.needs_lock {
             return Attempt::NeedsLock;
         }
         match kept {
-            Ok(manifests) if check_in_step(old.as_ref(), &project, &manifests).is_ok() => {
-                fetcher.report_all(report);
+            Ok(true) => {
+                let libraries = old
+                    .as_ref()
+                    .map_or(&[][..], |lock| lock.libraries.as_slice());
+                fetcher.report_used(libraries, report);
                 return Attempt::Done(Ok(Outcome {
                     lock: lock_file,
                     wrote: false,
                 }));
             }
             // What the libraries name is not what the lock holds.
-            Ok(_) => fetcher.pending.clear(),
+            Ok(false) => fetcher.pending.clear(),
             Err(failure) => {
                 fetcher.report_all(report);
                 return Attempt::Done(Err(failure));
@@ -433,14 +439,6 @@ impl Options {
             _ => address,
         }
     }
-
-    /// [`Options::source_address`] for an address the lock holds.
-    fn locked_address<'a>(&'a self, name: &str, address: &'a str) -> &'a str {
-        match &self.std_address {
-            Some(replacement) if name == STD && address == STD_ADDRESS => replacement,
-            _ => address,
-        }
-    }
 }
 
 /// LIB-7, LIB-10, LIB-12: resolve a directory for git without changing the
@@ -515,9 +513,9 @@ struct Fetcher<'a> {
     /// Commits already inspected by add or update, by library name.
     selections: &'a Selections,
     options: &'a Options,
-    /// The project's directory: a relative directory address is taken from
-    /// it.
-    directory: PathBuf,
+    /// The project's manifest: a relative directory address is taken from
+    /// its directory.
+    project: &'a Manifest,
     /// The lock that was there, if any.
     old: Option<&'a Lock>,
     /// This compiler's release (FND-12).
@@ -544,30 +542,91 @@ struct Pending {
     events: Vec<Event>,
 }
 
-/// The line of a locked library whose tree was fetched.
-fn fetched_line(library: &Library) -> String {
-    let name = &library.name;
-    match &library.source {
-        Source::Path { .. } => format!("{name}  path"),
-        Source::Rev { rev, .. } => format!("{name} rev {}  fetched", short(rev)),
-        Source::Release {
-            release, commit, ..
-        } => format!("{name} {release}  fetched  ({})", short(commit)),
+/// How a tree came to be in the cache where this run put it there.
+const FETCHED: &str = "fetched";
+
+/// Which tree of a library an entry or a row of the lock comes to.
+enum Version {
+    /// The directory it is read from.
+    Path(PathBuf),
+    /// The commit an entry's `rev` names.
+    Rev(String),
+    /// A release and the commit of its tag.
+    Release(Release, String),
+}
+
+impl Version {
+    /// That of a row of the lock, whose `path` starts at `project`, the
+    /// project's directory.
+    fn of(source: &Source, project: &Path) -> Version {
+        match source {
+            Source::Path { path, .. } => Version::Path(project.join(path)),
+            Source::Rev { commit, .. } => Version::Rev(commit.clone()),
+            Source::Release {
+                release, commit, ..
+            } => Version::Release(*release, commit.clone()),
+        }
     }
+
+    /// Where the tree of library `name` is.
+    fn directory(&self, name: &str, cache: &Cache) -> PathBuf {
+        match self {
+            Version::Path(path) => path.clone(),
+            Version::Rev(commit) | Version::Release(_, commit) => cache.tree(name, commit),
+        }
+    }
+
+    /// The release, where it was asked for by one.
+    fn release(&self) -> Option<Release> {
+        match self {
+            Version::Release(release, _) => Some(*release),
+            Version::Path(_) | Version::Rev(_) => None,
+        }
+    }
+
+    /// The line that says how the tree of `name` came to be there: `state`,
+    /// as [`Fetcher::obtain`] gives it.
+    fn line(&self, name: &str, state: &str) -> String {
+        match self {
+            Version::Path(_) => format!("{name}  path"),
+            Version::Rev(commit) => format!("{name} rev {}  {state}", short(commit)),
+            Version::Release(release, commit) if state == FETCHED => {
+                format!("{name} {release}  {state}  ({})", short(commit))
+            }
+            Version::Release(release, _) => format!("{name} {release}  {state}"),
+        }
+    }
+}
+
+/// The entry that a locked library was resolved from, for the form of its
+/// address: the project's own, or one of the libraries whose manifests are
+/// `known`.
+fn entry_of<'m>(
+    project: &'m Manifest,
+    known: &'m BTreeMap<String, Manifest>,
+    name: &str,
+) -> Option<&'m Requirement> {
+    let own = project.dependencies.get(name);
+    own.or_else(|| project.test_dependencies.get(name))
+        .or_else(|| {
+            known
+                .values()
+                .find_map(|manifest| manifest.dependencies.get(name))
+        })
 }
 
 impl<'a> Fetcher<'a> {
     fn new(
         options: &'a Options,
         selections: &'a Selections,
-        project: &Manifest,
+        project: &'a Manifest,
         old: Option<&'a Lock>,
         locked: bool,
     ) -> Self {
         Fetcher {
             selections,
             options,
-            directory: project.directory().to_path_buf(),
+            project,
             old,
             compiler: compiler_release(),
             pending: Vec::new(),
@@ -602,8 +661,13 @@ impl<'a> Fetcher<'a> {
     }
 
     /// Makes sure the tree of a locked library that is no `path` is in the
-    /// cache, at the lock's commit (LIB-11). Says which it was.
-    fn keep(&mut self, library: &Library) -> Result<&'static str, Failure> {
+    /// cache, at the lock's commit (LIB-11). Says which it was. `known` holds
+    /// the libraries' manifests that are read.
+    fn keep(
+        &mut self,
+        library: &Library,
+        known: &BTreeMap<String, Manifest>,
+    ) -> Result<&'static str, Failure> {
         let name = &library.name;
         let (Source::Release { git, commit, .. } | Source::Rev { git, commit, .. }) =
             &library.source
@@ -611,50 +675,60 @@ impl<'a> Fetcher<'a> {
             return Ok("path");
         };
         Cache::check_name(name).map_err(Failure::Refused)?;
-        let from = locate(&self.directory, self.options.locked_address(name, git))?;
+        // The lock holds std's address whether its entry gives it or not.
+        let address = match entry_of(self.project, known, name) {
+            Some(entry) => self.options.source_address(name, entry, git),
+            None => git,
+        };
+        let from = locate(self.project.directory(), address)?;
         self.obtain(name, &from, Want::Commit(commit), commit)
     }
 
-    /// Keeps each library of the lock, which is in step as far as it shows by
-    /// itself. Gives `manifests`, those of the `path` libraries, with those
-    /// of the fetched ones.
+    /// Keeps each library of `lock`, which is in step with `manifests`, those
+    /// of its `path` libraries. Gives whether it is with what the fetched ones
+    /// name too.
     fn keep_all(
         &mut self,
+        lock: &Lock,
         mut manifests: BTreeMap<String, Manifest>,
-    ) -> Result<BTreeMap<String, Manifest>, Failure> {
-        // A copy of the reference, so the loop does not hold `self`.
-        let old = self.old;
-        for library in old.iter().flat_map(|lock| &lock.libraries) {
-            let name = &library.name;
-            let state = self.keep(library)?;
-            let (directory, release, line) = match &library.source {
-                Source::Path { path, .. } => {
-                    (self.directory.join(path), None, fetched_line(library))
-                }
-                Source::Release {
-                    release, commit, ..
-                } => {
-                    let line = match state {
-                        "fetched" => fetched_line(library),
-                        _ => format!("{name} {release}  {state}"),
-                    };
-                    (self.options.cache.tree(name, commit), Some(*release), line)
-                }
-                Source::Rev { commit, .. } => {
-                    let line = format!("{name} rev {}  {state}", short(commit));
-                    (self.options.cache.tree(name, commit), None, line)
-                }
-            };
-            let manifest = self.read(name, &directory, release, line)?;
-            let checked = if let Source::Path { .. } = library.source {
-                manifest.check_library_name(name)
-            } else {
-                manifest.check_library(name)
-            };
-            checked.map_err(|error| Failure::Refused(format!("library `{name}`: {error}")))?;
-            manifests.insert(name.clone(), manifest);
+    ) -> Result<bool, Failure> {
+        let (project, options) = (self.project, self.options);
+        let refuse = |name: &str, error: hgl_manifest::Error| {
+            Failure::Refused(format!("library `{name}`: {error}"))
+        };
+        for library in &lock.libraries {
+            if let Source::Path { .. } = library.source {
+                let name = &library.name;
+                let version = Version::of(&library.source, project.directory());
+                self.read(name, &version, "path")?
+                    .check_library_name(name)
+                    .map_err(|error| refuse(name, error))?;
+            }
         }
-        Ok(manifests)
+        let load =
+            |library: &Library, known: &BTreeMap<String, Manifest>| -> Result<Manifest, Failure> {
+                let name = &library.name;
+                let state = self.keep(library, known)?;
+                let version = Version::of(&library.source, project.directory());
+                let manifest = self.read(name, &version, state)?;
+                manifest
+                    .check_library(name)
+                    .map_err(|error| refuse(name, error))?;
+                Ok(manifest)
+            };
+        match walk(
+            lock,
+            project,
+            &mut manifests,
+            true,
+            Missing::Fetch,
+            &options.cache,
+            load,
+        ) {
+            Ok(()) => Ok(true),
+            Err(Stopped::OutOfStep(_)) => Ok(false),
+            Err(Stopped::Failed(failure)) => Err(failure),
+        }
     }
 
     /// The tree of library `name`, which `requirement` names.
@@ -662,43 +736,33 @@ impl<'a> Fetcher<'a> {
         if !matches!(requirement, Requirement::Path { .. }) {
             Cache::check_name(name).map_err(Failure::Refused)?;
         }
-        let (directory, commit, line) = match requirement {
-            Requirement::Path { path } => (path.clone(), None, format!("{name}  path")),
+        let (version, state) = match requirement {
+            Requirement::Path { path } => (Version::Path(path.clone()), "path"),
             Requirement::Rev { git, rev } => {
-                let from = locate(&self.directory, git)?;
+                let from = locate(self.project.directory(), git)?;
                 let state = self.obtain(name, &from, Want::Commit(rev), rev)?;
-                let line = format!("{name} rev {}  {state}", short(rev));
-                (self.options.cache.tree(name, rev), Some(rev.clone()), line)
+                (Version::Rev(rev.clone()), state)
             }
             Requirement::Release { release, .. } => {
                 let (commit, state) = self.release(name, requirement, *release)?;
-                let line = match state {
-                    "fetched" => format!("{name} {release}  fetched  ({})", short(&commit)),
-                    _ => format!("{name} {release}  {state}"),
-                };
-                (self.options.cache.tree(name, &commit), Some(commit), line)
+                (Version::Release(*release, commit), state)
             }
         };
-        let release = match requirement {
-            Requirement::Release { release, .. } => Some(*release),
-            _ => None,
+        let manifest = self.read(name, &version, state)?;
+        let commit = match version {
+            Version::Path(_) => None,
+            Version::Rev(commit) | Version::Release(_, commit) => Some(commit),
         };
-        let manifest = self.read(name, &directory, release, line)?;
         Ok(Tree { manifest, commit })
     }
 
-    /// Reads the manifest of the tree of `name` in `directory`, and keeps
-    /// `line` and its warnings to be reported.
-    fn read(
-        &mut self,
-        name: &str,
-        directory: &Path,
-        release: Option<Release>,
-        line: String,
-    ) -> Result<Manifest, Failure> {
+    /// Reads the manifest of the tree `version` of `name`, and keeps its line,
+    /// with `state`, and its warnings to be reported.
+    fn read(&mut self, name: &str, version: &Version, state: &str) -> Result<Manifest, Failure> {
+        let directory = version.directory(name, &self.options.cache);
         let parsed = Manifest::read(&directory.join(MANIFEST_FILE))
             .map_err(|error| Failure::Refused(format!("library `{name}`: {error}")))?;
-        let mut events = vec![Event::Library(line)];
+        let mut events = vec![Event::Library(version.line(name, state))];
         for warning in &parsed.warnings {
             events.push(Event::Warning(warning.to_string()));
         }
@@ -715,7 +779,7 @@ impl<'a> Fetcher<'a> {
         }
         self.pending.push(Pending {
             name: name.to_owned(),
-            release,
+            release: version.release(),
             events,
         });
         Ok(manifest)
@@ -733,7 +797,7 @@ impl<'a> Fetcher<'a> {
             Failure::Refused(format!("`{name}` has no address: give `git` or `path`"))
         })?;
         let from = locate(
-            &self.directory,
+            self.project.directory(),
             self.options.source_address(name, requirement, address),
         )?;
         let tag = release.to_string();
@@ -850,7 +914,7 @@ impl<'a> Fetcher<'a> {
         cache
             .install(&tree, name, commit)
             .map_err(|error| self.unwritable(&error))?;
-        Ok("fetched")
+        Ok(FETCHED)
     }
 }
 

@@ -42,16 +42,19 @@ pub struct Tree {
     pub release: Option<String>,
     /// Whose tree it is.
     pub kind: TreeKind,
+    /// For the project, the names of the libraries this command reads with
+    /// it, one with no source file among them (LIB-16). Empty for a library.
+    pub uses: BTreeSet<String>,
 }
 
 impl Tree {
-    /// Whether a file of this tree may be of `module`, a dotted path, in a
-    /// program that uses `libraries` (LIB-16). `Err` says why not.
-    pub(crate) fn owns(&self, module: &str, libraries: &BTreeSet<&str>) -> Result<(), String> {
+    /// Whether a file of this tree may be of `module`, a dotted path (LIB-16).
+    /// `Err` says why not.
+    pub(crate) fn owns(&self, module: &str) -> Result<(), String> {
         // `split` gives the whole path where it has no dot.
         let first = module.split('.').next().unwrap_or(module);
         let library = match self.kind {
-            TreeKind::Project | TreeKind::Tests if libraries.contains(first) => {
+            TreeKind::Project | TreeKind::Tests if self.uses.contains(first) => {
                 return Err(format!(
                     "module `{module}` is in the names of the library `{first}`, to which a \
                      project cannot add"
@@ -150,14 +153,6 @@ impl SourceTrees {
         self.files.iter().map(|file| file.tree.as_deref())
     }
 
-    /// The names of the libraries the project uses, by their files.
-    pub(crate) fn libraries(&self) -> BTreeSet<&str> {
-        self.all()
-            .filter(|tree| matches!(tree.kind, TreeKind::Path | TreeKind::Fetched))
-            .filter_map(|tree| tree.library.as_deref())
-            .collect()
-    }
-
     /// The tree of each file that has one, a tree once for each of its files.
     pub fn all(&self) -> impl Iterator<Item = &Tree> {
         self.by_file().flatten()
@@ -191,6 +186,7 @@ mod tests {
             library: library.map(str::to_string),
             release: None,
             kind,
+            uses: BTreeSet::new(),
         })
     }
 
@@ -248,7 +244,6 @@ mod tests {
     #[test]
     fn a_module_belongs_to_the_library_it_begins_with() {
         let at = Path::new("t");
-        let libraries = BTreeSet::from(["pricing", "std"]);
         for (library, kind, module, owned) in [
             (Some("pricing"), TreeKind::Fetched, "pricing", true),
             (Some("pricing"), TreeKind::Fetched, "pricing.curve", true),
@@ -263,7 +258,11 @@ mod tests {
             (Some("mine"), TreeKind::Tests, "cases", true),
             (Some("mine"), TreeKind::Tests, "std.cases", false),
         ] {
-            let result = tree(at, library, kind).owns(module, &libraries);
+            let mut tree = Arc::unwrap_or_clone(tree(at, library, kind));
+            if matches!(kind, TreeKind::Project | TreeKind::Tests) {
+                tree.uses = ["pricing", "std"].map(str::to_string).into();
+            }
+            let result = tree.owns(module);
             assert_eq!(result.is_ok(), owned, "{library:?} {kind:?} {module}");
         }
     }

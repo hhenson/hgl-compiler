@@ -1635,6 +1635,61 @@ fn a_build_command_refuses_a_lock_that_does_not_match() {
     assert_eq!(world.lock_text().unwrap(), marked);
 }
 
+/// LIB-9 to LIB-11: a row that no manifest accounts for is not fetched. A
+/// build command refuses the lock, and `hgl fetch` writes it anew, though the
+/// row's repository is not there.
+#[test]
+fn a_locked_library_that_nothing_names_is_not_fetched() {
+    let world = World::new();
+    locked_project(&world);
+    let good = world.lock_text().unwrap();
+    let extra = format!(
+        "{good}\n[[library]]\nname = \"zeta\"\nrelease = \"2026.1.1\"\ngit = \"../absent\"\n\
+         commit = \"{}\"\n",
+        "0".repeat(40)
+    );
+    fs::write(world.lock_file(), &extra).unwrap();
+    let output = world.run("check", &[]);
+    assert_status(&output, 2);
+    let message = stderr(&output);
+    assert!(
+        message.contains("`zeta`, which no manifest names") && message.contains("run `hgl fetch`"),
+        "{message}"
+    );
+    assert_status(&world.fetch(&[]), 0);
+    assert_eq!(world.lock_text().unwrap(), good);
+}
+
+/// LIB-10, LIB-14: `--std-address` stands for std's address only where the
+/// entry leaves it out, also where a locked tree is fetched again. The lock
+/// holds the same address for both forms.
+#[test]
+fn a_locked_std_is_fetched_from_the_address_its_entry_means() {
+    let world = World::new();
+    let (repository, commit) = world.repository("hgl_std", &library("std"));
+    world.git(&repository, &["tag", "2026.12.1"]);
+    // git takes the test's repository for std's own address.
+    let config = format!(
+        "[url \"{}\"]\n\tinsteadOf = {STD_ADDRESS}\n",
+        repository.display().to_string().replace('\\', "/")
+    );
+    fs::write(world.git_config(), config).unwrap();
+    let absent = world.path("absent").display().to_string();
+    for (entry, status) in [
+        (
+            format!("{{ git = \"{STD_ADDRESS}\", release = \"2026.12.1\" }}"),
+            0,
+        ),
+        ("\"2026.12.1\"".to_owned(), 2),
+    ] {
+        world.manifest(&format!("[dependencies]\nstd = {entry}\n"));
+        assert_status(&world.fetch(&[]), 0);
+        assert_eq!(locked_commit(&world.lock(), "std"), commit);
+        fs::remove_dir_all(world.cache().join("std")).unwrap();
+        assert_status(&world.fetch(&["--std-address", &absent]), status);
+    }
+}
+
 /// LIB-12: each library of the build, what names it in either table, its
 /// source, commit, directory and state, with nothing fetched.
 #[test]

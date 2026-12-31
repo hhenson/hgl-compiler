@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use hgl_lexer::is_identifier;
 use toml::Value;
 
 use crate::error::{Error, Reader, Warning};
@@ -121,10 +122,16 @@ impl Requirement {
         let moved = |text: &str| {
             let base = library.to_string_lossy();
             if Path::new(text).has_root() || base.is_empty() {
-                text.to_owned()
+                return text.to_owned();
+            }
+            // `/` on every system, so a lock is the same text on each.
+            let moved = format!("{}/{text}", base.trim_end_matches('/'));
+            // It is still a directory: the lock's reader takes a `-` in front
+            // for an option, and `a:b/c` for a host.
+            if !library.has_root() && (moved.starts_with('-') || is_remote(&moved)) {
+                format!("./{moved}")
             } else {
-                // `/` on every system, so a lock is the same text on each.
-                format!("{}/{text}", base.trim_end_matches('/'))
+                moved
             }
         };
         let mut entry = self.clone();
@@ -177,7 +184,8 @@ fn same_directory(a: &Path, b: &Path) -> bool {
 /// The `[library]` table (LIB-6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryTable {
-    /// The name others list the library under (LIB-16 owns its form).
+    /// The name others list the library under: one identifier, as its
+    /// modules begin with it (LIB-16).
     pub name: String,
     /// The earliest compiler release that can use the library (FND-12).
     pub compiler: Option<Release>,
@@ -287,9 +295,14 @@ impl Manifest {
             .is_some_and(|wanted| wanted > *compiler)
     }
 
+    /// Whether this is the manifest of the library `name`.
+    pub(crate) fn is_library(&self, name: &str) -> bool {
+        self.library.as_ref().is_some_and(|own| own.name == name)
+    }
+
     /// LIB-9, for the project's own manifest only: where both tables name one
-    /// library, the entries are the same, or two releases at one address (the
-    /// greater is used). Any other pair is refused, naming both keys. A
+    /// library, one tree can serve both entries: two releases at one address
+    /// (the greater is used), one commit or one directory. Any other pair is refused, naming both keys. A
     /// library's `[test-dependencies]` are for its own tests and are not
     /// compared. [`resolve`](crate::resolve) calls this too.
     pub fn check_project_tables(&self) -> Result<(), Error> {
@@ -297,16 +310,7 @@ impl Manifest {
             let Some(test) = self.test_dependencies.get(name) else {
                 continue;
             };
-            let same_address = ordinary.address(name) == test.address(name);
-            let agree = match (ordinary, test) {
-                (Requirement::Release { .. }, Requirement::Release { .. }) => same_address,
-                (Requirement::Rev { rev: a, .. }, Requirement::Rev { rev: b, .. }) => {
-                    a == b && same_address
-                }
-                (Requirement::Path { path: a }, Requirement::Path { path: b }) => a == b,
-                _ => false,
-            };
-            if !agree {
+            if !ordinary.agrees(test, name, self.directory()) {
                 return Err(Error::new(
                     &self.file,
                     Some(&format!("dependencies.{name}")),
@@ -476,7 +480,16 @@ fn library_table(reader: &mut Reader, value: &Value) -> Result<LibraryTable, Err
     for (key, value) in table {
         let full = format!("library.{}", toml_key(key));
         match (key.as_str(), value) {
-            ("name", Value::String(text)) if !text.is_empty() => name = Some(text.clone()),
+            ("name", Value::String(text)) if is_identifier(text) => name = Some(text.clone()),
+            ("name", Value::String(text)) if !text.is_empty() => {
+                return Err(reader.refuse(
+                    &full,
+                    format!(
+                        "is `{text}`, which is not one name of a module path: ASCII letters, \
+                         digits and `_`, not beginning with a digit, and no reserved word"
+                    ),
+                ));
+            }
             ("name", _) => return Err(reader.refuse(&full, "must be a non-empty string")),
             ("compiler", Value::String(text)) => {
                 compiler = Some(Release::parse(text).map_err(|m| reader.refuse(&full, m))?);

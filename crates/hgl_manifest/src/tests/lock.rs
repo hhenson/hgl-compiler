@@ -6,6 +6,7 @@ use std::path::Path;
 use super::{commit, manifest};
 use crate::{
     Library, Lock, Manifest, OutOfStep, Release, Requirement, Source, Tree, check_in_step, resolve,
+    unread_libraries,
 };
 
 fn release(text: &str) -> Release {
@@ -652,6 +653,54 @@ fn what_a_fetched_library_names_is_held_to_the_lock() {
     let unread = |rows: &[Library]| check_in_step(Some(&lock(rows)), &project, &BTreeMap::new());
     assert_eq!(unread(&good), Ok(()));
     assert_eq!(unread(&extra), Ok(()));
+}
+
+#[test]
+fn only_what_a_known_manifest_names_is_still_to_be_read() {
+    // LIB-9, LIB-10: a row that nothing accounts for is never asked for.
+    let a = "a = { git = \"https://e.org/a\", release = \"2026.1.1\" }\n";
+    let t = "t = { git = \"https://e.org/t\", release = \"2026.1.1\" }\n";
+    let b = "b = { git = \"https://e.org/b\", release = \"2026.1.1\" }\n";
+    let project = manifest(&format!("[dependencies]\n{a}[test-dependencies]\n{t}"));
+    let rows = [("a", false), ("b", false), ("t", true), ("x", true)]
+        .map(|(name, test)| row(name, "2026.1.1", test));
+    let lock = Lock::new(&project, rows.to_vec());
+    let unread = |known: &[(String, Manifest)], test: bool| {
+        let known = known.iter().cloned().collect();
+        unread_libraries(&lock, &project, &known, test)
+            .map(|rows| rows.iter().map(|row| row.name.clone()).collect::<Vec<_>>())
+    };
+    assert_eq!(unread(&[], true), Ok(vec!["a".into(), "t".into()]));
+    assert_eq!(unread(&[], false), Ok(vec!["a".into()]));
+    let mut known = vec![library("a", b)];
+    assert_eq!(unread(&known, true), Ok(vec!["b".into(), "t".into()]));
+    known.push(library("b", ""));
+    assert_eq!(unread(&known, false), Ok(Vec::new()));
+    known.push(library("t", ""));
+    let orphan = Err(OutOfStep::Orphan { name: "x".into() });
+    assert_eq!(unread(&known, true), orphan);
+}
+
+#[test]
+fn a_locked_library_that_names_the_project_is_out_of_step() {
+    // LIB-9: `resolve` refuses it, so a lock from before the project had the
+    // name is not kept.
+    let a = "a = { git = \"https://e.org/a\", release = \"2026.1.1\" }\n";
+    let b = "b = { git = \"https://e.org/b\", release = \"2026.1.1\" }\n";
+    let known = BTreeMap::from([library("a", b), library("b", "")]);
+    let rows = vec![row("a", "2026.1.1", false), row("b", "2026.1.1", false)];
+    let check = |own: &str| {
+        let project = manifest(&format!("{own}[dependencies]\n{a}"));
+        check_in_step(Some(&Lock::new(&project, rows.clone())), &project, &known)
+    };
+    assert_eq!(check(""), Ok(()));
+    assert_eq!(
+        check("[library]\nname = \"b\"\n"),
+        Err(OutOfStep::OwnLibrary {
+            library: "a".into(),
+            name: "b".into()
+        })
+    );
 }
 
 #[test]

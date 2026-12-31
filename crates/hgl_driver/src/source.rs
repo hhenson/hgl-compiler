@@ -567,12 +567,11 @@ fn parse_sources_inner(
 /// to those of a library it uses. A file under a root given on the command
 /// line has no manifest to be held to (LIB-12).
 fn check_owners(trees: &SourceTrees, files: &[ParsedFile], diagnostics: &mut Diagnostics) {
-    let libraries = trees.libraries();
     for file in files {
         let (Some(tree), Some(module)) = (trees.tree(file.file), declared_module(file)) else {
             continue;
         };
-        let Err(message) = tree.owns(&module, &libraries) else {
+        let Err(message) = tree.owns(&module) else {
             continue;
         };
         let path = ast::SourceFile::cast(file.root.clone())

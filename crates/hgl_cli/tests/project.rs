@@ -597,6 +597,16 @@ fn a_module_outside_its_librarys_names_is_refused() {
         );
         run(dir, &["check", "src", "local/lib"], 0);
     }
+    // A library with no source file keeps its names.
+    write(dir, "src/app.hgl", "module pricing.extra\n");
+    write(
+        dir,
+        "local/hgl.toml",
+        "source = []\n[library]\nname = 'pricing'\n",
+    );
+    let error = text(&run(dir, &["check"], 1).stderr);
+    assert!(error.contains("a project cannot add"), "{error}");
+    run(dir, &["check", "src"], 0);
     // A name that only begins alike is the project's to use.
     write(dir, "src/app.hgl", "module pricingx.curve\n");
     run(dir, &["check"], 0);

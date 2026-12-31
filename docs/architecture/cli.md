@@ -21,6 +21,8 @@ See the [generic stats example](../../examples/generic-stats/README.md).
   dependencies can omit the lock. A path entry uses the local directory.
   Other entries use the locked commit in the library cache (LIB-11).
   Each library's own `[dependencies]` are held to the lock too (LIB-9).
+  They are read from the project outwards, those in the cache first, so a
+  tree is fetched only where a manifest already checked names it.
   A stale or required but missing lock calls for `hgl fetch`.
 - A locked tree that is not in the cache is fetched at the commit the lock
   holds, never at another, and a line on standard error says so unless
@@ -30,7 +32,8 @@ See the [generic stats example](../../examples/generic-stats/README.md).
   and for [`hgl libraries`](#listing-libraries).
 - Each module of a library is the library's name or begins with it and a dot:
   `pricing` has `pricing.curve` and not `pricingx.curve` (LIB-16). The
-  project adds no module, part or test to those names. A project with a
+  project adds no module, part or test to those names, also where the library
+  has no source file. A project with a
   `[library]` table is held to its own name in its `source` and not in its
   `tests`. A breach is `module/module.owner`, a local code, at the path of
   the `module` line. Roots given on the command line are not checked.
@@ -549,14 +552,15 @@ wrote hgl.lock
   directory beside the trees and renamed into place, and one in place is
   never changed.
 - Each library's manifest is checked before the lock is written (LIB-7):
-  a `[library]` table with the entry's name, which is one name of a module
-  path (LIB-16). A release whose tag is at another commit than
+  a `[library]` table with the entry's name. That name is an identifier, and
+  no reserved word (LIB-16), in the project's own manifest too. A release whose tag is at another commit than
   the lock holds for it is refused, naming both (LIB-10).
 - A library's own `[dependencies]` are resolved with the project's, and its
   `[test-dependencies]` are not used (LIB-9). The greatest release that any
   manifest names is used (LIB-3). A release that is not used still counts
   with what it names, so each named release is fetched and the result does
-  not depend on their order. With A1 and B1 named by the project, A2 by B1,
+  not depend on their order. So do two releases that the project's two tables
+  name. With A1 and B1 named by the project, A2 by B1,
   C2 by A1 and C1 by A2, the lock holds A2, B1 and C2. Only the releases used
   are printed and locked, with the libraries that they reach.
 - The project's own `rev` or `path` for a library decides it, whatever its
@@ -568,7 +572,7 @@ wrote hgl.lock
   the lock holds it from the project, as in `local/../rates` (LIB-7). A
   fetched library that names a `path` or a relative directory is refused, as
   the cache has no such directory. So is a library that names the project's
-  own library.
+  own library, also where a lock from before holds it.
 - Where the lock is in step, it is kept as it is: a missing tree is
   fetched at the commit the lock holds (LIB-11), and with every tree in
   the cache git is not run. Otherwise the manifests are resolved anew,

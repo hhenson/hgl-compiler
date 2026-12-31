@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::{commit, manifest};
-use crate::{Library, Manifest, Release, Requirement, STD_ADDRESS, Source, Tree, resolve};
+use crate::{
+    Library, Lock, Manifest, Release, Requirement, STD_ADDRESS, Source, Tree, check_in_step,
+    resolve,
+};
 
 fn release(text: &str) -> Release {
     Release::parse(text).expect("a release")
@@ -426,16 +429,62 @@ fn a_library_that_names_the_project_is_refused() {
 }
 
 #[test]
-fn a_library_name_is_one_name_of_a_module_path() {
-    // LIB-16
-    for (name, good) in [
-        ("rates_2", true),
-        ("2rates", false),
-        ("my-rates", false),
-        ("a.b", false),
+fn both_releases_the_two_tables_name_count_with_what_they_name() {
+    // LIB-3, LIB-9: as when a library names the other one.
+    let (one, two) = ("2026.1.1", "2026.1.2");
+    let trees = Trees::from([
+        (("a", one), at("c", two)),
+        (("a", two), at("c", one)),
+        (("c", one), String::new()),
+        (("c", two), String::new()),
+    ]);
+    for (ordinary, test) in [(one, two), (two, one)] {
+        let project = format!(
+            "[dependencies]\n{}[test-dependencies]\n{}",
+            at("a", ordinary),
+            at("a", test)
+        );
+        let (used, asked) = build(&project, &trees);
+        assert_eq!(
+            listed(&used.expect("resolves")),
+            ["a 2026.1.2", "c 2026.1.2"]
+        );
+        assert_eq!(asked.len(), 4, "{asked:?}");
+    }
+}
+
+#[test]
+fn an_address_moved_to_the_project_is_read_back_as_a_directory() {
+    // LIB-7, LIB-10: neither an option nor a host, whatever the library's
+    // directory is called.
+    let git = "c = { git = \"../rates\", release = \"2026.1.1\" }\n";
+    for (directory, address) in [
+        ("libs/a", "libs/a/../rates"),
+        ("-vendor", "./-vendor/../rates"),
+        ("libs:a", "./libs:a/../rates"),
     ] {
-        let library = manifest(&format!("[library]\nname = \"{name}\"\n"));
-        assert_eq!(library.check_library_name(name).is_ok(), good, "{name}");
+        let path = format!("/p/{directory}");
+        let trees = Trees::from([
+            (("a", path.as_str()), git.to_owned()),
+            (("c", "2026.1.1"), String::new()),
+        ]);
+        let text = format!("[dependencies]\na = {{ path = \"{directory}\" }}\n");
+        let used = build(&text, &trees).0.expect("resolves");
+        let Source::Release { git: held, .. } = &used[1].source else {
+            panic!("a release");
+        };
+        assert_eq!(held, address);
+        assert!(!crate::is_remote(held));
+        let project = manifest(&text);
+        let lock = Lock::new(&project, used);
+        let (read, _) = Lock::parse(Path::new("/p/hgl.lock"), &lock.write()).expect("reads");
+        assert_eq!(read, lock);
+        let known = ["a", "c"].map(|name| {
+            let entry = if name == "a" { git } else { "" };
+            let text = format!("[library]\nname = \"{name}\"\n[dependencies]\n{entry}");
+            (name.to_owned(), manifest(&text))
+        });
+        assert_eq!(check_in_step(Some(&read), &project, &known.into()), Ok(()));
     }
 }
 

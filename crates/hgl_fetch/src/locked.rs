@@ -7,9 +7,10 @@ use std::path::PathBuf;
 
 use hgl_manifest::{
     LOCK_FILE, Library, Lock, MANIFEST_FILE, Manifest, OutOfStep, Source, check_in_step,
+    unread_libraries,
 };
 
-use crate::{Cache, Event, Fetcher, Options, Selections, fetched_line, read_lock};
+use crate::{Cache, Event, FETCHED, Fetcher, Options, Selections, Version, read_lock};
 
 /// What to do where a locked tree is not in the cache.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,63 +140,120 @@ pub fn locked(
         cache,
         std_address: None,
     };
+    for library in lock.libraries.iter().filter(selected) {
+        if let Some(manifest) = manifests.get(&library.name) {
+            manifest
+                .check_library_name(&library.name)
+                .map_err(|error| error.to_string())?;
+        }
+    }
     let selections = Selections::new();
     let mut fetcher = Fetcher::new(&options, &selections, project, Some(&lock), true);
-    let mut libraries = Vec::new();
-    for library in lock.libraries.iter().filter(selected) {
-        let name = &library.name;
-        let (directory, manifest) = match &library.source {
-            Source::Path { path, .. } => {
-                let manifest = manifests[name].clone();
-                manifest
-                    .check_library_name(name)
-                    .map_err(|error| error.to_string())?;
-                (project.directory().join(path), Some(manifest))
-            }
-            Source::Release { commit, .. } | Source::Rev { commit, .. } => {
-                Cache::check_name(name)?;
-                let directory = options.cache.tree(name, commit);
-                let held = options.cache.has(name, commit);
-                if !held && missing == Missing::Refuse {
-                    return Err(ask_to_fetch(format!(
-                        "library `{name}` at {commit} is missing from the cache, and --offline \
-                         fetches nothing"
-                    )));
+    let load =
+        |library: &Library, known: &BTreeMap<String, Manifest>| -> Result<Manifest, String> {
+            let name = &library.name;
+            Cache::check_name(name)?;
+            let state = fetcher.keep(library, known).map_err(|failure| {
+                let message = failure.message();
+                match missing {
+                    Missing::Fetch => message.to_owned(),
+                    Missing::Refuse | Missing::Allow => ask_to_fetch(message),
                 }
-                if !held && missing == Missing::Fetch {
-                    fetcher
-                        .keep(library)
-                        .map_err(|failure| failure.message().to_owned())?;
-                    report(Event::Library(fetched_line(library)));
-                }
-                let manifest = if held || missing == Missing::Fetch {
-                    let parsed = Manifest::read(&directory.join(MANIFEST_FILE))
-                        .map_err(|error| error.to_string())?;
-                    warnings.extend(parsed.warnings.iter().map(ToString::to_string));
-                    parsed
-                        .manifest
-                        .check_library(name)
-                        .map_err(|error| error.to_string())?;
-                    manifests.insert(name.clone(), parsed.manifest.clone());
-                    Some(parsed.manifest)
-                } else {
-                    None
-                };
-                (directory, manifest)
+            })?;
+            let version = Version::of(&library.source, project.directory());
+            if state == FETCHED {
+                report(Event::Library(version.line(name, state)));
             }
+            let file = version.directory(name, &options.cache).join(MANIFEST_FILE);
+            let parsed = Manifest::read(&file).map_err(|error| error.to_string())?;
+            warnings.extend(parsed.warnings.iter().map(ToString::to_string));
+            let manifest = parsed.manifest;
+            manifest
+                .check_library(name)
+                .map_err(|error| error.to_string())?;
+            Ok(manifest)
         };
-        libraries.push(LockedLibrary {
+    walk(
+        &lock,
+        project,
+        &mut manifests,
+        test,
+        missing,
+        &options.cache,
+        load,
+    )
+    .map_err(|stopped| match stopped {
+        Stopped::OutOfStep(reason) => ask_to_fetch(reason),
+        Stopped::Failed(message) => message,
+    })?;
+    let libraries = lock
+        .libraries
+        .iter()
+        .filter(selected)
+        .map(|library| LockedLibrary {
+            directory: Version::of(&library.source, project.directory())
+                .directory(&library.name, &options.cache),
+            manifest: manifests.get(&library.name).cloned(),
             library: library.clone(),
-            directory,
-            manifest,
-        });
-    }
-    // Again with what the fetched libraries name themselves (LIB-9).
-    check_in_step(Some(&lock), project, &manifests).map_err(ask_to_fetch)?;
+        })
+        .collect();
     Ok(Locked {
         libraries,
         warnings,
     })
+}
+
+/// Why [`walk`] stopped.
+pub(crate) enum Stopped<E> {
+    /// The lock is not what the manifests name, which a fetch repairs.
+    OutOfStep(OutOfStep),
+    /// The caller's `load` failed.
+    Failed(E),
+}
+
+/// Reads the fetched libraries of `lock` into `manifests`, which holds those
+/// of its `path` libraries, from the project outwards (LIB-9, LIB-10).
+///
+/// `load` puts one library's tree in the cache where it is not, and gives its
+/// manifest. It is told the manifests known so far. It is called only for a
+/// library that a checked manifest names, and first for those in the cache: a
+/// lock that they show to be out of step is refused with nothing fetched for
+/// it. With [`Missing::Allow`] only trees in the cache are read, those among
+/// them that a missing one would lead to.
+pub(crate) fn walk<E>(
+    lock: &Lock,
+    project: &Manifest,
+    manifests: &mut BTreeMap<String, Manifest>,
+    test: bool,
+    missing: Missing,
+    cache: &Cache,
+    mut load: impl FnMut(&Library, &BTreeMap<String, Manifest>) -> Result<Manifest, E>,
+) -> Result<(), Stopped<E>> {
+    let in_cache = |library: &&Library| match &library.source {
+        Source::Release { commit, .. } | Source::Rev { commit, .. } => {
+            cache.has(&library.name, commit)
+        }
+        Source::Path { .. } => false,
+    };
+    loop {
+        let unread =
+            unread_libraries(lock, project, manifests, test).map_err(Stopped::OutOfStep)?;
+        let held = unread.iter().copied().find(in_cache);
+        let next = held.or_else(|| match missing {
+            Missing::Fetch | Missing::Refuse => unread.first().copied(),
+            Missing::Allow => lock
+                .libraries
+                .iter()
+                .filter(|library| test || !library.test)
+                .filter(|library| !manifests.contains_key(&library.name))
+                .find(in_cache),
+        });
+        let Some(library) = next else {
+            return Ok(());
+        };
+        let manifest = load(library, manifests).map_err(Stopped::Failed)?;
+        manifests.insert(library.name.clone(), manifest);
+    }
 }
 
 /// The refusal that a fetch repairs.
