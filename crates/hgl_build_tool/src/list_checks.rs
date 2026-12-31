@@ -673,93 +673,14 @@ fn long_steps_need_the_list_checks() {
     );
 }
 
-/// #4900: the two producers have disjoint triggers. Each ordinary PR check
-/// must unpack its own producer and depend only on checks of that pack.
+/// #4900: validate both recipes, including grants and time limits, against
+/// the steps that supply the full pack. Exercise generation during the pause.
 #[test]
-fn pull_request_steps_use_their_own_pack() {
-    // #4928 pauses the PR blocks. Check the exact recipes that removing
-    // the line prefixes will enable, and catch a one-sided activation.
-    let recipe = include_str!("../../../recipe.toml");
-    let tests = include_str!("../../../tests.toml");
-    assert_eq!(
-        recipe.contains("\n#pr [[step]]"),
-        tests.contains("\n#pr [[step]]")
-    );
-    let read = |text: &str| {
-        let table: toml::Value = toml::from_str(&text.replace("\n#pr ", "\n")).unwrap();
-        table["step"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|step| (step["name"].as_str().unwrap().to_owned(), step.clone()))
-            .collect::<BTreeMap<_, _>>()
-    };
-    let build = read(recipe);
-    let steps = read(tests);
-    let pr = &build["pr-test-programs"];
-    assert_eq!(
-        pr["on"].as_array().unwrap(),
-        &[toml::Value::from("pull-request")]
-    );
-    assert_eq!(
-        pr["artifacts"][0].as_str(),
-        Some("$HGL_AI_BUILD_DIR/pr-test-programs.tar.gz")
-    );
-    let normal = |run: &str| {
-        run.replace("pr-test-programs", "test-programs")
-            .replace(" --pull-request", "")
-    };
-    let full = &build["test-programs"];
-    assert_eq!(
-        normal(pr["run"].as_str().unwrap()),
-        full["run"].as_str().unwrap()
-    );
-    assert!(
-        pr["run"]
-            .as_str()
-            .unwrap()
-            .contains("pack-tests --pull-request ")
-    );
-    for trigger in ["main", "train", "workflow-dispatch", "nightly", "release"] {
-        assert!(
-            full["on"]
-                .as_array()
-                .unwrap()
-                .contains(&toml::Value::from(trigger))
-        );
-    }
-    assert!(
-        !full["on"]
-            .as_array()
-            .unwrap()
-            .contains(&toml::Value::from("pull-request"))
-    );
-    for name in [
-        "check-lists",
-        "check-lists-pins",
-        "check-analyser-layers",
-        "test-changed",
-        "check-changed-fixtures",
-        "run-changed-fixtures",
-        "macos-run-changed-fixtures",
-    ] {
-        let step = &steps[&format!("pr-{name}")];
-        let original = &steps[name];
-        assert_eq!(step["on"], pr["on"], "{name}");
-        for key in ["paths", "platforms", "env"] {
-            assert_eq!(step.get(key), original.get(key), "{name}: {key}");
-        }
-        let run = step["run"].as_str().unwrap();
-        assert!(run.contains("artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request "), "{name}");
-        assert_eq!(normal(run), original["run"].as_str().unwrap(), "{name}");
-        let expected: Vec<_> = original["needs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|need| toml::Value::from(need.as_str().unwrap().replace("step:", "step:pr-")))
-            .collect();
-        assert_eq!(step["needs"].as_array().unwrap(), &expected, "{name}");
-    }
+fn pull_request_steps_use_their_own_pack() -> Result<()> {
+    crate::pr_steps::check(
+        include_str!("../../../recipe.toml"),
+        include_str!("../../../tests.toml"),
+    )
 }
 
 /// #4046: the builder checks the release notes of a pull request that changes any path that

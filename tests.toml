@@ -30,11 +30,12 @@ steps = [
 # run before a long program starts (#3954). It covers the full pack on every platform and path: a
 # step whose need did not run does not run either. These are the static checks of
 # list_checks.rs, with the two corpus tests that `test` ignores.
-# Since 31 December 2026 a landing group only compiles and checks the lists: steps without
-# "train" run in the nightly and at a release. Put "train" back once the open changes are in.
+# Since 31 December 2026 a landing group only compiles: steps without
+# "train" run in the nightly and at a release. Restore train after the pause.
+# Generate the pull-request consumers with generate-pr-steps (#4900).
 [[step]]
 name = "check-lists"
-on = ["main", "train", "nightly", "release", "workflow-dispatch"]
+on = ["main", "nightly", "release", "workflow-dispatch"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed run target/debug/hgl_build_tool check-lists --no-pins --programs target/debug/tests"
 parallel_safe = true
 memory_per_job_mib = 512
@@ -542,109 +543,3 @@ memcap_gb = 36
 time = "90m"
 parser = "lines"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
-
-# Pull-request consumers (#4900). Remove the "#pr " prefix in both files
-# when the owner's pause ends (#4928). The list checks read both sets now.
-#pr [[step]]
-#pr name = "pr-check-lists"
-#pr on = ["pull-request"]
-#pr run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request run target/debug/hgl_build_tool check-lists --no-pins --programs target/debug/tests"
-#pr parallel_safe = true
-#pr memory_per_job_mib = 512
-#pr job_budget_mib = 3072
-#pr memcap_gb = 8
-#pr time = "15m"
-#pr parser = "cargo"
-#pr needs = ["tool:tar", "tool:git"]
-
-#pr [[step]]
-#pr name = "pr-check-lists-pins"
-#pr on = ["pull-request"]
-#pr paths = [
-#pr     "spec/**", "crates/hgl_analyser/tests/analyser/common/mod.rs",
-#pr     "crates/hgl_analyser/tests/analyser/corpus.rs",
-#pr     "crates/hgl_analyser/tests/conformance_warnings.toml", "crates/hgl_cli/tests/check.rs",
-#pr     "crates/hgl_hgraph/ci/unsupported_cases.toml",
-#pr ]
-#pr run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request run target/debug/hgl_build_tool check-lists --pins --programs target/debug/tests"
-#pr platforms = ["linux"]
-#pr cargo_group = "pr-pins"
-#pr parallel_safe = true
-#pr memory_per_job_mib = 512
-#pr job_budget_mib = 3072
-#pr memcap_gb = 8
-#pr time = "40m"
-#pr parser = "cargo"
-#pr needs = ["step:pr-check-lists", "tool:tar", "tool:git"]
-
-#pr [[step]]
-#pr name = "pr-check-changed-fixtures"
-#pr on = ["pull-request"]
-#pr paths = ["crates/*/tests/**/*.hgl", "runtime/**/tests/**/*.hgl"]
-#pr run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request check-fixtures"
-#pr parallel_safe = true
-#pr memory_per_job_mib = 448
-#pr job_budget_mib = 3072
-#pr memcap_gb = 8
-#pr time = "10m"
-#pr parser = "lines"
-#pr needs = ["tool:tar"]
-
-#pr [[step]]
-#pr name = "pr-test-changed"
-#pr on = ["pull-request"]
-#pr paths = ["crates/*/tests/**", "crates/*/src/**"]
-#pr run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request changed"
-#pr parallel_safe = true
-#pr memory_per_job_mib = 448
-#pr job_budget_mib = 3072
-#pr memcap_gb = 8
-#pr time = "10m"
-#pr parser = "cargo"
-#pr needs = ["tool:tar"]
-
-#pr [[step]]
-#pr name = "pr-run-changed-fixtures"
-#pr on = ["pull-request"]
-#pr paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
-#pr run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
-#pr platforms = ["linux"]
-#pr env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
-#pr cargo_group = "sdk-fixtures"
-#pr parallel_safe = true
-#pr memory_per_job_mib = 1280
-#pr job_budget_mib = 10240
-#pr memcap_gb = 14
-#pr time = "15m"
-#pr parser = "cargo"
-#pr needs = ["step:pr-check-changed-fixtures", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
-
-#pr [[step]]
-#pr name = "pr-macos-run-changed-fixtures"
-#pr on = ["pull-request"]
-#pr paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
-#pr run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
-#pr platforms = ["macos"]
-#pr env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
-#pr cargo_group = "sdk-fixtures"
-#pr parallel_safe = true
-#pr memory_per_job_mib = 1280
-#pr job_budget_mib = 10240
-#pr memcap_gb = 14
-#pr time = "15m"
-#pr parser = "cargo"
-#pr needs = ["step:pr-check-changed-fixtures", "sdk:hgraph-deps", "tool:tar"]
-
-#pr [[step]]
-#pr name = "pr-check-analyser-layers"
-#pr on = ["pull-request"]
-#pr paths = ["crates/hgl_analyser/**", "crates/hgl_program/**"]
-#pr run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request run target/debug/hgl_build_tool check-analyser-layers --base ../artifacts/analyser-layers-base/base-layers.toml"
-#pr cargo_group = "core"
-#pr parallel_safe = true
-#pr memory_per_job_mib = 512
-#pr job_budget_mib = 3072
-#pr memcap_gb = 4
-#pr time = "10m"
-#pr parser = "lines"
-#pr needs = ["tool:tar"]

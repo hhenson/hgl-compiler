@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use serde::Deserialize;
 
 use super::{Result, list_checks};
@@ -209,7 +210,7 @@ fn collect(
     let text = fs::read_to_string(&file)?;
     // Skip leaf files without parsing their function bodies.
     static MODULE: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"\bmod\b").unwrap());
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\b(mod|include)\b").unwrap());
     if !MODULE.is_match(&text) {
         return Ok(());
     }
@@ -223,6 +224,36 @@ fn collect(
     children(source, &syntax.items, &dir, parent, modules)
 }
 
+// A macro can declare a module shared with a different root. Even if
+// that other root accounts for the changed file, we cannot drop this one.
+// Inline module bodies are safe when their own tokens contain no file modules.
+fn unresolved_modules(tokens: TokenStream) -> bool {
+    let mut tokens = tokens.into_iter();
+    while let Some(token) = tokens.next() {
+        match token {
+            TokenTree::Group(group) if unresolved_modules(group.stream()) => return true,
+            TokenTree::Ident(word) if word == "include" => return true,
+            TokenTree::Ident(word) if word == "mod" => {
+                let mut name = tokens.next();
+                if matches!(&name, Some(TokenTree::Punct(p)) if p.as_char() == '$') {
+                    name = tokens.next();
+                }
+                if !matches!(name, Some(TokenTree::Ident(_))) {
+                    return true;
+                }
+                let Some(TokenTree::Group(body)) = tokens.next() else {
+                    return true;
+                };
+                if body.delimiter() != Delimiter::Brace || unresolved_modules(body.stream()) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn children(
     source: &Path,
     items: &[syn::Item],
@@ -231,6 +262,11 @@ fn children(
     modules: &mut BTreeSet<PathBuf>,
 ) -> Result<()> {
     for item in items {
+        if let syn::Item::Macro(item) = item
+            && (item.mac.path.is_ident("include") || unresolved_modules(item.mac.tokens.clone()))
+        {
+            return Err("macro may load an external module".into());
+        }
         let syn::Item::Mod(module) = item else {
             continue;
         };
@@ -307,12 +343,14 @@ mod tests {
         let manifest: toml::Value = toml::from_str(&fs::read_to_string(
             source.join("crates/hgl_analyser/Cargo.toml"),
         )?)?;
-        let roots: Vec<_> = manifest["test"]
+        let mut roots: Vec<_> = manifest["test"]
             .as_array()
             .unwrap()
             .iter()
             .map(|test| test["path"].as_str().unwrap())
             .collect();
+        // Cargo also discovers top-level tests without a manifest entry.
+        roots.push("tests/endpoint_capture.rs");
         let analyser = package("hgl_analyser", &roots);
         let mut expected: BTreeSet<_> = analyser
             .targets
@@ -320,6 +358,7 @@ mod tests {
             .filter(|target| target.src_path.parent().unwrap().ends_with("analyser"))
             .map(|target| format!("hgl_analyser-test-{}", target.name))
             .collect();
+        expected.insert("hgl_analyser-test-endpoint_capture".into());
         expected.insert("hgl_driver-test-shared_core".into());
         let workspace = Metadata {
             packages: vec![analyser, package("hgl_driver", &["tests/shared_core.rs"])],
@@ -341,6 +380,38 @@ mod tests {
             plan.expected,
             BTreeSet::from(["hgl_analyser-test-analyser_calls".into()])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_direct_owner_does_not_hide_a_macro_owner() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().canonicalize()?;
+        let dir = source.join("crates/sample/tests");
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("shared.rs"), "#[test] fn shared() {}")?;
+        fs::write(dir.join("direct.rs"), "mod shared;")?;
+        fs::write(
+            dir.join("indirect.rs"),
+            "macro_rules! load { () => { mod shared; } } load!();",
+        )?;
+        let workspace = Metadata {
+            packages: vec![Package {
+                name: "sample".into(),
+                manifest_path: source.join("crates/sample/Cargo.toml"),
+                targets: ["direct", "indirect"]
+                    .into_iter()
+                    .map(|name| Target {
+                        name: name.into(),
+                        kind: vec!["test".into()],
+                        test: true,
+                        src_path: dir.join(format!("{name}.rs")),
+                    })
+                    .collect(),
+            }],
+        };
+        let files = changed_sources(&source, "crates/sample/tests/shared.rs")?;
+        assert!(workspace.select(&source, &files, BTreeSet::new()).is_err());
         Ok(())
     }
 

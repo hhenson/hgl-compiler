@@ -85,7 +85,21 @@ fn cases(stdout: &[u8]) -> Result<Vec<Case>> {
     Ok(cases)
 }
 
-pub(super) fn comparison_base() -> Result<Option<String>> {
+pub(super) fn comparison_base(pull_request: bool) -> Result<Option<String>> {
+    usable_base(pull_request, resolve_base())
+}
+
+fn usable_base(pull_request: bool, result: Result<Option<String>>) -> Result<Option<String>> {
+    match result {
+        Err(error) if pull_request => {
+            eprintln!("Using full test pack without a comparison base: {error}");
+            Ok(None)
+        }
+        result => result,
+    }
+}
+
+fn resolve_base() -> Result<Option<String>> {
     let base = env::var_os("HGL_AI_BASE_SHA");
     let Some(base) = base.filter(|base| !base.is_empty() && base != "none") else {
         return Ok(None);
@@ -688,7 +702,11 @@ mod tests {
         let tree = root.path().join("tree");
         fs::create_dir_all(tree.join("target/debug"))?;
         let pack = pack_without_harnesses();
-        Plan::NoBase.write(&tree)?;
+        let missing = || Err("git merge-base failed".into());
+        assert!(usable_base(false, missing()).is_err());
+        let base = usable_base(true, missing())?;
+        assert!(base.is_none());
+        pack_cases(&tree, root.path(), &pack, base.as_deref())?;
         assert_eq!(Plan::read(&tree)?, Plan::NoBase);
         assert_eq!(super::super::fixtures::run(&tree)?, 0);
         assert_eq!(run(root.path(), &pack)?, 0);

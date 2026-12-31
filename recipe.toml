@@ -177,10 +177,12 @@ needs = ["tool:git"]
 #
 # hgl-tests passes the unpacked tree as HGL_TEST_ROOT to the programs.
 # hgl_test_paths resolves Cargo paths there without modifying executables.
-# Keep the workspace pack on every occasion except pull requests (#4900).
+# Single changes and landing groups only compile during the owner's pause.
+# Afterwards restore train here and on kept-runtime and check-lists. Generate
+# the separate pull-request producer with generate-pr-steps (#4900).
 [[step]]
 name = "test-programs"
-on = ["main", "train", "nightly", "release", "workflow-dispatch"]
+on = ["main", "nightly", "release", "workflow-dispatch"]
 # Include the path list against the same base as the pull-request build.
 # Packs without a comparison base can still serve the workspace suites.
 # HGL_CHANGED_TEST_LIST_SECONDS sets the per-program listing limit (default 20).
@@ -203,30 +205,6 @@ memcap_gb = 12
 time = "60m"
 parser = "cargo"
 needs = ["tool:cargo", "tool:git", "tool:tar"]
-
-# #4900, paused under #4928. When single changes run tests again, remove
-# the "#pr " prefix here and in tests.toml together. Keep the full producer above.
-#pr [[step]]
-#pr name = "pr-test-programs"
-#pr on = ["pull-request"]
-#pr env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
-#pr run = '''
-#pr set -eu
-#pr export CARGO_PROFILE_DEV_OPT_LEVEL=1
-#pr export CARGO_PROFILE_DEV_STRIP=symbols
-#pr set --
-#pr if [ "$(uname -s)" = Darwin ]; then set -- --config "profile.dev.package.'*'.opt-level=3"; fi
-#pr cargo "$@" run --locked -p hgl_build_tool -- pack-tests --pull-request "$HGL_AI_BUILD_DIR/pr-test-programs.tar.gz" -- "$@"
-#pr '''
-#pr artifacts = ["$HGL_AI_BUILD_DIR/pr-test-programs.tar.gz"]
-#pr cargo_group = "test-programs"
-#pr parallel_safe = true
-#pr memory_per_job_mib = 448
-#pr job_budget_mib = 5376
-#pr memcap_gb = 12
-#pr time = "60m"
-#pr parser = "cargo"
-#pr needs = ["tool:cargo", "tool:git", "tool:tar"]
 
 # `test` ignores the slow tests; the feature `nightly` runs them too.
 [[step]]
@@ -301,7 +279,7 @@ needs = ["sdk:hgraph-sdks", "tool:cargo", "tool:tar"]
 # `cxx_cache`: `hgl` takes compiler launchers out of the environment of its CMake.
 [[step]]
 name = "kept-runtime"
-on = ["main", "train", "nightly", "release", "workflow-dispatch"]
+on = ["main", "nightly", "release", "workflow-dispatch"]
 run = "sh scripts/pack/keep-runtime"
 platforms = ["linux"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }

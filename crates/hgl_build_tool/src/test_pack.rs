@@ -305,7 +305,7 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString], pull_request: b
         let path = Path::new(std::ffi::OsStr::from_bytes(path));
         copy(path, &tree.join(path))?;
     }
-    let base = changed::comparison_base()?;
+    let base = changed::comparison_base(pull_request)?;
     let mut pack = Pack {
         kind: Kind::Full,
         programs: Vec::new(),

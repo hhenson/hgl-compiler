@@ -62,6 +62,7 @@ hgraph: done
 hgraph: done
 
 - Applications and evals start a fresh run with its own store and lifecycle.
+  Both use the runtime execution interface in `hglrt/run.h`.
   Construction, start, evaluation and stop failures retain their phase, and
   the run cleans up after failure. An entry argument, held or written in the
   call, is evaluated in construction (#2078). Wiring the children is part of it,

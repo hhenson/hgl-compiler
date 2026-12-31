@@ -14,6 +14,7 @@ mod file_length;
 mod launch;
 mod list_checks;
 mod packed;
+mod pr_steps;
 mod records;
 mod release;
 #[cfg(unix)]
@@ -49,6 +50,8 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Mode {
+    /// Generate the pull-request pack producer and its checks in both recipes.
+    GeneratePrSteps,
     /// Run the workspace harnesses listed by Cargo on standard input, then doctests.
     #[cfg(unix)]
     TestWorkspace {
@@ -226,6 +229,7 @@ fn check_status(passed: bool) -> u8 {
 
 fn run(mode: Mode) -> Result<u8> {
     match mode {
+        Mode::GeneratePrSteps => pr_steps::write()?,
         #[cfg(unix)]
         Mode::TestWorkspace { cargo_options } => return test_pack::cargo_workspace(&cargo_options),
         #[cfg(unix)]
