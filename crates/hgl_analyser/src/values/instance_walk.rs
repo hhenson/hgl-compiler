@@ -617,7 +617,8 @@ struct Reached {
     bodies: BodyCalls,
     /// The declarations whose instances have something to tell.
     reaching: HashSet<(usize, usize)>,
-    /// The structs that a `requires` can reject ([`judging_structs`]).
+    /// The structs that a `requires` or a missing pack member can reject
+    /// ([`judging_structs`]).
     judging: HashSet<(usize, usize)>,
 }
 
@@ -644,7 +645,8 @@ impl Reached {
                         module.selects_per_instance(position)
                             || program.has_contextual_pack((index, position))
                             || matches!(&module.details[position], Detail::Struct(read)
-                            if !read.field_agreements.is_empty())
+                            if !read.field_agreements.is_empty()
+                                || crate::declared::selects_pack_members(read))
                     })
                     .map(move |position| (index, position))
             })
@@ -850,6 +852,8 @@ struct Placement<'a> {
     inner: &'a [Made],
     /// The calls whose candidate the instance selects (GEN-5).
     selecting: &'a [values::candidates::Selecting],
+    /// The branches that its arguments select.
+    branches: &'a InstanceBranches,
 }
 
 /// The calls among `calls`, places in `all_calls`, not yet told the
@@ -1085,6 +1089,7 @@ impl InstanceWalk<'_> {
             enclosing_packs: &enclosing_packs,
             inner,
             selecting,
+            branches: &branches,
         };
         let Some(mut reading) = self.read_body(&placement, &rechecks, &key, reports) else {
             return ControlFlow::Continue(());
@@ -1381,10 +1386,12 @@ impl InstanceWalk<'_> {
             map,
             enclosing_packs,
             inner,
+            branches,
             ..
         } = placement;
         let mut exhausted = false;
-        for call in inner.iter().filter(|call| !replaced.contains(&call.at)) {
+        let made_here = |call: &&Made| !replaced.contains(&call.at) && branches.composes(call.at);
+        for call in inner.iter().filter(made_here) {
             // A call of an operation the body requires is a call of
             // the candidate this instance's caller answers it with
             // (GEN-16); any other has the instance's arguments and
@@ -1989,8 +1996,8 @@ fn stops_pack_growth(
     grows
 }
 
-/// The structs with a `requires`, and those whose fields apply one at any
-/// depth. `passed` has what each declaration makes with its own parameters.
+/// The structs with a `requires`, those with a field that selects a member of
+/// a pack (GEN-17), and those whose fields apply one of either at any depth. `passed` has what each declaration makes with its own parameters.
 fn judging_structs(
     program: &Program,
     passed: &HashMap<(usize, usize), Vec<Made>>,
@@ -2002,8 +2009,13 @@ fn judging_structs(
         matches!(detail, Some(Detail::Struct(_)))
     };
     let applied = || passed.values().flatten().map(|call| call.callee);
+    let selects = |(module, declaration): (usize, usize)| {
+        matches!(&program.modules[module].details[declaration], Detail::Struct(read)
+            if crate::declared::selects_pack_members(read))
+    };
     let mut judging: HashSet<_> = applied()
-        .filter(|&callee| is_struct(callee) && required(program, callee).is_some())
+        .filter(|&callee| is_struct(callee))
+        .filter(|&callee| required(program, callee).is_some() || selects(callee))
         .collect();
     loop {
         let more: Vec<_> = passed

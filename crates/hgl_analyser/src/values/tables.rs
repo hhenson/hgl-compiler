@@ -974,6 +974,20 @@ pub(super) fn type_test_conditionals(program: &Program, owner: OwnerId) -> Vec<S
         .collect()
 }
 
+/// CTRL-16: the conditionals written in `owner` on `key in arg_keys(Ps)`, and
+/// those in a loop, whose passes can decide them, that hold no test of a type,
+/// in source order.
+pub(super) fn pack_key_conditionals(program: &Program, owner: OwnerId) -> Vec<SourceUse> {
+    let on_key = |program: &Program, owner: OwnerId, guard: Use| {
+        !tests_a_type(program, owner, guard)
+            && (selects_branch(program, owner, guard)
+                || enclosing_loops(program, owner, guard).next().is_some())
+    };
+    conditionals_on(program, owner, on_key)
+        .map(|node| written_use(program, owner, &node))
+        .collect()
+}
+
 /// The conditionals written in `owner` whose guard is one that `selects`
 /// admits, in source order.
 fn conditionals_on(

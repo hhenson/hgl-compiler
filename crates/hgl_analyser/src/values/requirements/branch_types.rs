@@ -304,6 +304,9 @@ pub(in crate::values) struct InstanceBranches {
     selected: Vec<(Site, Pass)>,
     /// The others: not selected, or left open by an `instantiate` request.
     left_out: Vec<Site>,
+    /// CTRL-16: the arms of an `if` on a pack's key, or on the constant name
+    /// of a pass, that nothing selects: what is written there makes nothing in the instance.
+    skipped: Vec<Location>,
 }
 
 /// What an enclosing condition or a test of a type selects (CTRL-16).
@@ -347,11 +350,13 @@ impl InstanceBranches {
         let mut branches = Self {
             selected: Vec::new(),
             left_out: tables::unjudged_branches(program, owner),
+            skipped: Vec::new(),
         };
         let Some(Detail::Callable(declared_signature)) = unit.details.get(declaration) else {
             return branches;
         };
-        if branches.left_out.is_empty() {
+        let on_keys = tables::pack_key_conditionals(program, owner);
+        if branches.left_out.is_empty() && on_keys.is_empty() {
             return branches;
         }
         let mut signature = candidates::in_instance(declared_signature, map);
@@ -419,6 +424,7 @@ impl InstanceBranches {
         let tests = tables::type_test_conditionals(program, owner);
         if !reader.loops.is_empty() {
             reader.live = reader.pass_inputs(&tests);
+            reader.live.extend(reader.pass_inputs(&on_keys));
         }
         for conditional in tests {
             let site = tables::branch_site(program, owner, conditional.used);
@@ -450,6 +456,9 @@ impl InstanceBranches {
                 }
             });
         }
+        for conditional in on_keys {
+            reader.skip_unselected(&conditional, &mut branches);
+        }
         // One that the declaration judged is not judged again.
         let unjudged = std::mem::take(&mut branches.left_out);
         let selected = &branches.selected;
@@ -468,6 +477,14 @@ impl InstanceBranches {
             .all(|around| {
                 (self.selected.iter()).any(|(at, outer)| at == around && pass.starts_with(outer))
             })
+    }
+
+    /// CTRL-16: whether the instance composes what is written at `at`: it is
+    /// in no arm that a pack's key or the name of a pass leaves out.
+    pub(in crate::values) fn composes(&self, at: Location) -> bool {
+        !(self.skipped.iter()).any(|arm| {
+            arm.file == at.file && arm.span.start <= at.span.start && at.span.end <= arm.span.end
+        })
     }
 
     /// Whether each instance judges the term with the rest of the body: it is in
@@ -730,6 +747,51 @@ impl BranchReader<'_> {
                 }
             }
             visit(pass, branches);
+        }
+    }
+
+    /// CTRL-16: adds to `branches` each arm of `conditional`, an `if` on a
+    /// pack's key or on the constant name of a pass, that is read and that no pass selects. One with
+    /// no pass known, or whose key is still open, is kept.
+    fn skip_unselected(&self, conditional: &SourceUse, branches: &mut InstanceBranches) {
+        let program = self.env.program;
+        let Some(guard) = conditional.guard().map(ungrouped) else {
+            return;
+        };
+        let site = tables::branch_site(program, conditional.owner, conditional.used);
+        let on_key = guard.predicate() == Some(Predicate::Membership);
+        let mut queries = Vec::new();
+        crate::values::type_queries::outermost_type_queries(&guard, &mut queries);
+        let mut read = false;
+        let mut composed = [false; 2];
+        self.visit_passes(conditional, branches, |pass, branches| {
+            if !branches.reaches(program, site, &pass) {
+                return;
+            }
+            read = true;
+            // A name that is no constant selects neither arm (CTRL-16).
+            let selects = if !on_key && !pass.iter().any(PassBinding::unrolled) {
+                Selects::Both
+            } else {
+                self.read(
+                    &pass,
+                    (!queries.is_empty()).then_some(&guard),
+                    |typer, _| typer.pass_selects(&guard, &queries),
+                )
+            };
+            for (composed, holds) in composed.iter_mut().zip([true, false]) {
+                *composed |= matches!(selects, Selects::Open) || selects.admits(holds);
+            }
+        });
+        for (composed, holds) in composed.into_iter().zip([true, false]) {
+            if read
+                && !composed
+                && let Some(arm) = conditional.branch(holds)
+            {
+                let arm = tables::branch_site(program, arm.owner, arm.used);
+                let span = program.body_tree.origin(arm).span;
+                (branches.skipped).push(Location::new(self.env.file, span));
+            }
         }
     }
 

@@ -8,7 +8,6 @@
 
 use crate::declared::{MemberTypes, parents_above};
 use easy_ext::ext;
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -26,10 +25,12 @@ use crate::program_tables::FloatUse::{Update, Whole};
 use crate::program_tables::{FloatStorage, FloatUse, StoredFloats};
 use crate::type_facts::symbolic;
 use crate::type_parts::key_parameters;
-use crate::type_values::TypeStorageLimit;
+use crate::type_values::{
+    Through, TypeStorageLimit, constant_parameters, leads_through, selecting_state,
+};
 use crate::types::{
-    Argument, ConstantValue, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature,
-    StructType, Type, WrittenType,
+    Argument, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature, StructType, Type,
+    WrittenType,
 };
 use crate::{Program, codes, error};
 
@@ -128,16 +129,6 @@ pub(crate) fn subscription_form(program: &Program, ty: &Type) -> Option<&'static
     form_problem(program, ty).map(|problem| problem.code().0)
 }
 
-/// The value parameters that the constants written in `ty` name.
-fn constant_parameters(ty: &Type) -> HashSet<Location> {
-    let found = RefCell::new(HashSet::new());
-    ty.any_part(&|_| false, &|constant| {
-        found.borrow_mut().extend(key_parameters(&constant.value));
-        false
-    });
-    found.into_inner()
-}
-
 /// What floats a type stores.
 #[ext(StoredFloatReads)]
 impl StoredFloats {
@@ -220,23 +211,6 @@ impl StoredFloats {
     }
 }
 
-/// The structs whose fields lead to a type, the innermost first.
-struct Through {
-    id: (usize, usize),
-    outer: Option<Rc<Through>>,
-}
-
-/// Whether the fields of the struct `id` are among those that lead `through`.
-fn leads_through(mut through: Option<&Through>, id: (usize, usize)) -> bool {
-    while let Some(at) = through {
-        if at.id == id {
-            return true;
-        }
-        through = at.outer.as_deref();
-    }
-    false
-}
-
 /// What floats each struct stores.
 #[ext(FloatStorageReads)]
 impl FloatStorage {
@@ -313,24 +287,8 @@ impl FloatStorage {
                     let Detail::Struct(read) = &program.modules[module].details[declaration] else {
                         continue;
                     };
-                    let mut state = arguments.clone();
-                    let mut start = 0;
-                    for (slot, generic) in read.generics.iter().enumerate() {
-                        // GEN-10c: a pack takes any number of the arguments.
-                        let width = read.taken_in(slot, &arguments, widths.as_deref()).len();
-                        let taken = start..start + width;
-                        start = taken.end;
-                        if matches!(generic.kind, GenericKind::Value(_))
-                            && !self.structs[&(module, declaration, usage)]
-                                .keys
-                                .contains(&generic.at)
-                        {
-                            state[taken].fill(Argument::Constant(crate::Constant {
-                                text: "0".to_string(),
-                                value: ConstantValue::Int(0),
-                            }));
-                        }
-                    }
+                    let keys = &self.structs[&(module, declaration, usage)].keys;
+                    let state = selecting_state(read, &arguments, widths.as_deref(), keys);
                     let key = crate::instance_set::bounded_instance_key(
                         (module, declaration),
                         &state,

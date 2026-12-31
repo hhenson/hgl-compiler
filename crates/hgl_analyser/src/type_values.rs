@@ -4,8 +4,10 @@
 
 use crate::declared::MemberTypes;
 use easy_ext::ext;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
+use std::rc::Rc;
 
 use crate::body::{
     OwnerId, Term, TermKey, Use,
@@ -16,7 +18,8 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use crate::program_tables::{StoredTypes, TypeStorage};
 use crate::type_parts::key_parameters;
 use crate::{
-    Argument, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Program, Type,
+    Argument, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Program, StructType,
+    Type,
 };
 
 /// The existing generic-instance or type-size bound stopped a storage query.
@@ -336,6 +339,59 @@ pub(crate) fn written_deltas(
     }
 }
 
+/// The value parameters that the constants written in `ty` name.
+pub(crate) fn constant_parameters(ty: &Type) -> HashSet<Location> {
+    let found = RefCell::new(HashSet::new());
+    ty.any_part(&|_| false, &|constant| {
+        found.borrow_mut().extend(key_parameters(&constant.value));
+        false
+    });
+    found.into_inner()
+}
+
+/// The structs whose fields lead to a type, the innermost first.
+pub(crate) struct Through {
+    pub(crate) id: (usize, usize),
+    pub(crate) outer: Option<Rc<Through>>,
+}
+
+/// Whether the fields of the struct `id` are among those that lead `through`.
+pub(crate) fn leads_through(mut through: Option<&Through>, id: (usize, usize)) -> bool {
+    while let Some(at) = through {
+        if at.id == id {
+            return true;
+        }
+        through = at.outer.as_deref();
+    }
+    false
+}
+
+/// GEN-10c: the arguments of an application of `read` with each value that
+/// is in none of `keys`, so that selects no stored pack member, as `0`: an
+/// unused identity tag cannot grow a cycle.
+pub(crate) fn selecting_state(
+    read: &StructType,
+    arguments: &[Argument],
+    widths: Option<&[usize]>,
+    keys: &HashSet<Location>,
+) -> Vec<Argument> {
+    let mut state = arguments.to_vec();
+    let mut start = 0;
+    for (slot, generic) in read.generics.iter().enumerate() {
+        // GEN-10c: a pack takes any number of the arguments.
+        let width = read.taken_in(slot, arguments, widths).len();
+        let taken = start..start + width;
+        start = taken.end;
+        if matches!(generic.kind, GenericKind::Value(_)) && !keys.contains(&generic.at) {
+            state[taken].fill(Argument::Constant(crate::Constant {
+                text: "0".to_string(),
+                value: ConstantValue::Int(0),
+            }));
+        }
+    }
+    state
+}
+
 /// What types a type stores.
 #[ext(StoredTypeReads)]
 impl StoredTypes {
@@ -358,11 +414,12 @@ impl StoredTypes {
             Type::Parameter { at, .. } => {
                 result.parameters.insert(*at);
             }
-            Type::PackMember { key, .. } => {
+            Type::PackMember { .. } => {
                 // Retain conditional storage instead of throwing away a key
                 // whose generic value is supplied by a later application.
+                // Each type that it can select may name a value too.
                 result.indexed = true;
-                result.keys.extend(key_parameters(&key.value));
+                result.keys.extend(constant_parameters(ty));
             }
             Type::Named {
                 widths,
@@ -387,6 +444,15 @@ impl StoredTypes {
                             read.taken_in(slot, arguments, widths.as_deref())
                     {
                         result.keys.extend(key_parameters(&argument.value));
+                    }
+                }
+                // An indexed member can select any type of a pack, so a value
+                // written in one can decide what is stored.
+                if info.indexed {
+                    for argument in arguments {
+                        if let Argument::Type(ty) = argument {
+                            result.keys.extend(constant_parameters(ty));
+                        }
                     }
                 }
                 for at in &info.parameters {
@@ -466,11 +532,12 @@ impl TypeStorage {
     /// Check indexed dependencies at the application, retaining source key
     /// expressions in the cached fields rather than growing them in a fixed point.
     fn holds(&self, program: &Program, ty: &Type) -> Result<bool, TypeStorageLimit> {
-        let mut pending = VecDeque::from([ty.clone()]);
+        let start: (Type, Option<Rc<Through>>) = (ty.clone(), None);
+        let mut pending = VecDeque::from([start]);
         let mut seen = HashSet::new();
-        let mut unbound = HashSet::new();
         let mut instances = 0;
-        while let Some(ty) = pending.pop_front() {
+        let mut open_instances = 0;
+        while let Some((ty, through)) = pending.pop_front() {
             let summary = StoredTypes::of(&ty, program, &self.structs);
             // This fact comes only from unconditional fields. Indexed
             // members never turn an entire forwarded pack into stored data.
@@ -492,21 +559,8 @@ impl TypeStorage {
                     let Detail::Struct(read) = &program.modules[module].details[declaration] else {
                         continue;
                     };
-                    // Only values that choose stored pack members distinguish
-                    // storage states. An unused identity tag cannot grow a cycle.
-                    let mut state = arguments.clone();
-                    for (generic, argument) in read.generics.iter().zip(&mut state) {
-                        if matches!(generic.kind, GenericKind::Value(_))
-                            && !self.structs[&(module, declaration)]
-                                .keys
-                                .contains(&generic.at)
-                        {
-                            *argument = Argument::Constant(crate::Constant {
-                                text: "0".to_string(),
-                                value: ConstantValue::Int(0),
-                            });
-                        }
-                    }
+                    let keys = &self.structs[&(module, declaration)].keys;
+                    let state = selecting_state(read, &arguments, widths.as_deref(), keys);
                     // Reuse the existing GEN-13 depth and written-size
                     // guard before computing or following another state.
                     let key = crate::instance_set::bounded_instance_key(
@@ -514,8 +568,7 @@ impl TypeStorage {
                         &state,
                         &[],
                         &[],
-                    )
-                    .ok_or(TypeStorageLimit)?;
+                    );
                     let state = Type::Named {
                         widths: widths.clone(),
                         name,
@@ -524,24 +577,44 @@ impl TypeStorage {
                         arguments: state,
                         kind: NamedKind::Struct,
                     };
-                    if state.identity().is_some() {
-                        if !seen.insert((key, widths.clone())) {
+                    // Two open applications can select different members. One
+                    // that its own fields lead back to, and that grows past a
+                    // bound, is left to the instances (GEN-7, TYPE-6).
+                    let id = (module, declaration);
+                    let recursive =
+                        state.identity().is_none() && leads_through(through.as_deref(), id);
+                    let Some(key) = key else {
+                        if recursive {
                             continue;
                         }
-                    } else if !unbound.insert((module, declaration)) {
-                        // GEN-7: unresolved generic applications are checked
-                        // again by the making instance with concrete arguments.
+                        return Err(TypeStorageLimit);
+                    };
+                    if !seen.insert((key, widths.clone())) {
                         continue;
                     }
-                    instances += 1;
-                    if instances > crate::INSTANCES {
-                        return Err(TypeStorageLimit);
+                    if recursive {
+                        open_instances += 1;
+                        if open_instances > crate::INSTANCES {
+                            continue;
+                        }
+                    } else {
+                        instances += 1;
+                        if instances > crate::INSTANCES {
+                            return Err(TypeStorageLimit);
+                        }
                     }
+                    let inside = Rc::new(Through { id, outer: through });
                     for projected in program.project_storage(read, &arguments, widths.as_deref()) {
-                        pending.push_back(projected.ok_or(TypeStorageLimit)?);
+                        match projected {
+                            Some(ty) => pending.push_back((ty, Some(inside.clone()))),
+                            None if recursive => {}
+                            None => return Err(TypeStorageLimit),
+                        }
                     }
                 }
-                Type::Tuple(types) => pending.extend(types),
+                Type::Tuple(types) => {
+                    pending.extend(types.into_iter().map(|ty| (ty, through.clone())));
+                }
                 Type::List { element, .. }
                 | Type::Set(element)
                 | Type::Nullable(element)
@@ -549,16 +622,21 @@ impl TypeStorage {
                 | Type::Delta(element)
                 | Type::Endpoint(element)
                 | Type::Trace { cell: element, .. }
-                | Type::RollingWindow { value: element, .. } => pending.push_back(*element),
+                | Type::RollingWindow { value: element, .. } => {
+                    pending.push_back((*element, through))
+                }
                 Type::Dict { key, value } => {
-                    pending.push_back(*key);
-                    pending.push_back(*value);
+                    pending.push_back((*key, through.clone()));
+                    pending.push_back((*value, through));
                 }
                 Type::Result { value, error } => {
-                    pending.push_back(*value);
-                    pending.push_back(*error);
+                    pending.push_back((*value, through.clone()));
+                    pending.push_back((*error, through));
                 }
-                Type::Function(function) => pending.extend(function.types().cloned()),
+                Type::Function(function) => {
+                    let types = function.types().cloned();
+                    pending.extend(types.map(|ty| (ty, through.clone())));
+                }
                 _ => {}
             }
         }
