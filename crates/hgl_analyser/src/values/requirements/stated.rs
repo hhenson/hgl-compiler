@@ -38,6 +38,7 @@ use crate::values::requirements::RequirementSource;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
 use hgl_source::Span;
+use std::borrow::Borrow;
 use std::cell::RefCell;
 
 /// The callee's side of a comparison: its generic parameters and what the
@@ -66,7 +67,7 @@ fn negates(condition: &SourceUse) -> bool {
     }
 }
 
-/// GEN-7c, GEN-39b.7: match the Boolean structure and relations of two
+/// GEN-7c, GEN-36, GEN-39b.7: match the Boolean structure and relations of two
 /// requirements. The caller supplies the scope of calls and operands.
 pub(in crate::values) fn matching_condition(
     left: &SourceUse,
@@ -74,11 +75,12 @@ pub(in crate::values) fn matching_condition(
     leaf: &dyn Fn(&SourceUse, &SourceUse) -> bool,
     term: &dyn Fn(&SourceUse, &SourceUse) -> bool,
 ) -> bool {
-    let (left, right) = (&left.condition_term(), &right.condition_term());
+    let (predicate, left) = left.condition_term().matching_predicate();
+    let (other, right) = right.condition_term().matching_predicate();
     if left.quantifier().is_some() || right.quantifier().is_some() {
-        return left.quantifier() == right.quantifier() && leaf(left, right);
+        return left.quantifier() == right.quantifier() && leaf(&left, &right);
     }
-    if left.predicate() != right.predicate() {
+    if predicate != other {
         return false;
     }
     let sides = |side| {
@@ -86,10 +88,10 @@ pub(in crate::values) fn matching_condition(
             .zip(right.operand(side))
             .is_some_and(|(a, b)| matching_condition(&a, &b, leaf, term))
     };
-    match left.predicate() {
+    match predicate {
         Some(Predicate::Not) => sides(Operand::Sole),
         Some(Predicate::And | Predicate::Or) => sides(Operand::Left) && sides(Operand::Right),
-        None | Some(Predicate::Call) => leaf(left, right),
+        None | Some(Predicate::Call) => leaf(&left, &right),
         Some(relation) => {
             let (Some((a, b)), Some((c, d))) = (left.predicate_pair(), right.predicate_pair())
             else {
@@ -506,11 +508,11 @@ impl Typer<'_> {
 
     /// The combinations of `memberships` to judge a call for. More than the
     /// limit are left whole for the caller to report.
-    pub(in crate::values) fn admitted_trials(
+    pub(in crate::values) fn admitted_trials<V: Clone + Borrow<Argument>>(
         &self,
         domains: &FiniteDomains,
-        memberships: &[(Location, Vec<Argument>)],
-    ) -> Vec<Vec<(Location, Argument)>> {
+        memberships: &[(Location, Vec<V>)],
+    ) -> Vec<Vec<(Location, V)>> {
         let mut trials = domains.ordinary_trials(memberships);
         if trials.len() <= crate::INSTANCES {
             trials.retain(|trial| self.admits_trial(trial));
@@ -522,15 +524,18 @@ impl Typer<'_> {
     /// call is judged for what the body admits, so not for the `i64` of
     /// `T in {i64, f64} && T != i64`. A named operator requirement is not
     /// told here: a module read later may add the candidate it asks for.
-    pub(in crate::values) fn admits_trial(&self, trial: &[(Location, Argument)]) -> bool {
+    pub(in crate::values) fn admits_trial<V: Borrow<Argument>>(
+        &self,
+        trial: &[(Location, V)],
+    ) -> bool {
         self.admits_trial_in(trial, &[])
     }
 
     /// [`Self::admits_trial`] where the relations of `arm` hold too, one of
     /// [`condition_arms`].
-    pub(in crate::values) fn admits_trial_in(
+    pub(in crate::values) fn admits_trial_in<V: Borrow<Argument>>(
         &self,
-        trial: &[(Location, Argument)],
+        trial: &[(Location, V)],
         arm: &[ArmTerm],
     ) -> bool {
         let program = self.env.program;
@@ -545,16 +550,24 @@ impl Typer<'_> {
         let Some(own) = own else {
             return true;
         };
+        let selected = |at| {
+            trial
+                .iter()
+                .find(|(slot, _)| *slot == at)
+                .map(|(_, value)| value.borrow())
+        };
         let mut value_types = Vec::new();
         let arguments: Vec<_> = generics
             .iter()
             .enumerate()
             .map(|(slot, generic)| {
-                let given = trial
-                    .iter()
-                    .chain(self.flow.bound())
-                    .find(|(at, _)| *at == generic.at)
-                    .map(|(_, given)| given);
+                let given = selected(generic.at).or_else(|| {
+                    self.flow
+                        .bound()
+                        .iter()
+                        .find(|(at, _)| *at == generic.at)
+                        .map(|(_, given)| given)
+                });
                 match (&generic.kind, given) {
                     // GEN-13b: a trial of type(N) does not bind N.
                     (GenericKind::Value(_), Some(Argument::Type(ty))) => {
@@ -604,7 +617,7 @@ impl Typer<'_> {
             let Type::Parameter { at: subject, .. } = &field.over else {
                 continue;
             };
-            let Some((_, Argument::Type(ty))) = trial.iter().find(|(at, _)| *at == field.at) else {
+            let Some(Argument::Type(ty)) = selected(field.at) else {
                 continue;
             };
             let Some(condition) = self.env.declaration.written_condition(program) else {
@@ -1101,7 +1114,7 @@ impl Typer<'_> {
         let generics = &self.env.signature.generics;
         let mut links = self.parameter_links(&condition, generics);
         domains.link_trial_parameters(&mut links);
-        let mut memberships = domains.memberships();
+        let mut memberships = domains.conversion_memberships();
         let mut groups = Vec::new();
         let mut too_many = false;
         // GEN-3b.5: each independent group must admit a combination.
@@ -1112,15 +1125,15 @@ impl Typer<'_> {
             let members: Vec<_> = memberships
                 .extract_if(.., |(of, _)| group.contains(of))
                 .collect();
-            if !domains.conversion_trials_fit(&members) {
-                too_many = true;
-                continue;
-            }
             let trials = self.admitted_trials(domains, &members);
             if trials.is_empty() {
                 return None;
             }
-            groups.push(trials);
+            if trials.len() > crate::INSTANCES {
+                too_many = true;
+            } else {
+                groups.push(trials);
+            }
         }
         Some(if too_many { Vec::new() } else { groups })
     }

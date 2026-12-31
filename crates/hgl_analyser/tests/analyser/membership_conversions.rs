@@ -448,3 +448,18 @@ const fn deny<R, V, P, const S: str>(x: V) -> R requires S == big && P == Tag<S>
 "
     ));
 }
+
+/// GEN-3b.5, GEN-7d: a repeated long argument must not hide the last
+/// admissible type or an empty domain in a connected group (#4989).
+#[test]
+fn a_shared_long_argument_preserves_trial_exclusions() {
+    let text = "x".repeat(350_000);
+    let linked = "P == Tag<big> && T in {i64, str} && P != T";
+    cases(&format!(
+        "const big: str = \"{text}\"
+struct Tag<const S: str> {{ v: i64 }}
+const fn deny<R, V, P, T>(x: V) -> R requires R == V? && {linked} && T != i64 && T != str => x #! type/type.mismatch EXPR-5
+const fn accept<P, T>(x: i64) -> T requires {linked} && T != str => x
+"
+    ));
+}

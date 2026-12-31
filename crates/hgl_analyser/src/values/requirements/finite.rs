@@ -24,7 +24,8 @@ use crate::values::operands::SourceOperands;
 use crate::values::read_flow::nullable_payload;
 use crate::values::{Fact, SourceUse, Written, operands::ungrouped};
 use hgl_diagnostics::Location;
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
+use std::rc::Rc;
 
 /// A stated relation and, inside an `each`, its binder and loop location.
 type DomainRelation = (SourceUse, Option<(Location, Location)>);
@@ -1214,6 +1215,25 @@ impl FiniteDomains {
             .collect()
     }
 
+    /// GEN-7d, GEN-10: share each argument across the conversion trials
+    /// that select it. The trials outlive these temporary finite domains.
+    pub(super) fn conversion_memberships(&self) -> Vec<(Location, Vec<Rc<Argument>>)> {
+        let mut memberships = Vec::new();
+        for domain in &self.groups {
+            let Some(choices) = &domain.choices else {
+                continue;
+            };
+            // Aliases in this class also select from the same allocation.
+            let shared: Vec<_> = choices.iter().cloned().map(Rc::new).collect();
+            for slot in &domain.slots {
+                if let FiniteSlot::Parameter(at) = slot {
+                    memberships.push((*at, shared.clone()));
+                }
+            }
+        }
+        memberships
+    }
+
     /// Finite ordinary parameter domains, borrowed while the caller reads them.
     pub(super) fn parameter_memberships(&self) -> impl Iterator<Item = (Location, &[Argument])> {
         self.groups
@@ -1327,17 +1347,19 @@ impl FiniteDomains {
     }
 
     /// Joint bindings of ordinary arguments consistent with the equalities.
-    pub(in crate::values) fn ordinary_trials(
+    /// Borrow lets the same checks read owned call arguments and the
+    /// shared arguments of conversion trials. Cloning an Rc copies a handle.
+    pub(in crate::values) fn ordinary_trials<V: Clone + Borrow<Argument>>(
         &self,
-        choices: &[(Location, Vec<Argument>)],
-    ) -> Vec<Vec<(Location, Argument)>> {
+        choices: &[(Location, Vec<V>)],
+    ) -> Vec<Vec<(Location, V)>> {
         if choices.iter().any(|(_, values)| values.is_empty()) {
             return Vec::new();
         }
         let mut trials = self.trials(
             choices,
             |at| self.group(&FiniteSlot::Parameter(*at)),
-            equal_members,
+            |left, right| equal_members(left.borrow(), right.borrow()),
         );
         // The callers diagnose an over-limit product. It is incomplete and
         // cannot supply evidence for eliminating any combination.
@@ -1372,10 +1394,7 @@ impl FiniteDomains {
     /// Find the finite ordinary classes connected to the call by memberships.
     /// An unbounded alternative permits an unknown type; a contradictory
     /// class supplies no independent evidence for a call using other slots.
-    fn hidden_choices(
-        &self,
-        visible: &[(Location, Vec<Argument>)],
-    ) -> Vec<(Location, Vec<Argument>)> {
+    fn hidden_choices<V>(&self, visible: &[(Location, Vec<V>)]) -> Vec<(Location, Vec<&Argument>)> {
         let mut reached = vec![false; self.groups.len()];
         for (at, _) in visible {
             if let Some(group) = self.group(&FiniteSlot::Parameter(*at)) {
@@ -1398,7 +1417,7 @@ impl FiniteDomains {
                 if groups.iter().any(|(_, group, _)| reached[*group]) {
                     for (at, group, choices) in groups {
                         if !reached[group] {
-                            hidden.push((at, choices.to_vec()));
+                            hidden.push((at, choices.iter().collect::<Vec<_>>()));
                             reached[group] = true;
                         }
                     }
@@ -1410,21 +1429,24 @@ impl FiniteDomains {
         }
     }
 
-    fn admits_memberships(
+    fn admits_memberships<V: Borrow<Argument>>(
         &self,
-        trial: &[(Location, Argument)],
-        witness: &[(Location, Argument)],
+        trial: &[(Location, V)],
+        witness: &[(Location, &Argument)],
     ) -> bool {
         let value = |at| {
             let group = self.group(&FiniteSlot::Parameter(at))?;
-            trial.iter().chain(witness).find_map(|(other, value)| {
-                let member = FiniteSlot::Parameter(*other);
-                self.groups[group]
-                    .slots
-                    .iter()
-                    .any(|slot| slot.same(&member))
-                    .then_some(value)
-            })
+            let visible = trial.iter().map(|(key, value)| (*key, value.borrow()));
+            visible
+                .chain(witness.iter().copied())
+                .find_map(|(other, value)| {
+                    let member = FiniteSlot::Parameter(other);
+                    self.groups[group]
+                        .slots
+                        .iter()
+                        .any(|slot| slot.same(&member))
+                        .then_some(value)
+                })
         };
         self.dependent.iter().all(|(subject, alternatives)| {
             let Some(subject) = value(*subject) else {
@@ -1470,41 +1492,6 @@ impl FiniteDomains {
             equal_members,
         );
         trial_count(&groups) > crate::INSTANCES
-    }
-
-    /// GEN-7d, GEN-10: even if a dependent tuple was too large to
-    /// expand, its inputs still belong to one connected trial group.
-    /// Count their repeated payloads before building the product.
-    pub(super) fn conversion_trials_fit(&self, choices: &[(Location, Vec<Argument>)]) -> bool {
-        let groups = Self::grouped(
-            choices,
-            |at| self.group(&FiniteSlot::Parameter(*at)),
-            equal_members,
-        );
-        let count = trial_count(&groups);
-        if count == 0 {
-            return true;
-        }
-        if count > crate::INSTANCES {
-            return false;
-        }
-        let mut room = WEIGHT;
-        for (slots, values) in groups {
-            // The instance limit covers the slots themselves. Each value
-            // occurs once per slot for every choice of the other classes.
-            let copies = slots.len().saturating_mul(count / values.len());
-            if copies == 1 {
-                continue;
-            }
-            for value in values {
-                let payload = stored_weight(&value, &[]).saturating_sub(1);
-                let Some(left) = room.checked_sub(payload.saturating_mul(copies)) else {
-                    return false;
-                };
-                room = left;
-            }
-        }
-        true
     }
 
     /// Enumerate once per class, then assign that choice to each used slot.
@@ -1601,11 +1588,14 @@ fn finite_choices_share_storage_across_trials_and_alternatives() {
         vec![integer.clone(), text.clone()],
     );
     assert!(domains.written_choices(&tuple, &[t, p]).is_none());
-    assert!(!domains.conversion_trials_fit(&domains.memberships()));
+    // Both inputs still reach admission, sharing the single Tag.
+    let trials = domains.ordinary_trials(&domains.conversion_memberships());
+    assert_eq!(trials.len(), 2);
+    let tag = |i: usize| &trials[i].iter().find(|(at, _)| *at == p).unwrap().1;
+    assert!(Rc::ptr_eq(tag(0), tag(1)));
     for choice in [integer, text] {
         let mut single = domains.clone();
         single.restrict(FiniteSlot::Parameter(t), vec![choice]);
-        assert!(single.conversion_trials_fit(&single.memberships()));
         let written = TypeAlternative::Written(tuple.clone(), vec![t, p]);
         let repeated = [written.clone(), written.clone()];
         assert_eq!(single.expand_alternatives(&repeated).unwrap().len(), 1);
