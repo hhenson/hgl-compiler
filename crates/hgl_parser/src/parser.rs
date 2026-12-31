@@ -33,6 +33,7 @@ use hgl_source::{FileId, Span};
 use crate::angles::{RangeKey, Split, Trial};
 use crate::codes;
 use crate::event::Event;
+use crate::grammar::closers::{Angles, Closers};
 use crate::grammar::{can_begin, is_list_recovery_keyword, is_reserved_word};
 use crate::input::Input;
 use crate::kind::SyntaxKind;
@@ -68,6 +69,10 @@ pub(crate) struct Context {
     /// GEN-14c: the names directly inside that list whose `<` compares,
     /// as an index into [`Parser::comparing`].
     pub(crate) compares: Option<usize>,
+    /// GEN-14c: the `>` that closes that list, where it is known: a name
+    /// directly inside the list has its `<` compare unless a `>` before
+    /// this one is left for it.
+    pub(crate) closes: Option<usize>,
 }
 
 impl Context {
@@ -82,6 +87,7 @@ impl Context {
         field_default: false,
         angle: None,
         compares: None,
+        closes: None,
     };
     /// Comma-separated expressions: parentheses, sequence brackets,
     /// ordinary call arguments.
@@ -95,6 +101,7 @@ impl Context {
         field_default: false,
         angle: None,
         compares: None,
+        closes: None,
     };
     /// Delimiters whose commas, if any, do not separate expressions:
     /// import sets, constraint sets, property lists, pack types.
@@ -108,6 +115,7 @@ impl Context {
         field_default: false,
         angle: None,
         compares: None,
+        closes: None,
     };
     /// The brackets of an index or a slice. Any delimiter inside them
     /// replaces this context, so what it says of `a::b` holds only
@@ -133,6 +141,7 @@ impl Context {
         field_default: false,
         angle: None,
         compares: None,
+        closes: None,
     };
 
     /// This context where what is read must end before the brackets of a
@@ -161,9 +170,9 @@ impl Context {
 /// A name as it is written, after the alias that qualifies it, if any.
 pub(crate) type WrittenName<'a> = (Option<&'a str>, &'a str);
 
-/// What a decision depends on beside its place: [`Context::bits`], and the
-/// names from there on that compare.
-type ContextKey = (u8, Option<usize>);
+/// What a decision depends on beside its place: [`Context::bits`], the
+/// names from there on that compare, and [`Context::closes`].
+type ContextKey = (u8, Option<usize>, Option<usize>);
 
 /// An answer kept for later. Where the bound on pending lists had a part in
 /// it, also in how many of them it was found. It holds in as many or more:
@@ -300,7 +309,7 @@ pub(crate) struct Comparing {
 /// `'a` is a lifetime: the parser borrows the tokens and the source text
 /// for as long as it lives and copies neither.
 pub(crate) struct Parser<'a> {
-    input: &'a Input<'a>,
+    pub(crate) input: &'a Input<'a>,
     file: FileId,
     /// Index of the significant token the cursor stands on.
     pub(crate) position: usize,
@@ -370,9 +379,10 @@ pub(crate) struct Parser<'a> {
     /// For each token, whether a `>` stands after it inside the same
     /// brackets. Where none does, no angle list closes.
     angle_ahead: Vec<bool>,
-    /// For each token, whether it is an attached `<` that has a `>` of its
-    /// own, where every attached `<` inside the same brackets takes one.
-    paired: Vec<bool>,
+    /// Which angle brackets of the input could belong together (GEN-14c).
+    pub(crate) angles: Angles,
+    /// What has been found so far of the `>` that close argument lists.
+    pub(crate) closers: Closers,
     /// How often the bound on pending lists has stopped a reading. An
     /// answer that it had a part in counts again where it is used.
     pub(crate) limited: usize,
@@ -421,7 +431,8 @@ impl<'a> Parser<'a> {
             limited: 0,
             pending_lists: 0,
             angle_ahead: angles_ahead(input),
-            paired: paired_angles(input),
+            angles: Angles::new(input),
+            closers: Closers::default(),
             max_depth,
             aliases,
         }
@@ -588,9 +599,9 @@ impl<'a> Parser<'a> {
     }
 
     /// True when the `<` under the cursor has a `>` of its own
-    /// ([`Parser::paired`]).
+    /// ([`Angles`]).
     pub(crate) fn at_paired_angle(&self) -> bool {
-        self.paired.get(self.position).copied().unwrap_or(false)
+        self.angles.is_paired(self.position)
     }
 
     /// Text of the token `n` places after the cursor.
@@ -1038,6 +1049,11 @@ impl<'a> Parser<'a> {
         self.reports.len()
     }
 
+    /// The token position of the report number `index`.
+    pub(crate) fn report_position(&self, index: usize) -> Option<usize> {
+        self.reports.get(index).map(|report| report.at)
+    }
+
     /// True when an error recorded since `first_report` stands before token
     /// position `end`.
     pub(crate) fn errors_between(&self, first_report: usize, end: usize) -> bool {
@@ -1090,7 +1106,8 @@ impl<'a> Parser<'a> {
         probe: impl FnOnce(&mut Self) -> Verdict,
     ) -> Verdict {
         let compares = self.comparing_from_here();
-        let key = (choice, self.position, (self.context.bits(), compares));
+        let context = (self.context.bits(), compares, self.context.closes);
+        let key = (choice, self.position, context);
         // While a name at this very token is being read as a plain name,
         // answers here are not the usual ones, so they are not shared.
         let shared = self.no_generic_at != Some(self.position);
@@ -1163,11 +1180,13 @@ impl<'a> Parser<'a> {
         let decisions = std::mem::take(&mut self.decisions);
         let unclosed_from = std::mem::take(&mut self.unclosed_from);
         let argument_lists = std::mem::take(&mut self.argument_lists);
+        let closers = std::mem::take(&mut self.closers);
         let comparisons = std::mem::take(&mut self.comparisons);
         let verdict = self.choose(choice, probe);
         self.decisions = decisions;
         self.unclosed_from = unclosed_from;
         self.argument_lists = argument_lists;
+        self.closers = closers;
         self.comparisons = comparisons;
         verdict
     }
@@ -1317,13 +1336,16 @@ impl<'a> Parser<'a> {
     /// remembers them, once it has tried every reading of the list.
     ///
     /// `compares` gives the names in the list whose `<` compares
-    /// ([`Context::compares`]).
+    /// ([`Context::compares`]), and `closes` the `>` it is read to
+    /// ([`Context::closes`]). A probe of the latter stops at the first
+    /// error: the list does not close there.
     pub(crate) fn angle_list(
         &mut self,
         what: &str,
         trailing: bool,
         arguments: bool,
         compares: Option<usize>,
+        closes: Option<usize>,
         mut entry: impl FnMut(&mut Self),
     ) -> AngleList {
         let mut shape = AngleList {
@@ -1335,10 +1357,12 @@ impl<'a> Parser<'a> {
         let context = Context {
             angle: arguments.then_some(self.position),
             compares,
+            closes,
             ..Context::ANGLE
         };
         // A list with names that compare is known to reach its `>`.
-        let stops = arguments && self.probing > 0 && compares.is_none();
+        let stops = arguments && self.probing > 0 && compares.is_none() && closes.is_none();
+        let only_whole = closes.is_some() && self.probing > 0;
         let own = self.name_at(self.name_start(self.position));
         let hopeless = stops
             && !self
@@ -1387,6 +1411,9 @@ impl<'a> Parser<'a> {
                     if parser.errors == errors {
                         parser.expected(what);
                     }
+                    break;
+                }
+                if only_whole && parser.errors != errors {
                     break;
                 }
                 shape.count += 1;
@@ -1668,32 +1695,6 @@ pub(crate) fn describe(kind: SyntaxKind) -> String {
     }
 }
 
-/// See [`Parser::paired`].
-fn paired_angles(input: &Input<'_>) -> Vec<bool> {
-    let mut paired = Vec::new();
-    // The `<` still open inside the brackets being read, and those around.
-    let mut outer = Vec::new();
-    let mut open = Vec::new();
-    for at in 0.. {
-        let kind = input.kind(at);
-        paired.push(false);
-        if kind == SyntaxKind::Eof {
-            break;
-        } else if is_opener(kind) {
-            outer.push(std::mem::take(&mut open));
-        } else if is_closer(kind) {
-            open = outer.pop().unwrap_or_default();
-        } else if kind == SyntaxKind::Lt && input.adjacent(at) {
-            open.push(at);
-        } else if kind == SyntaxKind::Gt
-            && let Some(at) = open.pop()
-        {
-            paired[at] = true;
-        }
-    }
-    paired
-}
-
 /// See [`Parser::angle_ahead`].
 fn angles_ahead(input: &Input<'_>) -> Vec<bool> {
     let count = (0..)
@@ -1719,7 +1720,7 @@ fn angles_ahead(input: &Input<'_>) -> Vec<bool> {
 }
 
 /// True for `(`, `[` and `{`.
-fn is_opener(kind: SyntaxKind) -> bool {
+pub(crate) fn is_opener(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::LParen | SyntaxKind::LBracket | SyntaxKind::LBrace
@@ -1727,7 +1728,7 @@ fn is_opener(kind: SyntaxKind) -> bool {
 }
 
 /// True for `)`, `]` and `}`.
-fn is_closer(kind: SyntaxKind) -> bool {
+pub(crate) fn is_closer(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::RParen | SyntaxKind::RBracket | SyntaxKind::RBrace
@@ -1746,7 +1747,7 @@ fn angle_list_keeps_entry_runs_local() {
     let mut parser = Parser::new(&input, file, crate::Limits::DEFAULT.nesting, HashSet::new());
     // Exercise the delimiter boundary independently of the grammar's
     // verdict on a bare greater-than at this nesting level (GEN-14c).
-    let shape = parser.angle_list("an argument", true, true, None, |entry| {
+    let shape = parser.angle_list("an argument", true, true, None, None, |entry| {
         let start = entry.position;
         entry.expression();
         entry.undecided(start);
@@ -1778,22 +1779,23 @@ mod tests {
         };
         parser
             .decisions
-            .insert((Choice::Constructor, 1, (0, None)), kept(Verdict::No));
+            .insert((Choice::Constructor, 1, (0, None, None)), kept(Verdict::No));
         parser.unclosed_from.insert((1, None));
         let verdict = parser.choose_apart(Choice::ExpectClause, |parser| {
             assert!(parser.decisions.is_empty());
             assert!(parser.unclosed_from.is_empty());
             assert!(parser.comparisons.is_empty());
-            parser
-                .decisions
-                .insert((Choice::Constructor, 2, (0, None)), kept(Verdict::Yes));
+            parser.decisions.insert(
+                (Choice::Constructor, 2, (0, None, None)),
+                kept(Verdict::Yes),
+            );
             parser.unclosed_from.insert((2, None));
             Verdict::Yes
         });
         assert_eq!(verdict, Verdict::Yes);
         assert_eq!(
             parser.decisions.keys().copied().collect::<Vec<_>>(),
-            [(Choice::Constructor, 1, (0, None))]
+            [(Choice::Constructor, 1, (0, None, None))]
         );
         assert_eq!(
             parser.unclosed_from.iter().copied().collect::<Vec<_>>(),

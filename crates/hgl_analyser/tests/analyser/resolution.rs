@@ -1321,6 +1321,42 @@ fn an_attached_comparison_leaves_the_closer_to_the_argument_list() {
     }
 }
 
+/// GEN-14c sets no bound on the comparisons of one list, and LEX-27 leaves a
+/// `(` that stands apart to no call.
+#[test]
+fn many_attached_comparisons_leave_the_closer_to_the_argument_list() {
+    for count in [17, 40] {
+        let each = |entry: &dyn Fn(usize) -> String| {
+            let entries: Vec<String> = (0..count).map(entry).collect();
+            entries.join(", ")
+        };
+        let constants: String = (0..count)
+            .map(|at| format!("const limit{at}: i64 = {at}\n"))
+            .collect();
+        let parameters = each(&|at| format!("const on{at}: bool"));
+        let compared = each(&|at| format!("limit{at}<3"));
+        let checked = module(&format!(
+            "{constants}\
+             struct Marked<{parameters}> {{ v: i64 }}\n\
+             const fn flagged<{parameters}>() -> bool => on0\n\
+             const fn call<const k: i64>(n: i64) -> i64 => n + k\n\
+             const fn one() -> bool => flagged<{compared}>()\n\
+             const fn listed() -> list<bool> => [flagged<{compared}>(), true]\n\
+             const fn typed(m: Marked<{compared}>) -> i64 => m.v\n\
+             const fn beside() -> list<bool> => [{compared}, limit0<call<limit1>(3)]\n\
+             instantiate flagged<{compared}>\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{count}\n{}", checked.report);
+    }
+    let checked = module(concat!(
+        "const limit: i64 = 2\n",
+        "const fn count_of<const on: bool>() -> i64 => 1\n",
+        "const fn apart(other: i64) -> bool => count_of<limit<3>() > (other)\n",
+        "const fn listed(other: i64) -> list<bool> => [count_of<limit<3>() > (other), true]\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-14: attached comparisons before an attached call in one list keep
 /// their reading, however many there are.
 #[test]

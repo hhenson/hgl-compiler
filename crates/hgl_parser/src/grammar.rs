@@ -8,6 +8,7 @@
 //! * `items`: files and declarations;
 //! * `types`: types;
 //! * `generics`: generic parameters and arguments, `requires` clauses;
+//! * `closers`: which `>` closes an argument list that a call follows;
 //! * `expressions`: expressions;
 //! * `statements`: blocks and statements;
 //! * `services`: interfaces, adaptors and `bind`.
@@ -25,6 +26,7 @@
 //! * After an error, parsing goes on with what is there. Later stages can
 //!   rely on a node's kind, never on a node being complete.
 
+pub(crate) mod closers;
 pub(crate) mod expressions;
 mod generics;
 mod items;

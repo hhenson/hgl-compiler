@@ -2722,6 +2722,10 @@ fn a_less_than_that_would_take_the_outer_closer_compares() {
         ("[f<n<3>(), a > b]", "[f<n < 3>(), a > b]"),
         ("h(f<n<3>(), f<m<4>())", "h(f<n < 3>(), f<m < 4>())"),
         ("f<n<3>() == g<m<4>()", "f<n < 3>() == g<m < 4>()"),
+        // LEX-27: a `(` that stands apart belongs to no call.
+        ("f<n<3>() > (m)", "f<n < 3>() > (m)"),
+        ("[f<n<3>() > (m), true]", "[f<n < 3>() > (m), true]"),
+        ("f<4, n<3>() > (m)", "f<4, n < 3>() > (m)"),
         // A call beside it, or inside it, is still one.
         ("f<g<i64>(3) + n<3>()", "f<g<i64>(3) + n < 3>()"),
         ("f<n<g<i64>(3)>()", "f<n < g<i64>(3)>()"),
@@ -2738,6 +2742,27 @@ fn a_less_than_that_would_take_the_outer_closer_compares() {
         let expected = statements(spaced).replace("Undecided", "Typed");
         assert_eq!(tree, expected, "{attached}");
         assert!(tree.contains("Constructor["), "{tree}");
+    }
+    // Nor does it bound how many names compare, or what stands before them.
+    for count in [15, 16, 17, 40, 100] {
+        let compared = |less: &str| {
+            let entries: Vec<String> = (0..count).map(|at| format!("n{at}{less}3")).collect();
+            entries.join(", ")
+        };
+        let applied = "g<i64>(3), ".repeat(count);
+        for (before, after) in [
+            ("f<", ">()"),
+            ("[f<", ">(), true]"),
+            ("f<", ">() > (m)"),
+            ("var x: F<", ">"),
+        ] {
+            for applied in ["", applied.as_str()] {
+                let source = |less| format!("{before}{applied}{}{after}", compared(less));
+                let tree = statements(&source("<")).replace("Undecided", "Typed");
+                let expected = statements(&source(" < ")).replace("Undecided", "Typed");
+                assert!(tree == expected, "{count} {before} {after} {applied}");
+            }
+        }
     }
     // An application that leaves the outer `>` is still an argument.
     for source in [
@@ -2794,7 +2819,7 @@ fn an_attached_comparison_before_an_attached_run_keeps_both_readings() {
             "{source}"
         );
     }
-    // The readings of a long list stay few: only its end is undecided.
+    // The readings of a long list stay few.
     let list: Vec<String> = (0..20_000).map(|i| format!("a{i}<b{i}")).collect();
     let outcome = run(
         Entry::Statements,

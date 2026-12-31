@@ -9,11 +9,9 @@ use crate::parser::{
 
 use super::expressions::ADDITIVE;
 
-/// GEN-14c: the most names of one argument list that compare because an
-/// application would leave the list without its `>`. In
-/// `[a<b, c<d, ..., y<z<3>(w)]` every name could open a list to the last
-/// `>`, and each such list holds all the later ones. Past this many the
-/// names are read as the comparisons they look like.
+/// GEN-14c: the most names of one argument list that a trial takes to
+/// compare because an application would leave the list without its `>`. More
+/// of them are found from the tokens ([`Parser::list_closer`]).
 const COMPARING_NAMES: usize = 16;
 
 /// The most lists read inside one another, each in a later argument of the
@@ -39,7 +37,7 @@ impl Parser<'_> {
         // LEX-27: `fn f<T>`, not `fn f <T>`.
         self.attached(Bracket::Generics);
         self.start(GenericParams);
-        self.angle_list("a generic parameter", true, false, None, |parser| {
+        self.angle_list("a generic parameter", true, false, None, None, |parser| {
             if parser.at(Ellipsis) {
                 parser.start(GenericParam);
                 parser.bump();
@@ -145,12 +143,23 @@ impl Parser<'_> {
     /// it though one is wanted (`called`), one of those names was a value:
     /// `limit` in `flagged<limit<3>()`. Its `<` compares, its `>` closes
     /// this list, and its arguments are arguments of this list.
+    ///
+    /// Where a call directly follows (LEX-27), the tokens tell which names
+    /// those are ([`Parser::list_closer`]). The rest is read by trial
+    /// first: a type, whose list nothing has to follow, and a call whose
+    /// `(` stands apart, which is reported if nothing else reads. A type's
+    /// list that no trial reads is then asked of the tokens too.
     pub(crate) fn argument_list(&mut self, called: bool, entry: fn(&mut Self)) -> AngleList {
         let open = self.position;
         let applications = self.applications.len();
         // A comma can follow the call in a list of expressions, and in the
         // argument list around it.
         let separates = self.context.comma_list || self.context.no_gt;
+        if called && let Some(closer) = self.list_closer(true, separates, entry) {
+            let shape = self.arguments_up_to(closer, entry);
+            self.applications.truncate(applications);
+            return shape;
+        }
         let key = (open, called, separates);
         let before = self.snapshot();
         let errors = self.errors;
@@ -195,6 +204,17 @@ impl Parser<'_> {
             let kept = self.keep(compares, limited);
             self.argument_lists.insert(key, kept);
         }
+        if !called && !self.list_reads(&shape, errors, false) {
+            let end = std::mem::replace(&mut self.position, open);
+            let closer = self.list_closer(false, separates, entry);
+            self.position = end;
+            if let Some(closer) = closer {
+                self.rollback(&before);
+                let shape = self.arguments_up_to(closer, entry);
+                self.applications.truncate(applications);
+                return shape;
+            }
+        }
         // Where the bound stopped it, nothing is known of what follows.
         if !shape.closed && self.limited == limited {
             let starts = shape.starts.iter().map(|&start| (start, unclosed_after));
@@ -206,7 +226,13 @@ impl Parser<'_> {
     /// One reading of the list at the cursor, in which the names of
     /// `compares` open no list.
     fn arguments(&mut self, compares: Option<usize>, entry: fn(&mut Self)) -> AngleList {
-        self.angle_list("a type or a value", true, true, compares, entry)
+        self.angle_list("a type or a value", true, true, compares, None, entry)
+    }
+
+    /// The reading of the list at the cursor that the `>` at `closer`
+    /// closes ([`Context::closes`]).
+    pub(super) fn arguments_up_to(&mut self, closer: usize, entry: fn(&mut Self)) -> AngleList {
+        self.angle_list("a type or a value", true, true, None, Some(closer), entry)
     }
 
     /// True when a list that has just been read is whole, and a call
@@ -319,8 +345,10 @@ impl Parser<'_> {
     /// GEN-14c: true when the `<` after the name that starts at `name`
     /// compares in the argument list being read.
     pub(crate) fn compares_at(&self, name: usize) -> bool {
-        self.comparing_names_from(self.context.compares)
-            .any(|compares| compares == name)
+        self.compares_before_closer(name)
+            || self
+                .comparing_names_from(self.context.compares)
+                .any(|compares| compares == name)
     }
 
     /// Notes that the name at `name` was applied, for the argument list
