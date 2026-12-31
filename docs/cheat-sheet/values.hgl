@@ -240,6 +240,14 @@ fn first_side(sides: atomic<tuple<i64, i64>>) -> i64 => sides[0]
 fn last_side(sides: atomic<tuple<i64, i64>>?) -> i64 => sides[-1]
 fn first_size(sizes: atomic<list<i64>>) -> i64 => sizes[0]
 
+fn named_lots(lots: atomic<dict<str, Order>>, name: str) -> i64 => lots[name].lots
+
+test an_entry_of_an_atomic {
+    let lots = {"a": Order(lots: 1), "b": Order(lots: 2)}
+    assert eval named_lots(lots: [lots, _, lots], name: ["a", "b", _]) == [1, 2, 2]
+    assert raises("value.missing_key") { eval named_lots(lots: [lots], name: ["c"]) }
+}
+
 test a_position_of_an_atomic {
     impl const fn getitem_<C>(container: C, key: i64) -> i64 => 0
     const fn second<C>(xs: C) -> i64 => getitem_(xs, 1)

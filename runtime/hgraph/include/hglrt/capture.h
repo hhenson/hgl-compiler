@@ -4,6 +4,8 @@
 // Each switch owns its selector, including in a map or another capture.
 #pragma once
 
+#include <hglrt/calls.h>
+
 #include <hglrt/boundary.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
@@ -303,11 +305,11 @@ struct CaptureArgument<hgraph::Port<hgraph::REF<S>>> {
 
     template <class A>
     static Type outside(hgraph::Wiring& wiring, const hgraph::Port<A>& input) {
-        return hgraph::wire<ReadDesignation<S>>(wiring, designated(wiring, input));
+        return ::hglrt::shared_node<ReadDesignation<S>>(wiring, designated(wiring, input));
     }
 
     static auto inside(hgraph::Wiring& wiring, const Type& input) {
-        return hgraph::wire<key_sets_detail::SplitReference<S, true>>(wiring, input);
+        return ::hglrt::shared_node<key_sets_detail::SplitReference<S, true>>(wiring, input);
     }
 };
 

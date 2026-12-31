@@ -1434,7 +1434,8 @@ pub(crate) fn walk_declared_calls(
 /// parameter and that type. In the declaration the place `V` said what the
 /// result is. In the instance the same place is an `i64?`, which leaves a
 /// bare result parameter open (GEN-2), so the instance takes the answer the
-/// declaration has.
+/// declaration has. The place `atomic<V?>` of a result `atomic<T>` said that
+/// `T` is `V?`, and is an `i64?` in the instance too (TYPE-9).
 fn settled_results(
     program: &Program,
     (module, declaration): (usize, usize),
@@ -1448,7 +1449,8 @@ fn settled_results(
         })
         .collect();
     let mut settled = HashMap::new();
-    if nullable.is_empty() {
+    let is_type = |argument: &crate::Argument| matches!(argument, crate::Argument::Type(_));
+    if !map.iter().any(|(_, argument)| is_type(argument)) {
         return settled;
     }
     walk_declared_calls(&program.modules[module], declaration, &mut |call| {
@@ -1475,11 +1477,20 @@ fn settled_results(
         let Detail::Callable(callee) = &program.modules[*module].details[*declaration] else {
             return;
         };
-        let (Some(index), Some(result)) =
-            (operators::bare_result_parameter(callee), &callee.result)
-        else {
+        let Some(result) = &callee.result else {
             return;
         };
+        let success = match result {
+            Type::Result { value, error } if **error == Type::Error => value.as_ref(),
+            other => other,
+        };
+        let Some(index) = unification::whole_parameter(success, &callee.generics) else {
+            return;
+        };
+        let atomic = matches!(success, Type::Atomic(_));
+        if !atomic && nullable.is_empty() {
+            return;
+        }
         let mut found = vec![None; callee.generics.len()];
         unification::infer(result, &call.ty, &callee.generics, &mut found);
         if let Some(crate::Argument::Type(Type::Parameter { at, .. })) = &found[index]
@@ -1487,6 +1498,10 @@ fn settled_results(
         {
             let parameter = callee.generics[index].at;
             settled.insert(call.at, (parameter, (*ty).clone()));
+        } else if atomic && let Some(crate::Argument::Type(ty @ Type::Nullable(_))) = &found[index]
+        {
+            let ty = crate::declared::substitute_within(ty, map);
+            settled.insert(call.at, (callee.generics[index].at, ty));
         }
     });
     settled

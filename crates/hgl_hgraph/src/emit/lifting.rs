@@ -10,7 +10,7 @@
 //!
 //! | HGL | C++ |
 //! | --- | --- |
-//! | A lifted call, `scaled(value, factor: 2)` (FN-6) | a node of its own, a struct `lifted_00_` in the graph's struct, wired with `::hgraph::wire<lifted_00_>(wiring_, value, ::hgraph::Int{2})`: each argument that is a connection an input, and each other configuration, an `hgraph::Scalar`; its `eval` calls the function and publishes what it gives, each time it is evaluated; one that gives nothing is a sink |
+//! | A lifted call, `scaled(value, factor: 2)` (FN-6) | a node of its own, a struct `lifted_00_` in the graph's struct, wired with `::hglrt::shared_node<lifted_00_>(wiring_, value, ::hgraph::Int{2})`: each argument that is a connection an input, and each other configuration, an `hgraph::Scalar`; its `eval` calls the function and publishes what it gives, each time it is evaluated; one that gives nothing is a sink |
 //! | An input that must be valid (FN-11) | `hgraph::In<"value", S>`, which hgraph evaluates the node only once valid, and read checked (TIME-1) |
 //! | An input whose parameter has a default, or admits null (FN-11) | `hgraph::In<"factor", S, InputValidity::Unchecked>` under a name of its own, `input_00_`, and the value bound to the parameter's name at the top of `eval`: `::hglrt::fn_valid(input_00_) ? T{read} : T{default}`; T the parameter's `T?` where the input is a connection of T (TYPE-14) |
 //! | A dictionary given to one, whose entries can have a size and no value (TIME-3, END-7) | the call runs only for a wake: `if (!(::hglrt::ticked(view) \|\| ...)) return;`, with a `::hglrt::LossWatch` of each input that has a default or admits null, kept in the node's state |
@@ -104,11 +104,11 @@ impl Emitter<'_> {
                 };
                 let right = printer.supply(self, scope, other);
                 format!(
-                    "::hgraph::wire<::{library}::CompareNullable<{schema}, {equal}{same}>>({WIRING}, {port}, {right})"
+                    "::hglrt::shared_node<::{library}::CompareNullable<{schema}, {equal}{same}>>({WIRING}, {port}, {right})"
                 )
             } else {
                 format!(
-                    "::hgraph::wire<::{library}::CompareNull<{schema}, {equal}>>({WIRING}, {port})"
+                    "::hglrt::shared_node<::{library}::CompareNull<{schema}, {equal}>>({WIRING}, {port})"
                 )
             });
         }
@@ -122,7 +122,7 @@ impl Emitter<'_> {
             };
             scope.acted = true;
             return Some(format!(
-                "::hgraph::wire<::{library}::ProjectNullablePayload<{input}, {output}>>({WIRING}, {port})"
+                "::hglrt::shared_node<::{library}::ProjectNullablePayload<{input}, {output}>>({WIRING}, {port})"
             ));
         }
         self.read_port(reads, &port)
@@ -156,8 +156,12 @@ impl Emitter<'_> {
         } else {
             names::temporary("equal", self.temporary())
         };
+        let key = format!("nullable equality {held} {lambda}");
+        let next = self.lifts.len();
+        let comparison = names::string(&self.lifts.entry(key).or_insert(next).to_string());
         let text = format!(
             "struct {name}\n{{\n\
+             {INDENT}static constexpr auto comparison_id = {comparison};\n\
              {INDENT}static bool same(const {held}& lhs, const {held}& rhs)\n\
              {INDENT}{{\n{INDENT}{INDENT}return ({lambda})(lhs, rhs);\n{INDENT}}}\n}};\n",
         );
@@ -327,8 +331,13 @@ impl Emitter<'_> {
         let mut roles = Vec::new();
         let mut parameters: Vec<String> = Vec::new();
         let mut wired: Vec<String> = vec![WIRING.to_string()];
-        let mut labels = Vec::new();
         let order = lifted.call.evaluation_order();
+        // FN-3, EXPR-2: keep evaluation and SDK signature order. Only the
+        // lookup views these saved arguments in bound parameter order.
+        let mut slots = vec![0; order.len()];
+        for (written, (slot, _)) in order.iter().enumerate() {
+            slots[*slot] = written;
+        }
         let observes_failures = order
             .iter()
             .any(|(_, input)| watches_failure(&input.reads).is_some());
@@ -341,7 +350,6 @@ impl Emitter<'_> {
         // still holds the call back could fail a call FN-11 does not make.
         let mut bindings = String::new();
         let indent = INDENT.repeat(2);
-        let mut unique = false;
         let mut held_back = Vec::new();
         // TIME-3: what woke the node, asked where a dictionary given to it can
         // change with no wake: the tests, and the watches of the inputs whose
@@ -352,7 +360,7 @@ impl Emitter<'_> {
         // UNIT-12: `eval` names and labels its parameters as the body it
         // holds reads them, two that share a name apart (FN-14, #3053).
         let mut lifted_scope = Scope::cold(program, body);
-        for (id, ((_, input), (local, admit))) in order
+        for (id, ((slot, input), (local, admit))) in order
             .into_iter()
             .zip(body.locals.iter().zip(&lifted.admits))
             .enumerate()
@@ -462,7 +470,6 @@ impl Emitter<'_> {
                             ));
                         }
                     }
-                    labels.push(None);
                     let mut port = printer.supply(self, scope, &input.from);
                     // TIME-9a.3: a structure query waits for concrete fields
                     // only where the graph knows a whole collection.
@@ -474,7 +481,7 @@ impl Emitter<'_> {
                         let held = HeldBack::of(self, id, &port, at, &indent, form);
                         admission.push_str(&held.admission);
                         bindings.push_str(&held.read);
-                        held_back.push(held);
+                        held_back.push((slot, held));
                     }
                     form.wired(self, port, at)
                 }
@@ -486,8 +493,6 @@ impl Emitter<'_> {
                     roles.push(Role::Config);
                     let configured = printer.supply(self, scope, &input.from);
                     let configured = self.input_value(input, configured)?;
-                    unique |= super::nodes::unique_configuration(program, ty);
-                    labels.push(Some(lifted_scope.local_names.label(&body.locals, id)));
                     super::configuration::given(
                         program,
                         ty,
@@ -502,13 +507,18 @@ impl Emitter<'_> {
                 argument
             });
         }
-        for held in held_back {
+        // FN-3, FN-11: only some arguments have an extra admission port.
+        // Keep those ports in written order for eval, but look them up in
+        // the same bound order as the whole values they accompany.
+        let mut held_slots = std::collections::BTreeMap::new();
+        for (slot, held) in held_back {
+            held_slots.insert(slot, parameters.len());
             wakes.push(format!("::{}::ticked({})", runtime::NAMESPACE, held.name));
             parameters.push(held.parameter);
             wired.push(held.port);
-            labels.push(None);
         }
-        // The records of the watches, which the node keeps between evaluations.
+        slots.extend(held_slots.into_values());
+        // State and output belong to eval only and have no call lookup slots.
         let mut start = String::new();
         if !asks_wake {
             watches.clear();
@@ -523,14 +533,10 @@ impl Emitter<'_> {
             );
             parameters.push(state);
         }
-        let schema = match result {
-            Some(result) => {
-                let schema = self.temporal_schema(result, at)?;
-                parameters.push(format!("::hgraph::Out<{schema}> {OUT}"));
-                Some(schema)
-            }
-            None => None,
-        };
+        if let Some(result) = result {
+            let schema = self.temporal_schema(result, at)?;
+            parameters.push(format!("::hgraph::Out<{schema}> {OUT}"));
+        }
         let mut context = Context::new(Kind::Lifted, roles.len(), lifted_scope.local_names.clone());
         context.roles = roles;
         context.result = result.cloned();
@@ -564,9 +570,23 @@ impl Emitter<'_> {
         });
         let graph = &program.modules[self.module].path;
         let line = self.line_of(at);
+        let key = lifted.identity(self.program, self.instances);
+        let next = self.lifts.len();
+        let specialization = names::string(&self.lifts.entry(key).or_insert(next).to_string());
+        let permutation = if slots.iter().copied().eq(0..slots.len()) {
+            String::new()
+        } else {
+            let indices = slots.iter().map(usize::to_string).collect::<Vec<_>>();
+            format!(
+                "{INDENT}static constexpr ::std::array<::std::size_t, {}> slots{{{}}};\n",
+                slots.len(),
+                indices.join(", ")
+            )
+        };
         let text = format!(
             "// The call of `{callee_name}` on line {line}, lifted (FN-6).\n\
              struct {name}\n{{\n\
+             {INDENT}static constexpr auto specialization = {specialization};\n{permutation}\
              {INDENT}static constexpr auto name = {};\n{start}\
              {INDENT}static void eval({})\n{INDENT}{{\n{statements}{INDENT}}}\n}};\n",
             names::string(&format!("{graph}:{callee_name}")),
@@ -579,12 +599,10 @@ impl Emitter<'_> {
         if let Some(context) = self.temporal.as_mut() {
             context.lifted.push(text);
         }
-        if unique {
-            let arguments: Vec<(Option<String>, String)> =
-                labels.into_iter().zip(wired.into_iter().skip(1)).collect();
-            return Some(super::nodes::unique(&name, schema.as_deref(), &arguments));
-        }
-        Some(format!("::hgraph::wire<{name}>({})", wired.join(", ")))
+        Some(format!(
+            "::hglrt::shared_node<{name}>({})",
+            wired.join(", ")
+        ))
     }
 
     /// `capture(callable, args...)` of the call `call` (ERR-7: "In
