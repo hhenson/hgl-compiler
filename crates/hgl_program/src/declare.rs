@@ -91,6 +91,16 @@ pub fn declare(
                 }
             }
         }
+        // UNIT-2: diagnostics still iterate the original list in source order.
+        for (index, import) in file.imports.iter().enumerate() {
+            let binding = file
+                .import_indices
+                .entry(import.name.clone())
+                .or_insert((index, None));
+            if import.kind == ImportKind::Alias {
+                binding.1.get_or_insert(index);
+            }
+        }
     }
     walk.examples(module, omitted);
     let places: Vec<(Location, bool)> = walk
