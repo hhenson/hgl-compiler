@@ -519,18 +519,6 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
         visit::visit_expr(self, expression);
     }
 
-    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        // Repeating a string literal builds text, as in generated manifest
-        // paths. The literal alone does not name a file the test opens.
-        if call.method == "repeat" && text_of(&call.receiver).is_some() {
-            for argument in &call.args {
-                self.visit_expr(argument);
-            }
-        } else {
-            visit::visit_expr_method_call(self, call);
-        }
-    }
-
     fn visit_lit_str(&mut self, text: &'ast syn::LitStr) {
         self.text(&text.value());
     }
