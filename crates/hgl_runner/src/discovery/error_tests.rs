@@ -2,15 +2,13 @@
 //! the analyser for those alone. These tests hold them against the errors
 //! of the full check of the same case.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-use hgl_analyser::{analyse, analyse_errors, analyse_for_rejections};
-use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
+use hgl_analyser::{analyse, analyse_for_rejections};
+use hgl_diagnostics::{Diagnostic, Diagnostics};
 use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
 use hgl_driver::tree::SourcePath;
 use hgl_parser::Limits;
 
-use super::{Discovery, errors, on_threads};
+use super::{Discovery, Restored, errors};
 
 const TIE: &str = "operator.candidates_tie";
 
@@ -34,10 +32,20 @@ fn compare(parsed: &Parsed, threads: usize) -> Vec<Compared> {
 
     // The threads share the source map, and not the parsed files.
     let sources = &parsed.sources;
-    let judge = |owner: usize, full: &Diagnostics, found: &Diagnostics| {
+    let judge = |owner, case: &Restored<'_>, front_end: Diagnostics| {
+        let mut found = front_end.clone();
+        case.errors(&mut found);
+        // The reference: every diagnostic, by the analyser's public checks.
+        let mut full = front_end;
+        match case {
+            Restored::File(files) => {
+                analyse(files, &mut full);
+            }
+            Restored::Item(checks, at) => checks.check(*at, &mut full),
+        }
         let identity = discovery.identity(sources, owner);
-        let expected: Vec<&Diagnostic> = errors(full).collect();
-        let actual: Vec<&Diagnostic> = errors(found).collect();
+        let expected: Vec<&Diagnostic> = errors(&full).collect();
+        let actual: Vec<&Diagnostic> = errors(&found).collect();
         assert_eq!(actual, expected, "{identity}");
         let ties = |reported: &Diagnostics| {
             let all = reported.as_slice().iter();
@@ -49,39 +57,10 @@ fn compare(parsed: &Parsed, threads: usize) -> Vec<Compared> {
                 .iter()
                 .map(|error| error.code.as_str().to_string())
                 .collect(),
-            ties: [ties(full), ties(found)],
+            ties: [ties(&full), ties(&found)],
         }
     };
-    // As in `check_cases`: a file owner is analysed on this thread, and the
-    // threads share the other cases.
-    let (whole_files, items): (Vec<usize>, Vec<usize>) = discovery
-        .owning
-        .iter()
-        .partition(|&&owner| discovery.candidates[owner].whole_file);
-    let mut done = Vec::new();
-    for owner in whole_files {
-        let files = discovery.without(&parsed.files, Some(owner));
-        let mut full = discovery.front_end_of[owner].clone();
-        let mut found = full.clone();
-        analyse(&files, &mut full);
-        analyse_errors(&files, &mut found);
-        done.push(judge(owner, &full, &found));
-    }
-    let next = AtomicUsize::new(0);
-    done.extend(on_threads(threads, discovery.stack, &|| {
-        let mut done = Vec::new();
-        while let Some(&owner) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let candidate = &discovery.candidates[owner];
-            let at = Location::new(candidate.file, candidate.span);
-            let mut full = discovery.front_end_of[owner].clone();
-            let mut found = full.clone();
-            checks.check(at, &mut full);
-            checks.check_errors(at, &mut found);
-            done.push(judge(owner, &full, &found));
-        }
-        done
-    }));
-    done
+    discovery.each_case(&parsed.files, &discovery.owning, &checks, threads, &judge)
 }
 
 /// Runs `test` on a stack that holds an analysis of core: a test's own
@@ -105,8 +84,9 @@ fn parsed(files: &[(&str, &str)]) -> Parsed {
     parse_sources(&inputs, Limits::DEFAULT, None, true).expect("the sources are read")
 }
 
-/// TST-13, GEN-6h: cases that bring a tie with their error, in a
-/// declaration, a test and a file of their own, and cases that bring none.
+/// TST-13, TST-18, GEN-6h: cases that bring a tie with their error, in a
+/// declaration, a test and a file that is itself the case, and cases that
+/// bring none.
 #[test]
 fn the_errors_of_a_case_are_those_of_its_full_check() {
     on_analyser_stack(compare_the_sample);
@@ -141,6 +121,7 @@ fn compare_the_sample() {
                 "}\n",
             ),
         ),
+        // TST-18: the annotated `module` line makes the whole file the case.
         (
             "extra.hgl",
             concat!(

@@ -430,22 +430,41 @@ impl Discovery {
         checks: &RejectionChecks<'_>,
         baseline: &Diagnostics,
     ) -> Vec<(usize, Outcome, Vec<Diagnostic>)> {
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let judge = |owner, case: &Restored<'_>, mut reported| {
+            case.errors(&mut reported);
+            let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
+            (owner, outcome, expected)
+        };
+        let mut outcomes = self.each_case(files, chosen, checks, threads.min(8), &judge);
+        // Back in the order asked for.
+        outcomes.sort_by_key(|(owner, _, _)| chosen.iter().position(|of| of == owner));
+        outcomes
+    }
+
+    /// Puts each case of `chosen` back alone and gives it to `read`, with
+    /// its owner and the owner's front-end diagnostics: an analysis needs
+    /// those errors before it starts, to suppress what follows from them
+    /// (ERR-9). Uses up to `threads` threads; the results are in no order.
+    fn each_case<T: Send>(
+        &self,
+        files: &[ParsedFile],
+        chosen: &[usize],
+        checks: &RejectionChecks<'_>,
+        threads: usize,
+        read: &(impl Fn(usize, &Restored<'_>, Diagnostics) -> T + Sync),
+    ) -> Vec<T> {
         // A file owner is analysed afresh with its file put back, from
         // parsed files, which stay on this thread (TST-18). Every other
         // case restores its item in `checks`, which the threads share.
         let (whole_files, items): (Vec<usize>, Vec<usize>) = chosen
             .iter()
             .partition(|&&owner| self.candidates[owner].whole_file);
-        // ERR-9: both analysis paths need the owner's front-end errors
-        // before checking, so they can suppress follow-on diagnostics.
-        // A case is judged by its errors, so neither path looks for ties
-        // between candidates, which only warn (GEN-6h).
-        let mut outcomes = Vec::new();
+        let front_end = |owner: usize| self.front_end_of[owner].clone();
+        let mut results = Vec::new();
         for owner in whole_files {
-            let mut reported = self.front_end_of[owner].clone();
-            analyse_errors(&self.without(files, Some(owner)), &mut reported);
-            let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
-            outcomes.push((owner, outcome, expected));
+            let case = Restored::File(self.without(files, Some(owner)));
+            results.push(read(owner, &case, front_end(owner)));
         }
         let next = AtomicUsize::new(0);
         // Each worker takes the next case not yet taken, so a slow case
@@ -458,20 +477,12 @@ impl Discovery {
                     return done;
                 };
                 let candidate = &self.candidates[owner];
-                let mut reported = self.front_end_of[owner].clone();
-                checks.check_errors(Location::new(candidate.file, candidate.span), &mut reported);
-                let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
-                done.push((owner, outcome, expected));
+                let at = Location::new(candidate.file, candidate.span);
+                done.push(read(owner, &Restored::Item(checks, at), front_end(owner)));
             }
         };
-        let threads = std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(8)
-            .min(items.len());
-        outcomes.extend(on_threads(threads, self.stack, &work));
-        // Back in the order asked for.
-        outcomes.sort_by_key(|(owner, _, _)| chosen.iter().position(|of| of == owner));
-        outcomes
+        results.extend(on_threads(threads.min(items.len()), self.stack, &work));
+        results
     }
 
     /// The outcome of `owner`'s case, from what checking it `reported`:
@@ -533,6 +544,26 @@ impl Discovery {
             }
         };
         (outcome, expected)
+    }
+}
+
+/// A case put back beside the surviving source, not yet analysed.
+enum Restored<'a> {
+    /// The source with the file that is the case (TST-18).
+    File(Vec<ParsedFile>),
+    /// The analysed surviving source, and the item that is the case.
+    Item(&'a RejectionChecks<'a>, Location),
+}
+
+impl Restored<'_> {
+    /// Adds the case's errors to `reported`. A case is judged by its errors
+    /// (TST-13), so no ties between candidates are looked for, which only
+    /// warn (GEN-6h).
+    fn errors(&self, reported: &mut Diagnostics) {
+        match self {
+            Restored::File(files) => analyse_errors(files, reported),
+            Restored::Item(checks, at) => checks.check_errors(*at, reported),
+        }
     }
 }
 
