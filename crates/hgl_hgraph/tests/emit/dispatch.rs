@@ -157,6 +157,11 @@ fn empty_plan_checks_the_selector_and_never_publishes() {
     );
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     assert_eq!(emitted.blocked("quiet"), None);
+    // TYPE-3, GEN-39f: a foreign leaf must keep its concrete identity.
+    emitted.writes(&[
+        "struct hgraph::value_schema_descriptor<::hgl::demo_hgl::dispatch_empty_hgl::m_::Item_hgl>",
+        r#"::hgraph::NominalBundle<"demo.dispatch_empty", "Item", true, ::hgraph::BundleParents<>"#,
+    ]);
     let code = emitted.module_cpp("demo-dispatch_empty");
     for part in [
         "impl.unmatched",
@@ -174,27 +179,19 @@ fn empty_plan_checks_the_selector_and_never_publishes() {
 /// program without the recursive candidate still uses an ordinary switch.
 #[test]
 fn a_round_forwards_a_window_in_its_result() {
-    let source = r#"module m
-abstract struct Instrument { id: str }
-struct Share : Instrument {}
-dispatch recent(what: atomic<Instrument>, reading: i64) -> rolling_window<i64, 2> {
-    when { return reading }
-}
-fn oldest(readings: rolling_window<i64, 2>) -> i64 {
-    when { if all_valid(readings) { return readings[0] } }
-}
-fn book(what: atomic<Instrument>, reading: i64) -> i64 => oldest(recent(what, reading))
-test simple { assert eval book(what: [Share(id: "a")], reading: [3, 4]) == [_, 3] }
-test parts {
-    struct Lent : Instrument { on: atomic<Instrument?> = null }
-    impl fn recent(what: atomic<Lent>, reading: i64) -> rolling_window<i64, 2> => recent(not_null(what.on), reading)
-    assert eval book(what: [Lent(id: "b", on: Share(id: "a"))], reading: [3, 4]) == [_, 3]
-}
-"#;
-    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
-    assert_eq!(emitted.blocked("simple"), None, "{:?}", emitted.reported);
-    assert_eq!(emitted.blocked("parts"), None, "{:?}", emitted.reported);
-    let code = emitted.module_cpp("m");
+    let source = include_str!(
+        "../../../hgl_cli/tests/hgraph/fixtures/full/atomic/demo.dispatch_windows.hgl"
+    );
+    let emitted = emit_with(
+        &[("demo.dispatch_windows.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for test in ["simple", "parts", "held_count", "held_age"] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
+    let code = emitted.module_cpp("demo-dispatch_windows");
+    assert!(code.contains("::hglrt::compile_branch<"), "{code}");
     assert!(code.contains("::hglrt::round_window("), "{code}");
     assert!(!code.contains("::hglrt::selected_child_result("), "{code}");
 }
