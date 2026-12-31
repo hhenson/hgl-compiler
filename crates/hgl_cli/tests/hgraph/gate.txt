@@ -16,6 +16,7 @@ child_sinks::child_sinks_run_on_the_sdk
 documents::the_pricing_example_runs_as_shown
 elements::called_slices_run_on_the_sdk
 expect_guards::a_false_line_is_reported_with_its_condition_on_the_sdk
+expect_guards::error_codes_keep_every_byte_on_the_sdk
 first_failure_places_on_the_sdk
 fixtures::branches
 fixtures::calls
@@ -35,6 +36,7 @@ fixtures::validity
 fixtures::values
 fixtures::windows
 formatting::core_format_and_write_run_on_the_sdk
+formatting::graph_clock_at_start_runs_on_the_sdk
 formatting::patterns_of_a_long_constant_chain_run_on_the_sdk
 graph_control::wiring_time_block_returns_run_on_the_sdk
 graph_depth::graph_calls_past_the_bound_fail_without_a_crash_on_the_sdk

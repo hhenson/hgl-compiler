@@ -51,7 +51,7 @@ Rules for every stage:
 | `hgl_lexer` | Source text to tokens and literal text to values. Uses `hgl_value_rules::tenors::Tenor` for the counts decoded under LEX-28 and TYPE-17 | implemented; see [Lexer](architecture/lexer.md) |
 | `hgl_parser` | Tokens to a lossless syntax tree | implemented; see [Parser](architecture/parser.md) |
 | `hgl_program` | The first layers of the analyser: the body tree, the typed tree, the program and its tables, modules, imports and name resolution. `hgl_analyser` runs its passes; no later stage names it | implemented; see [Analyser layers](architecture/analyser-layers.md) |
-| `hgl_analyser` | Syntax trees of a program to the analysed program | modules, declarations, imports, name resolution, written types, and the typed bodies of value functions, nodes, sources, graphs and tests; the monomorphisation pass makes the instances a target writes, under its limits (`monomorphise`): see [Analyser](architecture/analyser.md) |
+| `hgl_analyser` | Syntax trees of a program to the analysed program | modules, declarations, imports, name resolution, written types, and the typed bodies of value functions, nodes, sources, graphs and tests. The monomorphisation pass makes the instances a target writes, under its limits (`monomorphise`). See [Analyser](architecture/analyser.md) and the [plan for constant evaluation](architecture/constant-evaluation.md) |
 | `hgl_value_rules` | The arithmetic of `i64` and `f64` (NUM-1 to NUM-3, NUM-12); `date`, `time`, `datetime`, `civil_datetime` and `duration`, and their arithmetic (OPS-1, OPS-4, OPS-10, OPS-13), but no zone; the text of these, of `i64`, `f64`, `bool` and `str`, with a specifier and with none (FMT-4, FMT-5, OPS-6); `write` (OUT-1, OUT-2). It also defines `tenor`, its arithmetic, order, text and calendar primitives (TYPE-17, TEN-1 to TEN-5, TEN-8, TEN-9), and which struct is held (EXPR-34.8), which `hgl_lower` and the Rust engine ask. It has no dependency. The analyser's constant evaluator calls the arithmetic. `hgl_program` uses the temporal text and literal writers for generic arguments. `hgl_rust` reads the specifiers of a format string with it. The Rust engine uses the temporal values and scalar text (#2929). `scalar_cases.inc`, `temporal_cases.inc`, `tenor_cases.inc` and `text_cases.inc` in `runtime/hgraph/tests` check it and the hgraph runtime library by the same cases | implemented |
 | `hgl_doc` | Analysed interfaces and their attached SDOC comments to an HTML reference or JSON API model | [documentation.md](documentation.md) |
 | `hgl_runner` | The cases of a program and the outcome of each | rejection cases (`# expect-error`); executable cases handed to a target to run; see [Test runner](architecture/runner.md). The `hgl_hgraph` tests use it to omit rejection cases before comparing emitted fixtures. Its own tests use `hgl_driver` to read core's sources and supply the bundled core, and `hgl_test_paths` to find the pinned core |
@@ -119,7 +119,9 @@ and `import.undeclared_library` (LIB-12), for the
 `generic.choice_limit` (GEN-14),
 `generic.length_limit` (GEN-10), `range.passes` (CTRL-16), those of
 [services and adaptors](architecture/analyser.md#services-and-adaptors)
-(hhenson/hgl_spec#479) and `application.value` (UNIT-14).
+(hhenson/hgl_spec#479), `application.value` (UNIT-14), and two warnings of the
+reading of brackets that ends with #4064, `operator.sequence_reading` (GEN-5g)
+and `sequence.braces_expected` (EXPR-9).
 `generic.choice_limit` bounds overlapping parser alternatives during lowering. `generic.length_limit` bounds the search for lengths of
 the type packs spread in a list of generic arguments: 10,000 failed tries
 for each application. `application.value` marks a module's constant or default that two
@@ -258,7 +260,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
 | `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them; reads the names a provider's object defines |
 | `proc-macro2` | `hgl_analyser`, `hgl_hgraph` and `hgl_rust` tests, `hgl_build_tool` | lexes Rust source for the boundary checks (#1552, #1656, #3097) and supplies source line positions for edited test functions (#4461) |
-| `syn` | `hgl_analyser`'s tests, `hgl_build_tool` | parses Rust source to find items that would hide a `WrittenForm` tag (#1552) and locates test function bodies for Ready (#4461) |
+| `syn` | `hgl_analyser`'s tests, `hgl_build_tool` | parses Rust source to find items that would hide a `WrittenForm` tag (#1552), locates test function bodies for Ready (#4461) and follows test modules across packages (#4900) |
 
 The hgraph target's build driver runs programs, not crates: GCC 15 or
 later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`
@@ -266,7 +268,18 @@ later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`
 see [hgraph](architecture/hgraph.md). The hgl-rust target's runs `cargo`.
 
 The test pack uses Cargo's test artifacts, Git's tracked sources and `tar`
-with XZ compression. On Linux its SDK steps link with the Rust toolchain's
+with gzip compression. By default it includes the workspace and doctests.
+For a pull request, `pack-tests --pull-request` can select list
+checks and changed harnesses from Cargo metadata and Rust module paths.
+Missing bases and uncertain selections keep the full pack. The manifest
+records the kind. Only pull-request checks accept a small pack. The builder
+does not see author-requested names, so a missing program fails its check.
+After the temporary pause, restore `train` on the full producer, list checks
+and kept runtime. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
+to add the pull-request steps to both recipes. Repeat after editing their
+source steps. This copies the limits, filters and commands from the full
+steps and changes the trigger, archive, flags and step references.
+On Linux its SDK steps link with the Rust toolchain's
 lld, which the pack carries. The offline tap test uses `zip` to make a bottle fixture.
 
 The hgraph target's runtime library, `runtime/hgraph`:
