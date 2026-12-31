@@ -489,7 +489,7 @@ impl<'a> Typer<'a> {
         let endpoint = self.flow.holds_child(local)
             || (self.modes.hook().is_some() || self.node_condition())
                 && self.is_temporal_input(input)
-                && !matches!(declared.omission_removed(), Type::Atomic(_));
+                && !matches!(self.omission_removed(declared), Type::Atomic(_));
         // EXPR-34.8: only the plain struct test composes a branch.
         let connection = self.modes.graph()
             && binding.category != ValueCategory::Value
@@ -1072,11 +1072,7 @@ impl<'a> Typer<'a> {
         } else {
             ExprKind::Local(local)
         };
-        let endpoint = self.is_temporal_input(local) || Some(local) == self.flow.out();
-        // FN-20: a node's condition reads an input as a lifted function's
-        // argument, its payload, as a hook does (FN-12, TYPE-11).
-        let payload = self.modes.hook().is_some() || self.node_condition();
-        let ty = if payload && endpoint {
+        let ty = if self.reads_payload(local) {
             // The base of a child, and an endpoint that is named, keep the
             // types of their parts, which are endpoints themselves.
             if self.modes.naming() == Some(at) || self.continues_chain(node.view(), &ty) {
@@ -1106,6 +1102,13 @@ impl<'a> Typer<'a> {
             },
             _ => read,
         }
+    }
+
+    /// FN-12, FN-20: hooks and node conditions read a temporal input or
+    /// output as its payload. A deferred query must capture that same read.
+    pub(super) fn reads_payload(&self, local: LocalId) -> bool {
+        (self.modes.hook().is_some() || self.node_condition())
+            && (self.is_temporal_input(local) || Some(local) == self.flow.out())
     }
 
     /// EXPR-33, COLL-7: a set with an entry that is a connection, and a dictionary

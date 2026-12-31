@@ -827,12 +827,40 @@ const fn as_round(shape: Shape) -> Round? => shape as Round
 
 struct Square : Shape { side: f64 }
 
+# EXPR-34, TYPE-14, FN-12: omission leaves the held shape intact.
+fn hook_radius<T>(shape: atomic<T>?) -> f64 requires T is Shape {
+    when valid(shape) {
+        if shape is Round { return shape.radius }
+        return 0.0
+    }
+}
+
+fn feed_radius(shape: atomic<Shape>) -> f64 => hook_radius<Shape>(shape)
+
+# TYPE-18, ERR-14: the alias supplies the held type for candidate selection.
+operator tag_of<K, X, R>(key: K, value: X) -> R
+impl const fn tag_of<K, X>(key: K, value: X) -> X => value
+impl const fn tag_of(key: i64, value: Round) -> i64 => 42
+
+fn tag_is_integer<T, K>(const key: K, shape: atomic<T>?) -> bool
+    requires T in {Round} && K in {i64}
+{
+    when valid(shape) {
+        let seen = shape
+        return type(tag_of(key, seen)) == type(0)
+    }
+}
+
+fn circle_tag(circle: atomic<Round>) -> bool => tag_is_integer<Round, i64>(1, circle)
+
 test the_struct_a_value_holds {
     let circle = Round(area: 12.5, radius: 2.0)
     let square = Square(area: 9.0, side: 3.0)
     assert [held_radius(circle), held_radius(square)] == [2.0, 0.0]
     assert as_round(circle) == circle
     assert as_round(square) == null
+    assert eval feed_radius(shape: [circle, square]) == [2.0, 0.0]
+    assert eval circle_tag(circle: [circle]) == [true]
 }
 
 # TIME-9a: a graph keeps the struct it is given.

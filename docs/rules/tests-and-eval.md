@@ -288,7 +288,7 @@ diagnostics: done
 parser: done
 
 - An error at the end of the file points at the end of the file
-- The unexpected token immediately after an unfinished item and its skipped tail are kept inside the item (#2395).
+- The unexpected token immediately after an unfinished item and its skipped tail are kept inside the item (#2395). This includes private declarations in named tests, so a bad candidate result type reports only the syntax error (TST-1, ERR-9, #4196).
 
 runner: done
 
