@@ -294,3 +294,17 @@ test a_report_is_labelled_by_its_venue_count {
     assert report_label<VENUES<3>() == "one page"
     assert [report_label<VENUES<2>(), "summary"] == ["page per venue", "summary"]
 }
+
+/** A pair of prices in ticks or three prices in currency units. */
+operator flat_prices<T, R>(price: T) -> R
+impl const fn flat_prices<const N: i64>(ticks: i64) -> list<f64, N> requires N == 2 =>
+    flat_batch<N>(convert<f64>(ticks) * 0.125)
+impl const fn flat_prices(price: f64) -> list<f64, 3> => [price, price, price]
+
+test the_requested_size_selects_the_price_unit {
+    # GEN-5c, GEN-5j. Only the result type supplies N.
+    let pair: list<f64, 2> = flat_prices(1)
+    let trio: list<f64, 3> = flat_prices(1)
+    assert pair == [0.125, 0.125]
+    assert trio == [1.0, 1.0, 1.0]
+}
