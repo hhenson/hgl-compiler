@@ -67,20 +67,16 @@ bool is_made_in(hgraph::NodeView producer, const hgraph::NodePtr& selection) {
     return producer.valid();
 }
 
-/// CTRL-13.2, CTRL-13.3: notes on `link`, and on each link that follows it, that
-/// it had its source before the cycle `now`. Called before a sample of that source,
-/// after which hgraph's record is the one of a first source: `resample_current`
-/// (`target_link.cpp`) clears what the link held. A link that was given its source
-/// in the cycle is left as it is, and so is told apart (`shown_before`).
+/// `note_held` of `link` and of each link that follows it.
 ///
 /// `producer_notified` is hgraph's own mark of a link that was there as its source
 /// changed. hgraph clears it as the link leaves the source.
-void note_held(hgraph::detail::TSInputTargetLinkStorage& link, hgraph::DateTime now) {
+void note_link_held(hgraph::detail::TSInputTargetLinkStorage& link, hgraph::DateTime now) {
     if (link.structural_transition_time() != now && link.last_sample_time != now) {
         link.state_.producer_notified = true;
     }
     link.structural_ops().followers_list(link).for_each([now](hgraph::SlotObserver* follower) {
-        note_held(static_cast<hgraph::detail::TSInputTargetLinkFollower*>(follower)->owner, now);
+        note_link_held(static_cast<hgraph::detail::TSInputTargetLinkFollower*>(follower)->owner, now);
     });
 }
 
@@ -102,9 +98,7 @@ void sample(const hgraph::TSOutputView& output, const hgraph::NodePtr& selection
     if (output.forwarding()) {
         if (output.forwarding_bound() && output.forwarding_target().view(output.evaluation_time()).valid() &&
             !is_made_in(hgraph::resolve_forwarding_source(output.borrowed_ref()).owner_node(), selection)) {
-            if (auto* link = hgraph::detail::mutable_target_link_storage(output.data_view())) {
-                note_held(*link, output.evaluation_time());
-            }
+            note_held(output);
             static_cast<void>(output.resample_forwarding_target());
         }
         return;
@@ -239,6 +233,12 @@ bool is_selected_result(const hgraph::WiringPortRef& port) {
 }
 
 } // namespace
+
+void note_held(const hgraph::TSOutputView& output) {
+    if (auto* link = hgraph::detail::mutable_target_link_storage(output.data_view())) {
+        note_link_held(*link, output.evaluation_time());
+    }
+}
 
 hgraph::WiringPortRef selected_result(hgraph::Wiring& wiring, hgraph::WiringPortRef selector,
                                       hgraph::WiringPortRef selection, hgraph::WiringPortRef result, i64 index) {

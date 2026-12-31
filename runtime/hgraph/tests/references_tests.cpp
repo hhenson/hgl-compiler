@@ -9,12 +9,15 @@
 #include <hgraph/types/subgraph_wiring.h>
 
 #include <hglrt/capture.h>
+#include <hglrt/control.h>
+#include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
 #include <hglrt/references.h>
 
 #include <doctest/doctest.h>
 #include <hgraph/types/generated.h>
 #include <hgraph/types/time_series/ts_input.h>
+#include <hgraph/types/time_series/ts_input/target_link.h>
 
 #include <chrono>
 #include <optional>
@@ -535,6 +538,130 @@ TEST_CASE("losing a dictionary key retires both watches until recovery") {
         CHECK_FALSE(select(start + 4us, first.view()));
         CHECK_FALSE(pending.key.has_value());
     }
+}
+
+/// A source, an output that forwards to it as a selection's result does, and a reader
+/// of that output, with no graph and no node of the library's.
+template <class S>
+struct Relayed {
+    struct Quiet : hgraph::Notifiable {
+        void notify(datetime) override {}
+    };
+
+    const hgraph::TSValueTypeMetaData* schema = hgraph::schema_descriptor<S>::ts_meta();
+    Quiet quiet;
+    hgraph::TSOutput source{schema};
+    hgraph::TSOutput relay{hgraph::TSEndpointSchema::peered(schema)};
+    hgraph::TSInput input{
+        hgraph::TSInputBuilderFactory::checked_builder_for(*schema, hgraph::TSEndpointSchema::peered(schema))};
+
+    Relayed() { input.view(&quiet, start).bind_output(relay.view(start)); }
+
+    void select(datetime now) { relay.view(now).bind_forwarding_target_sampled(source.view(now)); }
+    [[nodiscard]] hgraph::TSInputView reader(datetime now) { return input.view(&quiet, now); }
+    [[nodiscard]] auto delta(datetime now) {
+        return hglrt::endpoint_read<S>::delta(hgraph::In<"value", S>{reader(now)});
+    }
+};
+
+using Ids = hglrt::set<i64>;
+using IdsSchema = hgraph::TSS<i64>;
+
+void publish_ids(Relayed<IdsSchema>& sets, datetime now, const Ids& ids) {
+    const auto view = sets.source.view(now);
+    const auto written = hglrt::keyed_form<IdsSchema>::whole(ids);
+    REQUIRE(view.as_set().begin_mutation(now).copy_value_from(written.view()));
+}
+
+/// What hgraph itself calls added for the reader.
+Ids added_by_hgraph(Relayed<IdsSchema>& sets, datetime now) {
+    const auto view = sets.reader(now);
+    const auto members = view.as_set();
+    Ids added;
+    for (const auto& member : members.added()) {
+        added.insert(hglrt::keyed_detail::key_of<i64>(member));
+    }
+    return added;
+}
+
+// hgl-compiler#4911: which side reports the members again. The first two cases are
+// hgraph's alone, and show why the library needs a mark of its own.
+TEST_CASE("hgraph's second sample of a set reads as its first (CTRL-13.3)") {
+    const auto next = start + 1us;
+    Relayed<IdsSchema> held;
+    publish_ids(held, start, {1, 2});
+    held.select(start);
+    REQUIRE(added_by_hgraph(held, start) == Ids{1, 2});
+
+    SUBCASE("hgraph gives each member as added") {
+        REQUIRE(held.relay.view(next).resample_forwarding_target());
+        CHECK(added_by_hgraph(held, next) == Ids{1, 2});
+        CHECK(held.delta(next) == hglrt::set_delta<i64>{{1, 2}, {}});
+    }
+    SUBCASE("hgraph's record is the one of a first source") {
+        Relayed<IdsSchema> fresh;
+        publish_ids(fresh, start, {1, 2});
+        fresh.select(next);
+        REQUIRE(held.relay.view(next).resample_forwarding_target());
+        for (auto* sets : {&held, &fresh}) {
+            const auto shown = sets->reader(next).input_data_view();
+            const auto* link = hgraph::detail::target_link_storage(shown);
+            REQUIRE(link != nullptr);
+            CHECK(link->structural_transition_time() == next);
+            CHECK(link->last_sample_time == next);
+            CHECK_FALSE(link->previous_target_output().bound());
+            CHECK_FALSE(link->state()->producer_notified);
+        }
+    }
+    SUBCASE("the library's mark tells them apart") {
+        hglrt::detail::note_held(held.relay.view(next));
+        REQUIRE(held.relay.view(next).resample_forwarding_target());
+        CHECK(added_by_hgraph(held, next) == Ids{1, 2});
+        CHECK(held.delta(next) == hglrt::set_delta<i64>{});
+    }
+    SUBCASE("a source given in the cycle is not marked") {
+        Relayed<IdsSchema> fresh;
+        publish_ids(fresh, start, {1, 2});
+        fresh.select(next);
+        hglrt::detail::note_held(fresh.relay.view(next));
+        REQUIRE(fresh.relay.view(next).resample_forwarding_target());
+        CHECK(fresh.delta(next) == hglrt::set_delta<i64>{{1, 2}, {}});
+    }
+}
+
+// CTRL-13.1, TYPE-16c: hgraph can publish a set with no change, which the library's
+// own writers leave out. Its time is then no sign that the entry is new.
+TEST_CASE("an entry published again with the set it held has no update in a second sample") {
+    using Rows = hgraph::TSD<i64, IdsSchema>;
+    const auto next = start + 1us;
+    Relayed<Rows> rows;
+    const auto put = [&](datetime now, i64 key, const Ids& ids) {
+        const auto view = rows.source.view(now);
+        const hgraph::Value name{key};
+        const auto written = hglrt::keyed_form<IdsSchema>::whole(ids);
+        view.as_dict().begin_mutation(now).set(name.view(), written.view());
+    };
+    const auto publish_again = [&](i64 key) {
+        const auto view = rows.source.view(next);
+        const hgraph::Value name{key};
+        const auto entry = view.as_dict().at(name.view());
+        entry.as_set().begin_mutation(next).touch();
+        REQUIRE(entry.last_modified_time() == next);
+    };
+    put(start, 1, {1, 2});
+    put(start, 2, {});
+    rows.select(start);
+    publish_again(1);
+    publish_again(2);
+    put(next, 3, {});
+    hglrt::detail::note_held(rows.relay.view(next));
+    REQUIRE(rows.relay.view(next).resample_forwarding_target());
+
+    // 1 and 2 were held. 3 is new, and is an update though it is empty.
+    const auto change = rows.delta(next);
+    CHECK(change.updated.size() == 1);
+    CHECK(change.updated.contains(3));
+    CHECK(change.removed.empty());
 }
 
 /// A growing list driven by `step`: 1 publishes [1, 2] whole, 2 shrinks it

@@ -489,9 +489,11 @@ hgraph: partial
   connection or two replays that are alike, gives what that source changed in the cycle: no member again, each key and
   position that left, and a size only where it changed. hgraph's `resample_current` leaves its link as a first source
   does, so the selection notes on each link that it was there before (`note_held` in `control.cpp`, `shown_before` in
-  `timing.cpp`; #4911; CTRL-13.1 to CTRL-13.4). Tests: `review.moved_members`, `demo.branch_samples`.
-- Left: an entry with an equal set that its source publishes again in the cycle of such a sample keeps an update with
-  an empty delta (CTRL-13.1): nothing records whether it was there before.
+  `timing.cpp`; #4911; CTRL-13.1 to CTRL-13.4). An entry or a position that its source gives again in that cycle is no
+  update where it was held and is equal, and one that is new is, also where it is empty (`place_was_held`). Tests:
+  `review.moved_members`, `demo.branch_samples`, `references_tests.cpp`, which has hgraph's part alone.
+- Left: an entry that follows a source of its own, as a map's result, and is published again with no change in the
+  cycle of such a sample keeps an update with an empty delta (CTRL-13.1): its slot is not known there.
 - Left: a struct, a tuple, a list or a dictionary with a sampled window in it keeps its update in what holds it after
   a move, also where its delta is empty, as on the far side of a `publish` that crosses a feedback (`keeps_update`
   in `endpoints.h`; CTRL-13.5, SVC-53, TYPE-16c). Test: `publish_crossing_tuples_tests.cpp`.

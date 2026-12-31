@@ -736,6 +736,44 @@ hgraph::TSDataView sampled_again(const hgraph::TSInputView& view) {
     return own == sampled || !moved_in(*own, now) ? own->producer_view() : own->previous_target_view();
 }
 
+/// CTRL-13.1: whether the place of `view` in what holds it held a value before the
+/// cycle, at every depth, where a selection samples the source that the reader has
+/// already (`sampled_again`). An entry can be new in the cycle, and so can a position
+/// of a growing list. The time of a publication does not tell: a source can publish
+/// a value that it held. False also of an entry that follows a source of its own,
+/// which does not know its slot here.
+bool place_was_held(const hgraph::TSInputView& view) {
+    if (!view.has_parent_input()) {
+        return true;
+    }
+    const auto parent = view.parent_input();
+    if (!parent.is_bindable()) {
+        return true;
+    }
+    const auto around = sampled_again(parent);
+    if (!around.valid()) {
+        // The sample is of `view` alone.
+        return true;
+    }
+    const auto now = view.evaluation_time();
+    const auto part = sampled_again(view);
+    const auto place = part.child_id();
+    if (around.schema()->kind == hgraph::TSTypeKind::TSD) {
+        const auto entries = around.as_dict();
+        if (place >= entries.slot_capacity() || !entries.slot_occupied(place) ||
+            entries.at_slot(place).data() != part.data() || !entries.slot_published(place) ||
+            (entries.structural_delta_current(now) && entries.slot_added(place))) {
+            return false;
+        }
+    } else if (around.schema()->is_unbounded_tsl()) {
+        if (place >= around.as_list().previous_size(now) || place >= around.indexed_child_count() ||
+            around.indexed_child_at(place).data() != part.data()) {
+            return false;
+        }
+    }
+    return place_was_held(parent);
+}
+
 /// END-7: whether the reader held a part of `child`, a struct, a tuple or a
 /// fixed list whose parts each follow a source of their own.
 bool part_was_held(const hgraph::TSInputView& child) {
@@ -779,10 +817,11 @@ bool detail::held_a_value(const hgraph::TSInputView& child) {
     if (const auto before = child.sampled_move().prior; before.valid()) {
         return held_before(before, now);
     }
-    // One that its source published in the cycle may be new to the reader, as an
-    // entry with an empty set is, which nothing records.
-    if (const auto before = sampled_again(child); before.valid() && before.last_modified_time() != now) {
-        return held_before(before, now);
+    // One that its source did not publish in the cycle is as it was.
+    if (const auto before = sampled_again(child);
+        before.valid() && (before.last_modified_time() != now || place_was_held(child)) &&
+        held_before(before, now)) {
+        return true;
     }
     // TIME-10: the parts of one followed through a reference move by themselves.
     return part_was_held(child);
