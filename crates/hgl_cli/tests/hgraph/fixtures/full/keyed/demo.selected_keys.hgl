@@ -296,8 +296,13 @@ fn both_strikes(key: Option, what: Option) -> f64 {
 }
 fn of_set(held: set<Option with key {.id}>) -> dict<Option with key {.id}, f64> => map(both_strikes, held)
 fn struck_member(key: Option, what: Option, y: i64) -> f64 {
-    when modified(key) && all_valid(key) { return key.strike }
+    when modified(key) && all_valid(key) && all_valid(what) { return key.strike * 100.0 + what.strike }
 }
+fn reread(key: Option, what: Option) -> f64 {
+    when modified(what) && all_valid(key) && all_valid(what) { return key.strike * 100.0 + what.strike }
+}
+fn set_rereads(flag: bool, a: set<Option with key {.id}>, b: set<Option with key {.id}>) -> dict<Option with key {.id}, f64> =>
+    map(reread, pick_set(flag, a, b))
 fn set_values(flag: bool, a: set<Option with key {.id}>, b: set<Option with key {.id}>,
         y: dict<Option with key {.id}, i64>) -> dict<Option with key {.id}, f64> =>
     map(struck_member, pick_set(flag, a, b), y)
@@ -310,7 +315,11 @@ test a_split_set_gives_the_key_of_its_members {
     assert eval of_set(held: [{low,}]) == [{low: 2.0}]
     assert eval set_values(flag: [false, true], a: [{low, other}], b: [{high, other}],
         y: [{other: 1}, _, delta<dict<Option with key {.id}, i64>>(updated: {late: 1})]) ==
-        [{other: 16.0}, _, delta<dict<Option with key {.id}, f64>>(updated: {low: 2.0})]
+        [{other: 1616.0}, _, delta<dict<Option with key {.id}, f64>>(updated: {low: 202.0})]
+    # A child that lives keeps its key and reads the member of the other set. One
+    # whose member is the same in both does not tick.
+    assert eval set_rereads(flag: [false, true], a: [{low, other}], b: [{high, other}]) ==
+        [{low: 101.0, other: 1616.0}, delta<dict<Option with key {.id}, f64>>(updated: {low: 102.0})]
 }
 
 # TIME-3: `valid(key)` asks for no other input, as one of the others has no entry.

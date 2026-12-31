@@ -1515,8 +1515,10 @@ struct SplitMemberValues<hgraph::TSS<K>> {
 
 /// MAP-2: the dictionary that a split set reads as, which has each member as the
 /// entry of its own key. An entry ticks as its member enters, and not where a
-/// member stays as the set comes to be another one (MAP-7). The dictionary is
-/// not valid, and holds no key, while the set is not valid.
+/// member stays as the set comes to be another one (MAP-7). Where that one holds
+/// another value of the member's key, the entry becomes that value
+/// (`MapKeyedMembers`). The dictionary is not valid, and holds no key, while the
+/// set is not valid.
 template <class Dictionary>
 struct MapMembers;
 
@@ -1526,7 +1528,12 @@ struct MapMembers<hgraph::TSD<K, V>> {
 
     static void eval(hgraph::In<"members", hgraph::TSS<K>, hgraph::InputValidity::Unchecked> members,
                      hgraph::Out<hgraph::TSD<K, V>> out) {
-        const hgraph::TSSInputView& given = members;
+        run(members, out, [](const K&) {});
+    }
+
+    /// `stays` is given each member of another set whose key has an entry.
+    template <class Stays>
+    static void run(const hgraph::TSSInputView& given, const hgraph::Out<hgraph::TSD<K, V>>& out, Stays stays) {
         if (!given.valid()) {
             if (out.valid()) {
                 fn_invalidate(out);
@@ -1563,7 +1570,12 @@ struct MapMembers<hgraph::TSD<K, V>> {
             bool empty = true;
             for (const auto& raw : given.values()) {
                 empty = false;
-                enter(key_of<K>(raw));
+                const K member = key_of<K>(raw);
+                if (out.contains(member)) {
+                    stays(member);
+                } else {
+                    enter(member);
+                }
             }
             if (first && empty) {
                 touch_dictionary(out);
@@ -1582,6 +1594,51 @@ struct MapMembers<hgraph::TSD<K, V>> {
         }
     }
 };
+
+/// MAP-2, TYPE-25: the same of a set two of whose members can be one key and
+/// differ. The state is the members that the entries hold.
+template <class Dictionary>
+struct MapKeyedMembers;
+
+template <class K, class V>
+struct MapKeyedMembers<hgraph::TSD<K, V>> {
+    using Held = configured<set<K>>;
+    static constexpr auto name = "hgl.map_keyed_members";
+
+    static void start(hgraph::State<Held> state) { state.set(Held{}); }
+
+    static void eval(hgraph::In<"members", hgraph::TSS<K>, hgraph::InputValidity::Unchecked> members,
+                     hgraph::State<Held> state, hgraph::Out<hgraph::TSD<K, V>> out) {
+        const hgraph::TSSInputView& given = members;
+        auto& held = state.modify().held;
+        const bool another = !given.valid() || !out.valid() || given.base().delta_is_sampled_rebind();
+        MapMembers<hgraph::TSD<K, V>>::run(given, out, [&](const K& member) {
+            const auto found = held.find(member);
+            if (found == held.end() || !detail::identical<K>(*found, member)) {
+                publisher<V>::whole(out.at(member), plain(member), std::source_location::current());
+            }
+        });
+        if (another) {
+            held.clear();
+            if (given.valid()) {
+                for (const auto& raw : given.values()) {
+                    held.insert(key_of<K>(raw));
+                }
+            }
+            return;
+        }
+        for (const auto& raw : given.removed()) {
+            if (!given.contains(raw)) {
+                held.erase(key_of<K>(raw));
+            }
+        }
+        for (const auto& raw : given.added()) {
+            if (given.contains(raw)) {
+                held.insert(key_of<K>(raw));
+            }
+        }
+    }
+};
 } // namespace keyed_detail
 
 /// MAP-2, MAP-5: `members`, a set that a map splits, as the dictionary of the
@@ -1590,9 +1647,9 @@ struct MapMembers<hgraph::TSD<K, V>> {
 template <class Dictionary>
 hgraph::WiringPortRef map_members(hgraph::Wiring& wiring, const hgraph::WiringPortRef& members) {
     using K = typename keyed_form<Dictionary>::type::key_type;
-    return hgraph::wire<keyed_detail::MapMembers<Dictionary>>(wiring,
-                                                              hgraph::Port<hgraph::TSS<K>>{wiring, members})
-        .erased();
+    using Node = std::conditional_t<detail::holds_key_parts<K>, keyed_detail::MapKeyedMembers<Dictionary>,
+                                    keyed_detail::MapMembers<Dictionary>>;
+    return hgraph::wire<Node>(wiring, hgraph::Port<hgraph::TSS<K>>{wiring, members}).erased();
 }
 
 /// MAP-5, TYPE-25: `first_split_keys` of a split set of the form `Members`, as
