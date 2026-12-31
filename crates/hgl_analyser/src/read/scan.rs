@@ -43,13 +43,21 @@ pub(crate) fn generic_location(
     index: usize,
     application: Location,
 ) -> Location {
-    generic_entries(body, used)
-        .get(index)
-        .map(|&entry| {
-            let origin = body.origin(walk::own(body, entry).at);
-            Location::new(application.file, origin.span)
-        })
-        .unwrap_or(application)
+    entry_location(body, &generic_entries(body, used), index, application)
+}
+
+/// [`generic_location`] of the entry at `index` of `entries`, which
+/// [`generic_entries`] gave: for a reader that asks for several of them.
+pub(crate) fn entry_location(
+    body: &OwnerBody,
+    entries: &[Use],
+    index: usize,
+    application: Location,
+) -> Location {
+    entries.get(index).map_or(application, |&entry| {
+        let origin = body.origin(walk::own(body, entry).at);
+        Location::new(application.file, origin.span)
+    })
 }
 
 /// TYPE-16/18, #1649: the preorder range a written type's nesting is

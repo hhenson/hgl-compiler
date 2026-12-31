@@ -1,4 +1,4 @@
-//! A call as an expression reads it (layer 11): the form or the function
+//! A call as an expression reads it (layer 12): the form or the function
 //! its callee names, a name bound to several declarations, and which of a
 //! pair of functions, one of values and one of connections, a call takes
 //! (FN-4). Part of the typing pass ([`super`]). [`super::calls`] reads the

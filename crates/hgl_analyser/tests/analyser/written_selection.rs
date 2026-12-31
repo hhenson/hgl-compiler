@@ -1837,3 +1837,45 @@ fn float() -> i64 => real(made())",
     assert_eq!(roles(&checked, "integer", "whole"), [Role::Value]);
     assert_eq!(roles(&checked, "float", "real"), [Role::Value]);
 }
+
+/// GEN-2e, GEN-8, GEN-8c, FN-4 (#2924): what a call writes says how each literal
+/// is read, in a tuple, a list, a pack, a constructor and a generic value.
+#[test]
+fn written_generics_select_the_float_candidate_for_each_form() {
+    let checked = accepted(
+        "struct Box<U> { value: U }
+operator pick_tup<T>(x: T) -> i64
+impl const fn pick_tup(x: tuple<i64, i64>) -> i64 => 1
+impl const fn pick_tup(x: tuple<f64, f64>) -> i64 => 2
+operator pick_list<T>(xs: list<T>) -> i64
+impl const fn pick_list(xs: list<i64>) -> i64 => 1
+impl const fn pick_list(xs: list<f64>) -> i64 => 2
+operator pick_any_list<T>(xs: T) -> i64
+impl const fn pick_any_list(xs: list<i64>) -> i64 => 1
+impl const fn pick_any_list(xs: list<f64>) -> i64 => 2
+operator pick_pack<T>(xs: ...T) -> i64
+impl const fn pick_pack(xs: ...i64) -> i64 => 1
+impl const fn pick_pack(xs: ...f64) -> i64 => 2
+operator pick_box<T>(x: T) -> i64
+impl const fn pick_box(x: Box<f64>) -> i64 => 2
+operator typed<const v: T, T>(x: T) -> i64
+impl const fn typed<const v: T, T>(x: T) -> i64 requires T == f64 => 1
+impl const fn typed(x: any) -> i64 => 2
+const fn tup() -> i64 => pick_tup<tuple<f64, f64>>((7, 8))
+const fn listed() -> i64 => pick_list<f64>([7, 8])
+const fn whole_list() -> i64 => pick_any_list<list<f64>>([7, 8])
+const fn pack() -> i64 => pick_pack<f64>(7)
+const fn boxed() -> i64 => pick_box<Box<f64>>(Box(value: 7))
+const fn dependent() -> i64 => typed<1>(2.5)",
+    );
+    for (function, candidate) in [
+        ("tup", "pick_tup(tuple<f64, f64>)"),
+        ("listed", "pick_list(list<f64>)"),
+        ("whole_list", "pick_any_list(list<f64>)"),
+        ("pack", "pick_pack(f64)"),
+        ("boxed", "pick_box(Box<f64>)"),
+        ("dependent", "typed(T)"),
+    ] {
+        assert_eq!(selected(&checked, function), [candidate], "{function}");
+    }
+}
