@@ -117,6 +117,7 @@ lowering: partial
 
 - Stores wake, validity, publication and remaining condition guards in test order. Validity includes every required input in header order (#3296).
 - Preserves the inputs of a question in written order. In a handler selected by `modified([])`, the same question in its body gives literal true (#3556).
+- A boolean `modified([])` outside that body observes passive fixed lists too (#4864).
 - Stores each executable handler's selector and required inputs in `Lowered::nodes`. Omits a timer-only handler when no timer is injected. A mixed empty and named selector remains a refusal (#3002).
 - Left: the forms the `hgraph` entry lists.
 
@@ -125,6 +126,10 @@ hgraph: partial
 - Runs eligible handlers in source order and stops on return. Filters scheduled and
   modified-input wakes and applies each handler's validity requirements. Ordinary
   block expressions can run in handler conditions.
+- With no temporal inputs, `modified()` is false and `modified([])` true in
+  a scheduled handler. A held input sampled on branch entry or on a whole
+  list switch counts against `modified([])` outside its selected body (#4864).
+  Tests include `demo.wake_sources`, `demo.branch_samples` and `probe.list_whole_selection`.
 - hgraph also evaluates a node for what is no wake: a list with no valid
   position given another size, a branch's input that holds nothing at entry, a
   switch between entries with no value. A node with an `expect` line that reads
@@ -396,7 +401,7 @@ analyser: partial
 - On hgraph a connection declared as a plain abstract struct keeps what it was given through graph calls, bindings, parts and a selection, and a node has the declared fields. A test, a cast or a lifted call that the graph cannot answer fails with `struct.unknown` as it is built (`<hglrt/given.h>`, #3967). A rebound field leaves the struct, and a part that stands for none does not count (TIME-9a.1). What a graph knows of a connection goes with it into a parent's type, a part and a branch. What follows a returning `if` or `switch` knows of a binding only what all the branches that reach it give (CTRL-14, `Shared::settles`, #2429). A binding of a type that only holds a plain abstract struct is reported there. Tests: `fixtures/struct_connections`.
 - A fixed write replaces the source of its part. A moving key or end-relative index keeps both sources possible at each part. A fixed read follows the common concrete fields through nested parts. A dictionary admits a structure-only read of its length when its contents are partly unknown or when the possible sources at one key disagree on a concrete struct, including in a nested field. Where each part has a concrete struct, length waits for complete fields at every depth, including the fields of the current replacement (TIME-9a.3, FN-11). A live read of a common concrete struct carries its fields through branches and member replacement. Only surviving fields affect admission and ticks (FN-6, FN-11, EXPR-15). After admission a gap in a whole list follows TIME-1 at every depth (FN-12). The casts in `moved` and `moved_end` fail with `struct.unknown` at graph build (`given.held`, #4054).
 - Hgraph checks the selected child's validity before reading its size or keys, testing membership, or iterating it (TIME-1, ERR-14, TIME-9a.3). Forwarding the child still publishes only its delta (TIME-7). Tests: `given.checked_children` (#4263).
-- What core's `map` gives a child graph has the struct that every entry of the dictionary, or element of the growing list, has. The child reads the fields beyond the declared ones by its own key through captures of the graph around (`<hglrt/given_children.h>`), some nodes for each entry in each child. An entry of the result has the declared struct. An ordinary value of an abstract struct wired as a connection has the value's own (`given_constant`). Tests: `given.mapped`, `given.constants` (#4055).
+- What core's `map` gives a child graph has the struct that every entry of the dictionary, or element of the growing list, has. The child reads the fields beyond the declared ones by its own key through captures of the graph around (`<hglrt/given_children.h>`), some nodes for each entry in each child. An entry of the result has the declared struct. An ordinary value of an abstract struct wired as a connection has the value's own (`given_constant`), an application of a generic struct among them (`Boxes::constant_leaves`). Tests: `given.mapped`, `given.constants` (#4055).
 - Left on hgraph (#4746): an ordered `reduce` over a list with a plain abstract struct in it; an argument or a result of `capture` declared so; a selection that gives several connections, or a struct, tuple or collection with one in it; a lifted call given such a collection whole; a temporal `Shape?`; a constant of a collection or struct with one in it, or of a concrete struct with an abstract field or one that only a test declares. On hgl-rust, the rest of it (below).
 - `modified` and `delta_value` of `out` or a place in it, and `removed_value` of a window that is one, are `out.tick_read` in a `when`'s condition, its body and `stop`, and that code alone (END-3). Of a `ref` result only `modified` is: the others are `ref.read` (FN-16). In `start` each is the lifecycle error alone, as one of an input is
 - Left: a child of `out` as an endpoint, `valid(out.bid)`, which the specification proposes (EXPR-18)

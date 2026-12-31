@@ -51,23 +51,14 @@ hgraph::Port<detail::part_schema_t<S>> given_member(hgraph::Wiring& child,
     if (whole.facts()->open_parts) {
         return member;
     }
-    if constexpr (detail::plain_abstract<V>) {
-        // The child takes no input of the parts where they share no struct.
-        detail::SelectedStruct selected{hgraph::schema_descriptor<V>::ts_meta()};
-        for (const auto& part : *whole.parts()) {
-            selected.take(part.second);
-        }
-        if (selected.common() == nullptr) {
-            auto made = member;
-            made.set_facts({.none = selected.none()});
-            return made;
-        }
-    }
-    const detail::Reach reach = [&child](const hgraph::WiringPortRef& part) {
-        return detail::captured_inside(child, part);
-    };
-    const hgraph::Port<S> inside{child, GivenSource{reach(whole.erased()), detail::reached(whole.facts(), reach)}};
-    return detail::selected_from<V>(inside, key, select);
+    // The child takes the parts as inputs only where they share a struct.
+    return detail::selected_by<V>(whole, select, [&] {
+        const detail::Reach reach = [&child](const hgraph::WiringPortRef& part) {
+            return detail::captured_inside(child, part);
+        };
+        const hgraph::Port<S> inside{child, GivenSource{reach(whole.erased()), detail::reached(whole.facts(), reach)}};
+        return detail::live_part(inside, key);
+    });
 }
 
 } // namespace hglrt

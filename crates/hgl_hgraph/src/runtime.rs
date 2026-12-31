@@ -27,6 +27,9 @@ pub static FILES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/runtime
 /// driver precompiles.
 pub const HEADER: &str = "hglrt/hglrt.h";
 
+/// The extra runtime header for units that define tests (TST-2 to TST-11).
+pub const TEST_HEADER: &str = "hglrt/testing.h";
+
 /// The header an entry unit includes, and no other: the test host's
 /// registration and `main`, with nothing of hgraph's, so that the build
 /// driver compiles an entry unit with no precompiled header, in a
@@ -42,9 +45,9 @@ pub const APPLICATION_HOST_HEADER: &str = "hglrt/application_host.h";
 /// among them.
 pub const NAMESPACE: &str = "hglrt";
 
-/// The namespace of the library's test host (`hglrt/testing.h`): a
-/// test's `check` and `statement`, each test's `Registration`, and the
-/// `main` of an executable of tests.
+/// The namespace for test body support in `hglrt/testing.h`, test registration
+/// and `main` in `hglrt/host.h`, and the shared run interface used by
+/// applications and tests in `hglrt/run.h`.
 pub const TESTING: &str = "hglrt::testing";
 
 /// True where `hgl` carries the library's sources.

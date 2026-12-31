@@ -13,8 +13,8 @@ mod structs;
 
 pub use deltas::{DeltaOmission, DeltaProperty, DeltaSlot, DeltaValue, delta_properties};
 pub use structs::{
-    ancestors, concrete_leaves, holds_itself, inherited, inherits, parent_structs,
-    recursive_struct, structs_in, visit_applied_structs, visit_structs,
+    ancestors, holds_itself, inherited, inherits, parent_structs, recursive_struct, structs_in,
+    visit_applied_structs, visit_structs,
 };
 
 /// The field at `member` among those a struct has, for a value of the

@@ -60,7 +60,7 @@ use hgl_analyser::{
     Argument, Constant, ConstantValue, DeclarationKind, Detail, GenericKind, GenericParameter,
     LayoutChecks, NamedKind, Program, Scalar, Type, TypeValues,
 };
-use hgl_lower::types::{concrete_leaves, fields_of, fixed_list_size, inherited};
+use hgl_lower::types::{fields_of, fixed_list_size, inherited};
 
 use super::Emitter;
 use super::composites::indirect_payload;
@@ -1048,7 +1048,7 @@ impl Family for Structs {
         if emitter.plain_abstract(ty) {
             let schema = emitter.temporal_schema_of(ty)?;
             let mut forms = vec![schema];
-            for leaf in concrete_leaves(emitter.program, ty) {
+            for leaf in emitter.equality.constant_leaves(ty, emitter.module) {
                 // A leaf with an abstract field has the struct of that field's
                 // value too, which its own constant does not carry.
                 if !emitter.keeps_given(&leaf) {

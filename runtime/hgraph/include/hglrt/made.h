@@ -395,10 +395,11 @@ void follow_selected(hgraph::Port<V>& reader, const GivenSource& source) {
     reader.set_selected(present_source<V>(wiring, present.erased(), source));
 }
 
-/// A connection that `select` wires, selected from every one of `parts`
-/// (TIME-9a.1).
-template <class V, class S, class Key, class Select>
-hgraph::Port<V> selected_from(const hgraph::Port<S>& collection, const hgraph::Port<Key>& key, const Select& select) {
+/// A connection that `select` wires, selected from every one of the parts of
+/// `collection` (TIME-9a.1). `live` gives the part that is selected as the
+/// program runs, and wires what it needs only where the parts share a struct.
+template <class V, class S, class Select, class Live>
+hgraph::Port<V> selected_by(const hgraph::Port<S>& collection, const Select& select, const Live& live) {
     hgraph::Port<V> made = select();
     if constexpr (plain_abstract<V>) {
         SelectedStruct selected{hgraph::schema_descriptor<V>::ts_meta()};
@@ -412,10 +413,16 @@ hgraph::Port<V> selected_from(const hgraph::Port<S>& collection, const hgraph::P
     }
     // A concrete container can itself have abstract children. Join each
     // child independently, even when the container has no derived type.
-    if (auto source = live_part(collection, key)) {
+    if (auto source = live()) {
         follow_selected(made, *source);
     }
     return made;
+}
+
+/// The same at `key`, in the graph that `collection` is in.
+template <class V, class S, class Key, class Select>
+hgraph::Port<V> selected_from(const hgraph::Port<S>& collection, const hgraph::Port<Key>& key, const Select& select) {
+    return selected_by<V>(collection, select, [&] { return live_part(collection, key); });
 }
 
 /// A connection that `select` wires, selected from `whole`, whose parts the graph

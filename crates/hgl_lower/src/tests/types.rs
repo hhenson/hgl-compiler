@@ -4,9 +4,8 @@ use hgl_analyser::{Scalar, Type};
 
 use crate::canonical::{canonical, canonical_argument};
 use crate::types::{
-    ancestors, concrete_leaves, empty_struct, fields_of, holds_atomic, holds_itself, holds_window,
-    inherited, inherits, parent_structs, property_type, read_whole_all_valid, recursive_struct,
-    structs_in,
+    ancestors, empty_struct, fields_of, holds_atomic, holds_itself, holds_window, inherited,
+    inherits, parent_structs, property_type, read_whole_all_valid, recursive_struct, structs_in,
 };
 
 use super::{declaration, program, signature};
@@ -229,14 +228,6 @@ fn read(leaf: Leaf<i64>, mid: Mid<i64?>, base: Base<list<i64?>>, other: Base<lis
     assert!(inherits(&program, leaf, &args[1].ty));
     assert!(inherits(&program, leaf, &args[2].ty));
     assert!(!inherits(&program, leaf, &args[3].ty));
-    // A value of a parent holds the leaf that the parent's arguments give.
-    for parent in &args[1..3] {
-        assert_eq!(
-            concrete_leaves(&program, &parent.ty),
-            std::slice::from_ref(leaf)
-        );
-    }
-    assert_eq!(concrete_leaves(&program, &args[3].ty), []);
 }
 
 /// TYPE-3, GEN-10d: lowering projects the same parent as the field reader.

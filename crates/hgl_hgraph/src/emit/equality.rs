@@ -249,7 +249,8 @@ impl<'a> Boxes<'a> {
 
     /// GEN-8: only boxes that reached an abstract parent during emission
     /// can depend on leaves introduced by a selected definition. That
-    /// walk initializes the index for the whole lowered program.
+    /// walk initializes the index for the whole lowered program. A constant of
+    /// an abstract struct does too, which at most adds a check.
     pub(crate) fn needs_root_check(&self, written: &[super::Written]) -> bool {
         self.applications.get().is_some_and(|applications| {
             applications
@@ -336,12 +337,45 @@ impl<'a> Boxes<'a> {
     /// TYPE-3: infer through every ancestor. Also include applications
     /// whose parameters are fixed only at use, absent from the parent.
     fn leaves(&self, parent: &Type, view: View<'_>) -> Vec<Type> {
+        self.leaves_of(parent, view, &|origin| origin.visible(view))
+    }
+
+    /// TIME-9a.1, TYPE-3: the structs that a value of the abstract struct
+    /// `parent` may hold where `module` wires it as a constant, each once. The
+    /// value is the caller's, so an application known only to a test, to an
+    /// application or to an instance counts, where `module` can name its types.
+    /// A struct that only a test declares is left out.
+    pub(super) fn constant_leaves(&self, parent: &Type, module: usize) -> Vec<Type> {
+        let view = View {
+            scope: None,
+            module,
+            test: None,
+            reached: None,
+            constructed: &[],
+        };
+        let mut leaves: Vec<Type> = Vec::new();
+        for leaf in self.leaves_of(parent, view, &|_| true) {
+            if !leaves.contains(&leaf) {
+                leaves.push(leaf);
+            }
+        }
+        leaves
+    }
+
+    /// The leaves of `parent` whose types `view` can name: those inferred from
+    /// it, and the applications from each origin that `known` takes.
+    fn leaves_of(
+        &self,
+        parent: &Type,
+        view: View<'_>,
+        known: &dyn Fn(&Origin) -> bool,
+    ) -> Vec<Type> {
         let applied = self.applications.get_or_init(|| self.struct_applications());
         let program = self.program;
         let mut leaves = Vec::new();
         for leaf in applied
             .iter()
-            .filter(|(origin, _)| origin.visible(view))
+            .filter(|(origin, _)| known(origin))
             .flat_map(|(_, types)| types.values())
             .chain(view.constructed.iter().copied())
         {

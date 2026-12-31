@@ -516,6 +516,34 @@ fn a_constant_of_an_abstract_struct_names_the_structs_it_may_hold() {
     }
 }
 
+/// TYPE-3, TYPE-4, TIME-9a.1: the arguments of `Tagged` are not in `Shape`, so
+/// the constant names each application that the program makes, once: one of the
+/// module's own, and one that only a test's value has.
+#[test]
+fn a_constant_of_an_abstract_struct_names_the_applications_it_may_hold() {
+    let unit = written(concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "struct Tagged<T> : Shape { tag: T }\n",
+        "const fn made(tag: i64) -> Shape => Tagged<i64>(name: \"made\", tag: tag)\n",
+        "const fn again(tag: i64) -> Shape => Tagged<i64>(name: \"again\", tag: tag)\n",
+        "fn name_of(shape: Shape) -> str { when { return shape.name } }\n",
+        "fn wired(const shape: Shape) -> str => name_of(shape)\n",
+        "test given {\n",
+        "    let shape = Tagged<bool>(name: \"g\", tag: true)\n",
+        "    assert eval wired(shape: shape) == [\"g\"]\n",
+        "}\n",
+    ));
+    let start = unit.find("::hglrt::given_constant<").expect("a constant");
+    let constant = &unit[start..start + unit[start..].find(";").expect("its end")];
+    assert!(constant.contains("Round_hgl"), "{constant}");
+    for argument in ["::hgraph::Int", "::hgraph::Bool"] {
+        let leaf = format!("Tagged_hgl<{argument}>");
+        assert_eq!(constant.matches(&leaf).count(), 1, "`{leaf}` in {constant}");
+    }
+}
+
 /// TIME-9a, EXPR-34.9: what the target does not write of a plain abstract
 /// connection is reported where it is, and blocks its callers alone.
 #[test]

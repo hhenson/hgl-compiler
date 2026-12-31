@@ -5,6 +5,13 @@ module given.constants
 
 use given.shapes::{Shape, Flat, Round, Square, Tile, radius}
 
+# Its argument is not one of Shape's, so only its uses say which there are.
+struct Tagged<T> : Shape { tag: T }
+
+const fn tagged(tag: i64) -> Shape => Tagged<i64>(name: "made", tag: tag)
+
+fn name_of_made(const tag: i64) -> str => name_of(tagged(tag))
+
 const fn area(shape: Shape) -> f64 {
     if shape is Round { return 3.0 * shape.radius * shape.radius }
     if shape is Square { return shape.side * shape.side }
@@ -47,6 +54,8 @@ test the_struct_of_the_value {
     let tile = Tile(name: "t", sides: 4, edge: 1.0)
     assert eval by_node(shape: round) == ["r"]
     assert eval by_node(shape: tile) == ["t"]
+    assert eval by_node(shape: Tagged<i64>(name: "g", tag: 7)) == ["g"]
+    assert eval by_node(shape: Tagged<str>(name: "h", tag: "x")) == ["h"]
     assert eval by_cast(shape: round) == [2.0]
     assert eval by_cast(shape: tile) == [0.0]
     assert eval by_lift(shape: Square(name: "s", side: 3.0)) == [9.0]
@@ -58,6 +67,7 @@ test the_struct_of_the_value {
 test the_value_of_a_call {
     assert eval of_call(big: true) == [9.0]
     assert eval of_call(big: false) == [0.0]
+    assert eval name_of_made(tag: 7) == ["made"]
 }
 
 test one_beside_a_connection {
