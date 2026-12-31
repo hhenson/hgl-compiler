@@ -22,6 +22,7 @@ fn a_repeat_read_late_is_not_folded_away() {
         module: 0,
         declaration: program.modules[0].scope["H"][0],
         offset_left_out: false,
+        shape: None,
         nullable: false,
         alias: None,
     };
@@ -354,4 +355,46 @@ fn the_same_constant_is_not_the_languages_equality() {
     // One text for one constant, which names its instance.
     assert_ne!(zero.key(), minus_zero.key());
     assert_eq!(nan.key(), other_nan.key());
+}
+
+/// TYPE-10, UNIT-13: repeated references to each lower row make a
+/// linear number of checks, even with a fixed size at the bottom.
+#[test]
+fn shared_rows_are_checked_once_per_expected_position() {
+    let program = Program::default();
+    let named = |declaration, items| ConstantValue::Named {
+        module: 0,
+        declaration,
+        shape: collection_shape(ConstantValue::List(items)),
+        offset_left_out: false,
+        nullable: false,
+        alias: None,
+    };
+    let list = |element, count: Option<i64>| Type::List {
+        element: Box::new(element),
+        size: count.map(|n| crate::types::Constant {
+            text: n.to_string(),
+            value: ConstantValue::Int(n),
+        }),
+    };
+    let leaf = named(0, vec![ConstantValue::Null]);
+    let ty = Type::Scalar(Scalar::I64);
+    let both = ConstantValue::Tuple(vec![leaf.clone(), leaf.clone()]);
+    let different = Type::Tuple(vec![list(ty.clone(), Some(1)), list(ty.clone(), Some(2))]);
+    assert!(matches!(
+        sizes_hold(&both, &different, &program),
+        Err(Fault::Mismatch(_))
+    ));
+
+    for count in [None, Some(1)] {
+        let mut row = leaf.clone();
+        let mut expected = list(ty.clone(), count);
+        for level in 1..=30 {
+            row = named(level, vec![row.clone(), row]);
+            expected = list(expected, None);
+        }
+        let mut checked = HashSet::new();
+        assert!(check_sizes(&row, &expected, &program, &mut checked).is_ok());
+        assert_eq!(checked.len(), 31);
+    }
 }
