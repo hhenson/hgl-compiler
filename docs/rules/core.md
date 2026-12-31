@@ -1851,7 +1851,8 @@ hgl-rust: partial
 
 hgraph: partial
 
-- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2). The tree of a function that takes `V?` still rejects it.
+- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2).
+- The pinned nullable tree forwards an invalid intermediate result even when the next member is valid (#4879). When the core pin fixes this, move [the standalone reproducer](../../crates/hgl_cli/tests/fixtures/demo.nullable_tree.hgl) into the hgraph `fixtures/collections` suite.
 - The nullable growing-list tree groups from the left, starting at position zero, even when it holds a gap. Only an empty list uses the supplied identity. The candidate must preserve the actual collection type through selection to exclude fixed lists (hgl_core#871). Other native trees await #370.
 
 hgl-rust: partial
@@ -1934,9 +1935,10 @@ hgraph: partial
 
 ## RED-9
 
-hgraph: planned
+hgraph: partial
 
-- A step runs after the steps whose result it takes. No test of this stage cites it yet.
+- `child_sinks` checks that two fixed steps reading the same member connection each run their own sink (FN-3). The growing-list case checks print order.
+- Left: check step ranks for growing lists, sets and dictionaries.
 
 ## SET-1
 
