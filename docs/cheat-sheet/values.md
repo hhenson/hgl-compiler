@@ -7,7 +7,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `const fn limits_by_rule() -> LimitsByRule => {if: 1, max: 2}` | Construct the expected struct by its field names. A field name may be a reserved word | [TYPE-5][types], [LEX-9][lex] |
 | `x: i64 = 1`<br>`is`<br>`: i64 = 2` | A second field named `is` defaults to 2. One line break may precede its colon | [LEX-5][lex], [LEX-9][lex] |
 | `struct Order { lots: i64 }` | A type of your own; `Quote` has two fields, `bid` and `ask`, a line each | [TYPE-4][types] |
-| `eq_(order, {lots: 3})` | The same comparison as `order == ({lots: 3})`. The first argument gives the literal its `Order` type. | [EXPR-19][expr], [TYPE-5][types] |
+| `eq_(order, {lots: 3})` | The same comparison as `order == ({lots: 3})`. The first argument gives the literal its `Order` type, including when `order: atomic<Order>` in a graph. | [EXPR-19][expr], [TYPE-5][types], [GEN-5d][gen] |
 | `abstract struct Shape { area: f64 }`, `struct Round : Shape { radius: f64 }` | A parent, which has no values of its own, and a struct that inherits its fields | [TYPE-3][types] |
 | `struct Frame : values::Shape { inner: atomic<values::Shape?> = null }`<br>`struct Group : values::Shape { parts: dict<str, atomic<values::Shape>> = {:} }` | A struct that can hold its own kind by way of a parent in another module, which the field names inside an `atomic`. The field can be null or empty, so that the values end. On hgraph, connect one as `atomic<Group>` or `atomic<values::Shape>`, not as a plain `Group` | [TYPE-6][types] |
 | `shape: atomic<Shape>` | Each tick carries a whole descendant. An `atomic<Round>` connection fits here. | [TYPE-3][types], [TYPE-9][types] |

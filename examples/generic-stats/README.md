@@ -214,13 +214,17 @@ test summary_runs_for_numbers {
 
 For `Money`, `summary<Money>` supplies the generic argument explicitly
 ([GEN-8][generics]), and the same node runs with `Money`'s `add_` and
-`lt_` candidates:
+`lt_` candidates. In `is_one_pound`, the comparison takes the field names
+from the `Money` held by the atomic input ([FN-12][functions], [TYPE-5][types]).
 
 ```hgl
+fn is_one_pound(value: atomic<Money>) -> bool => value == ({currency: "GBP", minor: 100})
+
 test summary_runs_for_money {
     let a = Money(currency: "GBP", minor: 150)
     let b = Money(currency: "GBP", minor: 100)
     let c = Money(currency: "GBP", minor: 250)
+    assert eval is_one_pound(value: [a, b, c]) == [false, true, false]
     assert eval summary<Money>(value: [a, b, c]) == [
         Summary(count: 1, total: Money(currency: "GBP", minor: 150), largest: a),
         Summary(count: 2, total: Money(currency: "GBP", minor: 250), largest: a),
