@@ -647,6 +647,53 @@ fn nullable(x: i64) -> i64? => optional_value(x, parse_entry)";
     }
 }
 
+/// FN-3, ERR-15: a lifted call taken as a nullable evaluates the whole result,
+/// as the call taken whole does. Only the form it publishes differs, so the
+/// two have one identity.
+#[test]
+fn a_lifted_result_is_evaluated_whole_in_both_forms() {
+    let source = "module m
+const fn attempt(n: i64) -> result<i64, error> => ok(n)
+fn whole(n: i64) -> result<i64, error> => attempt(n)
+fn nullable(n: i64) -> i64? => attempt(n)
+";
+    let program = program(&[("m.hgl", source)]);
+    for (name, reads) in [("whole", 0), ("nullable", 1)] {
+        let run = steps(&program, name);
+        let [
+            Step::Wire(Wire {
+                what: Wired::Lifted { lifted },
+                ..
+            }),
+        ] = run.as_slice()
+        else {
+            panic!("{name} needs just a producer")
+        };
+        assert!(
+            matches!(lifted.result, Some(Type::Result { .. })),
+            "{name}: {:?}",
+            lifted.result
+        );
+        assert_eq!(lifted.call.publishes.len(), reads, "{name}");
+        assert!(
+            (lifted.call.publishes.iter()).all(|read| read.kind == wire::ReadKind::OrNull),
+            "{name}"
+        );
+        let [
+            hgl_analyser::hir::Stmt::Return {
+                value: Some(value), ..
+            },
+        ] = lifted.body.statements.as_slice()
+        else {
+            panic!("{name} returns the call")
+        };
+        assert!(
+            matches!(value.kind, hgl_analyser::hir::ExprKind::Call { .. }),
+            "{name}"
+        );
+    }
+}
+
 /// ERR-12, ERR-15: a read belongs to the producer, its consumer or a
 /// separate node. A graph inside ERR-7 reads on the child side.
 #[test]

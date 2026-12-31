@@ -50,7 +50,9 @@ pub struct Lifted {
     pub admits: Vec<Option<Admits>>,
     /// The ordinary helper invocation on the admitted payloads.
     pub body: Body,
-    /// FN-7: absent for a sink.
+    /// FN-7: absent for a sink. FN-3: a call taken as a nullable keeps the
+    /// whole result here, as one that takes it whole does, and
+    /// [`Call::publishes`] says which form it takes.
     pub result: Option<Type>,
 }
 
@@ -484,15 +486,21 @@ impl Builder<'_, '_> {
             widened: false,
         };
         let mut publishes = Vec::new();
-        let eval = if let Some(form) = publication {
-            let kind = match form.kind {
-                ExprKind::Raised { raise, .. } => ReadKind::Raised(raise),
-                _ => ReadKind::OrNull,
-            };
-            publishes.push(Read::new(form, value, kind));
-            form_on(form, eval)
-        } else {
-            eval
+        let (eval, result) = match publication {
+            Some(form) => match form.kind {
+                ExprKind::Raised { raise, .. } => {
+                    publishes.push(Read::new(form, value, ReadKind::Raised(raise)));
+                    (form_on(form, eval), result)
+                }
+                // FN-3: "A result taken whole in one place and as a nullable
+                // in another (ERR-15) is one call's". The node evaluates the
+                // whole result, and the target gives the nullable beside it.
+                _ => {
+                    publishes.push(Read::new(form, value, ReadKind::OrNull));
+                    (eval, Some(&value.ty))
+                }
+            },
+            None => (eval, result),
         };
         let result = result.filter(|_| signature.result.is_some()).cloned();
         let stmt = if result.is_some() {

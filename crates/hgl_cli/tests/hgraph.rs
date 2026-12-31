@@ -144,6 +144,8 @@ mod run_entry_order;
 mod same_state;
 #[path = "hgraph/services.rs"]
 mod services;
+#[path = "hgraph/shared_results.rs"]
+mod shared_results;
 #[cfg(feature = "nightly")]
 #[path = "hgraph/string_append.rs"]
 mod string_append;
