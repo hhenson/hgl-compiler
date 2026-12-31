@@ -97,7 +97,7 @@ fn leaves(ty: &str, trace: &str) -> Vec<Option<String>> {
             };
             format!("{}={value}", path.join("."))
         };
-        Some(leaves.iter().map(leaf).collect::<Vec<_>>().join(" "))
+        Some(leaves.paths.iter().map(leaf).collect::<Vec<_>>().join(" "))
     })
 }
 
@@ -133,6 +133,11 @@ fn a_cell_of_a_tuple_or_a_list_gives_its_positions() {
 /// those it names. A default or a computed field is not written out.
 #[test]
 fn a_cell_of_a_struct_gives_its_leaves() {
+    // TYPE-16c. An explicit null omits just this field.
+    assert_eq!(
+        leaves("Round", "[delta<Round>(name: null, radius: 3.0)]"),
+        [Some("radius=3.0".to_owned())]
+    );
     let some = |text: &str| Some(text.to_string());
     assert_eq!(
         leaves(

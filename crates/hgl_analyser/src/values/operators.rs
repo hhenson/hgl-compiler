@@ -1058,7 +1058,12 @@ impl<'a> Typer<'a> {
         };
         let mut mark = self.mark();
         let mut given = read_in_order(self, &unread);
-        if self.results.diagnostics.len() != mark.results.diagnostics {
+        // EXPR-2, EXPR-3: the skipped field may assign a later argument's
+        // local. Its declared type stands. The ordered read checks assignment.
+        if self.results.diagnostics.as_slice()[mark.results.diagnostics..]
+            .iter()
+            .any(|report| report.code.as_str() != codes::BINDING_UNASSIGNED)
+        {
             self.take_back(mark, false);
             return None;
         }
