@@ -101,6 +101,18 @@ bool has_keys(const hgraph::TSInputView& source) {
     return false;
 }
 
+std::size_t match_size(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    const auto size = source.data_view().indexed_child_count();
+    const auto held = target.data_view().indexed_child_count();
+    if (size != held && source.schema()->is_unbounded_tsl()) {
+        detail::withdraw_tail(target, size);
+        if (size > held) {
+            target.as_list().resize(size);
+        }
+    }
+    return size;
+}
+
 hgraph::TSOutputView hold_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key) {
     const auto entries = dictionary.as_dict();
     if (!entries.contains(key)) {
@@ -200,9 +212,7 @@ void hold_keys(const hgraph::TSOutputView& target, const hgraph::TSInputView& so
             hold_keys(hold_key(target, key), child);
         }
     } else if (holds_dictionary(*source.schema())) {
-        // A growing list with no value may be shorter here.
-        const auto size =
-            std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
+        const auto size = match_size(target, source);
         for (std::size_t i = 0; i < size; ++i) {
             hold_keys(target.indexed_child_at(i), source.indexed_child_at(i));
         }
@@ -239,8 +249,8 @@ void silence(const hgraph::TSOutputView& target, const hgraph::TSInputView& sour
     if (!is_dictionary(source.schema())) {
         withdraw_entry(target);
         if (holds_dictionary(*source.schema())) {
-            const auto size =
-                std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
+            // After the withdrawal, which leaves a growing list no position.
+            const auto size = match_size(target, source);
             for (std::size_t i = 0; i < size; ++i) {
                 silence(target.indexed_child_at(i), source.indexed_child_at(i));
             }
@@ -517,9 +527,8 @@ void forward_keys_within(const hgraph::TSOutputView& target, const hgraph::TSInp
     const auto kind = source.schema()->kind;
     if (kind == hgraph::TSTypeKind::TSD) {
         forward_silent_row(target, source, which);
-    } else if (kind == hgraph::TSTypeKind::TSB || kind == hgraph::TSTypeKind::TSL) {
-        const auto size =
-            std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
+    } else if (holds_dictionary(*source.schema())) {
+        const auto size = match_size(target, source);
         for (std::size_t i = 0; i < size; ++i) {
             forward_keys_within(target.indexed_child_at(i), source.indexed_child_at(i), which);
         }

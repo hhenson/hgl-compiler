@@ -102,10 +102,7 @@ void publish_positions(const hgraph::TSOutputView& target, const hgraph::TSInput
     } else {
         // TYPE-16, SET-1: a list has its positions where none holds a value, as
         // each lost its own or has only the keys of a dictionary in it.
-        withdraw_tail(target, size);
-        if (size > target.data_view().indexed_child_count()) {
-            target.as_list().resize(size);
-        }
+        keyed_detail::match_size(target, children);
         for (std::size_t at = 0; at < size; ++at) {
             keyed_detail::forward_map_entry(target.indexed_child_at(at), children.indexed_child_at(at));
         }
