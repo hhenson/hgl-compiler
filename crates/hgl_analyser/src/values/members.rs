@@ -2155,6 +2155,10 @@ impl KnownPart {
             return Vec::new();
         }
         let through = |found: &ReadOnlyType| {
+            // A wrapper of it is no other type: each would double the list.
+            if found.is_unlisted() {
+                return ReadOnlyType::unlisted();
+            }
             let mut given = found.given.clone();
             let ty = match of {
                 Type::Parameter { at, .. } => {

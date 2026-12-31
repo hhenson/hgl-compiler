@@ -402,6 +402,20 @@ fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
 fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
 ```
 
+The graph visits both fields of an atomic amount. Only the pass for
+`minor` wires a subtraction, so the currency text never enters the
+calculation ([CTRL-15][control], [CTRL-16][control]).
+
+```hgl
+fn minor_change(sample: atomic<Money>, previous: i64) -> i64 {
+    var change = previous
+    for name, value in sample {
+        if name == "minor" { change = value - previous }
+    }
+    return change
+}
+```
+
 `first_venue` names one child of its input, `let first = venues[0]`. The
 name holds the endpoint and reads nothing ([ERR-14][errors]). The operator
 call reads it, and each instance selects the candidate for its own `T`
@@ -653,12 +667,15 @@ test an_audit_row_is_held_in_a_struct {
 }
 ```
 
-`audit_cells` leaves the changed names out: a slice of a tuple is the
-tuple of the positions it takes, here one of the pack's types
-([EXPR-35][expressions]).
+`audit_header_width()` gives the constant start of the slice. `audit_cells`
+skips the changed names and returns the remaining cells as a tuple
+([EXPR-35][expressions], [GEN-8c][generics]).
 
 ```hgl
-export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[1:]
+const fn audit_header_width() -> i64 => 1
+
+/** Read the trailing values of an audit row, without the changed field names. */
+export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[audit_header_width():]
 ```
 
 `first_cell_filled` gives the first of those cells to the operator
@@ -1219,6 +1236,31 @@ test audit_headings_follow_the_update_key {
 }
 ```
 
+A report labels integer quantities in lots and other quantities in units.
+The default for `unit_label` looks up the type of `quantity` by name, so
+the check can take it in either position ([GEN-17][generics], [GEN-6g][generics]).
+
+```hgl
+const quantity_key: str = "quantity"
+const fn quantity_unit<T>(sample: T?) -> str => if T is i64 { "lots" } else { "units" }
+
+operator unit_label<...Ps>{unit: str = quantity_unit<Ps[quantity_key]>(null)}(
+    check: const fn(...{Ps}) -> bool,
+) -> str
+impl const fn unit_label<...Qs>{unit: str}(check: const fn(...{Qs}) -> bool) -> str => unit
+
+const fn report_unit<...Us>(check: const fn(...{Us}) -> bool) -> str
+    requires quantity_key in arg_keys(Us) => unit_label(check)
+
+const fn whole_lots(symbol: str, quantity: i64) -> bool => quantity > 0
+const fn measured_quantity(quantity: f64, symbol: str) -> bool => quantity > 0.0
+
+test units_follow_the_quantity_input {
+    assert report_unit(whole_lots) == "lots"
+    assert report_unit(measured_quantity) == "units"
+}
+```
+
 A count publishes its new value. A set of symbols publishes additions
 and removals. The same field holds either change ([TYPE-16a][types]).
 
@@ -1227,7 +1269,7 @@ struct Revision<T> { change: delta<T> }
 
 test records_a_count_and_a_change_of_symbols {
     let count = Revision<i64>(change: 3)
-    let symbols = Revision<set<str>>(change: delta<set<str>>(added: ["VOD.L"], removed: ["BP.L"]))
+    let symbols = Revision<set<str>>(change: delta<set<str>>(added: {"VOD.L",}, removed: {"BP.L",}))
     assert count.change == 3
     assert symbols.change.added == {"VOD.L",}
     assert symbols.change.removed == {"BP.L",}

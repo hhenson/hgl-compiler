@@ -105,8 +105,9 @@ type Judge<'j, 'a> = dyn FnMut(&mut Typer<'a>, &Type) -> HasPart + 'j;
 /// What a listed type says of the part, beside the rest of the `requires`.
 type Listed<'j, 'a> = dyn FnMut(&mut Typer<'a>, &Type) -> Said + 'j;
 
-/// How many read-only types are held with what each was found through. Any
-/// other is held once, for whatever the parameters are.
+/// How many read-only types are listed for one parameter. Each of a chain of
+/// parameters can double them, `T in {result<U, error>, result<U?, error>}`,
+/// so more are held as the one [`ReadOnlyType::unlisted`].
 const READ_ONLY_TYPES: usize = 64;
 
 impl<'a> Typer<'a> {
@@ -159,16 +160,21 @@ impl<'a> Typer<'a> {
             HasPart::No => return Said::Lacks,
             HasPart::ReadOnly(found) => found,
         };
+        let unlisted = |found: &[ReadOnlyType]| found.iter().any(ReadOnlyType::is_unlisted);
+        if unlisted(read_only) || unlisted(&found) {
+            *read_only = vec![ReadOnlyType::unlisted()];
+            return Said::ReadOnly;
+        }
         let mut said = Said::Lacks;
-        for mut found in found {
-            if !self.leaves_type(of, condition, &found) {
-                continue;
-            }
-            said = Said::ReadOnly;
-            if read_only.len() >= READ_ONLY_TYPES {
-                found.given.clear();
-            }
-            if !read_only.contains(&found) {
+        for found in found {
+            if read_only.contains(&found) {
+                said = Said::ReadOnly;
+            } else if self.leaves_type(of, condition, &found) {
+                said = Said::ReadOnly;
+                if read_only.len() == READ_ONLY_TYPES {
+                    *read_only = vec![ReadOnlyType::unlisted()];
+                    break;
+                }
                 read_only.push(found);
             }
         }

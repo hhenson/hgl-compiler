@@ -223,6 +223,33 @@ fn a_chain_of_wrapped_types_is_followed_once() {
     assert_eq!(checked.summary(), expected, "{}", checked.report);
 }
 
+/// GEN-7b, GEN-20b: each link wraps the next type in two ways, so the chain
+/// gives 2^20 types that only read their elements. They are not listed one by
+/// one, or the test would not end. The open `V` leaves the types unsettled.
+#[test]
+fn a_chain_of_distinct_wrappers_of_a_read_only_type_is_not_listed_whole() {
+    let links = 20;
+    let generics: String = (0..=links).map(|link| format!("T{link}, ")).collect();
+    let likes: String = (1..=links)
+        .map(|link| format!(", like{link}: T{link}"))
+        .collect();
+    let chain: String = (0..links)
+        .map(|link| {
+            let next = link + 1;
+            format!("T{link} in {{result<T{next}, error>, result<T{next}?, error>, V}} && ")
+        })
+        .collect();
+    let checked = module(&format!(
+        "const fn chained<{generics}V>(v: T0{likes}, other: V) -> i64 requires {chain}T{links} == bytes {{ var kept = v\n    kept[0] += 1\n    return 1 }}\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:5 operator/operator.no_candidate GEN-7, GEN-20"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7b, condition 4: the result that a named requirement states is the type
 /// of the read, and one that writes none says nothing of it. Two that write
 /// different results say nothing either (condition 7).

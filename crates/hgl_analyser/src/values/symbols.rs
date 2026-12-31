@@ -2635,7 +2635,7 @@ impl<'a> Typer<'a> {
                 operator,
                 &given,
                 (&wanted, None, &operator_generics),
-                &result_sets,
+                (&result_sets, &[]),
                 (symbol.form, written, symbol.at),
                 (untold, provisional),
             );
