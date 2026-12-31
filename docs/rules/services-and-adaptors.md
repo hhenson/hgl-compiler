@@ -508,6 +508,7 @@ hgraph: partial
 
 - Construction rejects a selected call cycle containing a non-request, or a connection cycle left after the chosen feedbacks (RUN-4).
 - A temporal child is ranked by the clients it composes, and not by one that an ordinary value leaves out of it (CTRL-15).
+- With several split lists, the integer-keyed map hosts the clients. The adaptor runs before the map reads its feed, including for a sink. Only returned results pass through the list writer (MAP-6, TIME-2, `demo.map_no_result_services.hgl`).
 
 ## SVC-40
 
