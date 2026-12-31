@@ -59,7 +59,7 @@ const fn first_marker_with_index<T, U>(value: T, extra: U) -> i64 {
     let items = items_of(value)
     return marker_at_first(items)
 }
-fn first_marker_with_endpoint<T, U>(value: T, extra: U) -> i64 {
+fn first_marker_with_endpoint<T, U>(value: T, extra: U) -> i64 requires U == tuple<i64, i64> {
     when all_valid(extra) {
         let read = extra
         let items = items_of(value)

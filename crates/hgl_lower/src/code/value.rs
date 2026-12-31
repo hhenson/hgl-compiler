@@ -441,6 +441,12 @@ impl Values<'_> {
         }
     }
 
+    /// CTRL-10. `expr`, a block that stands as a statement of a test.
+    pub(super) fn discarded_block(&self, expr: &Expr) -> Value {
+        let block = self.discarded(expr);
+        self.finish(expr, ValueKind::Do(block, None, Flow::Statements))
+    }
+
     fn flow(&self, expr: &Expr, simple: bool) -> Flow {
         if returning(Some(expr)) {
             Flow::Returning(assigns_outside(self.program, self.locals, expr))

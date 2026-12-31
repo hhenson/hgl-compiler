@@ -735,7 +735,9 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 // LEX-12: one computed from a zoned datetime with no offset
                 // is no compile-time constant whatever a call gives. GEN-2d,
                 // item 7: one that reads a parameter is judged at the call.
-                let unknown = match crate::constant::typed((owner, default), Some(ty), &scope) {
+                // EXPR-6: a side that a call stands in is followed, so that one
+                // that `true ||` skips leaves the default its value.
+                let unknown = match crate::constant::computed((owner, default), Some(ty), &scope) {
                     Ok(read) => crate::constant::fit(read, Some(ty), program)
                         .is_ok_and(|value| !crate::constant::worked_out(&value)),
                     Err(fault) => fault == Fault::NotConstant,

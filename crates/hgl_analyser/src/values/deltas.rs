@@ -463,6 +463,15 @@ impl<'a> Typer<'a> {
         let mut pool = KeyPool::default();
         let removed = self.delta_entries(written, 1, arguments, &mut pool);
         let changed = self.delta_entries(written, 0, arguments, &mut pool);
+        // END-11, TIME-7: let the handler compare an explicit update
+        // with a bracket index, including a key in parentheses (EXPR-1).
+        if matches!(**of, Type::Dict { .. }) && self.flow.out().is_some() {
+            for (entry, _) in &changed {
+                for key in [*entry, entry.ungrouped()] {
+                    self.retain_read(super::Read::Key, key.at(), key);
+                }
+            }
+        }
         let own = self.value_parameters();
         if let Some((entry, _)) = changed
             .iter()

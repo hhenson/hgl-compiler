@@ -1,0 +1,60 @@
+module demo.held_tuples
+
+# eval-run: compiler, 3 tests: hgraph's held form of a struct projected through the tuple of a field (TYPE-9, #2732)
+
+struct Order {
+    id: str
+    lots: i64
+}
+struct Box<T> {
+    value: T
+    count: i64
+}
+struct Entry { pair: tuple<i64, Box<atomic<Order>>> }
+struct Shelf {
+    boxes: dict<str, tuple<i64, Box<atomic<Order>>>>
+    deep: tuple<str, tuple<i64, Box<atomic<Order>>>>
+}
+
+# A struct that holds such a struct has a held form too.
+struct Page { entry: Entry }
+fn page(order: atomic<Order>) -> Page {
+    when { return Page(entry: Entry(pair: (1, Box<Order>(value: order, count: 1)))) }
+}
+fn on_page(page: Page) -> atomic<Order> {
+    when modified(page.entry.pair[1].value) { return delta_value(page.entry.pair[1].value) }
+}
+fn paged(order: atomic<Order>) -> atomic<Order> => on_page(page(order))
+
+fn entry(order: atomic<Order>) -> Entry {
+    when { return Entry(pair: (1, Box<Order>(value: order, count: 1))) }
+}
+fn alone(order: atomic<Order>) -> tuple<i64, Box<atomic<Order>>> {
+    when { return (1, Box<Order>(value: order, count: 1)) }
+}
+fn order_of(entry: Entry) -> atomic<Order> { when modified(entry.pair[1].value) { return delta_value(entry.pair[1].value) } }
+fn order_alone(pair: tuple<i64, Box<atomic<Order>>>) -> atomic<Order> { when modified(pair[1].value) { return delta_value(pair[1].value) } }
+fn carried(order: atomic<Order>) -> atomic<Order> => order_of(entry(order))
+fn control(order: atomic<Order>) -> atomic<Order> => order_alone(alone(order))
+fn port(order: atomic<Order>) -> atomic<Order> => entry(order).pair[1].value
+fn made(n: i64, box: Box<atomic<Order>>) -> Entry => Entry(pair: (n, box))
+fn count(entry: Entry) -> i64 { when modified(entry) { if valid(entry.pair[0]) { return entry.pair[0] } } }
+fn kept(order: atomic<Order>) -> atomic<Entry> { when { return Entry(pair: (1, Box<Order>(value: order, count: 1))) } }
+fn lots(entry: atomic<Entry>) -> i64 { when { return entry.pair[1].value.lots } }
+fn whole(order: atomic<Order>) -> i64 => lots(kept(order))
+fn shelf(order: atomic<Order>) -> Shelf { when { return Shelf(boxes: {"a": (1, Box<Order>(value: order, count: 1))}, deep: ("b", (2, Box<Order>(value: order, count: 3)))) } }
+fn shelved(shelf: Shelf) -> i64 { when modified(shelf.deep[1][1].value) { return delta_value(shelf.deep[1][1].value).lots } }
+fn shelves(order: atomic<Order>) -> i64 => shelved(shelf(order))
+test whole_orders_through_a_tuple_field {
+    assert eval control([Order(id: "a", lots: 1), Order(id: "a", lots: 2)]) == [Order(id: "a", lots: 1), Order(id: "a", lots: 2)]
+    assert eval carried([Order(id: "a", lots: 1), Order(id: "a", lots: 2)]) == [Order(id: "a", lots: 1), Order(id: "a", lots: 2)]
+    assert eval port([Order(id: "a", lots: 1), Order(id: "a", lots: 2)]) == [Order(id: "a", lots: 1), Order(id: "a", lots: 2)]
+    assert eval whole([Order(id: "a", lots: 4)]) == [4]
+    assert eval shelves([Order(id: "a", lots: 4), Order(id: "a", lots: 5)]) == [4, 5]
+}
+test within_another_struct {
+    assert eval paged([Order(id: "a", lots: 1), Order(id: "a", lots: 2)]) == [Order(id: "a", lots: 1), Order(id: "a", lots: 2)]
+}
+test traced {
+    assert eval entry([Order(id: "a", lots: 1)]) == [Entry(pair: (1, Box<Order>(value: Order(id: "a", lots: 1), count: 1)))]
+}

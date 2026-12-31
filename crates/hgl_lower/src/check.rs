@@ -1225,6 +1225,7 @@ fn block(
                     exits |= block(code, arm, evaluating)?;
                 }
             }
+            StatementKind::SetPart { .. } => return Err("an assignment to a part has no plan"),
             StatementKind::Typed(stmt) => {
                 hgl_analyser::hir::walk_statement_nodes(
                     std::slice::from_ref(stmt.as_ref()),

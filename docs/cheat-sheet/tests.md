@@ -9,6 +9,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `module sheet.tests` | [This manifest](hgl.toml) includes `tests.hgl` through `source = ["."]`. Each `source` or `tests` entry must resolve to a directory within the manifest's tree, even through links. For one file, use `hgl check tests.hgl`. | LIB-6, LIB-12 |
 | `use curves.points::{basis_points, flat, points_of}`, `assert points_of(flat()) == 300` | A module of the [library](curves/hgl.toml) `curves`, which the manifest names by its `path`. A library's modules begin with its name, and a project adds none to those of a library it uses. A file has a `use` only of [libraries its own manifest names](../architecture/cli.md#project-roots). `curves` brings the library [`units`](units/hgl.toml), and `flat` gives a type of it: that needs no entry, and a `use units.rate::{Rate}` here would be `import.undeclared_library`. A build fetches a missing `git` library at its locked commit unless `--offline` is given. [`hgl libraries`](../architecture/cli.md#listing-libraries) lists them | LIB-7, LIB-11, LIB-12, LIB-16 |
 | `test whole { assert 7 // 2 == 3 }` | A test can check values and `eval` a graph. An `assert` outside a test's own statements, in a helper say, is `assert.position`. The [JSON report](../architecture/runner.md#case-results) identifies this case as `whole` in `sheet.tests`. | [TST-3][tst], [TST-15][tst] |
+| `var lots: list<i64> = [1, 2]`<br>`lots[0] += 4`<br>`var total = 0`<br>`for size in lots { total += size }` | `lots` is `[5, 2]` and `total` is `7`. A test takes `let`, `var`, assignments, `if`, `for`, `while` and `switch`, on hgraph and `hgl-rust`. On `hgl-rust` none assigns a field or a tuple position | [TST-3][tst], [EXPR-3][expr] |
+| `impl const fn lot_size(item: str) -> i64 => 10`, `assert filled(3) == 30` inside one test | The omitted `size: i64 = lot_size("tea")` takes the test's candidate, 10. The constant `TEA_LOT` keeps 100 | [TST-1][tst], [UNIT-8][unit] |
 | `const fn costed() -> i64 => 1` inside `test imported_helper` | The helper reports `name.duplicate` if any part of the module imports `costed` or uses it as an import alias. | [UNIT-12][unit], [TST-2][tst] |
 | `assert tick_label(100) == "regular"`, `assert eval tick_label([100, 102]) == ["regular", "high"]` | On hgraph and hgl-rust, check a value function directly or over a trace | [FN-6][fn], [TST-4][tst] |
 | `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick. On `hgl-rust`, compare literal numeric, Boolean, text and calendar traces | [TST-6][tst] |
@@ -42,6 +44,11 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `` /** Checks `whole_lots`. */ `` before `test documented_lots {` | In private HTML documentation, the code span links to `whole_lots` in that named test. | [SDOC-8][sdoc], [SDOC-10][sdoc] |
 | `` /** Uses `double_lots`. */ `` | In HTML documentation, the code span links to both the value and temporal functions named `double_lots`. | [SDOC-8][sdoc], [FN-4][fn] |
 
+| Write | Get | Default | Rule |
+| --- | --- | --- | --- |
+| `hgl check --deny missing-docs`, with `/** The lots of one block trade. */` before `export const BLOCK_LOTS: i64 = 100` | Accepted. An export without a comment is [`denied.missing_docs`](../architecture/cli.md#checks-a-project-can-switch-on), and so is its field, enum member or native property without one | off: no comment is needed | [SDOC-1][sdoc], [SDOC-10][sdoc] |
+
+[expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [run]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [svc]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/services-and-adaptors.md
