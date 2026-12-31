@@ -2378,10 +2378,7 @@ pub(crate) fn written_type(
                         value,
                     }
                 });
-            Some(Type::List {
-                element: Box::new(part(at)?),
-                size,
-            })
+            Some(Type::list(part(at)?, size))
         }
         WrittenForm::TupleType => written_inputs(at)
             .into_iter()

@@ -942,8 +942,14 @@ fn a_computed_call_keeps_a_boxed_list_size() {
                   const FIXED: Box<list<i64, 2>> = Box<list<i64, 2>>(value: [1, 2])\n\
                   const fn fixed_count(x: Box<list<i64, 2>>) -> i64 => 2\n\
                   const fn growing_count(x: Box<list<i64>>) -> i64 => 3\n";
-    let accepted =
-        format!("{shared}const fn ok_tag(x: Tag<fixed_count(FIXED)>) -> i64 => x.value\n");
+    // TYPE-10: omitted and explicit unbounded sizes agree even inside Box.
+    let accepted = format!(
+        "{shared}const fn ok_tag(x: Tag<fixed_count(FIXED)>) -> i64 => x.value\n\
+         const GROWING: Box<list<i64>> = Box<list<i64>>(value: [1, 2])\n\
+         const fn unbounded_count(x: Box<list<i64, unbounded>>) -> i64 => 3\n\
+         const fn growing_tag(x: Tag<unbounded_count(GROWING)>) -> i64 => x.value\n\
+         const fn same_tag(x: Tag<growing_count(GROWING)>) -> i64 => growing_tag(x)\n"
+    );
     assert_eq!(found(&accepted), [""; 0]);
     let rejected =
         format!("{shared}const fn bad_tag(x: Tag<growing_count(FIXED)>) -> i64 => x.value\n");
