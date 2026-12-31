@@ -632,11 +632,29 @@ impl const fn op_both<...Ks>(xs: tuple<...Ks>, f: const fn(...{Ks}) -> i64, kwar
 const fn relay<...Us{1}>(xs: tuple<...Us>, f: const fn(...{Us}) -> i64) -> bool
     CONDITION => op_both(xs, f, side: xs[0])
 "#;
-    accepts(&source.replace("CONDITION", r#"requires "side" in arg_keys(Us)"#));
+    let named = source.replace("CONDITION", r#"requires "side" in arg_keys(Us)"#);
+    accepts(&named);
     rejects_with(
         &source.replace("CONDITION", ""),
         "operator/operator.no_candidate",
     );
+    // GEN-7a.1, EXPR-7: the key proves no type. Only the corresponding
+    // member of the forwarded pack is known to fit each input.
+    let other = named
+        .replace("...Us{1}>", "...Us{1}, ...Vs{1}>")
+        .replace("(xs: tuple<...Us>", "(ys: tuple<...Vs>, xs: tuple<...Us>")
+        .replace("side: xs[0]", "side: ys[0]");
+    let pair = named
+        .replace("...Us{1}", "...Us{2}")
+        .replace("side: xs[0]", "side: xs[0], size: xs[1]");
+    accepts(&pair);
+    for wrong in [
+        named.replace("side: xs[0]", "side: 1"),
+        other,
+        pair.replace("size: xs[1]", "size: xs[0]"),
+    ] {
+        rejects_with(&wrong, "operator/operator.no_candidate");
+    }
 }
 
 #[test]

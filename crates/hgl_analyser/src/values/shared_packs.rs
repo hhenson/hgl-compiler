@@ -187,6 +187,23 @@ impl Shape {
         (!self.open && !other.open) || (self.tail.is_some() && self.tail == other.tail)
     }
 
+    /// GEN-7a.1, EXPR-7, GEN-17a: written values can prove an unknown
+    /// callback tail by supplying its own tuple members in order.
+    fn matches_tail_entries<'a>(&self, values: impl Iterator<Item = &'a Type>) -> bool {
+        let Some((prefix, source)) = self.tail else {
+            return false;
+        };
+        values.skip(prefix).enumerate().all(|(index, ty)| {
+            matches!(ty, Type::PackMember {
+                    pack,
+                    key: Constant { value: ConstantValue::Int(position), .. },
+                    by_position: true,
+                    sequence: None,
+                    ..
+                } if *pack == source && usize::try_from(*position) == Ok(index))
+        })
+    }
+
     /// Every type and the length are settled.
     fn exact(&self) -> bool {
         !self.open && self.front.iter().all(|(_, ty)| whole(ty))
@@ -1507,9 +1524,13 @@ impl Typer<'_> {
                         .filter(|(_, slot)| **slot == Some(position))
                         .map(|(value, _)| value);
                     let count = values.clone().count() as u64;
-                    if shape.open
-                        || count < shape.range.0
+                    // GEN-7a.1: the caller itself must prove the width,
+                    // before narrowing by the receiver's template.
+                    if count < shape.range.0
                         || shape.range.1.is_some_and(|high| count > high)
+                        || shape.open
+                            && (range != (count, Some(count))
+                                || !shape.matches_tail_entries(values.clone().map(Given::ty)))
                     {
                         return Err(PackConflict::Candidate);
                     }
