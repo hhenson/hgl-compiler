@@ -140,10 +140,11 @@ impl<'a> Typer<'a> {
         &mut self,
         (operator, at): (UnaryOperator, Location),
         identity: Option<OperatorRef>,
-        only: Given,
+        mut only: Given,
         (mut given, faulty, configured): (Vec<Given>, bool, bool),
         expected: Option<&Type>,
     ) -> (ExprKind, Type) {
+        self.type_pack_operand(&mut only);
         let (rule, unjudged) = match operator {
             UnaryOperator::Not => ("OPS-5", BOOL),
             UnaryOperator::Negate => ("OPS-1", Type::Unknown),
@@ -1335,11 +1336,13 @@ impl<'a> Typer<'a> {
         &mut self,
         (operator, at): (BinaryOperator, Location),
         identity: Option<OperatorRef>,
-        (left, right): (Given, Given),
+        (mut left, mut right): (Given, Given),
         (entries, faulty, configured): (Vec<Given>, bool, bool),
         place: Option<&Type>,
     ) -> (ExprKind, Type) {
         use BinaryOperator as Op;
+        self.type_pack_operand(&mut left);
+        self.type_pack_operand(&mut right);
         let comparison = matches!(
             operator,
             Op::Equal | Op::NotEqual | Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual

@@ -178,6 +178,9 @@ impl<'a> Typer<'a> {
                 && matches!(&read, MemberName::Field(_));
             if !guarded
                 && !unsettled
+                // GEN-7, TIME-9: a hook's child of a pack entry waits for the
+                // entry's type, as the dot form does.
+                && self.deferred_pack_selection(&base).is_none()
                 && !language_member(&base.ty, &read)
                 && !self.generic_struct(owner_shape(&base.ty), &read)
             {
@@ -658,7 +661,8 @@ impl<'a> Typer<'a> {
 
     /// GEN-8c: the member of `base` whose name each instance gives. Of a
     /// struct a hook reads the children of, the read keeps its base, so what
-    /// holds of every child is judged where it is declared (TIME-5, FN-16).
+    /// holds of every child is judged where it is declared (TIME-5, FN-16). One of
+    /// a pack entry waits for the entry's own type too (FN-19).
     fn awaited_member(
         &self,
         base: Expr,
@@ -684,7 +688,9 @@ impl<'a> Typer<'a> {
             Type::Unknown,
             at,
         );
-        let kind = if self.modes.hook().is_some() && self.input_of(&member).is_some() {
+        let kind = if self.modes.hook().is_some()
+            && (self.input_of(&member).is_some() || self.deferred_pack_selection(&member).is_some())
+        {
             member.kind
         } else {
             ExprKind::Unread

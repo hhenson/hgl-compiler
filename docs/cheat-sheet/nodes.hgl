@@ -38,6 +38,25 @@ fn constrained_bid<T>(q: T) -> i64 requires T == Quote {
     when valid(q.bid) && valid([]) { return q.bid }
 }
 
+# GEN-19b, TIME-9. The written call names the child that the dot reads.
+fn packed_bid<...As>(items: ...{As}) -> i64 {
+    when valid(getattr_(items["q"], "bid")) && valid([]) { return items["q"].bid }
+}
+
+fn quoted_bid(q: Quote) -> i64 => packed_bid(q: q)
+
+# TIME-1. A child at a live index is checked when the program runs.
+fn lot_at<...As>(at: i64, items: ...As) -> i64 {
+    when valid(at) { return items[0][at] }
+}
+
+fn listed_lot(at: i64, lots: list<i64>) -> i64 => lot_at(at, lots)
+
+test reads_a_pack_entrys_child {
+    assert eval quoted_bid(q: [Quote(bid: 1)]) == [1]
+    assert eval listed_lot(at: [1], lots: [[4, 5]]) == [5]
+}
+
 # GEN-8c, GEN-19b, TIME-9. The fitted name selects the guarded child.
 fn named_bid<T, const f: str>(q: T) -> i64 requires T in {Quote} {
     when valid(getattr_(q, f)) && valid([]) { return getattr_(q, f) }

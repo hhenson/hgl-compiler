@@ -6,6 +6,7 @@
 use crate::declared::MemberTypes;
 use crate::obligations::Need;
 use crate::values::deltas::DeltaProperties;
+use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use std::collections::HashSet;
 
@@ -27,6 +28,7 @@ use super::fit::{hook_payload_type, is_atomic_field, not_null, open, placed, who
 use super::forms::{atomic_payload, index_collection, index_result, received_type};
 use super::held::held_type;
 use super::read_state::{BoundPack, PackSlice};
+use super::requirements::PartRead;
 use super::unification::type_pack;
 
 use super::modes::{CapturePlace, Modes};
@@ -34,7 +36,7 @@ use super::read_state::EntryKey;
 use super::{Read, Typer};
 use crate::constant::Fault;
 use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
-use crate::program::{Binding, DeclarationKind, Program};
+use crate::program::{Binding, DeclarationKind, OperatorRef, Program};
 
 use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Pack, Scalar, Type};
 use crate::{codes, error};
@@ -55,6 +57,19 @@ enum PackEntryKey {
     Known(Option<PackKey>, Constant),
     Deferred,
     Rejected,
+}
+
+/// A part that a bracket or a dot reads of a value (GEN-19).
+enum Part<'r> {
+    /// The element at the index written here, of this type.
+    Element(Written<'r>, &'r Type),
+    /// The member of this name, where it is written, and whether it is a place
+    /// that is assigned.
+    Member(
+        &'r str,
+        Option<(crate::body::OwnerId, crate::body::Use)>,
+        bool,
+    ),
 }
 
 /// EXPR-7 and GEN-7i: the base type, list size or position may be known
@@ -531,19 +546,7 @@ impl<'a> Typer<'a> {
                 let source = self.env.program.operand_use(owner, used);
                 self.retain_site(Read::Member, at, source.site());
             }
-            return (
-                ExprKind::DeferredMember {
-                    base: Box::new(base),
-                    name: name.to_owned(),
-                    instance_name: None,
-                    expected: expected.cloned().map(Box::new),
-                    lifted_call: self.modes.lifted_call(),
-                    writing,
-                    at,
-                    variant_proven,
-                },
-                Type::Unknown,
-            );
+            return self.deferred_member(base, name, at, variant_proven, (expected, writing));
         }
         let checked_delta = self.rechecks_nullable_delta_member(&base.ty, name, origin, at)
             && !matches!(base.kind, ExprKind::Unread)
@@ -567,6 +570,28 @@ impl<'a> Typer<'a> {
             ));
         }
         resolved
+    }
+
+    /// GEN-7: the read `base.name`, kept until the type of `base` is known.
+    fn deferred_member(
+        &self,
+        base: Expr,
+        name: &str,
+        at: Location,
+        variant_proven: bool,
+        (expected, writing): (Option<&Type>, bool),
+    ) -> (ExprKind, Type) {
+        let kind = ExprKind::DeferredMember {
+            base: Box::new(base),
+            name: name.to_owned(),
+            instance_name: None,
+            expected: expected.cloned().map(Box::new),
+            lifted_call: self.modes.lifted_call(),
+            writing,
+            at,
+            variant_proven,
+        };
+        (kind, Type::Unknown)
     }
 
     /// True where `name` is a property of a scalar (TYPE-2, TYPE-24) under
@@ -770,7 +795,7 @@ impl<'a> Typer<'a> {
         origin: Option<(crate::body::OwnerId, crate::body::Use)>,
         request: (Option<&Type>, bool),
     ) -> (ExprKind, Type) {
-        let (expected, writing) = request;
+        let writing = request.1;
         // GEN-19e unwraps built-in projections. Other names on a
         // wrapped memberless type can select a candidate on the whole.
         if matches!(base.ty, Type::Result { .. } | Type::Nullable(_))
@@ -853,23 +878,15 @@ impl<'a> Typer<'a> {
             ..
         } = whole
         else {
+            let part = Part::Member(name, origin, writing);
+            if !self.known_part_read(&base, &part, at) {
+                return (ExprKind::Unread, Type::Unknown);
+            }
             if self.defer_dependent_member(whole, origin, at)
                 || matches!(base.kind, ExprKind::DeferredMember { .. })
                 || super::children::dependent_projection(&base)
             {
-                return (
-                    ExprKind::DeferredMember {
-                        base: Box::new(base),
-                        name: name.to_owned(),
-                        instance_name: None,
-                        expected: expected.cloned().map(Box::new),
-                        lifted_call: self.modes.lifted_call(),
-                        writing,
-                        at,
-                        variant_proven,
-                    },
-                    Type::Unknown,
-                );
+                return self.deferred_member(base, name, at, variant_proven, request);
             }
             return self.candidate_member(base, name, at, origin, request);
         };
@@ -1022,18 +1039,7 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(report);
             return unread;
         };
-        let operands = origin.and_then(|(owner, used)| {
-            let source = self.env.program.operand_use(owner, used);
-            if let (Some(base), Some(key)) =
-                (source.operand(Operand::Base), source.operand(Operand::Key))
-            {
-                return Some((base, key, source.at()));
-            }
-            let named = [operator.declaration];
-            let found = (operator.module, named.as_slice());
-            let (_, base, key) = self.projection_operands(source, CoreName::GetAttr, found)?;
-            Some((base, key, source.at()))
-        });
+        let operands = self.member_operands(operator, origin);
         let Some((value_source, name_source, projection_at)) = operands else {
             self.results.diagnostics.emit(report);
             return unread;
@@ -1042,13 +1048,7 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(report);
             return unread;
         }
-        let name = Expr {
-            kind: ExprKind::Literal(Value::Str(name.to_owned())),
-            ty: Type::Scalar(Scalar::Str),
-            at,
-            category: ValueCategory::Value,
-            widened: false,
-        };
+        let name = written_name(name, at);
         let given = vec![
             Given::read(0, value_source.retain(), base),
             Given::read(1, name_source.retain(), name),
@@ -1059,6 +1059,26 @@ impl<'a> Typer<'a> {
         self.with_position(Modes::LIFTED_CALL, lifted, |typer| {
             typer.call_member(operator, given, at, expected)
         })
+    }
+
+    /// GEN-19: the value and the name that a member read gives the call it is,
+    /// and where the read stands, by a dot or by a written `getattr_`.
+    fn member_operands(
+        &self,
+        operator: OperatorRef,
+        origin: Option<(crate::body::OwnerId, crate::body::Use)>,
+    ) -> Option<(Written<'a>, Written<'a>, Location)> {
+        let (owner, used) = origin?;
+        let source = self.env.program.operand_use(owner, used);
+        if let (Some(base), Some(key)) =
+            (source.operand(Operand::Base), source.operand(Operand::Key))
+        {
+            return Some((base, key, source.at()));
+        }
+        let named = [operator.declaration];
+        let found = (operator.module, named.as_slice());
+        let (_, base, key) = self.projection_operands(source, CoreName::GetAttr, found)?;
+        Some((base, key, source.at()))
     }
 
     /// True when reading a field of `base` reads an ordinary struct value
@@ -1204,6 +1224,10 @@ impl<'a> Typer<'a> {
         // ERR-12, ERR-15: the index is fitted first, so a nullable or
         // result index is checked as the payload it reads (FN-3).
         value = self.fit_index_operand(value, &base.ty);
+        let part = Part::Element(index, &value.ty);
+        if !self.known_part_read(&base, &part, base.at) {
+            return (ExprKind::Unread, Type::Unknown);
+        }
         let ty = if matches!(atomic_payload(&base.ty), Type::Tuple(_)) {
             self.tuple_index(&base.ty, &mut value, Some(index), true)
         } else {
@@ -1218,6 +1242,137 @@ impl<'a> Typer<'a> {
             index: Box::new(value),
         };
         (kind, ty)
+    }
+
+    /// GEN-7b, GEN-19: whether the `requires` makes the read `part` of `base`
+    /// known, where the type of `base` is a type parameter of the declaration
+    /// or a member of one of its packs. The read calls `getitem_` or
+    /// `getattr_`, so one that nothing states rejects here, where it is
+    /// declared. Each type that the `requires` lists is judged as the body
+    /// written with it, and each instance judges the one it has (GEN-7e).
+    fn known_part_read(&mut self, base: &Expr, part: &Part<'_>, at: Location) -> bool {
+        let of = index_base_shape(&base.ty);
+        let declared = match of {
+            Type::Parameter { at, .. } => *at,
+            Type::PackMember { pack, .. } => *pack,
+            _ => return true,
+        };
+        // A test of a type can select the branch in the instance, where D2
+        // judges none of it (GEN-7j, condition 2). A loop's field has the
+        // facts of its pass (CTRL-15).
+        if !self.env.instance().is_empty()
+            || !self.env.generic_locations().contains(&declared)
+            || self.modes.reading_default()
+            || self.modes.type_query()
+            || !self.modes.judges_for_instances()
+        {
+            return true;
+        }
+        let (identity, key) = match part {
+            Part::Element(_, key) => (CoreName::GetItem, (*key).clone()),
+            Part::Member(..) => (CoreName::GetAttr, Type::Scalar(Scalar::Str)),
+        };
+        let read = PartRead {
+            of,
+            operator: (self.selection).identity(self.env.program, identity.identity()),
+            key: &key,
+            member: matches!(part, Part::Member(..)),
+        };
+        let proofs = self.part_read_proofs(&read);
+        if (proofs.iter()).any(|types| types.iter().all(|ty| self.admits_part(base, ty, part, at)))
+        {
+            return true;
+        }
+        if let Some(operator) = read.operator
+            && self.candidate_takes_part(operator, base, part, at)
+        {
+            return true;
+        }
+        let (written, called) = match part {
+            Part::Element(..) => ("brackets".to_string(), "getitem_"),
+            Part::Member(name, ..) => (format!("member `{name}`"), "getattr_"),
+        };
+        self.results.diagnostics.emit(
+            error(
+                Category::Operator,
+                codes::OPERATOR_NO_CANDIDATE,
+                at,
+                format!("no candidate of `{called}` is known to take {written} of `{of}`"),
+                "GEN-7, GEN-19",
+            )
+            .with_note(format!(
+                "a generic body is checked under its stated requirements (GEN-7): write a type \
+                 that has the part, or state the types `{of}` may be, each of which has it"
+            )),
+        );
+        false
+    }
+
+    /// GEN-7b, condition 2: whether a candidate of `operator` that a program
+    /// declares takes the call that `part` is for every type `base` may have,
+    /// as a generic one does. The selection is taken back.
+    fn candidate_takes_part(
+        &mut self,
+        operator: OperatorRef,
+        base: &Expr,
+        part: &Part<'_>,
+        at: Location,
+    ) -> bool {
+        if self.value_candidates(operator).is_empty() {
+            return false;
+        }
+        let mark = self.mark();
+        let reported = self.results.diagnostics.len();
+        let given = match part {
+            Part::Element(index, _) => {
+                let index = index.retain();
+                index.parent().and_then(|read| {
+                    let source = read.operand(Operand::Base)?;
+                    let (key, used) = self.index_key(index.view(), &Type::Unknown);
+                    Some([
+                        Given::read(0, source, base.clone()),
+                        Given::read(1, index.view().to(used).retain(), key),
+                    ])
+                })
+            }
+            Part::Member(name, origin, _) => {
+                let operands = self.member_operands(operator, *origin);
+                operands.map(|(source, written, _)| {
+                    [
+                        Given::read(0, source.retain(), base.clone()),
+                        Given::read(1, written.retain(), written_name(name, at)),
+                    ]
+                })
+            }
+        };
+        let takes = given.is_some_and(|given| {
+            self.call_member(operator, given.into(), at, None);
+            self.results.diagnostics.len() == reported
+        });
+        self.take_back(mark, false);
+        takes
+    }
+
+    /// GEN-3: whether the read `part` of a value of `ty`, in place of `base`,
+    /// is one the language or a candidate has. The reading is taken back.
+    fn admits_part(&mut self, base: &Expr, ty: &Type, part: &Part<'_>, at: Location) -> bool {
+        let base = Expr {
+            ty: ty.clone(),
+            ..base.clone()
+        };
+        let mark = self.mark();
+        let reported = self.results.diagnostics.len();
+        match part {
+            Part::Element(index, _) => {
+                self.index_of(base, *index, None);
+            }
+            Part::Member(name, origin, writing) => {
+                self.member_value(base, name, at, false, *origin, (None, *writing));
+            }
+        }
+        let admitted = self.results.diagnostics.len() == reported;
+        self.take_back(mark, false);
+        admitted
     }
 
     /// EXPR-1/2, EXPR-7: keep the source the key resolves to, even
@@ -1730,6 +1885,17 @@ impl<'a> Typer<'a> {
         {
             self.report_list_index(index.at, position, length);
         }
+    }
+}
+
+/// GEN-19, condition 3: the name of a member, as the `str` its call is given.
+fn written_name(name: &str, at: Location) -> Expr {
+    Expr {
+        kind: ExprKind::Literal(Value::Str(name.to_owned())),
+        ty: Type::Scalar(Scalar::Str),
+        at,
+        category: ValueCategory::Value,
+        widened: false,
     }
 }
 

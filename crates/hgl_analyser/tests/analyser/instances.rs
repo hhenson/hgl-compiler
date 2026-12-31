@@ -1149,8 +1149,8 @@ fn an_indexed_type_parameter_reaches_its_instances() {
         "    let answer = fetch(value)\n",
         "    return answer\n",
         "}\n",
-        "const fn first<T>(value: T) -> i64 => checked(value[0])\n",
-        "const fn outer<T>(value: T) -> i64 => first([value])\n",
+        "const fn first<T>(value: T) -> i64 requires T in {list<i64>, list<str>} => checked(value[0])\n",
+        "const fn outer<T>(value: T) -> i64 requires T in {i64, str} => first([value])\n",
     );
     let accepted = module(&format!(
         "{definitions}test invoke {{ assert outer(\"text\") == 5 }}\n"
@@ -1430,7 +1430,7 @@ fn forwarding_through_a_non_generic_body_reports_only_its_making_site() {
 #[test]
 fn an_ill_typed_indexed_instance_does_not_make_a_recursive_call() {
     let checked = module(concat!(
-        "const fn repeat<T>(items: T, n: i64) -> i64 {\n",
+        "const fn repeat<T>(items: T, n: i64) -> i64 requires T in {list<i64>} {\n",
         "    if n <= 0 { return 0 }\n",
         "    return repeat([items, items[0]], n - 1)\n",
         "}\n",

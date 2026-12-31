@@ -36,54 +36,151 @@ fn known_noncollections_reject_bracket_reads() {
     );
 }
 
-/// EXPR-7 and GEN-7: concrete generic instantiations reject invalid bracket
-/// bases at the making call (direct and forwarded), while valid list, tuple
-/// and dictionary instantiations pass.
+/// GEN-7b, GEN-19, EXPR-7: `value[0]` is a call of `getitem_`, so a bracket on
+/// a type parameter that nothing bounds rejects where it is declared (#677).
+/// A call neither excuses it nor is needed, and adds no report.
+#[test]
+fn a_bracket_on_a_bare_type_parameter_rejects_where_it_is_declared() {
+    let declared = concat!(
+        "const fn direct<T>(value: T) -> i64 => value[0]\n",
+        "const fn nullable<T>(value: T?) -> i64 => value[0]\n",
+        "const fn captured<T>(value: T) -> i64 => (fn(i: i64) => value[i])(0)\n",
+        "const fn written<T>(value: T) -> i64 {\n",
+        "    var kept = value\n",
+        "    kept[0] = 1\n",
+        "    return 1\n",
+        "}\n",
+        "fn graph<T>(value: T) -> i64 => value[0]\n",
+        "fn node<T>(value: T) -> i64 { when { return value[0] } }\n",
+        "const fn structs<T>(value: T) -> i64 requires T in struct => value[0]\n",
+        "const fn one_lacks_it<T>(value: T) -> i64 requires T in {list<i64>, bool} => value[0]\n",
+        "const fn one_key<T>(value: T) -> i64 requires T in {list<i64>, dict<str, i64>} => value[0]\n",
+        "const fn either<T>(value: T) -> i64 requires T in {list<i64>} || T in struct => value[0]\n",
+        "const fn other_key<T>(value: T) -> i64 requires getitem_(T, str) -> i64 => value[0]\n",
+    );
+    let calls = "test calls {\n    direct([1])\n    direct(true)\n}\n";
+    for source in [declared.to_string(), format!("{declared}{calls}")] {
+        let checked = module(&source);
+        let rejected = |line: usize, column: usize| {
+            format!("m.hgl:{line}:{column} operator/operator.no_candidate GEN-7, GEN-19")
+        };
+        assert_eq!(
+            checked.summary(),
+            [
+                rejected(2, 40),
+                rejected(3, 43),
+                rejected(4, 57),
+                rejected(7, 5),
+                rejected(10, 33),
+                rejected(11, 45),
+                rejected(12, 62),
+                rejected(13, 78),
+                rejected(14, 83),
+                rejected(15, 81),
+                rejected(16, 76),
+            ],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-3, GEN-7b, GEN-16: a bracket is admitted where each type that the
+/// `requires` leaves has it, and where a named requirement states its call.
+#[test]
+fn a_bracket_is_admitted_where_each_type_left_has_it() {
+    let checked = module(concat!(
+        "const fn listed<T>(value: T) -> i64 requires T in {list<i64>, tuple<i64, str>} => value[0]\n",
+        "const fn equal<T>(value: T) -> i64 requires T == list<i64> => value[0]\n",
+        "const fn of_another<T, U>(value: T, like: U) -> U requires T == list<U> => value[0]\n",
+        "const fn joined<T, U>(value: T, like: U) -> i64 requires T == U && U in {list<i64>, list<i64, 2>} => value[0]\n",
+        "const fn ruled_out<T>(value: T) -> i64 requires T in {list<i64>, bool} && T != bool => value[0]\n",
+        "const fn either<T>(value: T) -> i64 requires T in {list<i64>} || T == tuple<i64> => value[0]\n",
+        "const fn stated<T>(value: T) -> i64 requires getitem_(T, i64) -> i64 => value[0]\n",
+        "test calls {\n",
+        "    assert listed([7]) == 7\n",
+        "    assert listed((8, \"x\")) == 8\n",
+        "    assert equal([7]) == 7\n",
+        "    assert of_another([7], 1) == 7\n",
+        "    assert ruled_out([7]) == 7\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7b, condition 2, GEN-19: a candidate that takes every type makes the
+/// read known, as it does the call written out. One for another type does not.
+#[test]
+fn a_part_read_is_admitted_where_a_candidate_takes_every_type() {
+    let source = |container: &str, value: &str| {
+        module(&format!(
+            "enum Side {{ buy, sell }}\n\
+             struct Track {{ size: i64 }}\n\
+             impl const fn getitem_{container}, key: i64) -> i64 => 0\n\
+             impl const fn getattr_{value}, const name: str) -> i64 => 0\n\
+             const fn second<C>(xs: C) -> i64 => xs[1]\n\
+             const fn named<C>(xs: C) -> i64 => xs.size\n\
+             test calls {{\n    assert second([4, 5]) == 5\n    assert named(Side.buy) == 0\n}}\n"
+        ))
+    };
+    let every = source("<C>(container: C", "<C>(value: C");
+    assert_eq!(every.summary(), Vec::<String>::new(), "{}", every.report);
+    let other = source("(container: Track", "(value: Side");
+    assert_eq!(
+        other.summary(),
+        [
+            "m.hgl:6:37 operator/operator.no_candidate GEN-7, GEN-19",
+            "m.hgl:7:39 operator/operator.no_candidate GEN-7, GEN-19",
+        ],
+        "{}",
+        other.report
+    );
+}
+
+/// EXPR-7, GEN-7: what each instance makes of an element is judged there,
+/// at the making call, direct and forwarded. A type outside the bound is one
+/// that the `requires` does not admit.
 #[test]
 fn generic_bracket_bases_check_direct_and_forwarded_instances() {
     let rejected = module(concat!(
-        "struct Point { x: i64 }\n",
-        "const fn direct<T>(value: T) -> i64 => value[0]\n",
-        "const fn forwarded<U>(value: U) -> i64 => direct(value)\n",
-        "fn node_direct<T>(value: T) -> i64 { when { return value[0] } }\n",
-        "fn graph_forwarded<U>(value: U) -> i64 => node_direct(value)\n",
+        "const fn direct<T>(value: T) -> i64 requires T in {list<i64>, list<bool>, str} => value[0]\n",
+        "const fn forwarded<U>(value: U) -> i64 requires U in {list<i64>, list<bool>, str} => direct(value)\n",
+        "fn node_direct<T>(value: T) -> i64 requires T in {list<i64>, list<bool>} { when all_valid(value) { return value[0] } }\n",
+        "fn graph_forwarded<U>(value: U) -> i64 requires U in {list<i64>, list<bool>} => node_direct(value)\n",
         "test calls {\n",
-        "    direct(true)\n",
-        "    direct(1)\n",
-        "    direct(1.5)\n",
+        "    direct([true])\n",
         "    direct(\"text\")\n",
-        "    direct(Point(x: 1))\n",
-        "    let items: set<i64> = {1,}\n",
-        "    direct(items)\n",
-        "    forwarded(true)\n",
-        "    forwarded(items)\n",
-        "    assert eval node_direct(value: [true]) == [1]\n",
-        "    assert eval graph_forwarded(value: [true]) == [1]\n",
+        "    direct(1)\n",
+        "    forwarded([true])\n",
+        "    forwarded(\"text\")\n",
+        "    assert eval node_direct(value: [[true]]) == [1]\n",
+        "    assert eval graph_forwarded(value: [[true]]) == [1]\n",
         "}\n",
     ));
     assert_eq!(
         rejected.summary(),
         [
-            "m.hgl:8:5 type/type.mismatch EXPR-7",
-            "m.hgl:9:5 type/type.mismatch EXPR-7",
-            "m.hgl:10:5 type/type.mismatch EXPR-7",
-            // An element of a `str` is a `str` (EXPR-5).
+            "m.hgl:7:5 type/type.mismatch EXPR-5",
+            "m.hgl:8:5 type/type.mismatch EXPR-5",
+            "m.hgl:9:5 constraint/requires.unmet GEN-3",
+            "m.hgl:10:5 type/type.mismatch EXPR-5",
             "m.hgl:11:5 type/type.mismatch EXPR-5",
-            "m.hgl:12:5 type/type.mismatch EXPR-7",
-            "m.hgl:14:5 type/type.mismatch EXPR-7",
-            "m.hgl:15:5 type/type.mismatch EXPR-7",
-            "m.hgl:16:5 type/type.mismatch EXPR-7",
-            "m.hgl:17:12 type/type.mismatch EXPR-7",
-            "m.hgl:18:12 type/type.mismatch EXPR-7",
+            "m.hgl:12:12 type/type.mismatch EXPR-5",
+            "m.hgl:13:12 type/type.mismatch EXPR-5",
         ],
         "{}",
         rejected.report
     );
     for expected in [
-        "this call makes the instance `direct<bool>`",
-        "this call makes the instance `forwarded<bool>`",
-        "this call makes the instance `node_direct<bool>`",
-        "this call makes the instance `graph_forwarded<bool>`",
+        "this call makes the instance `direct<list<bool>>`",
+        "this call makes the instance `forwarded<list<bool>>`",
+        "this call makes the instance `node_direct<list<bool>>`",
+        "this call makes the instance `graph_forwarded<list<bool>>`",
     ] {
         assert!(
             rejected.report.contains(expected),
@@ -93,10 +190,10 @@ fn generic_bracket_bases_check_direct_and_forwarded_instances() {
     }
 
     let valid = module(concat!(
-        "const fn at_zero<T>(value: T) -> i64 => value[0]\n",
-        "const fn forwarded_zero<U>(value: U) -> i64 => at_zero(value)\n",
-        "const fn at_key<T>(value: T) -> i64 => value[\"k\"]\n",
-        "const fn forwarded_key<U>(value: U) -> i64 => at_key(value)\n",
+        "const fn at_zero<T>(value: T) -> i64 requires T in {list<i64>, tuple<i64, str>} => value[0]\n",
+        "const fn forwarded_zero<U>(value: U) -> i64 requires U in {list<i64>, tuple<i64, str>} => at_zero(value)\n",
+        "const fn at_key<T>(value: T) -> i64 requires T in {dict<str, i64>} => value[\"k\"]\n",
+        "const fn forwarded_key<U>(value: U) -> i64 requires U in {dict<str, i64>} => at_key(value)\n",
         "test calls {\n",
         "    assert at_zero([7]) == 7\n",
         "    assert forwarded_zero([8]) == 8\n",
@@ -119,60 +216,60 @@ fn wrapped_generic_bracket_bases_check_concrete_instances() {
     let rejected = module(concat!(
         "struct Point { x: i64 }\n",
         "struct Box<T> { item: T? }\n",
-        "const fn opt_idx<T>(value: T?) -> i64 => value[0]\n",
-        "const fn opt_forwarded<U>(value: U?) -> i64 => opt_idx(value)\n",
-        "const fn res_opt_idx<T>(value: result<T?, error>) -> i64 => value[0]\n",
-        "const fn nested_opt_idx<T>(value: list<T?>) -> i64 => value[0][0]\n",
-        "const fn field_opt_idx<T>(box: Box<T>) -> i64 => box.item[0]\n",
-        "const fn place_opt_idx<T>(value: T?) -> T? {\n",
+        "const fn opt_idx<T>(value: T?) -> i64 requires T in {list<i64>, list<bool>} => value[0]\n",
+        "const fn opt_forwarded<U>(value: U?) -> i64 requires U in {list<i64>, list<bool>} => opt_idx(value)\n",
+        "const fn res_opt_idx<T>(value: result<T?, error>) -> i64 requires T in {list<i64>, list<bool>} => value[0]\n",
+        "const fn nested_opt_idx<T>(value: list<T?>) -> i64 requires T in {list<i64>, list<bool>} => value[0][0]\n",
+        "const fn field_opt_idx<T>(box: Box<T>) -> i64 requires T in {list<i64>, list<bool>} => box.item[0]\n",
+        "const fn place_opt_idx<T>(value: T?) -> T? requires T in {list<i64>, list<bool>} {\n",
         "    var kept = value\n",
         "    kept[0] = 1\n",
         "    return kept\n",
         "}\n",
-        "const fn apply_opt(f: const fn(bool?) -> i64, x: bool?) -> i64 => f(x)\n",
-        "fn node_opt<T>(value: T?) -> i64 { when { return value[0] } }\n",
-        "fn graph_opt<T>(value: T?) -> i64 => value[0]\n",
-        "fn graph_atomic<T>(value: atomic<T>) -> i64 => value[0]\n",
+        "const fn apply_opt(f: const fn(list<bool>?) -> i64, x: list<bool>?) -> i64 => f(x)\n",
+        "fn node_opt<T>(value: T?) -> i64 requires T in {list<i64>, list<bool>} { when { return value[0] } }\n",
+        "fn graph_opt<T>(value: T?) -> i64 requires T in {list<i64>, list<bool>} => value[0]\n",
+        "fn graph_atomic<T>(value: atomic<T>) -> i64 requires T in {list<i64>, list<bool>} => value[0]\n",
         "test calls {\n",
-        "    let flag: bool? = true\n",
+        "    let flag: list<bool>? = [true]\n",
         "    opt_idx(flag)\n",
         "    opt_forwarded(flag)\n",
-        "    let wrapped: result<bool?, error> = ok(true)\n",
+        "    let wrapped: result<list<bool>?, error> = ok([true])\n",
         "    res_opt_idx(wrapped)\n",
-        "    let flags: list<bool?> = [true]\n",
+        "    let flags: list<list<bool>?> = [[true]]\n",
         "    nested_opt_idx(flags)\n",
-        "    field_opt_idx(Box<bool>(item: true))\n",
+        "    field_opt_idx(Box<list<bool>>(item: [true]))\n",
         "    place_opt_idx(flag)\n",
-        "    apply_opt(opt_idx<bool>, flag)\n",
-        "    assert eval node_opt(value: [true]) == [1]\n",
-        "    assert eval graph_opt(value: [true]) == [1]\n",
-        "    assert eval graph_atomic<Point>(value: [Point(x: 1)]) == [1]\n",
+        "    apply_opt(opt_idx<list<bool>>, flag)\n",
+        "    assert eval node_opt(value: [[true]]) == [1]\n",
+        "    assert eval graph_opt(value: [[true]]) == [1]\n",
+        "    assert eval graph_atomic<list<bool>>(value: [[true]]) == [1]\n",
         "}\n",
     ));
     assert_eq!(
         rejected.summary(),
         [
-            "m.hgl:20:5 type/type.mismatch EXPR-7",
-            "m.hgl:21:5 type/type.mismatch EXPR-7",
-            "m.hgl:23:5 type/type.mismatch EXPR-7",
-            "m.hgl:25:5 type/type.mismatch EXPR-7",
-            "m.hgl:26:5 type/type.mismatch EXPR-7",
-            "m.hgl:27:5 type/type.mismatch EXPR-7",
-            "m.hgl:28:15 type/type.mismatch EXPR-7",
-            "m.hgl:29:12 type/type.mismatch EXPR-7",
-            "m.hgl:30:12 type/type.mismatch EXPR-7",
-            "m.hgl:31:12 type/type.mismatch EXPR-7",
+            "m.hgl:20:5 type/type.mismatch EXPR-5",
+            "m.hgl:21:5 type/type.mismatch EXPR-5",
+            "m.hgl:23:5 type/type.mismatch EXPR-5",
+            "m.hgl:25:5 type/type.mismatch EXPR-5",
+            "m.hgl:26:5 type/type.mismatch EXPR-5",
+            "m.hgl:27:5 type/type.mismatch EXPR-5",
+            "m.hgl:28:15 type/type.mismatch EXPR-5",
+            "m.hgl:29:12 type/type.mismatch EXPR-5",
+            "m.hgl:30:12 type/type.mismatch EXPR-5",
+            "m.hgl:31:12 type/type.mismatch EXPR-5",
         ],
         "{}",
         rejected.report
     );
 
     let valid = module(concat!(
-        "const fn opt_zero<T>(value: T?) -> i64 => value[0]\n",
-        "const fn opt_forwarded<U>(value: U?) -> i64 => opt_zero(value)\n",
-        "const fn opt_key<T>(value: T?) -> i64 => value[\"k\"]\n",
-        "const fn res_opt_zero<T>(value: result<T?, error>) -> i64 => value[0]\n",
-        "fn node_opt<T>(value: T?) -> i64 { when { return value[0] } }\n",
+        "const fn opt_zero<T>(value: T?) -> i64 requires T in {list<i64>, tuple<i64, str>} => value[0]\n",
+        "const fn opt_forwarded<U>(value: U?) -> i64 requires U in {list<i64>, tuple<i64, str>} => opt_zero(value)\n",
+        "const fn opt_key<T>(value: T?) -> i64 requires T in {dict<str, i64>} => value[\"k\"]\n",
+        "const fn res_opt_zero<T>(value: result<T?, error>) -> i64 requires T in {list<i64>} => value[0]\n",
+        "fn node_opt<T>(value: T?) -> i64 requires T in {list<i64>} { when { return value[0] } }\n",
         "test calls {\n",
         "    let xs: list<i64>? = [7]\n",
         "    assert opt_zero(xs) == 7\n",
@@ -201,44 +298,44 @@ fn anonymous_generic_bracket_bases_check_concrete_instances() {
         "    let f = fn(i: i64) => src[i]\n",
         "    return 0\n",
         "}\n",
-        "const fn close_over<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
-        "const fn passed_arg<T>(src: T?) -> i64 => (fn(p) => p[0])(src)\n",
-        "const fn forwarded_close<U>(src: U?) -> i64 => close_over(src)\n",
-        "const fn nested_close<T>(src: T?) -> i64 => (fn(i: i64) => (fn(j: i64) => src[i + j])(0))(0)\n",
-        "const fn unused_closure<T>(src: T?) -> i64 {\n",
-        "    let f = fn(i: i64) => src[i]\n",
+        "const fn close_over<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} => (fn(i: i64) => src[i])(0)\n",
+        "const fn passed_arg<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} => (fn(p) => p[0])(src)\n",
+        "const fn forwarded_close<U>(src: U?) -> i64 requires U in {list<i64>, list<bool>} => close_over(src)\n",
+        "const fn nested_close<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} => (fn(i: i64) => (fn(j: i64) => src[i + j])(0))(0)\n",
+        "const fn unused_closure<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} {\n",
+        "    let f = fn(i: i64) -> i64 => src[i]\n",
         "    return 0\n",
         "}\n",
-        "const fn typed_param<T>(x: T) -> i64 {\n",
-        "    let f = fn(p: T?) => p[0]\n",
+        "const fn typed_param<T>(x: T) -> i64 requires T in {list<i64>, list<bool>} {\n",
+        "    let f = fn(p: T?) -> i64 => p[0]\n",
         "    return 0\n",
         "}\n",
-        "const fn place_close<T>(src: T?) -> T? => (fn(i: i64) -> T? {\n",
+        "const fn place_close<T>(src: T?) -> T? requires T in {list<i64>, list<bool>} => (fn(i: i64) -> T? {\n",
         "    var kept = src\n",
         "    kept[i] = 1\n",
         "    return kept\n",
         "})(0)\n",
-        "fn node_close<T>(src: T?) -> i64 { when { return (fn(i: i64) => src[i])(0) } }\n",
-        "fn graph_close<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
-        "fn graph_passed<T>(src: T?) -> i64 => (fn(p) => p[0])(src)\n",
-        "fn graph_nested<T>(src: T?) -> i64 => (fn(i: i64) => (fn(j: i64) => src[i + j])(0))(0)\n",
-        "fn graph_forwarded_close<U>(src: U?) -> i64 => graph_close(src)\n",
+        "fn node_close<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} { when { return (fn(i: i64) => src[i])(0) } }\n",
+        "fn graph_close<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} => (fn(i: i64) => src[i])(0)\n",
+        "fn graph_passed<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} => (fn(p) => p[0])(src)\n",
+        "fn graph_nested<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} => (fn(i: i64) => (fn(j: i64) => src[i + j])(0))(0)\n",
+        "fn graph_forwarded_close<U>(src: U?) -> i64 requires U in {list<i64>, list<bool>} => graph_close(src)\n",
         "const fn static_bad<T>(x: T) -> i64 => (fn(b: bool) => b[0])(true)\n",
-        "const fn never_called<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
+        "const fn never_called<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} => (fn(i: i64) => src[i])(0)\n",
         "test probe {\n",
-        "    let flag: bool? = true\n",
+        "    let flag: list<bool>? = [true]\n",
         "    close_over(flag)\n",
         "    passed_arg(flag)\n",
         "    forwarded_close(flag)\n",
         "    nested_close(flag)\n",
         "    unused_closure(flag)\n",
-        "    typed_param(true)\n",
+        "    typed_param([true])\n",
         "    place_close(flag)\n",
-        "    assert eval node_close(src: [true]) == [1]\n",
-        "    assert eval graph_close(src: [true]) == [1]\n",
-        "    assert eval graph_passed(src: [true]) == [1]\n",
-        "    assert eval graph_nested(src: [true]) == [1]\n",
-        "    assert eval graph_forwarded_close(src: [true]) == [1]\n",
+        "    assert eval node_close(src: [[true]]) == [1]\n",
+        "    assert eval graph_close(src: [[true]]) == [1]\n",
+        "    assert eval graph_passed(src: [[true]]) == [1]\n",
+        "    assert eval graph_nested(src: [[true]]) == [1]\n",
+        "    assert eval graph_forwarded_close(src: [[true]]) == [1]\n",
         "    static_bad(1)\n",
         "    static_bad(\"two\")\n",
         "}\n",
@@ -249,35 +346,35 @@ fn anonymous_generic_bracket_bases_check_concrete_instances() {
             "m.hgl:2:64 type/type.mismatch EXPR-7",
             "m.hgl:4:27 type/type.mismatch EXPR-7",
             "m.hgl:29:56 type/type.mismatch EXPR-7",
-            "m.hgl:33:5 type/type.mismatch EXPR-7",
-            "m.hgl:34:5 type/type.mismatch EXPR-7",
-            "m.hgl:35:5 type/type.mismatch EXPR-7",
-            "m.hgl:36:5 type/type.mismatch EXPR-7",
-            "m.hgl:37:5 type/type.mismatch EXPR-7",
-            "m.hgl:38:5 type/type.mismatch EXPR-7",
-            "m.hgl:39:5 type/type.mismatch EXPR-7",
-            "m.hgl:40:12 type/type.mismatch EXPR-7",
-            "m.hgl:41:12 type/type.mismatch EXPR-7",
-            "m.hgl:42:12 type/type.mismatch EXPR-7",
-            "m.hgl:43:12 type/type.mismatch EXPR-7",
-            "m.hgl:44:12 type/type.mismatch EXPR-7",
+            "m.hgl:33:5 type/type.mismatch EXPR-5",
+            "m.hgl:34:5 type/type.mismatch EXPR-5",
+            "m.hgl:35:5 type/type.mismatch EXPR-5",
+            "m.hgl:36:5 type/type.mismatch EXPR-5",
+            "m.hgl:37:5 type/type.mismatch EXPR-5",
+            "m.hgl:38:5 type/type.mismatch EXPR-5",
+            "m.hgl:39:5 type/type.mismatch EXPR-5",
+            "m.hgl:40:12 type/type.mismatch EXPR-5",
+            "m.hgl:41:12 type/type.mismatch EXPR-5",
+            "m.hgl:42:12 type/type.mismatch EXPR-5",
+            "m.hgl:43:12 type/type.mismatch EXPR-5",
+            "m.hgl:44:12 type/type.mismatch EXPR-5",
         ],
         "{}",
         rejected.report
     );
     for expected in [
-        "this call makes the instance `close_over<bool>`",
-        "this call makes the instance `passed_arg<bool>`",
-        "this call makes the instance `forwarded_close<bool>`",
-        "this call makes the instance `nested_close<bool>`",
-        "this call makes the instance `unused_closure<bool>`",
-        "this call makes the instance `typed_param<bool>`",
-        "this call makes the instance `place_close<bool>`",
-        "this call makes the instance `node_close<bool>`",
-        "this call makes the instance `graph_close<bool>`",
-        "this call makes the instance `graph_passed<bool>`",
-        "this call makes the instance `graph_nested<bool>`",
-        "this call makes the instance `graph_forwarded_close<bool>`",
+        "this call makes the instance `close_over<list<bool>>`",
+        "this call makes the instance `passed_arg<list<bool>>`",
+        "this call makes the instance `forwarded_close<list<bool>>`",
+        "this call makes the instance `nested_close<list<bool>>`",
+        "this call makes the instance `unused_closure<list<bool>>`",
+        "this call makes the instance `typed_param<list<bool>>`",
+        "this call makes the instance `place_close<list<bool>>`",
+        "this call makes the instance `node_close<list<bool>>`",
+        "this call makes the instance `graph_close<list<bool>>`",
+        "this call makes the instance `graph_passed<list<bool>>`",
+        "this call makes the instance `graph_nested<list<bool>>`",
+        "this call makes the instance `graph_forwarded_close<list<bool>>`",
         "src[i]",
     ] {
         assert!(
@@ -288,11 +385,11 @@ fn anonymous_generic_bracket_bases_check_concrete_instances() {
     }
 
     let valid = module(concat!(
-        "const fn close_over<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
-        "const fn passed_arg<T>(src: T?) -> i64 => (fn(p) => p[0])(src)\n",
-        "const fn forwarded_close<U>(src: U?) -> i64 => close_over(src)\n",
-        "const fn nested_close<T>(src: T?) -> i64 => (fn(i: i64) => (fn(j: i64) => src[i + j])(0))(0)\n",
-        "const fn unused_closure<T>(src: T?) -> i64 {\n",
+        "const fn close_over<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(i: i64) => src[i])(0)\n",
+        "const fn passed_arg<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(p) => p[0])(src)\n",
+        "const fn forwarded_close<U>(src: U?) -> i64 requires U in {list<i64>} => close_over(src)\n",
+        "const fn nested_close<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(i: i64) => (fn(j: i64) => src[i + j])(0))(0)\n",
+        "const fn unused_closure<T>(src: T?) -> i64 requires T in {list<i64>} {\n",
         "    let f = fn(i: i64) => src[i]\n",
         "    return 0\n",
         "}\n",
@@ -308,14 +405,14 @@ fn anonymous_generic_bracket_bases_check_concrete_instances() {
         "const fn apply_one(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
         "const fn retained_concrete<T>(x: T, xs: list<i64>) -> i64 => apply_one(fn(i: i64) => xs[i], 0)\n",
         "const fn no_index<T>(src: T?) -> i64 => (fn(i: i64) => i)(0)\n",
-        "const fn close_tuple<T>(src: T?) -> i64 => (fn(_unused: i64) => src[0])(0)\n",
-        "const fn close_key<T>(src: T?) -> i64 => (fn(k: str) => src[k])(\"k\")\n",
-        "fn node_close<T>(src: T?) -> i64 { when { return (fn(i: i64) => src[i])(0) } }\n",
-        "fn graph_close<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
-        "fn graph_passed<T>(src: T?) -> i64 => (fn(p) => p[0])(src)\n",
-        "fn graph_nested<T>(src: T?) -> i64 => (fn(i: i64) => (fn(j: i64) => src[i + j])(0))(0)\n",
-        "fn graph_forwarded_close<U>(src: U?) -> i64 => graph_close(src)\n",
-        "const fn uninstantiated<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
+        "const fn close_tuple<T>(src: T?) -> i64 requires T in {list<i64>, tuple<i64, str>} => (fn(_unused: i64) => src[0])(0)\n",
+        "const fn close_key<T>(src: T?) -> i64 requires T in {dict<str, i64>} => (fn(k: str) => src[k])(\"k\")\n",
+        "fn node_close<T>(src: T?) -> i64 requires T in {list<i64>} { when { return (fn(i: i64) => src[i])(0) } }\n",
+        "fn graph_close<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(i: i64) => src[i])(0)\n",
+        "fn graph_passed<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(p) => p[0])(src)\n",
+        "fn graph_nested<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(i: i64) => (fn(j: i64) => src[i + j])(0))(0)\n",
+        "fn graph_forwarded_close<U>(src: U?) -> i64 requires U in {list<i64>} => graph_close(src)\n",
+        "const fn uninstantiated<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(i: i64) => src[i])(0)\n",
         "test probe {\n",
         "    let xs: list<i64>? = [7]\n",
         "    close_over(xs)\n",
@@ -354,13 +451,13 @@ fn multi_file_part_generic_bracket_bases_check_concrete_instances() {
             concat!(
                 "module m\n",
                 "const fn concrete_anon<T>(x: T, xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
-                "fn main_graph_passed<T>(src: T?) -> i64 => (fn(p) => p[0])(src)\n",
+                "fn main_graph_passed<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} => (fn(p) => p[0])(src)\n",
                 "test from_main {\n",
-                "    let flag: bool? = true\n",
+                "    let flag: list<bool>? = [true]\n",
                 "    concrete_anon(flag, [1])\n",
                 "    part_close(flag)\n",
-                "    part_typed_param(true)\n",
-                "    assert eval part_graph_close(src: [true]) == [1]\n",
+                "    part_typed_param([true])\n",
+                "    assert eval part_graph_close(src: [[true]]) == [1]\n",
                 "}\n",
             ),
         ),
@@ -368,14 +465,14 @@ fn multi_file_part_generic_bracket_bases_check_concrete_instances() {
             "extra.hgl",
             concat!(
                 "module m part extra\n",
-                "const fn part_close<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
-                "const fn part_typed_param<T>(x: T) -> i64 {\n",
-                "    let f = fn(p: T?) => p[0]\n",
+                "const fn part_close<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} => (fn(i: i64) => src[i])(0)\n",
+                "const fn part_typed_param<T>(x: T) -> i64 requires T in {list<i64>, list<bool>} {\n",
+                "    let f = fn(p: T?) -> i64 => p[0]\n",
                 "    return 0\n",
                 "}\n",
-                "fn part_graph_close<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
+                "fn part_graph_close<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} => (fn(i: i64) => src[i])(0)\n",
                 "test from_part {\n",
-                "    assert eval main_graph_passed(src: [true]) == [1]\n",
+                "    assert eval main_graph_passed(src: [[true]]) == [1]\n",
                 "}\n",
             ),
         ),
@@ -383,10 +480,10 @@ fn multi_file_part_generic_bracket_bases_check_concrete_instances() {
     assert_eq!(
         rejected.summary(),
         [
-            "extra.hgl:9:12 type/type.mismatch EXPR-7",
-            "m.hgl:7:5 type/type.mismatch EXPR-7",
-            "m.hgl:8:5 type/type.mismatch EXPR-7",
-            "m.hgl:9:12 type/type.mismatch EXPR-7",
+            "extra.hgl:9:12 type/type.mismatch EXPR-5",
+            "m.hgl:7:5 type/type.mismatch EXPR-5",
+            "m.hgl:8:5 type/type.mismatch EXPR-5",
+            "m.hgl:9:12 type/type.mismatch EXPR-5",
         ],
         "{}",
         rejected.report
@@ -398,7 +495,7 @@ fn multi_file_part_generic_bracket_bases_check_concrete_instances() {
             concat!(
                 "module m\n",
                 "const fn concrete_anon<T>(x: T, xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
-                "fn main_graph_passed<T>(src: T?) -> i64 => (fn(p) => p[0])(src)\n",
+                "fn main_graph_passed<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(p) => p[0])(src)\n",
                 "test from_main {\n",
                 "    let xs: list<i64>? = [7]\n",
                 "    concrete_anon(true, [1])\n",
@@ -411,8 +508,8 @@ fn multi_file_part_generic_bracket_bases_check_concrete_instances() {
             "extra.hgl",
             concat!(
                 "module m part extra\n",
-                "const fn part_close<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
-                "fn part_graph_close<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
+                "const fn part_close<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(i: i64) => src[i])(0)\n",
+                "fn part_graph_close<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(i: i64) => src[i])(0)\n",
                 "test from_part {\n",
                 "    assert eval main_graph_passed(src: [[13]]) == [13]\n",
                 "}\n",
@@ -432,19 +529,19 @@ fn multi_file_part_generic_bracket_bases_check_concrete_instances() {
 fn explicit_generic_call_produced_bracket_bases_check_concrete_instances() {
     let direct_rejected = module(concat!(
         "operator build<T>() -> T\n",
-        "impl const fn build<T>() -> bool requires T == bool => false\n",
-        "fn select_slot<T>(i: i64) -> i64 requires T == bool => build<T>()[i]\n",
-        "fn probe(i: i64) -> i64 => select_slot<bool>(i)\n",
+        "impl const fn build<T>() -> list<bool> requires T == list<bool> => [false]\n",
+        "fn select_slot<T>(i: i64) -> i64 requires T == list<bool> => build<T>()[i]\n",
+        "fn probe(i: i64) -> i64 => select_slot<list<bool>>(i)\n",
     ));
     let wrapped_rejected = module(concat!(
         "operator build<T>() -> T\n",
-        "impl const fn build<T>() -> bool requires T == bool => false\n",
-        "fn select_slot<T>(i: i64) -> i64 requires T == bool => (fn() -> i64 => build<T>()[i])()\n",
-        "fn probe(i: i64) -> i64 => select_slot<bool>(i)\n",
+        "impl const fn build<T>() -> list<bool> requires T == list<bool> => [false]\n",
+        "fn select_slot<T>(i: i64) -> i64 requires T == list<bool> => (fn() -> i64 => build<T>()[i])()\n",
+        "fn probe(i: i64) -> i64 => select_slot<list<bool>>(i)\n",
     ));
     assert_eq!(
         direct_rejected.summary(),
-        ["m.hgl:5:28 type/type.mismatch EXPR-7"],
+        ["m.hgl:5:28 type/type.mismatch EXPR-5"],
         "{}",
         direct_rejected.report
     );
@@ -462,7 +559,7 @@ fn explicit_generic_call_produced_bracket_bases_check_concrete_instances() {
     );
     assert_eq!(
         wrapped_rejected.summary(),
-        ["m.hgl:5:28 type/type.mismatch EXPR-7"],
+        ["m.hgl:5:28 type/type.mismatch EXPR-5"],
         "{}",
         wrapped_rejected.report
     );
@@ -476,7 +573,7 @@ fn explicit_generic_call_produced_bracket_bases_check_concrete_instances() {
     assert!(
         wrapped_rejected
             .report
-            .contains("this call makes the instance `select_slot<bool>`"),
+            .contains("this call makes the instance `select_slot<list<bool>>`"),
         "{}",
         wrapped_rejected.report
     );
@@ -488,20 +585,20 @@ fn explicit_generic_call_produced_bracket_bases_check_concrete_instances() {
 
     let nested_wrapped_rejected = module(concat!(
         "operator build<T>() -> T\n",
-        "impl const fn build<T>() -> bool requires T == bool => false\n",
-        "fn select_slot<T>(i: i64) -> i64 requires T == bool => (fn() -> i64 => (fn() -> i64 => build<T>()[i])())()\n",
-        "fn probe(i: i64) -> i64 => select_slot<bool>(i)\n",
+        "impl const fn build<T>() -> list<bool> requires T == list<bool> => [false]\n",
+        "fn select_slot<T>(i: i64) -> i64 requires T == list<bool> => (fn() -> i64 => (fn() -> i64 => build<T>()[i])())()\n",
+        "fn probe(i: i64) -> i64 => select_slot<list<bool>>(i)\n",
     ));
     assert_eq!(
         nested_wrapped_rejected.summary(),
-        ["m.hgl:5:28 type/type.mismatch EXPR-7"],
+        ["m.hgl:5:28 type/type.mismatch EXPR-5"],
         "{}",
         nested_wrapped_rejected.report
     );
     assert!(
         nested_wrapped_rejected
             .report
-            .contains("this call makes the instance `select_slot<bool>`"),
+            .contains("this call makes the instance `select_slot<list<bool>>`"),
         "{}",
         nested_wrapped_rejected.report
     );
@@ -521,29 +618,29 @@ fn explicit_generic_call_produced_bracket_bases_check_concrete_instances() {
 
     let nullable_rejected = module(concat!(
         "const fn make_opt<T>() -> T? => null\n",
-        "const fn wrap_value<T>() -> i64 => (fn() -> i64 => make_opt<T>()[0])()\n",
-        "fn wrap_graph<T>(i: i64) -> i64 => (fn() -> i64 => make_opt<T>()[i])()\n",
-        "const fn forwarded_wrap<U>() -> i64 => wrap_value<U>()\n",
+        "const fn wrap_value<T>() -> i64 requires T in {list<i64>, list<bool>} => (fn() -> i64 => make_opt<T>()[0])()\n",
+        "fn wrap_graph<T>(i: i64) -> i64 requires T in {list<i64>, list<bool>} => (fn() -> i64 => make_opt<T>()[i])()\n",
+        "const fn forwarded_wrap<U>() -> i64 requires U in {list<i64>, list<bool>} => wrap_value<U>()\n",
         "test probe {\n",
-        "    wrap_value<bool>()\n",
-        "    forwarded_wrap<bool>()\n",
-        "    assert eval wrap_graph<bool>(i: [0]) == [1]\n",
+        "    wrap_value<list<bool>>()\n",
+        "    forwarded_wrap<list<bool>>()\n",
+        "    assert eval wrap_graph<list<bool>>(i: [0]) == [1]\n",
         "}\n",
     ));
     assert_eq!(
         nullable_rejected.summary(),
         [
-            "m.hgl:7:5 type/type.mismatch EXPR-7",
-            "m.hgl:8:5 type/type.mismatch EXPR-7",
-            "m.hgl:9:12 type/type.mismatch EXPR-7",
+            "m.hgl:7:5 type/type.mismatch EXPR-5",
+            "m.hgl:8:5 type/type.mismatch EXPR-5",
+            "m.hgl:9:12 type/type.mismatch EXPR-5",
         ],
         "{}",
         nullable_rejected.report
     );
     for expected in [
-        "this call makes the instance `wrap_value<bool>`",
-        "this call makes the instance `forwarded_wrap<bool>`",
-        "this call makes the instance `wrap_graph<bool>`",
+        "this call makes the instance `wrap_value<list<bool>>`",
+        "this call makes the instance `forwarded_wrap<list<bool>>`",
+        "this call makes the instance `wrap_graph<list<bool>>`",
         "make_opt<T>()[0]",
         "make_opt<T>()[i]",
     ] {
@@ -556,9 +653,9 @@ fn explicit_generic_call_produced_bracket_bases_check_concrete_instances() {
 
     let nullable_valid = module(concat!(
         "const fn make_opt<T>() -> T? => null\n",
-        "const fn wrap_value<T>() -> i64 => (fn() -> i64 => make_opt<T>()[0])()\n",
-        "fn wrap_graph<T>(i: i64) -> i64 => (fn() -> i64 => make_opt<T>()[i])()\n",
-        "const fn forwarded_wrap<U>() -> i64 => wrap_value<U>()\n",
+        "const fn wrap_value<T>() -> i64 requires T in {list<i64>, tuple<i64, str>} => (fn() -> i64 => make_opt<T>()[0])()\n",
+        "fn wrap_graph<T>(i: i64) -> i64 requires T in {list<i64>} => (fn() -> i64 => make_opt<T>()[i])()\n",
+        "const fn forwarded_wrap<U>() -> i64 requires U in {list<i64>, tuple<i64, str>} => wrap_value<U>()\n",
         "const fn concrete_generic_call<T>(x: T) -> i64 => (fn() -> i64 => make_opt<list<i64>>()[0])()\n",
         "test probe {\n",
         "    wrap_value<list<i64>>()\n",
@@ -585,22 +682,22 @@ fn grouped_unused_callback_checks_its_instance() {
         ("", Some("m.hgl:3:2 type/function.value FN-17")),
     ] {
         let checked = module(&format!(
-            "const fn grouped_unused<T>(src: T?) -> i64 {{\n\
-                 {binding}(fn(i: i64) => src[i])\n\
+            "const fn grouped_unused<T>(src: T?) -> i64 requires T in {{list<i64>, list<bool>}} {{\n\
+                 {binding}(fn(i: i64) -> i64 => src[i])\n\
                  return 0\n\
              }}\n\
-             test probe {{\n    let flag: bool? = true\n    grouped_unused(flag)\n}}\n"
+             test probe {{\n    let flags: list<bool>? = [true]\n    grouped_unused(flags)\n}}\n"
         ));
         assert_eq!(
             checked.summary(),
             alone
                 .into_iter()
-                .chain(["m.hgl:8:5 type/type.mismatch EXPR-7"])
+                .chain(["m.hgl:8:5 type/type.mismatch EXPR-5"])
                 .collect::<Vec<_>>(),
             "{}",
             checked.report
         );
-        assert!(checked.report.contains("grouped_unused<bool>"));
+        assert!(checked.report.contains("grouped_unused<list<bool>>"));
     }
 }
 
@@ -778,7 +875,7 @@ fn an_atomic_connection_is_a_key_in_a_generic_graphs_instance() {
     let checked = module(concat!(
         "struct Pair { a: i64\nb: i64 }\n",
         "fn both<K, V>(d: dict<K, V>, k: atomic<K>) -> V => d[k]\n",
-        "fn of_dictionary<D>(d: D, k: atomic<Pair>) -> i64 => d[k]\n",
+        "fn of_dictionary<D>(d: D, k: atomic<Pair>) -> i64 requires D in {dict<Pair, i64>} => d[k]\n",
         "fn packed(d: dict<Pair, i64>, ks: ...atomic<Pair>) -> i64 => d[ks[0]]\n",
         "fn each<K>(f: fn(K) -> i64, k: K) -> i64 => f(k)\n",
         "fn use_both(d: dict<Pair, i64>, k: atomic<Pair>) -> i64 => both(d, k)\n",
@@ -809,7 +906,7 @@ fn an_atomic_of_another_type_is_no_index() {
         "struct Other { a: i64 }\n",
         "fn entry(d: dict<Pair, i64>, k: atomic<Other>) -> i64 => d[k]\n",
         "fn at(xs: list<i64>, k: atomic<Pair>) -> i64 => xs[k]\n",
-        "fn of_dictionary<D>(d: D, k: atomic<Other>) -> i64 => d[k]\n",
+        "fn of_dictionary<D>(d: D, k: atomic<Other>) -> i64 requires D in {dict<Pair, i64>} => d[k]\n",
         "fn use_dictionary(d: dict<Pair, i64>, k: atomic<Other>) -> i64 => of_dictionary(d, k)\n",
         "struct Quote { bid: i64 }\n",
         "struct Trade { size: i64 }\n",
@@ -820,7 +917,8 @@ fn an_atomic_of_another_type_is_no_index() {
         [
             "m.hgl:5:60 type/type.mismatch EXPR-5",
             "m.hgl:6:52 type/type.mismatch EXPR-5",
-            "m.hgl:8:67 type/type.mismatch EXPR-5",
+            // GEN-7, GEN-19: no dictionary it lists has an `Other` for a key.
+            "m.hgl:7:87 operator/operator.no_candidate GEN-7, GEN-19",
             "m.hgl:11:90 type/type.mismatch EXPR-5",
         ],
         "{}",
@@ -881,22 +979,23 @@ fn an_atomic_is_indexed_as_its_payload() {
 #[test]
 fn an_atomic_that_settles_is_indexed_as_its_payload() {
     let checked = module(concat!(
-        "fn first<T>(value: T) -> i64 => value[0]\n",
-        "fn third<T>(value: T) -> i64 => value[2]\n",
-        "fn entry<T>(value: T) -> i64 => value[\"a\"]\n",
+        "fn first<T>(value: T) -> i64 requires T in {atomic<tuple<i64, str>>, atomic<tuple<str, i64>>} => value[0]\n",
+        "fn third<T>(value: T) -> i64 requires T in {atomic<list<i64>>} => value[2]\n",
+        "fn entry<T>(value: T) -> i64 requires T in {atomic<dict<str, i64>>} => value[\"a\"]\n",
         "fn good(pair: atomic<tuple<i64, str>>) -> i64 => first(pair)\n",
         "fn listed(xs: atomic<list<i64>>) -> i64 => third(xs)\n",
         "fn keyed(xs: atomic<dict<str, i64>>) -> i64 => entry(xs)\n",
-        "fn outside(pair: atomic<tuple<i64, str>>) -> i64 => third(pair)\n",
+        "fn outside<T>(value: T) -> i64 requires T in {atomic<tuple<i64, str>>} => value[2]\n",
         "fn mistyped(pair: atomic<tuple<str, i64>>) -> i64 => first(pair)\n",
-        "fn no_key(xs: atomic<list<i64>>) -> i64 => entry(xs)\n",
+        "fn no_key<T>(value: T) -> i64 requires T in {atomic<list<i64>>} => value[\"a\"]\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:8:53 type/tuple.index EXPR-7",
+            // GEN-7b: the listed atomic has no such element, whatever is given.
+            "m.hgl:8:74 operator/operator.no_candidate GEN-7, GEN-19",
             "m.hgl:9:54 type/type.mismatch EXPR-5",
-            "m.hgl:10:44 type/type.mismatch EXPR-5",
+            "m.hgl:10:67 operator/operator.no_candidate GEN-7, GEN-19",
         ],
         "{}",
         checked.report

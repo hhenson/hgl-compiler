@@ -317,6 +317,9 @@ impl<'a> Typer<'a> {
         };
         let call = request.call;
         let mut given = self.read_operator_operands(&mut request);
+        for operand in &mut given {
+            self.type_pack_operand(operand);
+        }
         // FN-19: the operator supplies context for written arguments. Its
         // candidate is selected once the spread supplies the remaining slots.
         // FN-8, FN-18. Reflecting a callback against the written prefix

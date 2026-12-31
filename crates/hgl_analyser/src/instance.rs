@@ -512,9 +512,17 @@ impl Program {
                 arguments.parameter_sites.replace(reread.parameter_sites);
                 self.place_body(&mut body, &arguments, &functions);
             }
+            // ERR-9: a body already read for this instance repeats what that
+            // reading reported, whatever the selected result is.
+            let mut changed = Diagnostics::new();
+            for report in reports.as_slice() {
+                if !body_diagnostics.as_slice().contains(report) {
+                    changed.emit(report.clone());
+                }
+            }
             result_uses = Some(ResultUseChecks {
                 changed_results,
-                reports,
+                reports: changed,
             });
         }
         // CTRL-6: populate switch case values resolved by placement before

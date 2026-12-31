@@ -35,6 +35,7 @@ mod options;
 mod pack_instances;
 mod pack_keys;
 mod pack_predicates;
+mod part_reads;
 mod rejections;
 mod solving;
 mod stated;
@@ -64,6 +65,7 @@ pub(in crate::values) use pack_instances::without_empty;
 use pack_keys::StatedPack;
 pub(in crate::values) use pack_keys::{declared_at, only_names};
 use pack_predicates::{MemberKey, PackPredicate};
+pub(super) use part_reads::PartRead;
 pub(super) use solving::{
     PredicateReads, strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
 };
@@ -2687,12 +2689,11 @@ impl<'a> Typer<'a> {
             return Vec::new();
         };
         let mut requirements = self.requirements();
-        // GEN-7b, GEN-10: the speculative loop pass has no fixed
-        // requirement slot. Its each evidence lasts only for this read.
-        if self.modes.admitting_branch() {
-            let types: Vec<_> = given.iter().map(|argument| argument.ty()).collect();
-            requirements.extend(self.member_requirements(&types));
-        }
+        // GEN-7b, GEN-10h: what an `each` states of the pack's members it
+        // states of each one that this use gives. No position among the
+        // requirements answers it: each instance selects (GEN-7e).
+        let types: Vec<_> = given.iter().map(|argument| argument.ty()).collect();
+        requirements.extend(self.member_requirements(&types));
         if !requirements
             .iter()
             .any(|requirement| requirement.operator == operator)
