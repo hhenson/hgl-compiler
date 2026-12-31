@@ -415,7 +415,7 @@ impl Typer<'_> {
             if self.declares_keys() {
                 read.walk(&mut |value| {
                     crate::instance_set::visit_anonymous_bodies(value, &mut |call| {
-                        if let Some(arguments) = crate::values::call_key_arguments(program, call) {
+                        if let Some(arguments) = super::call_key_arguments(program, call) {
                             keys.push((
                                 call.at,
                                 arguments

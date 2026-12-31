@@ -34,6 +34,41 @@ use crate::program::{Binding, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, Pack, Scalar, Type};
 use crate::{codes, error};
 
+/// TYPE-25.7: type arguments by callee parameter, shared by calls
+/// retained in the body and those read only in a spread argument trial.
+pub(super) fn call_key_arguments<'a>(
+    program: &'a crate::Program,
+    call: &'a Expr,
+) -> Option<impl Iterator<Item = (Location, &'a Type)>> {
+    let ExprKind::Call {
+        callee:
+            Callee::Function {
+                module,
+                declaration,
+                generics,
+                ..
+            },
+        ..
+    } = &call.kind
+    else {
+        return None;
+    };
+    let crate::types::Detail::Callable(callee) = &program.modules[*module].details[*declaration]
+    else {
+        return None;
+    };
+    Some(
+        callee
+            .generics
+            .iter()
+            .zip(generics)
+            .filter_map(|(generic, argument)| match argument {
+                Argument::Type(ty) => Some((generic.at, ty)),
+                _ => None,
+            }),
+    )
+}
+
 /// Binding and written-type passes still record source information for
 /// both arms. Keep their diagnostics with the innermost CTRL-16 arm.
 pub(crate) fn defer_pack_branch_reports(
