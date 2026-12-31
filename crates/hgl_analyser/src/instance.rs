@@ -126,25 +126,9 @@ impl InstanceArguments<'_> {
         }
     }
 
-    /// TYPE-25.7: `ty`, a generic argument or a type of a pack, as `place`
-    /// gives it. The parameter that takes it can stand in a key, so it keeps
-    /// the parts that an argument or a pack of the instance brings.
+    /// TYPE-25.7: [`PackTypes::place_argument`] with the instance's arguments.
     fn place_argument(&self, ty: &Type, place: impl Fn(&Type) -> Type) -> Type {
-        let keyed = |ty: &Type| ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false);
-        let brings_parts = self
-            .types
-            .iter()
-            .any(|(_, argument)| matches!(argument, Argument::Type(ty) if keyed(ty)))
-            || (self.type_packs.iter())
-                .flat_map(TypePackArgument::types_with_prefix)
-                .any(keyed);
-        if !brings_parts {
-            return place(ty);
-        }
-        match place(&Type::Set(Box::new(ty.clone()))) {
-            Type::Set(argument) => *argument,
-            _ => Type::Unknown,
-        }
+        self.packs.place_argument(ty, self.types, place)
     }
 }
 

@@ -1075,9 +1075,10 @@ void withdraw_left_out(const hgraph::TSOutputView& out, const T& value) {
 
 /// `out[key]` as the place that an assignment writes, or that holds the one it
 /// writes (TIME-7, GEN-20): the entry, added where the dictionary has not the
-/// key (EXPR-3).
+/// key (EXPR-3). An unstable key fails before `out` changes (TYPE-25.3).
 template <class O>
 auto out_entry(const O& out, const typename O::key_type& key) {
+    detail::check_selected_key(key);
     keyed_detail::remember_validity(out);
     return keyed_detail::added_entry(out, key);
 }

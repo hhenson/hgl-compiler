@@ -1,0 +1,36 @@
+# eval-run: compiler, 1 test: a dispatch leaves out a generic child of its struct that hgraph has no value for (GEN-39e, TYPE-3, #4513).
+module demo.dispatch_generic_child
+
+abstract struct Instrument { id: str }
+
+struct Cash : Instrument { amount: f64 }
+
+struct Tagged<T> : Instrument { tag: T }
+
+# GEN-10. An empty pack leaves the struct generic with no argument.
+struct Packed<...Ts> : Instrument {
+    cells: tuple<...Ts>
+    tag: any
+}
+
+dispatch worth(what: atomic<Instrument>) -> f64 {
+    return 0.0
+}
+
+impl fn worth(what: atomic<Cash>) -> f64 => what.amount
+
+const fn scratch() -> str {
+    let local = Tagged<any>(id: "meta", tag: 1)
+    return local.id
+}
+
+const fn packed() -> str {
+    let local = Packed(id: "pack", cells: (), tag: 1)
+    return local.id
+}
+
+test prices_cash {
+    assert scratch() == "meta"
+    assert packed() == "pack"
+    assert eval worth([Cash(id: "usd", amount: 5.0), Tagged<i64>(id: "t", tag: 2)]) == [5.0, 0.0]
+}

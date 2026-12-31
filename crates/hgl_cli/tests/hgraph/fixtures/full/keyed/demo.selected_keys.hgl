@@ -184,8 +184,8 @@ test an_entry_is_selected_by_its_key {
     assert eval with_part(books: [{low: {"a": 1}}], what: [high], x: [2]) == [{low: {"a": 2}}]
 }
 
-# TYPE-25.3, TYPE-1: a key that selects an entry is asked for an `f64` in the
-# parts it goes by, also where the dictionary is empty.
+# TYPE-25.3, TYPE-1: a key that selects an entry, to read or to write it, is asked
+# for an `f64` in the parts it goes by, also where the dictionary is empty.
 struct Quoted {
     size: i64
     what: Instrument
@@ -198,6 +198,26 @@ fn has_what(book: dict<Quoted with key {.what}, i64>, leg: atomic<Quoted>) -> bo
 fn has_id(book: dict<Quoted with key {.what.id}, i64>, leg: atomic<Quoted>) -> bool {
     when modified(leg) && valid(leg) { return valid(book[leg]) }
 }
+fn set_what(leg: atomic<Quoted>) -> dict<Quoted with key {.what}, i64> {
+    inject out
+    when modified(leg) && valid(leg) { out[leg] = 1 }
+}
+fn set_id(leg: atomic<Quoted>) -> dict<Quoted with key {.what.id}, i64> {
+    inject out
+    when modified(leg) && valid(leg) { out[leg] = 1 }
+}
+fn with_what(book: dict<Quoted with key {.what}, i64>, leg: atomic<Quoted>, x: i64)
+        -> dict<Quoted with key {.what}, i64> {
+    var next = book
+    next[leg] = x
+    return next
+}
+fn with_id(book: dict<Quoted with key {.what.id}, i64>, leg: atomic<Quoted>, x: i64)
+        -> dict<Quoted with key {.what.id}, i64> {
+    var next = book
+    next[leg] = x
+    return next
+}
 
 test an_unstable_part_fails_where_it_selects {
     let share = Quoted(size: 1, what: Share(id: "a"))
@@ -209,6 +229,12 @@ test an_unstable_part_fails_where_it_selects {
     assert raises("key.unstable") { let got = eval has_what(book: [{:}], leg: [bond]) }
     assert eval by_id(book: [{share: 7}], leg: [bond]) == [7]
     assert eval has_id(book: [{:}], leg: [bond]) == [false]
+    assert eval set_what(leg: [share]) == [{share: 1}]
+    assert raises("key.unstable") { let got = eval set_what(leg: [bond]) }
+    assert raises("key.unstable") { let got = eval set_what(leg: [share, bond]) }
+    assert eval set_id(leg: [bond]) == [{bond: 1}]
+    assert raises("key.unstable") { let got = eval with_what(book: [{:}], leg: [bond], x: [1]) }
+    assert eval with_id(book: [{share: 7}], leg: [bond], x: [1]) == [{share: 1}]
 }
 
 # MAP-5: the key of a child is the one that the first split argument to have it

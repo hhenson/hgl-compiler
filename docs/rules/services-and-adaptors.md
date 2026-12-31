@@ -167,7 +167,7 @@ hgraph: done
 
 parser: done
 
-- Parses `bind{options} target<...>{options} at path` (`BindStmt`, `BindTarget`) where a top-level item begins and where a test's statement begins, when a name follows the word or its options (LEX-10, LEX-5). The name can follow the word across one line break at file scope, or follow the options across one line break at either scope. `bind(x)` and `bind{a: 1}(x)` stay calls. In a function body `bind` is a name (item 3).
+- Parses `bind{options} target<...>{options} at path` (`BindStmt`, `BindTarget`) where a top-level item begins and where a test's statement begins, when a name follows the word or its options (LEX-10, LEX-5). One line break can follow the word at file scope, or the options at either scope. `bind(x)` and `bind{a: 1}(x)` stay calls. In a function body `bind` is a name (item 3).
 - A test's `bind` after its other statements, or with its `}` on its line, is reported (TST-3).
 - A `bind` among a module's items is read as one, which the analyser rejects.
 
@@ -323,8 +323,8 @@ lowering: done
 
 hgraph: partial
 
-- Ranks an adaptor's nodes before the clients that read them, those in children among them, so that what it publishes is read in that cycle.
-- A stream that comes from a channel adds no cycle to the one its arrival is taken in.
+- Ranks an adaptor's nodes before the clients that read them, those in children among them.
+- A stream that comes from a channel adds no cycle.
 
 ## SVC-23
 

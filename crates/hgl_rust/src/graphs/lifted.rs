@@ -99,11 +99,22 @@ impl Writer<'_> {
                 FormatPart::Text(_) | FormatPart::Clock(_) => None,
             })
             .collect();
+        // FN-3. `format` takes a value of any type, so its name does not say what
+        // the bits of a setting mean: `true` and `1` have the same. The engine
+        // tells the types of the connections apart itself.
+        let constants: Vec<_> = ports
+            .shape
+            .chars()
+            .zip(&types)
+            .filter(|&(port, _)| port == 'c')
+            .map(|(_, ty)| ty.to_string())
+            .collect();
         let key = format!(
-            "format:{:?}:{}:{}",
+            "format:{:?}:{}:{}:{}",
             plan.pattern,
             filled.join(","),
-            ports.shape
+            ports.shape,
+            constants.join(",")
         );
         Some(self.adapt(ports, name, &key, lifted.at, Some(STR), &body))
     }

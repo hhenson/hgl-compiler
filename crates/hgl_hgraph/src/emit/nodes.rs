@@ -2067,8 +2067,8 @@ pub(super) fn identified_configuration(program: &hgl_analyser::Program, ty: &Typ
 }
 
 /// True where a value of `ty` can hold an `any` or an abstract struct, so that
-/// what it holds is not known from its type. `hglrt::same_identity` takes none.
-pub(super) fn holds_unknown(program: &hgl_analyser::Program, ty: &Type) -> bool {
+/// what it holds is not known from its type.
+fn holds_unknown(program: &hgl_analyser::Program, ty: &Type) -> bool {
     contains_leaf(program, ty, &mut Vec::new(), |leaf| {
         matches!(leaf, Type::Scalar(hgl_analyser::Scalar::Any))
     })

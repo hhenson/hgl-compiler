@@ -2786,6 +2786,155 @@ fn a_struct_holding_a_key_decides_its_parts() {
     assert_eq!(common::locals(&checked, "uses")[3..], expected);
 }
 
+/// TYPE-25.7, GEN-2b.8: a call in the body of a candidate or of a function
+/// gives its callee the key that the instance has, through two helpers, for a
+/// struct and for a type argument that the body writes (#4552).
+#[test]
+fn a_helper_of_an_instance_keeps_the_parts_of_its_key() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "struct Bucket<T> { items: set<T> }\n",
+        "struct Box<T> { value: T }\n",
+        "const fn marked<T>(items: set<T>) -> dict<T, bool> {\n",
+        "    var held: dict<T, bool> = {:}\n",
+        "    for x in items { held[x] = true }\n",
+        "    return held\n",
+        "}\n",
+        "const fn counted<T>(items: set<T>) -> i64 => len(marked(items))\n",
+        "const fn bucket_of<T>(items: set<T>) -> Bucket<T> => Bucket(items: items)\n",
+        "const fn boxed<T>(value: T) -> Box<T> => Box<T>(value: value)\n",
+        "operator joined<T>(lhs: T, rhs: T) -> T\n",
+        "impl const fn joined<T>(lhs: set<T>, rhs: set<T>) -> set<T> {\n",
+        "    let held = marked(lhs)\n",
+        "    let count = counted(rhs)\n",
+        "    let written = marked<T>(rhs)\n",
+        "    let bucket = bucket_of(lhs)\n",
+        "    for x in lhs { let one = boxed(x) }\n",
+        "    return rhs\n",
+        "}\n",
+        "const fn outer<T>(items: set<T>) -> i64 => counted(items)\n",
+        "const fn by_operator(a: set<Bond with key {.id}>, b: set<Bond with key {.id}>) -> set<Bond with key {.id}> => joined(a, b)\n",
+        "const fn by_function(a: set<Bond with key {.id}>) -> i64 => outer(a)\n",
+        "const fn in_tuple(a: set<tuple<str, Bond with key {.id}>>) -> i64 => outer(a)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TYPE-25.7, FN-19: a body that gives its pack on is read again with the types
+/// of its instance. A `list<T>` there has no parts of a key, so a callee that
+/// takes its key from one has the T that the declaration gives it (#4552).
+#[test]
+fn a_list_of_keys_gives_a_helper_the_key_of_the_instance() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "const fn none_like<K>() -> list<K> => []\n",
+        "const fn empty_like<K>(like: list<K>) -> dict<K, bool> {\n",
+        "    var held: dict<K, bool> = {:}\n",
+        "    return held\n",
+        "}\n",
+        "const fn spread_like<K, ...As>(like: list<K>, args: ...As) -> dict<K, bool> {\n",
+        "    var held: dict<K, bool> = {:}\n",
+        "    return held\n",
+        "}\n",
+        "const fn spread_count<K, ...As>(held: dict<K, bool>, args: ...As) -> i64 => len(held)\n",
+        "const fn spread_inside<K, ...As>(like: list<K>, args: ...As) -> i64 {\n",
+        "    var held: dict<K, bool> = {:}\n",
+        "    return len(held)\n",
+        "}\n",
+        "const fn spread_all<...As>(args: ...As) -> i64 => 1\n",
+        "operator kept<T, ...As>(items: set<T>, args: ...As) -> i64\n",
+        "impl const fn kept<T, ...As>(items: set<T>, args: ...As) -> i64 {\n",
+        "    let direct = empty_like(none_like<T>())\n",
+        "    let spread = spread_like(none_like<T>(), ...args)\n",
+        "    let nested = spread_count(spread_like(none_like<T>(), ...args), ...args)\n",
+        "    let inside = spread_inside(none_like<T>(), ...args)\n",
+        "    let packed = spread_all(spread_inside(none_like<T>(), ...args), ...args)\n",
+        "    return len(direct) + len(spread) + nested + inside + packed\n",
+        "}\n",
+        "const fn uses(a: set<Bond with key {.id}>) -> i64 => kept(a, 1, \"x\")\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TYPE-25.7, CTRL-12: each pass of a loop over fields reads the call with the
+/// type of its field, so the key of one pass is not given to another (#4552).
+#[test]
+fn each_field_gives_a_helper_its_own_type() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "struct Before<T> { first: list<T>\n second: list<i64> }\n",
+        "struct After<T> { first: list<i64>\n second: list<T> }\n",
+        "const fn none_like<K>() -> list<K> => []\n",
+        "const fn spread_size<K, ...As>(like: list<K>, args: ...As) -> i64 => len(like)\n",
+        "const fn before<T, ...As>(items: set<T>, args: ...As) -> i64 {\n",
+        "    let row = Before<T>(first: none_like<T>(), second: [1])\n",
+        "    var total = 0\n",
+        "    for name, value in row { total += spread_size(value, ...args) }\n",
+        "    return total\n",
+        "}\n",
+        "const fn after<T, ...As>(items: set<T>, args: ...As) -> i64 {\n",
+        "    let row = After<T>(first: [1], second: none_like<T>())\n",
+        "    var total = 0\n",
+        "    for name, value in row { total += spread_size(value, ...args) }\n",
+        "    return total\n",
+        "}\n",
+        "const fn uses(a: set<Bond with key {.id}>) -> i64 => before(a, 1) + after(a, 1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TYPE-25.7, GEN-10: a candidate that the instance selects has the key of the
+/// written `Ts[k]`, where only the pack brings its parts (#4552).
+#[test]
+fn a_pack_gives_a_selected_candidate_the_parts_of_its_key() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "const fn none_like<K>() -> list<K> => []\n",
+        "operator size_by<K>(like: list<K>) -> i64\n",
+        "impl const fn size_by<K>(like: list<K>) -> i64 {\n",
+        "    var held: dict<K, bool> = {:}\n",
+        "    return len(held)\n",
+        "}\n",
+        "impl const fn size_by(like: list<i64>) -> i64 => 1\n",
+        "const fn member<const k: i64, ...Ts>(items: set<Ts[k]>) -> i64 => size_by<Ts[k]>(none_like<Ts[k]>())\n",
+        "const fn uses(a: set<Bond with key {.id}>) -> i64 => member<0, Bond with key {.id}, i64>(a)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// COLL-8, COLL-9, MAP-3, TYPE-25: core's own candidates call helpers with the
+/// key of their arguments (#4552).
+#[test]
+fn core_joins_collections_by_the_parts_of_their_key() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "const fn total(x: i64, y: i64) -> i64 => x + y\n",
+        "const fn sum(a: set<Bond with key {.id}>, b: set<Bond with key {.id}>) -> set<Bond with key {.id}> => a + b\n",
+        "const fn rest(a: set<Bond with key {.id}>, b: set<Bond with key {.id}>) -> set<Bond with key {.id}> => a - b\n",
+        "const fn mapped(a: dict<Bond with key {.id}, i64>, b: dict<Bond with key {.id}, i64>) -> dict<Bond with key {.id}, i64> => map(total, a, b)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TYPE-1, TYPE-25.7: a helper that makes a key of a type that came without
+/// parts is still rejected where the call makes the instance.
+#[test]
+fn a_helper_given_a_whole_struct_still_rejects_its_key() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "const fn counted<T>(items: list<T>) -> i64 {\n",
+        "    var held: dict<T, bool> = {:}\n",
+        "    for x in items { held[x] = true }\n",
+        "    return len(held)\n",
+        "}\n",
+        "operator size_of<T>(items: list<T>) -> i64\n",
+        "impl const fn size_of<T>(items: list<T>) -> i64 => counted(items)\n",
+        "const fn wrong(a: list<Bond>) -> i64 => size_of(a)\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/key.unstable");
+}
+
 /// GEN-2b.8: a type argument that the call writes leaves no parts open, for a
 /// key inside a struct too.
 #[test]

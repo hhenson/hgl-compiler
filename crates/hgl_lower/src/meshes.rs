@@ -466,7 +466,7 @@ impl Laying<'_> {
                 asked.clients.insert(client.instance, client.at);
             }
             let mut bodies: Vec<_> = sites.calls.iter().map(|call| call.body).collect();
-            for (_, _, chosen) in &sites.dispatched {
+            for (_, _, chosen, _) in &sites.dispatched {
                 let Some(targets) = choices(self.program, self.view, chosen) else {
                     asked.unknown = true;
                     continue;
