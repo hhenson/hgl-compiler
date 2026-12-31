@@ -1204,6 +1204,8 @@ test t { assert eval entry(what: [Share(id: "a")]) == ["a"] }
 /// GEN-40, MESH-2: distinct declarations take distinct slots in choice order.
 #[test]
 fn many_mesh_implementations_keep_choice_order() {
+    use hgl_analyser::DispatchTarget;
+
     let mut text = String::from(
         "module m\nabstract struct Instrument {}\nmesh price(what: atomic<Instrument>) -> result<i64, error>\n",
     );
@@ -1215,7 +1217,21 @@ fn many_mesh_implementations_keep_choice_order() {
 test t { assert eval entry(what: [Asset0()]) == [_, ok(0)] }
 ",
     );
+    DispatchTarget::take_comparisons();
     lowered(&text, |lowered| {
+        // GEN-40: both membership and mesh layout reuse the table slots.
+        assert_eq!(DispatchTarget::take_comparisons(), 0);
+        let table = &lowered.program.dispatch_tables[0];
+        let targets = table.implementations();
+        assert_eq!(DispatchTarget::take_comparisons(), 0);
+        // Calibrate against the former position search on this same table.
+        for (slot, (_, target)) in table.choices.iter().enumerate() {
+            assert_eq!(
+                targets.iter().position(|&other| other == target),
+                Some(slot)
+            );
+        }
+        assert_eq!(DispatchTarget::take_comparisons(), 20_100);
         let [mesh] = lowered.meshes.all() else {
             panic!("one mesh");
         };

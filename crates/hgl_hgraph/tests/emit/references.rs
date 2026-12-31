@@ -276,6 +276,8 @@ fn struct_field_reference_designations_are_written() {
 /// FN-16: the follower slot of every field follows first use, even on a wide node.
 #[test]
 fn wide_reference_selector_keeps_field_slots() {
+    use hgl_lower::references::follow::CANDIDATE_WALKS;
+
     let mut source = String::from("module m\nstruct Row {\n");
     for i in 0..200 {
         source.push_str(&format!("f{i}: i64\n"));
@@ -285,16 +287,12 @@ fn wide_reference_selector_keeps_field_slots() {
         source.push_str(&format!("if i == {i} {{ return input.f{i} }}\n"));
     }
     source.push_str("return input.f0\n}\n}\n");
-    let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap()
-        .text;
-    let mut lines = unit.lines().map(str::trim).peekable();
+    CANDIDATE_WALKS.set(0);
+    let unit = super::module(&source);
+    // FN-16: one walk for the inputs and one for wiring. Rebuilding at
+    // each return used to add another 200 walks of the same body.
+    assert_eq!(CANDIDATE_WALKS.get(), 2);
+    let mut lines = unit.lines().map(str::trim);
     let mut slots = 0;
     while let Some(line) = lines.next() {
         if line == format!("designates_ = {slots};") {

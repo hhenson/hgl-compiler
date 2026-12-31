@@ -45,12 +45,20 @@ pub enum Path<S = ()> {
     Field(Vec<usize>),
 }
 
+#[cfg(feature = "test_hooks")]
+thread_local! {
+    /// FN-16: body walks to collect follower candidates on this test thread.
+    pub static CANDIDATE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// FN-16: distinct paths in first-use order across both `out =` and
 /// `return`. Reusing a path never moves it or fixes its selector.
 pub fn candidates(signature: &Signature, body: &Body) -> Vec<Designation> {
     if !signature.reference {
         return Vec::new();
     }
+    #[cfg(feature = "test_hooks")]
+    CANDIDATE_WALKS.set(CANDIDATE_WALKS.get() + 1);
     let mut seen = std::collections::HashSet::new();
     let mut unique = Vec::new();
     for (local, how, at) in designations(&body.locals, Some(signature), &body.statements) {

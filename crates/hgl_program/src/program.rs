@@ -250,7 +250,8 @@ impl Program {
 
 /// GEN-39c, GEN-40: the implementation selected for a concrete struct or a
 /// mesh's key. The public declaration itself denotes its default block.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "test_hooks"), derive(PartialEq))]
 pub struct DispatchTarget {
     /// Module and declaration of the implementation.
     pub declaration: (usize, usize),
@@ -261,6 +262,37 @@ pub struct DispatchTarget {
     /// GEN-16: what answers each requirement that a candidate states. Empty
     /// for the dispatch itself: its call has the answers of the block.
     pub requirements: Vec<crate::hir::Answer>,
+}
+
+#[cfg(feature = "test_hooks")]
+thread_local! {
+    static COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "test_hooks")]
+impl DispatchTarget {
+    /// GEN-39c,e: take the number of full comparisons on this test thread.
+    pub fn take_comparisons() -> usize {
+        COMPARISONS.replace(0)
+    }
+}
+
+#[cfg(feature = "test_hooks")]
+impl PartialEq for DispatchTarget {
+    fn eq(&self, other: &Self) -> bool {
+        COMPARISONS.set(COMPARISONS.get() + 1);
+        // Destructure every field so a new field also requires a comparison.
+        let Self {
+            declaration,
+            generics,
+            type_packs,
+            requirements,
+        } = self;
+        *declaration == other.declaration
+            && *generics == other.generics
+            && *type_packs == other.type_packs
+            && *requirements == other.requirements
+    }
 }
 
 /// GEN-39c/d, GEN-40: one choice table per program and application of a

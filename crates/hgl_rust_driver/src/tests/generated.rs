@@ -35,6 +35,7 @@ fn run_probe(directory: &Path, output: &mut Output, source: &str) {
         .unwrap();
     program.uses.push("hgl_engine".into());
 
+    shared_runtime::write_to(directory);
     let workspace = Workspace::open(Some(directory), &[]).unwrap();
     let built = workspace
         .build(output, None, hgl_driver::target::Optimisation::None)
@@ -126,6 +127,7 @@ fn ran(directory: &Path, files: &[(&str, &str)]) -> (ExitCode, String) {
         fs::write(root.join(path), text).unwrap();
     }
     let record = directory.join("record.txt");
+    shared_runtime::write_to(&directory.join("w"));
     let status = test(
         &arguments(&root, &directory.join("w")),
         &Selection::default(),
@@ -292,6 +294,7 @@ fn a_failure_names_the_right_eval_on_one_line() {
         test one { eval div0([0]); eval div0([1]) }\n\
         test two { eval div0([1]); eval div0([0]) }\n";
     let directory = scratch();
+    shared_runtime::write_to(&directory.path().join("w"));
     // LEX-4, LEX-6 require separate lines. Compile with line breaks,
     // then give the driver a source map with the same byte offsets
     // but both statements on one line.
@@ -335,6 +338,7 @@ fn a_trailing_loop_after_return_compiles_and_matches_hgraph() {
 /// Run a generated program and keep both the reports and the full record.
 fn recorded(file: &Path, directory: &Path) -> (Vec<CaseOutcome>, String) {
     let args = arguments(file, &directory.join("w"));
+    shared_runtime::write_to(&directory.join("w"));
     let (sources, prepared) = Checked::prepare(&args);
     let Some(program) = prepared.program else {
         let _ = print_report(&sources, &prepared.report, None);

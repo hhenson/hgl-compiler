@@ -155,13 +155,37 @@ fn candidate_callee(callee: &Callee, target: &DispatchTarget) -> Callee {
 }
 
 /// GEN-39e: one implementation that a call of a dispatch can take.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "test_hooks"), derive(PartialEq))]
 pub struct DispatchArm {
     /// The candidate with its bindings, or the dispatch itself for its block.
     pub callee: Callee,
     /// GEN-39b.6, FN-18: the implementation's parameter for each parameter
     /// of the dispatch, since options can be declared in another order.
     pub parameters: Vec<Option<usize>>,
+}
+
+#[cfg(feature = "test_hooks")]
+thread_local! {
+    static COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "test_hooks")]
+impl DispatchArm {
+    /// GEN-39c,e: take the number of full comparisons on this test thread.
+    pub fn take_comparisons() -> usize {
+        COMPARISONS.replace(0)
+    }
+}
+
+#[cfg(feature = "test_hooks")]
+impl PartialEq for DispatchArm {
+    fn eq(&self, other: &Self) -> bool {
+        COMPARISONS.set(COMPARISONS.get() + 1);
+        // Destructure every field so a new field also requires a comparison.
+        let Self { callee, parameters } = self;
+        *callee == other.callee && *parameters == other.parameters
+    }
 }
 
 impl DispatchArm {
