@@ -182,7 +182,7 @@ struct Visit {
     cycle: u32,
     walk: u32,
     marks: u32,
-    // CTRL-13. Initial stamps of leaves edited by parts on this walk.
+    // CTRL-13. Initial stamps of leaves edited on this walk.
     parts: Vec<Option<Stamp>>,
 }
 
@@ -221,10 +221,6 @@ impl Later {
         }
         let old = visit.marks;
         visit.marks = (old & !clear) | set;
-        // A whole write supersedes any earlier part edits.
-        if (clear | set) & WRITTEN != 0 {
-            visit.parts.clear();
-        }
         self.net.replace(old, visit.marks);
         adjust(&mut self.keyed, keyed(old), keyed(visit.marks));
     }

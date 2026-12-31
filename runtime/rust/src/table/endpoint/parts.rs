@@ -287,20 +287,35 @@ mod tests {
     }
 
     /// CTRL-13, END-5. A later walk loses the ask seen by the preceding
-    /// walk. The cycle as a whole has no updated entry.
+    /// walk. Only a surviving bid write updates the entry for the cycle.
     #[test]
     fn a_loss_can_count_for_the_walk_alone() {
+        for write_whole in [false, true] {
+            loss_on_rewalk(write_whole);
+        }
+    }
+
+    fn loss_on_rewalk(write_whole: bool) {
         let mut place = Stamped::never(Book::default());
         cycle(&mut place, 1, |out| out.change_entry(7, bid(1), AT));
         cycle(&mut place, 2, |out| {
             out.change_entry(7, change(Moved::Kept, Moved::Given(9)), AT)
         });
         let seen = cycle(&mut place, 2, |out| {
+            if write_whole {
+                whole(out, 7, (1, 9))?;
+            }
             out.change_entry(7, change(Moved::Kept, Moved::Lost), AT)?;
             assert!(out.changed());
             Ok(())
         });
-        assert_eq!(seen, Some((vec![], vec![])));
+        // TIME-7. The equal bid in a whole write still publishes.
+        let updated = if write_whole {
+            vec![(7, bid(1))]
+        } else {
+            vec![]
+        };
+        assert_eq!(seen, Some((updated, vec![])));
         let parts = In::new(&place, 2).parts(7);
         assert!(parts.rest.first.lost());
         assert!(crate::composite::modified(&parts));
@@ -313,6 +328,22 @@ mod tests {
             .unwrap();
         assert!(!out.changed());
         assert!(out.parts(&7).rest.first.lost());
+    }
+
+    /// CTRL-13, END-5. Whole writes must keep the walk's initial absence,
+    /// even after a part edit. Only the bid survives.
+    #[test]
+    fn whole_writes_keep_the_first_part_baseline() {
+        let mut place = Stamped::never(Book::default());
+        cycle(&mut place, 1, |out| out.change_entry(7, bid(1), AT));
+        let seen = cycle(&mut place, 1, |out| {
+            out.change_entry(7, change(Moved::Kept, Moved::Given(8)), AT)?;
+            whole(out, 7, (1, 9))?;
+            whole(out, 7, (1, 10))?;
+            out.change_entry(7, change(Moved::Kept, Moved::Lost), AT)
+        });
+        assert_eq!(seen, Some((vec![(7, bid(1))], vec![])));
+        assert!(!In::new(&place, 1).parts(7).rest.first.lost());
     }
 
     /// CTRL-13: a second walk at one time reports against what was held before the

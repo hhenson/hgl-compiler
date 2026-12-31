@@ -88,6 +88,27 @@ pub struct Edits {
     index: usize,
 }
 
+impl Edits {
+    /// CTRL-13. Save every leaf before a replacement, retaining any
+    /// stamps saved by earlier writes on this walk.
+    pub(crate) fn replacing<V: Stored>(old: Option<&V>, before: Vec<Option<Stamp>>) -> Self {
+        let mut edits = Self {
+            before,
+            ..Self::default()
+        };
+        V::remember_parts(old, &mut edits);
+        // A following partial write visits the leaves from the start.
+        edits.index = 0;
+        edits
+    }
+
+    // A whole write visits every leaf, including any already edited by part.
+    pub(super) fn remember(&mut self, stamp: Stamp) {
+        self.before[self.index].get_or_insert(stamp);
+        self.index += 1;
+    }
+}
+
 /// What the parts of a dictionary's entry are to the engine, beside what those of
 /// any composite are. A comparison and a trace need more of the plain value.
 pub trait EntryParts: Placed<Value: Clone + PartialEq + Send + Sync + 'static> {

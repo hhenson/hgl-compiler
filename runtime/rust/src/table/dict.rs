@@ -219,7 +219,15 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
         let (at, previous) = self.slot(key, true);
         let old = &self.table.slots[previous.unwrap_or(at)].entry;
         let write = crate::views::Write::Entry(self.table.revision().1);
-        let valid = value.prepare_write(old.place().map(Stamped::inside), self.table.open, write);
+        let old = old.place().map(Stamped::inside);
+        if self.table.again {
+            // CTRL-13. A whole write touches every leaf. Keep the first
+            // stamp of each, including those already written by part.
+            let visit = self.table.later.visits.entry(at).or_default();
+            let start = if previous.is_some() { None } else { old };
+            visit.parts = Edits::replacing(start, std::mem::take(&mut visit.parts)).before;
+        }
+        let valid = value.prepare_write(old, self.table.open, write);
         if valid {
             self.put(at, value);
         } else {
@@ -347,17 +355,12 @@ impl<K: Eq + Hash + Default, P: EntryParts> Dict<K, InPlace<P>> {
         let found = self.table.find(&key).filter(|&at| self.table.valid(at));
         let mut edits = Edits::default();
         let at = if let Some(at) = found {
-            // CTRL-13. After a whole write every surviving field was given
-            // in this walk. Otherwise remember each leaf's first edit.
+            // CTRL-13. A whole write already saved each leaf's initial stamp.
             if self.table.again {
-                let visit = self.table.later.visits.get_mut(&at);
-                if let Some(visit) = visit {
+                if let Some(visit) = self.table.later.visits.get_mut(&at) {
                     edits.before = std::mem::take(&mut visit.parts);
-                    edits.walk_written = edits.before.is_empty() && visit.marks & WRITTEN != 0;
                 }
-                if !edits.walk_written {
-                    edits.before.resize(P::LEAVES as usize, None);
-                }
+                edits.before.resize(P::LEAVES as usize, None);
             }
             let Payload::Full(entry) = &mut self.table.slots[at].entry.0 else {
                 unreachable!("a valid entry has a value");
@@ -372,7 +375,15 @@ impl<K: Eq + Hash + Default, P: EntryParts> Dict<K, InPlace<P>> {
         } else if gives {
             let (at, previous) = self.slot(key, true);
             let old = &self.table.slots[previous.unwrap_or(at)].entry;
-            let mut parts = P::emptied(old.place().map(|old| &old.inside().0), now);
+            let old = old.place().map(Stamped::inside);
+            let mut parts = P::emptied(old.map(|entry| &entry.0), now);
+            if self.table.again {
+                // A recreated entry replaces all leaves, including the ones
+                // that remain absent. Keep their history for later writes.
+                let visit = self.table.later.visits.entry(at).or_default();
+                let start = if previous.is_some() { None } else { old };
+                edits = Edits::replacing(start, std::mem::take(&mut visit.parts));
+            }
             parts.change(change, now, &mut edits);
             self.table.slots[at].entry.put(InPlace(parts));
             at
@@ -388,11 +399,14 @@ impl<K: Eq + Hash + Default, P: EntryParts> Dict<K, InPlace<P>> {
             }
         }
         self.table.mark(at, VALID | WRITTEN, state);
-        if edits.valid && !edits.before.is_empty() {
+        if !edits.before.is_empty() {
             // The cycle and this walk can disagree in either direction.
             let later = &mut self.table.later;
             let visit = later.visits.get_mut(&at).unwrap();
             visit.parts = edits.before;
+            if !edits.valid {
+                return;
+            }
             let old = visit.marks;
             visit.marks = (old & !WRITTEN) | if edits.walk_written { WRITTEN } else { 0 };
             later.net.replace(old, visit.marks);

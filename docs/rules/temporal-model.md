@@ -354,7 +354,8 @@ hgl-rust: partial
   its time. An entry removed and given again in part has lost the others (#4608).
   A part added and lost in one evaluation reports no loss and does not mark
   its composite modified. An equal write to another part or a loss of a part
-  held at the start of the evaluation still publishes (#4889).
+  held at the start of the evaluation still publishes. A whole write on a later
+  walk preserves that walk’s initial field history (CTRL-13, #4889).
 - A window exposes the latest arrival during the cycle, including a null.
   A generated node publishes an arrival to its window result (#4507). Reads of that
   result remain open.
