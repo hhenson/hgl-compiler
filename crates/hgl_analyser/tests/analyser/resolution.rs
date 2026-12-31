@@ -1508,6 +1508,31 @@ fn an_invalid_application_reports_no_comparison() {
     );
 }
 
+/// GEN-14, condition 3: a rejected application in a generic call argument
+/// has no additional constant-evaluation diagnostic.
+#[test]
+fn a_rejected_application_in_a_generic_call_argument_reports_once() {
+    let checked = module(concat!(
+        "const limit: i64 = 2\n",
+        "const fn count<T>(n: i64) -> i64 => n\n",
+        "const fn flagged<const on: bool>() -> bool => on\n",
+        "const fn a() -> bool => flagged<count<3>()\n",
+        "const fn b() -> bool => flagged<(count<3)>()\n",
+        "const fn c() -> bool => flagged<limit<3>()\n",
+        "const fn d() -> bool => flagged<(count<3 > 1)>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:33 type/generic.invalid_application GEN-14",
+            "m.hgl:6:34 type/generic.invalid_application GEN-14",
+            "m.hgl:8:34 type/generic.invalid_application GEN-14",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-14: a qualified application uses the resolved callable and the
 /// `<` adjoining its final identifier.
 #[test]
