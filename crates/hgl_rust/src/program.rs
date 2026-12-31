@@ -274,6 +274,12 @@ fn declared(
         }
         return named("value function");
     }
+    // UNIT-13. The value of a computed constant is that of a function.
+    if written.kind == DeclarationKind::Constant
+        && let Some(constant) = lowered.constants.get((module, declaration), None)
+    {
+        return nodes::constant(lowered, names, constant);
+    }
     let phase = match (written.kind, unit.phases[declaration]) {
         (DeclarationKind::Function(Role::Temporal), Some(phase @ (Phase::Node | Phase::Graph))) => {
             phase
@@ -494,6 +500,14 @@ pub(crate) fn krate(
         let _ = write!(text, "\n{}", piece.text);
     }
     if !tests.is_empty() {
+        // TST-4. An assertion is an expression in a closure, with no function of its own
+        // to carry this.
+        if tests
+            .iter()
+            .any(|test| test.piece.text.contains("test.check("))
+        {
+            text.push_str("\n#[allow(unused_parens, unused_braces)]");
+        }
         text.push_str("\npub mod tests {\n    use hgl_test_host::{Running, TestResult};\n");
         for test in tests {
             let _ = write!(text, "\n{}", test.piece.text);

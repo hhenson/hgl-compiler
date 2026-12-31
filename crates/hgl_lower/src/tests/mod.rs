@@ -16,6 +16,7 @@ mod check;
 mod conditions;
 mod copies;
 mod dispatch;
+mod equality;
 mod flow;
 mod golden;
 mod graph_bodies;

@@ -15,8 +15,8 @@
 //! the wires of its fields ([`given_apart`]), and what a node gives is put
 //! together from its parts ([`put_together`]). A tuple or a fixed list has no leaf
 //! to keep, so it is a Rust value of wires (`composites`). A part of an `atomic` is
-//! read by a node, at each publication of the whole (TYPE-9). Value functions take
-//! none of these yet.
+//! read by a node, at each publication of the whole (TYPE-9). No value function is
+//! lifted over one of these yet.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;

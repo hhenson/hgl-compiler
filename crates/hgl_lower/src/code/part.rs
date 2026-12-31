@@ -1,19 +1,21 @@
-//! Parts of a struct, a tuple, a fixed list or a dictionary in a node's hooks: a
-//! read or a question of a part of an input (TIME-1, TIME-9) or of an entry of
-//! `out` (TIME-7), and a value put together from its parts (TYPE-5, EXPR-8,
-//! EXPR-9).
+//! Parts of a struct, a tuple, a list or a dictionary: in a node's hooks a read or
+//! a question of a part of an input (TIME-1, TIME-9) or of an entry of `out`
+//! (TIME-7), and in any value code a part of an ordinary value (EXPR-7), a value put
+//! together from its parts (TYPE-5, EXPR-8, EXPR-9) and an `==` of nullable values
+//! (TYPE-14, OPS-2).
 //!
-//! Both stay typed leaves ([`super::ValueKind::Typed`]), as an
-//! [element](super::Element) does. What they evaluate stands beside them in
-//! [`Value::part`] and [`Value::make`], for a target that reads no typed
-//! expression. Of the writes of a part of `out`, that of a dictionary's entry has
+//! Each stays a typed leaf ([`super::ValueKind::Typed`]), as an
+//! [element](super::Element) does. What it evaluates stands beside it in
+//! [`Value::part`], [`Value::member`], [`Value::make`] and [`Value::compare`], for a
+//! target that reads no typed expression. Of the writes of a part of `out`, that of a dictionary's entry has
 //! a plan (`collection`).
 
 use super::{Value, Values};
-use crate::endpoints::{self, Root, key_before_parent, read_path};
-use crate::types::{fields_of, fixed_list_size};
-use hgl_analyser::Type;
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, LocalId};
+use crate::endpoints::{self, Root, Selector, key_before_parent, read_path};
+use crate::nodes::is_out;
+use crate::types::fields_of;
+use hgl_analyser::hir::{BinaryOperator, EndpointOperation, Expr, ExprKind, LocalId};
+use hgl_analyser::{TestCandidateScope, Type};
 
 /// A part of an input, or an entry of `out`, that is read or asked.
 #[derive(Debug, Clone)]
@@ -35,6 +37,33 @@ pub enum Step {
     Position(Box<Value>),
     /// The entry of a dictionary that has this key (END-8).
     Key(Box<Value>),
+}
+
+/// A part of an ordinary value: a field of a struct, a position of a tuple or the
+/// value that a dictionary has for a key (EXPR-7). An element of a list is an
+/// [`Element`](super::Element).
+#[derive(Debug, Clone)]
+pub struct Member {
+    /// The value that the part is read from.
+    pub of: Value,
+    /// The part. A [`Step::Key`] is evaluated after `of` (EXPR-2), and one that the
+    /// dictionary does not have fails the read (ERR-6).
+    pub step: Step,
+}
+
+/// `left == right`, or `!=`, where one is a `T?` and the other a `T` or a `T?`: equal
+/// where both are null or both hold equal values (TYPE-14, OPS-2). A comparison with a
+/// written `null` is a [`TestNull`](super::ValueKind::TestNull) instead.
+#[derive(Debug, Clone)]
+pub struct Compare {
+    /// The operand that is evaluated first (EXPR-2).
+    pub left: Value,
+    /// The other one.
+    pub right: Value,
+    /// Whether it is `==`.
+    pub equal: bool,
+    /// The candidates of a test that its selection saw (TST-1).
+    pub tests: Option<TestCandidateScope>,
 }
 
 /// The parts of a value that is put together.
@@ -99,8 +128,65 @@ impl Values<'_> {
         Some(Part { root, path, asks })
     }
 
-    /// What `whole` is made of, where it is a struct, a tuple or a fixed list
-    /// with every part written. `None` where a field takes its default, whose
+    /// The part of an ordinary value that `whole` reads. `None` for any other
+    /// expression, for a part of an endpoint, and where a key is evaluated before the
+    /// dictionary (IDX-2).
+    pub(super) fn member(&self, whole: &Expr) -> Option<Member> {
+        let (base, selector) = match &whole.kind {
+            ExprKind::Field { base, member } => (&**base, Selector::Field(*member)),
+            ExprKind::Index { base, index } => (&**base, Selector::Index(index)),
+            _ => return None,
+        };
+        // TIME-1. A part of an endpoint is read through the endpoint.
+        let endpoint = match endpoints::path(whole).map(|path| path.root) {
+            Some(Root::Bound(_)) => true,
+            Some(Root::Local(root)) => self.reads.input(root) || is_out(self.locals, root),
+            None => false,
+        };
+        if endpoint {
+            return None;
+        }
+        let selected = endpoints::Step {
+            base,
+            selector,
+            at: whole.at,
+        };
+        let step = match selected.read()? {
+            endpoints::Read::Field(member) => Step::Member(member),
+            endpoints::Read::Tuple(position) => Step::Member(usize::try_from(position).ok()?),
+            endpoints::Read::Key(key) if !key_before_parent(base, key) => {
+                Step::Key(Box::new(self.apart(key)))
+            }
+            endpoints::Read::Key(_) | endpoints::Read::Position(_) => return None,
+        };
+        Some(Member {
+            of: self.apart(base),
+            step,
+        })
+    }
+
+    /// The operands of `whole`, where it is an `==` or a `!=` that the analyser left to
+    /// its symbol (TYPE-14). `None` for any other expression.
+    pub(super) fn compare(&self, whole: &Expr) -> Option<Compare> {
+        let ExprKind::Binary {
+            operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
+            left,
+            right,
+            test_candidates,
+        } = &whole.kind
+        else {
+            return None;
+        };
+        Some(Compare {
+            left: self.apart(left),
+            right: self.apart(right),
+            equal: *operator == BinaryOperator::Equal,
+            tests: *test_candidates,
+        })
+    }
+
+    /// What `whole` is made of, where it is a struct, a tuple or a list with every
+    /// part written. `None` where a field takes its default, whose
     /// value has a scope of its own (TYPE-5).
     pub(super) fn make(&self, whole: &Expr) -> Option<Make> {
         let parts = match (&whole.kind, &whole.ty) {
@@ -118,11 +204,7 @@ impl Values<'_> {
             {
                 self.entries(entries)
             }
-            (ExprKind::Sequence(entries), Type::List { size, .. })
-                if fixed_list_size(size.as_ref()).is_some() =>
-            {
-                self.entries(entries)
-            }
+            (ExprKind::Sequence(entries), Type::List { .. }) => self.entries(entries),
             _ => return None,
         };
         Some(Make { parts })

@@ -153,6 +153,12 @@ one by key, whole or as a change, and a graph follows one entry. Left of slice 3
 dictionary of structs, of fixed lists or of dictionaries, a key that is an `atomic` struct or has chosen
 fields (TYPE-25, #3966), a read of a change's properties, and a lifted call over a collection.
 
+Ordinary values hold structs, tuples, lists, sets, dictionaries and nullables in value functions, hooks
+and assertions (#4683). They are the engine's `Both`, `Vec` and `Option`, so no type is generated and a
+crate can name a struct of another. Lowering gives `Member`, `Compare`, the plan of a structural `==`
+(`hgl_lower::equality`) and each computed constant as a function. Left: `append`, a write of a field, a
+result, a lifted call over such a value, and a connection of a nullable or of a list that grows.
+
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts
 `step` in the scalar example from #3071. The stateful `check` node (2b)

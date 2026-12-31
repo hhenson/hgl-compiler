@@ -330,6 +330,10 @@ hgl-rust: partial
 - The shared generic `compare_` candidate uses concrete scalar types, including
   text and unzoned temporal values. Byte connections, general enum connections
   and zoned equality remain open.
+- Value code compares two structs, tuples, lists, sets, dictionaries, nullables or enum
+  members part by part, each by the `==` that its type selects (#4683).
+- Left: the lifted `==` of these, a result, an abstract struct, and `!=` of a value whose
+  part has an `==` of the program's, which core's own function would have to call.
 
 ## OPS-3
 
@@ -498,7 +502,9 @@ hgl-rust: partial
 
 - The shared text, byte and temporal cases check that equality agrees with the
   `equivalent` comparison outcome.
-  Scalar comparisons use core’s ordered defaults and the concrete comparison operation. Composite emission remains open.
+  Scalar comparisons use core’s ordered defaults and the concrete comparison operation.
+- A part's own `compare_` or `eq_` decides the `==` of the whole in value code (#4683).
+- Left: the order of composites, and all of these as lifted calls.
 
 ## OPS-13
 

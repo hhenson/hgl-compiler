@@ -276,15 +276,31 @@ impl Held {
     }
 }
 
-fn same_members<K: Eq + Hash>(one: &[K], other: &[K]) -> bool {
+/// Whether two sets have the same members (OPS-2).
+pub fn same_members<K: Eq + Hash>(one: &[K], other: &[K]) -> bool {
     one.iter().collect::<HashSet<_>>() == other.iter().collect::<HashSet<_>>()
 }
 
-fn same_entries<K: Eq + Hash, V: PartialEq>(one: &[(K, V)], other: &[(K, V)]) -> bool {
+/// Whether two dictionaries have the same keys, each with an equal value (OPS-2).
+pub fn same_entries<K: Eq + Hash, V: PartialEq>(one: &[(K, V)], other: &[(K, V)]) -> bool {
     fn by_key<K: Eq + Hash, V>(entries: &[(K, V)]) -> HashMap<&K, &V> {
         entries.iter().map(|(key, value)| (key, value)).collect()
     }
     by_key(one) == by_key(other)
+}
+
+/// The two values of each key, where two dictionaries have the same keys: for values that
+/// Rust's `==` does not compare as the language does (OPS-2). `None` for other keys.
+pub fn by_key<'a, K: Eq + Hash, V>(
+    one: &'a [(K, V)],
+    other: &'a [(K, V)],
+) -> Option<Vec<(&'a V, &'a V)>> {
+    if one.len() != other.len() {
+        return None;
+    }
+    let found: HashMap<&K, &V> = other.iter().map(|(key, value)| (key, value)).collect();
+    let pair = |(key, value): &'a (K, V)| Some((value, *found.get(key)?));
+    one.iter().map(pair).collect()
 }
 
 /// The text of a change, then `, holding ` and that of what is held, if it is there.
@@ -594,6 +610,21 @@ mod tests {
             dict(vec![(1, 'a'), (2, 'b'), (1, 'c')]),
             [(1, 'c'), (2, 'b')]
         );
+    }
+
+    /// OPS-2. Neither a set nor a dictionary has an order.
+    #[test]
+    fn members_and_entries_are_compared_without_an_order() {
+        assert!(same_members(&[1, 2], &[2, 1]));
+        assert!(!same_members(&[1, 2], &[1, 3]));
+        assert!(same_entries(&[(1, 'a'), (2, 'b')], &[(2, 'b'), (1, 'a')]));
+        assert!(!same_entries(&[(1, 'a')], &[(1, 'b')]));
+        assert_eq!(
+            by_key(&[(1, 'a'), (2, 'b')], &[(2, 'c'), (1, 'd')]),
+            Some(vec![(&'a', &'d'), (&'b', &'c')])
+        );
+        assert_eq!(by_key(&[(1, 'a')], &[(2, 'a')]), None);
+        assert_eq!(by_key(&[(1, 'a')], &[(1, 'a'), (2, 'b')]), None);
     }
 
     /// TST-5. A whole cell is held to what the result holds, and a delta to its change.

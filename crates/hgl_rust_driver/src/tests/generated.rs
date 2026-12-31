@@ -14,6 +14,7 @@ mod composites;
 mod format;
 mod keyed;
 mod nodes;
+mod ordinary;
 mod shapes;
 mod sinks;
 mod windows;

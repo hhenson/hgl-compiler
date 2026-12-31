@@ -294,3 +294,13 @@ fn keyed_parts_on_the_sdk() {
         golden_on_the_sdk("keyed", "", 0);
     }
 }
+
+/// FN-1, OPS-2, TYPE-14, UNIT-13. Same record as the generated Rust runner's
+/// `ordinary_values_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn ordinary_values_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("ordinary", "", 0);
+    }
+}
