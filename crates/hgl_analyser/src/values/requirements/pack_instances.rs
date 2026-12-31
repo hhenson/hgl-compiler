@@ -19,7 +19,7 @@
 //! [`super::listed_keys`] comes first: it proves a few forms for packs of any
 //! length at once.
 
-use super::pack_keys::{exact, takes_names};
+use super::pack_keys::{exact, quantified_operand, takes_names};
 use super::{PredicateReads, RequirementSource, Told};
 use crate::declared::MemberTypes;
 use crate::hir::{PackKey, TypePackArgument};
@@ -28,7 +28,7 @@ use crate::program::{Binding, LocalKind, Program};
 use crate::types::{Argument, ConstantValue, GenericParameter, Signature, Type};
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
-use crate::values::pack_lengths::{indexed_member, keyed_by_name, only_bounded};
+use crate::values::pack_lengths::{bounded_except, indexed_member, keyed_by_name};
 use hgl_diagnostics::Location;
 use std::cell::{Cell, RefCell};
 
@@ -54,18 +54,39 @@ pub(super) fn judged(
     judge: &dyn Fn(&Told) -> Option<bool>,
 ) -> Option<Option<bool>> {
     let named: Vec<_> = condition.generic_reads(program).collect();
-    // The callee's packs whose keys are positions, and the packs of the body in
-    // them. The keys of a named pack are names that only the caller knows, so
-    // it keeps its marker while the others have each length.
+    // GEN-10a: expand named packs for type views and written spreads.
+    // Their keys remain symbolic even in the same Boolean expression.
+    let reads_types = |at: Location| {
+        condition.operations().any(|node| {
+            if let Some(read) = program.written_of(node.owner, node.used)
+                && read.ty.any_part(&|part| crate::declared::spreads(part, at), &|_| false)
+            {
+                return true;
+            }
+            let Some((view, name)) = node.iteration_domain().and_then(super::pack_view) else {
+                return false;
+            };
+            view.bare_name() == Some("types")
+                && matches!(program.binding_of(name.owner, name.used), Some(Binding::Local { at: source, .. }) if *source == at)
+        })
+    };
     let mut varied: Vec<usize> = Vec::new();
     let mut sources: Vec<Location> = Vec::new();
     let mut names = false;
     for pack in place.type_packs {
         let at = parameters.get(pack.parameter)?.at;
-        if !named.contains(&at) || exact(pack) && pack.forwarded_from.is_none() {
+        if !named.contains(&at)
+            || exact(pack) && pack.forwarded_from.is_none()
+            || place
+                .named_types
+                .iter()
+                .any(|view| view.parameter == pack.parameter)
+        {
             continue;
         }
-        if signature.is_some_and(|signature| takes_names(signature, at)) || !positional(pack) {
+        if (signature.is_some_and(|signature| takes_names(signature, at)) || !positional(pack))
+            && (pack.key_source.is_none() || !pack.holds_its_source() || !reads_types(at))
+        {
             names = true;
             continue;
         }
@@ -74,9 +95,27 @@ pub(super) fn judged(
     }
     sources.sort_unstable_by_key(|at| (at.file, at.span.start));
     sources.dedup();
-    // The bounds say which instances there are only where the body's own
-    // `requires` says nothing of its packs.
-    if sources.is_empty() || !sources.iter().all(|source| only_bounded(program, *source)) {
+    // GEN-17c: stated_pack already includes the limit from an excluded
+    // position, e.g. each j in arg_keys(Us) { j != 7 }.
+    let bounded = |source: &Location| {
+        bounded_except(program, *source, |condition| {
+            let node = condition.condition_term();
+            let Some((view, name)) = node.iteration_domain().and_then(super::pack_view) else {
+                return false;
+            };
+            let Some((operand, false)) = quantified_operand(&node) else {
+                return false;
+            };
+            let high = (place.caller_pack)(*source).lengths().1;
+            view.bare_name() == Some("arg_keys")
+                && matches!(program.binding_of(name.owner, name.used), Some(Binding::Local { at, .. }) if at == source)
+                && !keyed_by_name(program, *source)
+                && high
+                    .zip(operand.whole_number())
+                    .is_some_and(|(high, limit)| high <= limit)
+        })
+    };
+    if sources.is_empty() || !sources.iter().all(bounded) {
         return (names && judge_empty(place, judge) == Some(false)).then_some(None);
     }
     let Some(lengths) = lengths(program, condition, (generics, &varied), &sources, place) else {
@@ -97,14 +136,20 @@ pub(super) fn judged(
         })
         .collect();
     loop {
+        let mut named_types = Vec::new();
         let packs: Vec<_> = place
             .type_packs
             .iter()
             .map(|pack| {
-                if varied.contains(&pack.parameter) {
-                    with_lengths(pack, &now)
-                } else {
+                if !varied.contains(&pack.parameter) {
+                    return pack.clone();
+                }
+                let expanded = with_lengths(pack, &now);
+                if pack.key_source.is_some() && !expanded.types.is_empty() {
+                    named_types.push(expanded);
                     pack.clone()
+                } else {
+                    expanded
                 }
             })
             .collect();
@@ -112,6 +157,7 @@ pub(super) fn judged(
         let unvalued = Cell::new(None);
         let trial = place.reads.map(|_| PredicateReads::default());
         let held = judge(&Told {
+            named_types: &named_types,
             reads: trial.as_ref(),
             type_packs: &packs,
             member_fault: Some(&fault),

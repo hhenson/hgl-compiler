@@ -182,8 +182,8 @@ fn nullable<T>(x: atomic<T?>?) -> f64 requires T is Shape {
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
-/// TYPE-18, ERR-12, FN-12, GEN-7: replay of a query in a hook sees
-/// the same payload as the direct query, including its null proof.
+/// TYPE-18, ERR-12, ERR-14, TYPE-14, FN-12, GEN-7: replay sees the
+/// same payload as a direct query, including through a whole-input alias.
 #[test]
 fn a_deferred_query_in_a_hook_captures_the_payload() {
     let checked = module(
@@ -204,6 +204,16 @@ fn hook_query<T, K>(const key: K, x: atomic<T?>?) -> i64
             return direct.id + only_int_stamp(deferred)
         }
         return 0
+    }
+}
+fn alias_query<T, K>(const key: K, x: atomic<T>?) -> i64
+    requires T in {Round} && K in {i64}
+{
+    when valid(x) {
+        let seen = x
+        let direct: Stamp<Round> = Stamp<type(seen)>(id: 1)
+        let deferred = Stamp<type(tag_of(key, seen))>(id: 2)
+        return direct.id + only_int_stamp(deferred)
     }
 }
 ",

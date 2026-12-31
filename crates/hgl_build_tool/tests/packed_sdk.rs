@@ -230,14 +230,10 @@ fn a_direct_stop_reaches_the_sdk() {
     let mut child = gate_with(input, tree.path(), 2, scripts, "");
     let pids = link.line(&mut child);
     let (parent, sdk) = pids.split_once(' ').unwrap();
-    // With a supervisor the parent is the leader. A directly launched
-    // SDK is itself the leader, with the gate as its parent.
-    let leader = if parent == child.id().to_string() {
-        sdk
-    } else {
-        parent
-    };
-    let pid = Pid::from_raw(leader.parse().unwrap()).unwrap();
+    // The gate launches the SDK itself. The installed trap is ready
+    // before the script sends its PID, regardless of when the gate waits.
+    assert_eq!(parent, child.id().to_string());
+    let pid = Pid::from_raw(sdk.parse().unwrap()).unwrap();
     kill_process(pid, Signal::TERM).unwrap();
     link.ended(&mut child);
     let output = child.wait_with_output().unwrap();
