@@ -1,6 +1,6 @@
 module demo.trace_choices
 
-# eval-run: compiler, 7 tests: Check publication reads before boxing and the C++ storage of optional recordings.
+# eval-run: compiler, 8 tests: Check trace choices in comparisons and publication reads before boxing.
 # TST-16, CTRL-10, TYPE-8: the selected recording is a publication list
 # before the value function receives it as any.
 fn pass(x: i64) -> i64 => x
@@ -78,4 +78,16 @@ test nested {
         let pick = false
         if pick { fallback } else { seen }
     })
+}
+
+# TST-4, CTRL-10: compare the recording from the selected arm.
+test comparison {
+    let seen = eval pass([1, _])
+    let other = eval pass([2, _])
+    var first = true
+    assert (if first { seen } else { other }) == [1, _]
+    assert [1, _] == (if first { seen } else { other })
+    first = false
+    assert ({ if first { seen } else { other } }) == [2, _]
+    assert [2, _] == ({ if first { seen } else { other } })
 }

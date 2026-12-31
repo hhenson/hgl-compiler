@@ -79,7 +79,8 @@ hgraph: partial
 - Writes wiring-time assertions and intrinsic trace comparisons, reporting the first
   differing presence, value or position. Two recordings compare their published
   deltas even when they hold different types (TYPE-16, TST-16).
-- Left: a side that an `if` gives, in a block or not, is `target.unsupported` (CTRL-10, #4763).
+- Either operand can select a trace with an `if`, including in a block (CTRL-10, #4763). Tests: `demo.trace_choices`.
+- Left: a conditional whose trace sources require different C++ storage types.
 
 runner: planned
 

@@ -196,6 +196,14 @@ test abstract_result {
     assert eval item_seen([stock]) == { [stock] }
 }
 
+# TST-4, CTRL-10: each branch gives a recorded trace.
+test a_trace_chosen_by_an_if {
+    let first = true
+    let seen = eval doubled(value: [7, _])
+    let other = eval doubled(value: [8, _])
+    assert (if first { seen } else { other }) == [14, _]
+}
+
 test trace_storage {
     let seen = eval doubled(value: [7])
     # expect-error(type, "trace.escape")

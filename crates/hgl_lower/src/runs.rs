@@ -227,7 +227,7 @@ impl TestPlan {
         })
     }
 
-    /// CTRL-10, TST-16: the runs supplying a possibly absent recording.
+    /// CTRL-10, TST-4, TST-16: the sources supplying a trace choice.
     /// Leave storage compatibility to the target. A window and its
     /// arrival type can share a representation (TYPE-11).
     /// An unresolved non-null arm leaves the choice without a plan.
