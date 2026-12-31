@@ -38,6 +38,7 @@ mod options;
 mod pack_instances;
 mod pack_keys;
 mod pack_predicates;
+mod part_reads;
 mod reflected_types;
 mod rejections;
 mod solving;
@@ -65,13 +66,14 @@ pub(crate) use omitted::default_arguments_settled;
 pub(super) use omitted::{
     concrete_default_calls, default_passes_arguments, dependent_default_call_sites,
 };
-pub(super) use omitted_arguments::{Omitted, take_defaults, try_take_defaults};
+pub(super) use omitted_arguments::{Omitted, take_defaults};
 pub(super) use options::{asks_as_graph, requirement_inputs};
 use options::{check_options, options_of_operator};
 pub(in crate::values) use pack_instances::without_empty;
 use pack_keys::StatedPack;
 pub(in crate::values) use pack_keys::{declared_at, only_names};
 use pack_predicates::{MemberKey, PackPredicate};
+pub(super) use part_reads::{HasPart, PartUse};
 pub(super) use solving::{PredicateReads, strip_null, trial_arguments, unjudged_candidate};
 pub(super) use stated::{
     ArmTerm, abstract_struct, condition_arms, declared_condition, matching_condition,
@@ -1100,6 +1102,7 @@ impl<'a> Typer<'a> {
                 (type_packs, &[]),
                 type_packs,
                 &mut trial,
+                &mut |_, _| {},
             ) {
                 return false;
             }

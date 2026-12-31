@@ -137,7 +137,25 @@ pub(super) fn each_holds(
     if view.bare_name() == Some("arg_keys") {
         return keys_hold(node, of, scope, keys, (pack_at, pack));
     }
-    for (position, ty) in pack.types.iter().enumerate() {
+    // GEN-17: reflection keeps the ordinary inputs after the template's
+    // fixed slots. A trial supplies only what comes after those inputs.
+    let reflected = pack.forwarded_from.is_some() && !pack.holds_its_source();
+    let suffix = scope
+        .suffixes
+        .iter()
+        .find(|trial| trial.parameter == pack.parameter);
+    let extra = suffix.into_iter().flat_map(|trial| &trial.types);
+    let fixed = PackScope {
+        // The unlisted type's trial answers apply only to the suffix.
+        deferred: &[],
+        ..*scope
+    };
+    for (position, ty) in pack.types.iter().chain(extra).enumerate() {
+        let scope = if suffix.is_some() && position < pack.types.len() {
+            &fixed
+        } else {
+            scope
+        };
         let (source, ty) = pack.element_source(ty);
         let bounds = source.and_then(|at| type_pack_bounds(of.program, at));
         if bounds.is_some_and(|(_, maximum)| maximum == Some(0)) {
@@ -161,7 +179,9 @@ pub(super) fn each_holds(
             None => held = None,
         }
     }
-    held
+    // A fixed witness or counterexample returned above. Otherwise the
+    // result still depends on the untried suffix (GEN-10a).
+    held.filter(|_| !reflected || suffix.is_some())
 }
 
 /// GEN-10, GEN-17: the same over the keys of `pack`, the callee's at `pack_at`.

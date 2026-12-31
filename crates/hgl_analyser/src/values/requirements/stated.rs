@@ -9,6 +9,7 @@
 use super::equated::unwritten;
 use super::fields::FieldCondition;
 use super::options::written_options;
+use super::pack_predicates::quantified_type;
 use super::{
     Categories, FiniteDomains, StatedPack, Told, category_holds, conjoined_terms, field_view,
     forwarded_parameter, guaranteed_member, identity, named_operator, pack_view, required,
@@ -1255,17 +1256,15 @@ impl Typer<'_> {
             let Some((minimum, _)) = pack_lengths(program, generic.at) else {
                 continue;
             };
-            if minimum > 0 {
-                subjects.push((
-                    StatedOf::PackElements {
-                        pack: generic.at,
-                        minimum,
-                        positional: !keyed_by_name(program, generic.at),
-                    },
-                    &field,
-                    None,
-                ));
-            }
+            subjects.push((
+                StatedOf::PackElements {
+                    pack: generic.at,
+                    minimum,
+                    positional: !keyed_by_name(program, generic.at),
+                },
+                &field,
+                None,
+            ));
         }
         let questions = Questions::new(program);
         for (of, ty, fields_of) in subjects {
@@ -1863,10 +1862,7 @@ impl Subject<'_> {
     fn said_by_each(&self, node: &SourceUse) -> Option<bool> {
         let bound = node.quantifier_name()?;
         let at = Location::new(node.view().at().file, bound.span);
-        let one = Type::Parameter {
-            name: bound.text.to_string(),
-            at,
-        };
+        let named = (bound.text.as_ref(), at);
         let domain = node.iteration_domain()?;
         let body = node.iteration_body()?;
         if let Some((_, subject)) = field_view(domain.clone()) {
@@ -1876,6 +1872,7 @@ impl Subject<'_> {
                 return None;
             };
             let same = self.fields_of? == *over;
+            let one = quantified_type(named, None);
             let field = Subject {
                 ty: &one,
                 fields_of: None,
@@ -1910,23 +1907,8 @@ impl Subject<'_> {
             }
             name.clone()
         };
-        let ty = if view.bare_name() == Some("arg_keys") {
-            Type::PackMember {
-                pack: *pack,
-                name,
-                key: Constant {
-                    text: bound.text.to_string(),
-                    value: ConstantValue::Parameter {
-                        name: bound.text.to_string(),
-                        at,
-                    },
-                },
-                by_position: false,
-                sequence: None,
-            }
-        } else {
-            one
-        };
+        let over_keys = view.bare_name() == Some("arg_keys");
+        let ty = quantified_type(named, over_keys.then_some((*pack, name.as_str())));
         Subject {
             ty: &ty,
             all_elements_of: None,

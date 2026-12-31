@@ -36,9 +36,22 @@ impl View {
         let mut other = Vec::new();
         for (predicate, _) in predicates {
             // The operands belong to the callee, possibly in another module.
-            let compared = Typer::compared_element_types(predicate, at, |node| {
-                Some(&program.written_of(node.owner, node.used)?.ty)
-            })?;
+            let written = |node: &SourceUse| Some(&program.written_of(node.owner, node.used)?.ty);
+            // GEN-3: P == P, P != P and P in {P, ...} have a fixed
+            // answer. They distinguish no additional class of entries.
+            if let Some(answer) = identity::one_type(
+                predicate,
+                |operand| {
+                    written(operand)
+                        .filter(|ty| identity::symbolic(ty))
+                        .cloned()
+                },
+                |left, right| same_type(left, right) == Some(true),
+            ) {
+                other.push((predicate.site(), Some(answer)));
+                continue;
+            }
+            let compared = Typer::compared_element_types(predicate, at, written)?;
             operands.extend_from_slice(compared.values());
             other.push((
                 predicate.site(),
@@ -60,7 +73,8 @@ impl View {
 pub(super) struct Trials {
     /// Answers used only when the remaining symbolic entry is compared.
     pub(super) other: Vec<PredicateAnswer>,
-    /// Each selection supplies all quantifiers over the same pack.
+    /// Each selection supplies only the unknown suffix. The quantifier
+    /// reader visits the original fixed inputs in every trial (GEN-17).
     pub(super) selections: Vec<Vec<hir::TypePackArgument>>,
 }
 

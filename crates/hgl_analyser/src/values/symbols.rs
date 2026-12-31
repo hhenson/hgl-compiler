@@ -138,12 +138,26 @@ impl<'a> Typer<'a> {
     /// and any configuration.
     fn negation(
         &mut self,
-        (operator, at): (UnaryOperator, Location),
+        operator: (UnaryOperator, Location),
         identity: Option<OperatorRef>,
         only: Given,
+        written: (Vec<Given>, bool, bool),
+        expected: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        self.with_given_entries(|typer| {
+            typer.read_negation(operator, identity, only, written, expected)
+        })
+    }
+
+    fn read_negation(
+        &mut self,
+        (operator, at): (UnaryOperator, Location),
+        identity: Option<OperatorRef>,
+        mut only: Given,
         (mut given, faulty, configured): (Vec<Given>, bool, bool),
         expected: Option<&Type>,
     ) -> (ExprKind, Type) {
+        self.type_pack_operand(&mut only);
         let (rule, unjudged) = match operator {
             UnaryOperator::Not => ("OPS-5", BOOL),
             UnaryOperator::Negate => ("OPS-1", Type::Unknown),
@@ -1401,13 +1415,28 @@ impl<'a> Typer<'a> {
     /// candidate calls."
     pub(super) fn symbol(
         &mut self,
+        operator: (BinaryOperator, Location),
+        identity: Option<OperatorRef>,
+        operands: (Given, Given),
+        written: (Vec<Given>, bool, bool),
+        place: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        self.with_given_entries(|typer| {
+            typer.read_symbol(operator, identity, operands, written, place)
+        })
+    }
+
+    fn read_symbol(
+        &mut self,
         (operator, at): (BinaryOperator, Location),
         identity: Option<OperatorRef>,
-        (left, right): (Given, Given),
+        (mut left, mut right): (Given, Given),
         (entries, faulty, configured): (Vec<Given>, bool, bool),
         place: Option<&Type>,
     ) -> (ExprKind, Type) {
         use BinaryOperator as Op;
+        self.type_pack_operand(&mut left);
+        self.type_pack_operand(&mut right);
         let comparison = matches!(
             operator,
             Op::Equal | Op::NotEqual | Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual

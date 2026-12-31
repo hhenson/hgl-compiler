@@ -277,21 +277,23 @@ pub(super) fn requires_holds(
         let parameter = parameters.iter().position(|generic| generic.at == *at)?;
         if view.bare_name() == Some("types")
             && let Some(types) = place
-                .reflected_views
+                .named_types
                 .iter()
-                .chain(place.named_types)
                 .find(|pack| pack.parameter == parameter)
         {
             return Some(types);
         }
-        // GEN-17: a pack the caller's own pack completes is known once the
-        // caller is: what it says of this pack is unknown, and the rest of
-        // the condition is still tested.
+        // GEN-17: types can already visit the fixed inputs before the
+        // caller supplies the suffix. Key placement still needs the instance.
         place
             .type_packs
             .iter()
             .find(|pack| pack.parameter == parameter)
-            .filter(|pack| pack.forwarded_from.is_none() || pack.holds_its_source())
+            .filter(|pack| {
+                view.bare_name() == Some("types")
+                    || pack.forwarded_from.is_none()
+                    || pack.holds_its_source()
+            })
     };
     let takes_names = |pack: &hir::TypePackArgument| {
         let Some(Detail::Callable(signature)) = declared_in.details.get(declaration) else {
@@ -464,6 +466,7 @@ pub(super) fn requires_holds(
         reads: place.reads,
         file,
         pack: &pack,
+        suffixes: place.reflected_views,
         annotation: &keyed_type,
         symbolic: &symbolic,
         stated: place.stated,
@@ -644,6 +647,8 @@ pub(super) struct PackScope<'a> {
     pub(super) file: FileId,
     /// The types of a pack of this declaration.
     pub(super) pack: &'a PackView<'a>,
+    /// GEN-17: possible suffixes following fixed reflected inputs.
+    pub(super) suffixes: &'a [hir::TypePackArgument],
     /// A written type, this declaration's generic arguments in place.
     pub(super) annotation: &'a KeyedType<'a>,
     /// A written type that names a generic parameter of the caller.

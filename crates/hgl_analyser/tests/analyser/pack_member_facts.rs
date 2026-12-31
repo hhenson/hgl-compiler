@@ -278,6 +278,134 @@ fn an_each_over_the_types_proves_no_more_than_it_states() {
     );
 }
 
+/// GEN-7b, condition 2, GEN-10: the body's own call of an operator that an
+/// `each` over the types or the keys states by name is known of a guaranteed
+/// member, and each instance selects its candidate (GEN-7e, #723).
+#[test]
+fn an_each_states_the_bodys_own_call_of_a_guaranteed_member() {
+    accepts(&format!(
+        "{DESCRIBE}{}",
+        r#"const fn direct<...Us{1:*}>(x: tuple<...Us>) -> bool
+    requires each U in types(Us) { allowed(U) -> bool } => allowed(x[0])
+const fn by_key<...Us{2:*}>(x: tuple<...Us>) -> str
+    requires each k in arg_keys(Us) { describe(Us[k]) -> str } => describe(x[1])
+const fn implied<...Us>(x: tuple<...Us>) -> bool
+    requires any V in types(Us) { V == i64 } && each U in types(Us) { allowed(U) -> bool } => allowed(x[0])
+const fn both<...Us{1:*}>(x: tuple<...Us>) -> bool
+    requires each U in types(Us) { allowed(U) -> bool && U == i64 || allowed(U) -> bool } => allowed(x[0])
+fn graph<...Us{1:*}>(x: tuple<...Us>) -> bool
+    requires each U in types(Us) { allowed(U) -> bool } => allowed(x[0])
+test t {
+    assert direct((1,))
+    assert by_key((1, "x")) == "str"
+    assert implied((1, 2))
+}
+"#
+    ));
+    for wrapper in [
+        "<...Us>(x: tuple<...Us>, y: tuple<...Us>) -> bool requires any U in types(Us) { allowed(U) -> bool } => allowed(x[0])",
+        "<...Us{1:*}>(x: tuple<...Us>) -> bool requires each U in types(Us) { allowed(U) -> bool || U == str } => allowed(x[0])",
+        "<...Us{1:*}>(x: tuple<...Us>) -> bool requires !each U in types(Us) { allowed(U) -> bool } => allowed(x[0])",
+        "<...Us{1:*}>(x: tuple<...Us>) -> str requires each U in types(Us) { allowed(U) -> bool } => describe(x[0])",
+        "<...Us{1:*}, ...Vs{1:*}>(x: tuple<...Us>, y: tuple<...Vs>) -> bool requires each U in types(Vs) { allowed(U) -> bool } => allowed(x[0])",
+    ] {
+        rejects(
+            &format!("{DESCRIBE}const fn outer{wrapper}\n"),
+            "operator/operator.no_candidate",
+        );
+    }
+    // The call that gives a type the operator does not take is held to it.
+    rejects(
+        &format!(
+            "{DESCRIBE}const fn outer<...Us{{1:*}}>(x: tuple<...Us>) -> bool\n    \
+             requires each U in types(Us) {{ allowed(U) -> bool }} => allowed(x[0])\n\
+             test t {{ assert outer((\"a\",)) }}\n"
+        ),
+        "constraint/requires.unmet",
+    );
+}
+
+/// GEN-7b: an operator on an entry of a type pack is known only where the
+/// `requires` states it of that entry, as it is of a type parameter (#688).
+#[test]
+fn an_operator_on_a_pack_entry_needs_a_stated_candidate() {
+    for wrapper in [
+        "<...As>(args: ...As) -> i64 => args[0] + args[1]",
+        "<...As{2:2}>(args: ...As) -> i64 => (args[0]) + 1",
+        "<...As>(args: ...As) -> bool => 1 == args[-1]",
+        "<...As>(args: ...As) -> i64 => -args[0]",
+        "<...As>(args: ...{As}) -> i64 => args[\"x\"] * 2",
+        "<...As>(args: ...As) -> str => describe(args[0])",
+        "<...As>(args: ...As) -> i64 requires each A in types(As) { A in {i64, bool} } => args[0] + args[1]",
+        "<...As{1:*}>(args: ...As) -> i64 requires each A in types(As) { A in struct } => args[0] + 1",
+        "<...As>(args: ...As) -> i64 requires each A in types(As) { A in struct } => args[0] + 1",
+        "<...As>(args: ...{As}) -> i64 requires each k in arg_keys(As) { As[k] in struct } => -args[\"x\"]",
+        "<...As>(args: ...As) -> str requires each A in types(As) { allowed(A) -> bool } => describe(args[0])",
+        "<...As>(args: ...As) -> str requires any A in types(As) { describe(A) -> str } => describe(args[0])",
+        "<...As{1:*}>(args: ...As) -> str requires each A in types(As) { allowed(A) -> bool } => describe(args[0])",
+    ] {
+        rejects(
+            &format!("{DESCRIBE}const fn outer{wrapper}\n"),
+            "operator/operator.no_candidate",
+        );
+    }
+    accepts(&format!(
+        "{DESCRIBE}{}",
+        r#"abstract struct Shape { sides: i64 }
+struct Round : Shape {}
+struct Plain {}
+operator outline<T>(x: T) -> str
+impl const fn outline(x: Shape) -> str => "shape"
+impl const fn outline<T>(x: T) -> str requires T in struct => "struct"
+const fn total<...As>(args: ...As) -> i64
+    requires each A in types(As) { A == i64 } => args[0] + args[1]
+const fn named<...As>(args: ...{As}) -> i64
+    requires each A in types(As) { A == i64 } => args["x"] * 2
+const fn text<...As>(args: ...As) -> str
+    requires each A in types(As) { describe(A) -> str } => describe(args[0])
+const fn keyed<...As>(args: ...{As}) -> i64
+    requires each k in arg_keys(As) { add_(As[k], i64) -> i64 } => args["x"] + 1
+const fn under<...As>(args: ...As) -> str
+    requires each A in types(As) { A is Shape } => outline(args[0])
+const fn within<...As>(args: ...{As}) -> str
+    requires each A in types(As) { A in struct } => outline(args["x"])
+const fn sure<...As{1:*}>(args: ...As) -> str
+    requires each A in types(As) { describe(A) -> str } => describe(args[0])
+test t {
+    assert total(1, 2) == 3
+    assert named(x: 4) == 8
+    assert text("a") == "str"
+    assert keyed(x: 1) == 2
+    assert under(Round(sides: 0)) == "shape"
+    assert within(x: Plain()) == "struct"
+    assert sure(1, "a") == "i64"
+}
+"#
+    ));
+}
+
+/// FN-19: an entry is of the type that the instance gives it, so what is made
+/// of it beside an operator's use, a conversion or a call that takes any
+/// type, is left to the instance.
+#[test]
+fn a_pack_entry_is_converted_in_the_instance() {
+    let source = r#"module m
+const fn price_of<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> f64 => args["price"]
+const fn scaled(price: f64, factor: f64) -> f64 => price * factor
+const fn labelled(price: str) -> str => price
+const fn first<...As>(args: ...As) -> i64 => args[0]
+test t {
+    assert price_of(scaled, 2.0, 4.0) == 2.0
+    assert first(1) == 1
+}
+"#;
+    accepts(source);
+    rejects(
+        &format!("{source}const fn wrong() -> f64 => price_of(labelled, \"a\")\n"),
+        "type/type.mismatch",
+    );
+}
+
 /// GEN-7b, GEN-7c: a function and an operator's candidate whose condition of
 /// every type is the one that the body states take the whole pack. What the
 /// function asks of an operator is left to each instance, whatever the body
@@ -1152,6 +1280,36 @@ const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R => ne
     accepts(&source.replace("\"a\"", "2"));
 }
 
+/// GEN-7c, GEN-17: only the suffix after the str input waits for
+/// reflection. Even the empty suffix leaves a real entry (#4213).
+#[test]
+fn reflected_trials_keep_the_fixed_callback_inputs() {
+    let source = r#"module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each T in types(Ps) { T == i64 } => f(...args)
+const fn relay<R, ...Ps, ...Us>(f: const fn(str, ...{Ps}) -> R, xs: ...Us) -> R => need(f, "a", 2)
+"#;
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace("T == i64", "T in {str, i64}"));
+    accepts(&source.replace(
+        "each T in types(Ps) { T == i64 }",
+        "any T in types(Ps) { T == str }",
+    ));
+    // GEN-10a: an unresolved alternative needs a suffix trial. Neither
+    // the empty nor a nonempty suffix can remove the fixed str.
+    rejects(
+        &source.replace(
+            "T == i64 }",
+            "T == i64 } || any T in types(Ps) { T == str && T == i64 }",
+        ),
+        "constraint/requires.unmet",
+    );
+    accepts(&source.replace(
+        "T == i64 }",
+        "T in {str, i64} } && any T in types(Ps) { T == i64 }",
+    ));
+}
+
 /// GEN-3c.3, GEN-10b.5: a list cannot match the first integer (#4330).
 #[test]
 fn a_list_alternative_cannot_change_the_rank_of_an_integer() {
@@ -1285,6 +1443,9 @@ const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R
         "!(each P in types(Ps) { R != i64 || P != i64 })",
         "R == i64 || any P in types(Ps) { P == i64 && !(P == i64) }",
         "R == i64 || any P in types(Ps) { P == i64 && P == str }",
+        "R == i64 || any P in types(Ps) { P == i64 && P == str && P == P }",
+        "R == i64 || any P in types(Ps) { !(P != P) && P == i64 && P == str }",
+        "R == i64 || any P in types(Ps) { P in {P, str} && P == i64 && P == str }",
         "R == i64 || any P in types(Ps) { P == i64 && P != i64 }",
         "R == i64 || ((each P in types(Ps) { P != i64 }) && (any T in types(Ps) { T == i64 }))",
         "R == i64 || ((any T in types(Ps) { str == T }) && (each P in types(Ps) { P in {i64, bool} }))",
@@ -1299,6 +1460,7 @@ const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R
         "any P in types(Ps) { P == i64 } && any P in types(Ps) { !(P == i64) }",
         "any P in types(Ps) { R == i64 || P == i64 }",
         "any P in types(Ps) { P == i64 } && any P in types(Ps) { P == str }",
+        "any P in types(Ps) { P == P && P != i64 }",
         "each P in types(Ps) { P != i64 } && any T in types(Ps) { T == str }",
         "each P in types(Ps) { P != i64 } && each T in types(Ps) { T == i64 }",
     ] {
