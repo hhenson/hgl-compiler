@@ -10,6 +10,7 @@
 #   test-full-programs  the same with the feature `nightly`
 #   hgraph-sdk          the hgraph SDK of HGRAPH_TAG and `with-sdk`, which runs a command with it
 #   *runtime-*          libhglrt with its tests, for ctest
+#   kept-runtime        libhglrt as hgl keeps it, which `hgl-tests packed` unpacks itself
 #   analyser-layers-base  the base's layers.toml, which check-analyser-layers compares with
 #
 # A step for all platforms names none, as in v2. v3 has no Windows host (hgl-ai#2596), and
@@ -239,6 +240,25 @@ memcap_gb = 2
 time = "10m"
 parser = "lines"
 needs = ["sdk:hgraph-sdks", "tool:tar"]
+
+# The library that the plain SDK steps on Linux would each compile (#4138). `hgl` of the
+# test programs makes it and its key, so `env` is that of those steps. It has no `on` and no
+# `paths`, as each build packs its own library and takes none of another change. It has no
+# `cxx_cache`: `hgl` takes compiler launchers out of the environment of its CMake.
+[[step]]
+name = "kept-runtime"
+run = "sh scripts/pack/keep-runtime"
+platforms = ["linux"]
+env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+cargo_group = "kept-runtime"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 10240
+memcap_gb = 14
+time = "30m"
+artifacts = ["$HGL_AI_BUILD_DIR/kept-runtime.tar"]
+parser = "gcc"
+needs = ["step:test-programs", "step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 # Keep all four filters identical to their CTests in tests.toml. The
 # standalone CMake project reads the SDK pins and check-sdk-stamp, not

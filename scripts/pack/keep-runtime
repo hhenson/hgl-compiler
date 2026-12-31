@@ -1,0 +1,24 @@
+#!/bin/sh
+# keep-runtime: writes kept-runtime.tar, the runtime library that `hgl` of the test programs
+# makes with the caller's compiler and flags (#4138). It has `libraries/KEY/runtime` and
+# `libraries/KEY/digest`, and `hgl-tests packed` names `libraries` in HGL_NATIVE_LIBRARIES.
+set -eu
+work="$HGL_AI_BUILD_DIR/kept-runtime"
+# Nothing is taken from an earlier build: the library is that of these sources.
+rm -rf "$work" "$work.tar"
+mkdir -p "$work/libraries"
+tar -xzf "$HGL_AI_BUILD_DIR/test-programs.tar.gz" -C "$work" tree/target/debug/hgl
+export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"
+export HGL_HGRAPH_DEPS="$HGL_SDK_HGRAPH_DEPS" PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
+export HGL_NATIVE_LIBRARIES="$work/libraries" HGL_NATIVE_CACHE="$work/cache"
+# Any program has its library built first. Nothing built here is run.
+printf 'module demo.kept\nexport fn pulse(const value: i64) -> i64 { yield 1s: value }\n' > "$work/kept.hgl"
+"$work/tree/target/debug/hgl" build --target hgraph --no-pch --optimise none "$work/kept.hgl"
+# `hgl` only warns where it could not keep the library.
+set -- "$work/libraries"/*
+if [ $# -ne 1 ] || [ ! -f "$1/digest" ] || [ ! -d "$1/runtime/lib" ]; then
+  echo "keep-runtime: hgl kept no library" >&2
+  exit 1
+fi
+tar -cf "$work.tar" -C "$work" libraries
+rm -rf "$work"
