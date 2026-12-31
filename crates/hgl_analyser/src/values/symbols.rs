@@ -93,7 +93,7 @@ impl<'a> Typer<'a> {
                 // LEX-7: 2^63 is an integer only as the operand of a
                 // minus, where the two are the least `i64`.
                 if config.is_none()
-                    && crate::constant::is_least_magnitude(operand.body(), operand.used)
+                    && crate::body::walk::is_least_magnitude(operand.body(), operand.used)
                 {
                     return (
                         ExprKind::Literal(Value::Int(i64::MIN)),
