@@ -220,8 +220,7 @@ pub(super) fn hidden_window_rejection(
             .any(hidden)
             .then_some("FN-1")
     } else {
-        temporal_ordinary_position_rejection(signature, &hidden)
-            .filter(|rule| *rule != NESTED_NULLABLE)
+        temporal_ordinary_position_rejection(signature, false, &hidden)
     };
     if limited.get() {
         return Err(TypeStorageLimit);
@@ -229,13 +228,12 @@ pub(super) fn hidden_window_rejection(
     Ok(rule)
 }
 
-/// The rules of a `?` that is not on the whole type of a temporal input.
-const NESTED_NULLABLE: &str = "GEN-1a, TYPE-14";
-
 /// GEN-1a: a temporal signature still requires ordinary types in const
-/// inputs and in positions constrained by nested type constructors.
+/// inputs and in positions constrained by nested type constructors. What is
+/// under a `?` inside such a type is tested only where `nullables`.
 pub(super) fn temporal_ordinary_position_rejection(
     signature: &Signature,
+    nullables: bool,
     unfit: &impl Fn(&Type) -> bool,
 ) -> Option<&'static str> {
     signature
@@ -248,15 +246,15 @@ pub(super) fn temporal_ordinary_position_rejection(
                 nested_ordinary_position_rejection(
                     &parameter.ty,
                     !parameter.constant && parameter.pack.is_none(),
+                    nullables,
                     unfit,
                 )
             }
         })
         .or_else(|| {
-            signature
-                .result
-                .iter()
-                .find_map(|result| nested_ordinary_position_rejection(result, false, unfit))
+            signature.result.iter().find_map(|result| {
+                nested_ordinary_position_rejection(result, false, nullables, unfit)
+            })
         })
 }
 
@@ -265,6 +263,7 @@ pub(super) fn temporal_ordinary_position_rejection(
 fn nested_ordinary_position_rejection(
     position: &Type,
     omissible: bool,
+    nullables: bool,
     unfit: &impl Fn(&Type) -> bool,
 ) -> Option<&'static str> {
     let rule = Cell::new(None);
@@ -283,9 +282,11 @@ fn nested_ordinary_position_rejection(
                 }
                 Type::Dict { key, .. } if unfit(key) => Some("GEN-1a, TYPE-9"),
                 Type::Nullable(payload)
-                    if (!omissible || !std::ptr::eq(position, part)) && unfit(payload) =>
+                    if nullables
+                        && (!omissible || !std::ptr::eq(position, part))
+                        && unfit(payload) =>
                 {
-                    Some(NESTED_NULLABLE)
+                    Some("GEN-1a, TYPE-14")
                 }
                 _ => None,
             };

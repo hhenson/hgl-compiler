@@ -18,9 +18,9 @@ use hgl_source::Span;
 
 use crate::ParsedFile;
 use crate::{
-    Phase, Program, assemble, body, channel_sites, cycles, declare, declared, documentation,
-    error_codes, expected_calls, forms, imports, laws, open_calls, phases, pools, read, resolve,
-    selections, services, signatures, store_keys, test_candidates, values, warnings,
+    Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
+    expected_calls, forms, imports, laws, open_calls, phases, pools, read, resolve, selections,
+    services, signatures, store_keys, test_candidates, values, warnings,
 };
 
 /// Analyses a program: every file of every module it is made of.
@@ -288,38 +288,80 @@ fn resolve_store(
 }
 
 /// TYPE-12, TYPE-14: whether the typing of a node's or a source's body
-/// reports the annotation that `input` stands in. A local there holds a
-/// value, and is checked with its whole type (`Typer::ordinary_local`).
+/// reports the annotation that `input` stands in: that of a local which is
+/// checked with its whole type (`Typer::ordinary_local`).
 fn reported_by_its_local(program: &Program, input: &read::OrdinaryInput) -> bool {
-    let store = &program.body_tree;
-    let in_node = program.module_of(input.owner).is_some_and(|module| {
-        module
-            .declarations
-            .iter()
-            .zip(&module.phases)
-            .any(|(declaration, phase)| {
-                declaration.owner == Some(input.owner) && *phase == Some(Phase::Node)
-            })
-    });
-    if input.rule != "TYPE-14" || !in_node {
+    use body::terms::Term;
+
+    if input.rule != "TYPE-14" {
         return false;
     }
+    let store = &program.body_tree;
     let body = store.owner(input.owner);
     let mut inner = store.annotation_key(input.owner, input.used).term();
-    for parent in body.parents.ancestors(inner) {
-        if let body::terms::Term::Bind { binder } = body.term(parent.term) {
-            // The initializer's own types are no part of the annotation.
-            return binder
-                .annotation
-                .filter(|written| written.term == inner)
-                .and_then(|written| program.written_of(input.owner, written))
-                .is_some_and(|written| {
-                    !matches!(values::struct_with_a_window(program, &written.ty), Ok(None))
-                });
+    let mut around = body.parents.ancestors(inner);
+    let binder = loop {
+        let Some(parent) = around.next() else {
+            return false;
+        };
+        if let Term::Bind { binder } = body.term(parent.term) {
+            break binder;
         }
         inner = parent.term;
+    };
+    // The initializer's own types are no part of the annotation.
+    let Some(annotation) = binder.annotation.filter(|written| written.term == inner) else {
+        return false;
+    };
+    let kept = matches!(binder.policy, body::Policy::State | body::Policy::Cache);
+    (kept || holds_a_value(program, input.owner, around))
+        && program
+            .written_of(input.owner, annotation)
+            .is_some_and(|written| {
+                !matches!(values::struct_with_a_window(program, &written.ty), Ok(None))
+            })
+}
+
+/// Whether a local with the terms `around` it, innermost first, is read in a
+/// hook or in a statement of a source that can yield (SOURCE-1). One in the
+/// initializer of a `state` or a `cache`, in what an `inject` configures, in
+/// the operand of a `type(...)` or in the signature is in neither.
+fn holds_a_value(
+    program: &Program,
+    owner: body::OwnerId,
+    around: impl Iterator<Item = body::Use>,
+) -> bool {
+    use body::terms::{Head, Primitive, Term};
+
+    let body = program.body_tree.owner(owner);
+    let mut outermost = None;
+    for parent in around {
+        outermost = Some(parent.term);
+        match body.term(parent.term) {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Hook(_)),
+                ..
+            } => return true,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Capability | Primitive::TypeQuery),
+                ..
+            } => return false,
+            Term::Bind { binder }
+                if matches!(binder.policy, body::Policy::State | body::Policy::Cache) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
     }
-    false
+    outermost.and_then(|term| body.parents.root(term)) == Some(body::Slot::Body)
+        && program.module_of(owner).is_some_and(|module| {
+            module
+                .declarations
+                .iter()
+                .zip(&module.sources)
+                .any(|(declaration, source)| *source && declaration.owner == Some(owner))
+        })
 }
 
 /// Checks ordinary positions once inherited fields and declaration-level

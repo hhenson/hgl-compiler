@@ -1945,7 +1945,7 @@ impl<'a> Typer<'a> {
                     .any(unfit)
                     .then_some("FN-1")
             } else {
-                temporal_ordinary_position_rejection(signature, &unfit)
+                temporal_ordinary_position_rejection(signature, true, &unfit)
             };
             let rule = match rule {
                 Some(rule) => Some(rule),

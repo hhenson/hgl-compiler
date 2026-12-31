@@ -442,6 +442,20 @@ fn hook(d: i64) -> i64 {
         return d
     }
 }
+fn initialized(d: i64) -> i64 {
+    state level: i64 = if 1 < 2 {
+        let xs: list<RecentPrices>? = null #! type/type.not_ordinary TYPE-14
+        1
+    } else { 0 }
+    when { return d }
+}
+fn source_initialized() -> i64 {
+    cache level: i64 = if 1 < 2 {
+        let xs: list<RecentPrices>? = null #! type/type.not_ordinary TYPE-14
+        1
+    } else { 0 }
+    yield 1s: 1
+}
 fn sourced() -> i64 {
     let v: RecentPrices? = null #! type/type.not_ordinary TYPE-12
     yield 1s: 1
