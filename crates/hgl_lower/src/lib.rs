@@ -36,6 +36,7 @@
 //!   with what a call of a dispatch chooses in each program (GEN-39e);
 //! * [`code`]: value bindings, branches and exits of hooks and of value
 //!   functions, with a function's `expect` lines (EXPR-3, CTRL-10, FN-7, FN-20);
+//! * [`equality`]: how core's structural `==` compares each part of a value (OPS-2);
 //! * [`meshes`]: the implementations of each mesh as graphs, what each ask is
 //!   for, and which meshes a run joins (MESH-2, MESH-3, MESH-8, MESH-9);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
@@ -79,6 +80,7 @@ pub mod copies;
 mod dropped_calls;
 pub mod each;
 pub mod endpoints;
+pub mod equality;
 pub mod graphs;
 pub mod instances;
 pub mod meshes;
@@ -152,6 +154,9 @@ pub struct Lowered<'a> {
     pub nodes: nodes::Nodes,
     /// Value functions with a body and their instances (FN-1, GEN-2, GEN-4).
     pub functions: code::Functions,
+    /// The constants whose value is computed, each as a function that gives it
+    /// (UNIT-13).
+    pub constants: code::Functions,
     /// Which of core's operations each of its native functions is (NATIVE-7).
     pub operations: operations::Operations,
 }
@@ -192,6 +197,7 @@ pub fn lower<'a>(
     let readers = readers.finish();
     let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
     let functions = code::Functions::of(program, &instances, &operations);
+    let constants = code::Functions::constants(program, &instances, &operations);
     graphs.mark_runs(program, &instances, &mut runs);
     Lowered {
         program,
@@ -203,6 +209,7 @@ pub fn lower<'a>(
         graphs,
         nodes,
         functions,
+        constants,
         operations,
     }
 }

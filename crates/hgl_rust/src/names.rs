@@ -33,6 +33,7 @@ const WRITTEN: &[&str] = &[
     "FILE",
     "Failures",
     "Fault",
+    "HELD",
     "In",
     "NodeDesc",
     "None",
@@ -144,8 +145,8 @@ pub(crate) fn type_name(name: &str) -> String {
 pub(crate) struct ProgramNames {
     /// The crate of each module.
     pub(crate) crates: Vec<String>,
-    /// The function of each function, by its module and its place
-    /// there. Empty for any other declaration.
+    /// The function of each function and of each constant, by its module and its
+    /// place there. Empty for any other declaration.
     functions: Vec<Vec<String>>,
     /// The name allocated for each lowered instance, by its position.
     instances: HashMap<usize, String>,
@@ -169,6 +170,7 @@ impl ProgramNames {
                             declared.kind,
                             DeclarationKind::Function(_)
                                 | DeclarationKind::Implementation(Role::Value, _)
+                                | DeclarationKind::Constant
                         ) {
                             true => names.give(&declared.name),
                             false => String::new(),
