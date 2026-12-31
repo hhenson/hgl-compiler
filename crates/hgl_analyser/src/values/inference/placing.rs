@@ -4,8 +4,8 @@
 
 use super::{
     ArgumentPlace, CallPacks, GivenArguments, Learned, PlacedArguments, Places, Placing, awaited,
-    brackets_select, contains_contextual_leaf, field_needs_argument_place, known_arguments,
-    late_callback_types, needs_argument_place, pack_bounds, reads_by_place, resized_list, unfound,
+    contains_contextual_leaf, field_needs_argument_place, known_arguments, late_callback_types,
+    needs_argument_place, pack_bounds, reads_by_place, resized_list, unfound,
 };
 use crate::body::TokenSite;
 use crate::declared::{mentions, names_parameter};
@@ -16,7 +16,7 @@ use crate::types::{
     Argument, FunctionParameter, FunctionType, GenericKind, GenericParameter, Type,
 };
 use crate::values::dependent_packs::PackTypes;
-use crate::values::fit::{NullReturns, display_sized_type, not_null, placed, whole};
+use crate::values::fit::{display_sized_type, not_null, placed, whole};
 use crate::values::held::{input_marks_omission, publications, settled_input_type, takes_ticks};
 use crate::values::operands::{SourceOperands, takes_its_type, written_null};
 use crate::values::shared_packs::{PartialGiven, forwards_caller_pack};
@@ -28,24 +28,45 @@ use hgl_diagnostics::{Category, Location};
 use std::collections::HashSet;
 
 /// FN-17c: distinguish a null result from a missing context inside
-/// another expression in the callback, such as a tuple entry.
+/// another expression in the callback, such as a tuple entry. `at` is where
+/// that was reported, so it is no tail that a `return` cuts off (CTRL-5).
 fn null_result_at(value: &Expr, at: Location) -> bool {
+    /// Whether a null at `at`, written or of a missing `else`, is what
+    /// `value` gives on one of its paths (CTRL-10).
+    fn gives_null_at(value: &Expr, at: Location) -> bool {
+        match &value.kind {
+            ExprKind::Literal(hir::Value::Null) => value.at == at,
+            ExprKind::Block {
+                value: Some(tail), ..
+            } => gives_null_at(tail, at),
+            ExprKind::If {
+                then, otherwise, ..
+            } => {
+                gives_null_at(then, at)
+                    || match otherwise {
+                        Some(otherwise) => gives_null_at(otherwise, at),
+                        None => value.at == at,
+                    }
+            }
+            _ => false,
+        }
+    }
     let ExprKind::StaticCallable(callee) = &value.kind else {
         return false;
     };
     let hir::Callee::Anonymous(function) = callee.as_ref() else {
         return false;
     };
-    let mut nulls = NullReturns::default();
+    let mut found = false;
     hir::walk_statement_nodes(&function.body.statements, &mut |node| {
         if let hir::Node::Statement(hir::Stmt::Return {
             value: Some(value), ..
         }) = node
         {
-            nulls.record(value);
+            found |= gives_null_at(value, at);
         }
     });
-    nulls.site() == Some(at)
+    found
 }
 
 impl<'a> Typer<'a> {
@@ -187,6 +208,11 @@ impl<'a> Typer<'a> {
             }
             placed.arguments.push(argument);
         }
+        // CTRL-10: the block can be in an argument that is not kept.
+        let ordered = given.first_block != given.assigned.len();
+        for source in &mut placed.contextual {
+            source.ordered = ordered;
+        }
         placed
     }
 
@@ -267,7 +293,6 @@ impl<'a> Typer<'a> {
             placeless,
             provisional: facts.is_some()
                 && placing.generic_body
-                && placing.takes == Takes::Parameters
                 && node.ungrouped().callee().is_some()
                 && reads_by_place(self.env.program, node),
         };
@@ -317,14 +342,12 @@ impl<'a> Typer<'a> {
             let read = (position, &argument.value);
             // GEN-2, EXPR-5: one that has a type already says what it is,
             // and the place that an earlier argument settles can change it.
-            let offers = (facts.is_some()
-                && placing.takes == Takes::Parameters
-                && reads_by_place(self.env.program, node))
-            .then(|| {
-                self.inferred_from(slot.listed, &argument.value, placing.takes)
-                    .clone()
-            })
-            .filter(whole);
+            let offers = (facts.is_some() && reads_by_place(self.env.program, node))
+                .then(|| {
+                    self.inferred_from(slot.listed, &argument.value, placing.takes)
+                        .clone()
+                })
+                .filter(whole);
             placed.contextual.extend(self.keep_contextual(
                 node,
                 (pattern, places.generics),
@@ -531,21 +554,16 @@ impl<'a> Typer<'a> {
                     .filter(|at| mentions(pattern, &[**at]))
                     .peekable();
                 let needs_place = in_packs && contains_contextual_leaf(program, node)
+                    || placing.generic_body
+                        && reads_by_place(program, node)
+                        && placing.instance_supplies(position, pattern)
                     || match placing.takes {
                         Takes::Parameters => {
                             needs_argument_place(node)
-                                || placing.generic_body
-                                    && reads_by_place(program, node)
-                                    && placing.instance_supplies(position, pattern)
                                 || matches!(slot.ty, Type::Function(_))
                                     && node.ungrouped().lambda()
                         }
-                        Takes::Fields => {
-                            field_needs_argument_place(node)
-                                || placing.generic_body
-                                    && brackets_select(pattern, node)
-                                    && placing.instance_supplies(position, pattern)
-                        }
+                        Takes::Fields => field_needs_argument_place(node),
                     };
                 // FN-17d, EXPR-9: the place of an ordinary argument can
                 // come from a callback result as well as a direct input.

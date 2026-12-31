@@ -475,7 +475,9 @@ impl Emitter<'_> {
             // A block that stands as a statement: its statements, and its
             // value dropped (CTRL-5, CTRL-14).
             Stmt::Expr(Expr {
-                kind: ExprKind::Block { statements, value },
+                kind: ExprKind::Block {
+                    statements, value, ..
+                },
                 ..
             }) => {
                 text.push_str(&format!("{indent}{{\n"));

@@ -164,8 +164,10 @@ hgl-rust: partial
 
 - A node puts a struct, a tuple or a fixed list together with every part
   written, and each part of the result is a connection of its own (#4543).
-- Left: a field left to its default in a node, a generic or an abstract struct, and
-  a struct in a tuple or a list.
+- Value code puts together and reads a struct or a tuple of any ordinary values, a
+  generic struct too, and a node gives one that a function made (#4683).
+- Left: a field left to its default, a write of a field of a local, and in a connection
+  a generic or an abstract struct and a struct in a tuple or a list.
 
 ## TYPE-6
 
@@ -570,8 +572,9 @@ hgl-rust: partial
 - A fixed list of scalars, tuples or fixed lists is a connection for each element,
   up to 1024 values (#4543).
   In a hook's local it is an ordinary list, and so is the whole of an `atomic` one that is read.
-- Left: an empty fixed list, a growing one and one of structs, `len` of a fixed list, and
-  a list held in a local as a node's result.
+- Value code makes, reads and compares a list of any length, of any ordinary value (#4683).
+- Left: `append` and `extend`, and as a connection an empty fixed list, a growing one and one
+  of structs, `len` of a fixed list, and a list held in a local as a node's result.
 
 ## TYPE-11
 
@@ -806,7 +809,8 @@ hgl-rust: partial
 
 - The Rust engine preserves null in ordinary values. Its type metadata excludes `T?` as a dictionary key or set element while allowing a nullable part of a key when `T` can be hashed (TYPE-1).
 - Generated scalar handlers use ordinary nullable locals and test their presence.
-- Left: nullable temporal interfaces, temporal widening and collection key checks.
+- Value code takes, gives, holds and compares a nullable of any ordinary value (#4683).
+- Left: nullable temporal interfaces, `not_null`, temporal widening and collection key checks.
 
 ## TYPE-15
 
@@ -935,6 +939,7 @@ parser: done
 analyser: partial
 
 - `Type` is an intrinsic ordinary type without generic parameters. A query retains the expression's checked type as a compiled constant, without its operand's calls, input payload reads or local flow effects. A declared but unassigned local supplies its type; a later ordinary read still requires assignment (EXPR-3). Generic instances project the queried type.
+- Two applications of one struct that select different members of its pack are each checked for a stored `Type`, in either order, whatever stands before the selecting argument and with a type parameter still free (GEN-10c, TYPE-16, #4527). Test: `type_values::each_selected_member_of_a_tuple_delta_is_checked`.
 - The spelling is reserved only for type declarations and type parameters (`name.reserved` at the declared name). Ordinary value, callable, parameter and member names remain valid. GEN-13 inferred value parameters remain valid; a deferred type instance rejects at its declared parameter name with making-call context.
 - A cold operand retains the call-role rules of its source place (FN-3). A graph query of a temporal call retains its payload type and wires no call.
 - Generic cold queries use the existing instance source reread with concrete inputs, so a newly selected operator result replaces the provisional type (GEN-7). Operand diagnostics still reject at the making call; no operand calls enter runtime HIR, including recursive calls and node/graph queries.
