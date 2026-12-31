@@ -381,7 +381,7 @@ fn materialize_function(
         let GenericKind::Pack { minimum, maximum } = signature.generics[pack_index].kind else {
             return None;
         };
-        let pack_args = &arguments[fixed_count..];
+        let pack_args = arguments.get(fixed_count..)?;
         if pack_args.is_empty() {
             // GEN-8: an omitted trailing pack slot stays open rather than
             // binding to the empty pack, even when its minimum arity is 0.

@@ -3340,6 +3340,61 @@ pub(crate) fn has_pack_projection(ty: &Type) -> bool {
     )
 }
 
+/// GEN-17a: whether `ty` keeps a lookup of a pack whose entries are all
+/// known and which has none at the key.
+fn misses_pack_member(ty: &Type) -> bool {
+    ty.any_part_within(
+        &|part| {
+            matches!(part, Type::PackMember { key, sequence: Some(sequence), .. }
+                if crate::substitution::missing_pack_position(&key.value, sequence))
+        },
+        &|_| false,
+        &|part| !matches!(part, Type::PackMember { .. }),
+    )
+}
+
+/// GEN-17: whether a field of the struct `read` selects a member of a pack,
+/// which an application can leave without one.
+pub(crate) fn selects_pack_members(read: &StructType) -> bool {
+    read.members
+        .iter()
+        .any(|field| selects_pack_member(&field.ty))
+}
+
+fn selects_pack_member(ty: &Type) -> bool {
+    ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+}
+
+/// GEN-17a, GEN-17b: check that a concrete struct application supplies the
+/// entry that each indexed field selects. A pack whose length is still open
+/// waits for its expansion.
+pub(crate) fn instance_pack_members(
+    program: &Program,
+    read: &StructType,
+    arguments: &[Argument],
+    widths: Option<&[usize]>,
+    diagnostics: &mut Diagnostics,
+) {
+    let indexed = |field: &&Member| selects_pack_member(&field.ty);
+    for field in read.members.iter().filter(indexed) {
+        let Some(ty) = program.placed_in(read, arguments, widths, &field.ty) else {
+            continue;
+        };
+        if misses_pack_member(&ty) {
+            diagnostics.emit(error(
+                Category::Type,
+                codes::PACK_NAME,
+                field.at,
+                format!(
+                    "the expanded pack has no member for `{ty}` in field `{}`",
+                    field.name
+                ),
+                "GEN-17",
+            ));
+        }
+    }
+}
+
 /// TYPE-4: check deferred field agreement on a concrete struct application.
 pub(crate) fn instance_field_agreements(
     program: &Program,
@@ -3374,19 +3429,9 @@ pub(crate) fn instance_field_agreements(
         }
         // GEN-17a: a retained lookup with a concrete out-of-range key
         // cannot agree with another declaration of the field.
-        let missing = |ty: &Type| {
-            ty.any_part_within(
-                &|part| {
-                    matches!(part, Type::PackMember { key, sequence: Some(sequence), .. }
-                if crate::substitution::missing_pack_position(&key.value, sequence))
-                },
-                &|_| false,
-                &|part| !matches!(part, Type::PackMember { .. }),
-            )
-        };
         if let Some((at, ty)) = [(*first_at, &first), (*second_at, &second)]
             .into_iter()
-            .find(|(_, ty)| missing(ty))
+            .find(|(_, ty)| misses_pack_member(ty))
         {
             diagnostics.emit(error(
                 Category::Type,

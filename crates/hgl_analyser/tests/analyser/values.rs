@@ -5915,7 +5915,7 @@ fn explicit_operator_references_diagnose_unresolved_and_mismatched_templates() {
         [
             "m.hgl:7:43 type/generic.unresolved FN-17",
             "m.hgl:8:55 type/type.mismatch FN-17",
-            "m.hgl:9:58 type/type.mismatch FN-17",
+            "m.hgl:9:58 operator/operator.no_candidate FN-17",
         ],
         "{}",
         checked.report
@@ -5936,7 +5936,7 @@ fn explicit_operator_references_check_candidate_option_types() {
     let faults = checked.summary();
     assert_eq!(faults.len(), 2, "{}", checked.report);
     assert!(
-        faults[0].contains("type/type.mismatch FN-17"),
+        faults[0].contains("operator/operator.no_candidate FN-17"),
         "{}",
         checked.report
     );
@@ -5962,8 +5962,8 @@ fn explicit_operator_reference_defaults_preserve_typed_constants() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:6:36 type/type.mismatch FN-17",
-            "m.hgl:7:36 type/type.mismatch FN-17",
+            "m.hgl:6:36 operator/operator.no_candidate FN-17",
+            "m.hgl:7:36 operator/operator.no_candidate FN-17",
         ],
         "{}",
         checked.report
@@ -5993,9 +5993,9 @@ fn explicit_operator_reference_defaults_preserve_collection_types() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:12:34 type/type.mismatch FN-17",
-            "m.hgl:13:36 type/type.mismatch FN-17",
-            "m.hgl:14:34 type/type.mismatch FN-17",
+            "m.hgl:12:34 operator/operator.no_candidate FN-17",
+            "m.hgl:13:36 operator/operator.no_candidate FN-17",
+            "m.hgl:14:34 operator/operator.no_candidate FN-17",
         ],
         "{}",
         checked.report
@@ -6017,7 +6017,7 @@ fn explicit_operator_reference_defaults_preserve_prior_generic_values() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:8:37 type/type.mismatch FN-17"],
+        ["m.hgl:8:37 operator/operator.no_candidate FN-17"],
         "{}",
         checked.report
     );

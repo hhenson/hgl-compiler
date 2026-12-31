@@ -544,6 +544,11 @@ test value_code {
 
 enum Side { buy, sell }
 
+# TYPE-7, NUM-12, OPS-1. A named policy must fit integer division.
+const policy: ZeroPolicy = .nan
+# expect-error(operator, "operator.no_candidate")
+enum Code { first = 6 //{zero: policy} 2 }
+
 test a_program_member {
     impl const fn getattr_(value: Side, const name: str) -> bool => value == Side.buy && name == "is_buy"
     let side: Side = Side.buy
