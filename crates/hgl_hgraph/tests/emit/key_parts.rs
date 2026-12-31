@@ -68,7 +68,7 @@ fn a_joined_map_takes_the_first_arguments_key() {
     );
     assert_eq!(
         unit.matches("::hglrt::first_split_keys(").count(),
-        1,
+        2,
         "{unit}"
     );
     assert_eq!(unit.matches("::hglrt::given_key<").count(), 1, "{unit}");
@@ -111,4 +111,28 @@ fn an_atomic_key_is_selected_as_one_endpoint() {
             ("9", one)
         ]
     );
+}
+
+/// MAP-2, MAP-4, MAP-5: a split set gives its members' key to the child as a
+/// split dictionary does, and a join asks it for the value it holds.
+#[test]
+fn a_split_set_gives_the_key_of_its_members() {
+    let unit = unit(concat!(
+        "fn rate(key: Bond, what: Bond, b: i64) -> f64 { when all_valid(key) { return key.rate } }\n",
+        "fn rates(held: set<Bond with key {.id}>, b: dict<Bond with key {.id}, i64>) ",
+        "-> dict<Bond with key {.id}, f64> => map(rate, held, b)\n",
+        "fn own(key: Bond, what: Bond) -> f64 { when all_valid(key) { return key.rate } }\n",
+        "fn owns(held: set<Bond with key {.id}>) -> dict<Bond with key {.id}, f64> => map(own, held)\n",
+    ));
+    for (written, count) in [
+        (
+            "::hglrt::first_split_members<::hgraph::TSS<::hglrt::keyed<",
+            1,
+        ),
+        ("::hglrt::first_split_keys(", 1),
+        ("::hglrt::map_members<::hgraph::TSD<::hglrt::keyed<", 2),
+        ("::hglrt::given_key<", 2),
+    ] {
+        assert_eq!(unit.matches(written).count(), count, "{written}\n{unit}");
+    }
 }

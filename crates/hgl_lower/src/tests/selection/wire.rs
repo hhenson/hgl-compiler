@@ -2,7 +2,7 @@
 
 use super::{At, program};
 use crate::selection::{Output, Step};
-use crate::tests::returned;
+use crate::tests::{lifted, returned};
 use crate::wire::{self, Held, Operand, Temp, Wire, Wired};
 use hgl_analyser::{LocalKind, Type};
 
@@ -335,15 +335,7 @@ fn named(xs: atomic<list<i64>?>) -> list<i64> => slice(xs, 1)
     let program = program(&[("m.hgl", source)]);
     for name in ["brackets", "named"] {
         let run = steps(&program, name);
-        let [
-            Step::Wire(Wire {
-                what: Wired::Lifted { lifted },
-                ..
-            }),
-        ] = run.as_slice()
-        else {
-            panic!("{name}: expected only the lifted slice node");
-        };
+        let lifted = lifted(&run);
         let (module, declaration) = lifted.call.callee.declaration().unwrap();
         let candidate = &program.modules[module].declarations[declaration];
         assert_eq!(candidate.name, "slice");
@@ -644,6 +636,45 @@ fn nullable(x: i64) -> i64? => optional_value(x, parse_entry)";
         } else {
             assert_eq!(*read, ReadKind::OrNull);
         }
+    }
+}
+
+/// FN-3, ERR-15: a lifted call taken as a nullable evaluates the whole result,
+/// as the call taken whole does. Only the form it publishes differs, so the
+/// two have one identity.
+#[test]
+fn a_lifted_result_is_evaluated_whole_in_both_forms() {
+    let source = "module m
+const fn attempt(n: i64) -> result<i64, error> => ok(n)
+fn whole(n: i64) -> result<i64, error> => attempt(n)
+fn nullable(n: i64) -> i64? => attempt(n)
+";
+    let program = program(&[("m.hgl", source)]);
+    for (name, reads) in [("whole", 0), ("nullable", 1)] {
+        let run = steps(&program, name);
+        let lifted = lifted(&run);
+        assert!(
+            matches!(lifted.result, Some(Type::Result { .. })),
+            "{name}: {:?}",
+            lifted.result
+        );
+        assert_eq!(lifted.call.publishes.len(), reads, "{name}");
+        assert!(
+            (lifted.call.publishes.iter()).all(|read| read.kind == wire::ReadKind::OrNull),
+            "{name}"
+        );
+        let [
+            hgl_analyser::hir::Stmt::Return {
+                value: Some(value), ..
+            },
+        ] = lifted.body.statements.as_slice()
+        else {
+            panic!("{name} returns the call")
+        };
+        assert!(
+            matches!(value.kind, hgl_analyser::hir::ExprKind::Call { .. }),
+            "{name}"
+        );
     }
 }
 

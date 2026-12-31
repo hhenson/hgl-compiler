@@ -72,7 +72,12 @@ hgraph: partial
   share one node (#2033). Ordinary graph calls compose in that lifetime. A branch,
   capture, fixed reduction or map position gets a table of its own. The hgraph tests exercise reference
   switches, aliasing, signed zero, replay and hook counts.
-- Left: combining different result forms of one producer (#2156).
+- A result taken whole in one place and as a nullable in another is one node's, of a
+  declared node, a source or a lifted call: it publishes both, and each use takes its own
+  connection (ERR-15, #2156). Two uses of a held result as its nullable outside a node
+  share one reader. The hgraph test `shared_results` counts starts, checks and stops.
+- Left: a node given `quote(x)` as a nullable, and the same node given a saved `quote(x)`
+  as one, are two nodes. `quote` is one (#4585).
 - Emits calls in their analysed phase and wires supported ordinary values as constant
   connections. A supported fixed-size list publishes its positions together at graph start
   (TIME-7), whether written as a literal or made by a loop.
@@ -126,6 +131,7 @@ analyser: partial
 - An invariant rejection at a bound callback's use is told at the call that fixes the binding and not repeated at a forwarding caller of it; a rejection only a caller's binding makes is told at that call.
 - The selected definition checks the call's signature
 - Nested anonymous callbacks given to pairs reuse phase checks across unread lexical locals, branches, and monotonic temporal probes, and skip redundant inner committed reads while probing a role so each callback is read a bounded number of times at arbitrary nesting depth. A referenced local whose category or type affects selection still keeps its actual phase and type. In a generic pair, an unresolved callback input leaves independent result and parameter-annotation evidence in declared argument order (GEN-2, FN-17).
+- While the role of a pair is probed, an argument of an operator call in a callback is read in the place of each candidate, also where that place names the callback input whose type is still inferred. An operator call inside a constructor or a generic call can give another type there than alone, so the callback selects the candidates that it selects with its input type written (GEN-5, #4579). Left: an argument that itself holds an anonymous function keeps the type it has alone there (#4508).
 - A call in value code takes the value definition. An eval's target takes the temporal definition where it exists.
 - An operand whose type only its place says, such as a call whose candidates differ in their results, is read as the parameter it is given to, the value definition's first, to say whether the call has a connection (GEN-5, #666). The parameter's type can come from a written generic, or be the element type of a homogeneous pack (GEN-8, FN-8).
 

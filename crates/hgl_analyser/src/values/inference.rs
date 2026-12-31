@@ -1119,7 +1119,11 @@ impl<'a> Typer<'a> {
                     changed = true;
                     continue;
                 }
-                match self.unfit_default(&default, &expected, declared) {
+                let fitted = {
+                    let given = known_arguments(generics, found, None);
+                    self.unfit_default(&default, &expected, declared, (generics, &given))
+                };
+                match fitted {
                     Some(Ok(value)) => {
                         // The default as a value of the type the call
                         // resolves (EXPR-5): the `f64` 2 where `T` is one.
@@ -1128,8 +1132,9 @@ impl<'a> Typer<'a> {
                             value,
                         };
                         let places = (declared, &expected);
+                        let given = (generics, &*found);
                         let failure =
-                            self.fitted_default_failure(&default, places, &constant, (&own, found));
+                            self.fitted_default_failure(&default, places, &constant, given);
                         if let Some(failure) = failure {
                             found[index] =
                                 Some(self.refused_default(&generic.name, &default, failure, at));
@@ -1166,17 +1171,8 @@ impl<'a> Typer<'a> {
                         changed = true;
                     }
                     Some(Err(Misfit::Type(described))) => {
-                        self.results.diagnostics.emit(error(
-                            Category::Type,
-                            codes::TYPE_MISMATCH,
-                            at,
-                            format!(
-                                "this leaves `{}` to its default, {described}, and `{}` is \
-                                 `{expected}` here",
-                                generic.name, generic.name
-                            ),
-                            "GEN-13",
-                        ));
+                        let report = misfit_report(&generic.name, &described, &expected, at);
+                        self.results.diagnostics.emit(report);
                         break 'fit;
                     }
                     None => {}
@@ -1196,23 +1192,25 @@ impl<'a> Typer<'a> {
 
     /// GEN-2d: why `default`, which comes to `constant` in the type `expected`
     /// that the call gives its parameter, declared of type `declared`, has no
-    /// value for a call that has `found` for the parameters at `own`.
+    /// value for a call that has `found` for the parameters `generics`.
     fn fitted_default_failure(
         &self,
         default: &SourceUse,
         (declared, expected): (&Type, &Type),
         constant: &Constant,
-        (own, found): (&[Location], &[Option<Argument>]),
+        (generics, found): (&[GenericParameter], &[Option<Argument>]),
     ) -> Option<NoDefault> {
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        let scope = known_arguments(generics, found, None);
         // UNIT-8: a default of a type the call decides was not judged where it
         // is declared.
         if names_parameter(declared)
-            && (self.typed_value(default.view(), Some(expected)))
+            && (self.typed_default(default, Some(expected), (generics, &scope)))
                 .is_ok_and(|read| read.evaluation_failed())
         {
             return Some(NoDefault::Fails);
         }
-        let given = crate::constant::given_to(own, found);
+        let given = crate::constant::given_to(&own, found);
         let known = (self.env.program, &self.constants);
         crate::constant::default_failure(&constant.value, &given, known)
     }
@@ -1229,7 +1227,18 @@ impl<'a> Typer<'a> {
     ) {
         let before = self.results.diagnostics.len();
         self.check_default_operators(at, declaration, generics, &[index], found);
-        if self.results.diagnostics.len() == before {
+        // ERR-9: an operator that no call can give a candidate is reported
+        // where the default is declared, and is why it has no value.
+        let declared = || {
+            let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+            let default = generic_default(self.env.program, declaration, &generics[index])?;
+            let GenericKind::Value(ty) = &generics[index].kind else {
+                return None;
+            };
+            let expected = generic_value_place(ty, &own, found);
+            self.omitted_operator_error(&default, None, &expected, &own, found)
+        };
+        if self.results.diagnostics.len() == before && declared().is_none() {
             let report = NoDefault::Unknown.report((&generics[index].name, text), "call", at);
             self.results.diagnostics.emit(report);
         }
@@ -1261,7 +1270,7 @@ impl<'a> Typer<'a> {
                 && default.has_value_operator()
                 && crate::laws::predicate(default.body(), default.used).is_none()
                 && let Some(mut report) =
-                    self.omitted_operator_error(&default, ty, &expected, &own, found)
+                    self.omitted_operator_error(&default, Some(ty), &expected, &own, found)
             {
                 let site = report.primary;
                 report.primary = at;
@@ -1276,10 +1285,12 @@ impl<'a> Typer<'a> {
 
     /// GEN-13, EXPR-6: use the written operands, including any skipped
     /// by evaluation. The folded argument no longer records those reads.
+    /// `declared` is the parameter's type as written, to leave out what is
+    /// reported at the declaration; `None` gives that too.
     fn omitted_operator_error(
         &self,
         default: &SourceUse,
-        declared: &Type,
+        declared: Option<&Type>,
         expected: &Type,
         own: &[Location],
         found: &[Option<Argument>],
@@ -1309,7 +1320,8 @@ impl<'a> Typer<'a> {
             .filter_map(|(&at, value)| Some((at, value.as_ref()?)))
             .collect();
         self.read_default_in_instance((module, owner, signature), default, &map, |reader| {
-            reader.default_operator_error(default, expected, Some((&signature.generics, declared)))
+            let declaration = declared.map(|ty| (signature.generics.as_slice(), ty));
+            reader.default_operator_error(default, expected, declaration)
         })
     }
 
@@ -1384,13 +1396,15 @@ impl<'a> Typer<'a> {
     /// `Ok` with it where it is one, and `Err` with what it is where it
     /// is of another type and of the one declared, or what it repeats in the
     /// type the call gives (EXPR-9). `None` where that is
-    /// not known, and where it is not of the type declared, which is
-    /// reported where it is declared.
+    /// not known, and where it is not of the type declared whatever a call
+    /// gives, which is reported where it is declared. `scope` has the parameters it can name
+    /// and what the call gives them ([`Typer::typed_default`]).
     pub(super) fn unfit_default(
         &self,
         default: &SourceUse,
         resolved: &Type,
         declared: &Type,
+        scope: (&[GenericParameter], &[(Location, &Argument)]),
     ) -> Option<Result<ConstantValue, Misfit>> {
         if !whole(resolved) {
             return None;
@@ -1403,7 +1417,7 @@ impl<'a> Typer<'a> {
         // the call's to tell; otherwise it is reported where declared.
         let no_member = |fault: &Fault| matches!(fault, Fault::NoEnum | Fault::NoMember(_));
         let as_written = || -> Option<Result<ConstantValue, Misfit>> {
-            let read = self.typed_value(default.view(), None).ok()?;
+            let read = self.typed_default(default, None, scope).ok()?;
             Some(Err(Misfit::Type(crate::constant::described(&read))))
         };
         // One of a type that names no parameter is reported where declared.
@@ -1411,16 +1425,26 @@ impl<'a> Typer<'a> {
             let repeated = Repeated::of(fault).filter(|_| names_parameter(declared))?;
             Some(Err(Misfit::Repeats(repeated)))
         };
-        let read = match self.typed_value(default.view(), Some(resolved)) {
+        // GEN-13, ERR-9: the declaration rejects a default that its own types
+        // show to be of another one. In `<U, const x: U, const y: str = x>`
+        // only the call says what `x` is, and so what `y` is given.
+        let by_call = || {
+            names_parameter(declared)
+                || self
+                    .typed_default(default, Some(declared), (scope.0, &[]))
+                    .and_then(|read| crate::constant::fit(read, Some(declared), self.env.program))
+                    .is_ok()
+        };
+        let read = match self.typed_default(default, Some(resolved), scope) {
             Ok(read) => read,
             Err(fault) if no_member(&fault) && names_parameter(declared) => return as_written(),
+            // EXPR-9: an entry of an aggregate is held to its place as it is read.
+            Err(Fault::Mismatch(_)) if by_call() => return as_written(),
             Err(fault) => return repeats(&fault),
         };
-        let fits_declared = names_parameter(declared)
-            || crate::constant::fit(read.clone(), Some(declared), self.env.program).is_ok();
         match crate::constant::fit(read.clone(), Some(resolved), self.env.program) {
             Ok(value) => Some(Ok(value)),
-            Err(Fault::Mismatch(_)) if fits_declared => {
+            Err(Fault::Mismatch(_)) if by_call() => {
                 Some(Err(Misfit::Type(crate::constant::described(&read))))
             }
             Err(fault) if no_member(&fault) && names_parameter(declared) => as_written(),
@@ -4654,6 +4678,25 @@ pub(super) enum Misfit {
     Type(String),
     /// It is of the type, and two members or keys are one in it (EXPR-9).
     Repeats(Repeated),
+}
+
+/// GEN-13: the report of the call at `at`, which leaves the parameter `name`
+/// to a default that is `described`, where the call makes it an `expected`.
+fn misfit_report(
+    name: &str,
+    described: &str,
+    expected: &Type,
+    at: Location,
+) -> hgl_diagnostics::Diagnostic {
+    error(
+        Category::Type,
+        codes::TYPE_MISMATCH,
+        at,
+        format!(
+            "this leaves `{name}` to its default, {described}, and `{name}` is `{expected}` here"
+        ),
+        "GEN-13",
+    )
 }
 
 /// True where `value` is a lambda kept as its reading made it

@@ -153,7 +153,7 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `get(prices, "b", 0)` | The entry or `0`; without the `0`, a `result` | [IDX-4][idx] |
 | `prices["b"]` | The entry; in value code, a missing one raises `value.missing_key` | [IDX-4][idx] |
 | `when all_valid(prices) { let r: result<i64, error> = prices["b"]`<br>`let r: result<i64, error>? = prices["b"]` | In a hook, a missing entry gives an `err` in either result slot. A nullable payload gets `null`. A plain payload read fails with `value.unset_read`. | [ERR-14][err] |
-| `book: dict<Side, i64>`, `book[Side.buy]` | The entry of an enum. A struct, a tuple or a list may be a key too; a `subscribe` takes a struct as an `atomic` | [TYPE-1][types], [SVC-42][svc] |
+| `book: dict<Side, i64>`, `book[Side.buy]` | The entry of an enum. A struct, a tuple, a list or a set may be a key too, as in `rates[pair]` for a `dict<set<str>, i64>`; a `subscribe` takes a struct as an `atomic` | [TYPE-1][types], [SVC-42][svc] |
 | `let held: set<Asset> = {asset,}` | An abstract key checks the concrete struct. If that struct holds an `f64`, the operation fails with `key.unstable`. A known unstable descendant also triggers a warning at the written key type | [TYPE-1][types] |
 | `held: set<Bond with key {type, .id}>` | A key can go by the actual struct and its identifier alone. Of two bonds of one key the set holds the first. A loop binds the whole bond. hgl-rust does not write it | [TYPE-25][types] |
 
@@ -233,8 +233,9 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `width([for i in 0..<3: i])` | For a parameter `list<i64, N>`, the three passes give `N` its value. A runtime bound cannot supply `N` | [EXPR-17][expr], [GEN-5d][gen] |
 | `[for i in 0..<n: offset + i]` | In a graph, `n` a `const` parameter or a local: a `list<T>` with no size.<br>With a compile-time constant for `n`, a `list<T, N>` | [EXPR-16][expr], [EXPR-17][expr] |
 | `[for i in 0..<2: legs[i]]`<br>`for i in 0..<2 { if i == 0 { total = total + legs[i] } }`<br>`for i in 0..<5000 { if i < 2 { subtotal = subtotal + xs[i] } }` | In a graph, over a range of constant bounds, `i` is a constant in each unrolled pass. It indexes a tuple, and an `if` on it checks only the selected branch.<br>When a `for` statement needs more than 4096 passes, the compiler reads `i` as an ordinary `i64`. Here the runtime guard keeps the index within `xs: list<f64, 2>`. | [CTRL-16][ctrl], [EXPR-16][expr], [EXPR-7][expr] |
-| `for name, price in prices { debug_print("{}: {}", name, price) }`, `[for price in prices: twice(price)]` | In a graph, over a connection of a `list<T>`, `set<T>`, `dict<K, V>` or tuple: refused, `for.sequence`.<br>Use `map`, for a list or a dictionary | [CTRL-7][ctrl], [CTRL-15][ctrl] |
+| `for name, price in prices { debug_print("{}: {}", name, price) }`, `[for price in prices: twice(price)]` | In a graph, over a connection of a `list<T>`, `set<T>`, `dict<K, V>` or tuple: refused, `for.sequence`.<br>Use `map`, for a list, a set or a dictionary | [CTRL-7][ctrl], [CTRL-15][ctrl] |
 | `map(twice, prices)` | In a graph, of a list or a dictionary: a child for each member, started as it enters and stopped as it leaves | [MAP-1][map], [MAP-7][map] |
+| `map(letters, names)` | Of a `set<str>`, where `letters` takes a `str`: a child for each member, and a dictionary by member. A dictionary or `keys` may stand beside the set | [MAP-2][map], [MAP-5][map] |
 | `quote: atomic<Quote>?`, `map(bid_spread, quotes, reference: reference)` | Each child gets one quote and the whole reference connection. The atomic input's `?` allows omission. An ordinary `i64?` can publish `null` | [MAP-2][map], [TYPE-14][types], [UNIT-8][unit] |
 | `map(note, prices)` | Of a function that gives no result, over a list or a dictionary: a statement, with a child for each member too | [MAP-10][map] |
 

@@ -272,14 +272,20 @@ impl Emitter<'_> {
             self.in_context(&mut context, |emitter| {
                 written = emitter.publish_result(result, "value_", at, &INDENT.repeat(4));
             });
-            let caller =
-                if self.position.is_some() && forms.as_ref().is_some_and(|f| f.success.is_some()) {
-                    ", &caller_"
-                } else {
-                    ""
-                };
+            // C++ warns of a capture that the lambda does not read.
+            let selects = forms.as_ref().is_some_and(|f| f.success.is_some());
+            let mode = if selects {
+                format!(", &{RESULT_FORM}")
+            } else {
+                String::new()
+            };
+            let caller = if selects && self.position.is_some() {
+                ", &caller_"
+            } else {
+                ""
+            };
             format!(
-                "[&{OUT}, &{RESULT_OUT}, &{RESULT_FORM}{caller}]({payload} value_) {{\n{written}{INDENT}{INDENT}{INDENT}}}"
+                "[&{OUT}, &{RESULT_OUT}{mode}{caller}]({payload} value_) {{\n{written}{INDENT}{INDENT}{INDENT}}}"
             )
         } else if mixed {
             format!(

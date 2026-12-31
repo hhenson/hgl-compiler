@@ -284,6 +284,35 @@ test the_last_of_three_inputs_starts_the_child {
         z: [{other: 1}, _, delta<dict<Option with key {.id}, i64>>(updated: {last: 1})]) == [16.0, _, 18.0]
 }
 
+# MAP-2, MAP-5: a split set gives its members' key as a split dictionary does.
+fn pick_set(flag: bool, ref a: set<Option with key {.id}>, ref b: set<Option with key {.id}>) -> ref set<Option with key {.id}> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+fn both_strikes(key: Option, what: Option) -> f64 {
+    when modified(key) && all_valid(key) && all_valid(what) { return key.strike + what.strike }
+}
+fn of_set(held: set<Option with key {.id}>) -> dict<Option with key {.id}, f64> => map(both_strikes, held)
+fn struck_member(key: Option, what: Option, y: i64) -> f64 {
+    when modified(key) && all_valid(key) { return key.strike }
+}
+fn set_values(flag: bool, a: set<Option with key {.id}>, b: set<Option with key {.id}>,
+        y: dict<Option with key {.id}, i64>) -> dict<Option with key {.id}, f64> =>
+    map(struck_member, pick_set(flag, a, b), y)
+
+test a_split_set_gives_the_key_of_its_members {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    let late = Option(id: "a", strike: 4.0)
+    let other = Option(id: "z", strike: 16.0)
+    assert eval of_set(held: [{low,}]) == [{low: 2.0}]
+    assert eval set_values(flag: [false, true], a: [{low, other}], b: [{high, other}],
+        y: [{other: 1}, _, delta<dict<Option with key {.id}, i64>>(updated: {late: 1})]) ==
+        [{other: 16.0}, _, delta<dict<Option with key {.id}, f64>>(updated: {low: 2.0})]
+}
+
 # TIME-3: `valid(key)` asks for no other input, as one of the others has no entry.
 fn struck_either(key: Option, x: i64?, y: i64?) -> f64 {
     when modified(key) && valid(key) && all_valid(key) { return key.strike }
@@ -408,4 +437,4 @@ test entries_published_by_parts_keep_the_same_keys {
     assert eval relisted_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
 }
 
-# eval-run: compiler, 16 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)
+# eval-run: compiler, 17 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)

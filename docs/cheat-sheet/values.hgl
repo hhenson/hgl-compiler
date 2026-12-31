@@ -516,6 +516,7 @@ struct Level {
 }
 
 fn bought(book: dict<Side, i64>) -> i64 => book[Side.buy]
+fn rate_of(rates: dict<set<str>, i64>, pair: set<str>) -> i64 => rates[pair]
 const fn at_ten(book: dict<Level, i64>) -> i64 => book[Level(side: Side.buy, price: 10)]
 fn resting(book: dict<Level, i64>) -> i64 {
     when { return at_ten(book) }
@@ -532,6 +533,7 @@ const fn asset_count(asset: Asset) -> i64 {
 
 test keys_with_parts {
     assert eval bought(book: [{Side.buy: 1, Side.sell: 2}]) == [1]
+    assert eval rate_of(rates: [{{"EUR", "USD"}: 2}], pair: [{"USD", "EUR"}]) == [2]
     assert eval resting(book: [{Level(side: Side.buy, price: 10): 7}]) == [7]
     assert asset_count(ListedAsset(symbol: "GBP")) == 1
     assert raises("key.unstable") {

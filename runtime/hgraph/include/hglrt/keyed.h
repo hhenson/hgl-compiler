@@ -1428,6 +1428,183 @@ hgraph::Port<V> keyed_map_child_result(hgraph::Wiring& wiring, hgraph::Port<V> s
     }
 }
 
+namespace keyed_detail {
+/// A set of its own that holds the members of `keys` and publishes a change of
+/// membership alone, also where `keys` comes to be another set. `enters` gives
+/// the value held for a key that comes. One that stays keeps its value.
+struct FollowMembers {
+    template <class Enters>
+    static void run(const hgraph::TSSInputView& now_held, const hgraph::TSSOutputView& held, Enters enters) {
+        if (!now_held.valid()) {
+            if (held.valid()) {
+                static_cast<void>(held.base().begin_mutation(held.evaluation_time()).invalidate());
+            }
+            return;
+        }
+        const bool first = !held.valid();
+        auto mutation = held.begin_mutation(held.evaluation_time());
+        if (first || now_held.base().delta_is_sampled_rebind()) {
+            std::vector<hgraph::Value> gone;
+            for (const auto& key : held.values()) {
+                if (!now_held.contains(key)) {
+                    gone.emplace_back(key);
+                }
+            }
+            for (const auto& key : gone) {
+                static_cast<void>(mutation.remove(key.view()));
+            }
+            for (const auto& key : now_held.values()) {
+                if (!mutation.contains(key)) {
+                    enters(mutation, key);
+                }
+            }
+            if (first) {
+                mutation.touch();
+            }
+            return;
+        }
+        // Between switches the set's own changes, which name a key without a
+        // value too (MAP-10).
+        for (const auto& key : now_held.removed()) {
+            if (!now_held.contains(key) && mutation.contains(key)) {
+                static_cast<void>(mutation.remove(key));
+            }
+        }
+        for (const auto& key : now_held.added()) {
+            if (now_held.contains(key) && !mutation.contains(key)) {
+                enters(mutation, key);
+            }
+        }
+    }
+};
+
+/// The node of `first_split_members`.
+template <class Members>
+struct SplitMemberValues;
+
+template <class K>
+struct SplitMemberValues<hgraph::TSS<K>> {
+    static constexpr auto name = "hgl.map_split_member_values";
+
+    static void eval(hgraph::In<"keys", hgraph::TSS<K>, hgraph::InputValidity::Unchecked> keys,
+                     hgraph::In<"split", hgraph::TSS<K>, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked> split,
+                     hgraph::Out<hgraph::TSS<K>> out) {
+        const hgraph::TSSInputView& members = split;
+        // Read once, in a cycle in which a key enters.
+        std::optional<set<K>> held;
+        FollowMembers::run(keys, out.base().as_set(), [&](auto& mutation, const auto& key) {
+            if (!held.has_value()) {
+                held.emplace();
+                if (members.valid()) {
+                    for (const auto& raw : members.values()) {
+                        held->insert(key_of<K>(raw));
+                    }
+                }
+            }
+            const auto found = held->find(key_of<K>(key));
+            if (found == held->end()) {
+                static_cast<void>(mutation.add(key));
+            } else {
+                const hgraph::Value first{*found};
+                static_cast<void>(mutation.add(first.view()));
+            }
+        });
+    }
+};
+
+/// MAP-2: the dictionary that a split set reads as, which has each member as the
+/// entry of its own key. An entry ticks as its member enters, and not where a
+/// member stays as the set comes to be another one (MAP-7). The dictionary is
+/// not valid, and holds no key, while the set is not valid.
+template <class Dictionary>
+struct MapMembers;
+
+template <class K, class V>
+struct MapMembers<hgraph::TSD<K, V>> {
+    static constexpr auto name = "hgl.map_members";
+
+    static void eval(hgraph::In<"members", hgraph::TSS<K>, hgraph::InputValidity::Unchecked> members,
+                     hgraph::Out<hgraph::TSD<K, V>> out) {
+        const hgraph::TSSInputView& given = members;
+        if (!given.valid()) {
+            if (out.valid()) {
+                fn_invalidate(out);
+            } else {
+                drop_left_keys(out.base());
+            }
+            return;
+        }
+        const auto where = std::source_location::current();
+        const auto enter = [&](const K& member) {
+            if (!out.contains(member)) {
+                // TYPE-25.7: a child reads the plain value of a member.
+                publisher<V>::whole(added_entry(out, member), plain(member), where);
+            }
+        };
+        const auto leave = [&](const K& member) {
+            detail::withdraw_leaving_key(out.base(), hgraph::Value{member}.view());
+            static_cast<void>(out.erase(member));
+        };
+        const bool first = !out.valid();
+        remember_validity(out);
+        if (first || given.base().delta_is_sampled_rebind()) {
+            // Another set than the last one: compare the members by key.
+            std::vector<K> gone;
+            for (const auto& [raw, child] : out.items()) {
+                static_cast<void>(child);
+                if (K key = key_of<K>(raw); !given.contains(hgraph::Value{key}.view())) {
+                    gone.push_back(std::move(key));
+                }
+            }
+            for (const auto& key : gone) {
+                leave(key);
+            }
+            bool empty = true;
+            for (const auto& raw : given.values()) {
+                empty = false;
+                enter(key_of<K>(raw));
+            }
+            if (first && empty) {
+                touch_dictionary(out);
+            }
+            return;
+        }
+        for (const auto& raw : given.removed()) {
+            if (const K key = key_of<K>(raw); !given.contains(raw) && out.contains(key)) {
+                leave(key);
+            }
+        }
+        for (const auto& raw : given.added()) {
+            if (given.contains(raw)) {
+                enter(key_of<K>(raw));
+            }
+        }
+    }
+};
+} // namespace keyed_detail
+
+/// MAP-2, MAP-5: `members`, a set that a map splits, as the dictionary of the
+/// form `Dictionary` that its children read their members of. It is a node's own
+/// output, so its keys and entries are as stable as `map_split` makes them.
+template <class Dictionary>
+hgraph::WiringPortRef map_members(hgraph::Wiring& wiring, const hgraph::WiringPortRef& members) {
+    using K = typename keyed_form<Dictionary>::type::key_type;
+    return hgraph::wire<keyed_detail::MapMembers<Dictionary>>(wiring,
+                                                              hgraph::Port<hgraph::TSS<K>>{wiring, members})
+        .erased();
+}
+
+/// MAP-5, TYPE-25: `first_split_keys` of a split set of the form `Members`, as
+/// the program gives it: a set holds the value that brought each of its members.
+template <class Members>
+hgraph::WiringPortRef first_split_members(hgraph::Wiring& wiring, const hgraph::WiringPortRef& keys,
+                                          const hgraph::WiringPortRef& members) {
+    return hgraph::wire<keyed_detail::SplitMemberValues<Members>>(
+               wiring, hgraph::Port<Members>{wiring, keys}, hgraph::Port<Members>{wiring, members})
+        .erased();
+}
+
 /// MAP-10, SET-1: expose the keys of a map's live children and the ticks of
 /// what they publish.
 template <class K, class V>

@@ -1,11 +1,11 @@
 // Core's SET-1 dictionary key projection and MAP-5 lifecycle key joins.
 
 #include <hglrt/key_sets.h>
+#include <hglrt/keyed.h>
 
 #include <hgraph/types/subgraph_wiring.h>
 #include <hgraph/types/time_series/ts_delta.h>
 
-#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -31,54 +31,7 @@ bool owned_dictionary(const hgraph::WiringPortRef& dictionary) {
 namespace hglrt {
 namespace {
 
-// A set of its own that holds the members of `keys` and publishes a change of
-// membership alone, also where `keys` comes to be another set. `enters` gives
-// the value held for a key that comes. One that stays keeps its value.
-struct FollowMembers {
-    template <class Enters>
-    static void run(const hgraph::TSSInputView& now_held, const hgraph::TSSOutputView& held, Enters enters) {
-        if (!now_held.valid()) {
-            if (held.valid()) {
-                static_cast<void>(held.base().begin_mutation(held.evaluation_time()).invalidate());
-            }
-            return;
-        }
-        const bool first = !held.valid();
-        auto mutation = held.begin_mutation(held.evaluation_time());
-        if (first || now_held.base().delta_is_sampled_rebind()) {
-            std::vector<hgraph::Value> gone;
-            for (const auto& key : held.values()) {
-                if (!now_held.contains(key)) {
-                    gone.emplace_back(key);
-                }
-            }
-            for (const auto& key : gone) {
-                static_cast<void>(mutation.remove(key.view()));
-            }
-            for (const auto& key : now_held.values()) {
-                if (!mutation.contains(key)) {
-                    enters(mutation, key);
-                }
-            }
-            if (first) {
-                mutation.touch();
-            }
-            return;
-        }
-        // Between switches the set's own changes, which name a key without a
-        // value too (MAP-10).
-        for (const auto& key : now_held.removed()) {
-            if (!now_held.contains(key) && mutation.contains(key)) {
-                static_cast<void>(mutation.remove(key));
-            }
-        }
-        for (const auto& key : now_held.added()) {
-            if (now_held.contains(key) && !mutation.contains(key)) {
-                enters(mutation, key);
-            }
-        }
-    }
-};
+using keyed_detail::FollowMembers;
 
 template <hgraph::fixed_string Name>
 struct MembershipAlone {
@@ -395,13 +348,10 @@ hgraph::WiringPortRef joined_map_keys(
 hgraph::WiringPortRef first_split_keys(
     hgraph::Wiring& wiring,
     const hgraph::WiringPortRef& keys,
-    std::initializer_list<hgraph::WiringPortRef> dictionaries
+    const hgraph::WiringPortRef& dictionary
 ) {
-    hgraph::Port<void> chosen{wiring, keys};
-    for (auto dictionary = std::rbegin(dictionaries); dictionary != std::rend(dictionaries); ++dictionary) {
-        chosen = hgraph::wire<SplitKeyValues>(wiring, chosen, hgraph::Port<void>{wiring, *dictionary});
-    }
-    return chosen.erased();
+    return hgraph::wire<SplitKeyValues>(wiring, hgraph::Port<void>{wiring, keys},
+                                        hgraph::Port<void>{wiring, dictionary}).erased();
 }
 
 } // namespace hglrt
