@@ -572,9 +572,17 @@ impl Program {
                 arguments.parameter_sites.replace(reread.parameter_sites);
                 self.place_body(&mut body, &arguments, &functions);
             }
+            // ERR-9: a body already read for this instance repeats what that
+            // reading reported, whatever the selected result is.
+            let mut changed = Diagnostics::new();
+            for report in reports.as_slice() {
+                if !body_diagnostics.as_slice().contains(report) {
+                    changed.emit(report.clone());
+                }
+            }
             result_uses = Some(ResultUseChecks {
                 changed_results,
-                reports,
+                reports: changed,
             });
         }
         // CTRL-6: populate switch case values resolved by placement before
@@ -1669,6 +1677,12 @@ fn place_callee(
             instance.project(ty)
         }
     };
+    // TST-1, UNIT-14: the instance supplies the comparison candidates.
+    let constants = std::cell::LazyCell::new(|| {
+        let constants = crate::constant::Constants::default();
+        constants.see(instance.test_candidates);
+        constants
+    });
     let place = |argument: &Argument| match argument {
         Argument::Type(ty) => Argument::Type(instance.place_argument(ty, place_type)),
         Argument::Constant(c) if matches!(c.value, ConstantValue::Parameter { .. }) => {
@@ -1676,9 +1690,12 @@ fn place_callee(
         }
         Argument::Constant(c) => Argument::Constant(Constant {
             text: c.text.clone(),
-            value: instance
-                .program
-                .specialize_constant(&c.value, instance.types),
+            value: instance.program.specialize_constant(
+                Some(crate::values::part_equalities::core_equality),
+                &constants,
+                &c.value,
+                instance.types,
+            ),
         }),
         Argument::NoResult => Argument::NoResult,
     };

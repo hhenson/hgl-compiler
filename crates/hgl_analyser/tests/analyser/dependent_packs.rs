@@ -822,7 +822,7 @@ fn a_pack_entry_given_to_another_pack_waits_for_the_instance() {
     let declared = r#"const fn named<...Bs>(b: ...{Bs}) -> i64 => b["n"]
 const fn first<...Bs>(b: ...Bs) -> i64 => b[0]
 const fn whole<...As>(args: ...{As}) -> i64 => named(n: args["n"])
-const fn less<...As>(args: ...{As}) -> i64 => named(n: args["n"] - 1)
+const fn less<...As>(args: ...{As}) -> i64 requires each A in types(As) { A == i64 } => named(n: args["n"] - 1)
 const fn placed<...As>(args: ...{As}) -> i64 => first(args["n"])
 const fn bound<...As>(args: ...{As}) -> i64 {
     let x = args["n"]
@@ -1054,4 +1054,22 @@ const fn ordinary<...Ts, ...Ks>(xs: ...Ts, args: ...{Ks}) -> i64 => 1
         "{}",
         checked.report
     );
+}
+
+/// GEN-7c, FN-19: a pending callback pack cannot repair the written prefix.
+#[test]
+fn a_dependent_spread_checks_the_written_arguments() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn apply<...Ps, ...As>(n: i64, f: const fn(...{Ps}) -> i64, args: ...{As for f}) -> i64 => f(...args)
+const fn bad0<...Us, ...Vs>(f: const fn(...{Us}) -> i64, args: ...{Vs for f}) -> i64 => apply<i64, str>(1, f, ...args) #! type/generic.argument_count GEN-8
+const fn bad1<...Us, ...Vs>(f: const fn(...{Us}) -> i64, args: ...{Vs for f}) -> i64 => apply{junk: 1}(1, f, ...args) #! name/argument.unknown EXPR-2
+const fn bad2<...Us, ...Vs>(f: const fn(...{Us}) -> i64, args: ...{Vs for f}) -> i64 => apply("wrong", f, ...args) #! type/type.mismatch EXPR-5
+const fn bad3<...Us, ...Vs>(f: const fn(...{Us}) -> i64, args: ...{Vs for f}) -> i64 => apply(1, f, ...args)
+const fn leaf(x: i64) -> i64 => x
+const fn relay<...Us>(args: ...{Us}) -> i64 => apply(1, leaf, ...args)
+const fn use_leaf() -> i64 => relay(x: 1)
+"#,
+    )]);
 }

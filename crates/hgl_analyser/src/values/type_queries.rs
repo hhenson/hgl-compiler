@@ -35,6 +35,13 @@ use crate::{Declaration, Detail, Program, Scalar, Signature, Type};
 pub(super) type CapturedLocalType =
     for<'read, 'env> fn(&'read Typer<'env>, LocalId) -> Cow<'read, Type>;
 
+/// True where `node` holds a `type(...)` query (TYPE-18).
+pub(super) fn holds_type_query(node: &SourceUse) -> bool {
+    let mut queries = Vec::new();
+    outermost_type_queries(node, &mut queries);
+    !queries.is_empty()
+}
+
 /// Collects every outermost `type(...)` query inside `node` (queries nested
 /// inside another `type(...)` are typed as part of the outer operand).
 pub(crate) fn outermost_type_queries(node: &SourceUse, found: &mut Vec<SourceUse>) {
@@ -1428,11 +1435,11 @@ impl<'a> Typer<'a> {
                 let Some(id) = declared else {
                     continue;
                 };
-                // TYPE-18, ERR-12: replay starts outside the enclosing
-                // guard. Only unrefined parameters can use the signature.
+                // TYPE-18, ERR-12, FN-12: replay starts outside the guard
+                // and hook. A payload read also needs its captured type.
                 #[cfg(test)]
                 PARAMETER_PROBES.set(PARAMETER_PROBES.get() + 1);
-                if !present && parameters.contains(at) {
+                if !present && !self.reads_payload(id) && parameters.contains(at) {
                     continue;
                 }
                 if self.flow.provisional_locals().contains_key(&id) {

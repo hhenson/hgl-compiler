@@ -32,6 +32,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   [TIME-3][temporal], [TIME-5][temporal], [TIME-6][temporal]), and
   requiring the `add_` its body uses ([GEN-16][generics]), and leaving
   the `lt_` that `larger` requires to each call ([GEN-7][generics]).
+- `advance(count)` increments a mutable integer. For a connection, only
+  the plain candidate can lift, so each tick gives zero ([GEN-5b][generics],
+  [FN-15][functions]).
 - A generic struct whose `const` argument is a `str`, `Amount<"GBP">`,
   that the compiler tells apart from `Amount<"EUR">`
   ([TYPE-3][types], [GEN-8][generics], [GEN-13][generics],
@@ -47,7 +50,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - A type pack in an audit row, `tuple<str, ...Ts>`, and a struct that holds
   it, `AuditRow<...Ts>` ([GEN-10][generics], [TYPE-3][types]), read
   through a call that hands its pack on, `audit_names<...Ts>`, sliced to its
-  trailing cells, `row[1:]` ([EXPR-35][expressions]), and published
+  trailing cells, `row[1:]` ([EXPR-35][expressions]), whose first cell is
+  given to an operator that an `each` over the pack's types states
+  ([GEN-7b][generics]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
 - An operator given as a function with the types of its pack written,
@@ -214,13 +219,17 @@ test summary_runs_for_numbers {
 
 For `Money`, `summary<Money>` supplies the generic argument explicitly
 ([GEN-8][generics]), and the same node runs with `Money`'s `add_` and
-`lt_` candidates:
+`lt_` candidates. In `is_one_pound`, the comparison takes the field names
+from the `Money` held by the atomic input ([FN-12][functions], [TYPE-5][types]).
 
 ```hgl
+fn is_one_pound(value: atomic<Money>) -> bool => value == ({currency: "GBP", minor: 100})
+
 test summary_runs_for_money {
     let a = Money(currency: "GBP", minor: 150)
     let b = Money(currency: "GBP", minor: 100)
     let c = Money(currency: "GBP", minor: 250)
+    assert eval is_one_pound(value: [a, b, c]) == [false, true, false]
     assert eval summary<Money>(value: [a, b, c]) == [
         Summary(count: 1, total: Money(currency: "GBP", minor: 150), largest: a),
         Summary(count: 2, total: Money(currency: "GBP", minor: 250), largest: a),
@@ -419,6 +428,7 @@ test an_audit_row_is_held_in_a_struct {
     assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
     assert audit_row_names(row) == "minor;"
     assert audit_cells(row.cells) == ("GBP", 250)
+    assert first_cell_filled(row.cells)
     assert eval amount_cells(row: [null, row.cells]) == [_, ("GBP", 250)]
 }
 ```
@@ -434,11 +444,53 @@ const fn audit_header_width() -> i64 => 1
 export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[audit_header_width():]
 ```
 
+`first_cell_filled` gives the first of those cells to the operator
+`cell_filled`. The bound `{1:*}` makes sure that there is one, and the
+`each` states that the operator takes every type of the pack, so the
+call is accepted where the function is declared ([GEN-7b][generics],
+[GEN-10][generics]).
+
+```hgl
+/** Whether one cell of an audit row holds a value. */
+operator cell_filled<T>(cell: T) -> bool
+impl const fn cell_filled(cell: str) -> bool => cell != ""
+impl const fn cell_filled(cell: i64) -> bool => cell != 0
+
+/** Whether the first cell after the changed field names holds a value. */
+export const fn first_cell_filled<...Ts{1:*}>(row: tuple<str, ...Ts>) -> bool
+    requires each T in types(Ts) { cell_filled(T) -> bool }
+{
+    let cells = audit_cells(row)
+    return cell_filled(cells[0])
+}
+```
+
 `amount_cells` forwards the currency and amount as connections. A null
 row leaves both cells invalid ([TIME-9][temporal], [GEN-21h][generics]).
 
 ```hgl
 export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
+```
+
+`cells_for` checks the columns against a decoder without calling it.
+The equality in `money_cells` proves that the decoder takes the two cell
+types in order. A bound of two alone gives only the count
+([GEN-7a][generics], [GEN-10][generics]).
+
+```hgl
+# GEN-7a, GEN-10, FN-17. Check the column types before storing a row.
+const fn cells_for<R, ...Ts>(cells: tuple<...Ts>, decode: const fn(...{Ts}) -> R) -> tuple<...Ts> =>
+    cells
+
+const fn decode_money(currency: str, minor: i64) -> Money =>
+    Money(currency: currency, minor: minor)
+
+const fn money_cells<...Us>(cells: tuple<...Us>) -> tuple<...Us>
+    requires tuple<...Us> == tuple<str, i64> => cells_for(cells, decode_money)
+
+test the_decoder_takes_the_stored_columns {
+    assert money_cells(("GBP", 250)) == ("GBP", 250)
+}
 ```
 
 `row_passes` applies a check to those cells. The check is the operator
@@ -503,6 +555,26 @@ test changed_fields_compares_each_field_by_name {
 
 This part is in `priced_trades.hgl`.
 
+A feed can quote a bid without reporting sizes. The outer `?` lets the
+feed omit the field. The inner `?` lets it publish `null` when sizes are
+unknown. That publication makes the field valid ([TYPE-5][types]).
+
+```hgl
+struct Depth<T> {
+    bid: T
+    sizes: atomic<list<i64>?>?
+}
+fn reported(depth: Depth<f64>) -> bool { when modified(depth) { return valid(depth.sizes) } }
+fn price_only(bid: f64) -> bool => reported(Depth<f64>(bid: bid))
+fn with_sizes(bid: f64, sizes: atomic<list<i64>?>) -> bool =>
+    reported(Depth<f64>(bid: bid, sizes: sizes))
+
+test a_feed_can_report_unknown_sizes {
+    assert eval price_only([1.0]) == [false]
+    assert eval with_sizes(bid: [1.0, 2.0, 3.0], sizes: [_, null, [10]]) == [false, true, true]
+}
+```
+
 A `Quote` declares its own `==`: two quotes match on their price,
 whichever venue sent them. A tuple, a list, a dictionary or a nullable
 that holds quotes compares each one by that candidate, not field by
@@ -527,6 +599,24 @@ test quotes_compare_by_their_own_equality_inside_values {
     let held: Quote? = first
     assert held == second
     assert no_quote() == null
+}
+```
+
+Two firm offers in tuples also match across venues. The tuples compare
+their `Offer` positions, and the held `FirmOffer` values compare their
+optional quotes by `Quote`'s own equality ([OPS-2][core-scalar], [OPS-14][core-scalar]).
+
+```hgl
+abstract struct Offer { quote: Quote? }
+struct FirmOffer : Offer {}
+
+const fn matching_offers(a: Offer, b: Offer) -> bool => (a, 1) == (b, 1)
+
+test offers_match_across_venues {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = FirmOffer(quote: Quote(venue: "north", price: price))
+    let second = FirmOffer(quote: Quote(venue: "south", price: price))
+    assert matching_offers(first, second)
 }
 ```
 

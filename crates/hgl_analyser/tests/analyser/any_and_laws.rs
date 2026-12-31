@@ -2816,6 +2816,34 @@ fn quantified_keys_of_a_forwarded_tuple_pack_use_its_admitted_lengths() {
 }
 
 #[test]
+fn a_computed_pack_position_uses_the_callees_value_argument() {
+    // GEN-3, GEN-7c, GEN-10a, GEN-17b: the default selects position 1.
+    // The caller's own M must not change which position is required.
+    let source = |pack: &str, condition: &str, stated: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts, const M: i64 = 0>(rest: tuple<...Ts>) -> i64\n\
+                 requires {condition} => 1\n\
+             const fn relay<{pack}>(rest: tuple<...Us>) -> i64 {stated} => need(rest)\n"
+        )
+    };
+    for condition in [
+        "any k in arg_keys(Ts) { k == M + 1 }",
+        "!(each k in arg_keys(Ts) { M + 1 != k })",
+    ] {
+        each_is(&[
+            (source("...Us{2}", condition, ""), true),
+            (source("...Us{1}", condition, ""), false),
+            (source("...Us{2}, const M: i64 = 1", condition, ""), true),
+            (
+                source("...Us", condition, "requires 1 in arg_keys(Us)"),
+                true,
+            ),
+        ]);
+    }
+}
+
+#[test]
 fn nested_key_quantifiers_cannot_use_a_forwarded_marker_as_a_witness() {
     // GEN-7c, GEN-10a, GEN-17c: the outer key is symbolic until its pack
     // supplies an entry. An empty outer pack has no passes at all.
@@ -3044,8 +3072,27 @@ fn stated_keys_pass_on_only_with_the_function_that_names_them() {
     let two = "f: const fn(...{Us}) -> i64, h: const fn(...{Us}) -> i64";
     let (has, not) = ("\"a\" in arg_keys(Ts)", "!(\"a\" in arg_keys(Ts))");
     let (states, denies) = ("\"a\" in arg_keys(Us)", "!(\"a\" in arg_keys(Us))");
+    // GEN-17a, EXPR-7: rebuilding the entire tuple keeps the keys
+    // only when the caller passes its naming callback.
+    let rebuilt = |given: &str| {
+        program(has, two, states, given)
+            .replace("relay<...Us>", "relay<...Us{1}>")
+            .replace("need(rest,", "need((rest[0],),")
+    };
     each_is(&[
         (program(has, f, states, "f"), true),
+        (rebuilt("f"), true),
+        (rebuilt("h"), false),
+        // GEN-17a: stating the types does not replace the callback's keys.
+        (
+            program(
+                has,
+                f,
+                &format!("{states} && tuple<...Us> == tuple<i64>"),
+                "f",
+            ),
+            true,
+        ),
         (program(not, f, denies, "f"), true),
         (program(has, two, states, "f"), true),
         (program(has, two, states, "h"), false),
@@ -3126,8 +3173,8 @@ fn a_pack_with_no_entry_has_no_key() {
              const fn relay<...Us>(rest: tuple<...Us>, f: const fn(...{{Us}}{bounds}) -> i64) -> i64 {stated} => need(rest, f)\n"
         )
     };
-    // GEN-7a.1 (#1776): a function type that settles every type, as `{0}`
-    // does, is refused after `rest`, so another parameter says it here.
+    // GEN-7a.1, GEN-10 (#3011): a sibling callback can also establish
+    // that the pack has no entries.
     let empty = |asked: &str| {
         program("", "", asked).replace(
             "(...{Us}) -> i64) -> i64  =>",
@@ -3137,6 +3184,7 @@ fn a_pack_with_no_entry_has_no_key() {
     let not = "!(\"a\" in arg_keys(Ts))";
     let b = "requires \"b\" in arg_keys(Us)";
     each_is(&[
+        (program("{0}", "", not), true),
         (empty(not), true),
         (empty("!(0 in arg_keys(Ts))"), true),
         (empty("\"a\" in arg_keys(Ts)"), false),

@@ -5,7 +5,7 @@
 
 use crate::body::terms::Predicate;
 use crate::constant::ConstantTypes;
-pub(in crate::values) use crate::constant_terms::{take_defaults, try_take_defaults};
+pub(in crate::values) use crate::constant_terms::take_defaults;
 use crate::declared::substitute_within;
 use crate::hir;
 use crate::program::Declaration;
@@ -105,8 +105,7 @@ impl Typer<'_> {
                     return None;
                 }
                 let default = defaults.get(index)?.as_ref()?;
-                let argument =
-                    defaulted_argument(self.env.program, default.clone(), index, &own, found);
+                let argument = defaulted_argument(self, default.clone(), index, &own, found);
                 defaulted[index] = argument.is_some();
                 argument
             },
@@ -211,6 +210,7 @@ impl Typer<'_> {
         packs: &[hir::TypePackArgument],
         held: &[Location],
         state: &mut [Option<Argument>],
+        bound: &mut dyn FnMut(usize, SourceUse),
     ) {
         loop {
             let before = state.iter().filter(|argument| argument.is_some()).count();
@@ -222,7 +222,7 @@ impl Typer<'_> {
                 held,
                 state,
             );
-            self.generic_value_equalities(declaration, generics, held, state);
+            self.generic_value_equalities(declaration, generics, held, state, bound);
             if state.iter().filter(|argument| argument.is_some()).count() == before {
                 break;
             }
@@ -238,7 +238,14 @@ impl Typer<'_> {
         (packs, held): (&[hir::TypePackArgument], &[Location]),
         found: &mut [Option<Argument>],
     ) {
-        self.offered_requirement_bindings(declaration, generics, (packs, held), packs, found);
+        self.offered_requirement_bindings(
+            declaration,
+            generics,
+            (packs, held),
+            packs,
+            found,
+            &mut |_, _| {},
+        );
     }
 
     /// MAP-2, GEN-17: a contextual literal can supply a witness, but its
@@ -263,29 +270,38 @@ impl Typer<'_> {
                 *ty = Type::Unknown;
             }
         }
-        self.offered_requirement_bindings(declaration, generics, (packs, &[]), &known, found);
+        self.offered_requirement_bindings(
+            declaration,
+            generics,
+            (packs, &[]),
+            &known,
+            found,
+            &mut |_, _| {},
+        );
     }
 
     /// GEN-3c.3: settle a call or a private diagnostic trial. Return
     /// true only when a complete set of offers was refuted. A contextual
     /// literal can offer its provisional type, but only fitted entries
     /// in `known` can disprove a trial.
-    pub(super) fn offered_requirement_bindings(
+    /// Report only actual plain equality bindings, never private trials.
+    pub(in crate::values) fn offered_requirement_bindings(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
         (packs, held): (&[hir::TypePackArgument], &[Location]),
         known: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
+        bound: &mut dyn FnMut(usize, SourceUse),
     ) -> bool {
         let program = self.env.program;
         let Some(condition) = declaration.written_condition(program) else {
             return false;
         };
+        self.close_equalities(declaration, generics, packs, held, found, bound);
         let close = |state: &mut [Option<Argument>]| {
-            self.close_equalities(declaration, generics, packs, held, state);
+            self.close_equalities(declaration, generics, packs, held, state, &mut |_, _| {});
         };
-        close(found);
         if !found
             .iter()
             .enumerate()
@@ -353,7 +369,7 @@ impl Typer<'_> {
                 // A pending view can still bind this slot before a default.
                 if any.iter().any(|term| {
                     self.witness_can_supply_value(term, generics, index)
-                        && !witnesses.membership_rules_out_binding(term, state, index)
+                        && !witnesses.membership_rules_out_binding(term, found, index)
                 }) {
                     return None;
                 }
@@ -362,7 +378,7 @@ impl Typer<'_> {
                     return None;
                 }
                 let read = self.read_default(&default, ty, (&own, found));
-                let argument = defaulted_argument(program, read.constant, index, &own, found)?;
+                let argument = defaulted_argument(self, read.constant, index, &own, found)?;
                 let Argument::Constant(value) = &argument else {
                     return None;
                 };
@@ -417,6 +433,7 @@ impl Typer<'_> {
         generics: &[GenericParameter],
         held: &[Location],
         found: &mut [Option<Argument>],
+        bound: &mut dyn FnMut(usize, SourceUse),
     ) {
         let Some(condition) = declaration.written_condition(self.env.program) else {
             return;
@@ -425,7 +442,7 @@ impl Typer<'_> {
         quantifiers::positive(&condition, &mut terms);
         for term in &terms {
             if term.relation()
-                && let Some((slot, Some(value))) =
+                && let Some((slot, Some(value), source)) =
                     self.value_equality(declaration, generics, term, found, &[])
                 && found[slot].is_none()
                 && !held.contains(&generics[slot].at)
@@ -445,13 +462,14 @@ impl Typer<'_> {
                 {
                     continue;
                 }
+                bound(slot, source);
                 found[slot] = Some(value);
             }
         }
     }
 
     /// GEN-3c, GEN-10b.1: the slot tested by a value equality and the
-    /// value offered, if its other side can already be evaluated. Include
+    /// value offered (when known), and the source of the offer. Include
     /// filled slots so a completed witness can be ranked by the same test.
     pub(in crate::values) fn value_equality(
         &self,
@@ -460,7 +478,7 @@ impl Typer<'_> {
         relation: &SourceUse,
         found: &[Option<Argument>],
         keys: &[(Location, &Argument)],
-    ) -> Option<(usize, Option<Argument>)> {
+    ) -> Option<(usize, Option<Argument>, SourceUse)> {
         if relation.predicate() != Some(Predicate::Equal) {
             return None;
         }
@@ -502,7 +520,7 @@ impl Typer<'_> {
         let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
         let expected = substitute_within(ty, &map);
         let value = self.value_offer(&constant, &expected, (generics, &resolved), &own, keys);
-        Some((index, value))
+        Some((index, value, constant))
     }
 
     /// GEN-3c, GEN-10b.1: evaluate the opposite side of an equality in

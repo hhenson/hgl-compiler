@@ -249,8 +249,12 @@ impl Parser<'_> {
             KwEnum => Item::Enum,
             KwOperator => Item::Operator,
             // LEX-10, GEN-39a: only before a declaration's name.
-            Ident if self.nth_word(n, "dispatch") && self.named_at(n + 1) => Item::Dispatch,
-            Ident if self.nth_word(n, "mesh") && self.named_at(n + 1) => Item::Mesh,
+            Ident if self.nth_word(n, "dispatch") && self.declaration_name_at(n + 1, !in_test) => {
+                Item::Dispatch
+            }
+            Ident if self.nth_word(n, "mesh") && self.declaration_name_at(n + 1, !in_test) => {
+                Item::Mesh
+            }
             KwInstantiate => Item::Instantiate,
             KwTest if self.nth(n + 1) == LBrace => Item::TestContext,
             KwTest => Item::Test,
@@ -1421,7 +1425,8 @@ impl Parser<'_> {
             let errors = self.errors;
             self.test_declaration(item);
             if self.errors != errors {
-                self.skip_line(false);
+                // TST-13, ERR-9: keep the offending token in the declaration.
+                self.recover_item_tail(true);
             } else if !self.at_line_start() {
                 let expected = if item == Item::Function {
                     "a line break after a test helper"

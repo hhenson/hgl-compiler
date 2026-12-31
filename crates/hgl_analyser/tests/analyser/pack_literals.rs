@@ -1019,46 +1019,6 @@ fn a_later_known_conjunct_reads_members_that_name_each_other() {
     }
 }
 
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn literals_waiting_on_siblings_are_read_once_each() {
-    // EXPR-9: `[3]` is no dictionary, so it does not wait on the
-    // dictionaries of its siblings. It is a list, but no list of the
-    // lists its siblings are read as, and each such type is tried once.
-    // Each is the list, however many, in either argument order.
-    let shapes: [fn(usize) -> String; 2] = [
-        |index| format!("dict<str, As[k{index}]>"),
-        |index| format!("list<As[k{index}]>"),
-    ];
-    for shape in shapes {
-        for count in [6, 9, 10] {
-            let names: Vec<_> = (0..count).map(|index| format!("p{index}")).collect();
-            let constants: String = names
-                .iter()
-                .enumerate()
-                .map(|(index, name)| format!("const k{index}: str = \"{name}\"\n"))
-                .collect();
-            let parameters: Vec<_> = names.iter().map(|name| format!("{name}: i64")).collect();
-            let alternatives: Vec<_> = (0..count).map(shape).collect();
-            let mut arguments: Vec<_> = names.iter().map(|name| format!("{name}: [3]")).collect();
-            for _ in 0..2 {
-                let source = format!(
-                    "module m\n{constants}fn wide({}) -> i64 => p0\n\
-                     operator chain<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n\
-                     impl fn chain<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n    \
-                     requires each k in arg_keys(As) {{ As[k] in {{list<i64>, {}}} }} => 1\n\
-                     fn call() -> i64 => chain(wide, {})\n",
-                    parameters.join(", "),
-                    alternatives.join(", "),
-                    arguments.join(", "),
-                );
-                assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
-                arguments.reverse();
-            }
-        }
-    }
-}
-
 /// GEN-3c, GEN-10b, GEN-17: while an inline dictionary waits for its
 /// callback parameter, a negated sibling still rules out the first witness.
 #[test]

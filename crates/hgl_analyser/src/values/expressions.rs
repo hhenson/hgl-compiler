@@ -62,6 +62,7 @@ impl ExpressionFit {
                 None
             }
             Self::InputPattern
+            | Self::LiftedPattern(_)
             | Self::OperatorInput(_)
             | Self::ListParameter
             | Self::LiftedParameter => fitted_input_pattern(supplied, expected),
@@ -476,7 +477,7 @@ impl<'a> Typer<'a> {
         let endpoint = self.flow.holds_child(local)
             || (self.modes.hook().is_some() || self.node_condition())
                 && self.is_temporal_input(input)
-                && !matches!(declared.omission_removed(), Type::Atomic(_));
+                && !matches!(self.omission_removed(declared), Type::Atomic(_));
         // EXPR-34.8: only the plain struct test composes a branch.
         let connection = self.modes.graph()
             && binding.category != ValueCategory::Value
@@ -1064,11 +1065,7 @@ impl<'a> Typer<'a> {
         } else {
             ExprKind::Local(local)
         };
-        let endpoint = self.is_temporal_input(local) || Some(local) == self.flow.out();
-        // FN-20: a node's condition reads an input as a lifted function's
-        // argument, its payload, as a hook does (FN-12, TYPE-11).
-        let payload = self.modes.hook().is_some() || self.node_condition();
-        let ty = if payload && endpoint {
+        let ty = if self.reads_payload(local) {
             // The base of a child, and an endpoint that is named, keep the
             // types of their parts, which are endpoints themselves.
             if self.modes.naming() == Some(at) || self.continues_chain(node.view(), &ty) {
@@ -1098,6 +1095,13 @@ impl<'a> Typer<'a> {
             },
             _ => read,
         }
+    }
+
+    /// FN-12, FN-20: hooks and node conditions read a temporal input or
+    /// output as its payload. A deferred query must capture that same read.
+    pub(super) fn reads_payload(&self, local: LocalId) -> bool {
+        (self.modes.hook().is_some() || self.node_condition())
+            && (self.is_temporal_input(local) || Some(local) == self.flow.out())
     }
 
     /// EXPR-33, COLL-7: a set with an entry that is a connection, and a dictionary
@@ -1417,7 +1421,15 @@ impl<'a> Typer<'a> {
             self.trace_storage(value.at);
             return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
         }
-        let pattern_type = fit.input_type(&value, expected);
+        // GEN-5c.6: keep the connection for the enclosing lifted call.
+        if fit.lifts() && self.lifted_entry(&value, expected) {
+            return value;
+        }
+        let pattern_type = if fit == ExpressionFit::LiftedParameter {
+            None
+        } else {
+            fit.input_type(&value, expected)
+        };
         self.with_input_fit_report(fit, |typer| {
             typer.fit(value, pattern_type.as_ref().unwrap_or(expected), place)
         })
@@ -1432,7 +1444,7 @@ impl<'a> Typer<'a> {
     ) -> R {
         let from = self.results.diagnostics.len();
         let value = read(self);
-        if let ExpressionFit::OperatorInput(at) = fit
+        if let ExpressionFit::OperatorInput(at) | ExpressionFit::LiftedPattern(Some(at)) = fit
             && self.results.diagnostics.len() != from
         {
             let reports = self.results.diagnostics.as_slice()[from..].to_vec();
@@ -1470,6 +1482,39 @@ impl<'a> Typer<'a> {
                     .is_ok_and(|value| value.key().is_some())
             }))
         .then_some(items.len())
+    }
+
+    /// EXPR-9, EXPR-17, GEN-5c.6: structural entries share one connection
+    /// type before lifting. Two different windows can hold the same list.
+    pub(super) fn wired_element<'e>(
+        &mut self,
+        entries: impl Iterator<Item = &'e Expr> + Clone,
+        expected: &Type,
+        fit: ExpressionFit,
+    ) -> Option<Type> {
+        if !fit.lifts() {
+            return None;
+        }
+        let first = entries
+            .clone()
+            .find(|entry| self.lifted_entry(entry, expected))?;
+        // TYPE-3, EXPR-9: the place supplies the abstract parent even
+        // when only descendants are written. Widen before forming the
+        // collection, since list<Child> does not widen to list<Base>.
+        let common = match &first.ty {
+            Type::Atomic(payload) if self.widens(payload, expected) => {
+                Type::atomic(expected.clone())
+            }
+            ty => ty.clone(),
+        };
+        for entry in entries {
+            if entry.ty != common && whole(&entry.ty) && !self.wires_constant(&common, entry) {
+                self.with_input_fit_report(fit, |typer| {
+                    typer.conforms(&entry.ty, &common, entry.at, "the collection's entry type");
+                });
+            }
+        }
+        Some(common)
     }
 
     /// Read and fit the two columns of a dictionary in written order.
@@ -1570,9 +1615,19 @@ impl<'a> Typer<'a> {
                 let keys: Vec<&Expr> = entries.iter().map(|(key, _)| key).collect();
                 let values: Vec<&Expr> = entries.iter().map(|(_, value)| value).collect();
                 let waits = self.columns_wait([&keys, &values], [key_null, value_null]);
+                // EXPR-33: make_dict_ reads each connection separately.
+                // Its result holds ordinary values. Only a dictionary with
+                // ordinary keys wires the value connections as children.
+                let wired = if fit.lifts() && !keys.iter().any(|key| self.composes(key)) {
+                    self.wired_element(values.iter().copied(), value, fit)
+                } else {
+                    None
+                };
                 Type::Dict {
                     key: Box::new(side(key, &keys, key_null, waits[0])),
-                    value: Box::new(side(value, &values, value_null, waits[1])),
+                    value: Box::new(
+                        wired.unwrap_or_else(|| side(value, &values, value_null, waits[1])),
+                    ),
                 }
             }
             (Some(expected), Some(_)) => expected.clone(),
@@ -1632,6 +1687,19 @@ impl<'a> Typer<'a> {
         // An element that does not fit has been reported: the tuple is
         // of the type expected, and is not reported again.
         let ty = match expected {
+            Some(expected) if fit.lifts() => Type::Tuple(
+                elements
+                    .iter()
+                    .zip(expected)
+                    .map(|(entry, ty)| {
+                        if self.lifted_entry(entry, ty) {
+                            entry.ty.clone()
+                        } else {
+                            ty.clone()
+                        }
+                    })
+                    .collect(),
+            ),
             Some(expected) => Type::Tuple(expected.clone()),
             None => Type::Tuple(elements.iter().map(|element| element.ty.clone()).collect()),
         };
@@ -1759,6 +1827,13 @@ impl<'a> Typer<'a> {
                 self.with_input_fit_report(fit, |typer| {
                     typer.check_count(node.at(), elements.len(), (size, expected));
                 });
+            }
+            // FN-12: keep the window or atomic type of the wired entries.
+            if let Type::List { size, .. } = expected
+                && let Some(wired) = self.wired_element(elements.iter(), element, fit)
+            {
+                let ty = Type::list(wired, size.clone());
+                return (ExprKind::Sequence(elements), ty);
             }
             // GEN-7: a list keeps its `null` for the instance too.
             if let Type::List { size, .. } = expected
@@ -2001,6 +2076,19 @@ impl<'a> Typer<'a> {
         let Some(element) = element else {
             return value;
         };
+        self.fit_list_entry(value, element, fit)
+    }
+
+    /// EXPR-17, FN-12: a pass can give the connection that the list wires.
+    pub(super) fn fit_list_entry(
+        &mut self,
+        value: Expr,
+        element: &Type,
+        fit: ExpressionFit,
+    ) -> Expr {
+        if fit.lifts() {
+            return self.fit_literal_part(value, element, "this list entry", fit);
+        }
         let pattern_type = fit.input_type(&value, element);
         let place = pattern_type.as_ref().unwrap_or(element);
         self.with_input_fit_report(fit, |typer| {

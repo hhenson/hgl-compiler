@@ -12,6 +12,7 @@ use crate::constant::{ConstantSubstitution, QueryType};
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::hir::{Expr, LocalId};
 use crate::program::Binding;
+use crate::substitution::{WEIGHT, stored_type_weight, stored_weight};
 use crate::type_facts::stays_atomic;
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
 use crate::values::Typer;
@@ -23,7 +24,8 @@ use crate::values::operands::SourceOperands;
 use crate::values::read_flow::nullable_payload;
 use crate::values::{Fact, SourceUse, Written, operands::ungrouped};
 use hgl_diagnostics::Location;
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
+use std::rc::Rc;
 
 /// A stated relation and, inside an `each`, its binder and loop location.
 type DomainRelation = (SourceUse, Option<(Location, Location)>);
@@ -35,14 +37,25 @@ impl Typer<'_> {
         self.null_tests_with(condition, nullable)
     }
 
-    /// ERR-12, TYPE-14: read a local under the declaration's bounds,
-    /// including when capturing a type query.
-    pub(in crate::values) fn local_read_type(&self, local: LocalId) -> (Cow<'_, Type>, bool) {
-        self.read_type_by(local, local)
+    /// TYPE-18: replay runs outside the hook and its guards. Capture the
+    /// proved struct (EXPR-34) or the held value (FN-12, FN-20) here.
+    fn captured_local_type(&self, local: LocalId) -> Cow<'_, Type> {
+        if let Some(proved) = self.flow.proved_struct(local) {
+            return Cow::Borrowed(proved);
+        }
+        let (ty, _) = self.read_type_by(local, local);
+        if self.reads_payload(local) {
+            return Cow::Owned(crate::values::held::held_type(
+                self.env.program,
+                self.omission_removed(&ty),
+            ));
+        }
+        ty
     }
 
-    /// [`Typer::local_read_type`], where `name` is what `local` is read by: a
-    /// `let` that holds the input has facts of its own (ERR-12, ERR-14).
+    /// Read under the declaration's bounds (ERR-12, TYPE-14). A `let`
+    /// that holds the input has facts of its own (ERR-14), so use the
+    /// name by which the local is read.
     pub(in crate::values) fn read_type_by(
         &self,
         local: LocalId,
@@ -58,12 +71,12 @@ impl Typer<'_> {
 
     /// TYPE-18: read a cold operand with the types visible to the body.
     pub(in crate::values) fn type_query_operand(&mut self, query: &SourceUse) -> (Type, QueryType) {
-        self.type_query_operand_with(query, |typer, local| typer.local_read_type(local).0)
+        self.type_query_operand_with(query, |typer, local| typer.captured_local_type(local))
     }
 
     /// TYPE-18: remember the cold operands in a written expression.
     pub(in crate::values) fn remember_type_queries_in(&mut self, node: &SourceUse) {
-        self.remember_type_queries_with(node, |typer, local| typer.local_read_type(local).0);
+        self.remember_type_queries_with(node, |typer, local| typer.captured_local_type(local));
     }
 
     /// TYPE-18, GEN-8: evaluate a deferred constant in the body's lexical scope.
@@ -75,7 +88,7 @@ impl Typer<'_> {
         place: Option<&str>,
     ) -> ConstantValue {
         self.resolve_deferred_constant_with(expr_at, written, expected, place, |typer, local| {
-            typer.local_read_type(local).0
+            typer.captured_local_type(local)
         })
     }
 
@@ -914,8 +927,20 @@ fn membership_parameters(
 
 /// `ty` with what `given` binds in place, read as a call of the declaration
 /// reads it (GEN-3).
-fn with_bound(ty: &Type, given: &[(Location, &Argument)]) -> Argument {
-    Argument::Type(strip_null_where_resolved(substitute_within(ty, given)))
+fn with_bound(ty: &Type, given: &[(Location, &Argument)], room: &mut usize) -> Option<Argument> {
+    // GEN-7d, GEN-10: charge all copies before substitution, including
+    // those of a long argument common to every trial of a written type.
+    *room = room.checked_sub(stored_type_weight(ty, given))?;
+    Some(Argument::Type(strip_null_where_resolved(
+        substitute_within(ty, given),
+    )))
+}
+
+/// Size of a product before any of its combinations are copied.
+fn trial_count<K, V>(groups: &[(K, Vec<V>)]) -> usize {
+    groups
+        .iter()
+        .fold(1usize, |all, (_, one)| all.saturating_mul(one.len()))
 }
 
 /// A conjunction's finite bounds on ordinary parameters and named members.
@@ -1117,44 +1142,53 @@ impl FiniteDomains {
     }
 
     /// The types that `ty` can be, one for each choice of the parameters it
-    /// names. `None` where one of them has no finite domain, or where there
-    /// are more than the limit on combinations.
+    /// names. No bound follows if a domain is missing, there are too many
+    /// trials, or their combined storage exceeds the limit (GEN-7d, GEN-10).
     fn written_choices(&self, ty: &Type, named: &[Location]) -> Option<Vec<Argument>> {
         let choices = named
             .iter()
-            .map(|at| Some((*at, self.parameter_choices(*at)?.to_vec())))
+            .map(|at| Some((*at, self.parameter_choices(*at)?.iter().collect::<Vec<_>>())))
             .collect::<Option<Vec<_>>>()?;
-        let count = (choices.iter()).fold(1usize, |all, (_, one)| all.saturating_mul(one.len()));
-        if count > crate::INSTANCES {
+        if trial_count(&choices) > crate::INSTANCES {
             return None;
         }
         // Parameters of one class have one choice between them.
         let trials = self.trials(
             &choices,
             |at| self.group(&FiniteSlot::Parameter(*at)),
-            equal_members,
+            |one, other| equal_members(one, other),
         );
-        let written = |trial: &Vec<(Location, Argument)>| {
-            let given: Vec<_> = trial.iter().map(|(at, choice)| (*at, choice)).collect();
-            with_bound(ty, &given)
-        };
-        Some(trials.iter().map(written).collect())
+        let mut room = WEIGHT;
+        trials
+            .iter()
+            .map(|trial| with_bound(ty, trial, &mut room))
+            .collect()
     }
 
     fn expand_alternatives(&self, alternatives: &[TypeAlternative]) -> Option<Vec<Argument>> {
         let mut choices = Vec::new();
+        // GEN-7d, GEN-10: several alternatives may each fit alone.
+        // Charge their union once per distinct choice. Move written
+        // choices and copy borrowed ones only after they fit.
+        let mut room = WEIGHT;
+        let mut keep = |value: Cow<'_, Argument>| {
+            if !choices
+                .iter()
+                .any(|known| equal_members(known, &value) == Some(true))
+            {
+                room = room.checked_sub(stored_weight(&value, &[]))?;
+                choices.push(value.into_owned());
+            }
+            Some(())
+        };
         for alternative in alternatives {
             let values = self.alternative_choices(alternative)?;
             if values.is_empty() {
                 return None;
             }
-            for value in values.iter() {
-                if !choices
-                    .iter()
-                    .any(|known| equal_members(known, value) == Some(true))
-                {
-                    choices.push(value.clone());
-                }
+            match values {
+                Cow::Owned(values) => values.into_iter().try_for_each(|v| keep(Cow::Owned(v)))?,
+                Cow::Borrowed(values) => values.iter().try_for_each(|v| keep(Cow::Borrowed(v)))?,
             }
         }
         Some(choices)
@@ -1190,6 +1224,26 @@ impl FiniteDomains {
         self.parameter_memberships()
             .map(|(at, choices)| (at, choices.to_vec()))
             .collect()
+    }
+
+    /// GEN-3e, GEN-7d, GEN-10: share each argument across the struct
+    /// and conversion trials that select it. Conversion trials can
+    /// outlive these temporary finite domains.
+    pub(super) fn shared_memberships(&self) -> Vec<(Location, Vec<Rc<Argument>>)> {
+        let mut memberships = Vec::new();
+        for domain in &self.groups {
+            let Some(choices) = &domain.choices else {
+                continue;
+            };
+            // Aliases in this class also select from the same allocation.
+            let shared: Vec<_> = choices.iter().cloned().map(Rc::new).collect();
+            for slot in &domain.slots {
+                if let FiniteSlot::Parameter(at) = slot {
+                    memberships.push((*at, shared.clone()));
+                }
+            }
+        }
+        memberships
     }
 
     /// Finite ordinary parameter domains, borrowed while the caller reads them.
@@ -1305,17 +1359,20 @@ impl FiniteDomains {
     }
 
     /// Joint bindings of ordinary arguments consistent with the equalities.
-    pub(in crate::values) fn ordinary_trials(
+    /// Borrow lets the same checks read owned call arguments and the
+    /// shared arguments of struct and conversion trials. Cloning an Rc
+    /// copies a handle.
+    pub(in crate::values) fn ordinary_trials<V: Clone + Borrow<Argument>>(
         &self,
-        choices: &[(Location, Vec<Argument>)],
-    ) -> Vec<Vec<(Location, Argument)>> {
+        choices: &[(Location, Vec<V>)],
+    ) -> Vec<Vec<(Location, V)>> {
         if choices.iter().any(|(_, values)| values.is_empty()) {
             return Vec::new();
         }
         let mut trials = self.trials(
             choices,
             |at| self.group(&FiniteSlot::Parameter(*at)),
-            equal_members,
+            |left, right| equal_members(left.borrow(), right.borrow()),
         );
         // The callers diagnose an over-limit product. It is incomplete and
         // cannot supply evidence for eliminating any combination.
@@ -1350,10 +1407,7 @@ impl FiniteDomains {
     /// Find the finite ordinary classes connected to the call by memberships.
     /// An unbounded alternative permits an unknown type; a contradictory
     /// class supplies no independent evidence for a call using other slots.
-    fn hidden_choices(
-        &self,
-        visible: &[(Location, Vec<Argument>)],
-    ) -> Vec<(Location, Vec<Argument>)> {
+    fn hidden_choices<V>(&self, visible: &[(Location, Vec<V>)]) -> Vec<(Location, Vec<&Argument>)> {
         let mut reached = vec![false; self.groups.len()];
         for (at, _) in visible {
             if let Some(group) = self.group(&FiniteSlot::Parameter(*at)) {
@@ -1376,7 +1430,7 @@ impl FiniteDomains {
                 if groups.iter().any(|(_, group, _)| reached[*group]) {
                     for (at, group, choices) in groups {
                         if !reached[group] {
-                            hidden.push((at, choices.to_vec()));
+                            hidden.push((at, choices.iter().collect::<Vec<_>>()));
                             reached[group] = true;
                         }
                     }
@@ -1388,34 +1442,40 @@ impl FiniteDomains {
         }
     }
 
-    fn admits_memberships(
+    fn admits_memberships<V: Borrow<Argument>>(
         &self,
-        trial: &[(Location, Argument)],
-        witness: &[(Location, Argument)],
+        trial: &[(Location, V)],
+        witness: &[(Location, &Argument)],
     ) -> bool {
         let value = |at| {
             let group = self.group(&FiniteSlot::Parameter(at))?;
-            trial.iter().chain(witness).find_map(|(other, value)| {
-                let member = FiniteSlot::Parameter(*other);
-                self.groups[group]
-                    .slots
-                    .iter()
-                    .any(|slot| slot.same(&member))
-                    .then_some(value)
-            })
+            let visible = trial.iter().map(|(key, value)| (*key, value.borrow()));
+            visible
+                .chain(witness.iter().copied())
+                .find_map(|(other, value)| {
+                    let member = FiniteSlot::Parameter(other);
+                    self.groups[group]
+                        .slots
+                        .iter()
+                        .any(|slot| slot.same(&member))
+                        .then_some(value)
+                })
         };
         self.dependent.iter().all(|(subject, alternatives)| {
             let Some(subject) = value(*subject) else {
                 return true;
             };
             alternatives.iter().any(|alternative| {
+                // Only this trial's choice is live during a comparison.
+                let mut room = WEIGHT;
                 let other = match alternative {
                     TypeAlternative::Parameter(at) => value(*at).map(Cow::Borrowed),
                     TypeAlternative::Written(ty, named) => named
                         .iter()
                         .map(|at| Some((*at, value(*at)?)))
                         .collect::<Option<Vec<_>>>()
-                        .map(|given| Cow::Owned(with_bound(ty, &given))),
+                        .and_then(|given| with_bound(ty, &given, &mut room))
+                        .map(Cow::Owned),
                     TypeAlternative::Fixed(other) => Some(Cow::Borrowed(other)),
                 };
                 other.is_none_or(|other| equal_members(subject, &other) != Some(false))
@@ -1444,8 +1504,7 @@ impl FiniteDomains {
             |at| self.group(&FiniteSlot::Parameter(*at)),
             equal_members,
         );
-        let count = (groups.iter()).fold(1usize, |all, (_, one)| all.saturating_mul(one.len()));
-        count > crate::INSTANCES
+        trial_count(&groups) > crate::INSTANCES
     }
 
     /// Enumerate once per class, then assign that choice to each used slot.
@@ -1491,4 +1550,95 @@ impl FiniteDomains {
             .map(|(_, keys, values)| (keys, values))
             .collect()
     }
+}
+
+/// GEN-7d, GEN-10: propagation must stop before a tuple doubles the
+/// text in a finite choice, even when its ordinary type weight is small.
+#[test]
+fn finite_choices_count_repeated_text_before_copying() {
+    use hgl_source::{SourceMap, Span};
+
+    let file = SourceMap::new().add("m.hgl", "P").unwrap();
+    let at = Location::new(file, Span::new(0, 1));
+    let parameter = Type::Parameter {
+        name: "P".into(),
+        at,
+    };
+    let tag = crate::values::equal_types::text_tag(500_000);
+    let mut domains = FiniteDomains::default();
+    domains.restrict(FiniteSlot::Parameter(at), vec![Argument::Type(tag)]);
+    let choices = |n| domains.written_choices(&Type::Tuple(vec![parameter.clone(); n]), &[at]);
+    assert!(choices(1).is_some());
+    assert!(choices(2).is_none());
+}
+
+/// GEN-7d, GEN-10: each tuple fits by itself. Two trials or two
+/// alternatives retaining the same long payload exceed one budget (#4989).
+#[test]
+fn finite_choices_share_storage_across_trials_and_alternatives() {
+    use hgl_source::{SourceMap, Span};
+
+    let file = SourceMap::new().add("m.hgl", "PT").unwrap();
+    let p = Location::new(file, Span::new(0, 1));
+    let t = Location::new(file, Span::new(1, 2));
+    let tuple = Type::Tuple(vec![
+        Type::Parameter {
+            name: "T".into(),
+            at: t,
+        },
+        Type::Parameter {
+            name: "P".into(),
+            at: p,
+        },
+    ]);
+    let mut domains = FiniteDomains::default();
+    let tag = crate::values::equal_types::text_tag(350_000);
+    domains.restrict(FiniteSlot::Parameter(p), vec![Argument::Type(tag)]);
+    let integer = Argument::Type(Type::Scalar(Scalar::I64));
+    let text = Argument::Type(Type::Scalar(Scalar::Str));
+    domains.restrict(
+        FiniteSlot::Parameter(t),
+        vec![integer.clone(), text.clone()],
+    );
+    assert!(domains.written_choices(&tuple, &[t, p]).is_none());
+    // Both inputs still reach admission, sharing the single Tag.
+    let trials = domains.ordinary_trials(&domains.shared_memberships());
+    assert_eq!(trials.len(), 2);
+    let tag = |i: usize| &trials[i].iter().find(|(at, _)| *at == p).unwrap().1;
+    assert!(Rc::ptr_eq(tag(0), tag(1)));
+    for choice in [integer, text] {
+        let mut single = domains.clone();
+        single.restrict(FiniteSlot::Parameter(t), vec![choice]);
+        let written = TypeAlternative::Written(tuple.clone(), vec![t, p]);
+        let repeated = [written.clone(), written.clone()];
+        assert_eq!(single.expand_alternatives(&repeated).unwrap().len(), 1);
+        let distinct = [written, TypeAlternative::Parameter(p)];
+        assert!(single.expand_alternatives(&distinct).is_none());
+    }
+}
+
+/// GEN-3e, GEN-7d, GEN-10: the struct proof inspects the same allocation
+/// for every choice of an unrelated parameter (#4989).
+#[test]
+fn struct_trials_borrow_one_type_across_choices() {
+    use hgl_source::{SourceMap, Span};
+
+    let file = SourceMap::new().add("m.hgl", "PT").unwrap();
+    let at = |i| Location::new(file, Span::new(i, i + 1));
+    let mut domains = FiniteDomains::default();
+    domains.restrict(
+        FiniteSlot::Parameter(at(0)),
+        vec![Argument::Type(crate::values::equal_types::text_tag(40_000))],
+    );
+    let choices = [Scalar::I64, Scalar::Str].map(|kind| Argument::Type(Type::Scalar(kind)));
+    domains.restrict(FiniteSlot::Parameter(at(1)), choices.into());
+    let members = domains.shared_memberships();
+    let Argument::Type(tag) = members[0].1[0].as_ref() else {
+        unreachable!("P is the struct");
+    };
+    let trials = domains.ordinary_trials(&members);
+    assert_eq!(trials.len(), 2);
+    assert!(Typer::every_trial_type(&trials, at(0), |ty| std::ptr::eq(
+        ty, tag
+    )));
 }

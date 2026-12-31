@@ -60,11 +60,21 @@ pub(super) enum ExpressionFit {
     ListParameter,
     /// FN-12: keep the connection until the whole argument is lifted.
     LiftedParameter,
+    /// GEN-5c, GEN-2b: a public input before selection, with the site
+    /// to report if the call fixed its type in writing.
+    LiftedPattern(Option<Location>),
     /// ERR-12, TYPE-14: an intrinsic presence test needs no payload type.
     NullTest,
 }
 
 // ---- Anonymous bodies (FN-7, FN-14) ----
+
+impl ExpressionFit {
+    /// GEN-5c.6: ask a call for the value that lifting passes.
+    pub(super) fn lifts(self) -> bool {
+        matches!(self, Self::LiftedParameter | Self::LiftedPattern(_))
+    }
+}
 
 /// Ordinary fixed values known by an immediate call, by their lexical local.
 pub(super) type ImmediateBindings = Vec<(LocalId, Rc<Expr>)>;
@@ -910,7 +920,7 @@ impl Readings<'_> {
 #[derive(PartialEq)]
 pub(super) enum Expected {
     /// A value of this type (`Typer::expression`).
-    Value(Type),
+    Value(Type, ExpressionFit),
     /// A call of an operator whose result is this closed type, however
     /// its place is typed, read for this use and this fit
     /// ([`Typer::closed_result`]).

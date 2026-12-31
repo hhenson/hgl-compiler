@@ -19,7 +19,7 @@ fn holds(text: &str, parts: &[&str]) {
     }
 }
 
-/// MAP-2, MAP-9, EXPR-2: the arguments are taken in the order written, and the member
+/// FN-3, MAP-2, MAP-9, EXPR-2: the arguments are taken in the order written, and the member
 /// has its own entry, the key and the value of a setting.
 #[test]
 fn a_map_has_a_closure_for_its_member() {
@@ -36,7 +36,7 @@ fn highs(xs: dict<str, i64>, const low: i64) -> dict<str, i64> => map(above, xs,
 ::hgl_engine::Join::Inner, (member1, ), |wiring, (member1, )| {
         let member0 = wiring.key::<::hgl_engine::types::Str>();
         let member2 = wiring.outer(member2);
-        let result = crate::placed(wiring, member0, member1, member2);
+        let result = { let Some(_graph) = wiring.enter_graph(crate::at(4)) else { return wiring.replay::<i64>(vec![]); }; crate::placed(wiring, member0, member1, member2) };
         wiring.owned(result)
     });
     if wiring.failure().is_some() {
@@ -47,7 +47,7 @@ fn highs(xs: dict<str, i64>, const low: i64) -> dict<str, i64> => map(above, xs,
     holds(&text, &[sums, highs]);
 }
 
-/// FN-14, FN-17: a function written in place is one of its own in that of the graph,
+/// FN-3, FN-14, FN-17: a function written in place is one of its own in that of the graph,
 /// with what it captures after its parameters.
 #[test]
 fn a_function_written_in_place_takes_what_it_captures() {
@@ -59,7 +59,31 @@ fn a_function_written_in_place_takes_what_it_captures() {
     assert_eq!(said, [""; 0]);
     let head = "fn anonymous0(wiring: &mut Wiring, x: Wire<i64>, ";
     assert_eq!(text.matches(head).count(), 1, "{text}");
-    holds(&text, &["let result = anonymous0(wiring, member0, member"]);
+    holds(
+        &text,
+        &[
+            "let result = { let Some(_graph) = wiring.enter_graph(",
+            "}; anonymous0(wiring, member0, member",
+        ],
+    );
+}
+
+/// MAP-5: all literal joins take the same keys from one split dictionary.
+#[test]
+fn one_split_uses_its_own_keys_for_every_literal_join() {
+    let (text, said) = written(
+        "fn echo(x: i64) -> i64 => x
+fn pick(d: dict<str, i64>) -> dict<str, i64> => map{join: .left}(echo, d)
+fn either(d: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(echo, d)
+fn common(d: dict<str, i64>) -> dict<str, i64> => map{join: .inner}(echo, d)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    assert_eq!(
+        text.matches("Join::Inner, (member0, )").count(),
+        3,
+        "{text}"
+    );
 }
 
 /// MAP-5: the join that the source says, of two dictionaries.

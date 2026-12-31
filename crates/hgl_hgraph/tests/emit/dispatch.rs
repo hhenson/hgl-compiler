@@ -161,11 +161,13 @@ fn empty_plan_checks_the_selector_and_never_publishes() {
     emitted.writes(&[
         "struct hgraph::value_schema_descriptor<::hgl::demo_hgl::dispatch_empty_hgl::m_::Item_hgl>",
         r#"::hgraph::NominalBundle<"demo.dispatch_empty", "Item", true, ::hgraph::BundleParents<>"#,
+        r#"using silent_storage = ::hgraph::NominalBundle<"demo.dispatch_empty.$silent", "Item", false, ::hgraph::BundleParents<::hgl::demo_hgl::dispatch_empty_hgl::m_::Item_hgl>"#,
     ]);
     let code = emitted.module_cpp("demo-dispatch_empty");
     for part in [
         "impl.unmatched",
         "leaf_->bundle_local_name()",
+        "::hgraph::value_schema_descriptor<storage_>::value_meta()",
         "::hglrt::keep(wiring_, ::hgraph::wire<choice_>",
         "::hglrt::never<",
     ] {

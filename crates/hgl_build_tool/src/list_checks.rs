@@ -20,6 +20,9 @@ mod checkout;
 pub(crate) use checkout::pin_paths;
 #[cfg(test)]
 mod source_tests;
+// It reads Rust with `syn`, which this crate has on Unix, as `test_pack` does.
+#[cfg(all(test, unix))]
+mod step_inputs;
 
 /// The analyser's layer table, from the workspace's root.
 const LAYER_TABLE: &str = "crates/hgl_analyser/layers.toml";
@@ -121,6 +124,9 @@ const STATIC: &[Check] = &[
             "list_checks::no_sdk_case_is_in_both_lists",
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
+            "list_checks::step_inputs::the_filters_leave_out_what_the_steps_cannot_see",
+            "list_checks::step_inputs::the_runtime_steps_start_for_each_file_they_read",
+            "list_checks::step_inputs::the_rust_driver_step_starts_for_each_file_it_reads",
             "packed::integration_waits_for_the_core_half_alone",
             "packed::split_steps_cover_the_packed_gate",
             "packed::the_workspace_tests_and_the_pins_have_cargo_groups_of_their_own",
@@ -299,6 +305,7 @@ const STATIC: &[Check] = &[
             "body_tree::every_clean_parse_of_the_corpus_lowers_without_gaps",
             "corpus::each_conformance_pack_module_assembles_from_its_parts",
             "corpus::the_conformance_rejections_are_rejected_as_annotated",
+            "corpus::the_example_lists_are_sorted",
         ],
     },
 ];
@@ -716,16 +723,51 @@ fn release_paths_select_the_release_note_check() {
 }
 
 /// An SDK case runs in one of the two lists, never in both (#4146). A new case goes into one
-/// of them and nothing else.
+/// of them and nothing else. Each list, and that of the runtime builds, is in byte order
+/// (`LC_ALL=C sort`), so that two changes seldom add at the same place.
 #[test]
 fn no_sdk_case_is_in_both_lists() {
     let gate = include_str!("../../hgl_cli/tests/hgraph/gate.txt");
     let integration = include_str!("../../hgl_cli/tests/hgraph/integration.txt");
+    let runtime = include_str!("../../hgl_cli/tests/hgraph/runtime.txt");
+    for (list, text) in [
+        ("gate.txt", gate),
+        ("integration.txt", integration),
+        ("runtime.txt", runtime),
+    ] {
+        let names: Vec<_> = text.lines().collect();
+        let unsorted = names.windows(2).find(|p| p[0] >= p[1]);
+        assert!(
+            unsorted.is_none(),
+            "{list}: out of order or repeated: {unsorted:?}"
+        );
+    }
     let mut names: Vec<_> = gate.lines().chain(integration.lines()).collect();
     names.sort_unstable();
     let twice: Vec<_> = names.windows(2).filter(|p| p[0] == p[1]).collect();
     assert!(twice.is_empty(), "in both lists or twice in one: {twice:?}");
     assert!(!integration.is_empty(), "integration.txt is empty");
+}
+
+/// The name, host and step of each standalone runtime build and of its CTest.
+#[cfg(test)]
+fn runtime_steps<'a>(
+    build: &'a toml::Value,
+    tests: &'a toml::Value,
+) -> Vec<(String, &'static str, &'a toml::Value)> {
+    let mut found = Vec::new();
+    for (host, prefix) in [("linux", ""), ("macos", "macos-")] {
+        for mode in ["plain", "sanitize"] {
+            for (plan, suffix) in [(build, ""), (tests, "-test")] {
+                let name = format!("{prefix}runtime-{mode}{suffix}");
+                let mut steps = plan["step"].as_array().unwrap().iter();
+                let step = steps.find(|s| s["name"].as_str() == Some(&name));
+                let step = step.unwrap_or_else(|| panic!("the step {name}"));
+                found.push((name, host, step));
+            }
+        }
+    }
+    found
 }
 
 /// Both modes on both hosts must build the archive whenever CTest asks for it (#3791).
@@ -737,40 +779,28 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
     assert!(build["inert"].is_array());
     let mut inputs = None;
     let mut occasions = None;
-    for host in ["linux", "macos"] {
-        let prefix = if host == "linux" { "" } else { "macos-" };
-        for mode in ["plain", "sanitize"] {
-            for (plan, suffix) in [(&build, ""), (&tests, "-test")] {
-                let name = format!("{prefix}runtime-{mode}{suffix}");
-                let step = plan["step"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|s| s["name"].as_str() == Some(&name))
-                    .unwrap();
-                assert_eq!(
-                    step["platforms"].as_array().unwrap(),
-                    &[toml::Value::from(host)]
-                );
-                let on = step["on"].as_array().unwrap();
-                assert_eq!(occasions.get_or_insert(on), &on, "{name}");
-                let paths = step["paths"].as_array().unwrap();
-                assert_eq!(inputs.get_or_insert(paths), &paths, "{name}");
-                for required in [
-                    "runtime/hgraph/**",
-                    "HGRAPH_TAG",
-                    "HGRAPH_COMMIT",
-                    "HGRAPH_SOURCE_TREE",
-                    "crates/hgl_build_tool/check-sdk-stamp",
-                    "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-                    "crates/hgl_stamp_and_path/src/**",
-                ] {
-                    assert!(
-                        paths.iter().any(|p| p.as_str() == Some(required)),
-                        "{name}: {required}"
-                    );
-                }
-            }
+    for (name, host, step) in runtime_steps(&build, &tests) {
+        assert_eq!(
+            step["platforms"].as_array().unwrap(),
+            &[toml::Value::from(host)]
+        );
+        let on = step["on"].as_array().unwrap();
+        assert_eq!(occasions.get_or_insert(on), &on, "{name}");
+        let paths = step["paths"].as_array().unwrap();
+        assert_eq!(inputs.get_or_insert(paths), &paths, "{name}");
+        for required in [
+            "runtime/hgraph/**",
+            "HGRAPH_TAG",
+            "HGRAPH_COMMIT",
+            "HGRAPH_SOURCE_TREE",
+            "crates/hgl_build_tool/check-sdk-stamp",
+            "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
+            "crates/hgl_stamp_and_path/src/**",
+        ] {
+            assert!(
+                paths.iter().any(|p| p.as_str() == Some(required)),
+                "{name}: {required}"
+            );
         }
     }
 }

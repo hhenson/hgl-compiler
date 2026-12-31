@@ -194,6 +194,42 @@ struct OperatorOutput {
 }
 
 impl<'a> Typer<'a> {
+    /// GEN-7b, GEN-17: an operand of an operator that is an entry of a type
+    /// pack is, where value code is declared, of the pack's type at that key,
+    /// `As[0]`. The body knows of it what the `requires` states. What else is
+    /// made of the entry, its conversion among it, waits for the type that
+    /// each instance gives it (FN-19), so only the operand is typed here. A
+    /// hook reads an endpoint, which has rules of its own (GEN-19c, ERR-14).
+    /// Whether the pack has the entry is asked of each instance, so the
+    /// operator is judged as given one ([`Typer::with_given_entries`]).
+    pub(super) fn type_pack_operand(&self, given: &mut Given) {
+        if !matches!(given.value.kind, ExprKind::DeferredPackRead)
+            || given.value.ty != Type::Unknown
+            || self.modes.graph()
+            || self.env.declaration.kind.role() == Some(crate::program::Role::Temporal)
+            || !self.env.instance().is_empty()
+        {
+            return;
+        }
+        if let Some(member) = self.type_pack_member(given.source()) {
+            if let Type::PackMember { pack, key, .. } = &member {
+                let mut entries = self.env.program.given_entries.borrow_mut();
+                entries.push((*pack, key.value.clone()));
+            }
+            given.value.ty = member;
+        }
+    }
+
+    /// Reads an operator's use, in which the entries of a pack that it is
+    /// given are there ([`Typer::type_pack_operand`]), and not after it.
+    pub(super) fn with_given_entries<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
+        let program = self.env.program;
+        let outer = program.given_entries.borrow().len();
+        let result = read(self);
+        program.given_entries.borrow_mut().truncate(outer);
+        result
+    }
+
     /// A GEN-6 declaration witness needs every public binding, including
     /// generic defaults, to decide whether the public condition holds.
     pub(super) fn public_witness_arguments(
@@ -247,10 +283,15 @@ impl<'a> Typer<'a> {
             expected,
         );
         let unit = &self.env.program.modules[operator.module];
-        let (result, named_tuple) =
+        use super::arguments::SpreadCheck;
+        let (result, check) =
             self.spread_receiver(list, unit, operator.declaration, Some(operator));
-        if let Some(call) =
-            self.defer_pack_call_with(list, result, expected, named_tuple, |typer| {
+        if let Some(call) = self.defer_pack_call_with(
+            list,
+            result,
+            expected,
+            check != SpreadCheck::Names,
+            |typer| {
                 typer
                     .call_operator_with(
                         name,
@@ -258,15 +299,15 @@ impl<'a> Typer<'a> {
                         operator,
                         expected,
                         generics,
-                        if named_tuple {
+                        if check == SpreadCheck::Tuple {
                             OperatorRead::Source
                         } else {
                             OperatorRead::BeforeSpread
                         },
                     )
                     .0
-            })
-        {
+            },
+        ) {
             self.report_spread_call(name, list, operator, expected, generics);
             return call;
         }
@@ -313,6 +354,20 @@ impl<'a> Typer<'a> {
         generics: Option<&CallArguments>,
         reading: OperatorRead<'_>,
     ) -> (ExprKind, Type) {
+        self.with_given_entries(|typer| {
+            typer.read_operator_call(name, list, operator, expected, generics, reading)
+        })
+    }
+
+    fn read_operator_call(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        operator: OperatorRef,
+        expected: Option<&Type>,
+        generics: Option<&CallArguments>,
+        reading: OperatorRead<'_>,
+    ) -> (ExprKind, Type) {
         let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
             .details
             .get(operator.declaration)
@@ -341,6 +396,9 @@ impl<'a> Typer<'a> {
         };
         let call = request.call;
         let mut given = self.read_operator_operands(&mut request);
+        for operand in &mut given {
+            self.type_pack_operand(operand);
+        }
         // FN-19: the operator supplies context for written arguments. Its
         // candidate is selected once the spread supplies the remaining slots.
         // FN-8, FN-18. Reflecting a callback against the written prefix
@@ -397,7 +455,13 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         let said = (request.explicit.as_slice(), request.pack.as_ref());
-        if !self.written_operator_inputs_fit((name, operator), public, said, &mut given) {
+        if !self.written_operator_inputs_fit(
+            (name, operator),
+            public,
+            said,
+            &mut given,
+            &request.candidates,
+        ) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         // MAP-2, FN-17: core's private `at_position` is selected by the
@@ -586,6 +650,16 @@ impl<'a> Typer<'a> {
                 &mut explicit,
             );
         if named_generics && self.results.diagnostics.len() == reported {
+            // GEN-13a: a braced option forwards the same domain as an explicit argument.
+            self.misforwarded_in(
+                &name.text,
+                &public.generics,
+                &super::inference::known_arguments(&public.generics, &explicit, None),
+                written.iter().filter_map(|(key, node, _)| {
+                    let slot = key.generic_parameter(public)?;
+                    Some((slot, explicit[slot].as_ref()?, move || node.at()))
+                }),
+            );
             self.type_named_generic_values(public, &explicit, &mut written);
         }
         written.extend(self.values_after_name(public, &sources, &explicit));
@@ -1111,8 +1185,11 @@ impl<'a> Typer<'a> {
         if matches!(
             super::fit::not_null(Some(&pattern)),
             Some(Type::Parameter { .. })
-        ) && let Some(shape) = (self.symbolic_conversion_types(&pattern).into_iter())
-            .find(|shape| whole(shape) && aggregate_pattern(shape))
+        ) && let Some(equal) = self.flow.equal_types()
+            && let Some(shape) = equal
+                .projections([&pattern])
+                .map(|[ty]| ty)
+                .find(|shape| whole(shape) && aggregate_pattern(shape))
         {
             self.results.defer_type_fit();
             return shape;
@@ -2283,6 +2360,7 @@ impl<'a> Typer<'a> {
                     && let Some(Some(schema)) = brace_schemas.get(slot)
                 {
                     let fit = self.written_brace_fit(operator, public, slot, said, call_at);
+                    let fit = self.public_input_fit(candidates, fit);
                     let mut given = self.give_in(key, node, Some((schema, fit)));
                     // TYPE-5, FN-17: during a callback probe the schema makes
                     // shorthand readable without fixing neighboring literals.
@@ -2303,7 +2381,10 @@ impl<'a> Typer<'a> {
                     }
                 } else {
                     let hint = written_branch_collection(self, public, said, &key, &node);
-                    self.give_in(key, node, hint.as_ref().map(|ty| (ty, ExpressionFit::InputPattern)))
+                    let hint = hint.as_ref().map(|ty| {
+                        (ty, self.public_input_fit(candidates, ExpressionFit::InputPattern))
+                    });
+                    self.give_in(key, node, hint)
                 }
             })
             .collect()
@@ -2577,6 +2658,27 @@ impl<'a> Typer<'a> {
         self.give_in(key, node, None)
     }
 
+    /// GEN-5c.6: before selection a public input must allow the reading
+    /// of a value candidate. Each candidate still checks its own input.
+    fn public_input_fit(&self, candidates: &[Candidate<'_>], fit: ExpressionFit) -> ExpressionFit {
+        if self.in_composition()
+            && candidates.iter().any(|&(module, index, _)| {
+                self.env.program.modules[module].declarations[index]
+                    .kind
+                    .role()
+                    == Some(crate::program::Role::Value)
+            })
+        {
+            match fit {
+                ExpressionFit::OperatorInput(at) => ExpressionFit::LiftedPattern(Some(at)),
+                ExpressionFit::InputPattern => ExpressionFit::LiftedPattern(None),
+                _ => fit,
+            }
+        } else {
+            fit
+        }
+    }
+
     /// GEN-2b, GEN-8: a brace schema can fit written public input types
     /// on the first read, before the candidate is selected.
     fn written_brace_fit(
@@ -2691,6 +2793,7 @@ impl<'a> Typer<'a> {
         public: &Signature,
         (explicit, pack): (&[Option<Argument>], Option<&hir::TypePackArgument>),
         given: &mut [Given],
+        candidates: &[Candidate<'_>],
     ) -> bool {
         let inputs = written_input_slots(public, explicit, pack, given);
         if inputs.is_empty() {
@@ -2768,7 +2871,7 @@ impl<'a> Typer<'a> {
                     self.read_source_with_fit(
                         argument.source(),
                         argument_place(&ty, argument.source()),
-                        pattern,
+                        self.public_input_fit(candidates, pattern),
                     )
                 } else {
                     argument.value.clone()
@@ -3110,7 +3213,8 @@ impl<'a> Typer<'a> {
                 // A pack takes every argument written from its place on
                 // (GEN-8b).
                 GenericKind::Pack { .. } => break,
-                GenericKind::Value(_) => (),
+                // GEN-13a.4: a constant below decides a plain slot as a value.
+                GenericKind::Value(_) | GenericKind::Plain => (),
                 _ => continue,
             };
             let (Some(source), Some(Argument::Constant(constant))) = (source, &read[index]) else {

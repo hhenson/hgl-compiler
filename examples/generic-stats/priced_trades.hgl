@@ -27,6 +27,18 @@ test quotes_compare_by_their_own_equality_inside_values {
     assert no_quote() == null
 }
 
+abstract struct Offer { quote: Quote? }
+struct FirmOffer : Offer {}
+
+const fn matching_offers(a: Offer, b: Offer) -> bool => (a, 1) == (b, 1)
+
+test offers_match_across_venues {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = FirmOffer(quote: Quote(venue: "north", price: price))
+    let second = FirmOffer(quote: Quote(venue: "south", price: price))
+    assert matching_offers(first, second)
+}
+
 /** Whether two values of any type that has `==` are equal. */
 const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
 
@@ -137,4 +149,19 @@ test the_kind_of_a_trade_says_when_it_settles {
     assert settlement_label(spot) == "rates now"
     assert settlement_label(forward) == "metals later"
     assert settlement_label(forward, false) == "metals now"
+}
+
+# TYPE-5, TYPE-9: a price feed may omit sizes or publish an unknown size list.
+struct Depth<T> {
+    bid: T
+    sizes: atomic<list<i64>?>?
+}
+fn reported(depth: Depth<f64>) -> bool { when modified(depth) { return valid(depth.sizes) } }
+fn price_only(bid: f64) -> bool => reported(Depth<f64>(bid: bid))
+fn with_sizes(bid: f64, sizes: atomic<list<i64>?>) -> bool =>
+    reported(Depth<f64>(bid: bid, sizes: sizes))
+
+test a_feed_can_report_unknown_sizes {
+    assert eval price_only([1.0]) == [false]
+    assert eval with_sizes(bid: [1.0, 2.0, 3.0], sizes: [_, null, [10]]) == [false, true, true]
 }

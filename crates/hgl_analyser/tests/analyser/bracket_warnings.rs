@@ -91,6 +91,18 @@ fn the_warning_names_the_type_and_the_text_to_write() {
     assert!(!checked.report.contains("rejection"), "{}", checked.report);
 }
 
+/// EXPR-9, GEN-5d, TYPE-5: the lifted dictionary gives its held type
+/// to the nested field literal in either spelling.
+#[test]
+fn a_lifted_dictionary_supplies_its_entry_schema() {
+    each_warns_once(
+        r#"struct Pair { p: i64 }
+fn nested(book: dict<str, atomic<Pair>>) -> bool => eq_(book, ‹["a": {p: 1}]|{"a": {p: 1}}›)
+"#,
+        &[],
+    );
+}
+
 /// EXPR-9: every place of an expression.
 #[test]
 fn each_place_of_an_expression_warns_once() {

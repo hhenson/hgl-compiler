@@ -38,7 +38,7 @@ use super::requirements::{
     LawAnswer, all_known, default_passes_arguments, fields, line_reports, required,
     resolved_default_argument,
 };
-use super::{Typer, lifting};
+use super::{PartEqualities, Typer, lifting};
 use crate::body::{
     Term, TermKey,
     terms::{Head, IterationKind},
@@ -1473,6 +1473,10 @@ impl InstanceWalk<'_> {
         let mut exhausted = false;
         let made_here = |call: &&Made| !replaced.contains(&call.at) && branches.composes(call.at);
         for call in inner.iter().filter(made_here) {
+            // TST-1, UNIT-14: use the same candidates for folding and selection.
+            let test_candidates = call.test_candidates.or(made.test_candidates);
+            self.module_constants.see(test_candidates);
+            let known = (program, &self.module_constants);
             // A call of an operation the body requires is a call of
             // the candidate this instance's caller answers it with
             // (GEN-16); any other has the instance's arguments and
@@ -1504,7 +1508,7 @@ impl InstanceWalk<'_> {
                                 placed(ty, declared)
                             }))
                         }
-                        _ => given_in(program, argument, map, declared),
+                        _ => given_in(known, argument, map, declared),
                     };
                     let judged = self.reached.judging.contains(&call.callee);
                     let packs = (map, enclosing_packs);
@@ -1531,6 +1535,15 @@ impl InstanceWalk<'_> {
                         .any(|earlier| earlier.primary == call.at);
                     if let Some(report) =
                         argument_fails(program, call, map, declared, &self.module_constants)
+                            .or_else(|| {
+                                super::sizes::forwarded_size(
+                                    program,
+                                    call.callee,
+                                    call.at,
+                                    &generics,
+                                    &applied,
+                                )
+                            })
                             .filter(|_| !rejected_there)
                     {
                         for &root in from {
@@ -1555,7 +1568,7 @@ impl InstanceWalk<'_> {
                             .iter()
                             .map(|answer| {
                                 answered_in(
-                                    program,
+                                    known,
                                     answer,
                                     map,
                                     declared,
@@ -1579,6 +1592,21 @@ impl InstanceWalk<'_> {
             if crate::services::parameter_kind(program, callee).is_some() {
                 program.normalize_service_arguments(callee, &mut generics, &mut type_packs);
             }
+            // GEN-16, OPS-2, GEN-7: only the answer tells us that this
+            // required call compares parts. Its part calls are concrete
+            // already, just like those of a comparison read in the instance.
+            if call.required.is_some()
+                && !call.rejected
+                && program.structural_equality() == Some(callee)
+                && let [Argument::Type(compared)] = generics.as_slice()
+                && !crate::type_facts::mentions_any(compared)
+            {
+                let mut parts = Vec::new();
+                for part in program.part_calls(compared, test_candidates, call.at) {
+                    made_at(program, &part, &mut parts);
+                }
+                calls.extend(parts.into_iter().map(Resolved::reread));
+            }
             calls.push(Resolved {
                 rejected: call.rejected,
                 callee,
@@ -1588,7 +1616,7 @@ impl InstanceWalk<'_> {
                 forwarded,
                 laws: call.laws.clone(),
                 answers,
-                test_candidates: call.test_candidates.or(made.test_candidates),
+                test_candidates,
                 at: call.at,
                 via: None,
             });
@@ -2077,8 +2105,8 @@ fn stops_pack_growth(
     grows
 }
 
-/// The structs with a `requires`, those with a field that selects a member of
-/// a pack (GEN-17), and those whose fields apply one of either at any depth. `passed` has what each declaration makes with its own parameters.
+/// Expand packs for requirements, member selection (GEN-17) and parent
+/// agreements (TYPE-4), including through intermediate structs.
 fn judging_structs(
     program: &Program,
     passed: &HashMap<(usize, usize), Vec<Made>>,
@@ -2092,7 +2120,7 @@ fn judging_structs(
     let applied = || passed.values().flatten().map(|call| call.callee);
     let selects = |(module, declaration): (usize, usize)| {
         matches!(&program.modules[module].details[declaration], Detail::Struct(read)
-            if crate::declared::selects_pack_members(read))
+            if !read.field_agreements.is_empty() || crate::declared::selects_pack_members(read))
     };
     let mut judging: HashSet<_> = applied()
         .filter(|&callee| is_struct(callee))
@@ -2149,9 +2177,9 @@ fn made_in(
             }
         }
     };
-    // FN-7, GEN-13d: a let-bound anonymous function has a checked
-    // body but no callee in the HIR. Follow those bodies too, including
-    // nested bindings, once per initializer in this enclosing body.
+    // FN-7, GEN-13d: an anonymous function given where its place is not
+    // known has a checked body but no callee in the HIR. Follow those
+    // bodies too, including nested ones, once each in this enclosing body.
     // Tests have no lexical caller, but keep initializers in their module.
     if module.direct_anonymous.is_empty() {
         walk_nested_calls(&body.statements, &mut visit);

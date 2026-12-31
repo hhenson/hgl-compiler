@@ -437,3 +437,100 @@ fn whole(k: str) -> set<str> { when { return {k,} } }
         Some(Collection::Set(_))
     ));
 }
+
+/// FMT-2, FMT-7, FMT-9. Repeated places share a held argument, with a
+/// separate mark and specifier per place. Only operands can still be typed.
+#[test]
+fn format_is_an_operation_in_the_function_dump() {
+    use crate::code::{FormatInput, FormatOption, FormatPart};
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn show(x: Marked<i64>) -> str =>
+    format{ticked: "!"}("{*n:04x}{n}{wall_time:%S}", n: x)
+"#,
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let id = (module, declaration(&program.modules[module], "show"));
+    let function = lowered.functions.get(id, None).unwrap();
+    let StatementKind::Give(Some(value)) = &function.body.statements[0].kind else {
+        panic!()
+    };
+    let plan = value.format().unwrap();
+    assert_eq!(plan.arguments.len(), 2);
+    assert!(matches!(plan.ticked, FormatOption::Given(0)));
+    assert!(matches!(plan.not_valid, FormatOption::Default(_)));
+    assert!(matches!(plan.arguments[1].input, FormatInput::Marked(_)));
+    assert_eq!(plan.arguments[1].value.local(), Some(0));
+    assert_eq!(
+        plan.parts,
+        [
+            FormatPart::Field {
+                argument: 1,
+                marked: true,
+                specifier: "04x".into()
+            },
+            FormatPart::Field {
+                argument: 1,
+                marked: false,
+                specifier: String::new()
+            },
+            FormatPart::Clock {
+                name: "wall_time".into(),
+                specifier: "%S".into()
+            },
+        ]
+    );
+    let dump = crate::print::functions(&lowered, Some(module));
+    assert!(
+        dump.starts_with("=== functions 1 typed statements 0 values 0"),
+        "{dump}"
+    );
+    assert!(
+        dump.contains(&format!("format {:?}", plan.pattern)),
+        "{dump}"
+    );
+}
+
+/// FMT-8, FMT-9. The private renderer borrows its input and takes the
+/// injected clock. Both indices exclude the pattern.
+#[test]
+fn format_binds_the_graph_clock_and_endpoint() {
+    use crate::code::{FormatInput, FormatOption, FormatPart};
+    let program = program(&[(
+        "render.hgl",
+        r#"module core part render_test
+fn render_input(x: i64) -> str {
+    inject clock
+    when { return _format{not_valid: "_"}("{engine_time:%S}{*}", clock, x) }
+}
+"#,
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.core().unwrap();
+    let id = (
+        module,
+        declaration(&program.modules[module], "render_input"),
+    );
+    let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+    let StatementKind::Publish {
+        change: Change::Whole(value),
+        ..
+    } = &handlers[0].body.code.statements[0].kind
+    else {
+        panic!()
+    };
+    let plan = value.format().unwrap();
+    assert!(matches!(plan.not_valid, FormatOption::Given(0)));
+    assert_eq!(plan.clock, Some(1));
+    assert!(matches!(plan.arguments[2].input, FormatInput::Endpoint(_)));
+    assert!(matches!(
+        plan.parts[1],
+        FormatPart::Field {
+            argument: 2,
+            marked: true,
+            ..
+        }
+    ));
+}

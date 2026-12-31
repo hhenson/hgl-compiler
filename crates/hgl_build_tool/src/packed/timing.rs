@@ -31,19 +31,25 @@ pub(super) fn command(program: &Path, cpu: &Path) -> Command {
         r#"cpu=$0
 stop=0
 interrupted=0
-trap 'stop=143; interrupted=1' TERM
-trap 'stop=130; interrupted=1' INT
+child=
+forward_stop() {
+    stop=$1
+    interrupted=1
+    if [ -n "$child" ]; then kill -TERM "$child" 2>/dev/null || :; fi
+}
+trap 'forward_stop 143' TERM
+trap 'forward_stop 130' INT
 TIMEFORMAT='sdk-cpu %3U %3S'
 run_job() {
     if [ "$stop" -ne 0 ]; then return "$stop"; fi
     "$@" 0<&4 4<&- 2>&3 3>&- &
     child=$!
-    if [ "$stop" -ne 0 ]; then kill -TERM "$child" 2>/dev/null || :; fi
+    if [ "$stop" -ne 0 ]; then forward_stop "$stop"; fi
     while :; do
         interrupted=0
         wait "$child"
         status=$?
-        if [ "$interrupted" -eq 0 ]; then return "$status"; fi
+        if [ "$interrupted" -eq 0 ]; then child=; return "$status"; fi
     done
 }
 { time run_job "$@"; } 4<&0 3>&2 2>"$cpu""#,
@@ -62,6 +68,10 @@ pub(super) fn job(id: &str, wall: Duration, cpu: &Path, mut out: impl Write) -> 
         .rev()
         .find_map(|line| line.strip_prefix("sdk-cpu ")?.split_once(' '))
     {
+        // Bash uses the job's numeric locale. Keep the report in the
+        // same decimal notation as the wall time without changing that locale.
+        let user = user.replace(',', ".");
+        let system = system.replace(',', ".");
         writeln!(out, ", {user}s user CPU, {system}s system CPU")
     } else {
         writeln!(out, ", CPU time unavailable")
