@@ -494,25 +494,52 @@ void compete(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<i64>>& input,
     hglrt::keep(wiring, other);
 }
 
-/// Runs `Graph` under a capture that has to let an exception out, and gives
-/// that exception to `check`. `errors` keeps what the capture took before.
-template <class Graph, class Check>
-void check_escape(const Dense<i64>& values, Check check, bool competing = false) {
+/// Wires `Graph` under a capture. `errors` keeps what the capture takes.
+template <class Graph>
+void keep_captured(hgraph::Wiring& wiring, const Dense<i64>& values, bool competing = false) {
     errors.clear();
+    const auto input = replayed(wiring, values);
+    const auto boundary = hglrt::capture<Graph>(wiring, input);
+    if (competing) {
+        compete(wiring, input, boundary.node());
+    }
+    hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
+}
+
+template <class Graph>
+void run_captured(const Dense<i64>& values, bool competing = false) {
+    (void)hglrt::testing::run(
+        [&](hgraph::Wiring& wiring, datetime) { keep_captured<Graph>(wiring, values, competing); });
+}
+
+/// Under an SDK executor driven directly, and not by the library's host.
+template <class Graph>
+void run_standalone(const Dense<i64>& values, bool competing = false) {
+    hgraph::Wiring wiring;
+    keep_captured<Graph>(wiring, values, competing);
+    hgraph::GraphExecutorBuilder builder;
+    builder.graph_builder(std::move(wiring).finish())
+        .start_time(start)
+        .end_time(start + std::chrono::microseconds{values.size()});
+    auto executor = builder.make_executor();
+    executor.view().run();
+}
+
+/// `run` has to let an exception out, which goes to `check`.
+template <class Run, class Check>
+void require_escape(Run run, Check check) {
     try {
-        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
-            const auto input = replayed(wiring, values);
-            const auto boundary = hglrt::capture<Graph>(wiring, input);
-            if (competing) {
-                compete(wiring, input, boundary.node());
-            }
-            hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
-        });
+        run();
     } catch (const std::exception& failure) {
         check(failure);
         return;
     }
     FAIL("the exception did not escape");
+}
+
+template <class Graph, class Check>
+void check_escape(const Dense<i64>& values, Check check, bool competing = false) {
+    require_escape([&] { run_captured<Graph>(values, competing); }, check);
 }
 
 template <class Graph>
@@ -536,24 +563,12 @@ TEST_CASE("a failed stop ends the run and the rest of the part still stops (ERR-
 }
 
 TEST_CASE("a failed stop also escapes a standalone SDK executor (ERR-8, ERR-17)") {
-    errors.clear();
     Attempt::stops.clear();
-    hgraph::Wiring wiring;
-    const auto input = replayed(wiring, Dense<i64>{-1, 2});
-    const auto boundary = hglrt::capture<CapturedStop>(wiring, input);
-    compete(wiring, input, boundary.node());
-    hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
-    hgraph::GraphExecutorBuilder builder;
-    builder.graph_builder(std::move(wiring).finish()).start_time(start).end_time(start + 2us);
-    auto executor = builder.make_executor();
-    try {
-        executor.view().run();
-        FAIL("the standalone executor returned after a failed stop");
-    } catch (const std::exception& failure) {
+    require_escape([] { run_standalone<CapturedStop>({-1, 2}, true); }, [](const std::exception& failure) {
         const auto escaped = hglrt::carried_error(failure);
         REQUIRE(escaped.has_value());
         CHECK(escaped->code == "numeric.division_by_zero");
-    }
+    });
     CHECK_FALSE(Competitor::ran);
     CHECK(errors.empty());
     CHECK(Attempt::stops == std::vector<datetime>{start});
@@ -749,19 +764,7 @@ TEST_CASE("an exception of the host escapes every capture as no HGL failure (ERR
 }
 
 TEST_CASE("an exception of the host also escapes a standalone SDK executor (ERR-1, ERR-8)") {
-    errors.clear();
-    hgraph::Wiring wiring;
-    const auto boundary = hglrt::capture<CapturedHostThrow>(wiring, replayed(wiring, Dense<i64>{-1, -2, 4}));
-    hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
-    hgraph::GraphExecutorBuilder builder;
-    builder.graph_builder(std::move(wiring).finish()).start_time(start).end_time(start + 3us);
-    auto executor = builder.make_executor();
-    try {
-        executor.view().run();
-        FAIL("the standalone executor returned after an exception of the host");
-    } catch (const std::exception& failure) {
-        check_host_exception(failure);
-    }
+    require_escape([] { run_standalone<CapturedHostThrow>({-1, -2, 4}); }, check_host_exception);
     // The HGL failure before it was captured.
     CHECK(errors.size() == 1);
 }
@@ -829,11 +832,7 @@ TEST_CASE("an exception of the host escapes a capture after a counted failure wa
 }
 
 TEST_CASE("a capture takes a failure raised as hgraph's own exception (ERR-4, ERR-8)") {
-    errors.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        const auto boundary = hglrt::capture<CapturedCounted>(wiring, replayed(wiring, Dense<i64>{1, -1}));
-        hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
-    });
+    run_captured<CapturedCounted>({1, -1});
     REQUIRE(errors.size() == 2);
     for (const auto& failure : errors) {
         CHECK_FALSE(failure.code.has_value());
@@ -871,16 +870,80 @@ struct CapturedRethrow {
 };
 
 TEST_CASE("a failure that goes on after its handler handled another keeps its record (ERR-4, ERR-8, ERR-17)") {
-    errors.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        const auto boundary = hglrt::capture<CapturedRethrow>(wiring, replayed(wiring, Dense<i64>{1}));
-        hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
-    });
+    run_captured<CapturedRethrow>({1});
     REQUIRE(errors.size() == 1);
     CHECK(errors.front().message == "the same text");
     CHECK(errors.front().place.where.line() != 0);
     REQUIRE(errors.front().context.has_value());
     CHECK(errors.front().context->phase == "start");
+}
+
+void fail_retained();
+
+/// Handles a failure that has its context, and holds it from then on.
+struct HoldFailure {
+    static constexpr auto name = "test::hold_failure";
+    inline static std::exception_ptr held;
+    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>> out) {
+        if (!held) {
+            try {
+                fail_retained();
+            } catch (const hglrt::Failure&) {
+                held = std::current_exception();
+            }
+        }
+        out.set(value.value());
+    }
+};
+
+/// Throws the failure held, or for a negative input an equal one of its own.
+struct ThrowHeld {
+    static constexpr auto name = "test::throw_held";
+    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>>) {
+        if (value.value() < 0) {
+            fail_second();
+        }
+        std::rethrow_exception(HoldFailure::held);
+    }
+};
+
+struct CapturedHeld {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        return hgraph::wire<ThrowHeld>(wiring, hgraph::wire<HoldFailure>(wiring, value));
+    }
+};
+
+TEST_CASE("a failure held past its evaluation is captured with its own origin (ERR-4, ERR-8, ERR-17)") {
+    HoldFailure::held = nullptr;
+    // From the next node, in a later cycle, after an equal one, and again.
+    run_captured<CapturedHeld>({1, 2, -3, 4});
+    HoldFailure::held = nullptr;
+    REQUIRE(errors.size() == 4);
+    for (const auto at : {0uz, 1uz, 3uz}) {
+        CHECK(errors[at].place.where.line() == 47);
+        REQUIRE(errors[at].context.has_value());
+        CHECK(errors[at].context->node == "test::earlier");
+        CHECK(errors[at].context->phase == "start");
+    }
+    CHECK(errors[2].place.where.line() == 43);
+    REQUIRE(errors[2].context.has_value());
+    CHECK(errors[2].context->phase == "evaluate");
+}
+
+TEST_CASE("a failure held past its evaluation is reported at its own place with no capture (ERR-17)") {
+    HoldFailure::held = nullptr;
+    require_escape(
+        [] {
+            (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+                hglrt::keep(wiring, CapturedHeld::compose(wiring, replayed(wiring, Dense<i64>{1})));
+            });
+        },
+        [](const std::exception& failure) {
+            const auto site = hglrt::raised_at(failure);
+            REQUIRE(site.has_value());
+            CHECK(site->line() == 47);
+        });
+    HoldFailure::held = nullptr;
 }
 
 /// Throws the host's exception from the `start` of a second part, or from the
@@ -1318,6 +1381,13 @@ void fail_first() {
 void fail_second() {
 #line 43 "audit/same.hgl"
     hglrt::fail_uncoded("the same text");
+}
+
+void fail_retained() {
+    auto retained = hglrt::make_error("the same text");
+    retained.context = hgraph::ErrorContext{"test::earlier", "start", start};
+#line 47 "audit/same.hgl"
+    hglrt::raise(retained);
 }
 
 void fail_cleanup() {

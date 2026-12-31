@@ -139,8 +139,9 @@ EndedEndpoint ended_endpoint(const hgraph::TimeSeriesReference& reference, const
 }
 
 void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now) {
-    // ERR-8, ERR-17: context describes the original error, not the phase
-    // raising it now. Keep the exception across every enclosing SDK catch.
+    // ERR-8, ERR-17: only a failure of an evaluation gets here, as
+    // `evaluate_part` lets those of a start or a stop out. The phase in the
+    // context can be another: that of the error's origin (ERR-4).
     auto* run = CaptureRun::active;
     if (run && run->escaping) {
         std::rethrow_exception(run->escaping);
@@ -148,16 +149,6 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
     const auto event = run ? run->raise_of(raised) : std::nullopt;
     if (event) {
         raised.place = event->failure.place;
-    }
-    const bool propagated = event ? event->propagated : !run && propagated_failure();
-    if ((event && event->operation.hook) ||
-        (!propagated && raised.context && raised.context->phase != "evaluate")) {
-        if (run) {
-            const auto where = event ? event->failure.place.where : std::source_location{};
-            run->escaping = std::make_exception_ptr(Failure{raised, where});
-            std::rethrow_exception(run->escaping);
-        }
-        throw hgraph::ExecutionFailure{raised};
     }
     auto& attempt = Attempt::of(selector);
     if (auto* part = std::exchange(attempt.part, nullptr)) {

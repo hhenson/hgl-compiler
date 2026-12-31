@@ -19,7 +19,6 @@ error make_error(std::string message, std::optional<std::string> code) {
 namespace {
 thread_local std::uint64_t raised = 0;
 thread_local std::uint64_t contained = 0;
-thread_local bool propagated_origin = false;
 } // namespace
 
 std::uint64_t failures_raised() noexcept {
@@ -46,13 +45,8 @@ void discard_handled_failure(std::uint64_t before) noexcept {
     }
 }
 
-static void count(bool propagated) noexcept {
-    ++raised;
-    propagated_origin = propagated;
-}
-
 void count_failure(bool propagated) noexcept {
-    count(propagated);
+    ++raised;
     // One counted while an exception unwinds is of its cleanup.
     if (auto* run = detail::CaptureRun::active;
         run && !run->escaping && std::uncaught_exceptions() == run->in_flight) {
@@ -74,14 +68,10 @@ detail::RaiseTrace::~RaiseTrace() {
     }
 }
 
-bool propagated_failure() noexcept {
-    return propagated_origin;
-}
-
 /// Records a raise of `failure` at `place` in the run under way.
 static detail::RaiseTrace traced(const hgraph::CanonicalError& failure, const Place& place) {
     const bool propagated = failure.context.has_value();
-    count(propagated);
+    ++raised;
     auto* run = detail::CaptureRun::active;
     // One raised while an exception unwinds is of its cleanup (ERR-17.6).
     if (!run || run->escaping || std::uncaught_exceptions() != run->in_flight) {

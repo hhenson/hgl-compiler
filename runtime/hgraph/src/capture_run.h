@@ -31,14 +31,14 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     struct Operation {
         hgraph::GraphValue* graph = nullptr;
         std::size_t slot = 0;
-        bool hook = false;
     };
 
     inline static thread_local CaptureRun* active = nullptr;
     CaptureRun* previous = std::exchange(active, this);
     bool needed = false;
     Operation current;
-    // ERR-17: one raise, with its operation and location.
+    // ERR-17: one raise, with its location and the operation it is of: the one
+    // that raised it, or the one it left, where native code kept it until then.
     struct Raised {
         std::uint64_t sequence;
         Operation operation;
@@ -49,8 +49,10 @@ struct CaptureRun final : hgraph::LifecycleObserver {
         // Not zero once it left the code that raised it: when, in order.
         std::uint64_t left = 0;
     };
-    // Those not yet handled. The SDK returns an error without its exception,
-    // so the destruction of that one tells what became of it (`RaiseTrace`).
+    // Those not yet handled, and those that native code holds and can throw
+    // again, in a later evaluation or cycle too. The SDK returns an error
+    // without its exception, so the destruction of that one tells what became
+    // of it (`RaiseTrace`).
     std::vector<Raised> raised;
     std::uint64_t departures = 0;
     // The last failure raised as hgraph's own exception (`count_failure`),
@@ -74,6 +76,14 @@ struct CaptureRun final : hgraph::LifecycleObserver {
         }
     }
 
+    /// `event` left the operation under way.
+    void leave(Raised& event) noexcept {
+        if (event.left == 0) {
+            event.operation = current;
+        }
+        event.left = ++departures;
+    }
+
     /// An exception of the raise `sequence` is no more. The SDK replaces one
     /// that leaves a node, so that one ends while its successor unwinds. One
     /// that a handler took to its end does so with nothing in flight.
@@ -86,7 +96,7 @@ struct CaptureRun final : hgraph::LifecycleObserver {
             return;
         }
         if (std::uncaught_exceptions() > in_flight) {
-            event->left = ++departures;
+            leave(*event);
         }
         if (--event->alive == 0 && event->left == 0) {
             raised.erase(event);
@@ -94,21 +104,38 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     }
 
     /// The raise that `returned`, an error from the SDK, comes from: the last
-    /// equal one that left its node. Else a counted one, or none. It gives the
-    /// place (ERR-17), and does not tell whether to capture (`evaluate_part`).
+    /// equal one that left its node and is no more, as the SDK ends what it
+    /// replaces. Else an equal one that native code still holds, else a counted
+    /// one, or none. It gives the place (ERR-17), and does not tell whether to
+    /// capture (`evaluate_part`).
     [[nodiscard]] std::optional<Raised> raise_of(const error& returned) const {
         const Raised* found = nullptr;
+        const auto rank = [](const Raised& event) { return std::pair{event.alive == 0, event.left}; };
         for (const auto& event : raised) {
-            if (event.left != 0 && event.failure == returned && (!found || event.left > found->left)) {
+            if (event.failure == returned && (!found || rank(event) >= rank(*found))) {
                 found = &event;
             }
         }
         return found ? std::optional{*found} : counted;
     }
 
+    /// Forgets the handled raises that `chosen` picks. One that is still held
+    /// stays, as if it had not left yet.
+    template <class Chosen>
+    void forget(Chosen chosen) {
+        std::erase_if(raised, [&](const Raised& event) { return event.alive == 0 && chosen(event); });
+        for (auto& event : raised) {
+            if (chosen(event)) {
+                event.left = 0;
+            }
+        }
+        if (counted && chosen(*counted)) {
+            counted.reset();
+        }
+    }
+
     void forget_raises() {
-        raised.clear();
-        counted.reset();
+        forget([](const Raised&) { return true; });
     }
 
     const int in_flight = std::uncaught_exceptions();
@@ -123,7 +150,7 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     }
 
     void on_before_graph_evaluation(const hgraph::GraphView& graph) override {
-        // No failure outlives its cycle: what is left was handled.
+        // No failure goes on past its cycle: what is left was handled.
         if (!graph.is_nested()) {
             forget_raises();
         }
@@ -143,15 +170,15 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     CaptureRun(const CaptureRun&) = delete;
     CaptureRun& operator=(const CaptureRun&) = delete;
 
-    void on_before_start_graph(const hgraph::GraphView&) override { current = {.hook = true}; }
+    void on_before_start_graph(const hgraph::GraphView&) override { current = {}; }
     void on_before_stop_graph(const hgraph::GraphView& graph) override {
-        current = {.hook = true};
+        current = {};
         if (!retiring.empty() && graph.node_count() != 0) {
             retiring.erase(graph.node_at(0).graph_value());
         }
     }
     void on_before_node_evaluation(const hgraph::NodeView& node) override {
-        current = {node.graph_value(), static_cast<std::size_t>(node.node_index()), false};
+        current = {node.graph_value(), static_cast<std::size_t>(node.node_index())};
     }
     void on_after_node_evaluation(const hgraph::NodeView& node) override {
         if (std::uncaught_exceptions() > in_flight) {
@@ -159,20 +186,16 @@ struct CaptureRun final : hgraph::LifecycleObserver {
             // the capture's host is where that one ends.
             for (auto& event : raised) {
                 if (event.alive != 0 && event.left == 0) {
-                    event.left = ++departures;
+                    leave(event);
                 }
             }
             return;
         }
         // The node completed, so it handled what it raised.
-        const auto handled = [&](const Raised& event) {
+        forget([&](const Raised& event) {
             return event.operation.graph == node.graph_value() &&
                    event.operation.slot == static_cast<std::size_t>(node.node_index());
-        };
-        std::erase_if(raised, handled);
-        if (counted && handled(*counted)) {
-            counted.reset();
-        }
+        });
     }
 };
 

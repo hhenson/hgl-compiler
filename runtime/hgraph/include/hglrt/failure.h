@@ -213,10 +213,6 @@ void discard_handled_failure(std::uint64_t before) noexcept;
 /// `Failure`, which counts itself. Call it as the last thing before the throw.
 void count_failure(bool propagated = false) noexcept;
 
-/// ERR-4: did the most recent HGL failure already carry its origin when
-/// raised? Propagation can happen in the same cycle as the first failure.
-[[nodiscard]] bool propagated_failure() noexcept;
-
 /// Fails with the catalogued execution code `code` and `message` (ERR-1).
 [[noreturn]] void fail(std::string_view code, std::string message,
                        std::source_location where = std::source_location::current());
