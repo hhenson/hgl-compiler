@@ -550,6 +550,31 @@ instantiate step<GIVEN>
     clean(&source.replace("GIVEN", "f64, 1, 2, _"));
 }
 
+/// GEN-3c, GEN-8a.3: an equality still decides a value that a type in the
+/// candidate's signature fixes too. A value that follows only from that type
+/// is as open as the type leaves it: the request does not write either.
+#[test]
+fn an_equality_closes_a_request_beside_a_type_the_candidate_fixes() {
+    let source = "\
+operator step<T, const a: i64 = 1, const b: i64, const c: i64, const d: i64>(x: set<T>) -> list<i64, d>
+    requires PUBLIC
+impl const fn step<T, const a: i64, const b: i64, const c: i64, const d: i64>(x: set<T>) -> list<i64, 4>
+    requires OWN
+=> [d, d, d, d]
+instantiate step<f64>
+";
+    for (public, own, closed) in [
+        ("b == a + 1 && d == c + 1", "c == b + 1", true),
+        ("b == a + 1", "c == b + 1 && d == c + 1", true),
+        ("b == a + 1 && c == d - 1", "a == 1", false),
+    ] {
+        let checked = module(&source.replace("PUBLIC", public).replace("OWN", own));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        let expected: &[&str] = if closed { &["type/key.unstable"] } else { &[] };
+        assert_eq!(codes, expected, "{public}, {own}\n{}", checked.report);
+    }
+}
+
 /// GEN-8a.3, GEN-8b: a function's parameter after a pack is open unless its
 /// `requires` or its default gives it. A named pack is never written.
 #[test]

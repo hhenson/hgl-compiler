@@ -728,8 +728,8 @@ fn materialize_operator(
             if matches!(condition, Some((_, None, _))) {
                 continue;
             }
-            let bound_with = request.bound_with(typer, implementation, &bound.public);
-            if let Some(given) = request.closed(public, &fixed, &supplied, &bound_with)
+            let bound_by = request.bound_with(typer, implementation, (&bound.asked, &bound.public));
+            if let Some(given) = request.closed(public, &fixed, &supplied, &bound_by)
                 && !closed.contains(&given)
             {
                 closed.push(given);
@@ -878,6 +878,8 @@ struct Bound {
     type_packs: Vec<hir::TypePackArgument>,
     /// Its generic arguments.
     generics: Vec<Argument>,
+    /// Those of `generics` that the request or a default gives by itself.
+    asked: Vec<Option<Argument>>,
     /// The operator's generic arguments with it, its defaults included.
     public: Vec<Argument>,
     /// A default it takes that fails, whose parameter has no known value.
@@ -1033,14 +1035,15 @@ impl<'r> Requested<'r> {
     }
 
     /// Those of `arguments`, the operator's with an admitted candidate, that
-    /// the equalities and defaults of the two decide (GEN-2d, GEN-3c). A
+    /// the equalities and defaults of the two decide (GEN-2d, GEN-3c), from
+    /// what the request gives the operator and, in `asked`, the candidate. A
     /// parameter that `_` retains is open, and so is one that only a type the
     /// candidate fixes would give: the request does not write it (GEN-8a.3).
     fn bound_with<'b>(
         &self,
         typer: &Typer<'_>,
-        ((_, signature), (_, public)): Implementation<'_>,
-        arguments: &'b [Argument],
+        ((candidate, signature), (operator, public)): Implementation<'_>,
+        (asked, arguments): (&[Option<Argument>], &'b [Argument]),
     ) -> Vec<Option<&'b Argument>> {
         // What the candidate's signature gives, in its own parameters.
         let mut shown = self.found.clone();
@@ -1052,15 +1055,61 @@ impl<'r> Requested<'r> {
         if let (Some(pattern), Some(result)) = (&public.result, &signature.result) {
             infer(pattern, result, &public.generics, &mut shown);
         }
-        let own: Vec<_> = (signature.generics.iter())
+        let own: Vec<_> = signature.generics.iter().map(|g| g.at).collect();
+        // The candidate's parameter that shares a value with the operator's.
+        let shared: Vec<_> = (public.generics.iter())
+            .map(|generic| {
+                let value = |g: &GenericParameter| matches!(g.kind, GenericKind::Value(_));
+                (signature.generics.iter())
+                    .position(|own| own.name == generic.name && value(own) && value(generic))
+            })
+            .collect();
+        let held: Vec<_> = self.retained.iter().map(|open| open.at).collect();
+        let own_held: Vec<_> = (signature.generics.iter())
+            .filter(|generic| self.retains(&generic.name))
             .map(|generic| generic.at)
             .collect();
-        (public.generics.iter().zip(arguments).enumerate())
-            .map(|(index, (generic, argument))| {
-                let fixed = self.found[index].is_none()
-                    && (shown[index].as_ref()).is_some_and(|given| !mentions_any(given, &own));
-                (!fixed && !self.retains(&generic.name) && is_resolved_argument(argument))
-                    .then_some(argument)
+        let mut theirs = asked.to_vec();
+        let mut decided = self.completed.clone();
+        let count = |found: &[Option<Argument>]| found.iter().flatten().count();
+        // Each round fills a slot of one of the two or is the last. A value
+        // that only a fixed type gives never enters, nor what follows from it.
+        loop {
+            let before = count(&theirs) + count(&decided);
+            typer.bind_unheld(operator, &public.generics, (&[], &held), &mut decided);
+            typer.bind_unheld(
+                candidate,
+                &signature.generics,
+                (&[], &own_held),
+                &mut theirs,
+            );
+            let open: Vec<_> = (own.iter().zip(&theirs))
+                .filter_map(|(at, given)| given.is_none().then_some(*at))
+                .collect();
+            for (index, generic) in public.generics.iter().enumerate() {
+                if self.retains(&generic.name) {
+                    continue;
+                }
+                if let Some(slot) = shared[index] {
+                    if theirs[slot].is_none() {
+                        theirs[slot].clone_from(&decided[index]);
+                    } else if decided[index].is_none() {
+                        decided[index].clone_from(&theirs[slot]);
+                    }
+                }
+                let follows =
+                    |given: &Argument| mentions_any(given, &own) && !mentions_any(given, &open);
+                if decided[index].is_none() && shown[index].as_ref().is_some_and(follows) {
+                    decided[index] = Some(arguments[index].clone());
+                }
+            }
+            if count(&theirs) + count(&decided) == before {
+                break;
+            }
+        }
+        (decided.iter().zip(arguments))
+            .map(|(decided, argument)| {
+                (decided.is_some() && is_resolved_argument(argument)).then_some(argument)
             })
             .collect()
     }
@@ -1499,7 +1548,8 @@ fn bind_candidate_generics(
     } else {
         Vec::new()
     };
-    let (completed, defaulted) = complete_candidate(typer, implementation, request, &mut found);
+    let (completed, defaulted, asked) =
+        complete_candidate(typer, implementation, request, &mut found);
     // Verify that the bound candidate signature matches the requested types,
     // checking parameters and results in their respective directions.
     let own = cand_sig.generics.iter().map(|generic| generic.at);
@@ -1573,20 +1623,23 @@ fn bind_candidate_generics(
     Some(CandidateBinding::Concrete(Box::new(Bound {
         type_packs,
         generics,
+        asked,
         public: completed,
         failed,
     })))
 }
 
 /// GEN-2d, GEN-3c: finish the public and candidate bindings together,
-/// retaining the candidate defaults that admission still needs to judge.
+/// retaining the candidate defaults that admission still needs to judge, and
+/// what the request and those defaults give the candidate without the rest.
 fn complete_candidate(
     typer: &Typer<'_>,
     implementation: Implementation<'_>,
     request: &Requested<'_>,
     found: &mut [Option<Argument>],
-) -> (Vec<Argument>, Vec<usize>) {
+) -> (Vec<Argument>, Vec<usize>, Vec<Option<Argument>>) {
     let ((_, cand_sig), (_, public)) = implementation;
+    let mut asked = found.to_vec();
     // GEN-2d, GEN-3c: a candidate binding can unlock a public equality
     // and conversely. Each exchange fills at least one empty candidate slot.
     let mut defaulted = Vec::new();
@@ -1616,7 +1669,10 @@ fn complete_candidate(
         }
     };
     defaulted.sort_unstable();
-    (completed, defaulted)
+    for &index in &defaulted {
+        asked[index].clone_from(&found[index]);
+    }
+    (completed, defaulted, asked)
 }
 
 /// Gives each generic value parameter of the candidate that nothing has
