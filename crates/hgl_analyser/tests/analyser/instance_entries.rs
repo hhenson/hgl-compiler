@@ -988,6 +988,60 @@ const fn matching<...Us>(xs: tuple<...Us>) -> bool => take<((1,), (2,)), ...Us>(
     }
 }
 
+/// GEN-7, GEN-10: the nested tuple meets the first slot only at
+/// width zero. It cannot independently choose width one to fit.
+#[test]
+fn a_crossing_fixes_the_width_inside_its_nested_tuple() {
+    let checked = findings(
+        "const fn take<const M: tuple<tuple<...Ps>, i64, ...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn bad<const N: tuple<...Us, tuple<i64>, i64>, ...Us{0:1}>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+const fn good<const N: tuple<...Us, tuple<>, i64>, ...Us{0:1}>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+",
+    );
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(
+        checked[0].starts_with("2:") && checked[0].ends_with(" type/type.mismatch"),
+        "{checked:?}"
+    );
+}
+
+/// GEN-7, GEN-10: the short sibling excludes width zero and the long
+/// one excludes width one, even though their total lengths differ.
+#[test]
+fn sibling_crossings_exclude_pack_widths_in_either_order() {
+    let short = ("tuple<...Us, str>", "tuple<i64, ...Ps>");
+    let long = ("tuple<...Us, i64, str>", "tuple<i64, str, ...Ps>");
+    for ((a, x), (b, y)) in [(short, long), (long, short)] {
+        let checked = findings(&format!(
+            "const fn take<const M: tuple<{x}, {y}>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<const N: tuple<{a}, {b}>, ...Us{{0:1}}>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+",
+        ));
+        assert_eq!(checked.len(), 1, "{checked:?}");
+        assert!(
+            checked[0].starts_with("2:") && checked[0].ends_with(" type/type.mismatch"),
+            "{checked:?}"
+        );
+    }
+}
+
+/// GEN-10: the crossing rules out only the interior width one.
+/// The second sibling requires that width or a surviving endpoint.
+#[test]
+fn a_later_tuple_cannot_require_an_excluded_interior_width() {
+    let checked = findings(
+        "const fn take<const M: tuple<tuple<i64, str, ...Ps>, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn bad<const N: tuple<tuple<...Us, i64, str>, tuple<i64>>, ...Us{0:2}>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+const fn good<const N: tuple<tuple<...Us, i64, str>, tuple<i64, str>>, ...Us{0:2}>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+",
+    );
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(
+        checked[0].starts_with("2:") && checked[0].ends_with(" type/type.mismatch"),
+        "{checked:?}"
+    );
+}
+
 /// GEN-10: the second tuple fixes whether opposite ends of the first
 /// meet. Its empty pack makes str and i64 occupy the same position.
 #[test]

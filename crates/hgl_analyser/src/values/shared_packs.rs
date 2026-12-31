@@ -320,7 +320,7 @@ impl Shape {
         if !self.aligned(other, &agrees) {
             return Err(ShapeConflict::Types);
         }
-        self.crossings(other, agrees, lengths)
+        self.crossings(other, |a, b, _| agrees(a, b), lengths)
     }
 
     /// GEN-10: positions counted from the same end agree at every
@@ -340,20 +340,20 @@ impl Shape {
     fn crossings(
         &self,
         other: &Shape,
-        agrees: impl Fn(&Type, &Type) -> bool,
+        agrees: impl Fn(&Type, &Type, u64) -> bool,
         lengths: &mut Lengths,
     ) -> Result<(), ShapeConflict> {
         for (front, back, reversed) in [
             (&self.front, &other.back, false),
             (&other.front, &self.back, true),
         ] {
-            let same = |left: &Type, right: &Type| {
+            let same = |left: &Type, right: &Type, length| {
                 !whole(left)
                     || !whole(right)
                     || if reversed {
-                        agrees(right, left)
+                        agrees(right, left, length)
                     } else {
-                        agrees(left, right)
+                        agrees(left, right, length)
                     }
             };
             for (position, left) in front {
@@ -362,7 +362,7 @@ impl Shape {
                 if high == Some(low) {
                     if let Some(offset) = low.checked_sub(*position).and_then(|n| n.checked_sub(1))
                         && let Some(right) = at(back, offset)
-                        && !same(left, right)
+                        && !same(left, right, low)
                     {
                         return Err(ShapeConflict::Length);
                     }
@@ -373,7 +373,7 @@ impl Shape {
                         .checked_add(*from_end)
                         .and_then(|n| n.checked_add(1))
                         && lengths.contains(length)
-                        && !same(left, right)
+                        && !same(left, right, length)
                     {
                         lengths.excluded.insert(length);
                     }
@@ -465,15 +465,61 @@ fn at(settled: &[(u64, Type)], position: u64) -> Option<&Type> {
         .map(|index| &settled[index].1)
 }
 
+/// GEN-10: a sequence with one remaining variable has length
+/// `fixed + copies * width`. Its crossings can constrain that pack.
+struct SpliceLength {
+    index: usize,
+    fixed: u64,
+    copies: u64,
+}
+
+impl SpliceLength {
+    fn of(types: &[Type], enclosing: &[GenericParameter], widths: &[Lengths]) -> Option<Self> {
+        let mut fixed = 0u64;
+        let mut pack = None;
+        let mut copies = 0;
+        for ty in types {
+            if let Some(index) = expanded_pack(ty, enclosing) {
+                if let Some(width) = widths[index].single() {
+                    fixed = fixed.checked_add(width)?;
+                } else {
+                    if pack.replace(index).is_some_and(|other| other != index) {
+                        return None;
+                    }
+                    copies += 1;
+                }
+            } else {
+                fixed = fixed.checked_add(1)?;
+            }
+        }
+        Some(Self {
+            index: pack?,
+            fixed,
+            copies,
+        })
+    }
+
+    fn width(&self, length: u64) -> Option<u64> {
+        let remaining = length.checked_sub(self.fixed)?;
+        remaining
+            .is_multiple_of(self.copies)
+            .then(|| remaining / self.copies)
+    }
+}
+
 /// GEN-10d: a crossing can exclude an interior length that a later
 /// source requires. Keep the holes as well as the surviving endpoints.
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 struct Lengths {
     range: (u64, Option<u64>),
     excluded: HashSet<u64>,
 }
 
 impl Lengths {
+    fn single(&self) -> Option<u64> {
+        self.range.1.filter(|&high| high == self.range.0)
+    }
+
     fn contains(&self, length: u64) -> bool {
         length >= self.range.0 && self.range.1.is_none_or(|high| length <= high)
     }
@@ -1132,7 +1178,7 @@ impl Typer<'_> {
     }
 
     /// GEN-10: a sibling tuple can fix a splice width without fixing its types.
-    fn tuple_shape_with_widths(&self, pack: &TypePackArgument, widths: &[Option<u64>]) -> Shape {
+    fn tuple_shape_with_widths(&self, pack: &TypePackArgument, widths: &[Lengths]) -> Shape {
         let normalized;
         let pack = if let Some(types) = self.known_tuple_entries(&pack.types) {
             normalized = TypePackArgument::positional(pack.parameter, types);
@@ -1150,7 +1196,7 @@ impl Typer<'_> {
                 return Some(1);
             }
             if let Some(index) = expanded_pack(ty, enclosing)
-                && let Some(&Some(count)) = widths.get(index)
+                && let Some(count) = widths.get(index).and_then(Lengths::single)
             {
                 return Some(count);
             }
@@ -1358,13 +1404,26 @@ impl Typer<'_> {
     }
 
     /// GEN-7, GEN-10: all occurrences in this argument share the caller's
-    /// widths. Revisit earlier positions if a later sibling fixed a width.
+    /// widths. Revisit earlier positions if a later sibling narrowed the choices.
     fn symbolic_value_fault(&self, value: &Typed, expected: &Type) -> Option<(Fault, Type)> {
-        let mut widths = vec![None; self.env.signature.generics.len()];
+        let mut widths = self
+            .env
+            .signature
+            .generics
+            .iter()
+            .map(|generic| {
+                let mut choices = Lengths::default();
+                if let GenericKind::Pack { minimum, maximum } = generic.kind {
+                    choices.range = super::pack_lengths::pack_lengths(self.env.program, generic.at)
+                        .unwrap_or((minimum, maximum));
+                }
+                choices
+            })
+            .collect::<Vec<_>>();
         loop {
-            let before = widths.iter().flatten().count();
+            let before = widths.clone();
             let fault = self.symbolic_entry_fault(value, expected, &mut widths);
-            if fault.is_some() || widths.iter().flatten().count() == before {
+            if fault.is_some() || widths == before {
                 return fault;
             }
         }
@@ -1377,7 +1436,7 @@ impl Typer<'_> {
         &self,
         value: &Typed,
         expected: &Type,
-        widths: &mut [Option<u64>],
+        widths: &mut [Lengths],
     ) -> Option<(Fault, Type)> {
         let fit = || {
             crate::constant::fit(value.clone(), Some(expected), self.env.program)
@@ -1502,7 +1561,7 @@ impl Typer<'_> {
         actual: &Type,
         expected: &Type,
         invariant: bool,
-        widths: &mut [Option<u64>],
+        widths: &mut [Lengths],
     ) -> bool {
         if !self.symbolic_type(actual) && !self.symbolic_type(expected) {
             if invariant {
@@ -1633,7 +1692,7 @@ impl Typer<'_> {
         given: &[Type],
         wanted: &[Type],
         invariant: bool,
-        widths: &mut [Option<u64>],
+        widths: &mut [Lengths],
     ) -> bool {
         let enclosing = &self.env.signature.generics;
         if !given
@@ -1653,6 +1712,7 @@ impl Typer<'_> {
         let shape = |types: &[Type]| {
             self.tuple_shape_with_widths(&TypePackArgument::positional(0, types.to_vec()), widths)
         };
+        let sequences = [given, wanted];
         let (given, wanted) = (shape(given), shape(wanted));
         let (low, high) = intersect(given.range, wanted.range);
         if high == Some(low) {
@@ -1681,15 +1741,35 @@ impl Typer<'_> {
         {
             return true;
         }
-        // A crossing constrains only its trial length. Do not bind
-        // siblings to a width learned from a position that may move.
-        given
-            .crossings(
-                &wanted,
-                |a, b| !self.symbolic_part_differs(a, b, invariant, &mut widths.to_vec()),
-                &mut lengths,
-            )
-            .is_err()
+        // GEN-7, GEN-10: crossing positions meet only at this length.
+        // Bind the corresponding widths locally before descending into
+        // nested tuples. Only failed trials constrain other siblings.
+        let splices = sequences.map(|types| SpliceLength::of(types, enclosing, widths));
+        let agrees = |a: &Type, b: &Type, length| {
+            let mut trial = widths.to_vec();
+            for splice in splices.iter().flatten() {
+                let Some(width) = splice.width(length) else {
+                    return false;
+                };
+                if !trial[splice.index].include((width, Some(width))) {
+                    return false;
+                }
+            }
+            !self.symbolic_part_differs(a, b, invariant, &mut trial)
+        };
+        if given.crossings(&wanted, agrees, &mut lengths).is_err() {
+            return true;
+        }
+        for splice in splices.iter().flatten() {
+            let choices = &mut widths[splice.index];
+            choices
+                .excluded
+                .extend(lengths.excluded.iter().filter_map(|&n| splice.width(n)));
+            if !choices.trim() {
+                return true;
+            }
+        }
+        false
     }
 
     /// GEN-10: cancel shared splice occurrences before comparing widths.
@@ -1697,7 +1777,7 @@ impl Typer<'_> {
         &self,
         given: &[Type],
         wanted: &[Type],
-        widths: &mut [Option<u64>],
+        widths: &mut [Lengths],
     ) -> bool {
         let enclosing = &self.env.signature.generics;
         // A single pack left after cancellation contributes a multiple
@@ -1721,16 +1801,7 @@ impl Typer<'_> {
             if count == 0 {
                 continue;
             }
-            let (minimum, maximum) = if let Some(width) = widths[index] {
-                (width, Some(width))
-            } else {
-                let generic = &enclosing[index];
-                let GenericKind::Pack { minimum, maximum } = generic.kind else {
-                    unreachable!("expanded_pack selects a pack")
-                };
-                super::pack_lengths::pack_lengths(self.env.program, generic.at)
-                    .unwrap_or((minimum, maximum))
-            };
+            let (minimum, maximum) = widths[index].range;
             let first = count * i128::from(minimum);
             let last = count * i128::from(maximum.unwrap_or(u64::MAX));
             low += first.min(last);
@@ -1744,13 +1815,14 @@ impl Typer<'_> {
         if low > 0 || high < 0 {
             return true;
         }
-        // A single unknown has at most one solution. The bounds above
-        // ensure that an integral solution is an admitted width.
+        // A single unknown has at most one solution. Check even an
+        // integral solution against holes left by earlier crossings.
         if let &[(index, count)] = free.as_slice() {
             if fixed % count != 0 {
                 return true;
             }
-            widths[index] = Some((-fixed / count) as u64);
+            let width = (-fixed / count) as u64;
+            return !widths[index].include((width, Some(width)));
         }
         false
     }
