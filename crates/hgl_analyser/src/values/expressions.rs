@@ -1495,19 +1495,23 @@ impl<'a> Typer<'a> {
         let first = entries
             .clone()
             .find(|entry| self.lifted_entry(entry, expected))?;
+        // TYPE-3, EXPR-9: the place supplies the abstract parent even
+        // when only descendants are written. Widen before forming the
+        // collection, since list<Child> does not widen to list<Base>.
+        let common = match &first.ty {
+            Type::Atomic(payload) if self.widens(payload, expected) => {
+                Type::atomic(expected.clone())
+            }
+            ty => ty.clone(),
+        };
         for entry in entries {
-            if entry.ty != first.ty && whole(&entry.ty) && !self.wires_constant(&first.ty, entry) {
+            if entry.ty != common && whole(&entry.ty) && !self.wires_constant(&common, entry) {
                 self.with_input_fit_report(fit, |typer| {
-                    typer.conforms(
-                        &entry.ty,
-                        &first.ty,
-                        entry.at,
-                        "the collection's entry type",
-                    );
+                    typer.conforms(&entry.ty, &common, entry.at, "the collection's entry type");
                 });
             }
         }
-        Some(first.ty.clone())
+        Some(common)
     }
 
     /// Read and fit the two columns of a dictionary in written order.

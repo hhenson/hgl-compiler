@@ -695,6 +695,11 @@ fn current_area(shape: atomic<Shape>) -> f64 {
 
 fn round_area(circle: atomic<Round>) -> f64 => current_area(circle)
 
+# TYPE-3, EXPR-9, FN-12
+const fn count_shapes(xs: list<Shape>) -> i64 => len(xs)
+fn shape_count(circle: atomic<Round>, shape: atomic<Shape>) -> i64 =>
+    count_shapes([circle, shape])
+
 # TYPE-3, TYPE-9
 struct ShapeSample {
     label: str
@@ -718,6 +723,7 @@ test any_type_that_is_a_shape {
     let circle = Round(area: 12.5, radius: 2.0)
     assert wider(dot, circle).radius == 2.0
     assert eval round_area(circle: [dot, circle]) == [0.75, 12.5]
+    assert eval shape_count(circle: [dot], shape: [circle]) == [2]
     assert eval sample_area(sample: [ShapeSample(label: "dot", shape: dot)]) == [0.75]
     assert eval main_shape_area(shapes: [{"main": dot}, {"main": circle}]) == [0.75, 12.5]
 }

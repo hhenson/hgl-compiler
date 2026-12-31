@@ -125,6 +125,36 @@ const fn same_orders<T>(a: T, b: T) -> i64 => 1
     }
 }
 
+/// TYPE-3, EXPR-9, FN-12: each atomic widens to the expected parent
+/// before the list or dictionary is lifted, in either order.
+#[test]
+fn atomic_entries_widen_to_the_expected_parent() {
+    let declarations = r#"
+abstract struct Shape { area: f64 }
+struct Round : Shape { radius: f64 }
+struct Square : Shape { side: f64 }
+const fn count_shapes(xs: list<Shape>) -> i64 => len(xs)
+const fn count_named(xs: dict<str, Shape>) -> i64 => len(xs)
+"#;
+    for argument in [
+        "count_shapes([r, s])",
+        "count_shapes([s, r])",
+        r#"count_named({"a": r, "b": s})"#,
+        r#"count_named({"a": s, "b": r})"#,
+    ] {
+        for other in ["Shape", "Square"] {
+            let checked = module(&format!(
+                "{declarations}fn mixed(r: atomic<Round>, s: atomic<{other}>) -> i64 => {argument}"
+            ));
+            assert!(
+                checked.summary().is_empty(),
+                "{argument} ({other})\n{}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// EXPR-9, EXPR-17, GEN-5c.6: one child type must serve every entry
 /// before FN-12 reads the windows as lists.
 #[test]
