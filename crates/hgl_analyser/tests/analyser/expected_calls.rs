@@ -627,7 +627,8 @@ fn a_condition_takes_the_defaults_its_calls_leave_out() {
 
 /// FN-20: "the first line, in the order written, whose condition is false":
 /// where this compiler does not work out a line, no later one speaks for it.
-/// COLL-1, CTRL-6: `len` counts characters, and a `switch` is run.
+/// UNIT-13, COLL-1, CTRL-6: a recursion that ends is run, `len` counts
+/// characters, and a `switch` is run. One past the reader's depth is not.
 #[test]
 fn a_line_not_worked_out_ends_the_search() {
     let source = concat!(
@@ -655,13 +656,14 @@ fn a_line_not_worked_out_ends_the_search() {
         "    expect ranked(n) > 5 raises \"order.lot\"\n",
         "    expect n > 5 raises \"order.price\"\n",
         "=> n\n",
-        "const fn a() -> i64 => deep(1)\n",
+        "const fn a() -> i64 => deep(1) + deep(6) + deep(1000)\n",
         "const fn b() -> str => short(\"\u{65e5}\u{672c}\")\n",
         "const fn c() -> i64 => rank(1) + rank(2)\n",
     );
     assert_eq!(
         found(source),
         [
+            "25 constraint/order.lot deep(1)",
             "26 constraint/order.lot short(\"\u{65e5}\u{672c}\")",
             "27 constraint/order.price rank(1)",
             "27 constraint/order.lot rank(2)",
@@ -750,9 +752,50 @@ fn a_provider_passes_a_line_whose_argument_is_not_worked_out() {
         "    expect allowed(n) raises \"order.lot\"\n",
         "    expect size > 0 raises \"order.price\"\n",
         "=> n\n",
-        "const fn f() -> i64 => lot(count(2), 0)\n",
+        "const fn f() -> i64 => lot(count(1000), 0)\n",
     );
-    assert_eq!(found(source), ["9 constraint/order.price lot(count(2), 0)"]);
+    assert_eq!(
+        found(source),
+        ["9 constraint/order.price lot(count(1000), 0)"]
+    );
+}
+
+/// UNIT-13, FN-20: functions that call each other run until they end, a
+/// generic one as its instance has it (GEN-7), with their own lines: one that
+/// is false on the way fails the condition (ERR-9). One that never ends
+/// stops at the reader's bounds, and no later line speaks for it.
+#[test]
+fn a_condition_runs_a_recursion() {
+    let source = concat!(
+        "const fn even(n: i64) -> bool => if n == 0 { true } else { odd(n - 1) }\n",
+        "const fn odd(n: i64) -> bool => if n == 0 { false } else { even(n - 1) }\n",
+        "const fn times<T>(value: T, n: i64) -> i64 => if n <= 0 { 0 } else { 1 + times(value, n - 1) }\n",
+        "const fn down(n: i64) -> i64\n",
+        "    expect n != 2 raises \"order.floor\"\n",
+        "=> if n <= 0 { 0 } else { down(n - 1) }\n",
+        "const fn forever(n: i64) -> i64 => forever(n + 1)\n",
+        "const fn a(n: i64) -> i64 expect even(n) raises \"order.lot\" => n\n",
+        "const fn b(n: i64) -> i64 expect times(true, n) > 2 raises \"order.lot\" => n\n",
+        "const fn c(n: i64) -> i64\n",
+        "    expect down(n) > 0 raises \"order.lot\"\n",
+        "    expect n < 0 raises \"order.price\"\n",
+        "=> n\n",
+        "const fn d(n: i64) -> i64\n",
+        "    expect forever(n) > 0 raises \"order.lot\"\n",
+        "    expect n < 0 raises \"order.price\"\n",
+        "=> n\n",
+        "const fn f() -> i64 => a(3) + a(4) + b(2) + b(3)\n",
+        "const fn g() -> i64 => c(1) + c(3) + d(1)\n",
+    );
+    assert_eq!(
+        found(source),
+        [
+            "18 constraint/order.lot a(3)",
+            "18 constraint/order.lot b(2)",
+            "19 constraint/order.lot c(1)",
+            "19 constraint/order.price c(3)",
+        ]
+    );
 }
 
 /// GEN-13: the instances a condition's calls ask for may never end, in a part
@@ -863,6 +906,66 @@ const fn use_all(cb: const fn(i64) -> bool) -> i64 =>
             "16 constraint/order.price test_apply(allowed)",
             "16 constraint/order.price nested(allowed)",
             "16 constraint/order.price nested(cb)"
+        ]
+    );
+}
+
+/// FN-20, NATIVE-7: a native handed from helper to helper asks its provider
+/// only where the last one calls it: as it is, in a lambda, and through a
+/// helper that hands it to itself (FN-17).
+#[test]
+fn forwarded_callbacks_follow_their_uses() {
+    assert_eq!(
+        found(
+            r#"const fn ignored(by: const fn(i64) -> bool) -> bool => false
+const fn applied(by: const fn(i64) -> bool) -> bool => by(1)
+const fn relay(by: const fn(i64) -> bool) -> bool => ignored(by)
+const fn relay_call(by: const fn(i64) -> bool) -> bool => applied(by)
+const fn wrapped(by: const fn(i64) -> bool) -> bool => ignored(fn(x: i64) -> bool => by(x))
+const fn wrapped_call(by: const fn(i64) -> bool) -> bool => applied(fn(x: i64) -> bool => by(x))
+const fn again(by: const fn(i64) -> bool, n: i64) -> bool => if n <= 0 { false } else { again(by, n - 1) }
+const fn again_call(by: const fn(i64) -> bool, n: i64) -> bool => if n <= 0 { by(n) } else { again_call(by, n - 1) }
+const fn checked(by: const fn(i64) -> bool) -> i64
+    expect relay(by) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn checked_call(by: const fn(i64) -> bool) -> i64
+    expect relay_call(by) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn lambda_call(by: const fn(i64) -> bool) -> i64
+    expect wrapped_call(by) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn repeated(by: const fn(i64) -> bool) -> i64
+    expect again(by, 2) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn repeated_call(by: const fn(i64) -> bool) -> i64
+    expect again_call(by, 2) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn both(by: const fn(i64) -> bool) -> i64
+    expect relay(by) || relay_call(by) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn lambda(by: const fn(i64) -> bool) -> i64
+    expect wrapped(by) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn a() -> i64 => checked(allowed) + checked_call(allowed)
+const fn b() -> i64 => lambda(allowed) + lambda_call(allowed) + both(allowed)
+const fn c() -> i64 => repeated(allowed) + repeated_call(allowed)
+"#
+        ),
+        [
+            "37 constraint/order.lot checked(allowed)",
+            "37 constraint/order.price checked_call(allowed)",
+            "38 constraint/order.lot lambda(allowed)",
+            "38 constraint/order.price lambda_call(allowed)",
+            "38 constraint/order.price both(allowed)",
+            "39 constraint/order.lot repeated(allowed)",
+            "39 constraint/order.price repeated_call(allowed)",
         ]
     );
 }

@@ -117,6 +117,9 @@ pub(crate) struct Reader<'a> {
     /// The bytes of text this read may still copy.
     pub(crate) text_left: usize,
     reading: Vec<(Declaration, Option<usize>)>,
+    /// The value functions a condition's read is running, the innermost
+    /// last, each with the instance run where it is generic.
+    running: Vec<(Declaration, Option<Arc<Instance>>)>,
     /// Completed proofs share this read's budget, never another read's.
     proven_helpers: HashSet<Declaration>,
     /// Successful bounded helper reads, shared across lexical frames.
@@ -385,6 +388,7 @@ impl<'a> Reader<'a> {
             steps_left: INPUT_BUDGET,
             text_left: INPUT_BUDGET,
             reading: Vec::new(),
+            running: Vec::new(),
             proven_helpers: HashSet::new(),
             helper_reads: 0,
             read_string_helpers: true,
@@ -1195,6 +1199,7 @@ impl<'a> Reader<'a> {
             steps_left: self.steps_left,
             text_left: self.text_left,
             reading: self.reading.clone(),
+            running: Vec::new(),
             proven_helpers: self.proven_helpers.clone(),
             helper_reads: self.helper_reads,
             read_string_helpers: self.read_string_helpers,
@@ -1483,11 +1488,10 @@ impl<'a> Reader<'a> {
             unit.declarations[declaration].kind,
             crate::DeclarationKind::Function(Role::Value)
                 | crate::DeclarationKind::Implementation(Role::Value, _)
-        ) || self.reading.contains(&(id, None))
-            || signature
-                .parameters
-                .iter()
-                .any(|parameter| parameter.var || parameter.reference || parameter.pack.is_some())
+        ) || signature
+            .parameters
+            .iter()
+            .any(|parameter| parameter.var || parameter.reference || parameter.pack.is_some())
         {
             return Err(Unread);
         }
@@ -1495,6 +1499,16 @@ impl<'a> Reader<'a> {
         // call leaves an argument open, the declaration's own reading serves
         // but for what each instance selects.
         let instance = self.value_calls.and_then(|calls| calls.instance(reference));
+        // UNIT-13: a recursion runs until it ends or the read's depth or
+        // steps do. GEN-13: one that asks for another instance of itself
+        // may never stop making them, and is not followed.
+        let key = instance.as_deref().map(Instance::key);
+        let another = |(running, made): &(Declaration, Option<Arc<Instance>>)| {
+            *running == id && made.as_deref().map(Instance::key) != key
+        };
+        if self.running.iter().any(another) {
+            return Err(Unread);
+        }
         let none: &[Expectation] = &[];
         let stated = unit.expectations.get(declaration);
         let stated = stated.map_or(none, |stated| &stated.lines);
@@ -1553,9 +1567,9 @@ impl<'a> Reader<'a> {
             }
         }
         let caller = self.frame.replace(frame);
-        self.reading.push((id, None));
+        self.running.push((id, instance.clone()));
         let result = self.body_value(lines, body, depth, &own);
-        self.reading.pop();
+        self.running.pop();
         self.frame = caller;
         result
     }
