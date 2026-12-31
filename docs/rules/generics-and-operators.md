@@ -378,6 +378,11 @@ analyser: partial
 - Left: a computed value given by name to an operator's option; a loop, a `switch`, a native function or a struct in a computed argument
 - Left: an operator's own generic value parameter given by name; materializing `instantiate` targets with operator generic packs, runtime parameter packs, or static function parameters; unresolved and reflected public input types; temporal bodies; an operation the reader does not work out, a symbol given configuration and a date moved by a tenor
 
+hgl-rust: partial
+
+- A computed generic `f64` argument used as a scalar literal emits the matching Rust constant for positive infinity, negative infinity or NaN (GEN-13, #4553). Tested in `hgl_rust/src/tests.rs`.
+- Left: generic arguments that need the specializations listed under GEN-2.
+
 ## GEN-9
 
 analyser: done
