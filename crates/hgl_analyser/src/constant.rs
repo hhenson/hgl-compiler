@@ -3542,16 +3542,33 @@ fn operand_hint(operator: BinaryOperator, expected: Option<&Type>) -> Option<&Ty
     }
 }
 
-/// EXPR-5, GEN-5h: a literal, including one under unary minus, can
-/// have acquired an f64 hint before the other operand was known.
+/// EXPR-1, EXPR-5, GEN-5h: parentheses and plain negation preserve
+/// an integer literal's choice of type. For an if, every arm must
+/// admit that choice, even when only one arm runs (CTRL-10).
 fn integer_operand(mut at: At) -> bool {
+    at = at.to(walk::ungrouped(at.body, at.used));
     while at.form() == WrittenForm::Unary && !walk::configured(at.body, at.used) {
         let Some(input) = operand(at, Operand::Sole) else {
             return false;
         };
-        at = at.to(input.value);
+        at = at.to(walk::ungrouped(at.body, input.value));
     }
-    matches!(at.term(), Term::Atom(Literal::Integer(_)))
+    match at.term() {
+        Term::Atom(Literal::Integer(_)) => true,
+        Term::Select {
+            subject: None,
+            arms,
+        } => arms.iter().all(|arm| {
+            let branch = at.to(arm.body).own();
+            match branch.term() {
+                Term::Region {
+                    tail: Some(tail), ..
+                } => integer_operand(at.to(computed::tail_expression(at, *tail))),
+                _ => integer_operand(branch),
+            }
+        }),
+        _ => false,
+    }
 }
 
 /// `left op right` of the binary operation `at`, its left operand read
@@ -3594,16 +3611,15 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         }
         read => read?,
     };
-    // GEN-5h, NUM-2: with one integer literal and one f64 the mixed
-    // candidate already gives the requested f64. Undo the provisional
-    // hint on that literal alone. Two integer literals still need it.
+    // GEN-5h, NUM-2: the mixed candidate already gives the requested
+    // f64. Use types so a symbolic f64 keeps the integer exact until
+    // substitution. Two integer literals still need the hint (R7).
     if matches!(
         operator,
         BinaryOperator::Add | BinaryOperator::Subtract | BinaryOperator::Multiply
-    ) && matches!(
-        (&left.value, &right.value),
-        (ConstantValue::Float(_), ConstantValue::Float(_))
     ) && expected.is_some_and(is_float)
+        && left.ty.as_ref().is_some_and(is_float)
+        && right.ty.as_ref().is_some_and(is_float)
     {
         match (integer_operand(left_node), integer_operand(right_node)) {
             (true, false) => left = value(left_node, None, scope)?,

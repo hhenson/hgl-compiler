@@ -858,6 +858,45 @@ fn mixed_arithmetic_rounds_only_the_result() {
     );
 }
 
+/// NUM-2, EXPR-1, GEN-5h, CTRL-10: grouping and an if with integer
+/// arms preserve the mixed candidate. A floating arm requires f64.
+#[test]
+fn mixed_arithmetic_keeps_grouped_and_conditional_integers() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const X: f64 = (-9007199254740993) + 9007199254740992.0\n",
+            "const fn grouped(x: FBox<X>) -> FBox<-1.0> => x\n",
+            "const fn d(b: bool) -> f64 => ",
+            "(if b { 9007199254740993 } else { 0 }) - 9007199254740992.0\n",
+            "const fn chosen(x: FBox<d(true)>) -> FBox<1.0> => x\n",
+            "const fn reverse(b: bool) -> f64 => ",
+            "9007199254740992.0 + (if b { 0 } else { (-(9007199254740993)) })\n",
+            "const fn other(x: FBox<reverse(false)>) -> FBox<-1.0> => x\n",
+            "const fn widened(b: bool) -> f64 => ",
+            "(if b { 9007199254740993 } else { 0.0 }) - 9007199254740992.0\n",
+            "const fn floating(x: FBox<widened(true)>) -> FBox<0.0> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// NUM-2, GEN-5h, GEN-7: specialize the exact mixed expression in a
+/// result type once the floating parameter has a value.
+#[test]
+fn mixed_arithmetic_preserves_the_literal_until_specialization() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn diff<const X: f64>() -> FBox<9007199254740993 - X> => ",
+            "FBox<9007199254740993 - X>(v: 1)\n",
+            "const fn one() -> FBox<1.0> => diff<9007199254740992.0>()\n",
+            "const fn minus_one() -> FBox<-1.0> => diff<9007199254740994.0>()\n",
+        ),
+        &[],
+    );
+}
+
 /// NUM-1, NUM-3: `/` of two `i64` is an `f64` already, so where an
 /// `f64` is expected its literals are not widened (GEN-5), and the
 /// quotient is rounded once. NUM-2: "Mixed numeric comparison must not
