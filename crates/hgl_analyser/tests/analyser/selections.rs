@@ -568,7 +568,7 @@ const fn configured(a: i64, b: i64) -> bool => ne_{abs: 0.25}(a, b)
 fn declared_defaults() {
     let calls = check(
         r#"module m
-operator pick{fallback: i64 = 1 + 2}(value: any) -> i64
+operator pick<T>{fallback: i64 = 1 + 2}(value: T) -> i64
 impl const fn pick{fallback: i64, extra: i64 = 3 + 4}(value: bool) -> i64 => fallback
 impl const fn pick{fallback: i64}(value: i64) -> i64 => fallback
 const fn a() -> i64 => pick(true)

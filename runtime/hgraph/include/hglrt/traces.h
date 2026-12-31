@@ -261,13 +261,15 @@ std::vector<Seen<T, D>> relative(const Timed<T, D>& trace, const std::optional<d
 }
 
 template <class T, class D>
-std::vector<Seen<T, D>> relative(const Recording<T, D>& trace, const std::optional<datetime>&) {
+std::vector<Seen<T, D>> relative(const Recording<T, D>& trace, const std::optional<datetime>& start) {
     std::vector<Seen<T, D>> out;
     // The values held are in time order, as the publications are: each is
     // found walking the two together.
     std::size_t next_held = 0;
     for (const auto& [at, published] : trace.entries) {
-        Seen<T, D> seen{.key = at - trace.start, .published = &published, .holding = trace.held.has_value()};
+        Seen<T, D> seen{.key = relative_key(at, start),
+                        .published = &published,
+                        .holding = trace.held.has_value()};
         if (trace.held.has_value()) {
             const Held<T>& held = *trace.held;
             while (next_held < held.size() && std::get<0>(held[next_held]) < at) {
@@ -637,10 +639,11 @@ std::optional<std::string> difference(const Left& left, const Right& right) {
     static_assert(std::is_same_v<typename detail::trace_of<Left>::delta,
                                  typename detail::trace_of<Right>::delta>,
                   "hglrt::testing::difference: two traces of one delta type");
-    std::optional<datetime> start = detail::start_of(left);
-    if (!start.has_value()) {
-        start = detail::start_of(right);
-    }
+    // TST-4, TST-16: compare two recordings by their recorded instants.
+    // Only a written expectation needs the other operand's time origin.
+    const auto left_start = detail::start_of(left);
+    const auto right_start = detail::start_of(right);
+    const auto start = left_start && right_start ? std::nullopt : (left_start ? left_start : right_start);
     const auto ours = detail::relative(left, start);
     const auto theirs = detail::relative(right, start);
     std::string ours_name = detail::name_of(left);
@@ -651,7 +654,9 @@ std::optional<std::string> difference(const Left& left, const Right& right) {
     }
     const auto differ = [&](const TraceKey& key, const std::string& ours_text,
                             const std::string& theirs_text) {
-        return "the traces differ at " + detail::key_text(key) + ": " + ours_name + " has " + ours_text +
+        // Retain a relative mismatch time when the runs have a common start.
+        const auto shown = left_start == right_start ? detail::relative_key(key, left_start) : key;
+        return "the traces differ at " + detail::key_text(shown) + ": " + ours_name + " has " + ours_text +
                ", and " + theirs_name + " has " + theirs_text;
     };
     const std::size_t both = std::min(ours.size(), theirs.size());

@@ -656,6 +656,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         place: &Expr,
+        copied: bool,
     ) -> Option<(String, String)> {
         match &place.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) => {
@@ -663,11 +664,11 @@ impl Emitter<'_> {
                 Some((String::new(), scope.local(*local)))
             }
             ExprKind::NullRead { value, raise, .. } => {
-                let (steps, written) = self.held_place(scope, value)?;
+                let (steps, written) = self.held_place(scope, value, copied)?;
                 Some((steps, self.nullable_place(*raise, &written, place.at)))
             }
             ExprKind::Field { base, member } => {
-                let (steps, written) = self.held_place(scope, base)?;
+                let (steps, written) = self.held_place(scope, base, copied)?;
                 Some((steps, self.field_place(&base.ty, written, *member)?))
             }
             ExprKind::Index { base, index } => match &base.ty {
@@ -675,18 +676,27 @@ impl Emitter<'_> {
                     let ExprKind::Literal(Value::Int(position)) = index.kind else {
                         return None;
                     };
-                    let (steps, written) = self.held_place(scope, base)?;
+                    let (steps, written) = self.held_place(scope, base, copied)?;
                     Some((steps, format!("::std::get<{position}>({written})")))
                 }
                 Type::List { .. } => {
                     if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::I64), index) {
                         return None;
                     }
-                    let (mut steps, written) = self.held_place(scope, base)?;
+                    let (mut steps, written) = self.held_place(scope, base, copied)?;
                     let site = self.index_location(index);
                     let at = self.expression(scope, index);
                     let held = names::temporary("index", self.temporary());
-                    steps.push_str(&format!("const ::hgraph::Int {held} = {at}; "));
+                    // FN-15: freeze a negative position at the first lookup,
+                    // after all arguments, before any parameter writes back.
+                    if copied && !matches!(index.kind, ExprKind::Literal(Value::Int(i)) if i >= 0) {
+                        steps.push_str(&format!(
+                            "::{}::PlaceIndex {held}{{{at}}}; ",
+                            runtime::NAMESPACE
+                        ));
+                    } else {
+                        steps.push_str(&format!("const ::hgraph::Int {held} = {at}; "));
+                    }
                     Some((
                         steps,
                         format!("::{}::item({written}, {held}{site})", runtime::NAMESPACE),
@@ -696,7 +706,7 @@ impl Emitter<'_> {
                     if !self.check_any_conversion(key, index) {
                         return None;
                     }
-                    let (mut steps, written) = self.held_place(scope, base)?;
+                    let (mut steps, written) = self.held_place(scope, base, copied)?;
                     let site = self.index_location(index);
                     let key = self.expression(scope, index);
                     let key_type = self.named_type(&index.ty)?;
