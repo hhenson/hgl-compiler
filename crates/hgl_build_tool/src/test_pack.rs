@@ -1,5 +1,5 @@
 //! Run Cargo's harnesses in place or pack them for a tester without Cargo.
-//! Both use the same fixed groups and leave test scheduling to libtest.
+//! Both use the same queue of programs and leave test scheduling to libtest.
 
 use std::env;
 use std::ffi::OsString;
@@ -10,7 +10,7 @@ use std::os::unix::fs::symlink;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,7 @@ const MANIFEST: &str = "target/debug/programs.json";
 mod changed;
 mod fixtures;
 mod kept;
+mod order;
 mod sdk_fixtures;
 
 /// A command to run from an unpacked test archive.
@@ -313,7 +314,7 @@ fn relocate(root: &Path) -> Result<PathBuf> {
     Ok(tree)
 }
 
-// The second group must be able to send its result back to the main thread.
+// A lane must be able to send its result back to the main thread.
 type HarnessResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Unix shells report a signal as 128 plus its number.
@@ -503,54 +504,65 @@ fn run_programs(
         io::stdout(),
         &programs,
         Program::id,
-        || groups(programs.clone(), jobs, run).map_err(error),
+        || queue(programs.clone(), jobs, run).map_err(error),
         |program| run(program, jobs).map_err(error),
     )
 }
 
-/// #3812: at six threads, the analyser and the rest of the workspace
-/// took 170 and 167 seconds respectively. Keep the deadline checks in
-/// analyser_declarations alone, with all the step's threads (#3220).
-fn groups(
+/// The most programs that run at the same time.
+const LANES: usize = 4;
+
+/// The threads of each lane, in all the step's jobs. A lane has two or more
+/// where the step has: with one, a long program would hold up the step.
+fn lanes(jobs: usize) -> impl Iterator<Item = usize> {
+    let count = (jobs / 2).clamp(1, LANES);
+    (0..count).map(move |lane| jobs / count + usize::from(lane < jobs % count))
+}
+
+/// #4677: a lane that is done takes the next program, the longest first, so
+/// that no thread stands idle while programs wait. Keep the deadline checks in
+/// analyser_declarations alone, with all the step's threads (#3220, #3298).
+fn queue(
     programs: Vec<&Program>,
     jobs: usize,
     run: impl Fn(&Program, usize) -> HarnessResult<u8> + Sync,
 ) -> HarnessResult<u8> {
-    // Keep the first failure reported by either thread while finishing the queue.
+    let (exclusive, mut shared): (Vec<_>, Vec<_>) = programs
+        .into_iter()
+        .partition(|program| program.label == "tests/analyser/analyser_declarations.rs");
+    // The sort is stable: programs without a place keep the pack's order.
+    shared.sort_by_key(|program| order::place(program));
+    // Keep the first failure reported by any lane while finishing the queue.
     let first = OnceLock::new();
-    let group = |selected: &[&Program], threads| -> HarnessResult<()> {
-        for program in selected {
-            let code = run(program, threads)?;
-            if code != 0 {
-                let _ = first.set(code);
-            }
+    let one = |program: &Program, threads| -> HarnessResult<()> {
+        let code = run(program, threads)?;
+        if code != 0 {
+            let _ = first.set(code);
         }
         Ok(())
     };
-    let mut analyser = Vec::new();
-    let mut rest = Vec::new();
-    let mut exclusive = Vec::new();
-    for program in programs {
-        if program.label == "tests/analyser/analyser_declarations.rs" {
-            exclusive.push(program);
-        } else if program.crate_dir == Path::new("crates/hgl_analyser") {
-            analyser.push(program);
-        } else {
-            rest.push(program);
+    let waiting = Mutex::new(shared.into_iter());
+    let lane = |threads| -> HarnessResult<()> {
+        loop {
+            // The lock ends with this statement, before the program runs.
+            let next = waiting.lock().unwrap().next();
+            let Some(program) = next else { return Ok(()) };
+            one(program, threads)?;
         }
+    };
+    std::thread::scope(|scope| {
+        let lane = &lane;
+        // Collecting starts every lane before the first one is waited for.
+        let running: Vec<_> = lanes(jobs)
+            .map(|threads| scope.spawn(move || lane(threads)))
+            .collect();
+        running
+            .into_iter()
+            .try_for_each(|lane| lane.join().expect("test lane panicked"))
+    })?;
+    for program in exclusive {
+        one(program, jobs)?;
     }
-    if jobs == 1 || analyser.is_empty() || rest.is_empty() {
-        group(&analyser, jobs)?;
-        group(&rest, jobs)?;
-    } else {
-        // The scoped thread borrows the list only until both groups finish.
-        std::thread::scope(|scope| {
-            let other = scope.spawn(|| group(&rest, jobs / 2));
-            group(&analyser, jobs - jobs / 2)?;
-            other.join().expect("workspace group panicked")
-        })?;
-    }
-    group(&exclusive, jobs)?;
     Ok(first.into_inner().unwrap_or(0))
 }
 
@@ -768,46 +780,69 @@ fn a_tree_is_relocated_beside_that_of_an_earlier_step() -> Result<()> {
     Ok(())
 }
 
-/// #3812: every group runs even after a failure. A single job stays
-/// serial and the deadline checks start only after both groups finish.
-#[test]
-fn fixed_groups_share_the_budget_and_keep_failures() {
-    let program = |krate: &str, label: &str| Program {
+#[cfg(test)]
+fn named(krate: &str, label: &str) -> Program {
+    Program {
         crate_dir: Path::new("crates").join(krate),
         label: label.into(),
         kind: "test".into(),
         path: PathBuf::new(),
-    };
+    }
+}
+
+/// #4677: every program runs even after a failure, the longest first. The
+/// lanes share all the step's threads, and the deadline checks start last.
+#[test]
+fn the_queue_shares_the_budget_and_keeps_failures() {
     let deadline = "tests/analyser/analyser_declarations.rs";
-    for jobs in [1, 5] {
-        let programs = [
-            program("hgl_analyser", deadline),
-            program("hgl_analyser", "calls"),
-            program("hgl_cli", "emit"),
-            program("hgl_cli", "check"),
-        ];
-        let calls = std::sync::Mutex::new(Vec::new());
-        let code = groups(programs.iter().collect(), jobs, |p, threads| {
+    let programs = [
+        named("hgl_analyser", deadline),
+        named("hgl_cli", "short"),
+        named("hgl_cli", "shorter"),
+        named("hgl_hgraph", "tests/emit.rs"),
+    ];
+    for jobs in [1, 2, 3, 5, 8, 12] {
+        let calls = Mutex::new(Vec::new());
+        let code = queue(programs.iter().collect(), jobs, |p, threads| {
             calls.lock().unwrap().push((p.label.clone(), threads));
-            Ok(match p.label.as_str() {
-                "emit" => 101,
-                "check" => 137,
-                _ => 0,
-            })
+            Ok(if p.label == "short" { 101 } else { 0 })
         })
         .unwrap();
         assert_eq!(code, 101);
         let mut calls = calls.into_inner().unwrap();
         assert_eq!(calls.pop(), Some((deadline.into(), jobs)));
-        calls.sort();
-        let rest = (jobs / 2).max(1);
-        assert_eq!(
-            calls,
-            [
-                ("calls".into(), jobs.div_ceil(2)),
-                ("check".into(), rest),
-                ("emit".into(), rest),
-            ]
+        assert_eq!(calls.len(), 3);
+        assert_eq!(lanes(jobs).sum::<usize>(), jobs);
+        assert!(
+            calls
+                .iter()
+                .all(|(_, n)| lanes(jobs).any(|lane| lane == *n))
         );
+        if lanes(jobs).count() == 1 {
+            let names: Vec<_> = calls.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names, ["tests/emit.rs", "short", "shorter"]);
+        }
     }
+    assert_eq!(lanes(5).collect::<Vec<_>>(), [3, 2]);
+    assert_eq!(lanes(8).collect::<Vec<_>>(), [2; 4]);
+}
+
+/// The long program ends only once the other lane has run all the rest.
+#[test]
+fn a_free_lane_takes_the_next_program() {
+    let programs = ["tests/emit.rs", "a", "b", "c"].map(|label| named("hgl_hgraph", label));
+    let (done, rest) = std::sync::mpsc::channel();
+    let rest = Mutex::new(rest);
+    let code = queue(programs.iter().collect(), 4, |program, _| {
+        if program.label == "tests/emit.rs" {
+            let rest = rest.lock().unwrap();
+            for _ in 0..3 {
+                rest.recv_timeout(std::time::Duration::from_secs(60))?;
+            }
+        } else {
+            done.send(())?;
+        }
+        Ok(0)
+    });
+    assert_eq!(code.unwrap(), 0);
 }

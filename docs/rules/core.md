@@ -1651,7 +1651,9 @@ hgraph: partial
 - A split given to a `ref` reader carries the selected dictionary entry's designation into the child (END-10, #2061).
 - The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
 - A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole, also in a branch that takes one made outside it (EXPR-7, EXPR-9, EXPR-15, #2617, #2049).
+- A fixed-size map gives a whole tuple, struct or fixed list, or an entry of a list of them, to a value function's parameter of `T?`, which waits for its parts as FN-11 says (TYPE-14, #1564). Tests: `demo.map_nullable_wholes.hgl`, `whole_forms::a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened`.
 - A keyed child is given a function whole, with what it captures (FN-14, FN-17, #2720). Test: `demo.given_functions.hgl`.
+- Left: a whole tuple, struct or fixed list, or an entry of a list of them, given by a fixed-size map to a node's or a graph's `T?`, which keeps each part's validity and delta (#1605, #2351).
 - Left: several split growing lists (#370), and a function given to a keyed child that is an anonymous function or that the checker still defers (`MAP_FUNCTION`). Bare operator selection is tracked in #776.
 
 hgl-rust: partial
@@ -1989,6 +1991,7 @@ analyser: partial
 - The analyser checks demanded const inputs and concrete argument conversions after selecting the value candidate. GEN-7 reports failures that depend on the instance at its outside call. Lowering uses the same concrete values to select the checked body.
 - A pattern reached through forwarded calls is checked in the instance the entries make, and a failure is reported at the call outside every generic body that makes it, with the code of the same direct call (GEN-7, #706).
 - The same conditional demand reaches calls through a named operator requirement and an indexed pack entry (#710, #755). A selected candidate that only returns the pattern at run time does not require its compile-time value.
+- A pattern that `map` hands to a named callback's `const` parameter is checked in the callback's instance: written at the `map`, given through the enclosing function's `const`, or captured by a callback that a forwarding call is given (MAP-2, GEN-7). A callback with a pack of its own is not followed. Tested in `forwarded_callbacks.rs`.
 - Module constants produced by nongeneric string helpers with explicit arguments or immutable local declarations followed by a returned expression are checked after typed helper bodies are available. Every written module-constant root, including dependencies in dead branches, is proved independently (UNIT-13). Existing typed/source folds and their limit outcomes retain priority over the helper fallback. The same values reach forwarded concrete instances.
 - A constant dictionary literal is normalized and its last entry for a constant key supplies the pattern, including through a const dictionary parameter (EXPR-7, EXPR-9, FN-1, #761).
 - Left: patterns made by general constant function evaluation (#695); effects, mutation, loops, recursive or generic helpers and helper defaults remain outside the bounded reader.
@@ -2523,7 +2526,7 @@ hgraph: partial
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
 - `arrivals.h` merges offers to a native adaptor's channel as they arrive. Mergeable offers produce at most two deltas for removals and updates, published in one evaluation (END-5). Sets and dictionaries publish the net change alone (CSVC-3, item 3). See the remaining list and structured dictionary cases below.
-- An offer stays separate when it shrinks a list by a count from an unknown size (TYPE-16e), when a list cannot take it (TYPE-16f), or when it removes a part of a nullable struct or tuple that may hold a value (TYPE-16i). A valid nullable delta that sets no part leaves a preceding null in place (TIME-7).
+- Consecutive size-only drops from an unknown list size share one step with a saturating count (TYPE-16e.3). Other drops from an unknown size stay separate. An offer also stays separate when a list cannot take it (TYPE-16f), or when it removes a part of a nullable struct or tuple that may hold a value (TYPE-16i). A valid nullable delta that sets no part leaves a preceding null in place (TIME-7).
 - A struct field or tuple position removal stays separate from updates when the offers do not establish whether its growing list had a value. A list offer removing a position whose type can retain a growing list's size stays in its own publication step, so the removal sees the value left by preceding offers. Consecutive valid removal-only offers share a step that removes their combined set of positions. Identical consecutive removals also share a step through struct fields, tuple positions and dictionary entries (TYPE-16h.6).
 - A delta removing an unknown struct field or an out-of-range tuple position stays separate so publication reports the removal error, including inside nullable composites (TYPE-16i.4–5).
 - A batch of partial updates to a nullable struct, including a nested nullable field, can keep its first update as a separate publication to check that a payload exists. The first updates that check independent nested fields can share that publication, and later updates and nulls can merge into one delta (TYPE-16, #3227).
@@ -2766,7 +2769,7 @@ hgraph: done
 
 hgraph: done
 
-- Delivers joins, ticks and removals of a `publish`'s dictionary in the same cycle, or one cycle later across a feedback (`CSVC-5`) with no merging, dropping deltas past run end; a `rolling_window` crosses as `CSVC-5` item 6 says.
+- Delivers joins, ticks and removals of a `publish`'s dictionary in the same cycle, or one cycle later across a feedback (`CSVC-5`) with no merging, dropping deltas past run end; a `rolling_window` crosses as `CSVC-5` item 6 says. Feedback visits changed clients, including silent dictionary key changes (SET-1), and samples all clients on rebind.
 
 ## CSVC-47
 

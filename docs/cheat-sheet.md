@@ -58,7 +58,7 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 
 ## Other forms
 
-[Other forms](cheat-sheet/other-forms.md): meshes, operators by name, buffer pools and warnings.
+[Other forms](cheat-sheet/other-forms.md): meshes, operators by name, buffer pools, warnings and what `hgl format` leaves alone.
 
 ## Also not yet
 

@@ -19,7 +19,6 @@ mod list_checks;
 mod packed;
 mod records;
 mod release;
-mod sdk_stamp;
 #[cfg(unix)]
 mod test_pack;
 

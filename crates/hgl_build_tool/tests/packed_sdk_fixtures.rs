@@ -6,6 +6,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process, test_kill_process_group};
 
@@ -17,8 +18,9 @@ mod link;
 use executable::publish_executable;
 use link::Link;
 
-/// The limit of a run that must not reach it: no test waits for it.
-const AMPLE: &str = "86400";
+/// The limit of a run that must not reach it: no test waits for it. The
+/// variable that sets it takes a fraction.
+const AMPLE: Duration = Duration::from_millis(86_400_500);
 const FIXTURES: &str = "crates/hgl_cli/tests/hgraph/fixtures";
 
 fn script(path: &Path, body: &str) {
@@ -71,7 +73,7 @@ fn pack_sdk(root: &Path) {
     assert!(packed.success());
 }
 
-fn launcher(root: &Path, seconds: &str) -> Command {
+fn launcher(root: &Path, limit: Duration) -> Command {
     let launcher = root.join("hgl-tests");
     publish_executable(
         &launcher,
@@ -82,7 +84,10 @@ fn launcher(root: &Path, seconds: &str) -> Command {
     command
         .current_dir(root)
         .env("STARTED", root.join("started"))
-        .env("HGL_CHANGED_FIXTURE_SECONDS", seconds)
+        .env(
+            "HGL_CHANGED_FIXTURE_SECONDS",
+            limit.as_secs_f64().to_string(),
+        )
         .env_remove("HGL_HGRAPH_SDK")
         .env_remove("HGL_NATIVE_LIBRARIES")
         .env_remove("HGL_CPP_FLAGS")
@@ -90,8 +95,8 @@ fn launcher(root: &Path, seconds: &str) -> Command {
     command
 }
 
-fn launch(root: &Path, seconds: &str) -> Output {
-    launcher(root, seconds).output().unwrap()
+fn launch(root: &Path, limit: Duration) -> Output {
+    launcher(root, limit).output().unwrap()
 }
 
 /// The limit comes from the environment. One of no seconds is over before
@@ -105,7 +110,7 @@ fn a_limit_that_is_over_defers_every_fixture() {
     let both = ["calls/a.hgl", "calls/b.hgl"];
     pack_sdk(&root);
     unpacked(&root, &both, &both, r#"echo "$@" >> "$STARTED""#);
-    let output = launch(&root, "0");
+    let output = launch(&root, Duration::ZERO);
     let log = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{output:?}");
     assert!(!root.join("started").exists(), "{log}");

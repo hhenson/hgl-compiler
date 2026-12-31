@@ -24,8 +24,8 @@ use crate::{
 };
 
 /// How long the fixtures may take, in a Ready run and in the landing gate.
-/// HGL_CHANGED_FIXTURE_SECONDS replaces either.
-const LIMITS: [u64; 2] = [600, 4200];
+/// HGL_CHANGED_FIXTURE_SECONDS replaces either, and can have a fraction.
+const LIMITS: [Duration; 2] = [Duration::from_secs(600), Duration::from_secs(4200)];
 const HARNESS: &str = "crates/hgl_cli/tests/hgraph";
 const FIXTURES: &str = "crates/hgl_cli/tests/hgraph/fixtures";
 
@@ -186,12 +186,11 @@ pub(super) fn run(tree: &Path, pack: &Pack, landing: bool) -> Result<u8> {
         return Err("HGL_HGRAPH_SDK is not set: start this command through with-sdk".into());
     }
     let limit = match env::var("HGL_CHANGED_FIXTURE_SECONDS") {
-        Ok(value) => value.parse()?,
+        Ok(value) => Duration::try_from_secs_f64(value.parse()?)?,
         Err(env::VarError::NotPresent) => LIMITS[usize::from(landing)],
         Err(error) => return Err(error.into()),
     };
     children::watch()?;
-    let limit = Duration::from_secs(limit);
     let program = sdk_harness(pack)?;
     run_fixtures(tree, program, &fixtures, limit, landing, &mut io::stdout())
 }
@@ -320,7 +319,7 @@ fn run_in_time<W: Write>(
         }
         let Some(case) = case else {
             outcome.failed.push(format!(
-                "{} has cases, and no suite of {HARNESS}/fixtures.rs runs its folder",
+                "{} has cases, and no line of {HARNESS}/fixture_folders.rs names its folder",
                 shown.display()
             ));
             continue;
@@ -611,8 +610,8 @@ esac
     #[test]
     fn each_suite_is_named_by_its_folder() {
         let mut suites = 0;
-        for line in include_str!("../../../hgl_cli/tests/hgraph/fixtures.rs").lines() {
-            let Some(suite) = line.strip_prefix("suite!(") else {
+        for line in include_str!("../../../hgl_cli/tests/hgraph/fixture_folders.rs").lines() {
+            let Some(suite) = line.trim_start().strip_prefix("$row!(") else {
                 continue;
             };
             let (name, folder) = suite
@@ -649,7 +648,7 @@ esac
             env.remove("HGL_AI_RETRY_PROGRAMS");
             for (name, trigger, first) in [
                 ("run", "pull-request", "step:check-changed-fixtures"),
-                ("gate", "train", "step:check-lists"),
+                ("gate", "workflow-dispatch", "step:check-lists"),
             ] {
                 let own = step(format!("{prefix}{name}-changed-fixtures"));
                 assert_eq!(own["env"].as_table().unwrap(), &env, "{prefix}{name}");

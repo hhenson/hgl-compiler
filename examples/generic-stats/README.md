@@ -88,6 +88,8 @@ function compares two values of any struct field by field.
 - An operator given as a function with the types of its pack written,
   `complete<str, i64>`, to check the cells of an audit row
   ([FN-17][functions], [GEN-8][generics], [GEN-10][generics]).
+- A generic node, `first_venue<T>`, that names a child of its input and gives
+  the name to an operator ([ERR-14][errors], [GEN-7][generics]).
 - `primary_update` publishes the primary reading's change from a pack of
   live readings. It uses `modified(readings[0])` to admit that entry's
   delta ([FN-19][functions], [TIME-4][temporal]).
@@ -99,6 +101,8 @@ function compares two values of any struct field by field.
   `larger_trade<T>` with `requires T is Trade` ([GEN-3][generics],
   [GEN-7][generics]), and one with a branch for one kind,
   `if T is ForwardTrade` ([CTRL-16][control]).
+- A parameter whose default tests the type of another argument,
+  `later: bool = T is DeferredTrade` ([GEN-13a][generics], [UNIT-8][units]).
 - A graph, `weighted`, whose loop over a constant range gives each position
   as a generic argument and to a constant `if` ([CTRL-16][control],
   [EXPR-17][expressions]).
@@ -389,6 +393,30 @@ fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
 }
 
 fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
+```
+
+`first_venue` names one child of its input, `let first = venues[0]`. The
+name holds the endpoint and reads nothing ([ERR-14][errors]). The operator
+call reads it, and each instance selects the candidate for its own `T`
+([GEN-7][generics]).
+
+```hgl
+/** The reading that leads a batch. */
+operator lead_reading<T>(readings: list<T>) -> T
+impl const fn lead_reading<T>(readings: list<T>) -> T requires T in {i64, f64} => readings[0]
+
+/** Publish the first venue's reading of each pair, whatever its type. */
+fn first_venue<T>(venues: list<T, 2>) -> T requires T in {i64, f64} {
+    when all_valid(venues) {
+        let first = venues[0]
+        return lead_reading([first])
+    }
+}
+
+test the_first_venue_leads {
+    assert eval first_venue(venues: [[3, 5], _, [4, 6]]) == [3, _, 4]
+    assert eval first_venue(venues: [[2.5, 1.0]]) == [2.5]
+}
 ```
 
 Value tests check `Money`'s operator candidates and `larger` directly
@@ -939,6 +967,26 @@ test a_forward_trade_alone_has_months {
     let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
     assert months_to_settle(spot) == 0
     assert months_to_settle(ForwardTrade(book: "metals", quantity: 5, months: 6)) == 6
+}
+```
+
+A default can test the type too. `settlement_label` leaves `later` to the
+kind of trade, `T is DeferredTrade`, unless the call gives it
+([GEN-13a][generics], [UNIT-8][units]):
+
+```hgl
+/** A trade's book, and whether the trade settles now or later. */
+const fn settlement_label<T>(
+    trade: T, later: bool = T is DeferredTrade
+) -> str requires T is Trade =>
+    if later { trade.book + " later" } else { trade.book + " now" }
+
+test the_kind_of_a_trade_says_when_it_settles {
+    let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    let forward = ForwardTrade(book: "metals", quantity: 5, months: 6)
+    assert settlement_label(spot) == "rates now"
+    assert settlement_label(forward) == "metals later"
+    assert settlement_label(forward, false) == "metals now"
 }
 ```
 

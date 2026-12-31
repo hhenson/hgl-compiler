@@ -9,5 +9,8 @@ if [ -f "$packed/programs.json" ]; then
 fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/hgl-sdk-stamp.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-rustc --edition=2021 "$here/src/bin/hgl_sdk_stamp.rs" -o "$work/check"
+rustc --edition=2021 --crate-type=rlib --crate-name=hgl_stamp_and_path \
+    "$here/../hgl_stamp_and_path/src/lib.rs" --out-dir "$work"
+rustc --edition=2021 "$here/src/bin/hgl_sdk_stamp.rs" \
+    --extern hgl_stamp_and_path="$work/libhgl_stamp_and_path.rlib" -o "$work/check"
 "$work/check" "$@"
