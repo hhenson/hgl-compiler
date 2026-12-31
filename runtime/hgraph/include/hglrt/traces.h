@@ -146,6 +146,25 @@ struct Recording {
     std::optional<Held<T>> held{};
 };
 
+/// CTRL-10, TST-4: keep the selected recording's start, publications and
+/// held values even when another branch has a different held type.
+template <class... Recordings>
+struct TraceChoice {
+    std::variant<Recordings...> recording;
+
+    TraceChoice() = default;
+
+    template <class Source>
+        requires std::is_constructible_v<std::variant<Recordings...>, Source>
+    TraceChoice(Source&& source) : recording(std::forward<Source>(source)) {}
+
+    template <class... Sources>
+    TraceChoice(const TraceChoice<Sources...>& source)
+        : recording(std::visit(
+              [](const auto& selected) -> std::variant<Recordings...> { return selected; },
+              source.recording)) {}
+};
+
 namespace detail {
 /// The held value and delta of a `Cell<T, D>`.
 template <class C>
@@ -318,21 +337,24 @@ bool same_written(const Cell<T, D>& left, const Cell<T, D>& right) {
     }
 }
 
-/// Whether the cell written out `cell` is the publication `seen` of a
-/// recording (TST-5).
-template <class T, class D>
-bool matches(const Cell<T, D>& cell, const Seen<T, D>& seen) {
+/// Whether a written cell asks for the selected recording's publication
+/// or for a whole value of the recording's held type (TST-5).
+template <class T, class U, class D>
+bool matches(const Cell<T, D>& cell, const Seen<U, D>& seen) {
     if constexpr (publishes_whole<T>) {
         return eq__T_T(hglrt::detail::published_value<D>(cell), *seen.published);
     } else {
         if (cell.index() == 0) {
             return eq__T_T(std::get<0>(cell), *seen.published);
         }
-        if (!seen.holding) {
-            nothing_held();
+        if constexpr (std::is_same_v<T, U>) {
+            if (!seen.holding) {
+                nothing_held();
+            }
+            return seen.held != nullptr && seen.held->has_value() &&
+                   eq__T_T(std::get<1>(cell).value, **seen.held);
         }
-        return seen.held != nullptr && seen.held->has_value() &&
-               eq__T_T(std::get<1>(cell).value, **seen.held);
+        return false;
     }
 }
 
@@ -340,14 +362,17 @@ bool matches(const Cell<T, D>& cell, const Seen<T, D>& seen) {
 /// held types differ. Only a written expectation can ask for a whole value.
 template <class Left, class Right, class T, class U, class D>
 bool same_cell(const Seen<T, D>& left, const Seen<U, D>& right) {
-    if constexpr (std::is_same_v<Left, Recording<T, D>> && std::is_same_v<Right, Recording<U, D>>) {
+    constexpr bool left_recorded = std::is_same_v<Left, Recording<T, D>>;
+    constexpr bool right_recorded = std::is_same_v<Right, Recording<U, D>>;
+    if constexpr (left_recorded && right_recorded) {
         return eq__T_T(*left.published, *right.published);
+    } else if constexpr (left_recorded) {
+        return matches<U>(*right.written, left);
+    } else if constexpr (right_recorded) {
+        return matches<T>(*left.written, right);
     } else {
-        static_assert(std::is_same_v<T, U>, "a written trace must match the held type");
-        if (left.written != nullptr && right.written != nullptr) {
-            return same_written<T, D>(*left.written, *right.written);
-        }
-        return left.written != nullptr ? matches(*left.written, right) : matches(*right.written, left);
+        static_assert(std::is_same_v<T, U>, "two written traces must match the held type");
+        return same_written<T, D>(*left.written, *right.written);
     }
 }
 
@@ -652,6 +677,26 @@ std::optional<std::string> difference(const Left& left, const Right& right) {
         return differ(theirs[both].key, "nothing", detail::seen_text(theirs[both]));
     }
     return std::nullopt;
+}
+
+/// TST-4: compare the concrete recording of the branch taken.
+template <class... Left, class... Right>
+std::optional<std::string> difference(const TraceChoice<Left...>& left,
+                                      const TraceChoice<Right...>& right) {
+    return std::visit([](const auto& ours, const auto& theirs) { return difference(ours, theirs); },
+                      left.recording, right.recording);
+}
+
+template <class... Left, class Right>
+std::optional<std::string> difference(const TraceChoice<Left...>& left, const Right& right) {
+    return std::visit([&](const auto& selected) { return difference(selected, right); },
+                      left.recording);
+}
+
+template <class Left, class... Right>
+std::optional<std::string> difference(const Left& left, const TraceChoice<Right...>& right) {
+    return std::visit([&](const auto& selected) { return difference(left, selected); },
+                      right.recording);
 }
 
 /// Whether two traces are the same (TST-4), as `difference` has it.
@@ -1310,6 +1355,12 @@ Recorded<TargetDelta> replay_items_as(const Recording<T, D>& trace, datetime sta
 template <class T, class D>
 Recorded<D> publications(const Recording<T, D>& trace) {
     return trace.entries;
+}
+
+/// TST-16: only the selected recording supplies publications.
+template <class... Recordings>
+auto publications(const TraceChoice<Recordings...>& trace) {
+    return std::visit([](const auto& selected) { return publications(selected); }, trace.recording);
 }
 
 template <class Trace>

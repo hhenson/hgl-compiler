@@ -72,6 +72,8 @@ pub struct TestPlan {
     // CTRL-10: a nullable recording is an ordinary binding in the plan,
     // but its storage still needs the run's original result (TST-16).
     optional_sources: HashMap<LocalId, Expr>,
+    // CTRL-10: a trace binding can keep the result of a value choice.
+    trace_choices: HashMap<LocalId, Expr>,
     evals: Vec<Planned>,
 }
 
@@ -227,26 +229,77 @@ impl TestPlan {
         })
     }
 
+    /// CTRL-10, TST-4: collect the possible trace sources of a typed
+    /// operand, following value tails and immutable trace bindings.
+    pub fn expression_origins(&self, expr: &Expr, locals: &[Local]) -> Vec<TraceOrigin<'_>> {
+        let mut origins = Vec::new();
+        if self.collect_origins(expr, locals, &mut origins) {
+            origins
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn collect_origins<'a>(
+        &'a self,
+        expr: &Expr,
+        locals: &[Local],
+        origins: &mut Vec<TraceOrigin<'a>>,
+    ) -> bool {
+        if let Some(branches) = expr.kind.branch_values() {
+            return branches
+                .into_iter()
+                .all(|branch| self.collect_origins(branch, locals, origins));
+        }
+        if let Some(local) = expr.local_read() {
+            return self.collect_local_origins(local, locals, origins);
+        }
+        self.recording(expr.at, Node::Expression(expr))
+            .is_some_and(|source| {
+                origins.push(source);
+                true
+            })
+    }
+
     /// CTRL-10, TST-4, TST-16: the sources supplying a trace choice.
-    /// Leave storage compatibility to the target. A window and its
-    /// arrival type can share a representation (TYPE-11).
     /// An unresolved non-null arm leaves the choice without a plan.
     pub fn recording_origins(&self, value: &Value, locals: &[Local]) -> Vec<TraceOrigin<'_>> {
         let mut origins = Vec::new();
         let unresolved = value.any_result(&mut |arm| {
-            let next = if let Some(local) = arm.local() {
-                self.trace_origin(local, locals)
+            if let Some(local) = arm.local() {
+                !self.collect_local_origins(local, locals, &mut origins)
+            } else if let Some(expr) = arm.expression() {
+                !self.collect_origins(expr, locals, &mut origins) && !arm.null_only
             } else {
-                arm.expression()
-                    .and_then(|expr| self.recording(expr.at, Node::Expression(expr)))
-            };
-            let Some(next) = next else {
-                return !arm.null_only;
-            };
-            origins.push(next);
-            false
+                !arm.null_only
+            }
         });
         if unresolved { Vec::new() } else { origins }
+    }
+
+    /// TST-16: the possible sources of a test-local trace.
+    pub fn local_origins(&self, local: LocalId, locals: &[Local]) -> Vec<TraceOrigin<'_>> {
+        let mut origins = Vec::new();
+        if self.collect_local_origins(local, locals, &mut origins) {
+            origins
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn collect_local_origins<'a>(
+        &'a self,
+        local: LocalId,
+        locals: &[Local],
+        origins: &mut Vec<TraceOrigin<'a>>,
+    ) -> bool {
+        if let Some(choice) = self.trace_choices.get(&local) {
+            return self.collect_origins(choice, locals, origins);
+        }
+        self.trace_origin(local, locals).is_some_and(|source| {
+            origins.push(source);
+            true
+        })
     }
 
     /// The run here, or its first copy for an unrolled loop (CTRL-12).
@@ -319,6 +372,15 @@ impl TestPlan {
             && let Some(source) = recording_source(value)
         {
             self.optional_sources.insert(*local, source.clone());
+        }
+        if let Stmt::Declare {
+            local,
+            value: Some(value),
+        } = statement
+            && matches!(values.locals[*local].ty, Type::Trace { .. })
+            && (value.kind.branch_values().is_some() || value.local_read().is_some())
+        {
+            self.trace_choices.insert(*local, value.clone());
         }
         let at = statement_at(statement, values.locals);
         let mut action = TestStatement::of(statement, values);

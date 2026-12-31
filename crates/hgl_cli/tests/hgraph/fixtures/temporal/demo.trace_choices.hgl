@@ -87,7 +87,9 @@ test comparison {
     var first = true
     assert (if first { seen } else { other }) == [1, _]
     assert [1, _] == (if first { seen } else { other })
+    let chosen = if first { seen } else { other }
     first = false
+    assert (if first { other } else { chosen }) != [2, _]
     assert ({ if first { seen } else { other } }) == [2, _]
     assert [2, _] == ({ if first { seen } else { other } })
 }

@@ -284,21 +284,31 @@ impl Emitter<'_> {
             && let Some(plan) = self.test.and_then(|test| self.runs.test(self.module, test))
             && let [source, others @ ..] = origins(plan).as_slice()
         {
-            let (_, types) = self.trace_types(source.ty, source.at)?;
-            // TYPE-11, TYPE-16: a window records its arrivals, while a
-            // list and its delta can have the same cells but distinct storage.
-            for other in others {
-                let (_, arguments) = self.trace_types(other.ty, other.at)?;
-                if source.kind != other.kind || types != arguments {
-                    return self.written_type(ty, at);
+            let mut storage = Vec::new();
+            for origin in std::iter::once(source).chain(others) {
+                let (_, types) = self.trace_types(origin.ty, origin.at)?;
+                let trace = names::testing(match origin.kind {
+                    TraceKind::Recording => "Recording",
+                    TraceKind::Dense => "Dense",
+                    TraceKind::Timed => "Timed",
+                });
+                let written = format!("{trace}<{types}>");
+                if !storage.contains(&written) {
+                    storage.push(written);
                 }
             }
-            let storage = names::testing(match source.kind {
-                TraceKind::Recording => "Recording",
-                TraceKind::Dense => "Dense",
-                TraceKind::Timed => "Timed",
-            });
-            let trace = format!("{storage}<{types}>");
+            let trace = if storage.len() == 1 {
+                storage.pop().unwrap()
+            } else if !optional
+                && source.kind == TraceKind::Recording
+                && others
+                    .iter()
+                    .all(|origin| origin.kind == TraceKind::Recording)
+            {
+                format!("{}<{}>", names::testing("TraceChoice"), storage.join(", "))
+            } else {
+                return self.written_type(ty, at);
+            };
             return Some(if optional {
                 format!("::std::optional<{trace}>")
             } else {
