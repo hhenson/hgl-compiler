@@ -1,0 +1,293 @@
+//! Measure gate key overlap (#4905). Logs contain digests only and never
+//! provide inputs to compilation or authorize a cross-run object hit.
+
+use std::collections::BTreeMap;
+use std::env;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::Path;
+
+use blake3::Hasher;
+use serde::{Deserialize, Serialize};
+
+use crate::Result;
+
+const PARTS: [&str; 7] = [
+    "step-root",
+    "paths",
+    "flags",
+    "environment",
+    "headers",
+    "pch",
+    "compiler",
+];
+const REQUESTS: &str = "requests";
+const ROW: &str = "SDK object v1 ";
+const END: &str = "SDK objects v1 ";
+
+/// The full key decides equality. Short component digests only explain misses.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(super) struct Key {
+    id: String,
+    generated: String,
+    parts: [String; 7],
+}
+
+impl Key {
+    /// Combine fixed-width digests in the order of PARTS.
+    pub(super) fn new(text: Hasher, inputs: [Hasher; 6], compiler: &[u8]) -> Self {
+        let generated = text.finalize();
+        let [step, paths, flags, environment, headers, pch] = inputs.map(|hash| hash.finalize());
+        let parts = [
+            step,
+            paths,
+            flags,
+            environment,
+            headers,
+            pch,
+            blake3::hash(compiler),
+        ];
+        let mut hash = Hasher::new();
+        hash.update(generated.as_bytes());
+        for part in &parts {
+            hash.update(part.as_bytes());
+        }
+        Self {
+            id: hash.finalize().to_hex().to_string(),
+            generated: generated.to_hex().to_string(),
+            parts: parts.map(|part| part.to_hex()[..24].to_owned()),
+        }
+    }
+
+    /// The run-local object directory name.
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn differences(&self, other: &Self) -> Vec<&'static str> {
+        PARTS
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, name)| (self.parts[i] != other.parts[i]).then_some(name))
+            .collect()
+    }
+}
+
+/// Only the two separate landing gates create this file.
+pub(in crate::packed) fn start(store: &Path) -> io::Result<()> {
+    File::create_new(store.join(REQUESTS))?;
+    Ok(())
+}
+
+/// One entry per launcher call, including bypasses and run-local hits.
+pub(super) fn record(store: &Path, key: Option<&Key>) {
+    let append = || -> io::Result<()> {
+        let mut file = File::options().append(true).open(store.join(REQUESTS))?;
+        file.lock()?;
+        writeln!(file, "{}", serde_json::to_string(&key)?)
+    };
+    if let Err(error) = append()
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        eprintln!("SDK object survey: {error}");
+    }
+}
+
+#[derive(Default)]
+struct Survey {
+    counts: BTreeMap<Key, usize>,
+    bypass: usize,
+}
+
+impl Survey {
+    fn requests(&self) -> usize {
+        self.bypass + self.counts.values().sum::<usize>()
+    }
+
+    fn emit(&self, mut out: impl Write) -> Result<()> {
+        for (key, count) in &self.counts {
+            writeln!(out, "{ROW}{}", serde_json::to_string(&(key, count))?)?;
+        }
+        writeln!(
+            out,
+            "{END}requests={} distinct={} bypass={}",
+            self.requests(),
+            self.counts.len(),
+            self.bypass
+        )?;
+        Ok(())
+    }
+
+    fn read(log: impl BufRead) -> Result<Self> {
+        let mut survey = Self::default();
+        let mut summary = None;
+        for line in log.lines() {
+            let line = line?;
+            if let Some((_, row)) = line.split_once(ROW) {
+                let (key, count) = serde_json::from_str(row)?;
+                if count == 0 || survey.counts.insert(key, count).is_some() {
+                    return Err("invalid or duplicate SDK object row".into());
+                }
+            } else if let Some((_, end)) = line.split_once(END)
+                && summary.replace(end.to_owned()).is_some()
+            {
+                return Err("expected a single SDK gate log".into());
+            }
+        }
+        let summary = summary.ok_or("missing SDK object summary")?;
+        let (_, bypass) = summary
+            .rsplit_once(" bypass=")
+            .ok_or("missing bypass count")?;
+        survey.bypass = bypass.parse()?;
+        if summary
+            != format!(
+                "requests={} distinct={} bypass={}",
+                survey.requests(),
+                survey.counts.len(),
+                survey.bypass
+            )
+        {
+            return Err("incomplete SDK object log".into());
+        }
+        Ok(survey)
+    }
+
+    fn compare(&self, previous: &Self, mut out: impl Write) -> io::Result<()> {
+        let mut by_text = BTreeMap::new();
+        for key in previous.counts.keys() {
+            by_text
+                .entry(&key.generated)
+                .or_insert_with(Vec::new)
+                .push(key);
+        }
+        let mut matched = 0usize;
+        let mut distinct = 0usize;
+        let mut changed = 0usize;
+        let mut reasons = BTreeMap::new();
+        for (key, count) in &self.counts {
+            let Some(candidates) = by_text.get(&key.generated) else {
+                changed += count;
+                continue;
+            };
+            if candidates.iter().any(|prior| prior.id == key.id) {
+                matched += count;
+                distinct += 1;
+            } else if let Some(parts) = candidates
+                .iter()
+                .map(|prior| key.differences(prior))
+                .min_by_key(Vec::len)
+            {
+                *reasons.entry(parts.join("+")).or_insert(0usize) += count;
+            }
+        }
+        writeln!(
+            out,
+            "SDK previous objects: matched={matched}/{} distinct={distinct}/{} new-text={changed} bypass={}",
+            self.requests(),
+            self.counts.len(),
+            self.bypass
+        )?;
+        for (parts, count) in reasons {
+            writeln!(out, "SDK equal generated text: {parts} changed={count}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Print the survey before the private store disappears.
+pub(in crate::packed) fn report(store: &Path, mut out: impl Write) -> Result<()> {
+    let mut survey = Survey::default();
+    for line in BufReader::new(File::open(store.join(REQUESTS))?).lines() {
+        match serde_json::from_str::<Option<Key>>(&line?)? {
+            Some(key) => *survey.counts.entry(key).or_default() += 1,
+            None => survey.bypass += 1,
+        }
+    }
+    survey.emit(&mut out)?;
+    if let Some(path) = env::var_os("HGL_PACKED_PREVIOUS_LOG") {
+        survey.compare(&Survey::read(BufReader::new(File::open(path)?))?, out)?;
+    }
+    Ok(())
+}
+
+/// Compare two complete gate logs without rebuilding either group.
+pub(crate) fn compare_logs(previous: &Path, current: &Path) -> Result<()> {
+    let read = |path: &Path| Survey::read(BufReader::new(File::open(path)?));
+    read(current)?.compare(&read(previous)?, io::stdout().lock())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::fs;
+
+    #[test]
+    fn gate_keys_and_repeated_requests() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = dir.path();
+        let compiler = store.join("cxx");
+        let source = store.join("unit.cpp");
+        let header = store.join("type-one.h");
+        let forced = store.join("forced.h");
+        fs::write(&compiler, "compiler")?;
+        fs::write(&source, "#include \"type-one.h\"\n")?;
+        fs::write(&header, "one")?;
+        fs::write(&forced, "forced")?;
+        let key = |flag: &str| {
+            let args = [
+                compiler.clone().into_os_string(),
+                OsString::from(flag),
+                "-include".into(),
+                forced.clone().into_os_string(),
+            ];
+            super::super::key(store, &args, &source).unwrap().unwrap()
+        };
+        let original = key("-O1");
+        let flags = key("-O2");
+        assert_ne!(original.id(), flags.id());
+        assert_eq!(original.differences(&flags), ["flags"]);
+        fs::write(&header, "two")?;
+        let headers = key("-O1");
+        assert_ne!(original.id(), headers.id());
+        assert_eq!(original.differences(&headers), ["headers"]);
+        fs::write(&header, "one")?;
+        fs::write(&compiler, "new compiler")?;
+        let changed = key("-O1");
+        assert_ne!(original.id(), changed.id());
+        assert_eq!(original.differences(&changed), ["compiler"]);
+        fs::write(&source, "other")?;
+        let text = key("-O1");
+        assert_ne!(changed.id(), text.id());
+        assert_ne!(changed.generated, text.generated);
+        fs::write(store.join("forced.h.gch"), "pch")?;
+        assert_eq!(text.differences(&key("-O1")), ["pch"]);
+
+        let previous = Survey {
+            counts: BTreeMap::from([(original.clone(), 1)]),
+            bypass: 0,
+        };
+        start(store)?;
+        for request in [
+            Some(&original),
+            Some(&original),
+            Some(&flags),
+            Some(&text),
+            None,
+        ] {
+            record(store, request);
+        }
+        let mut log = Vec::new();
+        report(store, &mut log)?;
+        let current = Survey::read(log.as_slice())?;
+        let mut output = Vec::new();
+        current.compare(&previous, &mut output)?;
+        let output = String::from_utf8(output)?;
+        assert!(output.contains("matched=2/5 distinct=1/3 new-text=1 bypass=1"));
+        assert!(output.contains("flags changed=1"));
+        let missing_first = &log[log.iter().position(|byte| *byte == b'\n').unwrap() + 1..];
+        assert!(Survey::read(missing_first).is_err());
+        Ok(())
+    }
+}

@@ -116,6 +116,12 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
     // Full (nightly) bypasses sharing.
     let share = matches!(suite, Suite::Gate | Suite::GateCore | Suite::GateSdk) && shares_objects();
     let store = share.then(tempfile::tempdir).transpose()?;
+    #[cfg(unix)]
+    if let Some(store) = &store
+        && matches!(suite, Suite::GateCore | Suite::GateSdk)
+    {
+        objects::start(store.path())?;
+    }
     let clock = Instant::now();
     let start = timing::now();
     let run = |job| {
@@ -143,6 +149,12 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
         run,
     );
     let wall = clock.elapsed();
+    #[cfg(unix)]
+    if let Some(store) = &store
+        && matches!(suite, Suite::GateCore | Suite::GateSdk)
+    {
+        objects::report(store.path(), io::stdout().lock())?;
+    }
     timing::report(timings.path(), start, wall, io::stdout().lock())?;
     result
 }

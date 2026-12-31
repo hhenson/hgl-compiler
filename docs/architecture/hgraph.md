@@ -1140,6 +1140,21 @@ step also checks the Core documentation on Linux. The SDK step runs
 step. To run both gate selections together from a relocated pack, use
 `hgl_build_tool packed-sdk gate`.
 
+With object sharing enabled, each separate gate prints a digest row per
+distinct key and totals for launcher requests, distinct keys and bypasses
+(#4905). Save one complete step log per group. Compare consecutive groups
+on the same platform and gate with
+`hgl_build_tool compare-packed-objects PREVIOUS CURRENT`, or point
+`HGL_PACKED_PREVIOUS_LOG` at the previous step log when running the gate.
+The match count includes repeated requests for a previous key. The distinct
+count counts that key once. For equal generated source bytes, misses list
+the fewest differing components among previous candidates, breaking ties
+by key. Paths include arguments containing a slash. The unpacked step root
+is counted separately where it occurs in those paths.
+
+These are run-local keys. They assume fixed SDK and system headers within
+the step. No log authorizes reuse across runs. Full runs bypass the launcher.
+
 The target's progress is counted in cases: core's runtime cases, and
 later the fixture programs' tests. Each case the target does not run is
 listed with its reason in

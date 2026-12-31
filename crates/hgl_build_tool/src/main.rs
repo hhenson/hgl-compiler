@@ -76,6 +76,9 @@ enum Mode {
         #[arg(last = true, required = true)]
         command: Vec<OsString>,
     },
+    /// Compare packed gate object requests in two saved step logs.
+    #[cfg(unix)]
+    ComparePackedObjects { previous: PathBuf, current: PathBuf },
     /// Run a selection of SDK and Core checks in a relocated pack.
     PackedSdk { suite: packed::Suite },
     /// Run the pinned core's suite roots, each alone, and compare them with the recorded gaps.
@@ -232,6 +235,10 @@ fn run(mode: Mode) -> Result<u8> {
         Mode::Packed { command } => return test_pack::run(command),
         #[cfg(unix)]
         Mode::PackedCompile { command } => return packed::objects::compile(&command),
+        #[cfg(unix)]
+        Mode::ComparePackedObjects { previous, current } => {
+            packed::objects::compare_logs(&previous, &current)?;
+        }
         Mode::PackedSdk { suite } => return packed::sdk(suite, &std::env::current_dir()?, None),
         Mode::CheckCore {
             hgl,
