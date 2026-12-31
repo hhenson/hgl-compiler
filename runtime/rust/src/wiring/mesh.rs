@@ -63,7 +63,11 @@ impl<K: Key> Implementations<'_, K> {
         // TIME-2.3, MESH-8. The host comes after all that a member reads.
         self.rank = self.rank.max(self.around.child_rank(&child));
         let (edges, uses) = child.edges_around(0, |_| false);
-        self.edges.extend(edges);
+        // CTRL-2, TIME-3. The host also follows what the members read passively:
+        // a value can come and go in two walks at one time. It wakes no member.
+        let edges = edges.into_iter();
+        self.edges
+            .extend(edges.map(|edge| Edge::new(edge.node(), edge.marks() & !Edge::PASSIVE)));
         self.uses.sink |= uses.sink;
         self.uses.clocked |= uses.clocked;
         self.wired.push((

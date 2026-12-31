@@ -107,6 +107,21 @@ node! {
     const SINK: bool = true;
 }
 
+node! {
+    /// Tells what it finds at a quote that wakes it not, as the clock ticks and
+    /// as it stops.
+    Quoted, 15, {}, (quote: i64, clock: i64) -> i64,
+    |_own, _out, _cx| {
+        say(format!("{} lost {}", i64::whole(quote), quote.lost()));
+    }
+    const PASSIVE: u64 = 1;
+    const STOPS: bool = true;
+    fn stop(&mut self, _: &(), (quote, _): (In<'_, i64>, In<'_, i64>), _: In<'_, i64>, _: &mut Cx<'_>) -> Result<(), Fault> {
+        say(format!("stop {} lost {}", i64::whole(quote), quote.lost()));
+        Ok(())
+    }
+}
+
 /// Only [`Lives`] in each member.
 fn lives(
     w: &mut Wiring,
@@ -672,6 +687,34 @@ fn a_key_from_one_mesh_asks_another() {
     said();
 }
 
+/// Members that give a value of their own, and ask for a member in a `capture`
+/// that fails on the `err` of a circle. `own` gives that value and the key.
+fn with_kept(
+    w: &mut Wiring,
+    asked: Wire<i64>,
+    own: impl FnOnce(&mut Wiring, Wire<i64>) -> (Wire<i64>, Wire<i64>),
+) -> Wire<i64> {
+    w.mesh(
+        |_, _: &i64| 0,
+        |all| {
+            all.add(
+                |w, key| {
+                    let (own, target) = own(w, key);
+                    let none = w.replay(vec![]);
+                    let kept = w.capture(CAP, |p| {
+                        let target = p.outer(target);
+                        let price = p.ask(id(), target, same);
+                        p.node::<Needed>((), (price,))
+                    });
+                    w.node::<Based>((), (own, none, kept.value))
+                },
+                error,
+            );
+        },
+        |w, asks| ask(asks, w, asked),
+    )
+}
+
 /// MESH-6, condition 6. The part of 2 asks for 2 itself. The part of 1 reads the
 /// `err` of 2 and fails too, so 2 stops and nobody of the circle is left. The
 /// cycle one step later comes all the same.
@@ -680,26 +723,10 @@ fn a_broken_circle_makes_a_cycle_though_none_of_it_is_left() {
     said();
     let mut w = Wiring::new();
     let key = row(&mut w, "1");
-    let price = w.mesh(
-        |_, _: &i64| 0,
-        |all| {
-            all.add(
-                |w, key| {
-                    let own = w.node::<Lives>((), (key,));
-                    let two = w.replay(vec![(0, 2)]);
-                    let none = w.replay(vec![]);
-                    let kept = w.capture(CAP, |p| {
-                        let two = p.outer(two);
-                        let price = p.ask(id(), two, same);
-                        p.node::<Needed>((), (price,))
-                    });
-                    w.node::<Based>((), (own, none, kept.value))
-                },
-                error,
-            );
-        },
-        |w, asks| ask(asks, w, key),
-    );
+    let price = with_kept(&mut w, key, |w, key| {
+        let own = w.node::<Lives>((), (key,));
+        (own, w.replay(vec![(0, 2)]))
+    });
     w.result(price);
     let mut cycles = Vec::new();
     drive(
@@ -779,6 +806,76 @@ fn a_mesh_has_a_turn_in_each_walk_that_reaches_it() {
     run.stop().unwrap();
 }
 
+/// CTRL-2, END-4. The member starts in the first walk at 10. It lost what it had
+/// there, and not a value that went before it came: neither in a further walk
+/// at that time nor as it stops.
+#[test]
+fn a_member_loses_only_what_it_had() {
+    type Steps = &'static [(bool, bool)];
+    let cases: [(&str, bool, Steps, &[&str]); 3] = [
+        // The loss is in the walk that starts it.
+        (
+            "1 null",
+            true,
+            &[(true, true), (false, true)],
+            &["- lost false", "- lost false", "stop - lost false"],
+        ),
+        // It is in the next one.
+        (
+            "1 null",
+            true,
+            &[(false, true), (true, true)],
+            &["1 lost false", "- lost true", "stop - lost true"],
+        ),
+        // The value comes and goes in two walks that do not wake the reader.
+        (
+            "1 null",
+            false,
+            &[(false, true), (true, false), (true, false), (false, true)],
+            &["- lost false", "- lost true", "stop - lost true"],
+        ),
+    ];
+    for (quotes, before, walks, expected) in cases {
+        let mut w = Wiring::new();
+        let key = row(&mut w, "1");
+        let quote = row(&mut w, quotes);
+        let clock = row(&mut w, "1 2");
+        let (feed, time) = (Feed::post(quote), Feed::post(clock));
+        let price = w.mesh(
+            |_, _: &i64| 0,
+            |all| {
+                all.add(
+                    |w, _| {
+                        let (quote, clock) = (feed.in_member(w).read(), time.in_member(w).read());
+                        w.node::<Quoted>((), (quote, clock))
+                    },
+                    error,
+                );
+            },
+            |w, asks| ask(asks, w, key),
+        );
+        w.result(price);
+        let mut run = Alone::start(&Arc::new(w.plan()), 9).unwrap();
+        run.wake(key.node());
+        if before {
+            run.wake(quote.node());
+        }
+        run.cycle(9).unwrap();
+        said();
+        for &(quoted, ticks) in walks {
+            if quoted {
+                run.wake(quote.node());
+            }
+            if ticks {
+                run.wake(clock.node());
+            }
+            run.cycle(10).unwrap();
+        }
+        run.stop().unwrap();
+        assert_eq!(said(), expected);
+    }
+}
+
 /// MESH-6, condition 6, TIME-2. A further walk in the cycle that closes the
 /// circle leaves the `err`. The next cycle shows what the graph gives.
 #[test]
@@ -787,25 +884,7 @@ fn a_further_walk_mends_no_broken_circle() {
     let key = row(&mut w, "1");
     let quote = row(&mut w, "10 20 30");
     let feed = Feed::post(quote);
-    let price = w.mesh(
-        |_, _: &i64| 0,
-        |all| {
-            all.add(
-                |w, key| {
-                    let own = feed.in_member(w).read();
-                    let none = w.replay(vec![]);
-                    let kept = w.capture(CAP, |p| {
-                        let key = p.outer(key);
-                        let price = p.ask(id(), key, same);
-                        p.node::<Needed>((), (price,))
-                    });
-                    w.node::<Based>((), (own, none, kept.value))
-                },
-                error,
-            );
-        },
-        |w, asks| ask(asks, w, key),
-    );
+    let price = with_kept(&mut w, key, |w, key| (feed.in_member(w).read(), key));
     w.node::<Told>((), (price,));
     w.result(price);
     let mut run = Alone::start(&Arc::new(w.plan()), 9).unwrap();

@@ -548,11 +548,17 @@ impl Wiring {
                 To::Dict(tell, dict) => (tell, Some(dict)),
                 To::Split(_) => unreachable!("a mesh has no splits"),
             };
-            ((outside, led.seen.1), dict)
+            let (source, inside) = led.seen;
+            let port = crate::mesh::Port {
+                outside,
+                inside,
+                source,
+            };
+            (port, dict)
         });
         let (mut wholes, mut by_key) = (Vec::new(), Vec::new());
-        for ((tells, dict), port) in led.into_iter().zip(self.ports()) {
-            wholes.push(tells);
+        for ((whole, dict), port) in led.into_iter().zip(self.ports()) {
+            wholes.push(whole);
             if self.graph.refs.by_key(port.node).is_some() {
                 by_key.extend(dict);
             }

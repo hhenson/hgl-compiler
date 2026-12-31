@@ -17,7 +17,7 @@ use crate::flow::Job;
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
 use crate::memory::{Frame, FrameMut, Layout, Lower, Node, Off, Others, Slab};
-use crate::outer::{MOST_SPLITS, Parent, Tell, Up, tell};
+use crate::outer::{MOST_SPLITS, Parent, Source, Tell, Up, tell};
 use crate::publications::{Publications, Report};
 use crate::reserve::{Limit, reserve};
 use crate::table::Table;
@@ -163,17 +163,24 @@ pub(crate) struct Template<K> {
     offset: Option<u32>,
     alias: Option<Resolve>,
     circle: Circle<K>,
-    /// What is new at each port, as the host sees it and as a member does.
-    ports: Box<[(Tell, Tell)]>,
+    ports: Box<[Port]>,
     /// The dictionaries around that its members read by key.
     by_key: Box<[Box<dyn Wanted>]>,
+}
+
+/// One value of the graph around that the members read.
+pub(crate) struct Port {
+    /// What is new there, as the host sees it and as a member does.
+    pub(crate) outside: Tell,
+    pub(crate) inside: Tell,
+    pub(crate) source: Source,
 }
 
 /// What a member of an implementation takes from the graph around: nothing,
 /// where there is none.
 #[derive(Default)]
 pub(crate) struct Ports {
-    pub(crate) wholes: Box<[(Tell, Tell)]>,
+    pub(crate) wholes: Box<[Port]>,
     pub(crate) by_key: Box<[Box<dyn Wanted>]>,
 }
 
@@ -269,6 +276,9 @@ struct Member {
     published: u64,
     /// The walk in which it started, at the time that its frame has.
     begun: u64,
+    /// CTRL-2, END-4. The ports that had no value for it since then. It cannot
+    /// have lost one there, though the stamp says that one was.
+    unseen: Vec<Option<Source>>,
     /// MESH-6, condition 6. Until then it shows the `err` of a broken circle.
     mends: Time,
     stamp: Time,
@@ -535,12 +545,12 @@ pub(crate) struct Around<'t> {
 
 impl<'t> Around<'t> {
     /// What a member that started then sees of its host, but for the others.
-    fn up(self, started: Time, stops: bool) -> Up<'t> {
+    fn up(self, started: Time, unseen: &'t [Option<Source>], stops: bool) -> Up<'t> {
         Up {
             host: self.host,
-            parent: self.report.map(|report| Parent {
-                report: Some(report),
-                unseen: &[],
+            parent: Some(Parent {
+                report: self.report,
+                unseen,
             }),
             splits: &[None; MOST_SPLITS],
             slots: &[],
@@ -868,7 +878,7 @@ impl<K: Key> Joined<K> {
             return Err(failure);
         }
         let started = caught(|| {
-            let up = around.up(self.now, false);
+            let up = around.up(self.now, &[], false);
             let mut frame = slab.one(local).0.inside(&up);
             if let Some(key) = &plan.key {
                 let at = *key
@@ -891,33 +901,39 @@ impl<K: Key> Joined<K> {
             cx.walk = around.walk;
             graph::start(plan, &mut frame, &mut cx)?;
             // MESH-2, CTRL-2. It sees each valid input now for the first time.
-            for ((_, inside), port) in of.ports.iter().zip(&plan.ports) {
-                let (news, _) = inside(&frame.read(), self.now, None);
-                for &node in port.hearing(news) {
+            let mut unseen = Vec::with_capacity(of.ports.len());
+            for (port, hearers) in of.ports.iter().zip(&plan.ports) {
+                let (news, valid) = (port.inside)(&frame.read(), self.now, None);
+                unseen.push((!valid).then_some(port.source));
+                for &node in hearers.hearing(news) {
                     plan.levels.add(frame.due(), node);
                 }
             }
-            Ok(())
+            Ok(unseen)
         })
         .unwrap_or_else(|said| {
             let first = Failure::panicked(said, MESH, Phase::Start);
             Err(Failures::new(first, Ok(())))
         });
-        if let Err(Failures { first, stop }) = started {
-            let key = &self.keys.key(s).1;
-            let failure = member_error(first, key);
-            // ERR-17. The start failure takes precedence over cleanup.
-            if let Some(stop) = stop {
-                self.unstopped.get_or_insert(member_error(*stop, key));
+        let unseen = match started {
+            Ok(unseen) => unseen,
+            Err(Failures { first, stop }) => {
+                let key = &self.keys.key(s).1;
+                let failure = member_error(first, key);
+                // ERR-17. The start failure takes precedence over cleanup.
+                if let Some(stop) = stop {
+                    self.unstopped.get_or_insert(member_error(*stop, key));
+                }
+                let _ = self.release_frame(s, index, local);
+                return Err(failure);
             }
-            let _ = self.release_frame(s, index, local);
-            return Err(failure);
-        }
+        };
         self.members[i] = Member {
             kind: index,
             local,
             live: true,
             begun: around.walk,
+            unseen,
             ..Member::default()
         };
         self.links[i].rank = rank;
@@ -1329,7 +1345,7 @@ impl<K: Key> Joined<K> {
         let up = Up {
             others: Some(others),
             mesh: Some(&view),
-            ..around.up(started, false)
+            ..around.up(started, &m.unseen, false)
         };
         let mut frame = frame.inside(&up);
         let id = number(s, self.keys.generation(s));
@@ -1411,11 +1427,24 @@ impl<K: Key> Joined<K> {
         let host = &around.host;
         let now = self.now;
         let mut news = Vec::new();
-        for (kind, Implementation { of, .. }) in self.kinds.iter().enumerate() {
-            for ((outside, _), port) in of.ports.iter().zip(&of.plan.ports) {
-                let hearing = port.hearing(outside(host, now, around.report).0);
+        for (nth, kind) in self.kinds.iter().enumerate() {
+            let ports = kind.of.ports.iter().zip(&kind.of.plan.ports);
+            for (at, (port, hearers)) in ports.enumerate() {
+                let (what, valid) = (port.outside)(host, now, around.report);
+                // Before a further walk no member started at this time. A loss
+                // proves that there was a value.
+                if around.report.is_some() && (valid || what == News::Value) {
+                    for m in &mut self.members {
+                        if m.kind == nth
+                            && let Some(unseen) = m.unseen.get_mut(at)
+                        {
+                            *unseen = None;
+                        }
+                    }
+                }
+                let hearing = hearers.hearing(what);
                 if !hearing.is_empty() {
-                    news.push((kind, hearing.to_vec()));
+                    news.push((nth, hearing.to_vec()));
                 }
             }
         }
@@ -1478,7 +1507,7 @@ impl<K: Key> Joined<K> {
         let kind = &mut self.kinds[m.kind];
         let frame = kind.slab.one(m.local).0;
         let started = around.started(frame.read().started(), m.begun, self.now);
-        let up = around.up(started, true);
+        let up = around.up(started, &m.unseen, true);
         let ended = graph::end(
             &kind.of.plan,
             &mut frame.inside(&up),
