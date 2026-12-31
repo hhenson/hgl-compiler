@@ -86,12 +86,18 @@ pub(super) fn roots(trees: &SourceTrees) -> impl Iterator<Item = Root> {
         .map(|tree| tree.map_or(Err("no manifest"), kept))
 }
 
-/// The library names each source file is held to, `[dependencies]` and then
-/// `[test-dependencies]`: a part of the build key for the same reason. A
+/// The library names each source file is held to, `[dependencies]` and then,
+/// for one under `tests`, `[test-dependencies]`: a part of the build key for the same reason. A
 /// `use` can lose its entry while another manifest keeps the library in the
 /// build (LIB-12).
 pub(super) fn names(trees: &SourceTrees) -> impl Iterator<Item = &BTreeSet<String>> {
-    trees.all().flat_map(|tree| [&tree.names, &tree.test_names])
+    static NONE: BTreeSet<String> = BTreeSet::new();
+    trees.paths().iter().flat_map(|file| {
+        file.tree.iter().flat_map(|tree| {
+            let test_names = if file.tests { &tree.test_names } else { &NONE };
+            [&tree.names, test_names]
+        })
+    })
 }
 
 /// The files under the provider directory of each tree a program is read
@@ -1669,6 +1675,7 @@ mod tests {
             uses: BTreeSet::new(),
             names: BTreeSet::new(),
             test_names: BTreeSet::new(),
+            entry: String::new(),
         };
         assert_eq!(
             later_format(fetched(&tree).as_deref()),
@@ -1696,6 +1703,7 @@ mod tests {
                 uses: BTreeSet::new(),
                 names: BTreeSet::new(),
                 test_names: BTreeSet::new(),
+                entry: String::new(),
             })
         };
         let kept = [

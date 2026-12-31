@@ -179,10 +179,10 @@ fn roots(
         .iter()
         .map(|held| held.library.name.clone())
         .collect();
-    let mine = tree(project, TreeKind::Project, None, uses.clone());
+    let mine = Arc::new(tree(project, TreeKind::Project, None, uses.clone()));
     let mut roots: Vec<SourcePath> = own.iter().map(|path| root(&mine, path)).collect();
     if test && let Some(tests) = &project.tests {
-        let mine = tree(project, TreeKind::Tests, None, uses);
+        let mine = Arc::new(tree(project, TreeKind::Tests, None, uses));
         roots.extend(tests.iter().map(|path| root(&mine, path)));
     }
     let compiler = compiler_release();
@@ -207,7 +207,9 @@ fn roots(
             Source::Release { release, .. } => (TreeKind::Fetched, Some(release.to_string())),
             Source::Rev { rev, .. } => (TreeKind::Fetched, Some(rev.clone())),
         };
-        let tree = tree(&manifest, kind, release, BTreeSet::new());
+        let mut tree = tree(&manifest, kind, release, BTreeSet::new());
+        tree.entry = held.library.entry();
+        let tree = Arc::new(tree);
         roots.extend(source(&manifest)?.iter().map(|path| root(&tree, path)));
     }
     Ok(roots)
@@ -227,12 +229,12 @@ fn tree(
     kind: TreeKind,
     release: Option<String>,
     uses: BTreeSet<String>,
-) -> Arc<Tree> {
+) -> Tree {
     let test_names = match kind {
         TreeKind::Project | TreeKind::Tests => manifest.test_dependencies.keys().cloned().collect(),
         TreeKind::Path | TreeKind::Fetched => BTreeSet::new(),
     };
-    Arc::new(Tree {
+    Tree {
         directory: manifest.directory().to_path_buf(),
         manifest: manifest.file.clone(),
         library: manifest.library.as_ref().map(|table| table.name.clone()),
@@ -241,7 +243,8 @@ fn tree(
         uses,
         names: manifest.dependencies.keys().cloned().collect(),
         test_names,
-    })
+        entry: String::new(),
+    }
 }
 
 /// The root a manifest writes as `path`, relative to its directory.
@@ -249,16 +252,20 @@ fn root(tree: &Arc<Tree>, path: &Path) -> SourcePath {
     SourcePath {
         path: tree.directory.join(path),
         tree: Some(Arc::clone(tree)),
+        tests: tree.kind == TreeKind::Tests,
     }
 }
 
 /// LIB-14: UNIT-2 points at the module path of the failed import. Match
-/// its first identifier only, so e.g. `stdout` never gets this advice.
+/// its first identifier only, so e.g. `stdout` never gets this advice. A
+/// `use` refused for want of the project's entry points there too (LIB-12).
 fn missing_std(
     sources: &hgl_source::SourceMap,
     diagnostic: &hgl_diagnostics::Diagnostic,
 ) -> Option<&'static str> {
-    if diagnostic.code.as_str() != hgl_analyser::codes::IMPORT_UNKNOWN_MODULE {
+    if diagnostic.code.as_str() != hgl_analyser::codes::IMPORT_UNKNOWN_MODULE
+        && !hgl_driver::source::is_undeclared_by_project(diagnostic)
+    {
         return None;
     }
     let at = diagnostic.primary;
@@ -404,7 +411,16 @@ mod tests {
                         },
                         names: declared(*kind, &["far", "local"]),
                         test_names: declared(*kind, &["probe"]),
+                        entry: match kind {
+                            TreeKind::Project | TreeKind::Tests => String::new(),
+                            TreeKind::Path => format!("{name} = {{ path = \"{name}\" }}"),
+                            TreeKind::Fetched => format!(
+                                "{name} = {{ git = \"https://example.org/x\", \
+                                 rev = \"{COMMIT}\" }}"
+                            ),
+                        },
                     })),
+                    tests: *kind == TreeKind::Tests,
                 })
                 .collect();
             // The lock orders the libraries.

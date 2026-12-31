@@ -39,10 +39,11 @@ See the [generic stats example](../../examples/generic-stats/README.md).
   the `module` line. Roots given on the command line are not checked.
 - A `use` names a module of the file's own manifest, of Core, or of a library
   in that manifest's `[dependencies]` (LIB-12). A file under the project's
-  `tests` may also use those in `[test-dependencies]`. That the build has the
+  `tests` may also use those in `[test-dependencies]`, also where a `source`
+  root reaches it. That the build has the
   library through another manifest is not enough: the refusal is
   `module/import.undeclared_library`, a local code, at the path in the `use`,
-  and it names the library, the manifest and what to run. Nothing else is
+  and it names the library, the manifest and the entry to write. Nothing else is
   checked, so a value of a type from an unnamed library is used where a named
   library's function gives it. Roots given on the command line are not checked.
 - Each root carries its tree: the manifest's directory, the library's name
@@ -56,7 +57,9 @@ See the [generic stats example](../../examples/generic-stats/README.md).
   exit 2 and go to standard error even with `check --json`.
 - When the project omits `std`, an unresolved import of a `std` module
   gets one hint to run `hgl add std` (LIB-14). A refused `use` of `std` that
-  the build has through a library says the same. JSON reports carry it
+  the build has through a library gets it too, once for the report, and names
+  the entry to write where the build has `std` from another source than
+  `hgl add std` writes. JSON reports carry it
   in the diagnostic's notes.
 
 ## Target commands

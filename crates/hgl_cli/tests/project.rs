@@ -665,7 +665,7 @@ fn a_library_names_the_libraries_it_uses() {
             error.contains(&manifest)
                 && error.contains("the library `b`")
                 && error.contains("through the project")
-                && error.contains("hgl add --git"),
+                && error.contains("a `path` to "),
             "{args:?}: {error}"
         );
     }
@@ -709,6 +709,52 @@ fn a_test_dependency_is_used_in_tests_only() {
         error.contains("import.unknown_module") && !error.contains("undeclared_library"),
         "{error}"
     );
+
+    // A `source` root may reach the tests too. They are tests all the same,
+    // and what is not under `tests` is none.
+    write(
+        dir,
+        "hgl.toml",
+        "source = ['.']\ntests = ['cases']\n[test-dependencies]\na = { path = 'a' }\n",
+    );
+    let error = undeclared(dir, &["test"]);
+    assert!(error.contains("app.hgl"), "{error}");
+    write(dir, "src/app.hgl", "module app\n");
+    run(dir, &["test"], 0);
+}
+
+/// LIB-12, TST-18, UNIT-2: a module that only a rejection case's file declares
+/// is no module of the program, whichever library it is in.
+#[test]
+fn a_rejection_cases_module_is_unknown_and_not_undeclared() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    write(
+        dir,
+        "hgl.toml",
+        &format!("{SOURCE}[dependencies]\na = {{ path = 'a' }}\n"),
+    );
+    write(dir, "src/app.hgl", "module app\nuse b::{one}\n");
+    path_library(
+        dir,
+        "a",
+        "[dependencies]\nb = { path = '../b' }\n",
+        "module a\n",
+    );
+    path_library(
+        dir,
+        "b",
+        "",
+        "# expect-error(module, \"import.unknown_module\")\nmodule b\nuse b.missing::{one}\n",
+    );
+    run(dir, &["fetch"], 0);
+    let error = text(&run(dir, &["check"], 1).stderr);
+    assert_eq!(
+        error.matches("error[module/import.unknown_module]").count(),
+        1,
+        "{error}"
+    );
+    assert!(!error.contains("undeclared_library"), "{error}");
 }
 
 /// LIB-12, UNIT-11: a file's own tree and the prelude need no entry.
@@ -767,26 +813,33 @@ fn a_librarys_types_are_used_without_naming_their_library() {
         "src/app.hgl",
         &format!("{app}use std.stream::{{reading}}\n{body}"),
     );
+    // `hgl add std` would write a release, which this source is not.
+    let entry = "std = { path = \"local/../std\" }";
     for args in COMMANDS {
         let error = undeclared(dir, args);
         assert!(
-            error.contains("the build has `std` through the library `pricing`"),
+            error.contains("the build has `std` through the library `pricing`")
+                && error.contains(&format!("by hand: `{entry}`")),
             "{error}"
         );
         assert_eq!(error.matches(HINT).count(), 1, "{error}");
     }
+    // Each `use` is refused, and LIB-14's advice is given once for them all.
+    write(dir, "src/more.hgl", "module more\nuse std.stream as s\n");
+    let error = text(&run(dir, &["check"], 1).stderr);
+    let refused = "error[module/import.undeclared_library]";
+    assert_eq!(error.matches(refused).count(), 2, "{error}");
+    assert_eq!(error.matches(HINT).count(), 1, "{error}");
     let json = run(dir, &["check", "--json"], 1);
     let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    let notes = report["diagnostics"][0]["notes"].as_array().unwrap();
-    assert!(notes.iter().any(|note| note == HINT), "{notes:?}");
+    assert_eq!(report["diagnostics"].as_array().unwrap().len(), 2);
+    assert_eq!(text(&json.stdout).matches(HINT).count(), 1);
     run(dir, &["check", "src", "local/lib", "std/lib"], 0);
 
     write(
         dir,
         "hgl.toml",
-        &format!(
-            "{SOURCE}[dependencies]\npricing = {{ path = 'local' }}\nstd = {{ path = 'std' }}\n"
-        ),
+        &format!("{SOURCE}[dependencies]\npricing = {{ path = 'local' }}\n{entry}\n"),
     );
     run(dir, &["fetch"], 0);
     run(dir, &["check"], 0);
