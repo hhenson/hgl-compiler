@@ -35,12 +35,10 @@ impl Written {
     /// line below it, also where that is a blank one (TST-12).
     pub(crate) fn is_annotation(&self) -> bool {
         self.kind() == LineComment
-            && self
-                .token
-                .text()
-                .trim_start_matches('#')
-                .trim_start_matches([' ', '\t'])
-                .starts_with("expect-error")
+            && self.token.text().strip_prefix('#').is_some_and(|text| {
+                text.trim_start_matches([' ', '\t'])
+                    .starts_with("expect-error")
+            })
     }
 
     /// The text to print. A comment keeps its own, with any spaces at its
@@ -99,6 +97,15 @@ pub(crate) fn first(node: &SyntaxNode) -> Option<u32> {
         .filter_map(|element| element.into_token())
         .find(|token| !token.kind().is_trivia())
         .map(|token| start(&token))
+}
+
+/// True where `token` starts a clause that SDOC-5 keeps attached to its
+/// declaration, with no blank line above.
+pub(crate) fn starts_clause(token: &SyntaxToken) -> bool {
+    matches!(
+        holder(token),
+        RequiresClause | ExpectClause | OperatorProperties
+    ) && leads(token)
 }
 
 /// The kind of the node that holds `token`.

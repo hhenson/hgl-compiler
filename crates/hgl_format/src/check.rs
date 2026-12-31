@@ -11,7 +11,7 @@ use std::fmt;
 use hgl_parser::SyntaxKind::{self, DocComment, LineContinuation};
 use hgl_parser::{SyntaxNode, outline};
 
-use crate::tokens::{Written, written};
+use crate::tokens::{Written, starts_clause, written};
 
 /// What a formatted text has lost or changed. A place is the number of the
 /// token in the file, from 1, comments and whitespace not counted.
@@ -64,11 +64,13 @@ struct Facts {
     tokens: Vec<(SyntaxKind, String)>,
     comments: Vec<Comment>,
     written: Vec<Written>,
+    /// How many line breaks follow the last of `written`.
+    trailing: usize,
 }
 
 impl Facts {
     fn of(root: &SyntaxNode) -> Facts {
-        let (written, _) = written(root);
+        let (written, trailing) = written(root);
         let mut tokens = Vec::new();
         let mut comments = Vec::new();
         for one in &written {
@@ -87,6 +89,7 @@ impl Facts {
             tokens,
             comments,
             written,
+            trailing: trailing.len(),
         }
     }
 }
@@ -108,6 +111,18 @@ pub fn compare(before: &SyntaxNode, after: &SyntaxNode) -> Result<(), Damage> {
     let mut counts = false;
     for (index, (old, new)) in source.written.iter().zip(&result.written).enumerate() {
         place += usize::from(old.is_significant());
+        // SDOC-5: a blank line between a continuation and a clause goes.
+        let clause = || {
+            let next = source.written[index..]
+                .iter()
+                .find(|one| one.is_significant());
+            next.is_some_and(|next| starts_clause(&next.token))
+        };
+        let continued = index > 0 && source.written[index - 1].kind() == LineContinuation;
+        if continued && new.breaks.is_empty() && clause() {
+            counts = old.kind() == LineContinuation || old.is_annotation();
+            continue;
+        }
         // What stands before the first are blank lines.
         let same = index == 0
             || match old.breaks.first() {
@@ -125,6 +140,12 @@ pub fn compare(before: &SyntaxNode, after: &SyntaxNode) -> Result<(), Damage> {
             return Err(Damage::LineBreak { place });
         }
         counts = old.kind() == LineContinuation || old.is_annotation();
+    }
+    // Whether a line follows an annotation at the end of the file, and
+    // whether that is the last one, says what it names (TST-12).
+    let annotated = source.written.last().is_some_and(Written::is_annotation);
+    if annotated && source.trailing.min(2) != result.trailing.min(2) {
+        return Err(Damage::LineBreak { place: place + 1 });
     }
     if outline(before) != outline(after) {
         return Err(Damage::Tree);

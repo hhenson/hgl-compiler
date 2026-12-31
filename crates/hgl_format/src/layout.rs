@@ -14,7 +14,8 @@ use hgl_source::line_break_length;
 
 use crate::document::Document;
 use crate::tokens::{
-    Written, first, is_closer, is_opener, spaced, spaces_beside_comment, start, written,
+    Written, first, is_closer, is_opener, spaced, spaces_beside_comment, start, starts_clause,
+    written,
 };
 
 /// The spaces of one level.
@@ -41,12 +42,17 @@ pub(crate) fn lay_out(root: &SyntaxNode) -> Document {
         brackets: Vec::new(),
     };
     let mut document = layout.file();
-    let continued = all
-        .last()
-        .is_some_and(|last| last.kind() == LineContinuation);
-    if !all.is_empty() && !continued {
-        let last = trailing.into_iter().next().unwrap_or(layout.form);
-        document.line_break(last);
+    match all.last() {
+        None => {}
+        Some(last) if last.kind() == LineContinuation => {}
+        // Whether a line follows an annotation, and whether that is the last
+        // of the file, says what the annotation names (TST-12).
+        Some(last) if last.is_annotation() => {
+            for form in trailing.into_iter().take(2) {
+                document.line_break(form);
+            }
+        }
+        Some(_) => document.line_break(trailing.into_iter().next().unwrap_or(layout.form)),
     }
     document
 }
@@ -156,6 +162,12 @@ impl Layout<'_> {
             return Vec::new();
         };
         let mut forms: Vec<String> = one.breaks.iter().take(2).cloned().collect();
+        // SDOC-5. Only below a continuation can a blank line stand above a
+        // clause: elsewhere it cuts the clause off (LEX-5).
+        let next = self.next[index].map(|next| &self.written[next].token);
+        if left.kind() == LineContinuation && next.is_some_and(starts_clause) {
+            return Vec::new();
+        }
         // A continuation ends in a line break of its own. An annotation
         // names the line below it, so a blank one there stays (TST-12).
         if left.kind() == LineContinuation || left.is_annotation() {
@@ -594,6 +606,33 @@ mod tests {
     fn a_blank_line_between_two_forms_of_break_stays() {
         let source = "module m\r \nconst A: i64 = 1\n";
         assert_eq!(formatted(source), source);
+    }
+
+    #[test]
+    fn no_blank_line_stands_between_a_continuation_and_a_clause() {
+        let source = "module m\n\nconst fn f<T>(a: T) -> T \\\n\n    requires T in {i64, f64}\n{\n    return a\n}\n";
+        assert_eq!(formatted(source), source.replace("\\\n\n", "\\\n"));
+    }
+
+    #[test]
+    fn the_end_of_the_file_below_an_annotation_stays() {
+        // TST-12: no line follows, the last one does, or another.
+        let source = "module m\n\nconst A: i64 = 1\n# expect-error(name, \"a.b\")";
+        for end in ["", "\n", "\n\n"] {
+            let source = format!("{source}{end}");
+            assert_eq!(formatted(&source), source);
+        }
+        assert_eq!(
+            formatted(&format!("{source}\n\n\n")),
+            format!("{source}\n\n")
+        );
+    }
+
+    #[test]
+    fn a_comment_with_two_hashes_is_no_annotation() {
+        let source =
+            "module m\n\ntest t {\n    assert true\n    ## expect-error(name, \"a.b\")\n\n}\n";
+        assert_eq!(formatted(source), source.replace("\n\n}", "\n}"));
     }
 
     #[test]

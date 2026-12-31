@@ -122,6 +122,32 @@ fn an_annotation_that_names_another_line_is_found() {
 }
 
 #[test]
+fn a_line_added_below_a_last_annotation_is_found() {
+    let last = "module m\n\nconst A: i64 = 1\n# expect-error(name, \"a.b\")";
+    let ends = ["", "\n", "\n\n"].map(|end| tree(&format!("{last}{end}")));
+    for (before, one) in ends.iter().enumerate() {
+        for (after, other) in ends.iter().enumerate() {
+            assert_eq!(compare(one, other).is_ok(), before == after);
+        }
+    }
+}
+
+#[test]
+fn a_blank_line_below_a_continuation_goes_only_above_a_clause() {
+    let clause =
+        "module m\n\nconst fn f<T>(a: T) -> T \\\n\n    requires T in {i64, f64}\n    => a\n";
+    let without = clause.replace("\\\n\n", "\\\n");
+    assert_eq!(compare(&tree(clause), &tree(&without)), Ok(()));
+    let value = "module m\n\nconst A: i64 = 1 + \\\n\n    2\n";
+    let without = value.replace("\\\n\n", "\\\n");
+    let damage = compare(&tree(value), &tree(&without));
+    assert!(
+        matches!(damage, Err(Damage::LineBreak { .. })),
+        "{damage:?}"
+    );
+}
+
+#[test]
 fn the_same_tokens_in_another_tree_are_found() {
     // GEN-14, LEX-27: apart, `<` and `>` compare. Touching, they may hold
     // the arguments of a type.

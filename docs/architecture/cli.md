@@ -524,7 +524,8 @@ a syntax error is reported and not touched, and the others are formatted.
 
 A file is replaced as a whole by a new one with its permissions. Other hard
 links keep the old text, and access control lists and extended attributes are
-not carried over. A file that was saved while it was formatted is left as it is.
+not carried over. Just before the replacement the file is read again, and left
+as it is if it has changed. A save after that is lost.
 
 [Formatter](../design/formatter.md) is the design. So far `hgl_format` sets the
 indentation, the spaces between tokens, blank lines, comments and the ends of

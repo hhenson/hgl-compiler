@@ -5,7 +5,7 @@
 //! that a manifest does not name cannot be used, so the manifests are all
 //! there is to read.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -15,8 +15,8 @@ use toml::{Table, Value};
 const ALLOWED: [&str; 4] = ["hgl_diagnostics", "hgl_lexer", "hgl_parser", "hgl_source"];
 
 /// The crates that a manifest depends on: the name of each package, with
-/// its directory if a path leads to it.
-type Dependencies = BTreeMap<String, Option<PathBuf>>;
+/// its directory if a path leads to it. Two of one name are two crates.
+type Dependencies = BTreeSet<(String, Option<PathBuf>)>;
 
 /// The root of the workspace, where its manifest is.
 fn root() -> PathBuf {
@@ -55,23 +55,28 @@ fn dependencies(manifest: &Table, directory: &Path, workspace: &Table) -> Depend
             // `other = { package = "hgl_analyser" }` renames a crate.
             let package = value.get("package").and_then(Value::as_str);
             let path = value.get("path").and_then(Value::as_str);
-            (
-                package.unwrap_or(name).to_string(),
-                path.map(|path| directory.join(path)),
-            )
+            let path = path.map(|path| {
+                let path = directory.join(path);
+                // One spelling for each directory, so that none counts twice.
+                path.canonicalize()
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+            });
+            (package.unwrap_or(name).to_string(), path)
         })
         .collect()
 }
 
-/// The crates that `direct` leads to by a path, at any remove.
+/// The names of the crates that `direct` leads to by a path, at any remove.
 fn reached(direct: &Dependencies, workspace: &Table) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
+    let mut visited = BTreeSet::new();
     let mut left = direct.clone();
     while let Some((name, directory)) = left.pop_first() {
         // One without a path is from elsewhere, and uses no crate of ours.
         if let Some(directory) = directory
-            && found.insert(name)
+            && visited.insert(directory.clone())
         {
+            found.insert(name);
             left.extend(dependencies(&manifest(&directory), &directory, workspace));
         }
     }
@@ -82,8 +87,8 @@ fn reached(direct: &Dependencies, workspace: &Table) -> BTreeSet<String> {
 fn problems(own: &Table, workspace: &Table) -> Vec<String> {
     let mut problems = Vec::new();
     let direct = dependencies(own, &root().join("crates/hgl_format"), workspace);
-    if !direct.keys().eq(ALLOWED) {
-        let names: Vec<_> = direct.keys().collect();
+    let names: Vec<&str> = direct.iter().map(|(name, _)| name.as_str()).collect();
+    if names != ALLOWED {
         problems.push(format!("hgl_format depends on {names:?}, not {ALLOWED:?}"));
     }
     // A crate that uses the analyser brings it along.
@@ -123,6 +128,12 @@ fn a_dependency_on_the_analyser_is_found() {
         (
             "dependencies",
             "other = { package = \"hgl_analyser\", path = \"../hgl_analyser\" }",
+        ),
+        // Two crates of one name, of which one is ours.
+        (
+            "dependencies",
+            "ours = { package = \"hgl_doc\", path = \"../hgl_doc\" }
+            theirs = { package = \"hgl_doc\", version = \"1\" }",
         ),
         ("build-dependencies", "hgl_analyser.workspace = true"),
         ("target", "unix.dependencies.hgl_analyser.workspace = true"),
