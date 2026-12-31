@@ -88,10 +88,13 @@ fn the_library_is_packed_with_the_settings_of_the_steps_that_take_it() {
     let artifact = made["artifacts"][0].as_str().unwrap();
     let file = artifact.strip_prefix("$HGL_AI_BUILD_DIR/").unwrap();
     assert_eq!(format!("artifacts/{}/{file}", name(&made)), ARCHIVE);
-    // Each build has the library, whatever it changed.
-    for filter in ["on", "paths"] {
-        assert!(made.get(filter).is_none(), "kept-runtime has `{filter}`");
-    }
+    // Each build with test programs has the library, whatever it changed.
+    assert!(made.get("paths").is_none(), "kept-runtime has `paths`");
+    let programs = steps(&build)
+        .into_iter()
+        .find(|step| name(step) == "test-programs")
+        .expect("the step test-programs");
+    assert_eq!(made.get("on"), programs.get("on"), "kept-runtime");
     let mut taken = 0;
     for step in steps(&tests) {
         let Some(env) = step.get("env").and_then(toml::Value::as_table) else {

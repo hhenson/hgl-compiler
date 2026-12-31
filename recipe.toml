@@ -178,8 +178,11 @@ needs = ["tool:git"]
 #
 # hgl-tests passes the unpacked tree as HGL_TEST_ROOT to the programs.
 # hgl_test_paths resolves Cargo paths there without modifying executables.
+# Since 31 December 2026 a build of a single change only checks the format and compiles
+# with clippy. Drop this `on` and that of `check-lists` once the open changes are in.
 [[step]]
 name = "test-programs"
+on = ["main", "train", "nightly", "release", "workflow-dispatch"]
 # Include the path list against the same base as the pull-request build.
 # Packs without a comparison base can still serve the workspace suites.
 # HGL_CHANGED_TEST_LIST_SECONDS sets the per-program listing limit (default 20).
@@ -276,6 +279,7 @@ needs = ["sdk:hgraph-sdks", "tool:cargo", "tool:tar"]
 # `cxx_cache`: `hgl` takes compiler launchers out of the environment of its CMake.
 [[step]]
 name = "kept-runtime"
+on = ["main", "train", "nightly", "release", "workflow-dispatch"]
 run = "sh scripts/pack/keep-runtime"
 platforms = ["linux"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
@@ -304,7 +308,7 @@ on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-linux", mode = "plain" }
@@ -336,7 +340,7 @@ on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-linux", mode = "sanitize" }
@@ -369,7 +373,7 @@ on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-macos", mode = "plain" }
@@ -401,7 +405,7 @@ on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-macos", mode = "sanitize" }

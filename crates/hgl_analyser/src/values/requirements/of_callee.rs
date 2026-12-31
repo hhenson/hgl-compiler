@@ -134,7 +134,10 @@ impl Typer<'_> {
         callee: (usize, usize),
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
     ) -> Vec<SourceUse> {
-        let pending: Vec<_> = self.pending_pass_names().collect();
+        let pending: Vec<_> = self
+            .pending_pass_names()
+            .chain(self.flow.symbolic_key_names())
+            .collect();
         if pending.is_empty() {
             return Vec::new();
         }
