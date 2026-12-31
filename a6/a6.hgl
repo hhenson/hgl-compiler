@@ -1,6 +1,0 @@
-module a6
-
-operator q<T>(a: T, b: T) -> str
-impl const fn q(a: i64, b: str) -> str => b
-operator two(a: i64, b: i64) -> i64
-impl const fn two(a: i64) -> i64 => a

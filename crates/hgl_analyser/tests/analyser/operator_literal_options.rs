@@ -482,7 +482,7 @@ fn a_viable_alternate_set_warns_at_the_selected_literal() {
 /// settle the integer literal's precision before candidate conditions run.
 #[test]
 fn exact_integer_fits_count_within_the_selected_sequence_reading() {
-    let operator = "operator pick<const on:bool>(xs:any, n:any)->i64\n";
+    let operator = "operator pick<X, N, const on:bool>(xs:X, n:N)->i64\n";
     let exact = "impl const fn pick<const on:bool>(xs:list<i64>, n:i64)->i64 requires on => 1\n";
     let list = "impl const fn pick<const on:bool>(xs:list<i64>, n:f64)->i64 => 2\n";
     let set = "impl const fn pick<const on:bool>(xs:set<i64>, n:f64)->i64 => 3\n";
@@ -512,7 +512,7 @@ fn exact_integer_fits_count_within_the_selected_sequence_reading() {
 /// list. Its condition can also leave the list as the only admitted reading.
 #[test]
 fn a_disabled_set_type_fit_does_not_set_the_lists_precision() {
-    let operator = "operator pick<const on:bool>(xs:any, n:any)->i64\n";
+    let operator = "operator pick<X, N, const on:bool>(xs:X, n:N)->i64\n";
     let exact = "impl const fn pick<const on:bool>(xs:set<i64>, n:i64)->i64 requires on => 1\n";
     let list = "impl const fn pick<const on:bool>(xs:list<i64>, n:f64)->i64 => 2\n";
     let set = "impl const fn pick<const on:bool>(xs:set<i64>, n:f64)->i64 => 3\n";

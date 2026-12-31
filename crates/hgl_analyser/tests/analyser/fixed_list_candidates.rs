@@ -200,7 +200,7 @@ fn a_sized_candidate_outranks_an_unsized_one_in_either_order() {
             ],
         ),
         (
-            "operator pick<T>(xs: list<T>) -> i64",
+            "operator pick<T>(xs: T) -> i64",
             "impl const fn pick<T, N>(xs: list<T, N>) -> i64 => N",
             "impl const fn pick<T>(xs: list<T>) -> i64 => -1",
             ["pick(list<T, N>)", "pick(list<T, N>)", "pick(list<T>)"],

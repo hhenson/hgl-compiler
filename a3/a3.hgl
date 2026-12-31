@@ -1,5 +1,0 @@
-module a3
-
-struct Flag { on: bool }
-impl const fn and_(lhs: Flag, rhs: Flag) -> bool => lhs.on && rhs.on
-const fn use_name(a: Flag, b: Flag) -> bool => and_(a, b)

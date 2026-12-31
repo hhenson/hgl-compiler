@@ -148,14 +148,7 @@ pub(crate) fn check_candidate_contracts(
             );
             if let Some(message) = result_error(&expected, &signature.result, &fixed, &replacements)
             {
-                let at = candidate
-                    .source_root(program, crate::body::Slot::Result)
-                    .filter(|ty| ty.store.origin(ty.site()).is_written())
-                    .map_or(candidate.at, |ty| ty.at());
-                diagnostics.emit(
-                    error(Category::Operator, codes::IMPL_RESULT, at, message, "GEN-6")
-                        .with_related(declared.at, "the operator's declaration"),
-                );
+                diagnostics.emit(other_result(program, candidate, declared, message));
             } else if let Some(choice) = choice
                 && let Some(problem) = dispatch::replaces_block(
                     choice,
@@ -192,6 +185,22 @@ pub(crate) fn check_candidate_contracts(
     }
     key_structs.warn(program, diagnostics);
     ties::check(program, diagnostics, tests, core_ties);
+}
+
+/// GEN-6: the problem of a candidate with another result than its operator's,
+/// at the written result where there is one.
+fn other_result(
+    program: &Program,
+    candidate: &Declaration,
+    declared: &Declaration,
+    message: String,
+) -> Diagnostic {
+    let at = candidate
+        .source_root(program, Slot::Result)
+        .filter(|ty| ty.store.origin(ty.site()).is_written())
+        .map_or(candidate.at, |ty| ty.at());
+    error(Category::Operator, codes::IMPL_RESULT, at, message, "GEN-6")
+        .with_related(declared.at, "the operator's declaration")
 }
 
 /// GEN-19, GEN-19c to GEN-19e: a candidate of a core operator for a read

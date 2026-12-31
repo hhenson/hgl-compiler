@@ -104,8 +104,8 @@ fn a_written_list_element_type_keeps_fixed_list_admission() {
         "operator nest<T>(rows: list<list<T>>) -> i64\n",
         "impl const fn nest(rows: list<list<i64>>) -> i64 => 4\n",
         "impl const fn nest(rows: list<list<str>>) -> i64 => 5\n",
-        "const fn nested(rows: list<list<i64, 2>, 2>) -> i64 => nest<i64>(rows)\n",
-        "const fn wrong_nested(rows: list<list<str, 2>, 2>) -> i64 => nest<i64>(rows)\n",
+        "const fn nested(rows: list<list<i64>, 2>) -> i64 => nest<i64>(rows)\n",
+        "const fn wrong_nested(rows: list<list<str>, 2>) -> i64 => nest<i64>(rows)\n",
         "operator full_result<T, const N: i64>(items: result<list<T, N>, error>) -> i64\n",
         "impl const fn full_result(items: result<list<i64, 2>, error>) -> i64 => 6\n",
         "const fn pass_result(items: result<list<i64, 2>, error>) -> i64 => full_result<i64, 2>(items)\n",
@@ -114,7 +114,7 @@ fn a_written_list_element_type_keeps_fixed_list_admission() {
         checked.summary(),
         [
             "m.hgl:6:45 operator/operator.no_candidate GEN-5",
-            "m.hgl:17:62 operator/operator.no_candidate GEN-5",
+            "m.hgl:17:59 operator/operator.no_candidate GEN-5",
         ]
     );
 }
