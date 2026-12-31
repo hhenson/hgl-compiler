@@ -457,8 +457,11 @@ fn prepare_cases(
         .collect();
     // The surviving source is not rejected here, so `surviving` has no
     // error for a case to be judged by.
-    let outcomes = discovery.check_cases(sources, files, &chosen, &checks, &surviving);
-    for (owner, outcome, expected) in outcomes {
+    let found = discovery.check_cases(sources, files, &chosen, &checks, &surviving);
+    for warning in found.warnings {
+        report.surviving.emit(warning);
+    }
+    for (owner, outcome, expected) in found.outcomes {
         report.cases.push(Case {
             identity: discovery.identity(sources, owner),
             site: discovery.site(sources, owner),

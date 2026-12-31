@@ -14,9 +14,21 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "linux")]
 use rustix::process::{Pid, Signal, kill_process};
 
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
+#[cfg(target_os = "linux")]
+#[path = "support/link.rs"]
+mod link;
+
+#[cfg(target_os = "linux")]
+use link::Link;
+
 fn script(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    executable::publish_executable(
+        path,
+        format!("#!/bin/sh\nset -eu\n{body}\n").as_bytes(),
+        fs::Permissions::from_mode(0o755),
+    );
 }
 
 fn packed_tool() -> &'static Path {
@@ -24,6 +36,18 @@ fn packed_tool() -> &'static Path {
 }
 
 fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str, flags: &str) -> Child {
+    gate_with(Stdio::piped(), root, jobs, [sdk, core, hgl], flags)
+}
+
+/// [`gate`] with `input` as the standard input of its scripts, which are
+/// those of the SDK, of Core and of `hgl`.
+fn gate_with(
+    input: Stdio,
+    root: &Path,
+    jobs: usize,
+    [sdk, core, hgl]: [&str; 3],
+    flags: &str,
+) -> Child {
     // The gate checks the mock runner's results against the source inventory.
     let docs = root.join("spec/hgl_core/hgl");
     fs::create_dir_all(&docs).unwrap();
@@ -57,7 +81,7 @@ fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str, flags: &str)
         .env("DOC_FAIL", report("failed", Some("broken example")))
         .env("TMPDIR", root)
         .args(["packed-sdk", "gate"])
-        .stdin(Stdio::piped())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -170,27 +194,20 @@ fn docs_wait_for_the_build_left_by_a_dead_core_leader() {
 fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
     let tree = tempfile::tempdir().unwrap();
     let root = tree.path();
-    let child = gate(
-        root,
-        2,
-        r#"echo "SDK started" > "$FIXTURE/sdk-started"
-           read -r hold"#,
+    let (mut link, input) = Link::new();
+    let scripts = [
+        "echo SDK started >&0; read -r hold",
         "echo 'stale Core gap' >&2; exit 1",
         r#"printf '%s\n' "$DOC_FAIL" > "$6"
            exit 1"#,
-        "",
-    );
-    // Keep the SDK blocked on stdin and wait for it to publish its startup.
-    let started = root.join("sdk-started");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !started.exists() && Instant::now() < deadline {
-        sleep(Duration::from_millis(10));
-    }
-    let sdk_started = started.exists();
+    ];
+    let mut child = gate_with(input, root, 2, scripts, "");
+    // The SDK blocks on the socket until the launcher stops it.
+    assert_eq!(link.line(&mut child), "SDK started");
     kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
-    let output = wait(child);
+    link.ended(&mut child);
+    let output = child.wait_with_output().unwrap();
     let log = String::from_utf8_lossy(&output.stdout);
-    assert!(sdk_started, "SDK fixture did not start: {output:?}");
     assert_eq!(output.status.code(), Some(143), "{output:?}");
     assert!(log.contains("stale Core gap"), "{log}");
     assert!(log.contains("executable m::example"), "{log}");
@@ -206,24 +223,64 @@ fn packed_compile_preserves_signal_status() {
     assert_eq!(status.code(), Some(143));
 }
 
-#[test]
-fn concurrent_programs_share_only_matching_generated_inputs() {
-    let root = tempfile::tempdir().unwrap();
-    let store = root.path().join("objects");
-    fs::create_dir(&store).unwrap();
-    let compiler = root.path().join("compiler");
-    let trace = root.path().join("trace");
-    script(
-        &compiler,
-        r#"
+/// Wait until `child` blocks on a file lock that another process has. Linux
+/// lists such a process with `->`: `1: -> FLOCK ADVISORY WRITE PID ...`.
+#[cfg(target_os = "linux")]
+fn blocks_on_a_lock(child: &mut Child) {
+    let pid = child.id().to_string();
+    let started = Instant::now();
+    loop {
+        let locks = fs::read_to_string("/proc/locks").unwrap();
+        if locks.lines().any(|line| {
+            let mut fields = line.split_whitespace().skip(1);
+            fields.next() == Some("->") && fields.nth(3) == Some(pid.as_str())
+        }) {
+            return;
+        }
+        let ended = child.try_wait().unwrap();
+        assert!(ended.is_none(), "it did not wait for the lock: {ended:?}");
+        if started.elapsed() > link::GUARD {
+            child.kill().unwrap();
+            panic!("it is stuck before the lock: {:?}", child.wait());
+        }
+        sleep(Duration::from_millis(5));
+    }
+}
+
+/// Programs that compile through one object store. The compiler is a script
+/// that notes each call and copies a header as the object.
+struct Programs {
+    root: tempfile::TempDir,
+}
+
+impl Programs {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("objects")).unwrap();
+        script(
+            &root.path().join("compiler"),
+            r#"
         echo compile >> "$TRACE"
-        sleep 0.1
+        if [ -n "$HELD" ]; then echo compiling >&0; read -r hold || :; fi
         cp modules/type-row.h unit.o
         echo 'unit.o: modules/mod-demo.cpp modules/mod-demo.h modules/type-row.h' > unit.d
     "#,
-    );
-    let start = |program: &str, header: &str, pch: &str, timing: &str| {
-        let work = root.path().join(program);
+        );
+        Self { root }
+    }
+
+    /// Start the compile of `program`. With `held`, its compiler says on that
+    /// socket that it runs, and goes on at the end of its input.
+    fn start(
+        &self,
+        held: Option<Stdio>,
+        program: &str,
+        header: &str,
+        pch: &str,
+        timing: &str,
+    ) -> Child {
+        let root = self.root.path();
+        let work = root.join(program);
         let modules = work.join("modules");
         fs::create_dir_all(&modules).unwrap();
         fs::write(modules.join("mod-demo.cpp"), "#include \"mod-demo.h\"\n").unwrap();
@@ -238,12 +295,14 @@ fn concurrent_programs_share_only_matching_generated_inputs() {
         fs::write(work.join(format!("base.h.{suffix}")), pch).unwrap();
         Command::new(packed_tool())
             .current_dir(work)
-            .env("TRACE", &trace)
-            .env("HGL_PACKED_OBJECTS", &store)
+            .env("TRACE", root.join("trace"))
+            .env("HELD", if held.is_some() { "yes" } else { "" })
+            .stdin(held.unwrap_or_else(Stdio::null))
+            .env("HGL_PACKED_OBJECTS", root.join("objects"))
             .env("HGL_PACKED_SDK_TIMING", timing)
             .env_remove("HGL_CPP_FLAGS")
             .args(["packed-compile", "--"])
-            .arg(&compiler)
+            .arg(root.join("compiler"))
             .args([
                 "-include",
                 "base.h",
@@ -257,39 +316,120 @@ fn concurrent_programs_share_only_matching_generated_inputs() {
             ])
             .spawn()
             .unwrap()
-    };
-    let mut first = start("first", "int x;", "one", "");
-    let mut second = start("renamed", "int x;", "one", "");
+    }
+
+    fn compile(&self, program: &str, header: &str, pch: &str, timing: &str) {
+        let mut child = self.start(None, program, header, pch, timing);
+        assert!(child.wait().unwrap().success());
+    }
+
+    /// How often the compiler itself ran.
+    fn calls(&self) -> usize {
+        let trace = fs::read_to_string(self.root.path().join("trace")).unwrap();
+        trace.lines().count()
+    }
+
+    fn output(&self, program: &str, file: &str) -> Vec<u8> {
+        fs::read(self.root.path().join(program).join(file)).unwrap()
+    }
+
+    fn assert_same_outputs(&self, one: &str, other: &str) {
+        for file in ["unit.o", "unit.d"] {
+            assert_eq!(self.output(one, file), self.output(other, file));
+        }
+    }
+}
+
+#[test]
+fn programs_share_only_matching_generated_inputs() {
+    let programs = Programs::new();
+    programs.compile("first", "int x;", "one", "");
+    programs.compile("renamed", "int x;", "one", "");
+    programs.compile("missing-timing", "int x;", "one", "missing");
+    assert_eq!(programs.calls(), 1);
+    programs.assert_same_outputs("first", "renamed");
+    programs.compile("changed", "long x;", "one", "");
+    assert_eq!(programs.calls(), 2);
+    assert_eq!(programs.output("changed", "unit.o"), b"long x;");
+    programs.compile("other-pch", "long x;", "two", "");
+    assert_eq!(programs.calls(), 3);
+}
+
+/// The first compile holds the lock of its key until the second is seen to
+/// wait for it. Only Linux shows such a wait.
+#[cfg(target_os = "linux")]
+#[test]
+fn concurrent_programs_share_one_compile() {
+    let programs = Programs::new();
+    let (mut link, input) = Link::new();
+    let mut first = programs.start(Some(input), "first", "int x;", "one", "");
+    assert_eq!(link.line(&mut first), "compiling");
+    let mut second = programs.start(None, "renamed", "int x;", "one", "");
+    blocks_on_a_lock(&mut second);
+    // The end of its input releases the first.
+    drop(link);
     assert!(first.wait().unwrap().success());
     assert!(second.wait().unwrap().success());
-    let calls = || fs::read_to_string(&trace).unwrap().lines().count();
-    let hit = start("missing-timing", "int x;", "one", "missing")
-        .wait()
-        .unwrap();
-    assert!(hit.success());
-    assert_eq!(calls(), 1);
-    for file in ["unit.o", "unit.d"] {
-        assert_eq!(
-            fs::read(root.path().join("first").join(file)).unwrap(),
-            fs::read(root.path().join("renamed").join(file)).unwrap()
-        );
-    }
-    assert!(
-        start("changed", "long x;", "one", "")
-            .wait()
-            .unwrap()
-            .success()
+    assert_eq!(programs.calls(), 1);
+    programs.assert_same_outputs("first", "renamed");
+}
+
+/// #4905: both SDK jobs use private caches as packed_objects_match_uncached_builds
+/// does. Count cold and warm calls together, never a selective retry.
+#[test]
+fn survey_spans_private_stores_and_skips_retries() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    fs::create_dir(root.join("scripts")).unwrap();
+    script(
+        &root.join("compiler"),
+        r#"echo compiled >> "$HGL_TEST_ROOT/calls"
+           echo object > unit.o
+           echo 'unit.o: unit.cpp' > unit.d"#,
     );
-    assert_eq!(calls(), 2);
+    script(
+        &root.join("scripts/check-hgraph-sdk.sh"),
+        r#"cd "$TMPDIR"
+           export HGL_PACKED_OBJECTS="$TMPDIR/private"
+           mkdir "$HGL_PACKED_OBJECTS"
+           echo 'int x;' > unit.cpp
+           for build in cold warm; do
+               "$HGL_PACKED_CXX" packed-compile -- "$HGL_TEST_ROOT/compiler" -MD -MF unit.d -c unit.cpp -o unit.o
+           done"#,
+    );
+    let mut gate = Command::new(packed_tool());
+    gate.current_dir(root)
+        .args(["packed-sdk", "gate-sdk"])
+        .env("HGL_AI_RETRY_PROGRAMS", "1")
+        .env_remove("HGL_AI_RETRY_PROGRAM_IDS")
+        .env_remove("HGL_PACKED_PREVIOUS_LOG")
+        .env_remove("HGL_CPP_FLAGS")
+        .env_remove("HGL_SDK_OBJECTS")
+        .env("HGL_PACKED_OBJECT_SURVEY", root.join("unused"));
+    let first = gate.output().unwrap();
+    assert!(first.status.success(), "{first:?}");
+    let log = String::from_utf8_lossy(&first.stdout);
+    assert!(
+        log.contains("SDK objects v2 requests=4 distinct=1 bypass=0"),
+        "{log}"
+    );
     assert_eq!(
-        fs::read(root.path().join("changed/unit.o")).unwrap(),
-        b"long x;"
-    );
-    assert!(
-        start("other-pch", "long x;", "two", "")
-            .wait()
+        fs::read_to_string(root.join("calls"))
             .unwrap()
-            .success()
+            .lines()
+            .count(),
+        2
     );
-    assert_eq!(calls(), 3);
+
+    let retry = gate
+        .env("HGL_AI_RETRY_PROGRAM_IDS", r#"["sdk:gate-rest"]"#)
+        .output()
+        .unwrap();
+    assert!(retry.status.success(), "{retry:?}");
+    let log = String::from_utf8_lossy(&retry.stdout);
+    assert!(log.contains("hgl-test-programs-complete 1"), "{log}");
+    assert!(
+        !log.contains("SDK objects v2") && !log.contains("SDK object v2"),
+        "{log}"
+    );
 }

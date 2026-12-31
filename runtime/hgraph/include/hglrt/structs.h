@@ -1362,16 +1362,16 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
         }
     }
     template <class O>
-    static void change(const O& out, const delta_t<std::optional<T>>& delta, std::source_location where) {
+    static void change(O&& out, const delta_t<std::optional<T>>& delta, std::source_location where) {
         if (!delta.value.has_value()) {
-            whole(out, std::nullopt, where);
+            hglrt::publish(out, std::optional<T>{}, where);
             return;
         }
         detail::check_every_removed<T>(*delta.value, where);
         // What the output holds: none where it is null or has not published.
         std::optional<T> held;
         if (out.valid()) {
-            held = endpoint_read<hgraph::TS<hgraph::Optional<T>>>::value(out);
+            held = checked_whole(out, where);
         }
         const bool sets = detail::sets_part<T>(*delta.value);
         // TYPE-16h: a part that is not valid has nothing to lose, so one that
@@ -1396,7 +1396,7 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
             }
             T made{};
             detail::apply_whole_delta(made, *delta.value, true, where);
-            whole(out, std::optional<T>{std::move(made)}, where);
+            hglrt::publish(out, std::optional<T>{std::move(made)}, where);
         } else {
             // The struct the output holds, or a new one, takes the delta's fields.
             const bool present = held.has_value();
@@ -1407,7 +1407,7 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
             if (!sets) {
                 return;
             }
-            whole(out, std::optional<T>{std::move(made)}, where);
+            hglrt::publish(out, std::optional<T>{std::move(made)}, where);
         }
     }
 };
