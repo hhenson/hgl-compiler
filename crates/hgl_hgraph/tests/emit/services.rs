@@ -1146,33 +1146,59 @@ test priced {
     );
 }
 
-/// GEN-39g, SVC-11: a layout of a round has no endpoint of the graph around,
-/// so a client in one is reported at the call (#4513). The same dispatch on no
-/// round holds its client.
+/// GEN-39g, SVC-11, SVC-13: a layout holds its client as any child does, and each
+/// call that chooses one names it (#4513).
 #[test]
-fn a_client_on_a_round_is_reported() {
-    let emitted = emit(
+fn a_client_on_a_round_is_held() {
+    let text = written(
         r#"
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
+struct Lent : Instrument { on: atomic<Instrument?> = null }
 dispatch fee(what: atomic<Instrument>) -> i64 => market::ticks()
+impl fn fee(what: atomic<Lent>) -> i64 => fee(not_null(what.on))
 fn charged(what: atomic<Instrument>) -> i64 => fee(what)
-test simple {
-    bind market::steady{level: 7}
-    assert eval charged([Share(id: "a")]) == [7]
-}
 test parts {
-    struct Lent : Instrument { on: atomic<Instrument?> = null }
-    impl fn fee(what: atomic<Lent>) -> i64 => fee(not_null(what.on))
     bind market::steady{level: 7}
     assert eval charged([Lent(id: "b", on: Share(id: "a"))]) == [7]
 }
 "#,
     );
-    assert_eq!(emitted.blocked("simple"), None, "{:?}", emitted.reported);
-    let reason = emitted.blocked("parts").expect("a refusal");
-    assert!(
-        reason.contains("a service reached from a dispatch on a round"),
-        "{reason}"
+    assert_eq!(text.matches("::hglrt::Round::into(").count(), 1, "{text}");
+    assert_eq!(text.matches("::hglrt::Round::on()").count(), 1, "{text}");
+    assert_eq!(
+        text.matches("round_.reads({\"market::ticks\"});").count(),
+        1,
+        "{text}"
     );
+    let held = text.matches("::hglrt::services::holding(wiring_").count();
+    assert_eq!(held, 2, "{text}");
+}
+
+/// SVC-13, GEN-39e.7: an `if` around a dispatch holds the clients of what the
+/// program chooses in it, where the dispatch stands in it or in a graph called there.
+#[test]
+fn a_branch_holds_the_clients_of_a_dispatch_in_it() {
+    let charged = "fn charged(what: atomic<Instrument>) -> i64 => fee(what)";
+    for (helper, call) in [("", "fee(what)"), (charged, "charged(what)")] {
+        let text = written(&format!(
+            r#"
+abstract struct Instrument {{ id: str }}
+struct Share : Instrument {{}}
+dispatch fee(what: atomic<Instrument>) -> i64 => market::ticks()
+{helper}
+fn opened(open: bool, what: atomic<Instrument>) -> i64 {{
+    if open {{ return {call} }}
+    return 0
+}}
+test priced {{
+    bind market::steady{{level: 7}}
+    assert eval opened([true], [Share(id: "a")]) == [7]
+}}
+"#
+        ));
+        // The switch of the dispatch, and the `if` around it.
+        let held = text.matches("::hglrt::services::holding(wiring_").count();
+        assert_eq!(held, 2, "{text}");
+    }
 }

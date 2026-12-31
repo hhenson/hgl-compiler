@@ -142,6 +142,12 @@ The generated program still has to match hgraph.
 | 8c | M | Typed values read in place over the one layout | A delta of `dict<str, f64>` read where it lies; another definition refused | copies a key only where the result lacks it | 8b, 3a |
 | 9 | M each | Status page, event ring, `hgl ps`, trace and profile readers | none | observation off costs nothing in generated code | R4 |
 
+The first part of 3c (#4543) writes structs, tuples and lists of a fixed length: a node reads their parts
+and gives one whole, a graph reads the parts of that, and an `atomic` struct is one value. Lowering gives
+`Part`, `Step` and `Make` beside the typed leaves, and the plan of a hook's `var` and loop beside its typed
+statement. The second part has writes and `invalidate` of one part, a list of readers for each part, deltas,
+the facts on writes, and stamps at the end of an evaluation above 8.
+
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts
 `step` in the scalar example from #3071. The stateful `check` node (2b)

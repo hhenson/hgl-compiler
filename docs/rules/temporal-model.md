@@ -48,6 +48,9 @@ hgraph: partial
 hgl-rust: partial
 
 - A whole read of the engine dictionary skips unset entries. Checked reads of incomplete children remain open.
+- A node reads a part of an input through its own view. One without a value fails
+  with `value.unset_read` (#4543).
+- Left: a read of a whole struct, tuple or fixed list, or of a part that has parts.
 
 ## TIME-2
 
@@ -89,13 +92,13 @@ hgl-rust: partial
 analyser: partial
 
 - A `when` inside another block is rejected
-- A `when` whose header has no `valid` selector alone or as a top-level conjunct runs with every temporal input valid; one that has admits those its selectors name: `valid(a, b)` each input it names, `valid([])` none
-- `valid(out)` names no input: the handler requires `out`, and the default appends the distinct temporal inputs in declaration order; with `valid([])` beside it none is (#2392, #2496)
+- A `when` whose header has no `valid` selector alone or as a top-level conjunct runs with every temporal input valid; one that has admits those its selectors name
+- `valid(out)` names no input: the handler requires `out`, and the default appends the distinct temporal inputs in declaration order (#2392, #2496)
 - A header that is `scheduled()` alone, in parentheses or not, admits none, and one that is `modified([])` alone every input
-- The analyser records admission in `hir::Header` for lowering and for checking reads in the header and body. Core's `valid` through an alias, `c::valid(a)`, is a selector. Neither operand of a configured `&&` is a top-level conjunct, so selectors there leave the default admission in place (EXPR-20). Tests: `nodes`, `examples.configured_values`.
+- The analyser records admission in `hir::Header` for lowering and for checking reads in the header and body. Core's `valid` through an alias, `c::valid(a)`, is a selector. A selector in a configured `&&` leaves the default admission in place (EXPR-20). Tests: `nodes`, `examples.configured_values`.
 - The record is learnt by reading the header once with nothing admitted, and that reading is taken back with its activation findings and what it spent of the hook's rereads: one more reading of each header, with no bound of its own, so a header's reads are judged by its record however many handlers come before it
-- `modified(a, b)` names the inputs it subscribes to, each by its name, and `modified([])` none: where the node injects neither `scheduler` nor `alarm`, or uses the one it injects neither in `start` nor in a handler that subscribes to an input and has no `scheduled()` alone or as a top-level conjunct of its header, the selector is warned of (`node.no_activation`) and the source accepted; any use in either place counts, what it does is not followed, and `@suppress_warning("node.no_activation")` before the function acknowledges it
-- `modified([])` is that selector alone or as a top-level conjunct of its header; read as a bool, in a body or under a negation or a disjunction, it sets no subscription, and is not warned of: a handler whose header has no `modified` selector subscribes to every input
+- `modified(a, b)` names the inputs it subscribes to, and `modified([])` none: where that leaves the handler dormant, the selector is warned of (`node.no_activation`) and the source accepted; `@suppress_warning("node.no_activation")` before the function acknowledges it
+- `modified([])` is that selector alone or as a top-level conjunct of its header; read as a bool, in a body or under a negation or a disjunction, it sets no subscription, and is not warned of
 - A sequence that names inputs is no selector's form (`endpoint.argument`)
 
 driver: done
@@ -123,23 +126,8 @@ hgraph: partial
   names an input a hook can passivate, or stands after another condition: a
   passive publication is no wake, and the condition could fail (END-5, #2852).
   The check still applies when one part keeps a struct, tuple or fixed list
-  valid while another vacant part changes size (END-7, #2917). The wake
-  check and `modified` follow nested parts for a publication or loss,
-  including inside dictionary entries and lists of dictionaries. An entry
-  losing its last value wakes the dictionary reader even when the entry
-  stays allocated to retain list sizes.
-  A resize of a vacant list alone supplies neither (TIME-7, END-5, #4407, #4469).
-  A dictionary key that comes with only the size of a list, or leaves after
-  its entry lost its last value, supplies neither, also where the entry is
-  itself a dictionary that has only such keys. A list of dictionaries
-  names a position whose dictionary lost its last value in the `removed` of
-  its delta (END-7, TYPE-16, #4518, `demo.sized_entries`).
-  An empty dictionary that gets only such keys loses its value, which wakes
-  a reader that does not require it to be valid (END-4).
-  A list that drops a position and restores its empty value in one
-  evaluation wakes its readers even when the position itself stays quiet.
-  A write followed by a clear in one evaluation loses a value only if
-  the list held one before the first write (END-4, END-5).
+  valid while another vacant part changes size (END-7, #2917).
+  END-5 and END-7 have the wakes of nested parts (#4407, #4469, #4518).
 - A struct, a tuple or a list of them with no valid part has no value (END-7),
   though hgraph reports one as modified, or as held before, once a write reached
   it. Resizing a list in it, clearing it, or a switch from it to another with no
@@ -355,6 +343,8 @@ hgl-rust: partial
 - Generated scalar nodes publish whole values on return or assignment to
   `out`. Subsequent reads see the most recent write. Multiple writes in
   one evaluation produce one publication.
+- A node gives a struct, a tuple or a fixed list whole. Every part is evaluated
+  before the first is written, and every part ticks (#4543). Writes of one part remain open.
 - Left: invalidation, partial writes, composite changes and designations.
 
 ## TIME-8
@@ -452,9 +442,11 @@ hgl-rust: partial
   of a fixed input. Reads of `out` see the scalar after writes in the current
   evaluation.
 - The engine confines `is_active` to the node's input positions (TIME-5).
-- Left: switched activity, composite views, timers and other endpoint operations.
+- `valid`, `all_valid` and `modified` of a struct, a tuple or a fixed list that a
+  node is given, and of a part of one at a position that is written out (#4543).
+- Left: switched activity, timers and other endpoint operations.
 - A graph carries a struct connection with its leaf and a wire for each field, through calls, bindings, field writes and an `if` over an ordinary value. An `eval`'s trace has the declared type. A child of a null struct never ticks. An open test or cast fails with `struct.unknown` before the first cycle (TIME-9a.1–2, #3968).
-- Left: fields other than `i64`, `f64`, `bool`, `str` and structs of them, and generic structs. Struct constants, struct inputs and results of nodes, lifted calls, lists and dictionaries of structs, and a choice made as the program runs (#4056).
+- Left: fields other than `i64`, `f64`, `bool`, `str` and structs of them, and generic structs. Struct constants, lifted calls, lists and dictionaries of structs, and a choice made as the program runs (#4056).
 
 ## TIME-10
 

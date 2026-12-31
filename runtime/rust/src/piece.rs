@@ -190,6 +190,7 @@ impl<'r> Cx<'r> {
         if let Some(all) = &mut self.publications {
             let slot = self.host.as_ref().map_or(0, |host| host.0);
             all.record(slot, link, news);
+            T::parts(link, &mut |offset, _| all.part(slot, offset, news));
         }
     }
 
@@ -387,7 +388,8 @@ pub trait Piece: Stored + Sized {
 pub struct Parts<T, const N: usize>(PhantomData<fn(T) -> T>);
 
 /// The inputs of a [`Piece`]: a tuple of 0 to 12 types, each [`Stored`],
-/// [`Parts`], [`Named`] or [`Keyed`]. No other type can implement it.
+/// [`Parts`], [`Group`](crate::composite::Group), [`Named`] or [`Keyed`]. No
+/// other type can implement it.
 pub trait Inputs: sealed::Sealed {
     /// One bit per input position, starting at the lowest bit.
     #[doc(hidden)]
@@ -441,14 +443,14 @@ impl<'a, 'c> Reader<'a, 'c> {
         Reader { lower, now, report }
     }
 
-    fn woke<T: Stored>(self, link: Link<T>, view: In<'_, T>) -> bool {
+    pub(crate) fn woke<T: Stored>(self, link: Link<T>, view: In<'_, T>) -> bool {
         match self.report {
             Some(report) => self.lower.publication(link, report) == News::Value,
             None => view.modified() || view.lost(),
         }
     }
 
-    fn view<T: Stored>(self, link: Link<T>) -> In<'c, T> {
+    pub(crate) fn view<T: Stored>(self, link: Link<T>) -> In<'c, T> {
         self.lower.input(link, self.now)
     }
 }
@@ -460,6 +462,7 @@ mod sealed {
         Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Reader, Sources,
         Stored, Wire,
     };
+    use crate::composite::{Group, Placed};
     use crate::table::endpoint::{Dict, Key};
 
     pub trait Sealed {}
@@ -524,6 +527,28 @@ mod sealed {
                 .iter()
                 .zip(views)
                 .any(|(link, view)| reader.woke(*link, *view))
+        }
+    }
+
+    impl<P: Placed> Input for Group<P> {
+        type View<'c> = P::Views<'c>;
+        type Wire = P::Wires;
+        type Links = P::Links;
+
+        fn wire(wires: P::Wires, to: &mut Edges<'_>) {
+            P::wire(wires, to);
+        }
+
+        fn link(from: &mut Sources<'_>) -> P::Links {
+            P::link(from)
+        }
+
+        fn view<'c>(links: &P::Links, reader: Reader<'_, 'c>) -> P::Views<'c> {
+            P::view(links, reader)
+        }
+
+        fn woke(links: &P::Links, views: &P::Views<'_>, reader: Reader<'_, '_>) -> bool {
+            P::woke(links, views, reader)
         }
     }
 

@@ -31,6 +31,20 @@ writes [a provider's header](architecture/cli.md#preparing-providers)
 LIB-15g), for value functions and native adaptors. External packages (LIB-15c, #2355) and the
 digest in `hgl.lock` (LIB-15d, #2356) are left.
 
+## What an entry holds
+
+Keep the stage, the state and what is left. An entry does not have to say
+what the rule means: a reading of the rule is best an issue of the repository
+that owns the rule, `hgl_spec` or `hgl_core`, one for each rule. Until the
+rule says it, the entry can name the issue in a line of its own:
+
+```text
+- Reading: hgl_spec#N
+```
+
+An entry longer than its rule often repeats the rule or another entry. This
+is advice: no check measures an entry.
+
 ## Stages
 
 | Stage | Crates | Its part |

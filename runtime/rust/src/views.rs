@@ -101,6 +101,9 @@ impl Stamped<()> {
 }
 
 impl<T> Stamped<T> {
+    /// Where the value lies in it.
+    pub(crate) const VALUE: usize = std::mem::offset_of!(Self, value);
+
     /// A place that never had a value. Its memory holds `placeholder`, which
     /// no view shows.
     pub const fn never(placeholder: T) -> Self {

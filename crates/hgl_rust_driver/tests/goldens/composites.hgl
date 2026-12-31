@@ -1,0 +1,90 @@
+module demo.fixed_parts
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+struct Order {
+    qty: f64
+    price: f64
+}
+struct Book {
+    main: Quote
+    depth: i64
+}
+
+fn mid(q: Quote) -> f64 { when all_valid(q) { return (q.bid + q.ask) / 2.0 } }
+fn quote(p: f64) -> Quote { when { return Quote(bid: p - 1.0, ask: p + 1.0) } }
+fn total(xs: list<f64, 3>) -> f64 {
+    when all_valid(xs) {
+        var sum = 0.0
+        for x in xs { sum += x }
+        return sum
+    }
+}
+fn value(o: atomic<Order>) -> f64 => o.qty * o.price
+fn pair_of(x: f64) -> tuple<f64, bool> { when { return (x, x > 1.0) } }
+
+fn spread(p: f64) -> f64 {
+    let q = quote(p)
+    return q.ask - q.bid
+}
+fn big(x: f64) -> bool {
+    let p = pair_of(x)
+    return p[1]
+}
+
+test part_moves { assert eval mid([Quote(bid: 1.0, ask: 3.0), delta<Quote>(bid: 2.0)]) == [2.0, 2.5] }
+test whole_result { assert eval spread([5.0, 6.0]) == [2.0, 2.0] }
+test list_part { assert eval total([[1.0, 2.0, 3.0], delta<list<f64, 3>>(updated: {1: 5.0})]) == [6.0, 9.0] }
+test plain_value { assert eval value([Order(qty: 2.0, price: 3.0)]) == [6.0] }
+test tuple_part { assert eval big([1.0, 2.0]) == [false, true] }
+
+# TIME-9: no value of the whole until each part has one, and a part says for itself whether it ticked.
+fn moved(q: Quote) -> str {
+    when {
+        if modified(q.bid) { return "bid" }
+        return "ask"
+    }
+}
+test parts_apart {
+    assert eval mid([delta<Quote>(bid: 1.0), delta<Quote>(ask: 3.0)]) == [_, 2.0]
+    assert eval moved([Quote(bid: 1.0, ask: 3.0), delta<Quote>(ask: 4.0)]) == ["bid", "ask"]
+}
+
+# TYPE-5: what a node gives goes whole to another node, and a struct can hold a struct.
+fn ladder(x: f64) -> list<f64, 3> { when { return [x, x * 2.0, x * 3.0] } }
+fn climbed(x: f64) -> f64 => total(ladder(x))
+fn top(x: f64) -> f64 {
+    let rungs = ladder(x)
+    return rungs[2]
+}
+fn chosen(p: tuple<f64, bool>) -> f64 { when all_valid(p) { if p[1] { return p[0] } } }
+fn over_one(x: f64) -> f64 => chosen(pair_of(x))
+fn book(p: f64, n: i64) -> Book {
+    when { return Book(depth: n, main: Quote(ask: p + 1.0, bid: p)) }
+}
+fn best(b: Book) -> f64 { when valid(b.main.ask) { return b.main.ask } }
+fn best_of(p: f64, n: i64) -> f64 => best(book(p, n))
+test between_nodes {
+    assert eval climbed([1.0, 2.0]) == [6.0, 12.0]
+    assert eval top([1.0, 2.0]) == [3.0, 6.0]
+    assert eval over_one([1.0, 2.0]) == [_, 2.0]
+    assert eval best_of([1.0, 2.0], [7, _]) == [2.0, 3.0]
+}
+
+# EXPR-7: an index known as the node runs, from either end.
+fn nth(xs: list<f64, 3>, i: i64) -> f64 { when all_valid(xs) { return xs[i] } }
+fn rung(x: f64, i: i64) -> f64 => nth(ladder(x), i)
+test an_index {
+    assert eval rung([1.0], [0, 2, -1]) == [1.0, 3.0, 3.0]
+    assert raises("value.index_out_of_range") { eval rung([1.0], [3]) }
+}
+
+# TYPE-9: an atomic struct is one value, in a graph and in a node.
+fn order(p: f64) -> atomic<Order> { when { return Order(qty: 2.0, price: p) } }
+fn cost(o: atomic<Order>) -> f64 { when { return o.qty * o.price } }
+fn ordered(p: f64) -> f64 => value(order(p)) + cost(order(p))
+test an_atomic { assert eval ordered([3.0, 4.0]) == [12.0, 16.0] }
+
+# eval-run: compiler, 9 tests: parts of structs, tuples and fixed lists, by one record for both targets

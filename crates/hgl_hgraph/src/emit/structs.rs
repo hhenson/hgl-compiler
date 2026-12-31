@@ -153,6 +153,54 @@ fn carried_in(
         })
 }
 
+/// True where hgraph has no value of the concrete struct `ty`, not even as the
+/// leaf of an abstract parent: it is generic, and an argument or a field of it is
+/// an `any`, which has no scalar in hgraph (TYPE-8). Its bundle is written in the
+/// struct's template (`bundle_traits`), which cannot tell that argument from
+/// another, and does not compile for it. Such a struct is used in ordinary code
+/// alone, and no connection holds one.
+pub(super) fn unheld_leaf(program: &Program, ty: &Type) -> bool {
+    fn part(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
+        match ty {
+            Type::Scalar(Scalar::Any) => true,
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                // A field of a struct that is not generic is held opaque instead. One
+                // with a pack is generic with no argument too (GEN-10).
+                let details = program.modules[*module].details.get(*declaration);
+                let generic =
+                    matches!(details, Some(Detail::Struct(read)) if !read.generics.is_empty());
+                if !generic || seen.contains(ty) {
+                    return false;
+                }
+                seen.push(ty.clone());
+                arguments.iter().any(
+                    |argument| matches!(argument, Argument::Type(ty) if part(program, ty, seen)),
+                ) || fields_of(program, ty).is_some_and(|fields| {
+                    fields.iter().any(|(_, field)| part(program, field, seen))
+                })
+            }
+            // TYPE-18: a composite with a `Type` in it is one opaque value.
+            Type::Tuple(_) | Type::List { .. } | Type::Set(_) | Type::Dict { .. }
+                if program.holds_type_value(ty) == Ok(true) =>
+            {
+                false
+            }
+            Type::Tuple(positions) => positions.iter().any(|ty| part(program, ty, seen)),
+            Type::List { element, .. } | Type::Set(element) => part(program, element, seen),
+            Type::Nullable(payload) | Type::Atomic(payload) => part(program, payload, seen),
+            Type::Dict { key, value } => part(program, key, seen) || part(program, value, seen),
+            _ => false,
+        }
+    }
+    part(program, ty, &mut Vec::new())
+}
+
 /// True where `ty` is an abstract struct that hgraph can hold whole as an
 /// atomic value (`TS<S>`, TYPE-3, TYPE-6, TYPE-9, TYPE-16, TYPE-18): its C++
 /// class, `type_named`, and `delta_of<S>` layout are written, with every
