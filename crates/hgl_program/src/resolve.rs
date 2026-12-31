@@ -1874,15 +1874,10 @@ impl<'a> Resolver<'a> {
                 }
                 self.arguments(inputs, within);
             }
-            Head::Identity(identity) => {
+            Head::Identity(_) => {
                 self.inputs(inputs, within);
-                // GEN-14: only a written binary comparison can open generic arguments.
-                if *identity
-                    == crate::body::terms::CoreName::Binary(crate::hir::BinaryOperator::Less)
-                    && form == WrittenForm::Binary
-                {
-                    self.check_application(term, inputs);
-                }
+                // GEN-14: a written comparison may be a malformed application.
+                self.check_application(term);
             }
             Head::Primitive(primitive) => match primitive {
                 Primitive::Specialize => {
@@ -3672,98 +3667,30 @@ impl<'a> Resolver<'a> {
 
     // ---- Generic types (GEN-14) ----
 
-    /// True when the declaration at `index` of module `module` writes a
-    /// generic parameter list.
-    fn writes_generics(&self, module: usize, index: usize) -> bool {
-        let declaration = &self.program.modules[module].declarations[index];
-        declaration
-            .owner
-            .is_some_and(|owner| self.store.owner(owner).declaration.generic_list.is_some())
-    }
-
-    /// True when a binding is a generic type: a struct with generic
-    /// parameters.
+    /// True when a binding is a generic type ([`is_generic_type`]).
     fn is_generic_type(&self, binding: &Binding) -> bool {
-        let Binding::Declarations {
-            module,
-            declarations,
-        } = binding
-        else {
-            return false;
-        };
-        declarations.iter().any(|&index| {
-            let declaration = &self.program.modules[*module].declarations[index];
-            declaration.kind == DeclarationKind::Struct && self.writes_generics(*module, index)
-        })
+        is_generic_type(self.store, &self.program.modules, binding)
     }
 
-    /// True when `binding` is a function or an operator with generic
-    /// parameters: a call may write its generic arguments (GEN-8).
+    /// True when `binding` is a generic callable
+    /// ([`is_generic_callable`]).
     fn is_generic_callable(&self, binding: &Binding) -> bool {
-        let Binding::Declarations {
-            module,
-            declarations,
-        } = binding
-        else {
-            return false;
-        };
-        declarations.iter().any(|&index| {
-            let declaration = &self.program.modules[*module].declarations[index];
-            matches!(
-                declaration.kind,
-                DeclarationKind::Function(_)
-                    | DeclarationKind::Mesh
-                    | DeclarationKind::Dispatch
-                    | DeclarationKind::NativeFunction(_)
-                    | DeclarationKind::Operator
-                    | DeclarationKind::Interface(_)
-            ) && self.writes_generics(*module, index)
-        })
+        is_generic_callable(self.store, &self.program.modules, binding)
     }
 
     /// GEN-14: reject a malformed application that the parser read as a
     /// comparison. A callable's opening `<` must touch its name (LEX-27).
     /// A type name cannot be ordered even when the `<` is spaced.
     #[inline(never)]
-    fn check_application(&mut self, term: TermId, inputs: &[Input]) {
-        let store = self.store;
-        let body = store.owner(self.owner());
-        // The bare left name of the comparison.
-        let Some(left) = inputs
-            .iter()
-            .find(|input| input.role == InputRole::Operand(Operand::Left))
-        else {
-            return;
-        };
-        // GEN-14, LEX-27: only an adjacent name can start the application.
-        if self.form(left.value) != WrittenForm::Name {
-            return;
-        }
-        let Term::Ref(NameKey::Lexical(path)) = body.term(left.value.term) else {
-            return;
-        };
-        let Some(name) = name_token(path) else {
-            return;
-        };
+    fn check_application(&mut self, term: TermId) {
         // The name was resolved when the operand was walked.
+        let owner = self.owner();
+        let binding = |used| crate::lookup::binding_of(&self.bindings, owner, used);
+        let found = malformed_application(self.store, &self.program.modules, binding, owner, term);
+        let Some((name, kind)) = found else {
+            return;
+        };
         let at = self.at(name);
-        let Some(binding) = crate::lookup::binding_of(&self.bindings, self.owner(), left.value)
-        else {
-            return;
-        };
-        let operator = body.origin(body.term_site(term));
-        let kind = if self.is_generic_type(binding) {
-            "type"
-        } else if self.is_generic_callable(binding)
-            && operator
-                .tokens
-                .iter()
-                .any(|(_, token)| token.is_less_than() && token.span.start == name.span.end)
-        {
-            "callable"
-        } else {
-            return;
-        };
         self.diagnostics.emit(
             error(
                 Category::Type,
@@ -3781,6 +3708,110 @@ impl<'a> Resolver<'a> {
                 name.text
             )),
         );
+    }
+}
+
+/// True when a declaration that `binding` names is one that `wanted` takes
+/// and writes a generic parameter list.
+fn names_generic(
+    store: &BodyStore,
+    modules: &[Module],
+    binding: &Binding,
+    wanted: impl Fn(&DeclarationKind) -> bool,
+) -> bool {
+    let Binding::Declarations {
+        module,
+        declarations,
+    } = binding
+    else {
+        return false;
+    };
+    declarations.iter().any(|&index| {
+        let declaration = &modules[*module].declarations[index];
+        wanted(&declaration.kind)
+            && declaration
+                .owner
+                .is_some_and(|owner| store.owner(owner).declaration.generic_list.is_some())
+    })
+}
+
+/// GEN-14: true when a binding is a generic type: a struct with generic
+/// parameters.
+fn is_generic_type(store: &BodyStore, modules: &[Module], binding: &Binding) -> bool {
+    names_generic(store, modules, binding, |kind| {
+        *kind == DeclarationKind::Struct
+    })
+}
+
+/// GEN-14: true when `binding` is a function or an operator with generic
+/// parameters: a call may write its generic arguments (GEN-8).
+fn is_generic_callable(store: &BodyStore, modules: &[Module], binding: &Binding) -> bool {
+    names_generic(store, modules, binding, |kind| {
+        matches!(
+            kind,
+            DeclarationKind::Function(_)
+                | DeclarationKind::Mesh
+                | DeclarationKind::Dispatch
+                | DeclarationKind::NativeFunction(_)
+                | DeclarationKind::Operator
+                | DeclarationKind::Interface(_)
+        )
+    })
+}
+
+/// GEN-14: the name and the kind of the generic type or callable whose
+/// malformed application the parser read as the comparison `term`. None
+/// where `term` is a comparison indeed.
+///
+/// Only a bare name can start an application: a construction such as
+/// `Box<i64>(1) < 3` is a value. A callable's opening `<` must touch its
+/// name (LEX-27). A type name cannot be ordered even when the `<` is
+/// spaced. `binding` gives what a reference is bound to.
+///
+/// The resolver reports what this finds, and the analyser asks it
+/// again so as to report nothing more.
+pub(crate) fn malformed_application<'s, 'b>(
+    store: &'s BodyStore,
+    modules: &[Module],
+    binding: impl Fn(Use) -> Option<&'b Binding>,
+    owner: OwnerId,
+    term: TermId,
+) -> Option<(&'s TokenSite, &'static str)> {
+    let body = store.owner(owner);
+    let operator = body.origin(body.term_site(term));
+    let Term::Apply {
+        head: Head::Identity(crate::body::terms::CoreName::Binary(hir::BinaryOperator::Less)),
+        inputs,
+        ..
+    } = body.term(term)
+    else {
+        return None;
+    };
+    if operator.form != WrittenForm::Binary {
+        return None;
+    }
+    let left = inputs
+        .iter()
+        .find(|input| input.role == InputRole::Operand(Operand::Left))?;
+    if body.origin(left.value.at).form != WrittenForm::Name {
+        return None;
+    }
+    let Term::Ref(NameKey::Lexical(path)) = body.term(left.value.term) else {
+        return None;
+    };
+    let name = name_token(path)?;
+    let binding = binding(left.value)?;
+    if is_generic_type(store, modules, binding) {
+        Some((name, "type"))
+    } else if is_generic_callable(store, modules, binding)
+        && operator
+            .tokens
+            .iter()
+            .any(|(_, token)| token.is_less_than() && token.span.start == name.span.end)
+    {
+        Some((name, "callable"))
+    } else {
+        None
     }
 }
 

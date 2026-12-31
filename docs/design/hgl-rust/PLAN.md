@@ -170,6 +170,15 @@ ordinary values. A branch takes scalar connections. Reported with their place: a
 that is a struct, a collection, a window or a reference, more than one result, and an enum as the selector.
 A failure as the graph is built keeps the order of the source (ERR-17), without a second wiring of a branch.
 
+Of 4b, generated code has `map` over one or two dictionaries of scalars, with a scalar result (#4736): a callback
+named or written in place, scalar connections that all members share, settings, the key, and an inner or an outer
+join. A `map` can stand in a branch or in a member of another, over a dictionary made there. A cycle evaluates only
+the members with something new. A probe puts a generated `map` in a `capture`, which is written by hand until 4d:
+a failure in one member ends them all, and the next input starts them fresh. The pricing example uses `map` on both
+targets. Reported with their place: a `map` over a set or a list, a struct or a collection as
+a value, a result or a shared connection, `keys`, the join `.left`, more than two dictionaries, and a function with
+no result. The many-member workload is left too.
+
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts
 `step` in the scalar example from #3071. The stateful `check` node (2b)
