@@ -2701,6 +2701,161 @@ fn a_greater_than_inside_generic_arguments_is_parenthesized() {
     );
 }
 
+#[test]
+fn a_less_than_that_would_take_the_outer_closer_compares() {
+    // GEN-14c: the first `>` closes the argument list. After a constant's
+    // name the attached `<` compares, whether or not it is spaced.
+    for (attached, spaced) in [
+        ("f<n<3>()", "f<n < 3>()"),
+        ("F<n<3>(v: 1)", "F<n < 3>(v: 1)"),
+        ("f<n<3, 4>()", "f<n < 3, 4>()"),
+        ("f<4, n<3>()", "f<4, n < 3>()"),
+        ("f<n<3, n<4>()", "f<n < 3, n < 4>()"),
+        ("f<n<g(m)>()", "f<n < g(m)>()"),
+        ("f<1 + n<3>()", "f<1 + n < 3>()"),
+        ("f<on && n<3>()", "f<on && n < 3>()"),
+        ("f<l::n<3>()", "f<l::n < 3>()"),
+        ("h(f<n<3>())", "h(f<n < 3>())"),
+        ("f<n<3>{by: 2}(1)", "f<n < 3>{by: 2}(1)"),
+        // An element or an argument after the call.
+        ("[f<n<3>(), true]", "[f<n < 3>(), true]"),
+        ("[f<n<3>(), a > b]", "[f<n < 3>(), a > b]"),
+        ("h(f<n<3>(), f<m<4>())", "h(f<n < 3>(), f<m < 4>())"),
+        ("f<n<3>() == g<m<4>()", "f<n < 3>() == g<m < 4>()"),
+        // LEX-27: a `(` that stands apart belongs to no call.
+        ("f<n<3>() > (m)", "f<n < 3>() > (m)"),
+        ("[f<n<3>() > (m), true]", "[f<n < 3>() > (m), true]"),
+        ("f<4, n<3>() > (m)", "f<4, n < 3>() > (m)"),
+        // A call beside it, or inside it, is still one.
+        ("f<g<i64>(3) + n<3>()", "f<g<i64>(3) + n < 3>()"),
+        ("f<n<g<i64>(3)>()", "f<n < g<i64>(3)>()"),
+        ("f<g<4>(3), n<3>()", "f<g<4>(3), n < 3>()"),
+        ("f<n<3, g<i64>(3), 4>()", "f<n < 3, g<i64>(3), 4>()"),
+        // GEN-14 sets no length.
+        (
+            "f<n<3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16>()",
+            "f<n < 3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16>()",
+        ),
+    ] {
+        // `F < n<3>(v: 1)` is a comparison too, and the spaced form is none.
+        let tree = statements(attached).replace("Undecided", "Typed");
+        let expected = statements(spaced).replace("Undecided", "Typed");
+        assert_eq!(tree, expected, "{attached}");
+        assert!(tree.contains("Constructor["), "{tree}");
+    }
+    // Nor does it bound how many names compare, or what stands before them.
+    for count in [15, 16, 17, 40, 100] {
+        let compared = |less: &str| {
+            let entries: Vec<String> = (0..count).map(|at| format!("n{at}{less}3")).collect();
+            entries.join(", ")
+        };
+        let applied = "g<i64>(3), ".repeat(count);
+        for (before, after) in [
+            ("f<", ">()"),
+            ("[f<", ">(), true]"),
+            ("f<", ">() > (m)"),
+            ("var x: F<", ">"),
+        ] {
+            for applied in ["", applied.as_str()] {
+                let source = |less| format!("{before}{applied}{}{after}", compared(less));
+                let tree = statements(&source("<")).replace("Undecided", "Typed");
+                let expected = statements(&source(" < ")).replace("Undecided", "Typed");
+                assert!(tree == expected, "{count} {before} {after} {applied}");
+            }
+        }
+    }
+    // An application that leaves the outer `>` is still an argument.
+    for source in [
+        "f<g<i64>(3)>()",
+        "f<g<3>(4)>()",
+        "f<g<i64>(3)<4>()",
+        "f<Box<n>>()",
+    ] {
+        let tree = statements(source);
+        assert!(
+            tree.contains("[\"g\" GenericArgs") || tree.contains("NamedType[\"Box\""),
+            "{tree}"
+        );
+        assert!(
+            tree.replace("Undecided", "Typed")
+                .starts_with("ExprStmt[TypedConstructor[\"f\""),
+            "{tree}"
+        );
+    }
+}
+
+#[test]
+fn an_attached_comparison_before_an_attached_run_keeps_both_readings() {
+    // GEN-14: `a<b` stands before `c<d, e>(g)`, which reads both ways
+    // itself and takes a comma of the list.
+    for source in [
+        "f(a<b, c<d, e>(g))",
+        "f(a<b, c<d, e<h>(g))",
+        "[a<b, c<d, e<h<1>(g)]",
+        "[a<b<c, d>(e)]",
+    ] {
+        let outcome = run(Entry::Statements, source);
+        assert_eq!(outcome.findings, [], "{source}");
+        // The first run is the whole of it: `a` read as a generic name.
+        let run = outcome
+            .tree
+            .descendants()
+            .find(|node| node.kind() == SyntaxKind::UndecidedConstructor)
+            .expect("an undecided run");
+        assert!(run.text().to_string().starts_with("a<"), "{source}");
+        // Read as a value, `a` is compared, and the later run stands.
+        let fork = outcome.comparisons.fork(&run).expect("a comparison");
+        let compared = fork
+            .comparison
+            .descendants()
+            .find(|node| node.kind() == SyntaxKind::BinaryExpr)
+            .expect("a comparison of `a`");
+        assert!(compared.text().to_string().starts_with("a<b"), "{source}");
+        assert!(
+            fork.comparison.descendants().any(|node| {
+                node.kind() == SyntaxKind::UndecidedConstructor
+                    && !node.text().to_string().starts_with("a<")
+            }),
+            "{source}"
+        );
+    }
+    // The readings of a long list stay few.
+    let list: Vec<String> = (0..20_000).map(|i| format!("a{i}<b{i}")).collect();
+    let outcome = run(
+        Entry::Statements,
+        &format!("f({}, c<d<1>(g))", list.join(", ")),
+    );
+    assert_eq!(outcome.findings, []);
+    let compared = outcome
+        .tree
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::BinaryExpr)
+        .count();
+    assert!(compared >= 19_980, "{compared}");
+}
+
+#[test]
+fn many_calls_with_an_attached_comparison_read_alike() {
+    // GEN-14c: each call of a long list closes at its own `>`.
+    for call in ["f<n<3>()", "f<g<i64>(3) + n<3>()", "f<n<3, 4>()"] {
+        let list = |call: &str| format!("[{}]", vec![call; 600].join(", "));
+        let spaced = call.replace("n<3", "n < 3");
+        let attached = statements(&list(call)).replace("Undecided", "Typed");
+        let expected = statements(&list(&spaced)).replace("Undecided", "Typed");
+        assert!(attached == expected, "{call}");
+    }
+    // The bound on such readings is none on lists nested as written.
+    for depth in [15, 20, 45, 90] {
+        for argument in ["A<i64, ", "A<1, ", "A<list<i64>, i64, "] {
+            let nested = format!("{}i64{}", argument.repeat(depth), ">".repeat(depth));
+            for source in [format!("var x: {nested}"), format!("let x = {nested}(1)")] {
+                let outcome = run(Entry::Statements, &source);
+                assert_eq!(outcome.findings, [], "{source}");
+            }
+        }
+    }
+}
+
 // ---- GEN-15, GEN-16 ----
 
 #[test]

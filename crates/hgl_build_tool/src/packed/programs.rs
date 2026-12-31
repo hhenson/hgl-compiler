@@ -41,8 +41,8 @@ impl Report {
         Ok(log)
     }
 
-    /// Start all groups on the first run. A retry runs serially in plan
-    /// order, so a second failure cannot leave another group running.
+    /// Start all lanes on the first run. A retry runs serially in plan
+    /// order, so a second failure cannot leave another lane running.
     pub(crate) fn run<T: Copy>(
         &self,
         mut out: impl Write,
