@@ -233,7 +233,7 @@ fn choose(f: fn(i64) -> i64, x: i64) -> str => "temporal"
 const READERS: [&str; 3] = [
     "fn(x: i64) => x + count(scaled.keys)",
     "fn(x: i64) => apply(fn(y: i64) => y + count(scaled.keys), x)",
-    "fn(x: i64) => x + count(keys)",
+    "fn(x: i64) => x + count(asked)",
 ];
 
 /// Checks `text` once for each of [`READERS`], put in place of `READER`.
@@ -252,7 +252,7 @@ fn each_reader(text: &str, judge: impl Fn(&common::Checked, &str)) {
 fn a_let_of_a_call_whose_function_reads_a_member_is_a_connection() {
     each_reader(
         r#"adaptor desk serves limit, scaled {
-    let keys = scaled.keys
+    let asked = scaled.keys
     let n = apply(READER, 3)
     let plain = apply(fn(x: i64) => x + 1, 3)
     limit = n
@@ -278,12 +278,12 @@ fn a_let_of_a_call_whose_function_reads_a_member_is_a_connection() {
 fn a_const_parameter_rejects_a_call_whose_function_reads_a_member() {
     each_reader(
         r#"adaptor direct serves limit, scaled {
-    let keys = scaled.keys
+    let asked = scaled.keys
     limit = fixed(apply(READER, 3)) #! phase/connection.as_constant FN-3
     scaled = tenfold(scaled.keys)
 }
 adaptor bound serves limit, scaled {
-    let keys = scaled.keys
+    let asked = scaled.keys
     let n = apply(READER, 3)
     limit = fixed(n) #! phase/connection.as_constant FN-3
     scaled = tenfold(scaled.keys)
@@ -300,7 +300,7 @@ adaptor plain serves limit { limit = fixed(apply(fn(x: i64) => x + 1, 3)) }
 fn a_function_that_reads_a_member_selects_the_temporal_definition() {
     each_reader(
         r#"adaptor desk serves scaled {
-    let keys = scaled.keys
+    let asked = scaled.keys
     let chosen: str = choose(READER, 1)
     let plain: i64 = choose(fn(x: i64) => x + 1, 1)
     scaled = tenfold(scaled.keys)

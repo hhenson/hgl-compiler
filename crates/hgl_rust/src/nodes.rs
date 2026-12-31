@@ -1,4 +1,4 @@
-//! Writes a node of scalars, windows and composites from lowering's interface
+//! Writes a node of scalars, windows, collections and composites from lowering's interface
 //! and executable handlers.
 //! The Rust engine wakes the piece using its passive mask. The piece tests
 //! admission, then runs each handler in the order supplied by lowering.
@@ -20,6 +20,7 @@ use crate::windows::Window;
 
 mod format;
 mod functions;
+mod keyed;
 mod lists;
 mod parts;
 mod values;

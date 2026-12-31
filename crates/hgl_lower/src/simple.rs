@@ -137,6 +137,49 @@ pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<Leave
     Some(found)
 }
 
+/// What a cell of the trace of a set or a dictionary publishes, where that is
+/// written out.
+#[derive(Debug, Default)]
+pub struct Entries<'a> {
+    /// What the cell gives: each member of a set, or each key of a dictionary with
+    /// its value.
+    pub changed: Vec<(&'a Expr, Option<&'a Expr>)>,
+    /// What a change takes away.
+    pub removed: Vec<&'a Expr>,
+}
+
+/// The entries of `value`, a cell of the trace of the set or the dictionary `of`: a
+/// whole value or a change (TST-5, TYPE-16). `None` where it is not written out.
+pub fn entries<'a>(of: &Type, value: &'a Expr) -> Option<Entries<'a>> {
+    let changed = |value: &'a Expr| match (&value.kind, of) {
+        (ExprKind::Sequence(members), Type::Set(_)) => {
+            Some(members.iter().map(|member| (member, None)).collect())
+        }
+        (ExprKind::Pairs(entries), Type::Dict { .. }) => {
+            let entries = entries.iter().map(|(key, value)| (key, Some(value)));
+            Some(entries.collect())
+        }
+        _ => None,
+    };
+    let ExprKind::Delta { arguments } = &value.kind else {
+        return Some(Entries {
+            changed: changed(value)?,
+            removed: Vec::new(),
+        });
+    };
+    let mut entries = Entries::default();
+    for argument in arguments {
+        // TYPE-16c: what came is the first property of either delta, and what left
+        // the second.
+        match (argument.parameter?, &argument.value.kind) {
+            (0, _) => entries.changed = changed(&argument.value)?,
+            (1, ExprKind::Sequence(keys)) => entries.removed = keys.iter().collect(),
+            _ => return None,
+        }
+    }
+    Some(entries)
+}
+
 /// The fields that `arguments` give, each with its name and its type.
 fn named<'a>(
     fields: Vec<(&hgl_analyser::Member, Type)>,
@@ -238,7 +281,7 @@ pub fn literal(value: &Expr) -> Option<Simple> {
 }
 
 /// A written literal, including an integer literal fitted to f64 (EXPR-5).
-pub(crate) fn fitted_literal(value: &Expr) -> Option<Simple> {
+pub fn fitted_literal(value: &Expr) -> Option<Simple> {
     if let ExprKind::Widen(inner) = &value.kind
         && value.ty == Type::Scalar(hgl_analyser::Scalar::F64)
     {
