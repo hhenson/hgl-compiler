@@ -34,6 +34,7 @@ fn switch_by_implementation_and_plain_call() {
         "state_goes_on",
         "before_a_value",
         "loss_stops_the_child",
+        "still_counting",
     ] {
         assert_eq!(emitted.blocked(test), None);
     }
@@ -144,11 +145,35 @@ fn a_round_takes_clients_signals_and_values_of_unknown_type() {
     );
 }
 
-/// GEN-39g, TYPE-11: a layout's result comes from a node that does not pass on the
-/// samples that a window holds. That is reported at the call, and a call of the
-/// same dispatch on no round is written (#4586).
+/// GEN-39d–f: keep the failure for an arriving unknown leaf, without a
+/// switch or a child when no leaf is known.
 #[test]
-fn a_round_reports_a_window_in_its_result() {
+fn empty_plan_checks_the_selector_and_never_publishes() {
+    let source =
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/atomic/demo.dispatch_empty.hgl");
+    let emitted = emit_with(
+        &[("demo.dispatch_empty.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("quiet"), None);
+    let code = emitted.module_cpp("demo-dispatch_empty");
+    for part in [
+        "impl.unmatched",
+        "leaf_->bundle_local_name()",
+        "::hglrt::keep(wiring_, ::hgraph::wire<choice_>",
+        "::hglrt::never<",
+    ] {
+        assert!(code.contains(part), "{code}");
+    }
+    assert!(!code.contains("::hglrt::switch_<"), "{code}");
+    assert!(!code.contains("::hglrt::compile_branch<"), "{code}");
+}
+
+/// GEN-39g, TYPE-11, CTRL-13: a layout forwards the window endpoint. The
+/// program without the recursive candidate still uses an ordinary switch.
+#[test]
+fn a_round_forwards_a_window_in_its_result() {
     let source = r#"module m
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
@@ -168,11 +193,37 @@ test parts {
 "#;
     let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
     assert_eq!(emitted.blocked("simple"), None, "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("parts"), None, "{:?}", emitted.reported);
+    let code = emitted.module_cpp("m");
+    assert!(code.contains("::hglrt::round_window("), "{code}");
+    assert!(!code.contains("::hglrt::selected_child_result("), "{code}");
+}
+
+/// GEN-39g, TYPE-11: forwarding a direct window does not make a composite
+/// that copies its window's changes safe (#4586).
+#[test]
+fn a_round_still_reports_a_window_inside_a_struct() {
+    let source = r#"module m
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+struct Lent : Instrument { on: atomic<Instrument?> = null }
+struct Book { history: rolling_window<i64, 2> }
+dispatch recent(what: atomic<Instrument>, reading: i64) -> Book {
+    when { return delta<Book>(history: reading) }
+}
+impl fn recent(what: atomic<Lent>, reading: i64) -> Book =>
+    recent(not_null(what.on), reading)
+fn oldest(book: Book) -> i64 {
+    when all_valid(book.history) { return book.history[0] }
+}
+fn check_book(what: atomic<Instrument>, reading: i64) -> i64 => oldest(recent(what, reading))
+test parts {
+    assert eval check_book(what: [Lent(id: "b", on: Share(id: "a"))], reading: [3, 4]) == [_, 3]
+}
+"#;
+    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
     let reason = emitted.blocked("parts").expect("a refusal");
-    assert!(
-        reason.contains("a `rolling_window<i64, 2>` across a dispatch on a round"),
-        "{reason}"
-    );
+    assert!(reason.contains("across a dispatch on a round"), "{reason}");
 }
 
 /// GEN-39e, TYPE-3: a child with no value in hgraph can be in no connection, so no

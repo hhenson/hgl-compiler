@@ -36,7 +36,6 @@ catalogue! {
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
     DISPATCH_ROUND_TYPE = "a `{}` across a dispatch on a round", Some("GEN-39"), Some(4586);
     DISPATCH_UNUSED = "a dispatch outside a running program", Some("GEN-39"), None;
-    DISPATCH_EMPTY = "a dispatch with no reachable implementation", Some("GEN-39"), None;
     MESH_ASK = "a mesh ask", Some("MESH-1"), None;
     CONNECTION_HERE = "a connection here", Some("FN-3"), None;
     FIELD_PORT = "a field of a connection", Some("EXPR-7"), None;
