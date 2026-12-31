@@ -79,7 +79,9 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/defaults.rs", 2),
     ("values/endpoints.rs", 1),
     ("values/evals.rs", 1),
-    ("values/expressions.rs", 2),
+    // EXPR-1: each grouping passes its fit and use through one layer.
+    ("values/expression_reader.rs", 1),
+    ("values/expressions.rs", 1),
     ("values/members.rs", 1),
     ("values/operands.rs", 4),
     ("values/statements.rs", 1),

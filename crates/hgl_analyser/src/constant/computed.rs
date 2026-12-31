@@ -235,15 +235,16 @@ pub(crate) fn fails_in_part(
             match guard {
                 ConstantValue::Bool(true) => {
                     let taken = at.to(arm.body).own();
-                    let Term::Region {
-                        steps,
-                        tail: Some(tail),
-                    } = taken.term()
-                    else {
-                        return false;
+                    let given = match taken.term() {
+                        // CTRL-1: an `else if` is the arm itself, in no block.
+                        Term::Select { subject: None, .. } => taken.used,
+                        Term::Region {
+                            steps,
+                            tail: Some(tail),
+                        } if steps.is_empty() => tail_expression(at, *tail),
+                        _ => return false,
                     };
-                    return steps.is_empty()
-                        && fails_in_part((at.owner, *tail), expected, scope, waiting);
+                    return fails_in_part((at.owner, given), expected, scope, waiting);
                 }
                 ConstantValue::Bool(false) => {}
                 guard => {
@@ -947,7 +948,7 @@ fn statements(
 
 /// The expression of the `tail` of a region at `at`: a block's last one is
 /// written as a statement.
-fn tail_expression(at: At, tail: Use) -> Use {
+pub(super) fn tail_expression(at: At, tail: Use) -> Use {
     Use {
         at: at.body.term_site(tail.term),
         ..tail
