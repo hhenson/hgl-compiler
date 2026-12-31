@@ -647,7 +647,7 @@ pub(super) type PairResults<T> = HashMap<Site, Vec<(PairScope, Option<Type>, T)>
 pub(super) struct PairPhases {
     pub(super) scope: Location,
     pub(super) call: SourceUse,
-    pub(super) categories: HashMap<Site, Vec<(PairScope, ValueCategory, bool)>>,
+    pub(super) categories: PairResults<(ValueCategory, bool)>,
     pub(super) probe_types: PairResults<Type>,
     /// The value signature's inferred result when checking a callback-dependent
     /// pair. A discarded reading has no flow or bindings to replay.

@@ -664,9 +664,14 @@ test the_bid_is_used_only_when_omitted {
 operator priced<const rate: f64>(lots: f64) -> f64
 impl const fn priced<const rate: f64>(lots: f64) -> f64 => lots * rate
 
+operator scaled<const by: T, T>(x: T) -> T
+impl const fn scaled<const by: f64>(x: f64) -> f64 => x * by
+
 test a_value_after_the_name {
     assert priced<3>(5) == 15.0
     assert priced(5, rate: 3) == 15.0
+    assert scaled<3>(2.5) == 7.5
+    assert scaled(2.5, by: 3) == 7.5
 }
 
 # GEN-8, FN-1, UNIT-13: what constants compute stands where one is needed.

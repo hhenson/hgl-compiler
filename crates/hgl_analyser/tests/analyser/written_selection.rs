@@ -2,7 +2,7 @@
 //! definition it takes before a default or a first reading does (GEN-5,
 //! GEN-6g, GEN-7e, GEN-8c, FN-4).
 
-use crate::common::{Checked, body, check, locals, module, selected};
+use crate::common::{Checked, body, call_generics_in_instances, check, locals, module, selected};
 use hgl_analyser::call_inputs::{LeftOut, left_out};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, Node, Stmt, Value, walk_statement_nodes};
 use hgl_analyser::{Argument, ConstantValue, DeclarationKind, Detail, Role};
@@ -1602,4 +1602,238 @@ fn an_instance_holds_a_written_argument_to_the_operators_requirement() {
     };
     assert_eq!(stated("T == i64"), none);
     assert_eq!(stated("T in {i64, str}"), missing);
+}
+
+/// GEN-2b, GEN-2e, GEN-5h.2, GEN-8 (#2924): a constructor that writes no
+/// generic arguments, or a call that takes its type from its place, is what
+/// the written generic arguments make its parameter, at any depth, before a
+/// candidate for the type it has alone is looked for.
+#[test]
+fn a_written_generic_types_a_constructor_before_ranking() {
+    let checked = accepted(
+        "struct Box<U> { value: U }
+const fn same<T>(x: T) -> T => x
+const fn boxed<T>(x: T) -> Box<T> => Box(value: x)
+operator pick<T>(x: T) -> i64
+impl const fn pick(x: Box<i64>) -> i64 => 1
+impl const fn pick(x: Box<f64>) -> i64 => 2
+operator inside<T>(x: Box<T>) -> i64
+impl const fn inside(x: Box<i64>) -> i64 => 1
+impl const fn inside(x: Box<f64>) -> i64 => 2
+operator other<T>(x: T) -> i64
+impl const fn other(x: Box<f64>) -> i64 => 1
+impl const fn other(x: any) -> i64 => 2
+operator packed<T>(xs: ...T) -> i64
+impl const fn packed(xs: ...Box<i64>) -> i64 => 1
+impl const fn packed(xs: ...Box<f64>) -> i64 => 2
+operator held<T>(x: T?) -> i64
+impl const fn held(x: Box<i64>) -> i64 => 1
+impl const fn held(x: Box<f64>) -> i64 => 2
+operator nested<T>(x: T) -> i64
+impl const fn nested(x: Box<Box<i64>>) -> i64 => 1
+impl const fn nested(x: Box<Box<f64>>) -> i64 => 2
+operator listed<T>(x: T) -> i64
+impl const fn listed(x: Box<list<i64>>) -> i64 => 1
+impl const fn listed(x: Box<list<f64, 2>>) -> i64 => 2
+operator number<T>(x: T) -> i64
+impl const fn number(x: i64) -> i64 => 1
+impl const fn number(x: f64) -> i64 => 2
+const fn whole() -> i64 => pick<Box<f64>>(Box(value: 7))
+const fn integer() -> i64 => pick<Box<i64>>(Box(value: 7))
+const fn unwritten() -> i64 => pick(Box(value: 7))
+const fn argument() -> i64 => inside<f64>(Box(value: 7))
+const fn beside_any() -> i64 => other<Box<f64>>(Box(value: 7))
+const fn in_pack() -> i64 => packed<Box<f64>>(Box(value: 7), Box(value: 8))
+const fn nullable() -> i64 => held<Box<f64>>(Box(value: 7))
+const fn branch(c: bool) -> i64 => pick<Box<f64>>(if c { Box(value: 7) } else { Box(value: 8) })
+const fn inner() -> i64 => nested<Box<Box<f64>>>(Box(value: Box(value: 7)))
+const fn extent() -> i64 => listed<Box<list<f64>>>(Box(value: [7, 8]))
+const fn through() -> i64 => pick<Box<f64>>(boxed(7))
+const fn call() -> i64 => number<f64>(same(7))
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+operator both<T>(x: T) -> i64
+impl const fn both<A>(x: Pair<A, f64>) -> i64 => 1
+impl const fn both(x: any) -> i64 => 2
+const fn generic<U>(x: U) -> i64 => both<Pair<U, f64>>(Pair(a: x, b: 7))
+const fn generic_bool() -> i64 => generic(true)",
+    );
+    for (function, candidate) in [
+        ("whole", "pick(Box<f64>)"),
+        ("integer", "pick(Box<i64>)"),
+        ("unwritten", "pick(Box<i64>)"),
+        ("argument", "inside(Box<f64>)"),
+        ("beside_any", "other(Box<f64>)"),
+        ("in_pack", "packed(Box<f64>)"),
+        ("nullable", "held(Box<f64>)"),
+        ("branch", "pick(Box<f64>)"),
+        ("inner", "nested(Box<Box<f64>>)"),
+        ("extent", "listed(Box<list<f64, 2>>)"),
+        ("through", "pick(Box<f64>)"),
+        ("call", "number(f64)"),
+    ] {
+        assert_eq!(selected(&checked, function), [candidate], "{function}");
+    }
+    assert_eq!(
+        call_generics_in_instances(&checked, "generic", "both"),
+        [["bool"]]
+    );
+}
+
+/// EXPR-5, GEN-2b, GEN-8 (#2924): a field typed by a written `Box<i64>` is
+/// no `f64`, and one that is no value of the written type is reported there.
+#[test]
+fn a_constructor_typed_by_a_written_generic_fits_no_other_candidate() {
+    let declarations = "struct Box<U> { value: U }
+operator pick<T>(x: T) -> i64
+impl const fn pick(x: Box<f64>) -> i64 => 2
+";
+    let missing = ["operator/operator.no_candidate"];
+    for (call, expected) in [
+        ("pick<Box<f64>>(Box(value: 7))", &[][..]),
+        ("pick<Box<i64>>(Box(value: 7))", &missing[..]),
+        (
+            "pick<Box<f64>>(Box(value: \"a\"))",
+            &["type/type.mismatch"][..],
+        ),
+    ] {
+        let checked = module(&format!("{declarations}const fn call() -> i64 => {call}"));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(codes, expected, "{call}: {}", checked.report);
+    }
+}
+
+/// EXPR-5, GEN-2b, GEN-8c (#2924): a generic value whose declared type names
+/// a type the call leaves out has the type the arguments give it, after the
+/// name or by name, before a candidate that does not take it is looked for.
+#[test]
+fn a_generic_value_of_an_inferred_type_is_typed_before_ranking() {
+    let checked = accepted(
+        "operator typed<const v: T, T>(x: T) -> i64
+impl const fn typed<const v: T, T>(x: T) -> i64 requires T == f64 => 1
+impl const fn typed(x: any) -> i64 => 2
+operator fixed<const v: T, T>(x: T) -> i64
+impl const fn fixed<const v: f64>(x: f64) -> i64 => 1
+impl const fn fixed(x: any) -> i64 => 2
+operator listed<const v: list<T>, T>(x: T) -> i64
+impl const fn listed<const v: list<T>, T>(x: T) -> i64 requires T == f64 => 1
+impl const fn listed(x: any) -> i64 => 2
+operator guarded<const v: T, T>(x: T) -> i64 requires v == 1.0
+impl const fn guarded<const v: f64>(x: f64) -> i64 => 1
+const fn after() -> i64 => typed<1>(2.5)
+const fn real() -> i64 => typed<1.0>(2.5)
+const fn by_name() -> i64 => typed(2.5, v: 1)
+const fn negative() -> i64 => typed<-1>(2.5)
+const fn computed() -> i64 => typed<1 + 1>(2.5)
+const fn branch() -> i64 => typed<if true { 1 } else { 2 }>(2.5)
+const fn parameter(x: f64) -> i64 => typed<1>(x)
+fn connection(x: f64) -> i64 => typed<1>(x)
+const fn integer() -> i64 => typed<1>(2)
+const fn text() -> i64 => typed<1>(\"a\")
+const fn declared() -> i64 => fixed<1>(2.5)
+const fn list_after() -> i64 => listed<[1, 2]>(2.5)
+const fn list_by_name() -> i64 => listed(2.5, v: [1, 2])
+const fn condition() -> i64 => guarded<1>(2.5)
+const fn generic<U>(x: U) -> i64 => typed<1>(x)
+const fn generic_f64() -> i64 => generic(2.5)
+fn graph<U>(x: U) -> i64 => typed<1>(x)
+fn graph_f64(x: f64) -> i64 => graph(x)",
+    );
+    for (function, candidate) in [
+        ("after", "typed(T)"),
+        ("real", "typed(T)"),
+        ("by_name", "typed(T)"),
+        ("negative", "typed(T)"),
+        ("computed", "typed(T)"),
+        ("branch", "typed(T)"),
+        ("parameter", "typed(T)"),
+        ("connection", "lifted typed(T)"),
+        ("integer", "typed(any)"),
+        ("text", "typed(any)"),
+        ("declared", "fixed(f64)"),
+        ("list_after", "listed(T)"),
+        ("list_by_name", "listed(T)"),
+        ("condition", "guarded(f64)"),
+    ] {
+        assert_eq!(selected(&checked, function), [candidate], "{function}");
+    }
+    for function in ["generic", "graph"] {
+        assert_eq!(
+            call_generics_in_instances(&checked, function, "typed"),
+            [["1.0", "f64"]],
+            "{function}"
+        );
+    }
+}
+
+/// FN-4, GEN-2b (#2924): the type the place expects of a generic pair's
+/// result types an operand that has none of its own, so a call of ordinary
+/// values alone takes the value definition, inside another pair too.
+#[test]
+fn the_place_of_a_generic_pair_types_an_operand_of_its_own() {
+    let checked = accepted(
+        "const fn id<T>(x: T) -> T => x
+fn id<T>(x: T) -> T => x
+const fn row<T>(x: T) -> list<T> => [x]
+fn row<T>(x: T) -> list<T> => [x]
+const fn first<T>(x: T, y: T) -> T => x
+fn first<T>(x: T, y: T) -> T => x
+const fn doubled(x: i64) -> i64 => x * 2
+fn doubled(x: i64) -> i64 => x * 3
+operator made<R>() -> R
+impl const fn made() -> i64 => 4
+impl const fn made() -> f64 => 2.5
+operator live<R>() -> R
+impl fn live() -> i64 { when { return 10 } }
+impl fn live() -> f64 { when { return 1.5 } }
+fn returned_value() -> i64 => id(made())
+fn bound() -> i64 {
+    let v: i64 = id(made())
+    return v
+}
+fn in_list() -> list<i64> => row(made())
+fn beside() -> i64 => first(made(), 3)
+fn nested() -> i64 => id(id(made()))
+fn inside(t: i64) -> i64 => t + doubled(id(made()))
+fn connection() -> i64 => id(live())
+fn live_inside() -> i64 => doubled(id(live()))
+fn live_beside(t: i64) -> i64 => first(made(), t)",
+    );
+    for (function, pair, expected) in [
+        ("returned_value", "id", &[Role::Value][..]),
+        ("bound", "id", &[Role::Value]),
+        ("in_list", "row", &[Role::Value]),
+        ("beside", "first", &[Role::Value]),
+        ("nested", "id", &[Role::Value; 2]),
+        ("inside", "id", &[Role::Value]),
+        ("inside", "doubled", &[Role::Value]),
+        ("connection", "id", &[Role::Temporal]),
+        ("live_inside", "id", &[Role::Temporal]),
+        ("live_inside", "doubled", &[Role::Temporal]),
+        ("live_beside", "first", &[Role::Temporal]),
+    ] {
+        assert_eq!(roles(&checked, function, pair), expected, "{function}");
+    }
+}
+
+/// FN-4, GEN-5 (#2924): where the two definitions of a pair declare different
+/// types, an operand is read as the value definition's first, whichever of
+/// the two it is a connection for.
+#[test]
+fn a_pair_of_different_types_asks_the_value_definition_first() {
+    let checked = accepted(
+        "operator made<R>() -> R
+impl fn made() -> i64 { when { return 10 } }
+impl const fn made() -> f64 => 2.5
+const fn whole(value: i64) -> i64 => value + 1
+fn whole(value: f64) -> i64 { when { return 99 } }
+const fn real(value: f64) -> i64 => 1
+fn real(value: i64) -> i64 { when { return 99 } }
+fn integer() -> i64 => whole(made())
+fn float() -> i64 => real(made())",
+    );
+    assert_eq!(roles(&checked, "integer", "whole"), [Role::Value]);
+    assert_eq!(roles(&checked, "float", "real"), [Role::Value]);
 }

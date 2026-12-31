@@ -37,7 +37,7 @@ use super::fit::{
     no_context, open, placed, whole,
 };
 use super::held::null_is_omission;
-use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
+use super::inference::{ExplicitGenerics, generic_value_place, mentions, tuple_pack_bindings};
 use super::lifting::contextual_type_is_pending;
 use super::operands::argument_place;
 use super::operands::{ungrouped, written_null};
@@ -1074,6 +1074,7 @@ impl<'a> Typer<'a> {
             self.note_written_pack(public, pack, &mut given);
         }
         self.type_written_collections(public, &request.explicit, &mut given);
+        self.type_dependent_generic_values(public, &request.found, &mut given);
         let sequence = request.explicit.first().and_then(Option::as_ref);
         self.read_sliced_row(request.signature.0, public, sequence, &mut given);
         self.note_symbolic_places(public, &request.found, &mut given);
@@ -1113,6 +1114,8 @@ impl<'a> Typer<'a> {
             let fixed = !places.is_empty() && mentions(&parameter.ty, &places);
             if fixed {
                 self.type_written_literal(parameter, &public_bindings, argument);
+                let pattern = substitute_within(&parameter.ty, &public_bindings);
+                self.type_written_constructor(public, pattern, argument);
             }
             if !argument.by_place {
                 continue;
@@ -2889,6 +2892,126 @@ impl<'a> Typer<'a> {
                 argument.explicit = Some(value.ty.clone());
                 argument.value = value;
                 argument.by_place = false;
+            }
+        }
+    }
+
+    /// GEN-2b, GEN-2e, GEN-8: a constructor that writes no generic
+    /// arguments, or a call whose result takes its type from its place, is
+    /// the type `pattern` that the written generic arguments make its
+    /// parameter: the `Box(value: 7)` of `pick<Box<f64>>(Box(value: 7))` is a
+    /// `Box<f64>`. Its literals are typed before the candidates are ranked
+    /// (GEN-5h). One that is no value of `pattern` is left as it is, for
+    /// `written_operator_inputs_fit` to report.
+    fn type_written_constructor(
+        &mut self,
+        public: &Signature,
+        pattern: Type,
+        argument: &mut Given,
+    ) {
+        let read_later = argument.by_function || argument.dependent_callback.is_some();
+        if argument.alone.is_none()
+            || argument.explicit.is_some()
+            || argument.by_place
+            || read_later
+        {
+            return;
+        }
+        // GEN-5k: a nullable parameter makes no value nullable.
+        let pattern = match self.env.program.normalize_keys(pattern) {
+            Type::Nullable(payload) if !may_be_null(&argument.value) => *payload,
+            pattern => pattern,
+        };
+        // GEN-5g: an `any` slot is the candidate's to fill. TYPE-25.7: only
+        // the instance knows the parts of a key that `Ts[k]` brings.
+        if !whole(&pattern)
+            || open(&pattern)
+            || has_any_slot(&pattern)
+            || pattern.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+            || (public.generics.iter()).any(|generic| mentions(&pattern, &[generic.at]))
+        {
+            return;
+        }
+        // TYPE-10: a candidate can still give a list in it its extent, for
+        // which the argument is read again.
+        let sized = pattern.any_part(&|part| matches!(part, Type::List { .. }), &|_| false);
+        let fits = agree(&pattern, &argument.value.ty);
+        // GEN-7: a type of the enclosing declaration's parameters that the
+        // argument has already is the instance's to settle.
+        if fits && names_parameter(&pattern) {
+            return;
+        }
+        if !fits || sized {
+            if !self.may_reread() {
+                return;
+            }
+            if !fits {
+                let mark = self.mark();
+                let value = self.read_source(argument.source(), Some(&pattern));
+                if !self.take_back(mark, false) || !agree(&pattern, &value.ty) {
+                    return;
+                }
+                argument.value = value;
+            }
+            argument.retried = true;
+        }
+        argument.explicit = Some(argument.value.ty.clone());
+        argument.alone = None;
+    }
+
+    /// GEN-2b, GEN-8c, EXPR-5: a public generic value whose declared type
+    /// names a type parameter the call does not write has the type that the
+    /// place, in `known`, or else the arguments give it: with
+    /// `operator typed<const v: T, T>(x: T)`, the `1` of `typed<1>(2.5)` is
+    /// an `f64`. It is typed before the candidates are ranked, as one of a
+    /// fixed type is. One that is no value of that type keeps its own, and a
+    /// candidate that takes it there is not admitted (GEN-5).
+    fn type_dependent_generic_values(
+        &mut self,
+        public: &Signature,
+        known: &[Option<Argument>],
+        given: &mut [Given],
+    ) {
+        let dependent = |argument: &Given| {
+            let index = argument.key.generic_parameter(public)?;
+            match &public.generics[index].kind {
+                GenericKind::Value(declared) if names_parameter(declared) => {
+                    Some((index, declared))
+                }
+                _ => None,
+            }
+        };
+        if !given.iter().any(|argument| dependent(argument).is_some()) {
+            return;
+        }
+        let mut found = known.to_vec();
+        self.infer_operator_inputs(public, &mut found, &public_inputs(public, given));
+        let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+        for argument in given {
+            let Some((index, declared)) = dependent(argument) else {
+                continue;
+            };
+            let ty = generic_value_place(declared, &own, &found);
+            if !whole(&ty) || open(&ty) || names_parameter(&ty) || argument.value.ty == ty {
+                continue;
+            }
+            if !self.may_reread() {
+                return;
+            }
+            let mark = self.mark();
+            let reported = self.results.diagnostics.len();
+            let value = self.read_source(argument.source(), Some(&ty));
+            let place = format!("the parameter `{}`", public.generics[index].name);
+            let value = self.fit_input(value, &ty, &place);
+            if self.results.diagnostics.len() == reported {
+                // This reading is kept: no candidate's place gives another.
+                argument.explicit = Some(value.ty.clone());
+                argument.value = value;
+                argument.by_place = false;
+                argument.retried = false;
+                argument.alone = None;
+            } else {
+                self.take_back(mark, false);
             }
         }
     }
