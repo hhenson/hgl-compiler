@@ -1590,6 +1590,15 @@ fn a_public_requires_is_tested_on_the_pack_the_first_callback_settles() {
         )
     };
     accepts(&program("sample(first, g)"));
+    // GEN-17a: the first callback keeps the caller's key evidence
+    // when the equality settles all the types without a tuple argument.
+    let named =
+        program("sample(g, first)").replace("=> sample", r#"&& "a" in arg_keys(Us) => sample"#);
+    accepts(&named);
+    rejects(
+        &named.replace("sample(g, first)", "sample(second, g)"),
+        "operator/operator.no_candidate",
+    );
     // GEN-17a: the equality states types but gives the first callback no names.
     rejects(
         &program("sample(g, first)"),
@@ -2984,9 +2993,17 @@ fn a_rebuilt_tuple_proves_the_forwarded_tail_in_either_order() {
             format!("module m\noperator {signature}\nimpl const fn {signature} => true\n");
         // GEN-7a.1: stating the entries preserves the projection proof.
         let stated = relay.replace("=> sample", "requires tuple<...Us> == tuple<i64> => sample");
+        let prefixed = stated
+            .replace("fn(...{Us})", "fn(str, ...{Us})")
+            .replace("(xs[0],)", r#"("tag", xs[0])"#);
         for declaration in [&function, &operator] {
             accepts(&format!("{declaration}{relay}"));
             accepts(&format!("{declaration}{stated}"));
+            accepts(&format!("{declaration}{prefixed}"));
+            accepts(&format!(
+                "{declaration}{}",
+                prefixed.replace(" requires tuple<...Us> == tuple<i64>", "")
+            ));
             accepts(&format!("{declaration}{pair}"));
         }
         expect(
@@ -3013,6 +3030,49 @@ const fn relay<...Us{1}, ...Vs{1}, ...Ws{1}>(xs: tuple<...Us>, g: const fn(...{V
     );
     expect(
         &source.replace("...{Ws}", "...{Us}"),
+        &[("type/type.mismatch", "g")],
+    );
+}
+
+#[test]
+fn a_callback_alone_keeps_the_keys_of_its_stated_types() {
+    // GEN-17a: the tuple equality states types, the first callback names them.
+    let source = r#"module m
+const fn first(a: i64, b: i64) -> bool => true
+const fn sample<...Ps>(f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> bool
+    requires "a" in arg_keys(Ps) => true
+const fn probe<...Us>(g: const fn(...{Us}) -> bool) -> bool
+    requires tuple<...Us> == tuple<i64, i64> && "a" in arg_keys(Us) => sample(g, first)
+test named { assert probe(first) }
+"#;
+    accepts(source);
+    rejects(
+        &source.replace(r#" && "a" in arg_keys(Us)"#, ""),
+        "constraint/requires.unmet",
+    );
+}
+
+#[test]
+fn a_tuple_equality_can_name_the_callers_type_parameter() {
+    // GEN-7a.1, GEN-3c (#2943): T stays symbolic on either side.
+    let signature = "sample<...Ps>(xs: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> bool";
+    let relay = "const fn relay<T, ...Us{1}>(xs: tuple<T>, g: const fn(...{Us}) -> bool) -> bool
+    requires tuple<...Us> == tuple<T> => sample(xs, g)\n";
+    for declaration in [
+        format!("module m\nconst fn {signature} => true\n"),
+        format!("module m\noperator {signature}\nimpl const fn {signature} => true\n"),
+    ] {
+        accepts(&format!("{declaration}{relay}"));
+        accepts(&format!(
+            "{declaration}{}",
+            relay.replace("tuple<...Us> == tuple<T>", "tuple<T> == tuple<...Us>")
+        ));
+    }
+    let wrong = relay
+        .replace("relay<T,", "relay<T, U,")
+        .replace("xs: tuple<T>", "xs: tuple<U>");
+    expect(
+        &format!("module m\nconst fn {signature} => true\n{wrong}"),
         &[("type/type.mismatch", "g")],
     );
 }

@@ -115,6 +115,8 @@ struct Callback<'a> {
     at: Location,
     /// GEN-17a: the naming reflection before a tuple equality adds types.
     original: &'a TypePackArgument,
+    /// GEN-17a: only the first naming callback can pass its keys on.
+    key_source: Option<Location>,
     /// What it reflected, when it read as a function.
     reflected: Option<Cow<'a, TypePackArgument>>,
     /// The lengths the pack can have for it, its forwarded pack included.
@@ -145,6 +147,7 @@ impl Callback<'_> {
         self.exact().map(|reflected| {
             let mut bound = reflected.clone();
             if self.known_tail {
+                bound.key_source = self.key_source.filter(|_| !bound.types.is_empty());
                 bound.forwarded_from = None;
                 bound.tuple_sources.clear();
             }
@@ -164,34 +167,38 @@ fn projects(ty: &Type, source: Location, index: usize) -> bool {
     } if *pack == source && usize::try_from(*position) == Ok(index))
 }
 
-/// GEN-7a.1, GEN-17a, EXPR-7: a tuple rebuilt from every input in
-/// order carries the original pack's stated types and callback keys.
+/// GEN-7a.1, GEN-17a, EXPR-7: a rebuilt tail carries the pack's stated
+/// types even after fixed inputs. Only a whole pack forwards its keys.
 /// Use the caller's width before applying any receiver bounds.
 fn restore_projected_pack(
     capture: &mut TypePackArgument,
     source: Option<Location>,
+    prefix: usize,
     range: (u64, Option<u64>),
 ) {
     let Some(source) = source else { return };
-    let Some(Type::PackMember { name, .. }) = capture.types.first() else {
+    let Some(Type::PackMember { name, .. }) = capture.types.get(prefix) else {
         return;
     };
     let count = capture.types.len() as u64;
     if range != (count, Some(count))
-        || !capture
-            .types
+        || !capture.types[prefix..]
             .iter()
             .enumerate()
             .all(|(i, ty)| projects(ty, source, i))
     {
         return;
     }
-    capture.types = vec![Type::Parameter {
+    capture.types[prefix] = Type::Parameter {
         at: source,
         name: name.clone(),
-    }];
-    capture.keys = vec![PackKey::Position(0)];
-    capture.mark_sources(|_| Some(source));
+    };
+    capture.types.truncate(prefix + 1);
+    capture.keys.truncate(prefix + 1);
+    capture.mark_sources(|ty| match ty {
+        Type::Parameter { at, .. } if *at == source => Some(source),
+        _ => None,
+    });
 }
 
 /// GEN-10d: a disagreement at a fixed position differs from exhausting
@@ -607,16 +614,21 @@ impl Typer<'_> {
         };
         if tuple.is_some() {
             for callback in callbacks {
-                if callback.original.types.is_empty() {
-                    restore_projected_pack(
-                        &mut pack,
-                        callback.original.forwarded_from,
-                        callback.range,
-                    );
-                }
+                restore_projected_pack(
+                    &mut pack,
+                    callback.original.forwarded_from,
+                    callback.original.types.len(),
+                    callback.range,
+                );
             }
         }
-        pack.keys_forwarded = self.forwards_keys(shared, &pack, callbacks);
+        pack.key_source = match pack.types.as_slice() {
+            [Type::Parameter { at, .. }] => callbacks
+                .first()
+                .and_then(|callback| callback.key_source)
+                .filter(|source| source == at),
+            _ => None,
+        };
         let lead = callbacks.iter().find(|callback| callback.exact().is_some());
         let tuple_first = match (tuple, lead) {
             (Some(tuple), Some(lead)) => tuple < lead.slot,
@@ -669,30 +681,6 @@ impl Typer<'_> {
             ),
             None => (pack, false, range),
         }
-    }
-
-    /// GEN-17a: whether `pack`, which a tuple gives, is one pack of the
-    /// body's own, whole, and its entries are named by the function that
-    /// names that one's. Of several functions that read a pack the first
-    /// gives it its names, here and at a call of the body's declaration.
-    fn forwards_keys(
-        &self,
-        shared: &SharedPack<'_>,
-        pack: &TypePackArgument,
-        callbacks: &[Callback<'_>],
-    ) -> bool {
-        let [Type::Parameter { at: source, .. }] = pack.types.as_slice() else {
-            return false;
-        };
-        let Some(callback) = callbacks.first() else {
-            return false;
-        };
-        let given = (shared.assigned.iter().zip(shared.values))
-            .find(|(entry, _)| entry.slot == Some(callback.slot))
-            .and_then(|(_, value)| value.as_ref());
-        let receiver = shared.generics[pack.parameter].at;
-        names_pack(shared.patterns.iter().copied(), receiver) == Some(callback.slot)
-            && self.callback_forwards_keys(*source, callback.original, given)
     }
 
     /// GEN-17a. Passing the caller's naming callback with the same
@@ -1033,10 +1021,15 @@ impl Typer<'_> {
             &[],
             &mut found,
         );
-        match found[index].take()? {
-            Argument::Type(Type::Tuple(types)) => Some(types),
-            _ => None,
+        if let Some(Argument::Type(Type::Tuple(types))) = found[index].take() {
+            return Some(types);
         }
+        // In tuple<...Us> == tuple<T>, T is symbolic, not a second
+        // inference variable to solve at this call (GEN-7a.1).
+        self.stated_tuple_packs(&[source])
+            .into_iter()
+            .next()
+            .map(|pack| pack.types)
     }
 
     /// GEN-7a.1, GEN-10: expand only entries established in the declaration.
@@ -1132,19 +1125,25 @@ impl Typer<'_> {
         written.mark_sources(|ty| Some(enclosing[expanded_pack(ty, enclosing)?].at));
         if let Some(packs) = self.env.inputs.type_packs {
             packs.place_forwarded(&mut written);
-        } else if !written.tuple_sources.is_empty()
-            && let Some(condition) = self.env.declaration.written_condition(self.env.program)
-        {
-            // GEN-29a.4: only a positive tuple equality fixes the entries
-            // written out for an expansion. Keep the call's explicit pack
-            // even when the equality supplies no types.
+        } else if !written.tuple_sources.is_empty() {
+            let packs = self.stated_tuple_packs(&written.tuple_sources);
+            PackTypes::new(enclosing, &packs).place_forwarded(&mut written);
+        }
+        written
+    }
+
+    /// GEN-29a.4, GEN-7a.1: a positive tuple equality states entries
+    /// directly, including ordinary parameters of the enclosing body.
+    fn stated_tuple_packs(&self, sources: &[Location]) -> Vec<TypePackArgument> {
+        let enclosing = &self.env.signature.generics;
+        let mut packs = Vec::new();
+        if let Some(condition) = self.env.declaration.written_condition(self.env.program) {
             let mut equalities = Vec::new();
             super::requirements::conjoined_terms(
                 &condition,
                 &|term| term.predicate() == Some(crate::body::terms::Predicate::Equal),
                 &mut equalities,
             );
-            let mut packs = Vec::new();
             for equality in equalities {
                 let Some((a, b)) = equality.predicate_pair() else {
                     continue;
@@ -1156,7 +1155,7 @@ impl Typer<'_> {
                     let [Type::Parameter { at, .. }] = left.as_slice() else {
                         continue;
                     };
-                    if !written.tuple_sources.contains(at) {
+                    if !sources.contains(at) {
                         continue;
                     }
                     let Some(Type::Tuple(types)) = self.env.written_of(rhs.owner, rhs.used) else {
@@ -1173,9 +1172,8 @@ impl Typer<'_> {
                     }
                 }
             }
-            PackTypes::new(enclosing, &packs).place_forwarded(&mut written);
         }
-        written
+        packs
     }
 
     /// GEN-32. A symbolic splice stands for a sequence of argument places.
@@ -1507,6 +1505,11 @@ impl Typer<'_> {
                     .assigned
                     .iter()
                     .position(|entry| entry.slot == Some(slot))?;
+                // ERR-9: read_dependent_call omits failed reflections.
+                // Pair the remaining packs with their own callbacks.
+                if matches!(shared.values[position].as_ref()?.ty, Type::Unknown) {
+                    return None;
+                }
                 Some((slot, position))
             })
             .collect();
@@ -1536,6 +1539,14 @@ impl Typer<'_> {
                 let own = admits.unwrap_or((0, None));
                 // Borrow the reflection unless a stated equality supplies entries.
                 let original = reflected;
+                let key_source = original.forwarded_from.filter(|source| {
+                    names_pack(shared.patterns.iter().copied(), at) == Some(slot)
+                        && self.callback_forwards_keys(
+                            *source,
+                            original,
+                            shared.values[position].as_ref(),
+                        )
+                });
                 let mut reflected = Cow::Borrowed(original);
                 let range = self.complete_reflection(&mut reflected, own);
                 let fixed = reflected.types.len() as u64;
@@ -1545,6 +1556,7 @@ impl Typer<'_> {
                     slot,
                     at: shared.assigned[position].value.at(),
                     original,
+                    key_source,
                     reflected: read.then_some(reflected),
                     range,
                     known_tail: read && known_tail,
@@ -1649,10 +1661,12 @@ impl Typer<'_> {
                 .map_or((0, None), |tail| tail.bounds);
             // GEN-17a: stated types do not add fixed inputs to the
             // callback that supplies the names.
-            let forwards_keys = pack.forwarded_from.is_some_and(|source| {
-                self.callback_forwards_keys(source, &pack, Some(&given[callback].value))
+            let names =
+                names_pack(signature.parameters.iter().map(|p| &p.ty), generic.at) == Some(slot);
+            let key_source = pack.forwarded_from.filter(|source| {
+                names && self.callback_forwards_keys(*source, &pack, Some(&given[callback].value))
             });
-            let whole_source = pack.forwarded_from.filter(|_| pack.types.is_empty());
+            let prefix = pack.types.len();
             let mut pack = Cow::Owned(pack);
             let range = self.complete_reflection(&mut pack, own);
             let pack = pack.into_owned();
@@ -1724,7 +1738,7 @@ impl Typer<'_> {
                     .find(|current| current.parameter == index && current.reflected.is_none())
                 && let Some((tuple, argument)) = operator_tuple(signature, slots, index)
             {
-                restore_projected_pack(capture, whole_source, range);
+                restore_projected_pack(capture, pack.forwarded_from, prefix, range);
                 // EXPR-5, GEN-2: a literal after the callback takes its
                 // leading places from it. Leave its width intact and let
                 // candidate fitting check the literal in those places.
@@ -1732,10 +1746,9 @@ impl Typer<'_> {
                     self.fit_leading(capture, &[&pack]);
                 }
                 if let [Type::Parameter { at: source, .. }] = capture.types.as_slice()
-                    && names_pack(signature.parameters.iter().map(|p| &p.ty), generic.at)
-                        == Some(slot)
+                    && names
                 {
-                    capture.keys_forwarded = forwards_keys && pack.forwarded_from == Some(*source);
+                    capture.key_source = key_source.filter(|at| at == source);
                 }
                 let tuple_shape = self.tuple_shape(capture);
                 let meets = shape.meets(&tuple_shape, crate::declared::agree);
@@ -1772,11 +1785,12 @@ impl Typer<'_> {
             // GEN-17a: keep the symbolic tuple that carries the caller's keys.
             let named_tuple = type_packs.iter().any(|capture| {
                 capture.parameter == index
-                    && capture.keys_forwarded
+                    && capture.key_source.is_some()
                     && capture.forwarded_from.is_some()
             });
             if !bound && !shape.open && !named_tuple {
-                // An empty forwarded tail leaves just the fixed inputs.
+                // GEN-17a: the types are settled independently of the keys.
+                pack.key_source = key_source.filter(|_| !pack.types.is_empty());
                 pack.forwarded_from = None;
                 type_packs.retain(|current| current.parameter != index);
                 type_packs.push(pack);

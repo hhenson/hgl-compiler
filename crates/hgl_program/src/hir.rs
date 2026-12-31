@@ -2282,10 +2282,10 @@ pub struct TypePackArgument {
     /// A complete key list supplied by the call while tuple types still
     /// contain a splice marker (GEN-32).
     pub keys_from_arguments: bool,
-    /// The types are one pack of the enclosing declaration's, whole, and the
-    /// call passes on its named values or the function that names its entries: this pack has the
-    /// same keys as that one (GEN-17a).
-    pub keys_forwarded: bool,
+    /// GEN-17a: the caller pack that supplies all keys. Its types may
+    /// already be known from a tuple equality even while the keys depend
+    /// on the naming callback. In that case there is no remaining splice.
+    pub key_source: Option<Location>,
 }
 
 /// The prefix of a function's inputs covered by the fixed part of a template.
@@ -2315,7 +2315,7 @@ impl TypePackArgument {
             reflected: None,
             keys,
             keys_from_arguments: false,
-            keys_forwarded: false,
+            key_source: None,
         }
     }
 
@@ -2332,7 +2332,7 @@ impl TypePackArgument {
             reflected: None,
             keys,
             keys_from_arguments: false,
-            keys_forwarded: false,
+            key_source: None,
         }
     }
 
@@ -2603,6 +2603,8 @@ impl Publication {
 pub struct TextCall {
     /// The compile-time pattern of `format`.
     pub pattern: String,
+    /// FMT-9: the call needs a cycle because no explicit clock supplies its engine time.
+    pub needs_cycle: bool,
     /// Selected FMT-5 conversions, indexed by arguments for `format`.
     pub conversions: Box<[Option<Expr>]>,
 }

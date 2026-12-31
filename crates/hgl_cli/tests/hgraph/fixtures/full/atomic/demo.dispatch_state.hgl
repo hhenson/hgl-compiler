@@ -1,4 +1,4 @@
-# eval-run: compiler, 3 tests: GEN-39e compares switch by implementation with plain wiring.
+# eval-run: compiler, 4 tests: GEN-39e compares switch by implementation with plain wiring.
 module demo.dispatch_state
 
 abstract struct Instrument { id: str }
@@ -60,4 +60,17 @@ fn after_loss(open: bool, spot: f64) -> i64 => any_kind(available(open), spot)
 
 test loss_stops_the_child {
     assert eval after_loss(open: [true, false, true], spot: [1.0, 2.0, 3.0]) == [1, _, 1]
+}
+
+# GEN-39e.5. A concrete call keeps its state through selector loss.
+fn available_share(open: bool) -> atomic<Share> {
+    inject out
+    when {
+        if open { return Share(id: "a") }
+        else { invalidate(out) }
+    }
+}
+fn plain_loss(open: bool, spot: f64) -> i64 => a_share(available_share(open), spot)
+test still_counting {
+    assert eval plain_loss(open: [true, false, true], spot: [1.0, 2.0, 3.0]) == [1, 2, 3]
 }

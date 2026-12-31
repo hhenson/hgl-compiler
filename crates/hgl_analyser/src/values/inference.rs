@@ -501,6 +501,7 @@ impl<'a> Typer<'a> {
                 let report = why.report(value.at(), &format!("`{}`", name.text));
                 self.results.diagnostics.emit(report);
             }
+            self.warn_constant_brackets(value.view(), expected);
             found[index] = Some(Argument::Constant(Constant {
                 text: constant_text(&value),
                 value: read.unwrap_or(ConstantValue::Unknown),
@@ -1129,6 +1130,9 @@ impl<'a> Typer<'a> {
                 };
                 match fitted {
                     Some(Ok(value)) => {
+                        // EXPR-9: the brackets of a `const x: T` are a set
+                        // where the call makes `T` one.
+                        self.warn_constant_brackets(default.view(), Some(&expected));
                         // The default as a value of the type the call
                         // resolves (EXPR-5): the `f64` 2 where `T` is one.
                         let constant = Constant {
@@ -2893,9 +2897,9 @@ impl<'a> Typer<'a> {
                 if input.pack == Some(Pack::Named)
                     && !callback_names
                     && (given.computed || self.env.inputs.pack_inputs.is_none())
+                    && self.forwards_named_spread(list, places, &given.assigned, slot, &pack)
                 {
-                    pack.keys_forwarded |=
-                        self.forwards_named_spread(list, places, &given.assigned, slot, &pack);
+                    pack.key_source = pack.forwarded_from;
                 }
             }
         }

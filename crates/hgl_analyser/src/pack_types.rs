@@ -66,6 +66,16 @@ impl<'p> PackTypes<'p> {
 
     /// Put the enclosing compile-time inputs into a passed-on pack (GEN-17).
     pub(crate) fn place_forwarded(&self, pack: &mut TypePackArgument) {
+        // GEN-17a: an equality can settle the types before the caller
+        // supplies the keys. Do not append those types a second time.
+        if let Some(source) = pack.key_source
+            && let Some((_, given)) = self.packs.iter().find(|(at, _)| *at == source)
+            && (given.forwarded_from.is_none() || !given.tuple_sources.is_empty())
+        {
+            pack.keys.clone_from(&given.keys);
+            pack.key_source = given.key_source;
+            pack.keys_from_arguments = given.keys_from_arguments;
+        }
         if !pack.tuple_sources.is_empty() {
             let sources = std::mem::take(&mut pack.tuple_sources);
             let mut unresolved = Vec::new();
@@ -89,13 +99,6 @@ impl<'p> PackTypes<'p> {
                 if let Some(given) = supplied
                     && (given.forwarded_from.is_none() || !given.tuple_sources.is_empty())
                 {
-                    // GEN-17a: the whole source supplies the keys, even
-                    // when it replaces a single marker with a single type.
-                    if pack.keys_forwarded {
-                        pack.keys.clone_from(&given.keys);
-                        pack.keys_forwarded = given.keys_forwarded;
-                        pack.keys_from_arguments = given.keys_from_arguments;
-                    }
                     match (&pattern, source) {
                         (Some(pattern), Some(source)) => types.extend(
                             given

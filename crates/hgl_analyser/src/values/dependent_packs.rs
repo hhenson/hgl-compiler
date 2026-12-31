@@ -603,7 +603,11 @@ impl<'a> Typer<'a> {
                     defer &= admits(bounds, count);
                     owned.extend(counted..reported);
                 }
-                packs.push(reflected);
+                // ERR-9: a failed callback supplies no keys. An empty
+                // pack would make a sibling Ps[key] report pack.name.
+                if read {
+                    packs.push(reflected);
+                }
             }
             if defer {
                 deferred.push(position);
@@ -1506,6 +1510,26 @@ mod tests {
 
     fn entry(name: &str, ty: Scalar) -> (PackKey, Type) {
         (PackKey::Name(name.to_string()), Type::Scalar(ty))
+    }
+
+    #[test]
+    fn a_stated_sequence_gets_only_the_keys_from_its_instance() {
+        // GEN-17a: a tuple equality has already supplied the types.
+        let program = analyse_callback(
+            "module m\nconst fn relay<...Us>(g: const fn(...{Us}) -> bool) -> bool => true\n",
+        );
+        let module = program.module("m").unwrap();
+        let Detail::Callable(signature) = &module.details[module.scope["relay"][0]] else {
+            panic!("relay is not callable");
+        };
+        let supplied = TypePackArgument::keyed(0, vec![entry("a", Scalar::I64)]);
+        let mut bound = TypePackArgument::positional(0, supplied.types.clone());
+        bound.key_source = Some(signature.generics[0].at);
+        let key = ConstantValue::Int(0);
+        assert!(crate::constant::known_pack_membership(&bound, &key).is_none());
+        PackTypes::new(&signature.generics, std::slice::from_ref(&supplied))
+            .place_forwarded(&mut bound);
+        assert_eq!(bound, supplied);
     }
 
     #[test]

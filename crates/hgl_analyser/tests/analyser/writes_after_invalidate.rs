@@ -477,11 +477,11 @@ fn removing_a_valid_fixed_list_can_clear_its_child_slots() {
     let result = format!("list<{fixed}>");
     let body = format!(
         "invalidate(out)\n\
-         out = delta<{result}>(updated: [0: delta<{fixed}>(updated: \
-         [0: delta<list<i64>>(size_modified: 2, updated: [0: 3])])])\n\
-         out = delta<{result}>(removed: [0])\n\
-         out = delta<{result}>(updated: [0: delta<{fixed}>(updated: \
-         [0: delta<list<i64>>(size_modified: -1, updated: [0: 7])])])"
+         out = delta<{result}>(updated: {{0: delta<{fixed}>(updated: \
+         {{0: delta<list<i64>>(size_modified: 2, updated: {{0: 3}})}})}})\n\
+         out = delta<{result}>(removed: {{0,}})\n\
+         out = delta<{result}>(updated: {{0: delta<{fixed}>(updated: \
+         {{0: delta<list<i64>>(size_modified: -1, updated: {{0: 7}})}})}})"
     );
     assert_eq!(in_handler("x: i64", &result, &body), [6]);
 }

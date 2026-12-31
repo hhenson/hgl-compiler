@@ -157,7 +157,7 @@ impl NameKey {
     pub(super) fn of(program: &Program, at: Location, pack: &TypePackArgument) -> Self {
         Self {
             pack: at,
-            source: pack.forwarded_from.filter(|_| pack.keys_forwarded),
+            source: pack.key_source,
             text: only_names(program, at),
         }
     }
@@ -175,7 +175,7 @@ impl NameKey {
         (at, pack): (Location, &TypePackArgument),
         names: bool,
     ) -> Option<bool> {
-        let same = pack.forwarded_from.filter(|_| pack.keys_forwarded);
+        let same = pack.key_source;
         if at == self.pack
             || (self.source.zip(same)).is_some_and(|(own, other)| keys_within(program, own, other))
         {
@@ -261,11 +261,13 @@ fn reads_key(program: &Program, operand: &SourceUse, keys: &[Location]) -> bool 
     })
 }
 
-/// Whether no entry of `pack` stands for a pack of the caller's.
+/// GEN-17a: whether the keys are settled, even if all types are known.
 pub(super) fn exact(pack: &TypePackArgument) -> bool {
-    pack.types
-        .iter()
-        .all(|ty| pack.element_source(ty).0.is_none())
+    pack.key_source.is_none()
+        && pack
+            .types
+            .iter()
+            .all(|ty| pack.element_source(ty).0.is_none())
 }
 
 /// GEN-17c: whether `pack` has `key`. An entry that is the marker of a pack
@@ -321,7 +323,7 @@ fn has_key(
         };
     }
     // The caller's pack whole, given on with its names: `need(rest, f)`.
-    let source = pack.forwarded_from.filter(|_| pack.keys_forwarded)?;
+    let source = pack.key_source?;
     let source = caller(source);
     let stated = source.keys.iter().find(|(stated, _)| *stated == key);
     // Where the keys stated are as many as its entries, it has no other.
