@@ -155,6 +155,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `point += ({x: 1.0})` | A keyed right operand takes its struct type from the operator candidate | none | [EXPR-10][expr], [EXPR-18][expr] |
 | `items[0] += if late { return items } else { piece }` | An element of a list of them, built in place. The `return` leaves the function first, and the element as it was | none | [EXPR-18][expr], [CTRL-10][ctrl] |
 | `contiguous(data + data)` | The same `bytes` in one block of memory | none | [OPS-16][ops] |
+| `const fn diff(n: i64) -> f64 => n - 9007199254740992.0` | `diff(9007199254740993)` gives `1.0`. Mixed `i64` and `f64` addition, subtraction, multiplication and division round the result once to `f64`, ties to even | division defaults to `.ieee` | [NUM-1][num], [NUM-2][num], [NUM-3][num] |
 | `abs(-3)` | 3 | `abs_` | [NUM-13][num] |
 | `sqrt(9.0)` | 3.0 | none | [NUM-14][num] |
 | `let boxed: any = 3` | An owned value with its exact type, including window bounds in a list of deltas. HGraph refuses boxes containing a struct with program-defined equality. | `object` | [TYPE-8][types] |
