@@ -50,6 +50,18 @@ type StoreUses<N> = HashMap<(N, usize), Vec<((N, usize), Demand)>>;
 /// instance made the call, and the instance's declaration.
 type FollowedSlot = (InstanceSlot, Option<usize>, Declaration);
 
+/// What a `map` hands on to its named callback at compile time (MAP-2).
+pub(crate) struct MappedInputs<'e> {
+    /// Where the callback is named.
+    pub at: Location,
+    /// The callback.
+    pub callee: &'e Callee,
+    /// The constants the call gives it, in its own parameter slots.
+    pub arguments: Vec<Argument>,
+    /// The const inputs those make.
+    pub constants: ReadInputs,
+}
+
 /// Read a string for a source check without requiring the target to know it.
 pub(crate) fn known_store_key(program: &Program, expression: &Expr) -> Option<String> {
     known_store_key_in(program, None, expression)
@@ -155,9 +167,24 @@ impl Program {
         }
     }
 
-    /// [`Self::made_const_inputs`] of `expression`, and those of the callback
-    /// a `map` hands constants on to (FN-1, MAP-2), each with its place. The
+    /// The instance of its callback that a `map` hands constants on to, where
+    /// `expression` is one and a check reads some of them (FN-1, MAP-2). The
     /// reference itself, visited apart, makes the instance given none.
+    pub(crate) fn mapped_const_inputs<'e>(&self, expression: &'e Expr) -> Option<MappedInputs<'e>> {
+        let (callback, callee, arguments) = mapped_constants(self, expression)?;
+        let constants = self.known_const_inputs(callee, &arguments);
+        (!constants.values.is_empty() || constants.limit.is_some() || constants.outgrown).then_some(
+            MappedInputs {
+                at: callback.at,
+                callee,
+                arguments,
+                constants,
+            },
+        )
+    }
+
+    /// [`Self::made_const_inputs`] of `expression`, then its
+    /// [`Self::mapped_const_inputs`], each with its place.
     pub(crate) fn all_made_const_inputs<'e>(
         &self,
         expression: &'e Expr,
@@ -165,14 +192,10 @@ impl Program {
         let own = self
             .made_const_inputs(expression)
             .map(|(callee, constants)| (expression.at, callee, constants));
-        let handed = mapped_constants(self, expression)
-            .map(|(callback, callee, given)| {
-                (callback.at, callee, self.known_const_inputs(callee, &given))
-            })
-            .filter(|(_, _, known)| {
-                !known.values.is_empty() || known.limit.is_some() || known.outgrown
-            });
-        own.into_iter().chain(handed).collect()
+        let mapped = self
+            .mapped_const_inputs(expression)
+            .map(|made| (made.at, made.callee, made.constants));
+        own.into_iter().chain(mapped).collect()
     }
 
     pub(crate) fn read_const_inputs(
@@ -1076,24 +1099,69 @@ pub(crate) fn collection_callback<'p, 'a>(
     Some((signature, callback, target))
 }
 
-/// MAP-2: the same dependent pack keys select fixed and dynamic children.
-pub(crate) fn map_parameters(
-    parameters: &[crate::FunctionParameter],
-) -> impl Iterator<Item = (usize, &crate::FunctionParameter, PackKey)> {
-    parameters
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| {
-            item.declared()
-                .is_none_or(|declared| !declared.configuration)
-        })
-        .enumerate()
-        .map(|(ordinal, (parameter, item))| {
-            let arg_key = item.name().map_or(PackKey::Position(ordinal), |name| {
-                PackKey::Name(name.to_string())
-            });
-            (parameter, item, arg_key)
-        })
+/// One ordinary parameter of a `map`'s callback, and what the call gives it.
+pub(crate) struct MapBinding<'p, 'a> {
+    /// Its position among the callback type's parameters.
+    pub parameter: usize,
+    /// The parameter itself.
+    pub item: &'p crate::FunctionParameter,
+    /// The argument of its pack key, with its place in the written list.
+    pub given: Option<(usize, &'a Argument)>,
+}
+
+impl MapBinding<'_, '_> {
+    /// Whether the parameter is a `const` one (FN-1).
+    pub(crate) fn is_constant(&self) -> bool {
+        self.item
+            .declared()
+            .is_some_and(|declared| declared.constant)
+    }
+
+    /// The child's argument for a `const` parameter that is given one: the
+    /// written value whole, with its place in the written list.
+    pub(crate) fn configuration(&self) -> Option<(usize, Argument)> {
+        let (source, argument) = self.given.filter(|_| self.is_constant())?;
+        Some((
+            source,
+            Argument {
+                parameter: Some(self.parameter),
+                pack: None,
+                value: argument.value.clone(),
+            },
+        ))
+    }
+}
+
+/// MAP-2: bind the dependent pack of a call of `map` to its callback's
+/// ordinary `parameters`. The same keys select fixed and dynamic children.
+pub(crate) fn map_bindings<'p, 'a>(
+    map: &Signature,
+    parameters: &'p [crate::FunctionParameter],
+    arguments: &'a [Argument],
+) -> Option<Vec<MapBinding<'p, 'a>>> {
+    let pack = map.parameters.iter().position(|item| item.name == "args")?;
+    let ordinary = parameters.iter().enumerate().filter(|(_, item)| {
+        item.declared()
+            .is_none_or(|declared| !declared.configuration)
+    });
+    Some(
+        ordinary
+            .enumerate()
+            .map(|(ordinal, (parameter, item))| {
+                let key = item.name().map_or(PackKey::Position(ordinal), |name| {
+                    PackKey::Name(name.to_string())
+                });
+                let given = arguments.iter().enumerate().find(|(_, argument)| {
+                    argument.parameter == Some(pack) && argument.pack.as_ref() == Some(&key)
+                });
+                MapBinding {
+                    parameter,
+                    item,
+                    given,
+                }
+            })
+            .collect(),
+    )
 }
 
 /// FN-1, FN-17, MAP-2: the named callback of a checked core `map`, with what
@@ -1113,36 +1181,25 @@ fn mapped_constants<'a>(
     };
     let (map, callback, target) =
         collection_callback(program, callee.declaration()?, arguments, "map")?;
-    let pack = map
-        .parameters
-        .iter()
-        .position(|parameter| parameter.name == "args")?;
     let (module, declaration) = target.declaration()?;
-    let Detail::Callable(own) = &program.modules[module].details[declaration] else {
-        return None;
-    };
-    let Type::Function(function) = &callback.ty else {
+    let (Detail::Callable(own), Type::Function(function)) =
+        (&program.modules[module].details[declaration], &callback.ty)
+    else {
         return None;
     };
     if own.parameters.iter().any(|item| item.pack.is_some()) {
         return None;
     }
-    let slots = own
-        .parameters
+    // FN-18: configuration takes a slot of the declaration, and no argument.
+    let slots = (0..own.parameters.len()).filter(|&slot| !own.parameters[slot].configuration);
+    let given = map_bindings(map, &function.parameters, arguments)?
         .iter()
-        .enumerate()
-        .filter(|(_, item)| !item.configuration);
-    let given = map_parameters(&function.parameters)
         .zip(slots)
-        .filter(|(_, (_, item))| item.constant)
-        .filter_map(|((_, _, key), (slot, _))| {
-            let argument = arguments.iter().find(|argument| {
-                argument.parameter == Some(pack) && argument.pack.as_ref() == Some(&key)
-            })?;
+        .filter_map(|(binding, slot)| {
+            let (_, argument) = binding.configuration()?;
             Some(Argument {
                 parameter: Some(slot),
-                pack: None,
-                value: argument.value.clone(),
+                ..argument
             })
         })
         .collect();

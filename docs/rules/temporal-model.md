@@ -593,7 +593,7 @@ hgraph: done
 
 ## TIME-12
 
-analyser: done
+analyser: partial
 
 - A known global store key, including one resolved from a `const` parameter or
   generic value, is used with one exact ordinary type in a program. A

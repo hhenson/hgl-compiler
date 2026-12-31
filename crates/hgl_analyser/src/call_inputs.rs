@@ -6,7 +6,7 @@
 //! ([`crate::monomorphise`]) finds the instances these ask for, and a
 //! transpiler writes each call with them (`hgl_lower::calls`).
 
-use crate::const_inputs::{collection_callback, map_parameters};
+use crate::const_inputs::{collection_callback, map_bindings};
 use crate::instance::{InstanceDefaults, InstanceReads};
 use crate::layout_queries::LayoutChecks;
 use crate::values::FieldDefaultInstances;
@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::ops::Deref;
 
 use crate::hir::{
-    Argument, Body, Callee, DefaultExpr, Expr, ExprKind, Form, Local, PackKey, Value, ValueCategory,
+    Argument, Body, Callee, DefaultExpr, Expr, ExprKind, Form, Local, Value, ValueCategory,
 };
 use crate::{
     Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, FieldRef, LocalKind,
@@ -329,15 +329,10 @@ pub(crate) fn fixed_map_splits<'a>(program: &Program, expr: &'a Expr) -> Option<
     else {
         return None;
     };
-    let pack = signature
-        .parameters
-        .iter()
-        .position(|parameter| parameter.name == "args")?;
     let mut inputs = Vec::new();
-    for (slot, item, key) in map_parameters(&function.template.parameters) {
-        if let Some(arg) = arguments
-            .iter()
-            .find(|arg| arg.parameter == Some(pack) && arg.pack.as_ref() == Some(&key))
+    for binding in map_bindings(signature, &function.template.parameters, arguments)? {
+        let item = binding.item;
+        if let Some((_, arg)) = binding.given
             && let Type::List {
                 element,
                 size: Some(_),
@@ -345,7 +340,7 @@ pub(crate) fn fixed_map_splits<'a>(program: &Program, expr: &'a Expr) -> Option<
             && !takes(item.ty(), &arg.value.ty)
             && takes(item.ty(), element)
         {
-            inputs.push((slot, &arg.value));
+            inputs.push((binding.parameter, &arg.value));
         }
     }
     Some(FixedSplits { function, inputs })
@@ -442,13 +437,7 @@ pub fn keyed_map_call<'e>(
     {
         return Some(Err(KeyedMapProblem::FunctionArgument(argument.value.at)));
     }
-    let parameters: Vec<_> = map_parameters(&function.parameters).collect();
-    let given = |arg_key: &PackKey| {
-        supplied
-            .iter()
-            .find(|(_, arg)| arg.pack.as_ref() == Some(arg_key))
-            .copied()
-    };
+    let bindings = map_bindings(signature, &function.parameters, arguments)?;
     // MAP-4: the selected result carries the key type of what is split.
     // MAP-1: a growing list result is by position, which has no key type.
     // MAP-10: a map with no result has the key type of its first split.
@@ -463,13 +452,12 @@ pub fn keyed_map_call<'e>(
             None,
         ) if has_result => (None, element.as_ref()),
         (none, Some(_)) if !has_result => {
-            let key = parameters.iter().find_map(|(_, item, arg_key)| {
-                if item.name() == Some(key_name.as_str())
-                    || item.declared().is_some_and(|parameter| parameter.constant)
-                {
+            let key = bindings.iter().find_map(|binding| {
+                let item = binding.item;
+                if item.name() == Some(key_name.as_str()) || binding.is_constant() {
                     return None;
                 }
-                let whole = &given(arg_key)?.1.value.ty;
+                let whole = &binding.given?.1.value.ty;
                 match whole {
                     Type::Dict { key, value }
                         if !takes(item.ty(), whole) && takes(item.ty(), value) =>
@@ -493,79 +481,78 @@ pub fn keyed_map_call<'e>(
     let mut bound = Vec::new();
     let mut matched = 0;
     let mut splits = 0;
-    for (parameter, item, arg_key) in parameters {
+    for binding in bindings {
+        let item = binding.item;
         // TYPE-12, TYPE-14: a struct's fields can say that a `?` marks omission.
         let ty = omission_removed(program, item.ty());
         let name = item.name();
         let mut widened = None;
-        let (input, expr) = if name == Some(key_name.as_str()) {
-            if item.declared().is_some_and(|parameter| parameter.constant) {
+        let input = if name == Some(key_name.as_str()) {
+            if binding.is_constant() {
                 return Some(Err(KeyedMapProblem::ConstantKey(callback.at)));
             }
-            (KeyedMapInput::Key, None)
+            KeyedMapInput::Key
         } else {
-            let Some((source, arg)) = given(&arg_key) else {
+            let Some((source, arg)) = binding.given else {
                 continue;
             };
             matched += 1;
-            if item.declared().is_some_and(|parameter| parameter.constant) {
-                (
-                    KeyedMapInput::Configuration(source),
-                    Some(arg.value.clone()),
-                )
-            } else {
-                let of_set;
-                let member = match (&arg.value.ty, key) {
-                    (Type::Dict { key: actual, value }, Some(key)) if actual.as_ref() == key => {
-                        Some(value.as_ref())
-                    }
-                    (Type::Set(actual), Some(key)) if actual.as_ref() == key => {
-                        of_set = set_member(ty, key);
-                        of_set.as_ref()
-                    }
-                    // MAP-6: a growing list is split by position.
-                    (
-                        Type::List {
-                            element,
-                            size: None,
-                        },
-                        None,
-                    ) => Some(element.as_ref()),
-                    _ => None,
-                };
-                // MAP-2: "A parameter of `T?` also takes a `T` whole, and
-                // splits a `dict<K, T>`, a `list<T>`". A non-ordinary
-                // `T?` binds as `T`; only an ordinary `T` widens (TYPE-14).
-                let whole = omission_removed(program, &arg.value.ty);
-                let member = member.map(|member| omission_removed(program, member));
-                if whole == ty {
-                    (KeyedMapInput::Whole(source), None)
-                } else if member == Some(ty) {
-                    splits += 1;
-                    (KeyedMapInput::Split(source), None)
-                } else if takes(ty, whole) {
-                    widened = Some(whole.clone());
-                    (KeyedMapInput::Whole(source), None)
-                } else {
-                    let member = member.filter(|member| takes(ty, member))?;
-                    widened = Some(member.clone());
-                    splits += 1;
-                    (KeyedMapInput::Split(source), None)
+            if let Some((source, argument)) = binding.configuration() {
+                inputs.push(KeyedMapInput::Configuration(source));
+                bound.push(argument);
+                continue;
+            }
+            let of_set;
+            let member = match (&arg.value.ty, key) {
+                (Type::Dict { key: actual, value }, Some(key)) if actual.as_ref() == key => {
+                    Some(value.as_ref())
                 }
+                (Type::Set(actual), Some(key)) if actual.as_ref() == key => {
+                    of_set = set_member(ty, key);
+                    of_set.as_ref()
+                }
+                // MAP-6: a growing list is split by position.
+                (
+                    Type::List {
+                        element,
+                        size: None,
+                    },
+                    None,
+                ) => Some(element.as_ref()),
+                _ => None,
+            };
+            // MAP-2: "A parameter of `T?` also takes a `T` whole, and
+            // splits a `dict<K, T>`, a `list<T>`". A non-ordinary
+            // `T?` binds as `T`; only an ordinary `T` widens (TYPE-14).
+            let whole = omission_removed(program, &arg.value.ty);
+            let member = member.map(|member| omission_removed(program, member));
+            if whole == ty {
+                KeyedMapInput::Whole(source)
+            } else if member == Some(ty) {
+                splits += 1;
+                KeyedMapInput::Split(source)
+            } else if takes(ty, whole) {
+                widened = Some(whole.clone());
+                KeyedMapInput::Whole(source)
+            } else {
+                let member = member.filter(|member| takes(ty, member))?;
+                widened = Some(member.clone());
+                splits += 1;
+                KeyedMapInput::Split(source)
             }
         };
         let local = inputs.len();
         inputs.push(input);
         bound.push(Argument {
-            parameter: Some(parameter),
+            parameter: Some(binding.parameter),
             pack: None,
-            value: expr.unwrap_or_else(|| Expr {
+            value: Expr {
                 kind: ExprKind::Local(local),
                 widened: widened.is_some(),
                 ty: widened.unwrap_or_else(|| ty.clone()),
                 at: callback.at,
                 category: ValueCategory::Connection,
-            }),
+            },
         });
     }
     // SVC-3a items 2 and 3: each child's call is a client, with the

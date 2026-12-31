@@ -810,6 +810,29 @@ fn store_key_checks_follow_a_constant_through_map() {
             &["23:30 injectable/store.reserved_key"],
         ),
     ]);
+    // GEN-7: a `map` in a callback that a forwarding body is given. Each
+    // reading of the callback has its own key, whichever is read first.
+    let captured = "fn apply<...As>(f: fn(dict<str, i64>) -> dict<str, i64>, values: ...As) \
+                    -> dict<str, i64> => f(...values)\n\
+                    fn kept<...As>(const tag: str, values: ...As) -> dict<str, i64> => \
+                    apply(fn(value) => map(save, value, tag), ...values)\n";
+    let call = |name: &str, key: &str| {
+        format!("fn {name}(v: dict<str, i64>) -> dict<str, i64> => kept(\"{key}\", v)\n")
+    };
+    let (own, other) = (call("a", "mine"), call("b", "run.output"));
+    check_tagged(&[
+        ("captured, another key", &format!("{captured}{own}"), &[]),
+        (
+            "captured, before",
+            &format!("{captured}{other}{own}"),
+            &["18:46 injectable/store.reserved_key"],
+        ),
+        (
+            "captured, after",
+            &format!("{captured}{own}{other}"),
+            &["19:46 injectable/store.reserved_key"],
+        ),
+    ]);
 }
 
 /// TIME-12, FN-14: the body of an anonymous function called where it is
