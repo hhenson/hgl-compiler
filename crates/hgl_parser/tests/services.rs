@@ -105,6 +105,26 @@ fn an_interface_takes_generic_parameters_and_a_requires() {
 }
 
 #[test]
+fn interface_inputs_have_no_trailing_comma() {
+    // SVC-2, SVC-51: the closing parenthesis follows the input type.
+    for text in [
+        "publish audit(x: i64,)",
+        "subscribe quotes(x: i64,) -> i64",
+        "request ask{timeout: duration = 1s}(x: i64,) -> response<i64, i64>",
+        "channel wire(x: i64,) -> i64",
+    ] {
+        let column = text.find(')').expect("a closing parenthesis") + 1;
+        assert_eq!(
+            rejected(Entry::Declarations, text),
+            [format!("- 1:{column}: expected a parameter, found `)`")]
+        );
+    }
+    // FN-8, FN-18: function and configuration lists allow the comma.
+    declarations("fn identity(x: i64,) -> i64 => x");
+    declarations("request ask{timeout: duration = 1s,}(x: i64) -> response<i64, i64>");
+}
+
+#[test]
 fn the_shape_of_each_kind_is_the_analysers() {
     // SVC-2 items 1 to 5 and 8 say which parameters each kind takes, and that
     // a mark or a default rejects "where it is declared": the analyser

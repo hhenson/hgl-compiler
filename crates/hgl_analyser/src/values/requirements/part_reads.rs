@@ -6,7 +6,7 @@
 //! the `requires` checks ([`super`]).
 
 use super::fields::field_view;
-use super::pack_predicates::quantified_type;
+use super::pack_predicates::{PackPredicate, quantified_type};
 use super::solving::{RED_ZONE, STACK_GROWTH};
 use super::{Categories, Requirement, RequirementSource, pack_view};
 use crate::body::terms::{CollectionMode, Predicate};
@@ -16,6 +16,7 @@ use crate::types::{Argument, Type};
 use crate::values::candidates::{Given, GivenOperands, is_integer_written, typed_by_place};
 use crate::values::fit::whole;
 use crate::values::operands::{DeclarationOperands, SourceOperands};
+use crate::values::typer::ReadOnlyType;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
 
@@ -41,11 +42,11 @@ pub(in crate::values) struct PartUse<'r> {
 }
 
 /// What one type has of a part that a generic body uses.
-#[derive(Clone, Copy, PartialEq)]
 pub(in crate::values) enum HasPart {
     Yes,
-    /// It is read, and is not the place that the use assigns (GEN-20b).
-    ReadOnly,
+    /// It is read, and is not the place that the use assigns (GEN-20b): with
+    /// each type that it is so for.
+    ReadOnly(Vec<ReadOnlyType>),
     No,
 }
 
@@ -101,6 +102,13 @@ impl PartUse<'_> {
 /// GEN-3: whether a listed type has the part, as the reader of it answers.
 type Judge<'j, 'a> = dyn FnMut(&mut Typer<'a>, &Type) -> HasPart + 'j;
 
+/// What a listed type says of the part, beside the rest of the `requires`.
+type Listed<'j, 'a> = dyn FnMut(&mut Typer<'a>, &Type) -> Said + 'j;
+
+/// How many read-only types are held with what each was found through. Any
+/// other is held once, for whatever the parameters are.
+const READ_ONLY_TYPES: usize = 64;
+
 impl<'a> Typer<'a> {
     /// GEN-7b, condition 2: whether this declaration's `requires` makes the
     /// use `part` known. A member of a type that it says is a struct, and of
@@ -115,22 +123,56 @@ impl<'a> Typer<'a> {
             return HasPart::No;
         };
         let left = self.finite_part_types(part.of);
-        let mut said = self.types_say(left, part, judge);
-        if !matches!(said, Said::Has | Said::ReadOnly) {
-            // One that a single condition lists may be ruled out by another: it
-            // is, where the types left are known and none of them is read-only.
-            let settled = said != Said::Nothing;
+        // One that a single condition lists may be ruled out by another: it
+        // is, where the types left are known and none of them is read-only.
+        let settled = !leave_type_open(&left);
+        let mut read_only = Vec::new();
+        let mut said = self.types_say(left, part, &mut |typer: &mut Self, ty: &Type| {
+            let has = judge(typer, ty);
+            typer.listed_says(has, part.of, &condition, &mut read_only)
+        });
+        if said != Said::Has && !(settled && said == Said::ReadOnly) {
             let mut listed = |typer: &mut Self, ty: &Type| match judge(typer, ty) {
-                HasPart::ReadOnly if settled || !typer.leaves_type(part.of, ty) => HasPart::No,
-                has => has,
+                HasPart::ReadOnly(_) if settled => Said::Lacks,
+                has => typer.listed_says(has, part.of, &condition, &mut read_only),
             };
             said = said.both_say(self.term_says(&condition, part.of, part, &mut listed));
         }
         match said {
             Said::Has | Said::Struct => HasPart::Yes,
-            Said::ReadOnly => HasPart::ReadOnly,
+            Said::ReadOnly => HasPart::ReadOnly(read_only),
             Said::Lacks | Said::Nothing => HasPart::No,
         }
+    }
+
+    /// What a type listed for `of` says that `has` the part. Of those that
+    /// only read it, the ones that `condition` leaves are kept in `read_only`.
+    fn listed_says(
+        &self,
+        has: HasPart,
+        of: &Type,
+        condition: &SourceUse,
+        read_only: &mut Vec<ReadOnlyType>,
+    ) -> Said {
+        let found = match has {
+            HasPart::Yes => return Said::Has,
+            HasPart::No => return Said::Lacks,
+            HasPart::ReadOnly(found) => found,
+        };
+        let mut said = Said::Lacks;
+        for mut found in found {
+            if !self.leaves_type(of, condition, &found) {
+                continue;
+            }
+            said = Said::ReadOnly;
+            if read_only.len() >= READ_ONLY_TYPES {
+                found.given.clear();
+            }
+            if !read_only.contains(&found) {
+                read_only.push(found);
+            }
+        }
+        said
     }
 
     /// GEN-7b, condition 4: the type of the value that a named requirement of
@@ -201,30 +243,57 @@ impl<'a> Typer<'a> {
         &mut self,
         types: Vec<Type>,
         part: &PartUse<'_>,
-        judge: &mut Judge<'_, 'a>,
+        listed: &mut Listed<'_, 'a>,
     ) -> Said {
-        let open = types.is_empty() || types.iter().any(bare_parameter);
+        let open = leave_type_open(&types);
         if open && !part.assigned {
             return Said::Nothing;
         }
         let mut said = Said::Has;
         for ty in &types {
             // A type can lead to another parameter, and that to a third.
-            match stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || judge(self, ty)) {
-                HasPart::Yes => {}
-                HasPart::ReadOnly => return Said::ReadOnly,
-                HasPart::No => said = Said::Lacks,
-            }
+            let of_type = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || listed(self, ty));
+            said = said.either_says(of_type);
         }
-        if open { Said::Nothing } else { said }
+        if open && said != Said::ReadOnly {
+            Said::Nothing
+        } else {
+            said
+        }
     }
 
-    /// GEN-3b.5: whether the whole `requires` leaves `ty` for the type `of`, as
-    /// the `bytes` of `T in {bytes, U} && T != bytes` is not left. Nothing is
-    /// ruled out for a member of a pack here.
-    fn leaves_type(&self, of: &Type, ty: &Type) -> bool {
+    /// GEN-3b.5: whether the whole `requires`, `condition`, leaves `found` for
+    /// the type `of`, as the `bytes` of `T in {bytes, U} && T != bytes` is not
+    /// left. An entry of a pack is held to each `each` over the pack and to
+    /// what is stated of the entry itself (GEN-10).
+    fn leaves_type(&self, of: &Type, condition: &SourceUse, found: &ReadOnlyType) -> bool {
         match of {
-            Type::Parameter { at, .. } => self.admits_trial(&[(*at, Argument::Type(ty.clone()))]),
+            Type::Parameter { at, .. } => {
+                let mut trial = vec![(*at, Argument::Type(found.ty.clone()))];
+                trial.extend(found.given.iter().cloned());
+                self.admits_trial(&trial)
+            }
+            Type::PackMember {
+                pack,
+                key,
+                by_position,
+                ..
+            } => {
+                let given: Vec<_> = found.given.iter().map(|(at, given)| (*at, given)).collect();
+                // The whole `requires` binds no name to the entry.
+                let entire = PackPredicate {
+                    name: String::new(),
+                    pack: *pack,
+                    bound: self.env.declaration.at,
+                    of_types: true,
+                    body: condition.clone(),
+                };
+                self.pack_predicates(condition)
+                    .iter()
+                    .chain([&entire])
+                    .filter(|predicate| predicate.pack == *pack)
+                    .all(|predicate| predicate.admits(self, &given, key, *by_position, &found.ty))
+            }
             _ => true,
         }
     }
@@ -272,11 +341,11 @@ impl<'a> Typer<'a> {
         node: &SourceUse,
         subject: &Type,
         part: &PartUse<'_>,
-        judge: &mut Judge<'_, 'a>,
+        listed: &mut Listed<'_, 'a>,
     ) -> Said {
         let node = &node.condition_term();
         if node.quantifier() == Some(CollectionMode::All) {
-            return self.each_says(node, subject, part, judge);
+            return self.each_says(node, subject, part, listed);
         }
         let env = std::rc::Rc::clone(&self.env);
         let written = |node: &SourceUse| env.written_of(node.owner, node.used).cloned();
@@ -288,14 +357,14 @@ impl<'a> Typer<'a> {
                 let Some((left, right)) = node.predicate_pair() else {
                     return Said::Nothing;
                 };
-                let first = self.term_says(&left, subject, part, judge);
+                let first = self.term_says(&left, subject, part, listed);
                 let both = connective == Predicate::And;
                 // A type that is only read decides an assignment wherever it
                 // is listed.
                 if !part.assigned && first == if both { Said::Has } else { Said::Lacks } {
                     return first;
                 }
-                let second = self.term_says(&right, subject, part, judge);
+                let second = self.term_says(&right, subject, part, listed);
                 return if both {
                     first.both_say(second)
                 } else {
@@ -309,8 +378,8 @@ impl<'a> Typer<'a> {
                         let within = Categories::written(&right.ungrouped());
                         return part.of_struct(within.within(Categories::ANY_STRUCT));
                     }
-                    let listed = right.constraint_set().then(|| right.parts());
-                    listed.and_then(|types| types.map(|part| written(&part)).collect())
+                    let within = right.constraint_set().then(|| right.parts());
+                    within.and_then(|types| types.map(|part| written(&part)).collect())
                 }
                 _ => None,
             },
@@ -342,7 +411,7 @@ impl<'a> Typer<'a> {
             }
             _ => None,
         };
-        self.types_say(types.unwrap_or_default(), part, judge)
+        self.types_say(types.unwrap_or_default(), part, listed)
     }
 
     /// GEN-10: an `each` over the types or the keys of the pack that the type
@@ -353,7 +422,7 @@ impl<'a> Typer<'a> {
         node: &SourceUse,
         subject: &Type,
         part: &PartUse<'_>,
-        judge: &mut Judge<'_, 'a>,
+        listed: &mut Listed<'_, 'a>,
     ) -> Said {
         if let Some((_, of)) = node.iteration_domain().and_then(field_view) {
             return part.of_struct(matches!((self.binding(&of), subject),
@@ -370,8 +439,14 @@ impl<'a> Typer<'a> {
         };
         let keys_of = (!each.of_types).then_some((*pack, name.as_str()));
         let bound = quantified_type((&each.name, each.bound), keys_of);
-        self.term_says(&each.body, &bound, part, judge)
+        self.term_says(&each.body, &bound, part, listed)
     }
+}
+
+/// Whether `types` leaves open what the type is: it is empty, or one of them
+/// is a parameter.
+fn leave_type_open(types: &[Type]) -> bool {
+    types.is_empty() || types.iter().any(bare_parameter)
 }
 
 /// A type of which nothing is known without the `requires`.

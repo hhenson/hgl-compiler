@@ -755,8 +755,18 @@ pub(super) struct KnownPart {
     pub(super) writing: bool,
     /// The type of the part, `None` where nothing states it.
     pub(super) known: Option<Type>,
-    /// Whether nothing states it because a type only reads it (GEN-20b).
-    pub(super) read_only: bool,
+    /// The types that only read it, for which nothing states it (GEN-20b).
+    pub(super) read_only: Vec<ReadOnlyType>,
+}
+
+/// A type listed for a type parameter whose part is read and not assigned
+/// (GEN-20b).
+#[derive(Clone, PartialEq)]
+pub(super) struct ReadOnlyType {
+    pub(super) ty: Type,
+    /// What the parameters that `ty` was found through have to be for it: the
+    /// `bytes` of `T in {U, V} && U == bytes` is one of T where U is `bytes`.
+    pub(super) given: Vec<(Location, Argument)>,
 }
 
 /// Every non-cache field whose value a taken-back reading must leave alone,

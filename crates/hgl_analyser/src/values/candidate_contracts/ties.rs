@@ -260,7 +260,10 @@ impl CoreTies {
 }
 
 /// Look for a concrete call that leaves multiple candidates equally preferred.
-pub(super) fn check(
+/// It reports only warnings, so an analysis for errors alone leaves it out
+/// (`pipeline::View`). No error may come to depend on it: the tests of
+/// `hgl_runner` compare the errors with and without it.
+pub(crate) fn warn_ties(
     program: &Program,
     diagnostics: &mut Diagnostics,
     tests: bool,

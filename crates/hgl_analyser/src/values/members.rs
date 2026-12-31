@@ -5,6 +5,7 @@
 
 use crate::declared::MemberTypes;
 use crate::obligations::Need;
+use crate::substitution::{substitute_with_members, substitute_within, weight};
 use crate::values::deltas::DeltaProperties;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
@@ -34,7 +35,7 @@ use super::unification::type_pack;
 
 use super::modes::{CapturePlace, Modes};
 use super::read_state::EntryKey;
-use super::typer::KnownPart;
+use super::typer::{KnownPart, ReadOnlyType};
 use super::{Read, SourceUse, Typer};
 use crate::constant::Fault;
 use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
@@ -1345,6 +1346,7 @@ impl<'a> Typer<'a> {
         let stated = self.states_part(&wanted, &mut |typer: &mut Self, ty| {
             typer.type_has_part((base, ty), part, &wanted, at)
         });
+        let mut read_only = Vec::new();
         let known = match stated {
             HasPart::Yes => {
                 // TYPE-9: a part of an atomic is an atomic of its own type.
@@ -1359,13 +1361,16 @@ impl<'a> Typer<'a> {
                     self.stated_part(&unwrapped, part, &wanted, at)
                 })
             }
-            HasPart::ReadOnly => None,
+            HasPart::ReadOnly(types) => {
+                read_only = types;
+                None
+            }
             HasPart::No => {
                 (self.candidate_takes_part(base, part, &wanted, at)).then_some(Type::Unknown)
             }
         };
         self.proving_parts.pop();
-        let read_only = stated == HasPart::ReadOnly;
+        let assigned = writing || !read_only.is_empty();
         let found = self.known_parts.entry(written).or_default();
         if known.is_some() {
             // What failed since `of` was asked for may have failed for leading
@@ -1381,7 +1386,7 @@ impl<'a> Typer<'a> {
             read_only,
         });
         if known.is_none() {
-            self.report_unknown_part(of, part, writing || read_only, at);
+            self.report_unknown_part(of, part, assigned, at);
         }
         known
     }
@@ -1543,6 +1548,12 @@ impl<'a> Typer<'a> {
             ..base.clone()
         };
         let assigned = wanted.assigned;
+        let only_read = || {
+            HasPart::ReadOnly(vec![ReadOnlyType {
+                ty: ty.clone(),
+                given: Vec::new(),
+            }])
+        };
         // GEN-20b: an element of a `str` or a `bytes` is read and not assigned.
         if assigned
             && matches!(part, Part::Element { .. })
@@ -1551,7 +1562,7 @@ impl<'a> Typer<'a> {
                 Type::Scalar(Scalar::Str | Scalar::Bytes)
             )
         {
-            return HasPart::ReadOnly;
+            return only_read();
         }
         let mark = self.mark();
         let reported = self.results.diagnostics.len();
@@ -1575,17 +1586,18 @@ impl<'a> Typer<'a> {
                 ..base.clone()
             };
             if Self::read_only_below(&place, &base).is_some() {
-                return HasPart::ReadOnly;
+                return only_read();
             }
         }
         // The type may be another parameter, whose own types only read it.
-        if !has
-            && self
-                .known_parts
-                .get(&part_location(part, at))
-                .is_some_and(|found| found.iter().any(|found| found.read_only_of(ty)))
-        {
-            return HasPart::ReadOnly;
+        if !has && let Some(found) = self.known_parts.get(&part_location(part, at)) {
+            let through: Vec<_> = found
+                .iter()
+                .flat_map(|found| found.read_only_through(ty))
+                .collect();
+            if !through.is_empty() {
+                return HasPart::ReadOnly(through);
+            }
         }
         // A type that has only a setter is assigned and not read (GEN-20e).
         if has || wanted.writing && self.candidate_takes_part(&base, part, wanted, at) {
@@ -2135,9 +2147,33 @@ impl KnownPart {
         self.base == *base && self.key == *key && self.writing == writing
     }
 
-    /// Whether it says that what `ty` wraps only reads the part (GEN-20b).
-    fn read_only_of(&self, ty: &Type) -> bool {
-        self.read_only && index_base_shape(&self.base) == index_base_shape(ty)
+    /// The types that only read the part (GEN-20b) of those that `ty` can be,
+    /// where it is the parameter that this is the answer for, or wraps it.
+    fn read_only_through(&self, ty: &Type) -> Vec<ReadOnlyType> {
+        let of = index_base_shape(&self.base);
+        if of != index_base_shape(ty) {
+            return Vec::new();
+        }
+        let through = |found: &ReadOnlyType| {
+            let mut given = found.given.clone();
+            let ty = match of {
+                Type::Parameter { at, .. } => {
+                    let argument = Argument::Type(found.ty.clone());
+                    let ty = substitute_within(ty, &[(*at, &argument)]);
+                    given.push((*at, argument));
+                    ty
+                }
+                Type::PackMember { pack, key, .. } => {
+                    let member = |of, _: &str, index: &Constant| {
+                        (of == *pack && index == key).then(|| found.ty.clone())
+                    };
+                    substitute_with_members(ty, &[], &member, weight(&found.ty))
+                }
+                _ => ty.clone(),
+            };
+            ReadOnlyType { ty, given }
+        };
+        self.read_only.iter().map(through).collect()
     }
 }
 

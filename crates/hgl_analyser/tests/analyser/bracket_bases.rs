@@ -269,6 +269,12 @@ fn an_assigned_part_asks_for_the_setter() {
             "const fn {name}<T, U, V>(value: T, like: U, other: V) -> i64 requires {bound} && getitem_(T, i64) -> i64 {{ var kept = value\n    kept[0] += 1\n    return 1 }}\n"
         )
     };
+    // An entry of a pack, whose types an `each` over the pack lists.
+    let entry = |name: &str, bound: &str, beside: &str| {
+        format!(
+            "const fn {name}<U, ...As{{1:*}}>(like: U, xs: tuple<...As>) -> i64 requires each A in types(As) {{ {bound} && getitem_(A, i64) -> i64 }}{beside} {{ var kept = xs[0]\n    kept[0] += 1\n    return 1 }}\n"
+        )
+    };
     let bodies = [
         body(
             "read_only",
@@ -354,6 +360,21 @@ fn an_assigned_part_asks_for_the_setter() {
         open("either_open", "(T == bytes || T == U)"),
         open("open_ruled_out", "T in {list<i64>, bytes, U} && T != bytes"),
         open("through_another", "T in {U, V} && U == bytes"),
+        open(
+            "through_ruled_out",
+            "T in {U, V} && U == bytes && T != bytes",
+        ),
+        entry(
+            "entry_ruled_out",
+            "A in {list<i64>, bytes, U} && A != bytes",
+            "",
+        ),
+        entry(
+            "entry_through",
+            "A in {list<i64>, U} && A != bytes",
+            " && U == bytes",
+        ),
+        entry("entry_left", "A in {list<i64>, bytes, U}", ""),
     ]
     .concat();
     let declared = format!(
@@ -394,6 +415,7 @@ fn an_assigned_part_asks_for_the_setter() {
             "m.hgl:77:5 operator/operator.no_candidate GEN-7, GEN-20",
             "m.hgl:80:5 operator/operator.no_candidate GEN-7, GEN-20",
             "m.hgl:86:5 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:98:5 operator/operator.no_candidate GEN-7, GEN-20",
         ],
         "{report}"
     );
