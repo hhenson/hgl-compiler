@@ -106,9 +106,10 @@ parser = "cargo"
 
 # --- The hgl-rust target's tests that build with Cargo ---
 # The tester has no Cargo, so `test` leaves these ignored and the builder runs them (#3093).
-# They start Cargo themselves, one at a time by RUST_TEST_THREADS, each with the step's
-# CARGO_BUILD_JOBS. `paths` has every crate of the workspace that hgl_rust_driver is built
-# from or carries.
+# They start Cargo themselves. As many tests run at once as the step has jobs, each with one
+# job for its own Cargo, and they share one build of the runtime crates (#4768). The two that
+# use all the jobs run alone. `paths` has every crate of the workspace that hgl_rust_driver is
+# built from or carries.
 [[step]]
 name = "hgl-rust-cargo"
 compile = "check"
@@ -122,15 +123,25 @@ paths = [
 ]
 # Without debug information Cargo strips each program. On macOS the rust-objcopy of Rust 1.100
 # does not find its libLLVM.dylib, and Cargo warns. The tests allow no warning.
-env = { RUST_TEST_THREADS = "1", CARGO_PROFILE_DEV_STRIP = "none" }
+env = { CARGO_PROFILE_DEV_STRIP = "none" }
 # The first build in a new Cargo home has nothing to read offline. On macOS the builder has
 # fetched already, and Cargo needs no network to see that.
-run = "cargo fetch --locked && cargo test --locked --offline -p hgl_rust_driver --lib --message-format=json -- --ignored"
+# The analyser checks core three times here, five times as fast at level 1. An option and not a
+# variable says so: the tests' own Cargo would read the variable too.
+run = '''
+set -eu
+jobs=${CARGO_BUILD_JOBS:-1}
+cargo fetch --locked
+set -- --config profile.dev.opt-level=1 --locked --offline -p hgl_rust_driver --lib --message-format=json
+cargo test "$@" --no-run
+CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs cargo test "$@" -- --ignored
+'''
 cargo_group = "hgl-rust-cargo"
 parallel_safe = true
 memory_per_job_mib = 512
 job_budget_mib = 3072
-memcap_gb = 4
+# On macOS six compilers held 4.9 GiB together, on Linux 3.1.
+memcap_gb = 6
 time = "40m"
 parser = "cargo"
 needs = ["tool:cargo"]
