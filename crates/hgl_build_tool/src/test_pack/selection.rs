@@ -9,6 +9,7 @@ use std::process::Command;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use serde::Deserialize;
+use syn::visit::Visit;
 
 use super::{Result, list_checks};
 
@@ -76,6 +77,7 @@ pub(super) fn plan(source: &Path, base: &str) -> Result<Plan> {
 
 fn changed_sources(source: &Path, diff: &str) -> Result<BTreeSet<PathBuf>> {
     let mut files = BTreeSet::new();
+    let pins = list_checks::pin_paths()?;
     for name in diff.split_terminator('\0') {
         let path = Path::new(name);
         if matches!(
@@ -94,12 +96,48 @@ fn changed_sources(source: &Path, diff: &str) -> Result<BTreeSet<PathBuf>> {
                 files.insert(file.canonicalize()?);
             }
             ["docs", "releases", ..] => return Err("release cut".into()),
-            ["README.md"] | ["docs" | "examples" | "spec", ..] => {}
+            ["README.md"] | ["docs" | "examples", ..] => {}
+            _ if pins.iter().any(|input| match input.strip_suffix("/**") {
+                Some(dir) => path.starts_with(dir),
+                None => input == name,
+            }) => {}
             ["crates", _, "tests", ..] if !name.ends_with(".rs") => {}
             _ => return Err(format!("unknown input: {name}").into()),
         }
     }
     Ok(files)
+}
+
+// Only skip a production file after its owner is known. An item macro
+// or an unfamiliar attribute might generate tests, even without #[test].
+#[derive(Default)]
+struct PossibleTests(bool);
+
+impl<'ast> Visit<'ast> for PossibleTests {
+    fn visit_item_macro(&mut self, _: &'ast syn::ItemMacro) {
+        self.0 = true;
+    }
+
+    fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
+        if ![
+            "doc", "allow", "deny", "warn", "expect", "forbid", "cfg", "path", "inline", "must_use",
+        ]
+        .iter()
+        .any(|name| attr.path().is_ident(*name))
+        {
+            self.0 = true;
+        }
+    }
+}
+
+fn may_hold_tests(source: &Path, file: &Path) -> Result<bool> {
+    let relative = file.strip_prefix(source)?;
+    if relative.iter().nth(2).is_none_or(|dir| dir != "src") {
+        return Ok(true);
+    }
+    let mut tests = PossibleTests::default();
+    tests.visit_file(&syn::parse_file(&fs::read_to_string(file)?)?);
+    Ok(tests.0)
 }
 
 // Cargo applies the union of target switches to all named packages.
@@ -152,7 +190,7 @@ impl Metadata {
                     collect(source, &target.src_path, true, &mut modules)?;
                     for path in files.intersection(&modules) {
                         missing.remove(path);
-                        selected = true;
+                        selected = selected || kind == "test" || may_hold_tests(source, path)?;
                     }
                 }
                 let switch = match kind.as_str() {
@@ -263,7 +301,13 @@ fn children(
 ) -> Result<()> {
     for item in items {
         if let syn::Item::Macro(item) = item
-            && (item.mac.path.is_ident("include") || unresolved_modules(item.mac.tokens.clone()))
+            && (item
+                .mac
+                .path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident == "include")
+                || unresolved_modules(item.mac.tokens.clone()))
         {
             return Err("macro may load an external module".into());
         }
@@ -391,10 +435,6 @@ mod tests {
         fs::create_dir_all(&dir)?;
         fs::write(dir.join("shared.rs"), "#[test] fn shared() {}")?;
         fs::write(dir.join("direct.rs"), "mod shared;")?;
-        fs::write(
-            dir.join("indirect.rs"),
-            "macro_rules! load { () => { mod shared; } } load!();",
-        )?;
         let workspace = Metadata {
             packages: vec![Package {
                 name: "sample".into(),
@@ -411,7 +451,72 @@ mod tests {
             }],
         };
         let files = changed_sources(&source, "crates/sample/tests/shared.rs")?;
-        assert!(workspace.select(&source, &files, BTreeSet::new()).is_err());
+        for indirect in [
+            "macro_rules! load { () => { mod shared; } } load!();",
+            r#"std::include!("shared.rs");"#,
+            r#"::core::include!("shared.rs");"#,
+        ] {
+            fs::write(dir.join("indirect.rs"), indirect)?;
+            assert!(
+                workspace.select(&source, &files, BTreeSet::new()).is_err(),
+                "{indirect}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn production_edits_need_a_harness_only_for_possible_tests() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().canonicalize()?;
+        let dir = source.join("crates/sample");
+        fs::create_dir_all(dir.join("src"))?;
+        let file = dir.join("src/lib.rs");
+        let workspace = Metadata {
+            packages: vec![Package {
+                name: "sample".into(),
+                manifest_path: dir.join("Cargo.toml"),
+                targets: vec![Target {
+                    name: "sample".into(),
+                    kind: vec!["lib".into()],
+                    test: true,
+                    src_path: file.clone(),
+                }],
+            }],
+        };
+        for (text, needed) in [
+            ("//! A comment.\npub fn f() {}", false),
+            ("#[cfg(test)] mod tests { #[test] fn f() {} }", true),
+            ("generate_tests!();", true),
+            ("#[custom] fn f() {}", true),
+        ] {
+            fs::write(&file, text)?;
+            let files = changed_sources(&source, "crates/sample/src/lib.rs")?;
+            let plan = workspace.select(&source, &files, BTreeSet::new())?;
+            assert_eq!(
+                plan.expected.contains("sample-lib-sample"),
+                needed,
+                "{text}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_lexer_root_declares_modules_but_no_tests() -> Result<()> {
+        let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("../..")
+            .canonicalize()?;
+        let files = changed_sources(&source, "crates/hgl_lexer/src/lib.rs")?;
+        assert!(!may_hold_tests(&source, files.first().unwrap())?);
+        Ok(())
+    }
+
+    #[test]
+    fn pin_data_is_known_without_claiming_a_rust_module() -> Result<()> {
+        let pins = "crates/hgl_hgraph/ci/unsupported_cases.toml";
+        assert!(changed_sources(Path::new("."), pins)?.is_empty());
+        assert!(changed_sources(Path::new("."), "crates/hgl_hgraph/ci/other.toml").is_err());
         Ok(())
     }
 

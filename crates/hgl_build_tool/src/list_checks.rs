@@ -16,6 +16,8 @@ use std::process::{Command, Stdio};
 use crate::{Result, analyser_layers, packed::children};
 
 mod checkout;
+#[cfg(unix)]
+pub(crate) use checkout::pin_paths;
 #[cfg(test)]
 mod source_tests;
 

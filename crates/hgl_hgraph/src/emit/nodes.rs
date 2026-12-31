@@ -126,6 +126,8 @@ pub(super) struct Context {
     /// the modes of its parameters and its result, which a family reads
     /// (FN-16, `references`).
     pub(super) signature: Option<Signature>,
+    /// FN-16: slots assigned by the node's ordered follower inputs.
+    pub(super) followers: super::references::Followers,
     /// What wakes the node beside its inputs, the scheduler or the alarm
     /// it injects (TIME-9), with its injected local ID, which `scheduling` writes.
     pub(super) timer: Option<(Timer, usize)>,
@@ -175,6 +177,7 @@ impl Context {
             mixed_source_delta: false,
             lifted: Vec::new(),
             signature: None,
+            followers: Default::default(),
             timer: None,
             local_names,
             selected_empty: false,
@@ -712,6 +715,7 @@ impl Emitter<'_> {
         let Some(designated) = self.designated_inputs(signature, body) else {
             return;
         };
+        context.followers = designated.slots();
         let valid = designated.validity(valid);
         // TIME-3, FN-20: hgraph also evaluates a node for what is no wake: a
         // list with no valid position given another size (TIME-7), an input a
@@ -1336,10 +1340,9 @@ impl Emitter<'_> {
             if let Some((_, at)) = stop {
                 closing = self.debug_end(at, at.span.end, closing);
             }
-            text.push_str(&format!(
-                "\n{INDENT}static void stop({})\n{INDENT}{{\n{core_site}{written}{closing}",
-                maybe_unused(&hook)
-            ));
+            let code = format!("{core_site}{written}{closing}");
+            self.piece.stop_readers |=
+                stop_hooks(&mut text, &physical, statements, &scope, &hook, &code);
         }
         text.push_str("};\n");
         let mut whole = nested(&placed.structs, &text);
@@ -2415,6 +2418,57 @@ fn held_declarations(observed: &[usize], indent: &str) -> String {
         ));
     }
     text
+}
+
+/// TIME-5, MAP-7, MAP-8: emit the ordinary stop hook and, for scalar
+/// readers, a mapped variant that binds one view per input before running
+/// the same code. Returns whether the unit needs SDK type resolution
+/// for the mapped variant's passive lookup inputs.
+fn stop_hooks(
+    text: &mut String,
+    physical: &Signature,
+    statements: &[Stmt],
+    scope: &Scope,
+    hook: &[String],
+    code: &str,
+) -> bool {
+    let indent = INDENT.repeat(2);
+    let readers: Vec<_> = hgl_lower::references::stop_inputs(physical, statements)
+        .into_iter()
+        .filter(|&i| matches!(physical.parameters[i].ty, Type::Scalar(_)))
+        .collect();
+    if !readers.is_empty() {
+        let mut mapped = hook.to_vec();
+        let mut types = Vec::new();
+        let mut bindings = String::new();
+        mapped.push("::hglrt::detail::StopKey stop_key_".to_string());
+        for &i in &readers {
+            let name = scope.local(i);
+            let reader = format!("stop_reader_{i}_");
+            text.push_str(&format!(
+                "{INDENT}using {reader} = ::hglrt::detail::StopReader<{i}, \"hgl.book{i}\", \"hgl.prior{i}\">;\n"
+            ));
+            types.push(reader.clone());
+            mapped[i].push_str("_sample_");
+            mapped.push(format!("{reader}::Collection book_{i}_"));
+            bindings.push_str(&format!(
+                "{indent}const auto {name} = ::hglrt::stop_sample<{}>({name}_sample_, stop_key_, book_{i}_, prior_{i}_);\n",
+                physical.parameters[i].reference
+            ));
+        }
+        for &i in &readers {
+            mapped.push(format!("stop_reader_{i}_::Binding prior_{i}_"));
+        }
+        text.push_str(&format!(
+            "{INDENT}using stop_readers = ::std::tuple<{}>;\n\n{INDENT}static void map_stop({})\n{INDENT}{{\n{bindings}{code}",
+            types.join(", "), maybe_unused(&mapped)
+        ));
+    }
+    text.push_str(&format!(
+        "\n{INDENT}static void stop({})\n{INDENT}{{\n{code}",
+        maybe_unused(hook)
+    ));
+    !readers.is_empty()
 }
 
 /// The parameters of a hook, each `[[maybe_unused]]`: a hook need not
