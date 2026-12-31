@@ -16,21 +16,26 @@
 //! failed TEXT          the run failed, and has no output
 //! ```
 //!
-//! What the program logs and hgraph prints, to either stream, goes to
-//! this process's standard error as it is printed: standard output is
-//! left to what reports the run's output. The executable's standard
-//! input is a pipe a stop is passed down.
+//! What the program writes goes to this process's stream of the same name
+//! as the run goes (OUT-1): its standard error is this process's, and its
+//! standard output is a pipe copied to this process's, so that what
+//! reports the run's output can begin a line of its own. hgraph's log goes
+//! to standard error (`runtime/hgraph/src/application.cpp`). The
+//! executable's standard input is a pipe a stop is passed down.
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read, Write as _};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use hgl_driver::outln;
 use hgl_driver::progress::{self, Phase};
+use hgl_driver::stdout;
 use hgl_driver::tree::SourcePath;
 use hgl_hgraph::application_stem;
 
@@ -206,9 +211,101 @@ pub(super) fn debug_launch(
     )
 }
 
+/// Whether a read of `pipe` would return at once, with bytes or with its
+/// end. Waits a moment for that.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn readable(pipe: &impl std::os::fd::AsFd) -> io::Result<bool> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+    let moment = Timespec {
+        tv_sec: 0,
+        tv_nsec: 20_000_000,
+    };
+    let mut asked = [PollFd::new(pipe, PollFlags::IN)];
+    Ok(poll(&mut asked, Some(&moment))? > 0)
+}
+
+/// How many bytes are in `pipe` now.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn queued(pipe: &impl std::os::fd::AsFd) -> io::Result<u64> {
+    Ok(rustix::io::ioctl_fionread(pipe)?)
+}
+
+/// The target builds on no other system: there a read waits for the end.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn readable<T>(_: &T) -> io::Result<bool> {
+    Ok(true)
+}
+
+/// As [`readable`]: all there is up to the pipe's end.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn queued<T>(_: &T) -> io::Result<u64> {
+    Ok(u64::MAX)
+}
+
+/// Copies what the program writes, `from`, to `to` as it comes, until the
+/// pipe's end or until the program `ended`. Then it copies the bytes that
+/// are `queued` at that moment and no more: a process the program started
+/// may hold the pipe open, and write to it, for longer. `ready` says whether
+/// a read would return at once. True where the last line copied has no line
+/// end. A failure to write is recorded for the command's status, and the
+/// rest is still read: the program does not fail, or wait on a full pipe,
+/// because nobody reads its output.
+fn pass_on_output<R: Read>(
+    mut from: R,
+    ended: &AtomicBool,
+    mut ready: impl FnMut(&R) -> io::Result<bool>,
+    queued: impl Fn(&R) -> io::Result<u64>,
+    mut to: impl FnMut(&[u8]) -> io::Result<()>,
+) -> bool {
+    let mut buffer = [0; 8192];
+    let mut line_begun = false;
+    // What is still to copy, once the program has ended.
+    let mut left: Option<u64> = None;
+    loop {
+        if left.is_none() && ended.load(Ordering::Acquire) {
+            match queued(&from) {
+                Ok(count) => left = Some(count),
+                Err(error) => {
+                    stdout::record(Err(error));
+                    return line_begun;
+                }
+            }
+        }
+        let read = match left {
+            Some(0) => return line_begun,
+            // These bytes are there: the read does not wait.
+            Some(left) => {
+                let most = left.min(buffer.len() as u64) as usize;
+                from.read(&mut buffer[..most])
+            }
+            None => match ready(&from) {
+                Ok(true) => from.read(&mut buffer),
+                Ok(false) => continue,
+                Err(error) => Err(error),
+            },
+        };
+        match read {
+            Ok(0) => return line_begun,
+            Ok(count) => {
+                line_begun = buffer[count - 1] != b'\n';
+                stdout::record(to(&buffer[..count]));
+                left = left.map(|left| left - count as u64);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => {
+                stdout::record(Err(error));
+                return line_begun;
+            }
+        }
+    }
+}
+
 /// Runs the executable of `application` built in `workspace`, with
 /// `libraries` where it finds its libraries, passing it what `stop` is
-/// asked, and reads what became of the run from the results it writes.
+/// asked and passing on what it writes, and reads what became of the run
+/// from the results it writes. Where a record of the run is to follow, a
+/// line the program left unfinished on standard output is ended.
 pub(super) fn launch(
     workspace: &Workspace,
     inputs: &[SourcePath],
@@ -242,9 +339,9 @@ pub(super) fn launch(
     let started = command
         .arg(&results)
         .stdin(Stdio::piped())
-        .stdout(Stdio::from(io::stderr()))
+        .stdout(Stdio::piped())
         .spawn();
-    let child = match started {
+    let mut child = match started {
         Ok(child) => child,
         Err(error) => {
             return RanApplication::NotRun(format!(
@@ -253,6 +350,19 @@ pub(super) fn launch(
             ));
         }
     };
+    // A thread of its own reads the pipe while this one waits for the
+    // executable, which would otherwise stop at a full pipe.
+    let ended = Arc::new(AtomicBool::new(false));
+    let written = child.stdout.take().map(|output| {
+        let ended = Arc::clone(&ended);
+        thread::spawn(move || {
+            pass_on_output(output, &ended, readable, queued, |part| {
+                let mut to = stdout::lock();
+                to.write_all(part)?;
+                to.flush()
+            })
+        })
+    });
     // The executable is where a stop can reach it, and one asked for
     // before now is passed on.
     {
@@ -277,25 +387,33 @@ pub(super) fn launch(
         drop(state);
         thread::sleep(Duration::from_millis(20));
     };
-    // The run's line comes before what it published.
-    progress::end();
+    ended.store(true, Ordering::Release);
     let status = match status {
         Ok(status) => status,
         Err(error) => {
+            progress::end();
             return RanApplication::NotRun(format!(
                 "{} could not be waited for: {error}",
                 executable.display()
             ));
         }
     };
+    // All the program wrote comes before the record of its run.
+    let line_begun = written.is_some_and(|written| written.join().unwrap_or(false));
     let _ = Stamp::record_optional(workspace, &[relative.as_str()]);
     let recorded = fs::read_to_string(&results).unwrap_or_default();
-    read_run(&recorded).unwrap_or_else(|started| {
+    let ran = read_run(&recorded).unwrap_or_else(|started| {
         let when = if started { "while running" } else { "before" };
         RanApplication::NotRun(format!(
             "the executable stopped ({status}) {when} the application"
         ))
-    })
+    });
+    if line_begun && matches!(ran, RanApplication::Stopped { .. }) {
+        outln!("");
+    }
+    // The run's line comes before what it published.
+    progress::end();
+    ran
 }
 
 /// What became of a run, from the results `recorded` its executable
@@ -469,6 +587,68 @@ mod tests {
         fs::write(&result, "previous result").unwrap();
         fs::set_permissions(&result, fs::Permissions::from_mode(0o200)).unwrap();
         check_output(&result, &[SourcePath::given(app)], "application results").unwrap();
+    }
+
+    /// OUT-1: the program's bytes are passed on as they are, in order, and
+    /// whether its last line has an end is known.
+    #[test]
+    fn what_a_program_writes_is_passed_on_as_it_is() {
+        // More than one read of the pipe takes.
+        let long = [b"x".repeat(20_000), b"\n".to_vec()].concat();
+        let cases: [(&[u8], bool); 5] = [
+            (b"", false),
+            (b"one\ntwo\n", false),
+            (b"one\ntwo", true),
+            (b"\xff\0\r", true),
+            (&long, false),
+        ];
+        for (written, begun) in cases {
+            let mut passed = Vec::new();
+            let ended = AtomicBool::new(false);
+            let line_begun = pass_on_output(
+                written,
+                &ended,
+                |_| Ok(true),
+                |_| Ok(0),
+                |part| passed.write_all(part),
+            );
+            assert_eq!(passed, written);
+            assert_eq!(line_begun, begun, "{written:?}");
+        }
+    }
+
+    /// A process that the program started may hold its standard output open
+    /// after it, and write to it. What is in the pipe as the program's end is
+    /// seen is passed on, and nothing written later.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_ended_programs_output_is_drained_and_not_waited_for() {
+        /// A pipe that gives three bytes a read, so that a few take several.
+        struct Short(io::PipeReader);
+        impl Read for Short {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let most = buffer.len().min(3);
+                self.0.read(&mut buffer[..most])
+            }
+        }
+
+        let (from, mut held) = io::pipe().unwrap();
+        held.write_all(b"one\ntwo").unwrap();
+        let mut passed = Vec::new();
+        let ended = AtomicBool::new(true);
+        let line_begun = pass_on_output(
+            Short(from),
+            &ended,
+            |from| readable(&from.0),
+            |from| queued(&from.0),
+            |part| {
+                // There for the next read.
+                held.write_all(b"later\n")?;
+                passed.write_all(part)
+            },
+        );
+        assert_eq!(passed, b"one\ntwo");
+        assert!(line_begun);
     }
 
     #[test]
