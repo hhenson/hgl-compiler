@@ -1044,6 +1044,15 @@ impl<'a> Typer<'a> {
             _ => ValueCategory::Value,
         };
         self.flow.settle_category(local, category);
+        // FN-19: the local is what the pack read it is given is.
+        if category == ValueCategory::Unsettled
+            && value.is_some_and(|value| {
+                self.constant_place_category(value) == ValueCategory::Connection
+            })
+        {
+            let at = self.flow.locals()[local].at;
+            self.pack_connections.insert(at);
+        }
     }
 
     /// TST-3: a trace is bound with `let`, even when another statement in

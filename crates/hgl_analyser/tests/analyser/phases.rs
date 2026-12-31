@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use common::{check, check_broken};
+use common::{check, check_broken, marked};
 
 /// MAP-9 gives the callback its key, or a growing list's position, as a
 /// connection, which a `const` parameter cannot take (FN-1).
@@ -57,6 +57,76 @@ fn noted_growing_renamed(items: list<i64>) { map{key: "position"}(note_const_pos
         "{}",
         checked.report
     );
+}
+
+/// FN-1, FN-3, FN-19: an entry of a temporal pack is a connection, as a
+/// temporal parameter is, and so is what a call gives that is given one.
+/// A `const` parameter takes neither, whether or not anything calls the
+/// graph. A value function's pack holds ordinary values, which are no
+/// constant expression there (#1496).
+#[test]
+fn a_temporal_pack_cannot_supply_a_constant_parameter() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn k(const x: i64) -> i64 => x
+fn tp(rest: ...i64{2}) -> i64 { when { return 1 } }
+fn h(x: i64) -> i64 => k(x) #! phase/connection.as_constant FN-3
+fn m(a: i64, b: i64) -> i64 => k(tp(a, b)) #! phase/connection.as_constant FN-3
+fn i(rest: ...i64{2}) -> i64 => k(rest[0]) #! phase/connection.as_constant FN-3
+fn l(rest: ...i64{2}) -> i64 => k(tp(...rest)) #! phase/connection.as_constant FN-3
+operator es<R>(rest: ...i64) -> R
+impl fn es(rest: ...i64{2}) -> i64 { when { return 1 } }
+fn j(rest: ...i64{2}) -> i64 => k(es(...rest)) #! phase/connection.as_constant FN-3
+const fn s(rest: ...i64{1}) -> i64 => k(rest[0]) #! type/argument.constant FN-1
+"#,
+    )]);
+}
+
+/// FN-19, FN-19d: a `let`, a slice and a loop read the same entries. The
+/// place is told once, where it is written, and not again for a call that
+/// gives the pack its entries (ERR-9).
+#[test]
+fn a_bound_pack_entry_cannot_supply_a_constant_parameter() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+fn sized(value: i64, const size: i64) -> i64 => value
+fn alias(rest: ...i64{2}) -> i64 {
+    let again = rest
+    return sized(1, again[1]) #! phase/connection.as_constant FN-3
+}
+fn entry(rest: ...i64{2}) -> i64 {
+    let first = rest[0]
+    return sized(1, first) #! phase/connection.as_constant FN-3
+}
+fn sliced(rest: ...i64{2}) -> i64 => sized(1, rest[1:][0]) #! phase/connection.as_constant FN-3
+fn looped(rest: ...i64{2}) -> i64 {
+    var last = rest[0]
+    for item in rest { last = sized(1, item) } #! phase/connection.as_constant FN-3
+    return last
+}
+fn called(a: i64, b: i64) -> i64 => entry(a, b)
+"#,
+    )]);
+}
+
+/// FN-1, FN-6: a `const` parameter beside a pack still takes an ordinary
+/// value, and what a value function gives for a pack that may be empty is
+/// left to the call that gives the entries.
+#[test]
+fn a_pack_beside_a_constant_argument_is_accepted() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn count(values: ...i64) -> i64 => 3
+fn sized(value: i64, const size: i64) -> i64 => value
+fn fixed(const size: i64, rest: ...i64{2}) -> i64 => sized(rest[0], size)
+fn literal(rest: ...i64{2}) -> i64 => sized(rest[1], 4)
+fn open(rest: ...i64) -> i64 => sized(1, count(...rest))
+fn used(a: i64, b: i64) -> i64 => fixed(2, a, b) + literal(a, b) + open()
+"#,
+    )]);
 }
 
 /// FN-7: "A direct call in composition gives the anonymous function kind

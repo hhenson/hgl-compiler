@@ -1170,6 +1170,13 @@ impl<'a> Typer<'a> {
         for (local, category) in names.iter().zip(categories) {
             self.flow.settle_category(*local, category);
         }
+        // CTRL-15, FN-19: a loop over a pack binds each entry in its turn.
+        if matches!(sequence.kind, ExprKind::DeferredPackRead)
+            && self.connected_pack(domain.view()).is_some()
+        {
+            let bound = names.iter().map(|&name| self.flow.locals()[name].at);
+            self.pack_connections.extend(bound);
+        }
         let outer = self.enter_loop(domain, sequence, &names);
         if let Some((at, label, over)) = field_item {
             self.flow.bind_field(super::read_flow::FieldBinding {

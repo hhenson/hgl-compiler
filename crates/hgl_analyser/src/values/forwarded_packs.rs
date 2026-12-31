@@ -22,16 +22,16 @@ use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
-use super::Typer;
 use super::read_state::BoundPack;
+use super::{Typer, Written};
 use crate::constant::Fault;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{
     BinaryOperator, Callee, Expr, ExprKind, Form, Local, PACK_ENTRY_LOCAL_PREFIX, PackInput, Stmt,
     ValueCategory,
 };
-use crate::program::{Binding, LocalKind};
-use crate::types::{Argument, Constant, ConstantValue, Pack, Scalar, Type};
+use crate::program::{Binding, LocalKind, Role};
+use crate::types::{Argument, Constant, ConstantValue, Pack, Parameter, Scalar, Type};
 use crate::{codes, error};
 
 /// Binding and written-type passes still record source information for
@@ -175,6 +175,9 @@ impl<'a> Typer<'a> {
             .or(expected)
             .cloned()
             .unwrap_or(Type::Unknown);
+        if self.spread_connects(list) {
+            self.pack_connections.insert(list.at());
+        }
         if computed || named_tuple {
             // GEN-7: keep the written arguments, but reread the spread
             // and the call after the enclosing instance supplies its keys.
@@ -202,6 +205,52 @@ impl<'a> Typer<'a> {
             },
             ty,
         ))
+    }
+
+    /// The parameter behind the pack that `node` names or slices, where each
+    /// of its entries is a connection of the graph being read (FN-3, FN-19).
+    /// `None` for a pack a loop makes, whose entries can be ordinary values,
+    /// and for one declared for a function (FN-8b), left to the instance.
+    pub(super) fn connected_pack(&self, node: Written<'_>) -> Option<&'a Parameter> {
+        if !self.in_composition() {
+            return None;
+        }
+        let pack = self.pack_entries_of(node)?;
+        let parameter = self.parameter_pack(pack)?;
+        (self.is_temporal_input(pack)
+            && !self.env.module.dependent_packs.contains_key(&parameter.at))
+        .then_some(parameter)
+    }
+
+    /// Whether the call `list` gives a connection whatever entries its
+    /// spreads have: a temporal function's result is one (FN-3), and so is
+    /// that of any call given one (FN-6), as a pack that cannot be empty
+    /// gives it (GEN-10). A slice of a pack can be empty (FN-19d).
+    fn spread_connects(&self, list: &SourceUse) -> bool {
+        if !self.in_composition() {
+            return false;
+        }
+        let named = list
+            .callee()
+            .and_then(|callee| self.named_declarations(&callee))
+            // GEN-8: a call that writes generic arguments has its own name.
+            .or_else(|| self.named_declarations(list));
+        // FN-4: of a pair, the operands decide which definition is called.
+        let temporal = named.is_some_and(|(module, declarations)| {
+            let unit = &self.env.program.modules[module];
+            !declarations.is_empty()
+                && declarations
+                    .iter()
+                    .all(|&index| unit.declarations[index].kind.role() == Some(Role::Temporal))
+        });
+        temporal
+            || spread_operands(list).any(|spread| {
+                self.sliced_pack(spread.view()).is_none()
+                    && self.connected_pack(spread.view()).is_some_and(|pack| {
+                        let generics = &self.env.signature.generics;
+                        super::unification::pack_bounds(pack, generics, None).0 > 0
+                    })
+            })
     }
 
     /// Check the declaration-time shape and bindings of a pack comprehension.
