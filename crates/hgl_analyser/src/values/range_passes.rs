@@ -499,14 +499,12 @@ impl Typer<'_> {
             .collect()
     }
 
-    /// CTRL-16, EXPR-7, EXPR-17: past the pass limit a guard that
-    /// combines this index with a field name runs as an ordinary condition.
-    /// Only its arms are guarded. The field pass now distinguishes an
-    /// aliased struct from a list whose elements are ordinary values.
-    fn field_guarded_index(&self, node: &SourceUse, range: LocalId) -> bool {
+    /// CTRL-16, EXPR-17: the locals of a guard that reads an actual
+    /// field name. An ordinary collection element supplies no such name.
+    fn field_guard_names(&self, guard: &SourceUse) -> Vec<LocalId> {
         let passes = self.flow.field_passes();
         if passes.is_empty() {
-            return false;
+            return Vec::new();
         }
         // Range passes share this stack with fields, but carry integers.
         let field = |local: &LocalId| {
@@ -522,13 +520,39 @@ impl Typer<'_> {
                     )
             })
         };
-        std::iter::successors(node.parent_edge(), |(part, _)| part.parent_edge())
-            .filter(|(_, edge)| matches!(edge, walk::Edge::ArmBody(_)))
-            .filter_map(|(part, _)| part.guard())
-            .any(|guard| {
-                let names = self.locals_named(&guard);
-                names.contains(&range) && names.iter().any(field)
-            })
+        let names = self.locals_named(guard);
+        if names.iter().any(field) {
+            names
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// CTRL-16: a range whose pass limit left this field guard to
+    /// ordinary checking. Only a rejection in this conditional needs
+    /// the explanation, even when the enclosing loop has other errors.
+    pub(super) fn limited_field_range(&self, guard: &SourceUse) -> Option<Location> {
+        let names = self.field_guard_names(guard);
+        for (local, domain) in self.flow.range_domains() {
+            if names.contains(local)
+                && let Some(domain) = domain
+                && let Some(RangePasses::Known(values)) = self.range_bounds(domain)
+                && self.past_pass_limit(&values)
+            {
+                return Some(domain.at());
+            }
+        }
+        None
+    }
+
+    /// CTRL-16, EXPR-7: only indexes inside the arms of a mixed guard
+    /// on this range take the ordinary runtime reading.
+    fn field_guarded_index(&self, node: &SourceUse, range: LocalId) -> bool {
+        !self.flow.field_passes().is_empty()
+            && std::iter::successors(node.parent_edge(), |(part, _)| part.parent_edge())
+                .filter(|(_, edge)| matches!(edge, walk::Edge::ArmBody(_)))
+                .filter_map(|(part, _)| part.guard())
+                .any(|guard| self.field_guard_names(&guard).contains(&range))
     }
 
     /// The first pass of `ranges`, the outermost first, that is composed and
@@ -556,15 +580,16 @@ impl Typer<'_> {
             Some(RangePasses::InInstance) => return RangeIndex::InInstance,
             Some(RangePasses::TooMany) | None => return RangeIndex::Within,
         };
-        let indexed = self.locals_named(node).contains(local);
-        if indexed && self.past_pass_limit(&values) && self.field_guarded_index(node, *local) {
-            return RangeIndex::Within;
-        }
         // Every pass of a range that decides neither the index nor the passes
         // within it is as the first: that there is one is all it says.
-        let decides = indexed
+        let decides = self.locals_named(node).contains(local)
             || (inner.iter().filter_map(|(_, domain)| domain.as_ref()))
                 .any(|domain| self.locals_named(domain).contains(local));
+        // CTRL-16: the guard also limits an index through the bounds
+        // of an inner range, as in j over 0..<i under a guard on i.
+        if decides && self.past_pass_limit(&values) && self.field_guarded_index(node, *local) {
+            return RangeIndex::Within;
+        }
         if !decides && !values.is_empty() {
             values.end = values.start + 1;
         }

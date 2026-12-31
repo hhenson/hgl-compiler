@@ -242,6 +242,31 @@ fn prefix(q: Q, xs: list<f64, 2>) -> f64 {{
     }
 }
 
+/// CTRL-16, EXPR-7, EXPR-17: i limits j, so the field guard on i
+/// also protects xs[j]. The same index after the guard is still checked.
+#[test]
+fn a_field_guard_protects_an_index_bounded_by_the_guarded_range() {
+    for (tail, expected) in [("ys[0]", None), ("xs[j]", Some("type/list.index"))] {
+        let checked = module(&format!(
+            r#"struct Q {{ bid: f64 }}
+fn prefix(q: Q, xs: list<f64, 2>) -> f64 {{
+    var sum = xs[0]
+    for i in 0..<4097 {{
+        let row = q
+        for j in 0..<i {{
+            let ys = [for name in row: if i <= 2 && name == "bid" {{ xs[j] }} else {{ xs[0] }}]
+            sum = sum + {tail}
+        }}
+    }}
+    return sum
+}}
+"#,
+        ));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(codes, expected.as_slice(), "{tail}: {}", checked.report);
+    }
+}
+
 /// CTRL-16, EXPR-7: an ordinary reading that rejects reports the limit.
 /// A loop needing only index checks still judges the index in every pass.
 #[test]
@@ -399,23 +424,44 @@ fn a_type_written_in_a_pass_is_held_to_its_sizes() {
     }
 }
 
+/// CTRL-16, EXPR-17: the else arm is invalid but never selected.
+fn field_pick(end: usize, condition: &str) -> String {
+    format!(
+        r#"struct Q {{ bid: f64 }}
+fn pick(q: Q, x: f64) -> f64 {{
+    var y = x
+    for i in 0..<{end} {{
+        let xs = [for name in q: if {condition} && name == "bid" {{ x }} else {{ x + "bad" }}]
+        y = xs[0]
+    }}
+    return y
+}}
+"#,
+    )
+}
+
+/// CTRL-16, EXPR-17: when the pass limit prevents selection by a
+/// range and field guard, explain why the dead arm was checked.
+#[test]
+fn a_rejected_field_arm_reports_the_range_limit() {
+    let checked = module(&field_pick(4097, "i < 4097"));
+    let mut codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    codes.sort_unstable();
+    assert_eq!(
+        codes,
+        ["local:type/range.passes", "operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
+}
+
 /// CTRL-16, EXPR-17: the range index and field name are both constant
 /// in the inner pass, so only the selected arm is checked.
 #[test]
 fn a_guard_can_combine_a_range_index_and_a_field_name() {
-    let checked = module(
-        r#"struct Q { bid: f64 }
-fn pick(q: Q, x: f64) -> f64 {
-    var y = x
-    for i in 0..<1 {
-        let xs = [for name in q: if i == 0 && name == "bid" { x } else { x + "bad" }]
-        y = xs[0]
-    }
-    return y
-}
-test one { assert eval pick(q: [Q(bid: 1.0)], x: [5.0]) == [5.0] }
-"#,
-    );
+    let mut source = field_pick(1, "i == 0");
+    source.push_str("test one { assert eval pick(q: [Q(bid: 1.0)], x: [5.0]) == [5.0] }\n");
+    let checked = module(&source);
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }
 

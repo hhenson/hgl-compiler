@@ -79,7 +79,8 @@ hgraph: partial
   declared node, a source or a lifted call: it publishes both, and each use takes its own
   connection (ERR-15, #2156). A saved result read as its nullable is that connection too
   (`hglrt::result_nullable`), so a node given `quote(x)` as a nullable and the same node
-  given a saved `quote(x)` are one (#4585). Two uses of a result from elsewhere as its
+  given a saved `quote(x)` are one (#4585), and so are two such calls of a value function,
+  where the nullable has a connection of its own (#4826). Two uses of a result from elsewhere as its
   nullable share one reader. The hgraph test `shared_results` counts starts, checks and stops.
 - Left: a branch or another child that is given a result, and its nullable as another
   input, reads the result with a node of its own.
@@ -340,6 +341,10 @@ hgraph: partial
   core's LIFT-11, #1608). A new failure of an argument is raised first (ERR-12,
   ERR-15), then every argument is asked, then defaults and values are bound.
 
+hgl-rust: partial
+
+- Lifted calls wait for a required window to reach its minimum. Window defaults remain open. (#4524)
+
 ## FN-12
 
 analyser: partial
@@ -363,6 +368,10 @@ hgraph: partial
   (FN-7, CTRL-6, CTRL-10).
 - A partially valid tuple waits for the missing position even with a declared default. Nested fixed lists can be supplied whole.
 - Left: whole reads of the forms TYPE-9 does not write.
+
+hgl-rust: partial
+
+- A lifted list parameter receives held values oldest first when the element has the same Rust type in the window and the function. Lifted `len` counts in place. Nested windows and converting fixed lists inside composite elements remain open (#4524).
 
 ## FN-13
 

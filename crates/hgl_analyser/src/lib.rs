@@ -54,6 +54,7 @@
 //!   stages after this one;
 //! * `cycles` rejects a constant whose value depends on itself, read
 //!   from the typed program (UNIT-13);
+//! * `trace_order` checks constant keys in typed test traces (TST-7);
 //! * `store_keys` rejects a key of the global store used with two
 //!   types in one program, read from the typed program (TIME-12).
 //!
@@ -142,6 +143,7 @@ mod substitution;
 pub use layout_applications::LayoutApplications;
 #[cfg(test)]
 mod tests;
+mod trace_order;
 mod type_parts;
 mod type_values;
 pub use type_values::TypeStorageLimit;

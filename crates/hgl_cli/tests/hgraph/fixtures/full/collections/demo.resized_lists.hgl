@@ -375,4 +375,17 @@ test first_empty_fields {
     ]) == [true, true, true, true]
 }
 
-# eval-run: compiler, 15 tests: generated guards and deltas when hgraph reuses dropped positions or writes empty children (#2744, #2757, #4407)
+# TYPE-16f.3,7, END-3: the update fits the declared size but contradicts the written size.
+fn write_at(i: i64) -> list<i64, 2> {
+    when { return delta<list<i64, 2>>(updated: {i: 9}, size_modified: 1) }
+}
+# TYPE-16e.3, TYPE-16f.7: reducing the pair by one also excludes slot 1.
+fn reduce_at(i: i64) -> list<i64, 2> {
+    when { return delta<list<i64, 2>>(updated: {i: 9}, size_modified: -1) }
+}
+test fixed_update_bounds {
+    assert raises("value.index_out_of_range") { eval write_at(i: [1]) }
+    assert raises("value.index_out_of_range") { eval reduce_at(i: [1]) }
+}
+
+# eval-run: compiler, 16 tests: generated guards and deltas when hgraph reuses dropped positions or writes empty children (#2744, #2757, #4407)
