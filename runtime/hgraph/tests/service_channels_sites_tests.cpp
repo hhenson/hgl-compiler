@@ -83,7 +83,7 @@ Left left_of_two(i64 arrivals, const std::function<void(Wiring&)>& calls, bool n
     return {books[0]->held(), books[1]->held()};
 }
 
-TEST_CASE("a fallback member does not register a caller (SVC-13, SVC-17)") {
+TEST_CASE("a skipped member slot does not register a caller (SVC-13, SVC-17)") {
     left_of_two(1, [](Wiring&) {
         const channels::CallSites sites{{.name = "test::a", .form = Form::plain, .member_only = true},
                                        {"test::b", Form::plain}};

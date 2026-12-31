@@ -860,17 +860,18 @@ fn caller(x: Win) -> i64 => configured(x) + wrapped(x) + passed(x)",
     );
 }
 
-/// GEN-1a, FN-1: a temporal signature can nest or return a value callback.
+/// GEN-1a, FN-1, FN-17: a value callback in a temporal signature
+/// needs ordinary types for both its input and its result.
 #[test]
 fn nested_value_callbacks_require_ordinary_arguments() {
-    for signature in [
-        "fn apply<T>(x: T, f: (const fn(T) -> T)? = null) -> T => x",
-        "fn apply<T>(x: T) -> (const fn(T) -> T)? => null",
+    for (template, callback) in [
+        ("const fn(T) -> i64", "fn(v) => 1"),
+        ("const fn(i64) -> list<T>", "fn(v) => []"),
     ] {
         let checked = module(&format!(
             "struct Quote {{ bid: i64 }}
-{signature}
-fn caller(x: atomic<Quote>) {{ let ignored = apply(x) }}"
+fn apply<T>(x: T, f: {template}) -> T => x
+fn caller(x: atomic<Quote>) {{ let ignored = apply(x, {callback}) }}"
         ));
         assert!(
             checked

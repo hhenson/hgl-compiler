@@ -40,3 +40,24 @@ fn has_quote(price: i64) -> bool => available(checked_tick(price, -1))
 test a_rejected_tick_withdraws_a_quote_once {
     assert eval has_quote([1, 101, 1, 1, 102]) == [_, true, false, _, true]
 }
+
+# TIME-7, END-11. A bid stays available when the venue withdraws its offer.
+struct Market {
+    bid: i64
+    ask: i64
+}
+fn market(price: i64, offering: bool) -> Market {
+    inject out
+    when {
+        out.bid = price
+        if offering { out.ask = out.bid + 1 } else { invalidate(out.ask) }
+    }
+}
+fn offer_available(price: i64, offering: bool) -> bool {
+    let quote = market(price, offering)
+    return available(quote.ask)
+}
+
+test a_bid_alone_does_not_wake_the_offer_reader {
+    assert eval offer_available([100, 101, 102, 103], [true, false, false, true]) == [true, false, _, true]
+}

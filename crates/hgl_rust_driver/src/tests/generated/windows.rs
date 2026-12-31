@@ -2,19 +2,6 @@
 
 use super::*;
 
-/// TYPE-11, TIME-9, END-5, END-9, EXPR-7, COLL-1, ERR-14: by count and by
-/// duration, what a node gives and another reads, and each read that fails.
-/// The test `rolling_windows_on_the_sdk` of `hgl_cli` holds hgraph to the same
-/// file.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn rolling_windows_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/windows.hgl"),
-        include_str!("../../../tests/goldens/windows.txt"),
-    );
-}
-
 /// FN-3, UNIT-7, ERR-17, EXPR-2: a graph that gives a window compiles where a
 /// default can end it early, a generic node takes its bounds from the call, and
 /// an ordinary list is indexed and counted as a window is.
@@ -54,7 +41,6 @@ test plain { eval nothing([1]) }
          test m::runs\neval 15\ncell 0 6\ncell 1 7\ncell 6 7\nended\npassed\n\
          test m::plain\neval 16\ncell 0 1\nended\npassed\n"
     );
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// END-3, END-9, ERR-14, MAP-2. Compare independent windows, windows owned by

@@ -2978,6 +2978,7 @@ const fn one() -> i64 => check(type(1), true) #! shape/delta.unsupported_shape T
 
 /// CTRL-16, GEN-7j, GEN-17: a loop inside the selected branch supplies
 /// the key for both a size expression and a pack member type.
+/// UNIT-12: the branch local must not hide the module function d.
 #[test]
 fn branch_annotations_use_the_key_of_the_reaching_pass() {
     crate::common::marked(&[(
@@ -2991,7 +2992,7 @@ const fn widths<T, const N: i64, ...Us>(x: T, items: ...Us) -> i64 {
 }
 const fn changes<T, ...Us>(x: T, items: ...Us) -> i64 {
     if T is i64 {
-        for k in arg_keys(Us) { if k == 1 { let d: delta<Us[k]>? = null } }
+        for k in arg_keys(Us) { if k == 1 { let change: delta<Us[k]>? = null } }
     }
     return 0
 }

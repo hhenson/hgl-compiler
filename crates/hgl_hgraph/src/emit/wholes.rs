@@ -45,7 +45,11 @@ pub(super) struct Wholes;
 /// family's: a collection or a tuple, or a `std::optional` of one or of a
 /// struct hgraph holds as a bundle.
 fn held(emitter: &mut Emitter, ty: &Type) -> Option<String> {
-    if matches!(ty, Type::Delta(_)) {
+    // TYPE-14, EXPR-34.9: a complete nullable abstract value holds the
+    // same descendant as its non-null payload.
+    if matches!(ty, Type::Delta(_))
+        || matches!(ty, Type::Nullable(inner) if abstract_atomic(emitter.program, inner))
+    {
         return emitter.named_type(ty);
     }
     let Type::Atomic(payload) = ty else {
@@ -81,7 +85,8 @@ fn held(emitter: &mut Emitter, ty: &Type) -> Option<String> {
 
 /// True where `ty` is an atomic of a nullable composite.
 fn optional(ty: &Type) -> bool {
-    matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Nullable(_)))
+    matches!(ty, Type::Nullable(_))
+        || matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Nullable(_)))
 }
 
 impl Emitter<'_> {
@@ -192,13 +197,15 @@ impl Family for Wholes {
         }
         let declared = scope.body.locals[local].ty.omission_removed().clone();
         held(emitter, &declared)?;
-        let Type::Atomic(payload) = &declared else {
-            return None;
+        let payload = match &declared {
+            Type::Atomic(inner) => &**inner,
+            Type::Nullable(_) => &declared,
+            _ => return None,
         };
         // ERR-12: "a binding a test has proved is not null is read as its
         // payload's type there".
-        let proved = matches!(&**payload, Type::Nullable(inner) if **inner == value.ty);
-        if **payload != value.ty && !proved {
+        let proved = matches!(payload, Type::Nullable(inner) if **inner == value.ty);
+        if *payload != value.ty && !proved {
             return None;
         }
         let view = scope.local(local);

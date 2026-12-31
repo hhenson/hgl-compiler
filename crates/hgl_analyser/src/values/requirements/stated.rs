@@ -29,7 +29,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Type,
 };
 use crate::values::equal_types::EqualTypes;
-use crate::values::fit::{is_or_inherits, known_same, whole};
+use crate::values::fit::{abstract_struct, is_or_inherits, known_same, never_null, whole};
 use crate::values::inference::unsaid;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -1505,27 +1505,10 @@ pub(super) fn is_or_inherits_as_stated(
 
 /// GEN-7d: a stated category fixes a non-null shape even when the
 /// particular struct or enum is still open.
-pub(in crate::values) fn non_null_payload(program: &Program, ty: &Type) -> bool {
-    let named = Categories::ANY_STRUCT.union(Categories::ENUM);
-    never_null(ty)
-        || matches!(ty, Type::StripNull(_))
-        || category_holds(program, ty, named) == Some(true)
-}
-
-/// Whether no instance can make a nullable type of `ty`.
-fn never_null(ty: &Type) -> bool {
-    match ty {
-        Type::Nullable(_)
-        | Type::StripNull(_)
-        | Type::Parameter { .. }
-        | Type::PackMember { .. }
-        | Type::Expansion { .. }
-        | Type::Unknown => false,
-        // TYPE-9: `atomic<U>` of an `i64?` is an `i64?`.
-        Type::Atomic(_) => !names_parameter(ty),
-        // TYPE-16: even an open delta has its own type or reduces to
-        // a non-null value. A published null is carried inside it.
-        _ => true,
+impl crate::values::fit::PayloadFacts for Program {
+    fn has_named_category(&self, ty: &Type) -> bool {
+        let named = Categories::ANY_STRUCT.union(Categories::ENUM);
+        category_holds(self, ty, named) == Some(true)
     }
 }
 
@@ -1634,6 +1617,11 @@ impl<'a> Questions<'a> {
         };
         let answer = match asked {
             Question::Inherits => self.told(&ty, &other),
+            // GEN-3b.5, GEN-7c: one equality of a reflected member
+            // cannot settle a call before the other bounds on its key
+            // have been intersected by stated_member_choices. This also
+            // keeps an unrelated member out of an ordinary trial.
+            Question::Equal if matches!(ty, Type::PackMember { .. }) => None,
             Question::Equal => self.stated(&ty, &other, asked),
             Question::Contains => is_or_inherits(self.program, &other, &ty)
                 .or_else(|| self.stated(&ty, &other, asked)),
@@ -2017,18 +2005,6 @@ impl Subject<'_> {
     }
 }
 
-/// Whether `ty` is an abstract struct. `None` where it is not known, as of a
-/// type that an instance gives.
-pub(in crate::values) fn abstract_struct(program: &Program, ty: &Type) -> Option<bool> {
-    if matches!(
-        ty,
-        Type::Parameter { .. } | Type::PackMember { .. } | Type::StripNull(_)
-    ) {
-        return None;
-    }
-    Categories::of(program, ty).map(|category| category == Some(Categories::ABSTRACT_STRUCT))
-}
-
 /// GEN-6: what the operator's condition says of the types and values
 /// bound by the candidate's declared parameters. Callability requirements
 /// and options the declaration leaves open still need call-site facts.
@@ -2070,17 +2046,29 @@ pub(in crate::values) struct ConditionArms {
 /// conjunction combines them. Endpoint checks can still use partial facts.
 pub(in crate::values) fn condition_arms(condition: &SourceUse) -> ConditionArms {
     let mut complete = true;
-    let arms = expand_arms(condition, true, &mut complete);
+    let arms = expand_arms(condition, true, &mut complete, false);
     ConditionArms { arms, complete }
+}
+
+/// GEN-6h.2: a partial alternative can still suggest a call because
+/// the matcher checks the full guard. Only this search folds duplicates.
+pub(in crate::values) fn proposal_arms(condition: &SourceUse) -> Vec<Vec<ArmTerm>> {
+    let mut complete = true;
+    expand_arms(condition, true, &mut complete, true)
 }
 
 /// Carry one completeness flag through both sides, including under negation.
 /// Once an inner expansion loses a term, an outer one cannot recover it.
-fn expand_arms(condition: &SourceUse, positive: bool, complete: &mut bool) -> Vec<Vec<ArmTerm>> {
+fn expand_arms(
+    condition: &SourceUse,
+    positive: bool,
+    complete: &mut bool,
+    deduplicate: bool,
+) -> Vec<Vec<ArmTerm>> {
     let condition = &condition.condition_term();
     match condition.predicate() {
         Some(Predicate::Not) => match condition.operand(Operand::Sole) {
-            Some(inner) => expand_arms(&inner, !positive, complete),
+            Some(inner) => expand_arms(&inner, !positive, complete, deduplicate),
             None => {
                 *complete = false;
                 vec![Vec::new()]
@@ -2091,8 +2079,19 @@ fn expand_arms(condition: &SourceUse, positive: bool, complete: &mut bool) -> Ve
                 *complete = false;
                 return vec![Vec::new()];
             };
-            let mut left = expand_arms(&left, positive, complete);
-            let right = expand_arms(&right, positive, complete);
+            // GEN-6h.2, GEN-7 D1: grouping a branch does not change
+            // its facts. Collapse duplicates before the product limit
+            // can discard a later conjunct.
+            if deduplicate
+                && crate::values::written::same_operand(
+                    left.view().ungrouped(),
+                    right.view().ungrouped(),
+                )
+            {
+                return expand_arms(&left, positive, complete, deduplicate);
+            }
+            let mut left = expand_arms(&left, positive, complete, deduplicate);
+            let right = expand_arms(&right, positive, complete, deduplicate);
             if (joined == Predicate::And) != positive {
                 if left.len() + right.len() > crate::INSTANCES {
                     *complete = false;

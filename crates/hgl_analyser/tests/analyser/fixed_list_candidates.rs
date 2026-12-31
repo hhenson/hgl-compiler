@@ -220,7 +220,7 @@ fn a_sized_candidate_outranks_an_unsized_one_in_either_order() {
             ],
         ),
         (
-            "operator pick<T>(xs: list<T>) -> i64",
+            "operator pick<T>(xs: T) -> i64",
             "impl const fn pick<T, N>(xs: list<T, N>) -> i64 => N",
             "impl const fn pick<T>(xs: list<T>) -> i64 => -1",
             ["pick(list<T, N>)", "pick(list<T, N>)", "pick(list<T>)"],
@@ -1060,4 +1060,16 @@ impl fn width<T, const N: i64>(items: atomic<list<T, N>>) -> i64 {
 fn count() -> i64 => width([8, 13])
 "#,
     )]);
+}
+
+/// FN-3, EXPR-9, TYPE-10: a literal wired into a direct call gives
+/// the fixed list its length before the atomic connection is made.
+#[test]
+fn a_wired_list_decides_the_length_of_a_direct_call() {
+    let checked = module(
+        "fn size<const N: i64>(xs: atomic<list<i64, N>>) -> i64 => N
+fn width() -> i64 => size([1, 2])",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(call_generics(&checked, "width", "size"), [["2"]]);
 }

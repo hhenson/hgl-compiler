@@ -780,10 +780,10 @@ test t {{
     );
 }
 
-/// SVC-13, SVC-17: a skipped first site can supply the member without
-/// taking a caller slot. The possible call keeps its position.
+/// SVC-13, SVC-40: a skipped site occupies a slot. A read requires a
+/// composed call, checked after the conditional call has been wired.
 #[test]
-fn a_skipped_member_input_precedes_the_conditional_site() {
+fn a_conditional_site_is_checked_after_the_member_read() {
     let text = written(&format!(
         r#"{CHANNELS}fn sees(status: channel_status) -> i64 {{ when {{ return 1 }} }}
 adaptor optional{{on: bool}} serves market::heard {{
@@ -805,6 +805,8 @@ test t {{
             "const ::hglrt::channels::CallSites sites_",
             ".member_only = true",
             ".member(wiring_, ",
+            ".read(",
+            ".check_members();",
         ],
     );
     assert!(text.contains("true, false>{1}(wiring_, "));

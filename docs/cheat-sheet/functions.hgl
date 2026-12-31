@@ -74,7 +74,16 @@ const fn read_lots(decode: const fn(i64) -> i64?, fills: i64) -> i64 {
     return if lots == null { 0 } else { lots }
 }
 
+# FN-15 keeps the position resolved before the list grows.
+const fn grow(var xs: list<i64>, var elem: i64) {
+    append(xs, 99)
+    elem = 42
+}
+
 test a_function_written_in_place {
+    var xs: list<i64> = [1, 2]
+    grow(xs, xs[-1])
+    assert xs == [1, 42, 99]
     assert read_lots(signed_lots, 5) == -5
     assert reverse(3) == -3
     # FN-17c, GEN-2b: the body supplies the open result type.
@@ -452,6 +461,20 @@ const fn unchecked_counts<...As>(args: ...{As}) -> i64 {
     # expect-error(constraint, "requires.unmet")
     return checked_sum(add_counts, ...args)
 }
+
+# GEN-3c, GEN-13c. Only the type test distinguishes the two zeros.
+struct ZeroTag<const k: f64> { v: i64 }
+const fn positive_zero<const k: f64>() -> f64
+    requires k == -0.0 && k == 0.0 && !(ZeroTag<k> == ZeroTag<-0.0>) => k
+
+test a_filtered_zero {
+    assert positive_zero() == 0.0
+}
+
+# GEN-1, GEN-6d. The first entry fixes R for both entries.
+operator same_pair<R>(x: i64) -> tuple<R, R>
+# expect-error(operator, "impl.result")
+impl const fn same_pair(x: i64) -> tuple<i64, str> => (x, "a")
 
 # FN-19a, CTRL-16. Only the selected key supplies an argument.
 const fn is_price(key: str) -> bool => key == "price"

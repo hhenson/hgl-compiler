@@ -329,7 +329,7 @@ struct CallSite {
     std::string_view name;
     Form form;
     std::optional<i64> max_burst{};
-    /// A fallback member occupies a position but never calls the instance.
+    /// A skipped member slot occupies a position but never calls the instance.
     bool member_only = false;
 };
 
@@ -366,8 +366,8 @@ class CallSites {
   public:
     CallSites(std::initializer_list<CallSite> sites);
 
-    /// The member of the call's instance, given that of each site's in order:
-    /// that of the first where the graph composes none.
+    /// Wire candidate ports before the body chooses a site. This alone
+    /// does not compose a read, which may be inside an ordinary branch.
     template <class T>
     [[nodiscard]] hgraph::Port<hgraph::TS<T>>
     member(hgraph::Wiring& wiring, std::initializer_list<hgraph::Port<hgraph::TS<T>>> of) const {
@@ -375,13 +375,25 @@ class CallSites {
         if (of_one_instance()) {
             return chosen;
         }
-        sites_->members = true;
         for (std::size_t place = 1; place < of.size(); ++place) {
             const services::detail::Shared<services::detail::Chosen> site{sites_->all.at(place).chosen};
             chosen = hgraph::wire<detail::ChosenMember<T>>(wiring, chosen, of.begin()[place], site);
         }
         return chosen;
     }
+
+    /// SVC-40: a child graph composed a read of this member.
+    void note_read() const { sites_->members = true; }
+
+    /// SVC-13: record only reads reached while building this adaptor.
+    template <class Port>
+    [[nodiscard]] Port read(Port port) const {
+        note_read();
+        return port;
+    }
+
+    /// SVC-40: even a call in a temporal child counts at construction.
+    void check_members() const;
 
   private:
     [[nodiscard]] bool of_one_instance() const;

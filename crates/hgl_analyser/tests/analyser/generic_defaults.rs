@@ -1161,3 +1161,179 @@ const fn size<U>(v: U) -> i64 => 3
         );
     }
 }
+
+/// GEN-7 condition 4, UNIT-8, GEN-8d, EXPR-6: skipping evaluation still
+/// requires a candidate for the operand type supplied by the omitting call.
+#[test]
+fn a_written_type_decides_an_operator_operand_in_a_default() {
+    let head = "\
+operator probe<T>(v: T) -> bool
+impl const fn probe(v: i64?) -> bool => true
+const fn nothing<U>() -> U? => null
+";
+    let declared = format!(
+        "{head}const fn n<T, const on: bool = true || probe(nothing<T>())>() -> bool => on\n"
+    );
+    let checked = module(&format!(
+        "{declared}const fn good() -> bool => n<i64>()\n\
+         const fn given() -> bool => n<str, false>()\n"
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+
+    let checked = module(&format!("{declared}const fn bad() -> bool => n<str>()\n"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "operator/operator.no_candidate");
+    assert!(finding.at.starts_with("m.hgl:6:"), "{}", checked.report);
+
+    // UNIT-8: neither a concrete argument nor a fixed result depends on T.
+    for operand in [
+        "nothing<str>()",
+        "fixed<T>()",
+        "keep<str, T>(nothing<T>())",
+        "nothing<list<T>>()",
+    ] {
+        let checked = module(&format!(
+            "{head}const fn fixed<U>() -> str? => null\n\
+             const fn keep<A, B>(v: B?) -> A? => null\n\
+             const fn n<T, const on: bool = true || probe({operand})>() -> bool => on\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert_eq!(finding.primary, "probe", "{}", checked.report);
+    }
+}
+
+/// UNIT-8, GEN-8b,d, TYPE-10: a later pack entry or a list extent in a
+/// written type can decide whether a candidate takes the operand.
+#[test]
+fn default_operands_keep_pack_entries_and_list_extents() {
+    for (parameter, input, operand, good, bad) in [
+        ("T", "tuple<i64, str>?", "blank<i64, T>()", "str", "i64"),
+        (
+            "const N: i64",
+            "list<i64, 2>?",
+            "nothing<list<i64, N>>()",
+            "2",
+            "3",
+        ),
+        ("const N: i64", "list<i64, 2>?", "blank_size<N>()", "2", "3"),
+    ] {
+        let declared = format!(
+            "operator probe<U>(v: U) -> bool\n\
+             impl const fn probe(v: {input}) -> bool => true\n\
+             const fn blank<...Ts>() -> tuple<...Ts>? => null\n\
+             const fn nothing<U>() -> U? => null\n\
+             const fn blank_size<const M: i64>() -> list<i64, M>? => null\n\
+             const fn n<{parameter}, const on: bool = true || probe({operand})>() -> bool => on\n"
+        );
+        let checked = module(&format!(
+            "{declared}const fn good() -> bool => n<{good}>()\n"
+        ));
+        assert!(checked.findings.is_empty(), "{operand}\n{}", checked.report);
+        let checked = module(&format!("{declared}const fn bad() -> bool => n<{bad}>()\n"));
+        assert_eq!(checked.findings.len(), 1, "{operand}\n{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert!(
+            finding.at.starts_with("m.hgl:8:"),
+            "{operand}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// UNIT-8, GEN-5, GEN-1c: one candidate must fit the whole call with one
+/// binding per parameter, even when no call takes the default.
+#[test]
+fn a_default_with_no_consistent_operand_binding_rejects_at_declaration() {
+    for (public, candidate, call) in [
+        (
+            "<A, B>(x: A, y: B) -> bool",
+            "(x: i64?, y: i64) -> bool => true",
+            "probe(nothing<T>(), \"x\")",
+        ),
+        (
+            "<A>(x: A) -> bool",
+            "(x: tuple<i64, str>?) -> bool => true",
+            "probe(blank<T, T>())",
+        ),
+        (
+            "<R, A>(x: A) -> R",
+            "(x: i64?) -> str => \"x\"",
+            "probe<bool>(nothing<T>())",
+        ),
+    ] {
+        let checked = module(&format!(
+            "operator probe{public}\n\
+             impl const fn probe{candidate}\n\
+             const fn blank<...Ts>() -> tuple<...Ts>? => null\n\
+             const fn nothing<U>() -> U? => null\n\
+             const fn n<T, const on: bool = true || {call}>() -> bool => on\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{call}\n{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert!(
+            finding.at.starts_with("m.hgl:6:"),
+            "{call}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// UNIT-8, TYPE-10, TYPE-14: the same fixed list fits both nullable
+/// inputs, regardless of which parameter names its extent first.
+#[test]
+fn a_default_can_use_the_common_fixed_list_in_either_order() {
+    for (x, y) in [
+        ("list<i64>?", "list<i64, 2>?"),
+        ("list<i64, 2>?", "list<i64>?"),
+    ] {
+        let declared = format!(
+            "operator probe<A, B>(x: A, y: B) -> bool\n\
+             impl const fn probe(x: {x}, y: {y}) -> bool => true\n\
+             const fn nothing<U>() -> U? => null\n\
+             const fn n<T, const on: bool = true || probe(nothing<T>(), nothing<T>())>() -> bool => on\n"
+        );
+        let good = module(&format!(
+            "{declared}const fn good() -> bool => n<list<i64, 2>>()\n"
+        ));
+        assert!(good.findings.is_empty(), "{x}, {y}\n{}", good.report);
+        let bad = module(&format!(
+            "{declared}const fn bad() -> bool => n<list<i64, 3>>()\n"
+        ));
+        assert_eq!(bad.findings.len(), 1, "{}", bad.report);
+        assert_eq!(bad.findings[0].code, "operator/operator.no_candidate");
+        assert!(bad.findings[0].at.starts_with("m.hgl:6:"), "{}", bad.report);
+    }
+}
+
+/// UNIT-8, GEN-5e: crossing inputs tie for every matching T unless
+/// another substitution selects a unique candidate.
+#[test]
+fn a_default_needs_a_unique_winner_for_some_operand_type() {
+    let tied = "\
+operator probe<A, B, C>(v: A, x: B, y: C) -> bool
+impl const fn probe(v: i64?, x: i64, y: any) -> bool => true
+impl const fn probe(v: i64?, x: any, y: i64) -> bool => true
+const fn nothing<U>() -> U? => null
+const fn n<T, const on: bool = true || probe(nothing<T>(), 1, 1)>() -> bool => on
+";
+    // ERR-9: an omission that matches neither candidate adds no second error.
+    for suffix in ["", "const fn missing() -> bool => n<str>()\n"] {
+        let checked = module(&format!("{tied}{suffix}"));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.ambiguous");
+        assert_eq!(checked.findings[0].primary, "probe");
+    }
+
+    let possible = format!("{tied}impl const fn probe(v: str?, x: i64, y: i64) -> bool => true\n");
+    let good = module(&format!("{possible}const fn good() -> bool => n<str>()\n"));
+    assert!(good.findings.is_empty(), "{}", good.report);
+    let bad = module(&format!("{possible}const fn bad() -> bool => n<i64>()\n"));
+    assert_eq!(bad.findings.len(), 1, "{}", bad.report);
+    assert_eq!(bad.findings[0].code, "operator/operator.ambiguous");
+    assert!(bad.findings[0].at.starts_with("m.hgl:8:"), "{}", bad.report);
+}

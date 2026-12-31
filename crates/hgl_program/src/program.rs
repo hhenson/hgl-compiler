@@ -194,6 +194,7 @@ impl Program {
             // `Typer::take_back` does, a module's `warning_reads` among them.
             unplanned_module_patterns: _,
             modules: _,
+            application_views: _,
             // `StoreInputScope` does.
             store_input_contexts: _,
             // Made once and kept: the same whichever reading asks first.
@@ -396,6 +397,11 @@ type KeyOrders = HashMap<(String, String), Vec<usize>>;
 /// Every module found in the files analysed, in order of module path.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
+    /// UNIT-13, UNIT-14: independent typed programs in application path order
+    /// when a module value selects differently. The outer program retains
+    /// the complete source inventory for tools. Each view owns its indices,
+    /// including the signatures and instances that depend on that value.
+    pub application_views: Vec<Program>,
     /// GEN-39c/d, GEN-40: choices reached from application, test and adaptor roots.
     pub dispatch_tables: Vec<DispatchTable>,
     /// GEN-10b: allowance for the current call's witness searches.
@@ -556,10 +562,11 @@ pub enum PartEquality {
     /// By a candidate of core's whose own requirements core answers too:
     /// what the target writes for `==` of the type is OPS-2's.
     Plain,
-    /// By core's structural `==` again: part by part.
+    /// Part by part, including core's dictionary value equality (OPS-14).
     Structural,
     /// By a candidate a program declares, or by core's default `==` over
-    /// a `compare_` a program declares (OPS-12): this answer.
+    /// a `compare_` a program declares (OPS-12). A collection comparison
+    /// reaching an abstract struct also keeps its call for the held fields (OPS-14).
     Declared(Answer),
     /// By no one candidate: none takes the type, two tie (GEN-5), or no
     /// selection was recorded for it.
@@ -577,6 +584,9 @@ pub struct Equality {
     /// The candidate selected, as a requirement `eq_(T, T) -> bool` is
     /// answered (GEN-16); [`Answer::Unread`] where none is one.
     pub answer: Answer,
+    /// OPS-14. The collection comparison reaches a selected call through
+    /// its requirements, including those of individual tuple members.
+    pub comparison_call: bool,
     /// True where answering it met the weight bound on the types it
     /// substitutes: no candidate was told for it, because it was past what
     /// this compiler follows, not because none takes it (GEN-13d).
@@ -1064,6 +1074,9 @@ pub struct Module {
     pub paired_default_names: HashMap<TermKey, PairedDefaultName>,
     /// GEN-8, CTRL-12: ordinary call arguments that must be read with the loop bindings.
     pub field_name_arguments: HashSet<TermKey>,
+    /// TYPE-5, UNIT-13: braces read as structs in folded arguments,
+    /// where a key names a field rather than reading a constant.
+    pub folded_structs: HashSet<Location>,
     /// Local bindings that hide a callable, keyed by binder site and mapped
     /// to each hidden binding's name, name span and callable declaration (UNIT-12).
     pub hidden_callables: HashMap<Site, Vec<(Box<str>, Span, Location)>>,

@@ -388,7 +388,7 @@ fn forward_member<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> 
 
 fn double_forwarded(value: i64) -> i64 => forward_member(double_member<i64>, value)
 
-operator choose_member<R>(value: any) -> R
+operator choose_member<R, T>(value: T) -> R
 impl fn choose_member(value: i64) -> i64 => value + 1
 impl fn choose_member(value: f64) -> i64 => 7
 
