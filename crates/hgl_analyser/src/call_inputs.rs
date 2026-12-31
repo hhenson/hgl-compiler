@@ -10,6 +10,7 @@ use crate::instance::{InstanceDefaults, InstanceReads};
 use crate::layout_queries::LayoutChecks;
 use crate::values::FieldDefaultInstances;
 use crate::values::FieldDefaults;
+use crate::values::omission_removed;
 use std::borrow::Cow;
 use std::ops::Deref;
 
@@ -543,7 +544,8 @@ pub fn keyed_map_call<'e>(
     let mut matched = 0;
     let mut splits = 0;
     for (parameter, item, arg_key) in parameters {
-        let ty = item.ty().omission_removed();
+        // TYPE-12, TYPE-14: a struct's fields can say that a `?` marks omission.
+        let ty = omission_removed(program, item.ty());
         let name = item.name();
         let mut widened = None;
         let (input, expr) = if name == Some(key_name.as_str()) {
@@ -584,8 +586,8 @@ pub fn keyed_map_call<'e>(
                 // MAP-2: "A parameter of `T?` also takes a `T` whole, and
                 // splits a `dict<K, T>`, a `list<T>`". A non-ordinary
                 // `T?` binds as `T`; only an ordinary `T` widens (TYPE-14).
-                let whole = arg.value.ty.omission_removed();
-                let member = member.map(Type::omission_removed);
+                let whole = omission_removed(program, &arg.value.ty);
+                let member = member.map(|member| omission_removed(program, member));
                 if whole == ty {
                     (KeyedMapInput::Whole(source), None)
                 } else if member == Some(ty) {
