@@ -1884,6 +1884,34 @@ fn indexed_inherited_storage_follows_the_expanded_pack() {
     }
 }
 
+/// TYPE-16, TYPE-18, GEN-10c: two applications of one struct in a delta are
+/// two where they select two members, in either order, whatever stands before
+/// the selecting argument, with a type parameter still free, and where the
+/// selecting value is inside a type argument (#4527).
+#[test]
+fn each_selected_member_of_a_tuple_delta_is_checked() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Pick<...Ts, const k: i64, const n: i64> { value: Ts[k] }
+struct Free<...Ts, U, const k: i64> { value: Ts[k]
+    other: list<U> }
+struct Held<T> { value: T }
+struct Nested<...Ts, const k: i64> { value: Ts[k] }
+struct Through<const k: i64> { inner: Nested<Pick<i64, Type, k, 7>, str, 0> }
+const fn last(x: delta<tuple<Pick<i64, Type, 0, 7>, Pick<i64, Type, 1, 7>>>) {} #! shape/delta.unsupported_shape TYPE-16
+const fn first(x: delta<tuple<Pick<i64, Type, 1, 7>, Pick<i64, Type, 0, 7>>>) {} #! shape/delta.unsupported_shape TYPE-16
+const fn whole(x: delta<tuple<Pick<i64, Type, 0, 7>, Pick<i64, Type, 0, 8>>>) {}
+const fn open_last<U>(x: delta<tuple<Free<i64, Type, U, 0>, Free<i64, Type, U, 1>>>, y: Held<U>) {} #! shape/delta.unsupported_shape TYPE-16
+const fn open_first<U>(x: delta<tuple<Free<i64, Type, U, 1>, Free<i64, Type, U, 0>>>, y: Held<U>) {} #! shape/delta.unsupported_shape TYPE-16
+const fn open_whole<U>(x: delta<tuple<Free<i64, Type, U, 0>, Free<i64, str, U, 1>>>, y: Held<U>) {}
+const fn through(x: delta<tuple<Through<0>, Through<1>>>) {} #! shape/delta.unsupported_shape TYPE-16
+const fn through_first(x: delta<tuple<Through<1>, Through<0>>>) {} #! shape/delta.unsupported_shape TYPE-16
+const fn through_whole(x: delta<tuple<Through<0>, Through<0>>>) {}
+"#,
+    )]);
+}
+
 /// GEN-7/13: a generic value key must also trigger the existing making-
 /// instance delta walk, even when no type parameter appears in the operand.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]

@@ -442,7 +442,9 @@ fn eval_default(default: &DefaultExpr) -> EvalValue {
             ExprKind::Local(id) => env[*id]
                 .clone()
                 .unwrap_or_else(|| panic!("local {id} read before initialization")),
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 for stmt in statements {
                     eval_stmt(stmt, env);
                 }
@@ -511,7 +513,10 @@ fn eval_default(default: &DefaultExpr) -> EvalValue {
                 env[*local] = Some(eval_expr(value, env));
             }
             Stmt::Expr(expr) => {
-                let ExprKind::Block { statements, value } = &expr.kind else {
+                let ExprKind::Block {
+                    statements, value, ..
+                } = &expr.kind
+                else {
                     panic!("unexpected statement expression: {expr:?}");
                 };
                 for inner in statements {
@@ -2235,58 +2240,40 @@ fn a_default_that_needs_itself_through_a_tests_candidate_is_reported() {
 }
 
 /// UNIT-8, FN-17, TST-1: whether a body invokes the function it is given is
-/// read with the candidates that the tests see, not the production ones.
+/// read with the candidates that the tests see, not the production ones. Each
+/// instance of a generic relay selects its own (GEN-7), so one that invokes the
+/// function says nothing of another.
 #[test]
 fn a_tests_candidate_decides_whether_a_function_given_is_invoked() {
-    let checked = |production: &str, tests: &str| {
-        module(&format!(
+    // What the production candidate and the test's `i64` one give, the argument
+    // that chooses between them for the recursive function, and another call.
+    for (production, tests, chosen, other, cycles) in [
+        ("f(1)", "1", "1", None, false),
+        ("1", "f(1)", "1", None, true),
+        ("1", "f(1)", "true", Some("1"), false),
+        ("1", "f(1)", "1", Some("true"), true),
+    ] {
+        let other = other.map_or(String::new(), |other| {
+            format!("    assert relay(fn(x) => x, {other}) == 1\n")
+        });
+        let source = format!(
             "{KIND}operator apply<T>(f: const fn(i64) -> i64, x: T) -> i64\n\
              impl const fn apply<T>(f: const fn(i64) -> i64, x: T) -> i64 => {production}\n\
-             const fn relay(f: const fn(i64) -> i64) -> i64 => apply(f, 1)\n\
-             const fn taken(k: i64 = kind(7)) -> i64 => k\n\
-             test t {{\n    \
-             impl const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => {tests}\n    \
-             impl const fn kind(value: i64) -> i64 => relay(fn(x) => taken())\n    \
-             assert taken() == 1\n}}\n"
-        ))
-    };
-    let ends = checked("f(1)", "1");
-    assert!(ends.summary().is_empty(), "{}", ends.report);
-    let cycle = checked("1", "f(1)");
-    assert_eq!(
-        cycle.summary(),
-        ["m.hgl:7:25 name/default.cycle UNIT-8"],
-        "{}",
-        cycle.report
-    );
-}
-
-/// UNIT-8, FN-17, GEN-7: each instance of a generic relay selects its own
-/// candidate, so one that invokes the function it is given says nothing of
-/// another.
-#[test]
-fn each_instance_decides_whether_a_function_given_is_invoked() {
-    let checked = |recursive: &str, other: &str| {
-        module(&format!(
-            "{KIND}operator apply<T>(f: const fn(i64) -> i64, x: T) -> i64\n\
-             impl const fn apply<T>(f: const fn(i64) -> i64, x: T) -> i64 => 1\n\
              const fn relay<T>(f: const fn(i64) -> i64, x: T) -> i64 => apply(f, x)\n\
              const fn taken(k: i64 = kind(7)) -> i64 => k\n\
              test t {{\n    \
-             impl const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(1)\n    \
-             impl const fn kind(value: i64) -> i64 => relay(fn(x) => taken(), {recursive})\n    \
-             assert taken() == 1\n    assert relay(fn(x) => x, {other}) == 1\n}}\n"
-        ))
-    };
-    let ends = checked("true", "1");
-    assert!(ends.summary().is_empty(), "{}", ends.report);
-    let cycle = checked("1", "true");
-    assert_eq!(
-        cycle.summary(),
-        ["m.hgl:7:25 name/default.cycle UNIT-8"],
-        "{}",
-        cycle.report
-    );
+             impl const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => {tests}\n    \
+             impl const fn kind(value: i64) -> i64 => relay(fn(x) => taken(), {chosen})\n    \
+             assert taken() == 1\n{other}}}\n"
+        );
+        let checked = module(&source);
+        let expected: &[&str] = if cycles {
+            &["m.hgl:7:25 name/default.cycle UNIT-8"]
+        } else {
+            &[]
+        };
+        assert_eq!(checked.summary(), expected, "{source}\n{}", checked.report);
+    }
 }
 
 /// GEN-16, TST-1: a call that the `requires` answers has the answer that the

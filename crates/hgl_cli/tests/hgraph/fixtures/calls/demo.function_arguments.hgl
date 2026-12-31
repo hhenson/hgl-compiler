@@ -613,4 +613,49 @@ test bare_callback_results_from_requirements {
     assert eval equality_choices(items: [[1, 2]]) == [243]
     assert eval candidate_result(value: [5]) == [83]
 }
-# eval-run: compiler, 12 tests: baseline 2026-12-06
+# eval-run: compiler, 15 tests: baseline 2026-12-06
+
+# CTRL-5, CTRL-10, FN-17c (#4425): the 0 after the return is not reached, so
+# the callback gives 3 or null.
+const fn open_result<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)
+const fn before_dead_tail(x: i64) -> i64? =>
+    open_result(fn(v) {
+        return if v > 0 {
+            return 3
+            0
+        }
+    }, x)
+test a_dead_tail_after_a_return { assert eval before_dead_tail(x: [1, 0]) == [3, null] }
+
+# CTRL-5, CTRL-10, FN-17c (#4425): each arm returns, so the outer return has no
+# value and the two inner ones give the callback its type.
+const fn in_each_arm(x: i64) -> i64 =>
+    open_result(fn(v) {
+        return if v > 0 { return 3 } else { return 4 }
+    }, x)
+const fn in_each_arm_of_a_function(x: i64) -> i64 {
+    return if x > 0 { return 3 } else { return 4 }
+}
+test a_return_in_each_arm {
+    assert eval in_each_arm(x: [1, 0]) == [3, 4]
+    assert eval in_each_arm_of_a_function(x: [1, 0]) == [3, 4]
+}
+
+# CTRL-5, CTRL-14 (#4425): the branch returns before each 0, so it does not go on
+# to the last return.
+fn before_dead_tails(const guard: bool, open: bool, x: i64) -> i64 {
+    if open {
+        return if guard {
+            return 3
+            0
+        } else {
+            return 4
+            0
+        }
+    }
+    return x
+}
+test dead_tails_in_a_selected_branch {
+    assert eval before_dead_tails(guard: true, open: [true, false], x: [7, 8]) == [3, 8]
+    assert eval before_dead_tails(guard: false, open: [true, false], x: [7, 8]) == [4, 8]
+}
