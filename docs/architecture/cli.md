@@ -282,22 +282,21 @@ phase with no `total`, and `reused` is `null`.
 
 `hgl build`, `hgl run` and `hgl test`, the commands that can compile
 generated code, take `-j N`, or `--jobs N`: N compiles at once at most, of C++
-or of Rust as the target writes, where N is a whole number from 1. Another value is a command-line error, with status 2.
+or of Rust as the target writes, where N is a whole number from 1. Another
+value is a command-line error, with status 2.
 `check`, `emit`, `prepare` and the other commands compile nothing on any
 target and do not take it. `test` with no `--target` takes it and builds
 nothing.
 
-| The number is that of | |
-| --- | --- |
-| `--jobs N` | where it is given |
-| `CMAKE_BUILD_PARALLEL_LEVEL` | otherwise, where it is set and not empty |
-| the build tool's own choice | otherwise: Ninja takes about one job for each core |
+| Target | Compiles at once without `--jobs` | Test executables at once without `--jobs` |
+| --- | --- | --- |
+| `hgraph` | `CMAKE_BUILD_PARALLEL_LEVEL`, where it is set and not empty. Otherwise Ninja chooses, about one job for each core | The same variable, otherwise one for each core |
+| `hgl-rust` | Cargo chooses, by its own settings. `CMAKE_BUILD_PARALLEL_LEVEL` is not read | One for each core |
 
-- It bounds everything one command builds at once: the runtime library,
-  built once for each toolchain, and then the program's modules, tests
-  and applications.
-- `test` also runs at most N test executables at once; with neither, one
-  for each core.
+- It bounds everything one command builds at once. On hgraph that is the
+  runtime library, built once for each toolchain, and then the program's
+  modules, tests and applications. On hgl-rust it is given to `cargo build`.
+- `test` also runs at most N test executables at once.
 - It is no part of a build's identity: another number builds nothing again.
 - It is not a limit across commands: two commands run at once each take N.
 

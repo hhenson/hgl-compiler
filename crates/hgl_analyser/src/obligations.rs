@@ -33,8 +33,10 @@
 //!   a pass (I6), a constant a check reads (I8), and what it does with a
 //!   type parameter bound to `signal` (I9, I11).
 //!
-//! [`Entry`] has names for I1 to I6, I8, I9 and I11 alone: no obligation
-//! is recorded under the name of another entry.
+//! [`Entry`] labels what is recorded, with I1 to I6, I8, I9 and I11 alone.
+//! A label does not bound what the reading checks. A node's read that
+//! depends on an endpoint's shape is labelled I3, and its reading also
+//! judges I12 (GEN-7q).
 
 use easy_ext::ext;
 use std::sync::Arc;

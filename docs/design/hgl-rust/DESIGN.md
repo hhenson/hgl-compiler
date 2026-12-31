@@ -546,7 +546,7 @@ layout. Beside them some features keep a list of types of their own, and a new s
 | `Scalar`, `wiring/lifted.rs` | The identity of a node's configuration (FN-3) |
 | `BranchScalar` and `Selector`, `wiring/branch.rs` | What a branch gives, and what a `switch` selects by |
 | `recorded!`, `runtime/rust/test_host/src/lib.rs` | What a test records and compares |
-| The names in `crates/hgl_rust/src/program.rs` | What an instance of a generic function may be made for |
+| The names in `crates/hgl_rust/src/program.rs` | Which instances of generic nodes and graphs the target writes. Lowering has made them all; one for another type is left out. Value functions are not held to this list |
 
 So the row "a native value type" below is the aim, not what one costs today.
 
@@ -752,7 +752,7 @@ the socket design's pool in the one layout; the proactor is Linux only; no rule 
   Merging along a path measured 6.4 against 36 ns a warm node; no figure of it is a target. The architect's note asks
   how much can be merged unseen (nodes that cannot fail, log, touch the store or call native code); only if that is
   too little does it go to the owner. The contract speaks of pieces from R1, so no answer rebuilds generated code.
-- **Threads in a graph** are later [D 3]; kept possible: no global state but the three counters (section 2), `Send + Sync` values, every effect through `Cx`, members independent.
+- **Threads in a graph** are later [D 3]; kept possible: no global state but the three counters (section 5), `Send + Sync` values, every effect through `Cx`, members independent.
 - **`mesh`** [O C12] was left out of version 1. The engine now has it wired by hand (`host/mesh.rs`; #3857, #3903, #3904),
   and the target does not write it yet (#3905). Its members read each other in one cycle, so their ranks change while
   the program runs. `dynamic-children.md` section 5 says what stays as it is and what is added.
