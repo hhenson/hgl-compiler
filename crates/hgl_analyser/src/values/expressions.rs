@@ -1666,8 +1666,16 @@ impl<'a> Typer<'a> {
         // expected is not yet known (GEN-2), each entry would be its
         // position's type.
         let entries_untyped = not_null(expected).is_none_or(no_context);
+        // EXPR-5, EXPR-7: a restored splice is a sequence of places,
+        // even when the literal has just one entry for it.
+        let projected;
         let expected = match not_null(expected) {
-            Some(Type::Tuple(expected)) if expected.len() == items.len() => Some(expected),
+            Some(Type::Tuple(types)) => {
+                projected = self.projected_places(types, items.len());
+                projected
+                    .as_ref()
+                    .or((types.len() == items.len()).then_some(types))
+            }
             _ => None,
         };
         let elements: Vec<Expr> = items
