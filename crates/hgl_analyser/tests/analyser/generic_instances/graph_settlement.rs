@@ -557,14 +557,16 @@ fn graph_instances_fit_aggregate_members() {
     );
 }
 
-/// GEN-7, CTRL-13, CTRL-15: only the selected temporal predicate gives
-/// the no-else expression a struct layout. Its instance expands both passes.
+/// GEN-7, CTRL-13, CTRL-15, CTRL-16: only the selected temporal predicate
+/// gives the expression a struct layout. Neither pass selects the bad arm.
 #[test]
 fn graph_instance_expands_a_late_struct_loop() {
     let checked = late(
         "struct Quote { bid: i64\n    ask: i64 }
 fn inspect<T>(const input: T) -> i64 {
-    for name in (if predicate(input) { Quote(bid: 1, ask: 2) }) {}
+    for name in (if predicate(input) { Quote(bid: 1, ask: 2) }) {
+        if name == \"missing\" { let bad: i64 = \"text\" }
+    }
     return 0
 }
 fn run_it() -> i64 => inspect(1)
@@ -579,6 +581,32 @@ fn run_it() -> i64 => inspect(1)
         }
     });
     assert_eq!(names, ["bid", "ask"]);
+}
+
+/// CTRL-15, CTRL-16, GEN-7: the instance checks a selected field arm
+/// and both arms of a runtime guard on a fixed list element.
+#[test]
+fn late_loop_guards_still_check_reachable_arms() {
+    for sequence in ["Quote(bid: 1)", "labels()"] {
+        let checked = late(&format!(
+            r#"struct Quote {{ bid: i64 }}
+const fn labels() -> list<str, 2> => ["ask", "last"]
+fn inspect<T>(const input: T) -> i64 {{
+    for name in (if predicate(input) {{ {sequence} }}) {{
+        if name == "bid" {{ let bad: i64 = "text" }}
+    }}
+    return 0
+}}
+fn run_it() -> i64 => inspect(1)
+"#
+        ));
+        let reports = checked.summary();
+        assert!(
+            matches!(reports.as_slice(), [error] if error.contains("type.mismatch EXPR-5")),
+            "{sequence}: {}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-7 and CTRL-15: a specialized sequence decides each loop binding's

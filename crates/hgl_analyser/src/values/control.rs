@@ -1076,12 +1076,6 @@ impl<'a> Typer<'a> {
         }
         let names = node.iteration_names();
         let sequence = self.loop_iterable(&domain);
-        // CTRL-13, CTRL-15, GEN-7: a deferred graph selection can first
-        // reveal a struct in the instance. Reread the body there so the
-        // loop can expand before the collection-only For check.
-        if self.modes.graph() && open(&sequence.ty) && matches!(names.len(), 1 | 2) {
-            self.results.defer_field_loop();
-        }
         // CTRL-7, CTRL-15: compose one lexical block per field.
         if let Some(members) = self.iteration_fields(&sequence, &names) {
             let body = node.iteration_body();
@@ -1096,6 +1090,15 @@ impl<'a> Typer<'a> {
             return statement;
         }
         let (names, outer, _, generic_fields) = self.bind_iteration(&domain, &sequence, &names);
+        // CTRL-13, CTRL-15, CTRL-16, GEN-7: only the instance can tell
+        // whether a guard on the first binder selects one field arm or
+        // needs both arms checked for a collection.
+        if self.modes.graph() && open(&sequence.ty) && matches!(names.len(), 1 | 2) {
+            self.results.defer_field_loop();
+            if self.env.inputs.arguments.is_none() && !self.env.signature.generics.is_empty() {
+                self.flow.bind_possible_field_name(names[0]);
+            }
+        }
         let body = self.with_iteration_admission(generic_fields, |typer| {
             typer.loop_body(node.iteration_body().as_ref())
         });
@@ -1642,7 +1645,10 @@ impl<'a> Typer<'a> {
     /// such a loop, no other local and no call; the instance selects its
     /// branch.
     fn instance_field_condition(&self, condition: &SourceUse) -> bool {
-        if self.flow.fields().is_empty() || Self::holds_pack_membership(condition) {
+        let possible = self.flow.possible_field_names();
+        if (self.flow.fields().is_empty() && possible.is_empty())
+            || Self::holds_pack_membership(condition)
+        {
             return false;
         }
         let mut pending = false;
@@ -1653,7 +1659,9 @@ impl<'a> Typer<'a> {
                     let Some(local) = self.source_local(&part) else {
                         continue;
                     };
-                    if self.flow.fields().iter().any(|field| field.name == local) {
+                    if possible.contains(&local)
+                        || self.flow.fields().iter().any(|field| field.name == local)
+                    {
                         pending = true;
                     } else if !self
                         .flow

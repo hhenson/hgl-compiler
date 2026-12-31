@@ -111,6 +111,9 @@ pub(super) struct Flow {
     field_passes: Vec<(Location, Argument)>,
     /// GEN-10h: the field selected by each pending struct loop.
     fields: Vec<FieldBinding>,
+    /// CTRL-16: first binders that might be field names once a graph
+    /// instance supplies the sequence type. They have no field bounds yet.
+    possible_field_names: Vec<LocalId>,
     /// Packs bound by `let`. Only their individual entries reach lowering.
     bound_packs: HashMap<LocalId, BoundPack>,
     /// Guards and chosen sides of the active declaration admission reads.
@@ -204,6 +207,7 @@ pub(super) struct LoopMark {
     range_domains: usize,
     pending_ranges: usize,
     fields: usize,
+    possible_field_names: usize,
     stated_trials: Rc<[Vec<Trial>]>,
     conversion_types: Rc<[(Location, Argument)]>,
     nothing_left: bool,
@@ -341,6 +345,11 @@ impl Flow {
     /// Pending field bindings, outermost first.
     pub(super) fn fields(&self) -> &[FieldBinding] {
         &self.fields
+    }
+
+    /// First binders of graph loops whose layout is still unknown.
+    pub(super) fn possible_field_names(&self) -> &[LocalId] {
+        &self.possible_field_names
     }
 
     /// The packs bound by `let`.
@@ -884,6 +893,7 @@ impl Flow {
             range_domains: self.range_domains.len(),
             pending_ranges: self.pending_ranges.len(),
             fields: self.fields.len(),
+            possible_field_names: self.possible_field_names.len(),
             // Share the outer conversion bounds until a field loop replaces them.
             stated_trials: Rc::clone(&self.stated_trials),
             conversion_types: Rc::clone(&self.conversion_types),
@@ -925,6 +935,11 @@ impl Flow {
         self.fields.push(field);
     }
 
+    /// Keep a possible field name in scope until the end of its loop.
+    pub(super) fn bind_possible_field_name(&mut self, name: LocalId) {
+        self.possible_field_names.push(name);
+    }
+
     /// Keep the finite domain available to type checks below selection.
     pub(super) fn set_field_choices(&mut self, choices: Vec<Type>) {
         if let Some(field) = self.fields.last_mut() {
@@ -938,6 +953,8 @@ impl Flow {
         self.range_domains.truncate(outer.range_domains);
         self.pending_ranges.truncate(outer.pending_ranges);
         self.fields.truncate(outer.fields);
+        self.possible_field_names
+            .truncate(outer.possible_field_names);
         self.stated_trials = outer.stated_trials;
         self.conversion_types = outer.conversion_types;
         self.nothing_left = outer.nothing_left;

@@ -660,7 +660,8 @@ impl<'a> Typer<'a> {
         ));
     }
 
-    /// GEN-8c: the member of `base` whose name each instance gives. Of a
+    /// GEN-8c, CTRL-14, GEN-19b: a graph keeps the base so the deferred
+    /// projection has the same connection category as a direct read. Of a
     /// struct a hook reads the children of, the read keeps its base, so what
     /// holds of every child is judged where it is declared (TIME-5, FN-16).
     fn awaited_member(
@@ -688,7 +689,9 @@ impl<'a> Typer<'a> {
             Type::Unknown,
             at,
         );
-        let kind = if self.modes.hook().is_some() && self.input_of(&member).is_some() {
+        let kind = if self.modes.graph()
+            || self.modes.hook().is_some() && self.input_of(&member).is_some()
+        {
             member.kind
         } else {
             ExprKind::Unread

@@ -1476,6 +1476,27 @@ fn price(q: atomic<Quote>?) -> i64 {{
     }
 }
 
+/// CTRL-14, CTRL-15, GEN-19b: before the field name is known, a read by
+/// that name and the second binder are already connections of the same type.
+#[test]
+fn generic_field_reads_keep_the_receiver_category() {
+    for receiver in ["S", "atomic<S>"] {
+        let checked = module(&format!(
+            "fn inspect<S>(row: {receiver}) -> i64 requires S in struct {{
+    for name, value in row {{
+        var held = value
+        held = getattr_(row, name)
+        var projected = getattr_(row, name)
+        projected = value
+    }}
+    return 0
+}}
+"
+        ));
+        assert_eq!(checked.summary(), NONE, "{receiver}: {}", checked.report);
+    }
+}
+
 /// CTRL-15, GEN-7 I6: the instance supplies the layout.
 #[test]
 fn generic_graph_struct_passes() {
