@@ -1891,7 +1891,7 @@ hgraph: partial
 
 - The value candidate gives the dictionary's keys. The temporal candidate projects hgraph's key set, which publishes membership changes and is silent on a value-only update. Of a dictionary that can be given for another it is a set of its own, so a change to one with the same keys is silent too (TIME-7, TIME-10, #2060). A reader that is given another set is sampled.
 - The keys of a map's result include those of children without a value, also while the result itself is invalid (MAP-10, #2043). A child that clears its value leaves them silent (#2192).
-- A fixed read through a moving write follows key changes in the selected fields at every depth. An invalid mapped list keeps positions with silent keys. Switching to an absent entry clears even the keys whose children never published (`given.held`, #4054).
+- A fixed read through a moving write follows key changes in the selected fields at every depth. An invalid mapped list keeps positions with silent keys. So does a copy of an invalid growing list inside another collection or struct (`demo.made_of_connections`, #2919). Switching to an absent entry clears even the keys whose children never published (`given.held`, #4054).
 - Core's private `_dict_keys` binds to the value candidate's provider.
 - Staged dictionaries of atomic structs keep keys silent when a whole write
   cancels or a clear restores the same membership (#1812).

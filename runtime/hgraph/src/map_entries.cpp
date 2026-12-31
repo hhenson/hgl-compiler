@@ -86,6 +86,33 @@ bool holds_dictionary(const hgraph::TSValueTypeMetaData& schema) {
     }
 }
 
+bool has_keys(const hgraph::TSInputView& source) {
+    if (is_dictionary(source.schema())) {
+        return !source.as_dict().empty();
+    }
+    if (holds_dictionary(*source.schema())) {
+        const auto size = source.data_view().indexed_child_count();
+        for (std::size_t i = 0; i < size; ++i) {
+            if (has_keys(source.indexed_child_at(i))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::size_t match_size(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    const auto size = source.data_view().indexed_child_count();
+    const auto held = target.data_view().indexed_child_count();
+    if (size != held && source.schema()->is_unbounded_tsl()) {
+        detail::withdraw_tail(target, size);
+        if (size > held) {
+            target.as_list().resize(size);
+        }
+    }
+    return size;
+}
+
 hgraph::TSOutputView hold_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key) {
     const auto entries = dictionary.as_dict();
     if (!entries.contains(key)) {
@@ -185,9 +212,7 @@ void hold_keys(const hgraph::TSOutputView& target, const hgraph::TSInputView& so
             hold_keys(hold_key(target, key), child);
         }
     } else if (holds_dictionary(*source.schema())) {
-        // A growing list with no value may be shorter here.
-        const auto size =
-            std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
+        const auto size = match_size(target, source);
         for (std::size_t i = 0; i < size; ++i) {
             hold_keys(target.indexed_child_at(i), source.indexed_child_at(i));
         }
@@ -224,8 +249,8 @@ void silence(const hgraph::TSOutputView& target, const hgraph::TSInputView& sour
     if (!is_dictionary(source.schema())) {
         withdraw_entry(target);
         if (holds_dictionary(*source.schema())) {
-            const auto size =
-                std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
+            // After the withdrawal, which leaves a growing list no position.
+            const auto size = match_size(target, source);
             for (std::size_t i = 0; i < size; ++i) {
                 silence(target.indexed_child_at(i), source.indexed_child_at(i));
             }
@@ -502,9 +527,8 @@ void forward_keys_within(const hgraph::TSOutputView& target, const hgraph::TSInp
     const auto kind = source.schema()->kind;
     if (kind == hgraph::TSTypeKind::TSD) {
         forward_silent_row(target, source, which);
-    } else if (kind == hgraph::TSTypeKind::TSB || kind == hgraph::TSTypeKind::TSL) {
-        const auto size =
-            std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
+    } else if (holds_dictionary(*source.schema())) {
+        const auto size = match_size(target, source);
         for (std::size_t i = 0; i < size; ++i) {
             forward_keys_within(target.indexed_child_at(i), source.indexed_child_at(i), which);
         }
@@ -646,10 +670,9 @@ bool a_part_moved(const hgraph::TSInputView& source) {
 
 void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
     detail::remember_first_value(target);
-    if (!source.valid() && is_dictionary(source.schema())) {
+    if (!source.valid()) {
+        // SET-1: a dictionary at any depth of it can still hold keys.
         silence(target, source);
-    } else if (!source.valid()) {
-        withdraw_entry(target);
     } else if (target.valid() && source.schema()->kind != hgraph::TSTypeKind::TS && source.delta_is_sampled_rebind()) {
         // CTRL-2: the delta of a source that follows another connection now
         // does not name what the one before held and this one does not.
@@ -700,6 +723,10 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
                     detail::writing_position(target, i, detail::PositionWrite::Invalidate);
                 }
                 forward_map_entry(target.indexed_child_at(i), child);
+            } else if (holds_dictionary(*child.schema())) {
+                // SET-1: the keys of a dictionary in it change with no tick of
+                // it, also in a cycle in which a sibling ticks.
+                forward_silent_keys(target.indexed_child_at(i), child);
             }
         }
     }

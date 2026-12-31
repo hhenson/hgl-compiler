@@ -1174,6 +1174,43 @@ fn composition_records_each_form_of_a_result() {
     );
 }
 
+/// ERR-15: "A comparison with `null` takes the nullable" of a connection, a
+/// null for a failure, also where its T is nullable. Value code expects that
+/// T and raises. An instance settles what a generic graph compares.
+#[test]
+fn a_nullable_result_compared_with_null_is_read_only_in_value_code() {
+    use hgl_analyser::hir::{Raise, walk_statements};
+
+    let checked = module(concat!(
+        "const fn parsed(value: i64) -> result<i64?, error> => ok(value)\n",
+        "fn called(value: i64) -> bool => parsed(value) == null\n",
+        "fn held(value: i64) -> bool {\n",
+        "    let whole = parsed(value)\n",
+        "    return null != whole\n",
+        "}\n",
+        "const fn read(value: i64) -> bool => parsed(value) == null\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let form = |name: &str| {
+        let mut observed = Vec::new();
+        walk_statements(&body(&checked, name).statements, &mut |expr| {
+            match expr.kind {
+                ExprKind::OrNull { reader, .. } => observed.push(Some(reader)),
+                ExprKind::Raised {
+                    raise: Raise::Execution,
+                    ..
+                } => observed.push(None),
+                _ => return,
+            }
+            assert_eq!(expr.ty.to_string(), "i64?");
+        });
+        observed
+    };
+    assert_eq!(form("called"), [Some(false)]);
+    assert_eq!(form("held"), [Some(true)]);
+    assert_eq!(form("read"), [None]);
+}
+
 /// ERR-15 and ERR-12: an operator's places are independent. An
 /// argument can keep its result while another takes the result's
 /// value or reads a nullable payload.
