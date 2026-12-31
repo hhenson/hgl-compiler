@@ -772,6 +772,24 @@ fn a_provider_passes_a_line_whose_argument_is_not_worked_out() {
     );
 }
 
+/// FN-20, UNIT-13: exhausting the first line's steps stops the search.
+/// With enough steps the same second line rejects at the making call.
+#[test]
+fn an_exhausted_condition_stops_before_the_next_code() {
+    let source = r#"const fn counted(n: i64) -> bool {
+    var count = 0
+    for i in 0..<n { count += i }
+    return count >= 0
+}
+const fn bounded(n: i64) -> i64
+    expect counted(n) raises "order.lot"
+    expect false raises "order.price"
+=> n
+const fn f() -> i64 => bounded(70000) + bounded(1)
+"#;
+    assert_eq!(found(source), ["10 constraint/order.price bounded(1)"]);
+}
+
 /// UNIT-13, FN-20: functions that call each other run until they end, a
 /// generic one as its instance has it (GEN-7), with their own lines: one that
 /// is false on the way fails the condition (ERR-9). One that never ends
