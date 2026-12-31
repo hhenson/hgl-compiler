@@ -56,7 +56,7 @@ fn settled_argument(
 /// Whether `call`, which a default makes, names one of `declared`, the
 /// generic parameters of the declaration that writes the default. The
 /// omission gives those, so it makes the call's instance (UNIT-8).
-pub(super) fn default_passes_arguments(call: &Made, declared: &[Location]) -> bool {
+pub(in crate::values) fn default_passes_arguments(call: &Made, declared: &[Location]) -> bool {
     call.required.is_none()
         && (passes_on(&call.generics, declared)
             || reflects(&call.generics, declared)

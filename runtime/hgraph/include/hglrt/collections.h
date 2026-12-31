@@ -611,27 +611,22 @@ std::size_t fields_hash(const T& value) {
     return seed;
 }
 
-/// The members of `members` as the language writes each, in the order of
-/// their text: a set promises no order, and a failure says the same thing
-/// each time.
+/// The text that `text` gives each of `members`, in the order of those texts:
+/// a set promises no order, and a failure says the same thing each time.
 template <class Members, class Text>
-std::string sorted_text(const Members& members, Text text) {
+std::vector<std::string> sorted_texts(const Members& members, Text text) {
     std::vector<std::string> parts;
     for (const auto& member : members) {
         parts.push_back(text(member));
     }
     std::ranges::sort(parts);
-    std::string joined;
-    for (const std::string& part : parts) {
-        joined += (joined.empty() ? "" : ", ") + part;
-    }
-    return "[" + joined + "]";
+    return parts;
 }
 
-/// A set's members as the language writes them.
+/// A set as the language writes it: `{1, 2}`, `{1,}` or `{,}` (EXPR-9).
 template <class K>
 std::string set_text(const set<K>& members) {
-    return sorted_text(members, [](const K& member) { return hglrt::text_of(member); });
+    return set_literal(sorted_texts(members, [](const K& member) { return hglrt::text_of(member); }));
 }
 
 /// Fails with `value.no_field` where `removed`, of a struct's delta that is
@@ -641,16 +636,16 @@ void no_strangers(const set<str>& removed, std::span<const std::string_view> fie
 /// The first invalid removal, or nullptr where all removals name known parts (TYPE-16i).
 const str* first_stranger(const set<str>& removed, std::span<const std::string_view> fields);
 
-/// A dictionary's entries as the language writes them.
+/// A dictionary as the language writes it: `{"a": 1}` or `{:}` (EXPR-9).
 template <class K, class V>
 std::string dict_text(const dict<K, V>& entries) {
-    return sorted_text(entries, [](const auto& entry) {
+    return dict_literal(sorted_texts(entries, [](const auto& entry) {
         return hglrt::text_of(entry.first) + ": " + hglrt::text_of(entry.second);
-    });
+    }));
 }
 } // namespace detail
 
-/// A set's name, hash and text (values.h, value_text.h): `set<i64>`, `[1, 2]`.
+/// A set's name, hash and text (values.h, value_text.h): `set<i64>`, `{1, 2}`.
 template <class K>
 struct value_form<set<K>> {
     static std::string name() { return "set<" + type_name<K>() + ">"; }
@@ -664,7 +659,7 @@ struct value_form<set<K>> {
     static std::string text(const set<K>& value) { return detail::set_text(value); }
 };
 
-/// A dictionary's: `dict<str, i64>`, `["a": 1]`.
+/// A dictionary's: `dict<str, i64>`, `{"a": 1}`.
 template <class K, class V>
 struct value_form<dict<K, V>> {
     static std::string name() { return "dict<" + type_name<K>() + ", " + type_name<V>() + ">"; }
@@ -684,8 +679,8 @@ struct value_form<set_delta<K>> {
     static std::string name() { return "delta<" + type_name<set<K>>() + ">"; }
     static std::size_t hash(const set_delta<K>& value) { return detail::fields_hash(value); }
     static std::string text(const set_delta<K>& value) {
-        return name() + "(added: " + detail::set_text(value.added) +
-               ", removed: " + detail::set_text(value.removed) + ")";
+        return detail::delta_literal(name(), {{"added", detail::set_text(value.added)},
+                                              {"removed", detail::set_text(value.removed)}});
     }
 };
 
@@ -699,8 +694,8 @@ struct value_form<dict_delta<K, V, D>> {
     }
     static std::size_t hash(const dict_delta<K, V, D>& value) { return detail::fields_hash(value); }
     static std::string text(const dict_delta<K, V, D>& value) {
-        return name() + "(updated: " + detail::dict_text(value.updated) +
-               ", removed: " + detail::set_text(value.removed) + ")";
+        return detail::delta_literal(name(), {{"updated", detail::dict_text(value.updated)},
+                                              {"removed", detail::set_text(value.removed)}});
     }
 };
 

@@ -38,10 +38,18 @@ fn sets(step: i64) -> dict<str, set<i64>> { inject out
     when { if step == 0 { out = {"a": {1, 2}} }
         if step == 1 { out = delta<dict<str, set<i64>>>(removed: {"a",})
             let now = out
-            out = delta<dict<str, set<i64>>>(updated: {"a": delta<set<i64>>(added: {9,})}) } } }
+            out = delta<dict<str, set<i64>>>(updated: {"a": delta<set<i64>>(added: {9,})}) }
+        if step == 2 { out = delta<dict<str, set<i64>>>(removed: {"a",})
+            let now = out
+            out = delta<dict<str, set<i64>>>(updated: {"a": delta<set<i64>>(added: {2, 3})}) } } }
 fn members(d: dict<str, set<i64>>) -> set<i64> { when valid(d["a"]) { return d["a"] } }
 fn schain(step: i64) -> set<i64> => members(sets(step))
 test unstaged_sets { assert eval schain(step: [0, 1]) == [{1, 2}, {9,}] }
+# TIME-7: 2 was held before the cycle and is held after it, so it is on neither side
+fn member_change(d: dict<str, set<i64>>) -> bool {
+    when { return delta_value(d) == delta<dict<str, set<i64>>>(updated: {"a": delta<set<i64>>(added: {3,}, removed: {1,})}) } }
+fn mchain(step: i64) -> bool => member_change(sets(step))
+test a_member_given_again_is_no_change { assert eval mchain(step: [0, 2]) == [false, true] }
 
 # windows
 fn wsrc(tick: i64) -> dict<str, rolling_window<i64, 3, 1>> {
@@ -88,4 +96,4 @@ fn csrc(step: i64) -> dict<str, tuple<i64, rolling_window<i64, 3, 1>>> { inject 
 fn samples(w: rolling_window<i64, 3, 1>) -> list<i64> { when all_valid(w) { return w } }
 fn cchain(step: i64) -> list<i64> => samples(csrc(step)["a"][1])
 test window_in_a_tuple { assert eval cchain(step: [1, 2, 3]) == [[10], [20], [20, 30]] }
-# eval-run: compiler, 11 tests: Hgraph direct keyed writes into a child kept from a removed entry, at every depth #2227
+# eval-run: compiler, 12 tests: Hgraph direct keyed writes into a child kept from a removed entry, at every depth #2227
