@@ -25,7 +25,8 @@ check that the code shown is the code in its sources
 
 - [Positions](positions/): net positions and exposure by instrument from
   fills and prices. A dictionary written one key at a time, a child graph
-  for each key with `map`, a join by key, and `keys`.
+  for each key with `map`, a join by key, `keys`, and a set that its node
+  reads between two writes.
 
 ## Errors
 
