@@ -655,9 +655,14 @@ impl<'a> Printer<'a> {
             Wired::Alias { of } => format!("alias {}", self.result(line, of)),
             Wired::Call { call } => format!("call {}", self.call(line, call)),
             Wired::Ask { ask } => self.ask(line, ask),
-            Wired::Constant { value, ty } => {
+            Wired::Constant {
+                value,
+                ty,
+                silent_null,
+            } => {
                 let value = self.operand(line, value);
-                format!("constant {value}: {}", self.ty(ty))
+                let silent = if *silent_null { " silent if null" } else { "" };
+                format!("constant {value}: {}{silent}", self.ty(ty))
             }
             Wired::Silent { ty } => format!("silent {}", self.ty(ty)),
             Wired::Struct { of, ty, operation } => {

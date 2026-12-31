@@ -23,6 +23,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `map(twice, prices)` | In a graph, of a list or a dictionary: a child for each member, started as it enters and stopped as it leaves | [MAP-1][map], [MAP-7][map] |
 | `map(letters, names)` | Of a `set<str>`, where `letters` takes a `str`: a child for each member, and a dictionary by member. A dictionary or `keys` may stand beside the set | [MAP-2][map], [MAP-5][map] |
 | `quote: atomic<Quote>?`, `map(bid_spread, quotes, reference: reference)` | Each child gets one quote and the whole reference connection. The atomic input's `?` allows omission. An ordinary `i64?` can publish `null` | [MAP-2][map], [TYPE-14][types], [UNIT-8][unit] |
+| `quote: atomic<Quote>? = Quote(bid: 5)` | Left out, the input is a constant of its default, valid from the start | [UNIT-8][unit], [FN-3][fn] |
 | `map(note, prices)` | Of a function that gives no result, over a list or a dictionary: a statement, with a child for each member too | [MAP-10][map] |
 
 | Write | Get | In hgraph | Rule |
@@ -47,3 +48,4 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [i370]: https://github.com/hhenson/hgl-compiler/issues/370
 [i1042]: https://github.com/hhenson/hgl-compiler/issues/1042
+[fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
