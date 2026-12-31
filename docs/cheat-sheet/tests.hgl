@@ -24,6 +24,17 @@ impl const fn ticks(seen: list<tuple<datetime, i64>>) -> i64 {
 # The case report gives the module and test name separately (TST-15).
 test whole { assert 7 // 2 == 3 }
 
+# TST-3, EXPR-3: ordinary statements work out what the test compares.
+test worked_out {
+    var lots: list<i64> = [1, 2]
+    lots[0] += 4
+    var total = 0
+    for size in lots { total += size }
+    let double = if total > 5 { total * 2 } else { 0 }
+    assert double == 14
+    assert eval doubled(value: [total]) == [double]
+}
+
 const fn whole_lot(items: i64) -> bool {
     # TST-3: only a test's own statements assert.
     # expect-error(phase, "assert.position")

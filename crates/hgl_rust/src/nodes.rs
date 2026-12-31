@@ -25,7 +25,7 @@ mod keyed;
 mod lists;
 mod parts;
 mod values;
-pub(crate) use functions::{expression, function, statements};
+pub(crate) use functions::{Code, expression, function, test_code};
 
 /// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
 pub(crate) fn write(
@@ -51,6 +51,7 @@ pub(crate) fn write(
         arrives: false,
         testing: false,
         nested: None,
+        updated: None,
         locals: names::locals(node.locals.iter().map(|local| local.name.as_str())),
         piece: Piece::default(),
     };
@@ -249,6 +250,14 @@ fn tuple<T: Display>(items: impl Iterator<Item = T>) -> String {
 /// `assert` in a loop say, at a depth.
 type Nested<'a> = dyn FnMut(&Stmt, usize) -> String + 'a;
 
+/// EXPR-18. The part that a compound assignment updates. Its index or key is held in
+/// `temp2`.
+struct Updated {
+    local: LocalId,
+    /// Where the value of the assignment reads it.
+    at: Location,
+}
+
 struct Writer<'a> {
     lowered: &'a Lowered<'a>,
     node: Option<&'a Node>,
@@ -259,6 +268,8 @@ struct Writer<'a> {
     /// The text stands in the function of a test, whose failure is no `Fault`.
     testing: bool,
     nested: Option<&'a mut Nested<'a>>,
+    /// Taken by the read of that part.
+    updated: Option<Updated>,
     module: usize,
     names: &'a ProgramNames,
     locals: Vec<String>,

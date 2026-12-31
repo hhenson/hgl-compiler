@@ -1,6 +1,6 @@
 //! Statements of value functions, including concrete instances.
 
-use super::{Bind, Block, Lower, Reads, Statement, StatementKind as K, Step, Value};
+use super::{Bind, Block, Lower, Reads, Statement, StatementKind as K, Value};
 use hgl_analyser::LocalKind;
 use hgl_analyser::hir::{ExprKind, LocalId, Stmt};
 use hgl_diagnostics::Location;
@@ -105,8 +105,7 @@ impl Lower<'_> {
     }
 
     /// The plan of an assignment to a part of a local (EXPR-3, GEN-20a). `None`
-    /// for any other statement, and where a compound assignment would evaluate a
-    /// step twice with an effect (EXPR-18): its value reads the place again.
+    /// for any other statement.
     pub(super) fn part_action(&self, statement: &Stmt) -> Option<K> {
         let Stmt::AssignPlace {
             place,
@@ -130,14 +129,12 @@ impl Lower<'_> {
         } else {
             values.apart(value)
         };
-        let changes = |step: &Step| match step {
-            Step::Member(_) => false,
-            Step::Position(of) | Step::Key(of) => of.changes,
-        };
-        if operator.is_some() && (value.changes || path.iter().any(changes)) {
-            return None;
-        }
-        Some(K::SetPart { local, path, value })
+        Some(K::SetPart {
+            local,
+            path,
+            value,
+            updates: operator.is_some().then_some(place.at),
+        })
     }
 
     pub(super) fn function_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {

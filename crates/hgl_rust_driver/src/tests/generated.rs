@@ -591,6 +591,31 @@ test false_inside {
     let n = 3
     if n > 2 { assert n == 4 }
 }
+test false_in_a_condition {
+    assert ({
+        let n = 1
+        assert n == 2
+        true
+    })
+}
+test not_caught {
+    assert raises("numeric.division_by_zero") {
+        assert ({
+            assert false
+            true
+        })
+    }
+}
+test failure_in_a_condition {
+    assert ({
+        assert divided(0) == 1
+        true
+    })
+}
+test no_key {
+    var book: dict<str, i64> = {"a": 1}
+    book["b"] += 1
+}
 "#;
     let directory = scratch();
     let file = directory.path().join("m.hgl");
@@ -600,6 +625,10 @@ test false_inside {
         ("m.hgl:5:9: ", "m.hgl:2: numeric.division_by_zero"),
         ("m.hgl:9:5: ", "m.hgl:9: switch.unmatched"),
         ("m.hgl:13:5: ", "the assertion is false"),
+        ("m.hgl:16:5: ", "the assertion is false"),
+        ("m.hgl:23:5: ", "the assertion is false"),
+        ("m.hgl:31:5: ", "m.hgl:2: numeric.division_by_zero"),
+        ("m.hgl:38:5: ", "m.hgl:38: value.missing_key"),
     ];
     assert_eq!(outcomes.len(), expected.len());
     for (outcome, (place, what)) in outcomes.iter().zip(expected) {

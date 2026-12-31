@@ -30,6 +30,41 @@ test a_part_is_assigned {
     assert get(book, "a", 0) == 2
 }
 
+test a_compound_place_is_evaluated_once {
+    var items: list<i64> = [10, 20]
+    var at = 0
+    items[at] += {
+        at = 1
+        5
+    }
+    assert items[0] == 15
+    assert items[1] == 20
+    items[{
+        at += 1
+        at - 1
+    }] *= 2
+    assert at == 2
+    assert items[1] == 40
+    var book: dict<str, i64> = {"a": 1}
+    book["a"] += 2
+    assert get(book, "a", 0) == 3
+}
+
+test a_condition_holds_assertions {
+    assert ({
+        let n = 1
+        assert n == 1
+        for k in 1..<3 { assert k > 0 }
+        true
+    })
+    assert raises("numeric.division_by_zero") {
+        assert ({
+            assert divided(0) == 1
+            true
+        })
+    }
+}
+
 test each_branch_and_loop_runs {
     var total = 0
     for k in 0..<4 {
@@ -67,4 +102,4 @@ test a_run_reads_locals {
     for k in 1..<3 { eval offset([k], by) }
 }
 
-# eval-run: compiler, 7 tests: ordinary statements of a test, by one record for both targets
+# eval-run: compiler, 9 tests: ordinary statements of a test, by one record for both targets

@@ -189,8 +189,14 @@ impl Writer<'_> {
                     let from = self.fitted(value, form.and_then(|(repr, _)| repr), depth);
                     let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
                 }
-                StatementKind::SetPart { local, path, value } => {
-                    let set = self.set_part((*local, path), value, statement.at, depth);
+                StatementKind::SetPart {
+                    local,
+                    path,
+                    value,
+                    updates,
+                } => {
+                    let to = (*local, path.as_slice(), *updates);
+                    let set = self.set_part(to, value, statement.at, depth);
                     text.push_str(&set);
                 }
                 StatementKind::Do { value, .. } => {
@@ -464,6 +470,9 @@ impl Writer<'_> {
                 format!("{{\n{statements}{tail}{}}}", indent(depth))
             }
             K::Call(call) => self.call(call, value, depth),
+            K::Typed(_) if self.updated.as_ref().is_some_and(|part| part.at == at) => {
+                self.updated_part(at)
+            }
             K::Typed(_) if let Some(plan) = &value.format => self.format(plan, at, depth),
             K::Typed(_) if let Some(of) = &value.element => self.element(of, value, depth),
             K::Typed(_) if let Some(of) = &value.part => self.part(of, value, composite, depth),

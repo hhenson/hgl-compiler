@@ -6,7 +6,6 @@ use std::fmt::Write as _;
 use hgl_analyser::Type;
 use hgl_analyser::hir::{Cell, Expr, Local, Node, Stmt};
 use hgl_diagnostics::Location;
-use hgl_lower::code::Block;
 use hgl_lower::runs::{
     Field, Given, Mode, Other, Replayed, RunPlan, Side, TestPlan, TestStatement, Trace,
 };
@@ -18,6 +17,7 @@ use super::{Piece, STR, Writer, indent, scalar_type};
 use crate::collections::{Entries, Keyed};
 use crate::composites::Shape;
 use crate::names;
+use crate::nodes::Code;
 use crate::program::place;
 
 /// The last instant of the year 9999, in microseconds from the epoch (TYPE-2).
@@ -132,25 +132,25 @@ impl Writer<'_> {
             }
             TestStatement::Let { .. } => return self.decline(at, "a `let` of a trace"),
             TestStatement::Assert { holds } => {
-                let value = crate::nodes::expression(
-                    self.lowered,
-                    self.names,
-                    self.module,
-                    &plan.locals,
-                    holds,
-                );
-                let value = self.piece.expression(value);
+                let code = Code::Condition(holds);
+                let (value, nests) = self.code(test, code, statement, depth);
                 let pad = indent(depth);
-                let _ = writeln!(
-                    self.piece.text,
-                    "{pad}test.check({statement}, || Ok({value}))?;"
-                );
+                let written = if nests {
+                    // TST-11. A failure inside it is no `Fault`, and it uses `test`.
+                    format!(
+                        "{pad}test.reach({statement});\n{pad}let temp0: bool = {value};\n\
+                         {pad}test.check({statement}, || Ok(temp0))?;\n"
+                    )
+                } else {
+                    format!("{pad}test.check({statement}, || Ok({value}))?;\n")
+                };
+                self.piece.text.push_str(&written);
                 return;
             }
             TestStatement::Code(block) => {
                 let pad = indent(depth);
                 let _ = writeln!(self.piece.text, "{pad}test.reach({statement});");
-                let code = self.code(test, block, statement, depth);
+                let (code, _) = self.code(test, Code::Block(block), statement, depth);
                 self.piece.text.push_str(&code);
                 return;
             }
@@ -171,17 +171,26 @@ impl Writer<'_> {
         }
     }
 
-    /// TST-3. Ordinary statements, by the writer of value functions. It gives back
-    /// each statement in them that is the test's own, such as an `eval` in a loop.
-    fn code(&mut self, test: Test<'_>, block: &Block, statement: usize, depth: usize) -> String {
+    /// TST-3. Ordinary code, by the writer of value functions. It gives back each
+    /// statement in it that is the test's own, such as an `eval` in a loop. The flag
+    /// says whether there is one.
+    fn code(
+        &mut self,
+        test: Test<'_>,
+        code: Code<'_>,
+        statement: usize,
+        depth: usize,
+    ) -> (String, bool) {
+        let mut nests = false;
         let (lowered, names, module) = (self.lowered, self.names, self.module);
         let mut nested = |source: &Stmt, depth: usize| -> String {
+            nests = true;
             let around = std::mem::take(&mut self.piece.text);
             self.action(test, source, statement, depth);
             std::mem::replace(&mut self.piece.text, around)
         };
         let locals = (module, test.plan.locals.as_slice());
-        let made = crate::nodes::statements(lowered, names, locals, block, depth, &mut nested);
+        let made = crate::nodes::test_code(lowered, names, locals, code, depth, &mut nested);
         // The first refusal in the text is the one reported.
         let start = |piece: &Piece| {
             let broken = piece.reach.broken.as_ref()?;
@@ -192,7 +201,7 @@ impl Writer<'_> {
         {
             self.piece.reach.broken = None;
         }
-        self.piece.expression(made)
+        (self.piece.expression(made), nests)
     }
 
     /// TST-8, CEVAL-1: wire a fresh run and optionally check its output.

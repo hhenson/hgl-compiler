@@ -152,6 +152,9 @@ pub enum StatementKind {
         path: Vec<Step>,
         /// Evaluated before the write.
         value: Value,
+        /// EXPR-18. For a compound assignment, where `value` reads the part: its
+        /// operand at this place names it by the steps evaluated already.
+        updates: Option<Location>,
     },
     /// FN-7, EXPR-18. Run a call for its effect.
     Do {
