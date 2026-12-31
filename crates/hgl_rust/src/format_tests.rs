@@ -99,3 +99,29 @@ fn both(a: date, b: date) -> str =>
     assert_eq!(keys.len(), 2, "{text}");
     assert_ne!(keys[0], keys[1]);
 }
+
+/// FN-3, FMT-6: nor where constants of two types have the same bits. The key is
+/// one for two constants of one type, whose values the engine compares.
+#[test]
+fn the_types_of_constants_tell_two_lifted_calls_apart() {
+    let (text, said) = module(
+        "module m
+fn whole(span: duration) -> str => format(\"{} {}\", span, 0)
+fn real(span: duration) -> str => format(\"{} {}\", span, 0.0)
+fn truth(span: duration) -> str => format(\"{} {}\", span, false)
+fn time(span: duration) -> str => format(\"{} {}\", span, 0us)
+fn other(span: duration) -> str => format(\"{} {}\", span, 1)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let keys: Vec<_> = text
+        .split("\"format:")
+        .skip(1)
+        .map(|rest| rest.split_once("\", ").unwrap().0)
+        .collect();
+    assert_eq!(keys.len(), 5, "{text}");
+    for (index, key) in keys[..4].iter().enumerate() {
+        assert!(!keys[..index].contains(key), "{key}\n{text}");
+    }
+    assert_eq!(keys[0], keys[4]);
+}
