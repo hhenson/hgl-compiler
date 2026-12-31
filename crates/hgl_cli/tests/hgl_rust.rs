@@ -17,8 +17,8 @@ const PROGRAM: &str = concat!(
     "# expect-error(type, \"type.mismatch\")\n",
     "const fn wrong() -> i64 => \"text\"\n",
     "test holds {\n",
-    "    let answer = yes()\n",
-    "    assert answer\n",
+    "    let answer: any = yes()\n",
+    "    assert yes()\n",
     "}\n",
 );
 
@@ -85,7 +85,7 @@ fn a_test_is_not_run_and_its_rejection_case_is_checked() {
         format!(
             "passed   rejection   {source}:4 const fn wrong\n\
              not run  executable  demo.one::holds\n    \
-             {source}:6:9: the hgl-rust target does not write a `let` statement in a test yet\n\
+             {source}:6:9: the hgl-rust target does not write the local type `any` yet\n\
              rejection cases: 1 passed, 0 failed\n\
              executable cases: 0 passed, 0 failed, 1 not run\n",
             source = demo.source
@@ -148,7 +148,7 @@ fn a_program_is_not_emitted() {
     let said = text(&output.stderr);
     let report = "error[build/target.unsupported]: the hgl-rust target does not write";
     assert_eq!(said.matches(report).count(), 1, "{said}");
-    assert!(said.contains("a `let` statement in a test yet"), "{said}");
+    assert!(said.contains("the local type `any` yet"), "{said}");
     assert!(!out.exists());
 }
 
