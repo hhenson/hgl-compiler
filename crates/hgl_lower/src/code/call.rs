@@ -534,17 +534,8 @@ impl Binding<'_> {
 }
 
 impl Values<'_> {
-    /// A call with its arguments bound (EXPR-2, FN-15, UNIT-8). `None` for a
-    /// call of formatted text, which keeps its form (FMT-3).
-    pub(super) fn call(
-        &self,
-        whole: &Expr,
-        callee: &Callee,
-        arguments: &[Written],
-    ) -> Option<Call> {
-        if hgl_analyser::formatting::renderer(self.program, callee).is_some() {
-            return None;
-        }
+    /// An ordinary call with its arguments bound (EXPR-2, FN-15, UNIT-8).
+    pub(super) fn call(&self, whole: &Expr, callee: &Callee, arguments: &[Written]) -> Call {
         let program = self.program;
         let pending = self.calls.pending;
         // The first call lowered takes both: those inside it look their
@@ -604,7 +595,7 @@ impl Values<'_> {
                 else {
                     call.target = Err(Open::Unread);
                     call.exits = leaves();
-                    return Some(call);
+                    return call;
                 };
                 let instances = self.calls.instances;
                 let mut instance = None;
@@ -618,7 +609,7 @@ impl Values<'_> {
                         let limit = instances.callable_limit(program, callee, arguments);
                         call.instance = Instance::Missing(limit);
                         call.exits = leaves();
-                        return Some(call);
+                        return call;
                     };
                     call.instance = Instance::Made(position);
                 }
@@ -655,7 +646,7 @@ impl Values<'_> {
                 self.bind(&mut call, whole, callee, arguments, &binding, updating);
             }
         }
-        Some(call)
+        call
     }
 
     /// Gives `call` the arguments written and then those left out.
@@ -887,7 +878,6 @@ impl Values<'_> {
                         changes: false,
                         null_only: true,
                         kind: ValueKind::Literal(super::Constant::Written(Literal::Null)),
-                        format: None,
                         element: None,
                         part: None,
                         make: None,

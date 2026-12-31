@@ -94,6 +94,7 @@ impl Emitter<'_> {
         let boolean = Type::Scalar(Scalar::Bool);
         match &value.kind {
             K::Typed(expr) => self.typed_value(scope, expr),
+            K::Format(plan) => self.format_call(scope, plan, at),
             K::Call(call) => {
                 let written = self.call(scope, call, at);
                 scope.acted = true;
@@ -464,13 +465,7 @@ impl Emitter<'_> {
             return written;
         }
         match &value.kind {
-            // FMT-3: lowering leaves formatted text as it is written.
-            ExprKind::Call {
-                callee,
-                arguments,
-                text,
-                ..
-            } => self.format_call(scope, callee, arguments, text.as_deref(), value),
+            ExprKind::Call { .. } => self.missing_reason(value.at, &reasons::VALUE_CALL),
             ExprKind::Tuple(entries) => {
                 let Some(ty) = self.written_type(&value.ty, value.at) else {
                     return "0".to_string();

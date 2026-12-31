@@ -1941,6 +1941,10 @@ analyser: done
 
 - The pattern is split into literal text and positional or named places. Doubled braces become literal braces.
 
+lowering: done
+
+- Both writers receive literal text and places bound to evaluated arguments in `Value::format`. The plan records payloads, marks, options and clock sources (FMT-7 to FMT-9).
+
 ## FMT-3
 
 analyser: partial

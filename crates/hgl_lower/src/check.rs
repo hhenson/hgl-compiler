@@ -1580,6 +1580,28 @@ fn expression(
             exits |= call.exits;
             arguments(call)?;
         }
+        K::Format(Err(_)) => {}
+        K::Format(Ok(plan)) => {
+            // FMT-2, FMT-9. Every reference is to a held argument. The
+            // pattern and omitted options take no positions in this list.
+            let missing = |index: usize| index >= plan.arguments.len();
+            if plan.clock.is_some_and(missing) {
+                return Err("missing format clock");
+            }
+            for option in [&plan.not_valid, &plan.ticked] {
+                if matches!(option, code::FormatOption::Given(index) if missing(*index)) {
+                    return Err("missing format option");
+                }
+            }
+            for part in &plan.parts {
+                if matches!(part, code::FormatPart::Field { argument, .. } if missing(*argument)) {
+                    return Err("missing format argument");
+                }
+            }
+            for argument in &plan.arguments {
+                exits |= child(&argument.value)?;
+            }
+        }
         K::Typed(expr) => {
             exits = returning(Some(expr));
             if expr.at != value.at || expr.ty != value.ty {

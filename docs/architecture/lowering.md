@@ -170,12 +170,18 @@ copies a place for a reason of its own, as C++ does an element of a
 `stop` says why, and the target reports it.
 `exits` says that an argument so dropped returns (CTRL-10).
 
-Constructions, formatted text, places, child paths, endpoint bindings,
-designations, partial writes and loops still have typed forms, as have
-calls in a graph's wiring. Two typed values have a plan beside them, for a
-target that reads no typed expression: a call of `format`
-(`Value::format`, FMT-2) and an element of a list or of a window's held
-list (`Value::element`, EXPR-7, TYPE-11). Typed containers use
+Both writers take a value call of `format` from `ValueKind::Format`
+(`Value::format`, FMT-2 to FMT-9). Lowering binds each place to an argument
+evaluated once in source order, keeps its specifier and tick mark, and
+records the selected text conversion. It distinguishes whole values,
+borrowed endpoints and `Marked<T>` payloads, binds the injected clock and
+resolves supplied and default text options. The dump counts typed operands
+inside the call and prints the pattern for the call itself.
+
+Constructions, places, child paths, endpoint bindings, designations,
+partial writes and loops still have typed forms, as have calls in a
+graph's wiring. An element of a list or of a window's held list keeps a
+plan beside its typed read (`Value::element`, EXPR-7, TYPE-11). Typed containers use
 the same lowering entry for values, bindings and publications. The
 hgraph families still choose the physical view of a local or question.
 

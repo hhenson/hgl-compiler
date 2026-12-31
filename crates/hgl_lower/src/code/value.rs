@@ -38,8 +38,6 @@ pub struct Value {
     pub null_only: bool,
     /// The operation and its operands.
     pub kind: ValueKind,
-    /// FMT-2. What a typed call of `format` evaluates and writes.
-    pub format: Option<Box<Format>>,
     /// EXPR-7. What a typed read of an element of a list evaluates.
     pub element: Option<Box<Element>>,
     /// TIME-1, TIME-9. The part of an input, or the entry of the result, that a
@@ -52,12 +50,12 @@ pub struct Value {
 }
 
 impl Value {
-    /// FMT-3, FMT-5. The typed leaf carries a checked formatter plan.
-    pub fn has_call_text(&self) -> bool {
-        matches!(
-            &self.kind,
-            ValueKind::Typed(expr) if matches!(expr.kind, ExprKind::Call { text: Some(_), .. })
-        )
+    /// FMT-2. The checked plan, if this is a resolved renderer.
+    pub fn format(&self) -> Option<&Format> {
+        match &self.kind {
+            ValueKind::Format(Ok(plan)) => Some(plan),
+            _ => None,
+        }
     }
 }
 
@@ -92,6 +90,8 @@ pub enum ValueKind {
     Do(Block, Option<Box<Value>>, Flow),
     /// EXPR-2, EXPR-13, UNIT-8. An operator, a function or a candidate.
     Call(Box<Call>),
+    /// FMT-2. A renderer or the reason its pattern could not be bound.
+    Format(Result<Box<Format>, super::FormatError>),
     /// A construction, path or another form awaiting its slice.
     Typed(Box<Expr>),
 }
@@ -164,15 +164,15 @@ impl Value {
             }
             // EXPR-2: a call of `format` evaluates each, as any call does, and
             // a read of an element both its list and its index.
+            K::Format(Ok(plan)) => plan
+                .arguments
+                .iter()
+                .any(|argument| argument.value.leaves()),
             K::Typed(_) => {
-                let format = self.format.as_ref().is_some_and(|format| {
-                    let mut arguments = format.arguments.iter();
-                    arguments.any(|argument| argument.value.leaves())
-                });
                 let element = self.element.as_ref();
                 // The plans of a part, a construction and a collection are left out: the C++
                 // target asks this too, and its text does not depend on them.
-                format || element.is_some_and(|of| of.list.leaves() || of.index.leaves())
+                element.is_some_and(|of| of.list.leaves() || of.index.leaves())
             }
             _ => false,
         }
@@ -363,7 +363,6 @@ impl Values<'_> {
     pub fn value(&self, expr: &Expr) -> Value {
         self.lower(expr).unwrap_or_else(|| {
             // Not in `typed`, which ends a default that calls itself (UNIT-8).
-            let format = self.format(expr).map(Box::new);
             let element = self.element(expr).map(Box::new);
             // An element of a window has its plan, and needs no second one.
             let (part, make, collection) = if self.reads.plans_parts() && element.is_none() {
@@ -372,7 +371,6 @@ impl Values<'_> {
                 (None, None, None)
             };
             Value {
-                format,
                 element,
                 part: part.map(Box::new),
                 make: make.map(Box::new),
@@ -391,7 +389,7 @@ impl Values<'_> {
         use ValueKind as K;
         // EXPR-2, FN-15. A call may assign, or hold a typed leaf that does.
         let changes = match &kind {
-            K::Typed(_) | K::Call(_) => {
+            K::Typed(_) | K::Call(_) | K::Format(_) => {
                 let mut assigns = false;
                 expr.walk(&mut |part| {
                     assigns |= call_assigns(self.program, self.locals, part, |_| true);
@@ -424,7 +422,6 @@ impl Values<'_> {
             fails: self.reads.may_fail_here(expr),
             changes,
             kind,
-            format: None,
             element: None,
             part: None,
             make: None,
@@ -454,10 +451,13 @@ impl Values<'_> {
             ExprKind::Call {
                 callee, arguments, ..
             } => {
+                if let Some(renderer) = hgl_analyser::formatting::renderer(self.program, callee) {
+                    return Some(self.finish(expr, K::Format(self.format(expr, renderer))));
+                }
                 // GEN-6d, FN-17: only the inner call has the candidate's type.
                 // This also covers the value call inside a lifted node (FN-6).
                 let (actual, steps) = crate::calls::result_steps(self.program, callee, &expr.ty);
-                let call = self.call(expr, callee, arguments)?;
+                let call = self.call(expr, callee, arguments);
                 let mut value = self.finish(expr, K::Call(Box::new(call)));
                 if !steps.is_empty() {
                     value.ty = actual.clone();
