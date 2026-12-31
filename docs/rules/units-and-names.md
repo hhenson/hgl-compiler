@@ -20,7 +20,7 @@ hgraph: done
 
 analyser: done
 
-- Imports precede declarations and bind in their file; they and `alias::name` reach public declarations only. A loop domain such as `arg_keys::rows()` uses the same qualified lookup (CTRL-12, GEN-17).
+- Imports precede declarations, including a test context or named test, and bind in their file; they and `alias::name` reach public declarations only. A loop domain such as `arg_keys::rows()` uses the same qualified lookup (CTRL-12, GEN-17).
 
 hgraph: done
 
@@ -123,8 +123,8 @@ analyser: partial
 
 - Names resolve to their nearest binding. Signature types see generic parameters and the enclosing scope. An unbound name is `name.unknown`. A lexical binding that hides an import alias is reported at a qualified use as `alias.unknown`.
 - Clock properties resolve on the capability. Unbound `types` in an `each` or `any` view call and unbound `schemas` in a runtime call are checked as language forms (GEN-10). Bare uses of either name require a binding.
-- A bare `arg_keys` call in a statement loop domain uses ordinary lookup, including through parentheses around the domain. An import alias reports `alias.unqualified` (UNIT-2). An absent name selects the pack-key form (CTRL-12, GEN-17).
-- An unqualified `scheduled()` keeps its wake selector meaning (TIME-9).
+- A bare `arg_keys` call in a statement loop domain uses ordinary lookup, including through parentheses around the domain. An import alias reports `alias.unqualified` (UNIT-2). An absent name selects the pack-key form even before a later local named `arg_keys` (LEX-10, GEN-17b).
+- An unqualified `scheduled()` keeps its wake selector meaning (TIME-9). Bare `scheduled` needs a value binding.
 - A function named `scheduled` reports `name.reserved` at the declaration. Reserving the name for other declaration kinds remains proposed (`UNIT-15`).
 - Functions and operators named `type` report `name.reserved` at the declaration. Constants, structs, enums and members may use the name (TYPE-18).
 
@@ -149,7 +149,7 @@ analyser: done
 - An `impl fn` naming a dispatch or mesh binds no name of its own (GEN-4a).
 - Locals, iteration bindings, parameters and generic parameters can hide a module declaration, a file import or a prelude name for the duration of their scope. Duplicate lexical bindings still report `name.duplicate`.
 - A function-typed binding that hides a function or operator reports `name.hides_function` at the binding. Calls use the binding. `@suppress_warning("name.hides_function")` suppresses the warning on its declaration (ERR-10).
-- A `let`, `var`, `state`, `cache` or `inject` that hides a module declaration, a file import or a prelude name reports `name.hides_declaration` at the binding, unless `name.hides_function` is its warning. Parameters, iteration bindings and generic parameters are not warned of. `@suppress_warning("name.hides_declaration")` acknowledges it (ERR-10).
+- A `let`, `var`, `state`, `cache` or `inject` that hides a module declaration, a file import or a prelude name reports `name.hides_declaration` at the binding, unless `name.hides_function` is its warning. Parameters (including `var` parameters, FN-15), iteration bindings and generic parameters are not warned of. `@suppress_warning("name.hides_declaration")` acknowledges it (ERR-10).
 - Lexical bindings named `scheduled`, `modified` or `valid` reject. ERR-13's contextual names also reject. A function-typed parameter named `type` reports `name.duplicate`.
 - A named-test helper cannot take a name selectively imported or used as an import alias in any file of its module (TST-2).
 - Members, call labels, option names at a call and pack keys introduce no lexical binding.
