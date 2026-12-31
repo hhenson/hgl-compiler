@@ -662,11 +662,19 @@ pub(super) fn boolean_call(at: At, scope: &Scope) -> bool {
 /// has no compile-time value. Check the property on its actual scalar.
 fn temporal_argument(at: At) -> Option<Scalar> {
     let at = at.to(walk::ungrouped(at.body, at.used));
-    let member = at.form() == super::WrittenForm::Member;
-    let base = if member {
-        at.to(super::operand(at, super::Operand::Base)?.value)
-    } else {
-        at
+    let (base, member) = match at.term() {
+        Term::Apply {
+            head: Head::Identity(super::CoreName::GetAttr),
+            ..
+        } => {
+            let base = super::operand(at, super::Operand::Base)?;
+            let key = super::operand(at, super::Operand::Key)?;
+            let Term::Atom(super::Literal::Member(name)) = at.to(key.value).term() else {
+                return None;
+            };
+            (at.to(base.value), Some(name))
+        }
+        _ => (at, None),
     };
     let Term::Atom(super::Literal::Temporal(text)) = base.term() else {
         return None;
@@ -675,8 +683,8 @@ fn temporal_argument(at: At) -> Option<Scalar> {
     if !parts.leaves_out_offset() {
         return None;
     }
-    if member {
-        scalar.property(&walk::tokens(at.body, at.used).last()?.text)?;
+    if let Some(name) = member {
+        scalar.property(name)?;
         return Some(Scalar::I64);
     }
     Some(scalar)
