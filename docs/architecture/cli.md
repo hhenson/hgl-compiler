@@ -618,8 +618,14 @@ wrote hgl.lock
 - The cache is `libraries/NAME/COMMIT/` beside the build cache: in the
   user's cache directory, `hgl/libraries`, or where `HGL_LIBRARY_CACHE`
   says (LIB-11). A tree has no `.git`. It is written in a `.fetch-`
-  directory beside the trees and renamed into place, and one in place is
-  never changed.
+  directory beside the trees and renamed into place. Before reuse the driver
+  checks its names, file contents and link targets against the staged digest
+  in `.inventory/NAME/COMMIT`. Links must be relative and stay inside
+  the checkout at every step. A missing target leaves the link spelling
+  in the inventory. The digest must be a regular file of the
+  expected size. A missing, malformed or mismatched digest counts as a
+  missing tree. Offline commands refuse it and an online fetch restores
+  the locked commit under a per-library lock.
 - Each library's manifest is checked before the lock is written (LIB-7):
   a `[library]` table with the entry's name. That name is an identifier, and
   no reserved word (LIB-16), in the project's own manifest too. A release whose tag is at another commit than

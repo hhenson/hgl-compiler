@@ -292,11 +292,21 @@ impl<'a> Typer<'a> {
             self.results.defer_type_fit();
             return value;
         }
-        if boxes && matches!(&value.ty, Type::Nullable(t) if **t != any) {
+        // TYPE-8, TYPE-11, TYPE-16b: keep the source type even when a
+        // container holds the delta. At an any? place only a present
+        // nullable payload is boxed (TYPE-14).
+        let optional = optional_box(expected);
+        let nullable = matches!(&value.ty, Type::Nullable(t) if **t != any);
+        if (boxes && nullable) || ((boxes || optional) && value.ty.contains_window_delta()) {
+            let ty = if optional && nullable {
+                expected.clone()
+            } else {
+                any
+            };
             return Expr {
                 at: value.at,
                 kind: ExprKind::Widen(Box::new(value)),
-                ty: any,
+                ty,
                 category: ValueCategory::Unsettled,
                 widened: false,
             };
