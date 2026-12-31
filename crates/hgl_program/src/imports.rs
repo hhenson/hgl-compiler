@@ -666,15 +666,14 @@ mod tests {
         crate::resolve::resolve(&mut program, &store, &mut diagnostics);
         let module = &program.modules[0];
         let calls = module
-            .uses
-            .iter()
-            .filter(|used| {
+            .resolved_names()
+            .filter(|(_, _, used)| {
                 matches!(
                     used.binding,
                     crate::program::Binding::Declarations { module: 1, .. }
                 )
             })
-            .map(|used| &used.name);
+            .map(|(_, _, used)| &used.name);
         assert!(calls.eq(&names));
         let file = &module.files[0];
         assert_eq!(file.imports.len(), 201);

@@ -1238,7 +1238,7 @@ pub struct ModuleFile {
     /// (UNIT-2).
     pub imports: Vec<Import>,
     /// UNIT-2: first binding and first alias, indexed into the written list.
-    pub(crate) bindings: HashMap<String, (usize, Option<usize>)>,
+    pub(crate) import_indices: HashMap<String, (usize, Option<usize>)>,
     /// The module or application path from the file header (UNIT-14).
     pub(crate) path_at: Location,
     /// The position of the file's header in the body store
@@ -1249,14 +1249,17 @@ pub struct ModuleFile {
 impl ModuleFile {
     /// UNIT-2: keep the first occurrence even when duplicates are diagnosed.
     pub(crate) fn import(&self, name: &str) -> Option<&Import> {
-        self.bindings
+        self.import_indices
             .get(name)
             .map(|&(index, _)| &self.imports[index])
     }
 
     /// A qualified name searches only module aliases (UNIT-2).
     pub(crate) fn alias(&self, name: &str) -> Option<&Import> {
-        self.bindings.get(name)?.1.map(|index| &self.imports[index])
+        self.import_indices
+            .get(name)?
+            .1
+            .map(|index| &self.imports[index])
     }
 }
 
