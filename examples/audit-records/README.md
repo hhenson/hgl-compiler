@@ -78,6 +78,8 @@ test tagged_values_keep_their_exact_type_and_absence {
     assert !same_tagged(1, 1.0)
     assert !same_tagged(1, true)
     assert !record_tag_change<(!(OLD_TAG == NEW_TAG))>()
+    # GEN-8c, OPS-2. Record a tag whose expiry moved later.
+    assert record_tag_change<(@2024-02-29 < @2024-03-01)>()
     assert tag_missing()
     assert !tag_missing("desk")
     assert same_tagged(audit_tag(true, "desk"), "desk")
