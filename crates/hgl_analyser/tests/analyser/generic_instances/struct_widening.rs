@@ -329,7 +329,7 @@ fn a_constructor_takes_the_struct_an_earlier_argument_decided() {
         ("f64", "last(p, Box(value: 1), Box(value: 2))"),
         ("i64?", "same(p, Box(value: 1))"),
         ("any", "same(p, Box(value: 1))"),
-        ("set<i64>", "same(p, Box(value: [1, 2]))"),
+        ("set<i64>", "same(p, Box(value: {1, 2}))"),
         ("Shape", "same(p, Box(value: round))"),
         ("i64", "same(p, Box(value: held))"),
     ] {

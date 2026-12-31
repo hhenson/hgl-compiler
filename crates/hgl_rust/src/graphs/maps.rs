@@ -25,7 +25,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::selection::Output;
 use hgl_lower::wire::{Call, Join, KeyedMap, MapSource};
 
-use super::{STR, Writer, indent, refusal, scalar_type};
+use super::{STR, Writer, indent, refused, scalar_type};
 use crate::collections::Keyed;
 use crate::names;
 use crate::program::place;
@@ -144,7 +144,7 @@ impl Writer<'_> {
         let function = match call.anonymous() {
             Some(Ok(function)) => function,
             Some(Err(unwritten)) => {
-                self.decline(unwritten.at, refusal(unwritten.reason, None));
+                self.broken(refused(unwritten.at, unwritten.reason, None));
                 return String::new();
             }
             None => {
