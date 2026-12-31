@@ -589,6 +589,33 @@ fn a_generic_struct_applied_to_a_recursive_struct_is_reported() {
     );
 }
 
+/// TYPE-25.8, GEN-10 (#4614): the report of a type that the target does not
+/// write names the key parts that a forwarded pack brings to a key.
+#[test]
+fn a_report_names_the_key_parts_of_a_forwarded_pack() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Bond { id: str }\n",
+            "struct Inner<A, ...Xs> { first: A\n rest: set<tuple<...Xs>> }\n",
+            "struct Outer<...Ts> { inner: Inner<...Ts> }\n",
+            "const fn held(x: Outer<i64, Bond with key {.id}>) -> i64 => 1\n",
+        ),
+    )]);
+    assert!(
+        (emitted.reported.iter())
+            .any(|report| report.contains("`Outer<i64, Bond with key {.id}>`")),
+        "{:?}",
+        emitted.reported
+    );
+    assert!(
+        !(emitted.reported.iter()).any(|report| report.contains("Bond>")),
+        "{:?}",
+        emitted.reported
+    );
+}
+
 /// ERR-15: a result read as its nullable form (`result_or_null`) is the
 /// payload's nullable: for a struct that holds itself, the struct's
 /// `hglrt::nullable_of` names it as `recursive`, the field's own type.

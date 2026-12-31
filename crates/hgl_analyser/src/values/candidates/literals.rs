@@ -4,11 +4,10 @@
 //! counts at R3 (GEN-5j).
 
 use super::adapting::{WrittenTypes, adapts, literal_call_places};
-use super::exact::wider_delta;
 use super::*;
 use crate::body::terms::{Primitive, TypeConstructor};
 use crate::hir::dictionary_entries;
-use crate::values::fit::{arithmetic, negated};
+use crate::values::fit::{arithmetic, delta_payload, negated};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::selection::LiteralReading;
@@ -249,6 +248,11 @@ fn retain_float_entries(
     if types.iter().all(|ty| *ty == types[0]) {
         return true;
     }
+    // What each candidate reads the written parts as. A literal itself is
+    // judged by the place it has.
+    let places: Vec<_> = types.iter().map(|ty| written_place(ty)).collect();
+    let literal_places = types;
+    let types: &[&Type] = &places.iter().collect::<Vec<_>>();
     let mut literal = false;
     let mut call_literal = false;
     let mut aggregates = Vec::new();
@@ -307,7 +311,7 @@ fn retain_float_entries(
         }
     }
     if literal {
-        widest.retain(|&index| accepts_float(types[index]));
+        widest.retain(|&index| accepts_float(literal_places[index]));
     }
     if aggregates.is_empty() {
         return literal || call_literal;
@@ -337,7 +341,7 @@ fn retain_float_entries(
         return retain_float_entries(program, own_keys, &keys, widest)
             && retain_float_entries(program, own_items, &items, widest);
     }
-    if let Type::Tuple(places) = written_place(types[0]) {
+    if let Type::Tuple(places) = types[0] {
         return (0..places.len()).all(|index| {
             let types = parts(types, |ty| match ty {
                 Type::Tuple(other) if other.len() == places.len() => other.get(index),
@@ -354,7 +358,7 @@ fn retain_float_entries(
             })
         });
     }
-    let extent = match written_place(types[0]) {
+    let extent = match types[0] {
         Type::List { size, .. } => size.as_ref(),
         _ => None,
     };
@@ -490,27 +494,24 @@ fn retain_float_fields(
 }
 
 /// The type that something written out at `place` is read as: a `?` around it
-/// left out, and a delta that takes the value itself (TYPE-14, TYPE-16).
-/// GEN-5h.2 counts a literal at any depth, so also under such a delta.
-fn written_place(place: &Type) -> &Type {
+/// left out, and the payload of a delta that takes what is written (TYPE-14,
+/// TYPE-16). GEN-5h.2 counts a literal at any depth, so also under such a
+/// delta.
+fn written_place(place: &Type) -> Type {
     match place {
         Type::Nullable(inner) => written_place(inner),
-        Type::Delta(of) if wider_delta(place) => match of.as_ref() {
-            Type::Atomic(inner) => written_place(inner),
-            of => written_place(of),
-        },
-        _ => place,
+        _ => delta_payload(place).map_or_else(|| place.clone(), |payload| written_place(&payload)),
     }
 }
 
-/// The part that `of` gives of each of `types`, read as [`written_place`]
-/// has it; `None` where one of them has no such part.
+/// The part of each of `types` that `of` gives; `None` where one of them has
+/// no such part.
 fn parts<'t>(
     types: &[&'t Type],
     of: impl Fn(&'t Type) -> Option<&'t Type>,
 ) -> Option<Vec<&'t Type>> {
     // Collecting options stops at the first `None`.
-    types.iter().map(|ty| of(written_place(ty))).collect()
+    types.iter().map(|ty| of(ty)).collect()
 }
 
 /// GEN-5h.2, ERR-15, GEN-5i,j: a literal may also be inside a constructor

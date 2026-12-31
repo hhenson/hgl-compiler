@@ -1650,6 +1650,8 @@ fn literals_rank_under_a_nullable_delta() {
         ("delta<tuple<A, B>?>", "(1, 2)"),
         ("delta<atomic<tuple<A, B>?>>", "(1, 2)"),
         ("delta<atomic<list<tuple<A, B>>?>>", "[(1, 2)]"),
+        // TYPE-16c: a position is read as its delta, here the tuple itself.
+        ("delta<tuple<atomic<tuple<A, B>>, str>>", "((1, 2), \"x\")"),
         ("list<delta<result<tuple<A, B>, str>?>>", "[ok((1, 2))]"),
     ] {
         let of = |a: &str, b: &str| whole.replace('A', a).replace('B', b);

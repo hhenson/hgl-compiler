@@ -437,6 +437,14 @@ pub struct Input {
     pub at: OriginId,
 }
 
+impl Input {
+    /// Whether this is a type argument written as an expansion, `...Ts`
+    /// (GEN-10): only that has a site of its own around the type it gives.
+    pub fn is_expansion(&self) -> bool {
+        self.role == Role::Generic && self.at != self.value.at
+    }
+}
+
 /// What an input supplies.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Role {

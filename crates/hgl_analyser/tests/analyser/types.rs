@@ -2549,6 +2549,68 @@ fn key_parts_follow_each_entry_of_a_forwarded_pack() {
     }
 }
 
+/// TYPE-25.8, GEN-30 (#4614): `...tuple<...Ts>` inside a pattern gives the
+/// whole pack in each entry, so an entry reaches the key through the last one
+/// too. A pattern that names no such list gives each entry its own place.
+#[test]
+fn key_parts_follow_a_pack_given_whole_inside_a_pattern() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "struct Last<...Xs, A> { first: tuple<...Xs>\n rest: set<A> }\n",
+        "struct Nested<...Ts> { inner: Last<...tuple<tuple<...Ts>, Ts>> }\n",
+        "struct Each<...Ts> { inner: Last<...tuple<Ts, i64>> }\n",
+        "fn nested(x: Nested<Bond with key {.id}, i64>) {}\n",
+        "fn first(x: Each<Bond with key {.id}, i64>) {}\n",
+        "fn last(x: Each<i64, Bond with key {.id}>) {}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (name, ty) in [
+        ("nested", "Nested<Bond with key {.id}, i64>"),
+        ("first", "Each<Bond, i64>"),
+        ("last", "Each<i64, Bond with key {.id}>"),
+    ] {
+        let Detail::Callable(signature) = detail(&checked, name) else {
+            panic!()
+        };
+        assert_eq!(signature.parameters[0].ty.to_string(), ty, "{name}");
+    }
+}
+
+/// TYPE-25.8 (#4614): the parts are kept through any number of widths of one
+/// struct, whichever field is read last.
+#[test]
+fn key_parts_survive_many_widths_of_one_struct() {
+    let wide = |index: usize| format!("    f{index}: Last<T{}>\n", ", i64".repeat(index));
+    let fields: String = (1..=300).map(wide).collect();
+    let key = "    key: Last<T>\n";
+    for fields in [format!("{key}{fields}"), format!("{fields}{key}")] {
+        let checked = module(&format!(
+            "struct Bond {{ id: str }}\n\
+             struct Last<...Xs, A> {{\n    first: tuple<...Xs>\n    rest: set<A>\n}}\n\
+             struct Many<T> {{\n{fields}}}\n\
+             fn held(x: Many<Bond with key {{.id}}>) {{}}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        assert!(signature(&checked, "held").contains("Many<Bond with key {.id}>"));
+    }
+}
+
+/// GEN-13, TYPE-25.8 (#4614): a struct that applies itself to an ever longer
+/// pack is reported, and the walk to its keys ends.
+#[test]
+fn an_ever_longer_pack_with_key_parts_is_reported() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "struct Grown<...Ts> { rest: list<Grown<...Ts, i64>> }\n",
+        "fn held(x: Grown<Bond with key {.id}>) {}\n",
+    ));
+    assert!(
+        (checked.findings.iter()).any(|found| found.rule == "GEN-13" || found.rule == "TYPE-6"),
+        "{}",
+        checked.report
+    );
+}
+
 #[test]
 fn canonical_key_paths_use_specialized_field_order_and_parseable_wrappers() {
     let checked = module(concat!(

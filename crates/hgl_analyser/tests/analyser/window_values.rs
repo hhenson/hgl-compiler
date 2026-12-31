@@ -927,6 +927,13 @@ fn sourced() -> i64 {
     let b: Base = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
     yield 1us: 1
 }
+fn source_assigned() -> i64 {
+    state kept: Base? = null
+    {
+        kept = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+        yield 1us: 1
+    }
+}
 fn wired() -> i64 {
     let b: Base = Rows(n: 7, rows: [])
     return b.n

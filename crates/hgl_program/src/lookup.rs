@@ -232,9 +232,6 @@ thread_local! {
     pub static LEXICAL_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// How many applications of one declaration [`Program::place_in_key`] follows.
-const APPLICATIONS: usize = 256;
-
 /// One argument of an application of a declaration (TYPE-25.8).
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Application {
@@ -382,16 +379,8 @@ impl Program {
         use crate::body::terms::{Head, Primitive, Term, TypeConstructor};
         let mut pending = vec![application];
         let mut seen = HashSet::new();
-        let mut visits: HashMap<(usize, usize), usize> = HashMap::new();
         while let Some(application) = pending.pop() {
             if !seen.insert(application.clone()) {
-                continue;
-            }
-            // GEN-13: a declaration that applies itself to an ever longer
-            // pack is rejected elsewhere, and is not followed without end.
-            let visits = visits.entry(application.declared).or_default();
-            *visits += 1;
-            if *visits > APPLICATIONS {
                 continue;
             }
             let (module, declaration) = application.declared;
@@ -411,6 +400,9 @@ impl Program {
                         continue;
                     }
                     let mut child = reference.term;
+                    // Whether a list inside the pattern of an expansion
+                    // already gives the whole pack: `...tuple<...Ts>`.
+                    let mut whole = false;
                     while let Some((parent, edge)) = body.parents.parent(child) {
                         let Term::Apply {
                             head: Head::Primitive(head),
@@ -435,8 +427,20 @@ impl Program {
                                         declarations,
                                     }) = self.binding_of(owner, parent)
                                 {
-                                    let (places, count) =
-                                        self.passed_on(owner, &application, &inputs[1..], argument);
+                                    let (places, count) = self.passed_on(
+                                        owner,
+                                        &application,
+                                        &inputs[1..],
+                                        (argument, whole),
+                                    );
+                                    // GEN-13: no type has as many arguments,
+                                    // and what would is reported where it is
+                                    // made. Its keys are not dropped here, and
+                                    // a declaration that applies itself to an
+                                    // ever longer pack is followed no further.
+                                    if count > crate::WEIGHT {
+                                        return true;
+                                    }
                                     for &target in declarations {
                                         let widths = self.written_widths(*module, target, count);
                                         let taken =
@@ -450,7 +454,15 @@ impl Program {
                                 }
                                 break;
                             }
-                            _ => child = parent.term,
+                            _ => {
+                                whole |= match (head, edge) {
+                                    // `Ts[0]` is one type wherever it stands.
+                                    (Primitive::Type(TypeConstructor::PackMember), _) => true,
+                                    (_, walk::Edge::Input(index)) => inputs[index].is_expansion(),
+                                    _ => false,
+                                };
+                                child = parent.term;
+                            }
                         }
                     }
                 }
@@ -472,41 +484,47 @@ impl Program {
 
     /// GEN-10: where the entry that `application` follows stands among the
     /// arguments that `inputs`, written in the body of `owner`, come to, and
-    /// how many those are. `inputs[argument]` names the entry's parameter. An
-    /// expansion, `...Ts`, gives one argument for each entry of its pack.
+    /// how many those are. `inputs[argument]` names the entry's parameter,
+    /// and gives its `whole` pack at that name where a list inside it does.
+    /// An expansion, `...Ts`, gives one argument for each entry of its pack.
     fn passed_on(
         &self,
         owner: OwnerId,
         application: &Application,
         inputs: &[Input],
-        argument: usize,
+        (argument, whole): (usize, bool),
     ) -> (std::ops::Range<usize>, usize) {
         let body = self.body_tree.owner(owner);
         let generics = &body.declaration.generics;
-        // Only an expansion has a site of its own around the type it gives.
-        let expands = |input: &Input| input.at != input.value.at;
+        // The pack that an expansion is of (GEN-30).
+        let expanded = |input: &Input| {
+            walk::pattern_pack(body, input.value, |used| {
+                self.named_parameter(owner, used)
+                    .filter(|slot| is_type_pack(&generics[*slot]))
+            })
+        };
         let given = |input: &Input| {
-            if !expands(input) {
+            if !input.is_expansion() {
                 return 1;
             }
-            walk::references(body, input.value)
-                .filter_map(|reference| self.named_parameter(owner, reference))
-                .find(|slot| is_type_pack(&generics[*slot]))
+            expanded(input)
                 .and_then(|slot| application.widths.get(slot).copied())
                 .unwrap_or(1)
         };
-        let start: usize = inputs[..argument].iter().map(given).sum();
+        // A pack given many times over soon counts past any number.
+        let sum = |inputs: &[Input]| inputs.iter().map(given).fold(0, usize::saturating_add);
+        let start = sum(&inputs[..argument]);
         let (slot, offset) = application.place;
-        let within = if !expands(&inputs[argument]) {
-            0..1
-        } else if is_type_pack(&generics[slot]) {
+        let input = &inputs[argument];
+        let within = if !whole && input.is_expansion() && expanded(input) == Some(slot) {
             offset..offset + 1
         } else {
-            // A plain parameter in the pattern stands in every entry.
-            0..given(&inputs[argument])
+            // A plain parameter in the pattern stands in every entry, and so
+            // does a pack that the pattern gives whole.
+            0..given(input)
         };
-        let count = inputs.iter().map(given).sum();
-        (start + within.start..start + within.end, count)
+        let end = start.saturating_add(within.end);
+        (start.saturating_add(within.start)..end, sum(inputs))
     }
 
     /// GEN-14, TYPE-5: saved ordinary-name lookup reports for a contextual

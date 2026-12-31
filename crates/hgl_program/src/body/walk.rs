@@ -17,7 +17,9 @@ use std::collections::{HashMap, HashSet};
 
 use super::origin::{OriginId, TokenSite, WrittenForm};
 use super::owner::{OwnerBody, Slot};
-use super::terms::{Head, Literal, NameKey, Operand, Role, Term, TermId, Use};
+use super::terms::{
+    Head, Literal, NameKey, Operand, Primitive, Role, Term, TermId, TypeConstructor, Use,
+};
 
 /// A term reached from the roots of a walk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,6 +258,47 @@ pub fn references(body: &OwnerBody, root: Use) -> impl Iterator<Item = Use> + '_
             at: body.term_site(term),
         })
     })
+}
+
+/// GEN-30: the type pack that an expansion of `pattern` is of: the first that
+/// the pattern names, in written order, where a type stands, and not inside an
+/// expansion of its own (condition 2). `pack_of` gives the pack that a lone
+/// name means, if it means one. `None` where the pattern names none.
+pub fn pattern_pack<T>(
+    body: &OwnerBody,
+    pattern: Use,
+    pack_of: impl Fn(Use) -> Option<T>,
+) -> Option<T> {
+    let mut waiting = vec![pattern];
+    let mut found: Option<(u32, T)> = None;
+    while let Some(used) = waiting.pop() {
+        let used = own(body, used);
+        match body.term(used.term) {
+            Term::Ref(NameKey::Lexical(path)) if !path.iter().any(TokenSite::is_qualifier) => {
+                if let Some(pack) = pack_of(used) {
+                    let start = body.origin(used.at).span.start;
+                    if found.as_ref().is_none_or(|(first, _)| start < *first) {
+                        found = Some((start, pack));
+                    }
+                }
+            }
+            // `Ps[arg]` is one type and `...{T for f}` an element of a
+            // pack: neither writes its pack where a type stands.
+            Term::Apply {
+                head:
+                    Head::Primitive(Primitive::Type(
+                        TypeConstructor::PackMember | TypeConstructor::Pack,
+                    )),
+                ..
+            } => {}
+            Term::Apply { inputs, .. } => {
+                let own = inputs.iter().filter(|input| !input.is_expansion());
+                waiting.extend(own.map(|input| input.value));
+            }
+            _ => {}
+        }
+    }
+    found.map(|(_, pack)| pack)
 }
 
 /// The identifier a reference uses: of `alias::name` the one after the

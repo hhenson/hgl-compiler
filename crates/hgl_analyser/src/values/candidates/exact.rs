@@ -628,7 +628,7 @@ fn option_entry_match(node: Written<'_>, left: &Type, right: &Type) -> Specific 
 /// TYPE-16: a delta that takes a value of another type: a `delta<V?>`, its
 /// atomic twin `delta<atomic<W?>>`, or a tuple's, which a tuple of its
 /// positions' deltas widens to (GEN-5d).
-pub(super) fn wider_delta(ty: &Type) -> bool {
+fn wider_delta(ty: &Type) -> bool {
     matches!(ty, Type::Delta(of) if match of.as_ref() {
         Type::Nullable(_) | Type::Tuple(_) => true,
         Type::Atomic(inner) => matches!(inner.as_ref(), Type::Nullable(_)),
