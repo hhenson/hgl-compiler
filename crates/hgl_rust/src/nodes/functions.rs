@@ -1,5 +1,5 @@
 //! FN-1, TST-4. Ordinary code shares the node handler expression writer.
-use super::Writer;
+use super::{Nested, Writer};
 use crate::{
     graphs::Piece,
     names::{self, ProgramNames},
@@ -7,7 +7,7 @@ use crate::{
 };
 use hgl_lower::{
     Lowered,
-    code::{Function, Value},
+    code::{Block, Function, Value},
     instances::Instance,
     nodes::Local,
 };
@@ -28,6 +28,9 @@ impl<'a> Writer<'a> {
             result: None,
             node: None,
             arrives: false,
+            testing: false,
+            nested: None,
+            updated: None,
             starting: false,
             locals: names::locals(bindings.iter().map(|l| l.name.as_str())),
             piece: Piece::default(),
@@ -170,6 +173,35 @@ pub(crate) fn expression(
 ) -> Piece {
     let mut writer = Writer::ordinary(lowered, names, module, locals);
     writer.piece.text = writer.value(holds, 2);
+    writer.finish()
+}
+
+/// Ordinary code of a test that can hold statements of the test itself.
+#[derive(Clone, Copy)]
+pub(crate) enum Code<'a> {
+    /// TST-3. Its ordinary statements.
+    Block(&'a Block),
+    /// TST-4. The condition of an assertion.
+    Condition(&'a Value),
+}
+
+/// TST-3. The ordinary code `code` of a test of `module`, whose locals are `locals`.
+/// `nested` writes each statement of the test itself inside it.
+pub(crate) fn test_code<'a>(
+    lowered: &'a Lowered<'a>,
+    names: &'a ProgramNames,
+    (module, locals): (usize, &'a [Local]),
+    code: Code<'_>,
+    depth: usize,
+    nested: &'a mut Nested<'a>,
+) -> Piece {
+    let mut writer = Writer::ordinary(lowered, names, module, locals);
+    writer.testing = true;
+    writer.nested = Some(nested);
+    writer.piece.text = match code {
+        Code::Block(block) => writer.block(block, depth),
+        Code::Condition(holds) => writer.value(holds, depth),
+    };
     writer.finish()
 }
 
