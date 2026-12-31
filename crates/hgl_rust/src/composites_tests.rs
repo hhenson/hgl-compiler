@@ -362,3 +362,27 @@ test t {{ eval second([{rows}, delta<list<i64, 512>>(updated: {{1: 900}})]) }}
         &["(99, 0)])", "(99, 1), (100, 900)])", "(99, 511)])"],
     );
 }
+
+/// TST-4, TST-5, TYPE-16c. A null omits an update. An explicitly present
+/// child with an empty delta cannot be represented by leaf updates alone.
+#[test]
+fn an_empty_child_update_cannot_match_an_omitted_child() {
+    let (text, said) = module(
+        "module m
+struct Quote { bid: i64 }
+struct Book {
+    main: Quote
+    depth: i64
+}
+fn book(x: Book) -> Book => x
+test null_field_case { assert eval book([delta<Book>(depth: 2)]) == [delta<Book>(main: null, depth: 2)] }
+test empty_child_case { assert eval book([delta<Book>(depth: 2)]) == [delta<Book>(main: delta<Quote>(), depth: 2)] }
+",
+    );
+    assert_eq!(said, ["9: an empty nested delta in a trace expectation"]);
+    holds(
+        &text,
+        &["fn null_field_case(", "Moved::Kept", "Moved::Given(2)"],
+    );
+    assert!(!text.contains("fn empty_child_case("));
+}

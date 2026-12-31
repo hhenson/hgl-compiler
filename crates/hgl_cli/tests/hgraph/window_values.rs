@@ -50,7 +50,7 @@ fn a_rolling_window_payload_reaches_an_operator_value_candidate_on_the_sdk() {
     );
 }
 
-/// GEN-5c, GEN-2b: a generic candidate that the written type of an untyped
+/// OPS-17, GEN-5c, GEN-2b: a generic candidate that the written type of an untyped
 /// binding selects makes the window of that size, in a generic caller too:
 /// the mean waits for three prices, and a fourth evicts the first.
 #[test]
@@ -61,9 +61,6 @@ fn a_window_converted_in_an_untyped_binding_holds_its_prices_on_the_sdk() {
         "src/audit/conversion.hgl",
         concat!(
             "module audit.conversion\n",
-            "impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
-            "    when { return value }\n",
-            "}\n",
             "const fn mean(prices: list<f64>) -> f64 => (prices[0] + prices[1] + prices[2]) / 3.0\n",
             "fn bound(price: f64) -> f64 {\n",
             "    let window = convert<rolling_window<f64, 3>>(price)\n",

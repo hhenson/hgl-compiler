@@ -42,6 +42,18 @@ use crate::{codes, error};
 
 pub(super) use super::read_state::ExpressionFit;
 
+/// EXPR-3: use the declaration in the local table that owns the read.
+pub(super) fn unassigned(binding: &hir::Local, at: Location) -> hgl_diagnostics::Diagnostic {
+    error(
+        Category::Name,
+        codes::BINDING_UNASSIGNED,
+        at,
+        format!("`{}` is read before it is given a value", binding.name),
+        "EXPR-3",
+    )
+    .with_related(binding.at, "declared here")
+}
+
 impl ExpressionFit {
     /// TIME-7: published collections give their entries a destination.
     /// An ordinary literal instead needs a value from every entry.
@@ -855,25 +867,20 @@ impl<'a> Typer<'a> {
         unread
     }
 
+    /// EXPR-3: report a read on a path without an assignment.
+    pub(super) fn report_unassigned(&mut self, local: LocalId, at: Location) {
+        self.results
+            .diagnostics
+            .emit(unassigned(&self.flow.locals()[local], at));
+    }
+
     /// A read of the local `local`, written at `node`. EXPR-3: "every
     /// path reaching a read must assign it."
     pub(super) fn read_local(&mut self, local: LocalId, node: &SourceUse) -> Expr {
         let at = node.at();
         // TYPE-18 obtains a declared type without evaluating the local.
         if !self.modes.type_query() && !self.flow.assigned()[local] {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Name,
-                    codes::BINDING_UNASSIGNED,
-                    at,
-                    format!(
-                        "`{}` is read before it is given a value",
-                        self.flow.locals()[local].name
-                    ),
-                    "EXPR-3",
-                )
-                .with_related(self.flow.locals()[local].at, "declared here"),
-            );
+            self.report_unassigned(local, at);
             // One report for one `var`.
             self.flow.assign(local);
         }

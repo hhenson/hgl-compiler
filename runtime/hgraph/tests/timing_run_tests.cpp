@@ -177,7 +177,7 @@ std::optional<bool> lost_at_switch(void (*step_one)(), hglrt::testing::Dense<i64
 }
 
 TEST_CASE("a switch loses a value published during a skipped evaluation (TIME-3, TIME-10, ERR-8)") {
-    CHECK(lost_at_switch([] { hglrt::count_failure(); }, {std::nullopt, 7, 8}) == true);
+    CHECK(lost_at_switch([] { hglrt::count_failure({}); }, {std::nullopt, 7, 8}) == true);
 }
 
 TEST_CASE("a handled key read makes no loss of a value never seen (CAP-6, TIME-3, ERR-8)") {
@@ -228,7 +228,7 @@ std::optional<bool> loss_at_growth(BeforeGrowth before) {
     using Watch = WatchLossAfterStep<S>;
     GrowVacant<S>::before = before;
     Watch::record = {};
-    Watch::skip_step_one = before == BeforeGrowth::Cleared ? nullptr : +[] { hglrt::count_failure(); };
+    Watch::skip_step_one = before == BeforeGrowth::Cleared ? nullptr : +[] { hglrt::count_failure({}); };
     Watch::lost_at_step_two.reset();
     (void)hglrt::testing::run(
         [](hgraph::Wiring& wiring, datetime) {

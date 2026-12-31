@@ -127,6 +127,11 @@ impl Typer<'_> {
                 continue;
             }
             let ty = in_place(needed);
+            // EXPR-9, TYPE-5: reject incompatible brackets before a concrete
+            // place can compete or a generic one can spend a read (EXPR-5).
+            if !super::candidates::form_admits(given[target].node.as_ref()?, &ty) {
+                continue;
+            }
             let missing: Vec<_> = candidate
                 .generics
                 .iter()

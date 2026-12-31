@@ -1009,12 +1009,15 @@ abstract struct Item {}
 struct Leaf : Item {}
 struct Leg { on: atomic<Item?> = null }
 struct Basket : Item { groups: atomic<dict<str, list<Leg, 2>>> }
+fn quiet<T>(x: i64) -> T { when valid(x) { } }
 dispatch worth(x: atomic<Item>) -> i64 => 1
 impl fn worth(x: atomic<Basket>) -> i64 {
     let legs = x.groups["pair"]
     let values = map(fn(leg: Leg) => worth(not_null(leg.on)), legs)
     let bad = map(fn(leg: Leg, root: atomic<Basket>) => worth(root), legs, x) #! operator/dispatch.recursive GEN-39g
-    return values[0] + bad[1]
+    let parts = map(fn(leg: Leg, part: atomic<Item>) => worth(part), legs, not_null(legs[0].on))
+    let keyed = map(fn(n: i64, part: atomic<Item>) => worth(part), quiet<dict<str, i64>>(1), not_null(legs[0].on))
+    return values[0] + bad[1] + parts[0] + keyed["pair"]
 }
 fn value(x: atomic<Item>) -> i64 => worth(x)
 test groups {
@@ -1023,7 +1026,30 @@ test groups {
 "#,
     )]);
     assert_eq!(checked.findings[0].primary, "worth");
-    assert_eq!(checked.program.dispatch_tables[0].rounds.len(), 1);
+    assert_eq!(checked.program.dispatch_tables[0].rounds.len(), 3);
+}
+
+/// GEN-39g.1, EXPR-34.9, FN-7, ERR-9. A cast keeps a part. A direct
+/// call on the selector still closes a round, reported once across tests.
+#[test]
+fn a_direct_call_preserves_the_selector_across_views() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Leaf : Item {}
+struct Link : Item { next: atomic<Item?> = null }
+dispatch worth(x: atomic<Item>) -> i64 => 1
+impl fn worth(x: atomic<Link>) -> i64 {
+    let part = not_null(x.next) as Leaf
+    let a = worth(not_null(part))
+    return a + (fn(y: atomic<Item>) => worth(y))(x) #! operator/dispatch.recursive GEN-39g
+}
+fn value(x: atomic<Item>) -> i64 => worth(x)
+test first { assert eval value(x: [Leaf()]) == [1] }
+test second { assert eval value(x: [Leaf()]) == [1] }
+"#,
+    )]);
 }
 
 /// GEN-39e.5, GEN-39g.4: the same written call enters A from B but is

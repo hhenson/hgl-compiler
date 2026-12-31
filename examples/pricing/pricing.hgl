@@ -311,3 +311,11 @@ test one_skew_moves_every_instrument {
     ) == [{"VOD": 100.5, "BP": 201.0}, delta<dict<str, f64>>(updated: {"VOD": 301.5}),
           {"VOD": 303.0, "BP": 202.0}, delta<dict<str, f64>>(removed: {"BP",})]
 }
+
+# TST-5, TYPE-16. Check the first bid alone, then both sides, then only the new ask.
+fn live_quote(bid: f64, ask: f64) -> Quote => Quote(bid: bid, ask: ask)
+
+test the_quote_keeps_the_bid_when_the_ask_moves {
+    assert eval live_quote([99.0, _, _], [_, 101.0, 102.0]) ==
+        [delta<Quote>(bid: 99.0), Quote(bid: 99.0, ask: 101.0), delta<Quote>(ask: 102.0)]
+}
