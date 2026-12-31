@@ -4,6 +4,7 @@ mod common;
 
 mod aggregate_candidates;
 mod any_and_laws;
+mod declaration_calls;
 mod default_callbacks;
 mod dependent_packs;
 mod dictionary_readings;

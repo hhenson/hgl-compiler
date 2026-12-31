@@ -42,7 +42,14 @@ export const fn audit_label<const label: str, ...Ts>(cells: ...{Ts}) -> str
 const fn first_position<const position: i64, ...Ts>(cells: ...Ts) -> i64
     requires any key in arg_keys(Ts) { position == key } => position
 
+# FN-19, TYPE-18: count the text fields in a two-column row.
+const fn total_flags(a: i64, b: i64) -> i64 => a + b
+const fn text_fields<...Ts{2}>(cells: ...Ts) -> i64 =>
+    total_flags(...{for k in arg_keys(Ts): if type(cells[k]) == type("") { 1 } else { 0 }})
+
 test an_audit_row_is_led_by_its_first_name {
+    assert text_fields("GBP", 500) == 1
+    assert text_fields("GBP", "London") == 2
     assert audit_label(currency: "GBP", minor: 500) == "currency"
     assert first_position(7) == 0
 }
@@ -83,6 +90,8 @@ test tagged_values_keep_their_exact_type_and_absence {
     assert !same_tagged(1, 1.0)
     assert !same_tagged(1, true)
     assert !record_tag_change<(!(OLD_TAG == NEW_TAG))>()
+    # GEN-8c, OPS-2. Record a tag whose expiry moved later.
+    assert record_tag_change<(@2024-02-29 < @2024-03-01)>()
     assert tag_missing()
     assert !tag_missing("desk")
     assert same_tagged(audit_tag(true, "desk"), "desk")
