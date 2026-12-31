@@ -1008,8 +1008,26 @@ impl Reader<'_> {
     /// signature, a size or a default, is used as a value.
     pub(super) fn note_values_in(&mut self, expression: Use) {
         let body = self.body();
-        let named: Vec<(Location, Location)> = walk::written(body, [expression])
+        let written = walk::written(body, [expression]);
+        // EXPR-34: `T is S` asks of a type or of a value, so the name before
+        // `is` says nothing of its own kind.
+        let tested: std::collections::HashSet<TermId> = written
+            .iter()
+            .filter(|used| {
+                matches!(
+                    body.term(used.term),
+                    Term::Apply {
+                        head: Head::Primitive(Primitive::Predicate(Predicate::Is)),
+                        ..
+                    }
+                )
+            })
+            .filter_map(|used| super::first_operand(body, used.term))
+            .map(|left| walk::ungrouped(body, left).term)
+            .collect();
+        let named: Vec<(Location, Location)> = written
             .into_iter()
+            .filter(|used| !tested.contains(&used.term))
             .filter(|used| body.origin(used.site).form == WrittenForm::Name)
             .filter_map(|used| {
                 let reference = Use {

@@ -10,7 +10,7 @@
 //! `values.rs`, above it.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
@@ -144,6 +144,12 @@ pub(super) struct Typer<'a> {
     /// reports at, as its reading reports there. Source structure, so a
     /// reading taken back leaves it as it is.
     pub(super) symbol_tokens: HashMap<Location, Location>,
+    /// FN-3, FN-19: where a graph reads a temporal pack, or a local bound to
+    /// such a read is declared, before an instance gives the pack's entries:
+    /// what is read there is a connection whatever they are. Each reading
+    /// of a place says it anew before it is asked for, so one taken back
+    /// leaves it as it is ([`Typer::record_pack_connection`]).
+    pub(super) pack_connections: HashSet<Location>,
     /// GEN-10b: the symbol whose operand probes or replay own the allowance.
     pub(super) scoped_symbol: Option<Location>,
     /// TYPE-16: the constant each position and property written in a
@@ -151,6 +157,15 @@ pub(super) struct Typer<'a> {
     /// passes of a loop over a pack give two. A reading taken back leaves
     /// it as it is, for it reads the same constant again.
     pub(super) delta_constants: HashMap<Location, Option<ListConstant>>,
+    /// GEN-7, TIME-1: each child read of the generic body that is checked
+    /// when it runs, by where it is, with whether `all_valid` of its parent
+    /// admits it. An instance reads the operands of a call again with no
+    /// guards in place ([`Typer::checked_again`]).
+    pub(super) checked_reads: HashMap<Location, bool>,
+    /// GEN-7, ERR-12: each read of a held child that a test of the generic
+    /// body proves is not null, by where it is, with the type it has there
+    /// ([`Typer::proved_again`]).
+    pub(super) proved_reads: HashMap<Location, Type>,
     /// GEN-5: the most specific candidates that the last requirement answered
     /// admits, where the reader asks for them: with no one of them selected,
     /// they tell a failed selection from a type with no candidate.
@@ -270,8 +285,11 @@ impl<'a> Typer<'a> {
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),
             symbol_tokens: HashMap::new(),
+            pack_connections: HashSet::new(),
             scoped_symbol: None,
             delta_constants: HashMap::new(),
+            checked_reads: HashMap::new(),
+            proved_reads: HashMap::new(),
             admitted: None,
             rereads,
             expressing: 0,
