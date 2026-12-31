@@ -223,6 +223,17 @@ const fn forward_cell<...Us>(f: const fn(...{Us}) -> i64) -> i64
 const fn forward_mixed_cell<...Us>(f: const fn(...{Us}) -> i64) -> i64
     requires tuple<...Us> == tuple<i64, bool> && 0 in arg_keys(Us) && "label" in arg_keys(Us) => check_cell(f, true)
 
+# GEN-10a, GEN-17a: visiting a type guarantees a key in the same pack.
+const fn keyed_row<...Ts>(cells: ...{Ts}) -> bool
+    requires each T in types(Ts) { any k in arg_keys(Ts) { k == k } } => true
+
+const fn forward_row<...Us>(cells: ...{Us}) -> bool => keyed_row(...cells)
+
+test forwarded_row_keys {
+    assert forward_row()
+    assert forward_row(price: 12)
+}
+
 # GEN-17a/c: the whole spread carries the keys of the caller's named pack.
 const fn read_named_pack<...Ts>(rest: tuple<...Ts>, named: ...{Ts}) -> i64
     requires "a" in arg_keys(Ts) => 1
