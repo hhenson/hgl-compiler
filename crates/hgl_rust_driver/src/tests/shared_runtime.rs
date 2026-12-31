@@ -1,4 +1,5 @@
-//! The crates that `hgl` carries, built once for all tests that need Cargo.
+//! The crates that `hgl` carries, built once for the driver's explicit host
+//! target and once for standalone Cargo.
 //!
 //! Each workspace has the same three, at `opt-level = 3`: most of what a test's
 //! build costs. A test gets them with what Cargo made of them, and its own

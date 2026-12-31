@@ -106,10 +106,11 @@ parser = "cargo"
 
 # --- The hgl-rust target's tests that build with Cargo ---
 # The tester has no Cargo, so `test` leaves these ignored and the builder runs them (#3093).
-# They start Cargo themselves. As many tests run at once as the step has jobs, each with one
-# job for its own Cargo, and they share one build of the runtime crates (#4768). The two that
-# use all the jobs run alone. `paths` has every crate of the workspace that hgl_rust_driver is
-# built from or carries.
+# Each parallel test gets one Cargo job. They share two builds of the runtime crates, one for
+# the driver's explicit host target and one for standalone Cargo (#4768). Tests of a fresh
+# workspace build their own. The emitted workspace test and the pack test run alone. The packs
+# divide the step's jobs among themselves for both Cargo and native tests (#4834).
+# `paths` has every crate of the workspace that hgl_rust_driver is built from or carries.
 [[step]]
 name = "hgl-rust-cargo"
 compile = "check"

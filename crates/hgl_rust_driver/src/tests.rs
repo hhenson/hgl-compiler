@@ -184,12 +184,13 @@ fn build_and_run(
 ) -> Result<(usize, Vec<(CaseOutcome, TestRecord)>), String> {
     let workspace = Workspace::open(args.keep.as_deref(), &args.roots)?;
     let built = workspace.build(output, args.jobs, args.optimisation)?;
+    let jobs = args.jobs.map(|jobs| jobs.to_string());
     let host = Host {
         directory: &workspace.directory,
         executable: &|_| built.executable.clone(),
         enforces_time_limits: false,
         libraries: None,
-        jobs: None,
+        jobs: jobs.as_deref(),
         written: &|_| {},
     };
     Ok((built.compiled, run_cases(chosen, Ok(&host), recording)))
