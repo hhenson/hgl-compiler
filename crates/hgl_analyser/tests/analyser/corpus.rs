@@ -96,16 +96,16 @@ impl ExampleLists {
 
     /// Reads `text`, which holds the two arrays and nothing else.
     fn parse(text: &str) -> Result<Self, String> {
-        let mut table: toml::Table = toml::from_str(text).map_err(|error| error.to_string())?;
-        let stated_in_prose = example_list(text, &mut table, "stated_in_prose")?
+        let mut arrays: Arrays = toml::from_str(text).map_err(|error| error.to_string())?;
+        let stated_in_prose = example_list(text, &mut arrays, "stated_in_prose")?
             .into_iter()
             .map(|[module, line, code]| match line.parse::<usize>() {
                 Ok(line) => Ok((module, line, code)),
                 Err(_) => Err(format!("{module}: not a line number: {line}")),
             })
             .collect::<Result<_, _>>()?;
-        let pending_modules = example_list(text, &mut table, "pending_modules")?;
-        if let Some(name) = table.keys().next() {
+        let pending_modules = example_list(text, &mut arrays, "pending_modules")?;
+        if let Some(name) = arrays.keys().next() {
             return Err(format!("unknown list {name}"));
         }
         Ok(Self {
@@ -115,26 +115,27 @@ impl ExampleLists {
     }
 }
 
-/// Takes the array `name` out of `table`, the document that `text` holds, with
+/// The arrays of a document by name, each entry with its place in the text.
+type Arrays = BTreeMap<String, Vec<toml::Spanned<String>>>;
+
+/// Takes the array `name` out of `arrays`, those of the document `text`, with
 /// each entry split at its first two ` | `. An entry that is not on a line of its
 /// own, or is out of order or repeated, is an error: in a sorted list two changes
 /// seldom meet. A list may be empty.
-fn example_list(
-    text: &str,
-    table: &mut toml::Table,
-    name: &str,
-) -> Result<Vec<[String; 3]>, String> {
-    let Some(toml::Value::Array(values)) = table.remove(name) else {
-        return Err(format!("no array {name}"));
-    };
+fn example_list(text: &str, arrays: &mut Arrays, name: &str) -> Result<Vec<[String; 3]>, String> {
+    let values = arrays
+        .remove(name)
+        .ok_or_else(|| format!("no array {name}"))?;
     let mut entries: Vec<[String; 3]> = Vec::new();
     let mut previous = None;
     for value in &values {
-        let entry = value
-            .as_str()
-            .ok_or_else(|| format!("{name}: not a string: {value}"))?;
-        let written = format!("\"{entry}\",");
-        if !text.lines().any(|line| line.trim() == written) {
+        let entry = value.get_ref().as_str();
+        // The place holds the quotes. Judge what is written there and around
+        // it, not the value, in which an escape is already read.
+        let place = value.span();
+        let before = text[..place.start].rsplit('\n').next().unwrap_or("");
+        let after = text[place.end..].lines().next().unwrap_or("");
+        if !before.trim().is_empty() || after.trim() != "," || text[place].contains('\n') {
             return Err(format!("{name}: not on a line of its own: {entry}"));
         }
         if previous >= Some(entry) {
@@ -172,6 +173,8 @@ fn a_fault_in_the_example_lists_is_an_error() {
     .unwrap();
     assert_eq!(read.stated_in_prose[1], ("m".into(), 8, "a/b".into()));
     assert_eq!(read.pending_modules, [["d", "m", "x || y | z"]]);
+    let escaped = lists("", "\"d | m | says \\\"no\\\"\",\n]").unwrap();
+    assert_eq!(escaped.pending_modules, [["d", "m", "says \"no\""]]);
     let empty = ExampleLists::parse("stated_in_prose = []\npending_modules = []\n").unwrap();
     assert!(empty.stated_in_prose.is_empty() && empty.pending_modules.is_empty());
     for (stated, pending, fault) in [
@@ -182,12 +185,17 @@ fn a_fault_in_the_example_lists_is_an_error() {
         ("", "\"d | m | a\",\n\"d | m | a\",\n]", "repeated"),
         ("", "\"d | m | a\", \"d | m | b\",\n]", "two on a line"),
         ("", "\"d | m | a\"\n]", "no comma"),
+        ("", "\"\"\"d | m | a\n b\"\"\",\n]", "an entry of two lines"),
+        ("", "1,\n]", "not a string"),
         ("", "\"d | m\",\n]", "two fields"),
         ("\"m | x | a/b\",\n", "]", "no line number"),
     ] {
         assert!(lists(stated, pending).is_err(), "{fault}");
     }
     assert!(ExampleLists::parse("stated_in_prose = []\n").is_err());
+    // The same entry well placed in one list does not excuse it in the other.
+    let inline = "stated_in_prose = [\n\"m | 8 | a/b\",\n]\npending_modules = [\"m | 8 | a/b\"]\n";
+    assert!(ExampleLists::parse(inline).is_err());
 }
 
 /// EXPR-34, TIME-9a: check both complete modules in the release suite,
