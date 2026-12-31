@@ -62,14 +62,12 @@ fn wakes(driver: Driver, clock: Time, script: &'static [Ask], starts: bool) -> V
 #[test]
 fn a_wake_on_the_wall_clock_comes_at_its_time_there() {
     let not_positive = "schedule.non_positive_duration";
-    let in_a_body: [(&'static [Ask], Time, &str); 8] = [
+    let in_a_body: [(&'static [Ask], Time, &str); 6] = [
         (&[AfterClock(10, None)], 1500, "1510"),
         (&[After(10, None)], 1500, "1010"),
         (&[AfterClock(10, None)], 990, "1010"),
         (&[AtClock(200, None)], 1500, "1500"),
         (&[AtClock(600, None)], 1500, "1600"),
-        (&[AtClock(-5, None)], 990, "1001"),
-        (&[AtClock(0, None)], 990, "1001"),
         (&[AfterClock(0, None)], 1500, not_positive),
     ];
     for (script, clock, expected) in in_a_body {
@@ -77,13 +75,36 @@ fn a_wake_on_the_wall_clock_comes_at_its_time_there() {
     }
     let in_start: [(&'static [Ask], Time, &str); 5] = [
         (&[AfterClock(0, None)], 1003, "1003"),
-        (&[AtClock(-100, None)], 1003, "1003"),
+        (&[AtClock(0, None)], 1003, "1003"),
         (&[AfterClock(0, None)], 1000, "1000"),
-        (&[AtClock(-100, None)], 1000, "1000"),
+        (&[AtClock(0, None)], 1000, "1000"),
         (&[AfterClock(-1, None)], 1003, not_positive),
     ];
     for (script, clock, expected) in in_start {
         assert_eq!(wakes(LATE, clock, script, true), [expected], "{script:?}");
+    }
+}
+
+/// TIME-8 checks evaluation time before applying the wall clock.
+#[test]
+fn stale_wall_wakes_warn_without_another_tick() {
+    let requests: &[(&'static [Ask], bool)] = &[
+        (&[AtClock(-5, None)], false),
+        (&[AtClock(0, None)], false),
+        (&[AtClock(-1, None)], true),
+    ];
+    for &(script, starts) in requests {
+        let mut wiring = Wiring::new();
+        let made = asks(&mut wiring, script, starts, if starts { "_" } else { "7" });
+        wiring.result(made);
+        let bounds = Bounds {
+            start: 1000,
+            end: FOREVER,
+        };
+        let ran = run_in::<i64>(LATE, bounds, Script::new(1500), wiring);
+        assert_eq!(ran.ended, Ok(()));
+        assert!(ran.cells.is_empty());
+        assert_eq!(ran.records.len(), 1);
     }
 }
 
@@ -118,7 +139,7 @@ fn a_duration_on_the_wall_clock_is_checked_from_there() {
 fn wall_clock_estimates_must_be_datetimes() {
     const FIRST: Time = -62_135_596_800_000_000;
     const LAST: Time = 253_402_300_799_999_999;
-    let script = &[AtClock(0, None)];
+    let script = &[AtClock(1, None)];
     for utc in [FIRST - 1, LAST + 10] {
         assert_eq!(wakes(LATE, utc, script, false), ["numeric.out_of_range"]);
         let mut wiring = Wiring::new();

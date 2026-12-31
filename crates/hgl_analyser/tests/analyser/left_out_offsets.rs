@@ -1240,7 +1240,7 @@ fn an_option_and_a_label_select_by_the_names_of_the_operator() {
                 const fn use_it() -> i64 => pick<H>()\n";
     let option = |call: &str| {
         format!(
-            "operator op<T>{{mode: T}}(x: f64) -> i64\n\
+            "operator op<T, X>{{mode: T}}(x: X) -> i64\n\
              impl const fn op{{mode: i64}}(x: i64) -> i64 => 1\n\
              impl const fn op{{mode: str}}(x: f64) -> i64 => {AT}.hour\n\
              const H: i64 = {call}\n{used}"

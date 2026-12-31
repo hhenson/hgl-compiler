@@ -34,7 +34,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   the `lt_` that `larger` requires to each call ([GEN-7][generics]).
 - `advance(count)` increments a mutable integer. For a connection, only
   the plain candidate can lift, so each tick gives zero ([GEN-5b][generics],
-  [FN-15][functions]).
+  [FN-15][functions]). Its candidates take `count` as different types, so the
+  operator declares `T` for it. A candidate that writes another type than its
+  operator is rejected where it is declared ([GEN-6][generics]).
 - A generic struct whose `const` argument is a `str`, `Amount<"GBP">`,
   that the compiler tells apart from `Amount<"EUR">`
   ([TYPE-3][types], [GEN-8][generics], [GEN-13][generics],

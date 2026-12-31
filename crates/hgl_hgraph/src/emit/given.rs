@@ -206,7 +206,8 @@ impl Emitter<'_> {
     /// True where a connection of `ty` has a plain abstract struct in it, so
     /// that a graph keeps what it was given (TIME-9a.3).
     pub(super) fn keeps_given(&self, ty: &Type) -> bool {
-        ty.has_abstract_endpoint(self.program)
+        !matches!(ty, Type::Nullable(inner) if self.plain_abstract(inner))
+            && ty.has_abstract_endpoint(self.program)
     }
 
     /// True where `ty` is itself a plain abstract struct.
@@ -423,7 +424,20 @@ impl Emitter<'_> {
                 given.push(Given::AsDeclared);
                 continue;
             };
-            if self.plain_abstract(&admits.input) {
+            if !self.plain_abstract(&admits.input)
+                && admits.structure_only
+                && admits.fallback.is_none()
+            {
+                admits.holds_back = false;
+                given.push(Given::Structure);
+            } else if self.plain_abstract(&admits.input)
+                || (admits.fallback.is_none()
+                    && matches!(
+                        admits.input,
+                        Type::Named { .. } | Type::Tuple(_) | Type::List { .. }
+                    ))
+            {
+                let plain = self.plain_abstract(&admits.input);
                 // FN-11: the node of the whole value asks for all of it. Only a
                 // fallback has to know why there is none.
                 let whole = Type::Atomic(Box::new(admits.input.omission_removed().clone()));
@@ -432,10 +446,11 @@ impl Emitter<'_> {
                     lifted.body.locals[index].ty = whole;
                 }
                 admits.holds_back = false;
-                given.push(Given::Whole);
-            } else if admits.structure_only && admits.fallback.is_none() {
-                admits.holds_back = false;
-                given.push(Given::Structure);
+                given.push(if plain {
+                    Given::Whole
+                } else {
+                    Given::Composite
+                });
             } else {
                 return Err(self.missing_reason(lifted.at, &reasons::PLAIN_ABSTRACT));
             }
@@ -451,6 +466,8 @@ pub(super) enum Given {
     AsDeclared,
     /// The whole value of the struct it was given.
     Whole,
+    /// A struct, tuple or list with concrete values for its abstract parts.
+    Composite,
     /// Its keys or its size alone.
     Structure,
 }
@@ -461,6 +478,7 @@ impl Given {
         let native = match self {
             Self::AsDeclared | Self::Structure => return port,
             Self::Whole => "whole_port",
+            Self::Composite => "composite_port",
         };
         let at = emitter.source_location(at);
         format!("::{}::{native}({WIRING}, {port}, {at})", runtime::NAMESPACE)
@@ -496,7 +514,7 @@ impl HeldBack {
         let lib = runtime::NAMESPACE;
         let name = super::names::temporary("held_back", emitter.temporary());
         let at = emitter.source_location(at);
-        let (native, schema, held, read) = if given == Given::Structure {
+        let (native, schema, held, read) = if matches!(given, Given::Structure | Given::Composite) {
             (
                 "structure_held_back_port",
                 "Int",

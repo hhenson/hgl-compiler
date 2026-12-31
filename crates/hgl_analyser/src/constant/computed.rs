@@ -9,8 +9,8 @@
 //! so a constant and what it is computed by are one value. GEN-8c also
 //! allows the computation in a struct's generic value argument.
 //!
-//! It follows a function that is not generic and has neither configuration,
-//! `requires` nor `expect`, through its `let`s, its `if`s and its `return`s.
+//! It follows non-generic functions without `requires` or `expect`,
+//! binding configuration and ordinary arguments before reading the body.
 //! What it does not follow, a loop or a native function among them, is a
 //! constant whose value this compiler does not work out. An `if` whose guard
 //! waits for a generic value parameter is held with both its values
@@ -20,12 +20,13 @@ use std::cell::{Cell, RefCell};
 
 use hgl_diagnostics::Location;
 
+use super::operator_calls::named;
 use super::{
     At, Constants, Fault, Scope, Typed, body_of, bound, fails_to_evaluate, fit, names_constant_of,
     parts, value, worked_out, written_type,
 };
 use crate::body::terms::{
-    Arm, CoreName, Head, Input, Match, Operand, Passing, Policy, ReturnScope, Role,
+    Arm, Binder, CoreName, Head, Input, Match, Operand, Passing, Policy, ReturnScope, Role,
 };
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
 use crate::constant_terms::default_of;
@@ -333,17 +334,24 @@ pub(crate) fn fails_in_part(
     // EXPR-6: an unknown operand can prevent evaluation of the whole
     // expression. Only inspect operands that must be evaluated.
     if let Ok((left, right, op)) = super::operands(at) {
-        let hint = super::operand_hint(op, expected);
-        if fails_in_part((left.owner, left.used), hint, scope, waiting) {
+        // GEN-5h, NUM-2: use the same per-operand types as constant folding.
+        let [left_hint, right_hint] = super::operand_hints(op, expected, left, right, scope)
+            .map(super::NumericHint::expected);
+        if fails_in_part((left.owner, left.used), left_hint.as_ref(), scope, waiting) {
             return true;
         }
         if let Some(skip) = super::skipping(op)
-            && !matches!(computed((left.owner, left.used), hint, scope),
+            && !matches!(computed((left.owner, left.used), left_hint.as_ref(), scope),
                 Ok(Typed { value: ConstantValue::Bool(b), .. }) if b != skip)
         {
             return false;
         }
-        return fails_in_part((right.owner, right.used), hint, scope, waiting);
+        return fails_in_part(
+            (right.owner, right.used),
+            right_hint.as_ref(),
+            scope,
+            waiting,
+        );
     }
     let at = parts::constructor(at);
     if let Term::Select {
@@ -404,9 +412,8 @@ pub(crate) fn fails_in_part(
 fn given_to_a_call<'s>(at: At<'s>, scope: &Scope<'s>) -> Option<parts::Inside<'s>> {
     let (function, inputs) = Function::called(at, scope)?;
     let given = function.given(inputs).ok()?;
-    let parameters = function.body.declaration.parameters.iter();
     Some(
-        (parameters.zip(given))
+        given
             .filter_map(|(parameter, given)| {
                 Some((at.to(given?), function.type_of(parameter.annotation, scope)))
             })
@@ -731,7 +738,7 @@ impl<'b> Function<'b> {
         let conditional =
             |(slot, _): &(Slot, Use)| matches!(slot, Slot::Requires | Slot::Expect(_));
         let followed = body.declaration.generics.is_empty()
-            && body.declaration.configuration.is_empty()
+            && body.declaration.recovered_configuration.is_empty()
             && !body.roots.iter().any(conditional);
         followed.then_some((function, call.inputs))
     }
@@ -746,46 +753,66 @@ impl<'b> Function<'b> {
         )
     }
 
-    /// GEN-6g: the implementation's own default takes precedence. Keep
-    /// the declaring owner so an inherited expression resolves in the operator.
-    fn default_at(&self, slot: usize) -> Option<At<'b>> {
-        [(self.owner, self.body), self.interface]
-            .into_iter()
-            .find_map(|(owner, body)| {
-                let used = default_of(body, body.declaration.parameters.get(slot)?)?;
-                Some(At { owner, body, used })
-            })
+    /// GEN-6g: prefer the candidate's default, retaining the owner of
+    /// an inherited expression. GEN-6a matches options by name even if
+    /// the candidate adds options or declares them in another order.
+    fn default_at(&self, slot: usize, parameter: &Binder) -> Option<At<'b>> {
+        let (owner, body) = self.interface;
+        if let Some(used) = default_of(self.body, parameter) {
+            return Some(At {
+                owner: self.owner,
+                body: self.body,
+                used,
+            });
+        }
+        if owner == self.owner {
+            return None;
+        }
+        let public = &body.declaration;
+        let inherited = if parameter.policy == Policy::Configuration {
+            named(&public.configuration, &parameter.parameter_name()?.text)?.1
+        } else {
+            public
+                .parameters
+                .get(slot - self.body.declaration.configuration.len())?
+        };
+        let used = default_of(body, inherited)?;
+        Some(At { owner, body, used })
     }
 
-    /// EXPR-2: which of `inputs` each parameter is given, by position or by
-    /// its name. `None` for one the call leaves to its default.
-    fn given(&self, inputs: &[Input]) -> Result<Vec<Option<Use>>, Fault> {
+    /// EXPR-2, FN-18: configuration entries bind by name in braces.
+    /// GEN-4: ordinary labels belong to the public signature, but the
+    /// values initialize the selected body's own parameters.
+    fn given(
+        &self,
+        inputs: &[Input],
+    ) -> Result<impl Iterator<Item = (&'b Binder, Option<Use>)>, Fault> {
+        let configuration = &self.body.declaration.configuration;
         let parameters = &self.interface.1.declaration.parameters;
-        if parameters.len() != self.body.declaration.parameters.len() {
+        let own = &self.body.declaration.parameters;
+        if parameters.len() != own.len() {
             return Err(Fault::NotConstant);
         }
-        let mut given: Vec<Option<Use>> = vec![None; parameters.len()];
-        let mut positional = 0;
+        let mut given = vec![None; configuration.len() + parameters.len()];
+        let mut positional = configuration.len()..given.len();
         for input in inputs {
             let slot = match &input.role {
-                Role::Positional => {
-                    positional += 1;
-                    positional - 1
+                Role::Configuration(label) => {
+                    named(configuration, &label.text).map(|(index, _)| index)
                 }
-                Role::Labelled(label) => parameters
-                    .iter()
-                    .position(|parameter| {
-                        (parameter.name.as_ref()).is_some_and(|name| name.text == label.text)
-                    })
-                    .ok_or(Fault::NotConstant)?,
-                _ => return Err(Fault::NotConstant),
+                Role::Labelled(label) => {
+                    named(parameters, &label.text).map(|(index, _)| configuration.len() + index)
+                }
+                Role::Positional => positional.next(),
+                _ => None,
             };
-            let Some(place) = given.get_mut(slot).filter(|place| place.is_none()) else {
+            let place = slot.and_then(|index| given.get_mut(index));
+            let Some(place) = place.filter(|place| place.is_none()) else {
                 return Err(Fault::NotConstant);
             };
             *place = Some(input.value);
         }
-        Ok(given)
+        Ok(configuration.iter().chain(own).zip(given))
     }
 }
 
@@ -942,14 +969,8 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
     // element, including a zone whose offset only the run can supply.
     let mut locals: Vec<Local> = Vec::new();
     let mut left_out = Vec::new();
-    for (slot, (parameter, given)) in body
-        .declaration
-        .parameters
-        .iter()
-        .zip(function.given(inputs)?)
-        .enumerate()
-    {
-        if parameter.policy != Policy::Parameter
+    for (slot, (parameter, given)) in function.given(inputs)?.enumerate() {
+        if !matches!(parameter.policy, Policy::Parameter | Policy::Configuration)
             || !matches!(parameter.passing, Passing::Ordinary | Passing::Const)
         {
             return Err(Fault::NotConstant);
@@ -965,7 +986,7 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
                 }
                 locals.push((declared, read));
             }
-            None => match function.default_at(slot) {
+            None => match function.default_at(slot, parameter) {
                 Some(default) => left_out.push((declared, ty, default)),
                 // UNIT-8: a nullable parameter that is left out is null.
                 None if matches!(ty, Type::Nullable(_)) => {
