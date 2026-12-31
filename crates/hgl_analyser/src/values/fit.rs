@@ -102,13 +102,22 @@ pub(super) fn fixed_list_for_unsized(expected: &Type, actual: &Type) -> bool {
     )
 }
 
-/// GEN-5d, TYPE-14: [`fixed_list_for_unsized`], or the same list widened to
-/// the `list<T>?` a parameter is declared with.
+/// GEN-5d, TYPE-10, TYPE-14: a nullable fixed list fits whole. Only a
+/// present list needs widening to a nullable parameter. None means that
+/// the fixed-to-unsized parameter rule does not apply.
+pub(super) fn fixed_list_widening(expected: &Type, actual: &Type) -> Option<bool> {
+    let (expected, actual, widened) = match (expected.omission_removed(), actual.omission_removed())
+    {
+        (Type::Nullable(place), Type::Nullable(value)) => (place.as_ref(), value.as_ref(), false),
+        (Type::Nullable(place), value) => (place.as_ref(), value, true),
+        (place, value) => (place, value, false),
+    };
+    fixed_list_for_unsized(expected, actual).then_some(widened)
+}
+
+/// GEN-5d: admission and final fitting accept either list match.
 pub(super) fn fixed_list_for_parameter(expected: &Type, actual: &Type) -> bool {
-    match expected.omission_removed() {
-        Type::Nullable(payload) => fixed_list_for_unsized(payload, actual),
-        present => fixed_list_for_unsized(present, actual),
-    }
+    fixed_list_widening(expected, actual).is_some()
 }
 
 /// TYPE-14: "a `T` is a value where a `T?` is expected". The analyser
@@ -1001,18 +1010,9 @@ impl<'a> Typer<'a> {
             }
         }
         let proven = match self.flow.stated_trials(&named) {
-            Some(trials) => {
+            Some(mut pending) => {
                 // One projection may settle several trials. Only keep the
                 // maps for those that still need a different equality.
-                let mut pending: Vec<Vec<_>> = trials
-                    .iter()
-                    .map(|trial| {
-                        trial
-                            .iter()
-                            .map(|(at, given)| (*at, given.as_ref()))
-                            .collect()
-                    })
-                    .collect();
                 pending.retain(|map| {
                     !holds(
                         &substitute_within(left, map),

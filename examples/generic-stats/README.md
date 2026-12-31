@@ -196,6 +196,14 @@ The last pair of comparisons checks the ordering in both directions.
 Since `small` is a local value, `<` compares and the comma separates the
 two results ([GEN-14][generics]).
 
+The change between two prices uses a candidate for a pair. The call
+writes `f64` and the list supplies `N = 2` ([GEN-2][generics], [GEN-8][generics]).
+
+```hgl
+operator price_change<T, const N: i64>(prices: list<T, N>) -> T
+impl const fn price_change(prices: list<f64, 2>) -> f64 => prices[1] - prices[0]
+```
+
 `assert eval` runs `summary` over dense traces, with `_` marking a
 silent cycle ([TST-5][tests], [TST-6][tests]). For `i64` and `f64`,
 `atomic<T>` normalizes to `T` and `T` is inferred from the trace
@@ -203,6 +211,7 @@ silent cycle ([TST-5][tests], [TST-6][tests]). For `i64` and `f64`,
 
 ```hgl
 test summary_runs_for_numbers {
+    assert price_change<f64>([1.5, 2.5]) == 1.0
     assert eval summary(value: [2, _, 1, 5]) == [
         Summary(count: 1, total: 2, largest: 2),
         _,
@@ -599,6 +608,24 @@ test quotes_compare_by_their_own_equality_inside_values {
     let held: Quote? = first
     assert held == second
     assert no_quote() == null
+}
+```
+
+Two firm offers in tuples also match across venues. The tuples compare
+their `Offer` positions, and the held `FirmOffer` values compare their
+optional quotes by `Quote`'s own equality ([OPS-2][core-scalar], [OPS-14][core-scalar]).
+
+```hgl
+abstract struct Offer { quote: Quote? }
+struct FirmOffer : Offer {}
+
+const fn matching_offers(a: Offer, b: Offer) -> bool => (a, 1) == (b, 1)
+
+test offers_match_across_venues {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = FirmOffer(quote: Quote(venue: "north", price: price))
+    let second = FirmOffer(quote: Quote(venue: "south", price: price))
+    assert matching_offers(first, second)
 }
 ```
 
