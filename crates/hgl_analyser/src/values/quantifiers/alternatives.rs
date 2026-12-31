@@ -6,12 +6,39 @@ use crate::declared::{MemberTypes, substitute_within, types_may_meet};
 use crate::values::inference::mentions;
 use crate::values::selection::{Specific, alternative_specificity};
 use crate::values::unification::same_argument;
+use std::collections::BTreeMap;
 
-/// One interpretation of one membership, or of one entry of an each.
+/// GEN-34.5–7: patterns giving the same binding share a search path.
+/// Keep their shapes for ranking against a different binding.
 struct Choice {
-    pattern: Type,
-    slot: usize,
-    value: Argument,
+    patterns: Vec<Type>,
+    binding: Option<(usize, Argument)>,
+}
+
+/// A conjunct and the position in its view (zero for a plain conjunct).
+type Source = (usize, usize);
+
+#[derive(Clone)]
+struct Interpretation {
+    state: State,
+    selected: BTreeMap<Source, Rc<Choice>>,
+}
+
+impl Interpretation {
+    fn accepts(&self, choice: &Choice) -> bool {
+        choice.binding.as_ref().is_none_or(|(slot, value)| {
+            self.state[*slot]
+                .as_ref()
+                .is_none_or(|known| same_argument(known, value) == Some(true))
+        })
+    }
+
+    fn select(&mut self, source: Source, choice: Rc<Choice>) {
+        if let Some((slot, value)) = &choice.binding {
+            self.state[*slot].get_or_insert_with(|| value.clone());
+        }
+        self.selected.insert(source, choice);
+    }
 }
 
 fn membership(term: &SourceUse) -> Option<SourceUse> {
@@ -30,6 +57,9 @@ pub(in crate::values) fn unresolved_choices(
     declaration: &Declaration,
     missing: &[Location],
 ) -> Vec<String> {
+    if missing.is_empty() {
+        return Vec::new();
+    }
     let mut terms = Vec::new();
     if let Some(condition) = declaration.written_condition(program) {
         crate::values::requirements::conjoined_terms(
@@ -61,7 +91,7 @@ pub(in crate::values) fn unresolved_choices(
 
 impl Witnesses<'_, '_> {
     /// GEN-34.3–7. A sibling can exclude the preferred choice. Try
-    /// connected choices together, then revisit newly known subjects.
+    /// connected choices together until no new subjects are known.
     pub(super) fn settle_alternatives(
         &self,
         condition: &SourceUse,
@@ -69,11 +99,7 @@ impl Witnesses<'_, '_> {
         close: &dyn Fn(&mut [Option<Argument>]),
         refutes: &Refutes<'_>,
     ) {
-        if !self.generics.iter().zip(&*found).any(|(g, value)| {
-            value.is_none()
-                && matches!(g.kind, GenericKind::Plain | GenericKind::Type)
-                && !self.held.contains(&g.at)
-        }) {
+        if !self.open_type(found) {
             return;
         }
         let _standalone = self
@@ -86,48 +112,68 @@ impl Witnesses<'_, '_> {
             if group.slots.is_empty() {
                 continue;
             }
-            loop {
-                let mut choices = Vec::new();
-                for term in &group.terms {
-                    let Some(body) = membership(term) else {
-                        continue;
-                    };
-                    if let Some(name) = term.quantifier_name() {
-                        let Some(view) = term.iteration_domain() else {
-                            continue;
-                        };
-                        let packs = trial_packs(self.generics, self.packs, found);
-                        let Some((entries, true)) = view_elements_with_completeness(
-                            self.program,
-                            view,
-                            &name.text,
-                            self.generics,
-                            &packs,
-                            found,
-                        ) else {
-                            continue;
-                        };
-                        let at = Location::new(self.declaration.at.file, name.span);
-                        for entry in &entries {
-                            if let Some(options) = self.choices(&body, found, &[(at, entry)]) {
-                                choices.push(options);
-                            }
-                        }
-                    } else if let Some(options) = self.choices(&body, found, &[]) {
-                        choices.push(options);
-                    }
-                }
-                if choices.is_empty() {
-                    break;
-                }
-                let Some(best) = self.best(&choices, found, close, &|trial| {
-                    group.terms.iter().any(|term| refutes(term, trial))
-                }) else {
-                    break;
-                };
+            if let Some(best) = self.best(&group.terms, found, close, refutes) {
                 found.clone_from_slice(&best);
             }
         }
+    }
+
+    fn open_type(&self, found: &[Option<Argument>]) -> bool {
+        self.generics.iter().zip(found).any(|(g, value)| {
+            value.is_none()
+                && matches!(g.kind, GenericKind::Plain | GenericKind::Type)
+                && !self.held.contains(&g.at)
+        })
+    }
+
+    /// GEN-3c.3: after closing equalities, a previously unknown subject
+    /// may now supply another type. Revisit only unselected sources.
+    fn enabled(
+        &self,
+        terms: &[SourceUse],
+        trial: &Interpretation,
+    ) -> Vec<(Source, Vec<Rc<Choice>>)> {
+        let found = &trial.state;
+        let mut enabled = Vec::new();
+        if !self.open_type(found) {
+            return enabled;
+        }
+        for (index, term) in terms.iter().enumerate() {
+            let Some(body) = membership(term) else {
+                continue;
+            };
+            let mut add = |position, keys: &[(Location, &Argument)]| {
+                let source = (index, position);
+                if !trial.selected.contains_key(&source)
+                    && let Some(options) = self.choices(&body, found, keys)
+                {
+                    enabled.push((source, options.into_iter().map(Rc::new).collect()));
+                }
+            };
+            if let Some(name) = term.quantifier_name() {
+                let Some(view) = term.iteration_domain() else {
+                    continue;
+                };
+                let packs = trial_packs(self.generics, self.packs, found);
+                let Some((entries, true)) = view_elements_with_completeness(
+                    self.program,
+                    view,
+                    &name.text,
+                    self.generics,
+                    &packs,
+                    found,
+                ) else {
+                    continue;
+                };
+                let at = Location::new(self.declaration.at.file, name.span);
+                for (position, entry) in entries.iter().enumerate() {
+                    add(position, &[(at, entry)]);
+                }
+            } else {
+                add(0, &[]);
+            }
+        }
+        enabled
     }
 
     /// GEN-34.5,8. Discard impossible shapes before counting open types.
@@ -144,18 +190,7 @@ impl Witnesses<'_, '_> {
         }
         let sequences = trial_packs(self.generics, self.packs, found);
         let packs = PackTypes::new(self.generics, &sequences);
-        let mut map: Vec<_> = self
-            .generics
-            .iter()
-            .zip(found)
-            .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
-            .filter_map(|(g, v)| Some((g.at, v.as_ref()?)))
-            .collect();
-        map.extend_from_slice(keys);
-        let read = |node: &SourceUse| {
-            let ty = &self.program.written_of(node.owner, node.used)?.ty;
-            crate::values::requirements::strip_null(packs.project(ty, &map).ok()?)
-        };
+        let read = type_reader(self.program, self.generics, &packs, keys, found);
         let subject = read(&subject)?;
         let open = || {
             self.generics
@@ -166,151 +201,175 @@ impl Witnesses<'_, '_> {
         if !known_type(&subject) || open().any(|(_, g)| mentions(&subject, &[g.at])) {
             return None;
         }
-        let shape = stated_shape(self.typer, &subject);
-        let mut choices = Vec::new();
+        let mut choices: Vec<Choice> = Vec::new();
         let mut pending = Vec::new();
+        let disjoint =
+            |a: &Type, b: &Type| !types_may_meet(a, b, &|at| self.program.is_type_pack(at));
         for part in set.parts() {
             let Some(pattern) = read(&part) else { continue };
-            let actual = if matches!(pattern, Type::Parameter { .. }) {
-                &subject
-            } else {
-                shape.as_ref().unwrap_or(&subject)
-            };
-            let disjoint =
-                |a: &Type, b: &Type| !types_may_meet(a, b, &|at| self.program.is_type_pack(at));
-            if disjoint(actual, &pattern) {
+            if disjoint(&subject, &pattern) {
                 continue;
             }
             let mut slots = open().filter(|(_, g)| {
                 !matches!(g.kind, GenericKind::Value(_)) && mentions(&pattern, &[g.at])
             });
-            let Some((slot, generic)) = slots.next() else {
-                continue;
-            };
+            let target = slots.next();
             let blocked = slots.next().is_some()
-                || self.held.contains(&generic.at)
-                || matches!(generic.kind, GenericKind::Pack { .. });
-            let mut trial = found.to_vec();
-            infer(&pattern, actual, self.generics, &mut trial);
-            // A size may be inferred privately to check the match, but
-            // only an equality or another source can publish that size.
-            let bindings: Vec<_> = self
-                .generics
-                .iter()
-                .zip(&trial)
-                .filter_map(|(g, v)| Some((g.at, v.as_ref()?)))
-                .collect();
-            let checked = substitute_within(&pattern, &bindings);
-            if disjoint(actual, &checked) {
-                continue;
-            }
-            if !blocked
-                && known_type(&checked)
-                && same_type(actual, &checked) == Some(true)
-                && let Some(value @ Argument::Type(_)) = trial[slot].take()
-            {
-                choices.push(Choice {
-                    pattern,
-                    slot,
-                    value,
+                || target.is_some_and(|(_, g)| {
+                    self.held.contains(&g.at) || matches!(g.kind, GenericKind::Pack { .. })
                 });
-            } else if !self
-                .typer
-                .is_some_and(|caller| caller.holds_as_listed([actual, &checked], disjoint))
-            {
+            let mut possible = false;
+            let matched = match_shape(self.typer, &subject, |actual| {
+                let mut trial = found.to_vec();
+                infer(&pattern, actual, self.generics, &mut trial);
+                // A size may verify a match but only a type is published.
+                let bindings: Vec<_> = self
+                    .generics
+                    .iter()
+                    .zip(&trial)
+                    .filter_map(|(g, v)| Some((g.at, v.as_ref()?)))
+                    .collect();
+                let checked = substitute_within(&pattern, &bindings);
+                if disjoint(actual, &checked) {
+                    return None;
+                }
+                if !blocked && known_type(&checked) && same_type(actual, &checked) == Some(true) {
+                    let Some((slot, _)) = target else {
+                        // GEN-34.5: this source can hold without fixing any slot.
+                        return Some(None);
+                    };
+                    if let Some(value @ Argument::Type(_)) = trial[slot].take() {
+                        return Some(Some((slot, value)));
+                    }
+                }
+                possible |= !self
+                    .typer
+                    .is_some_and(|caller| caller.holds_as_listed([actual, &checked], disjoint));
+                None
+            });
+            if let Some(binding) = matched {
+                if let Some(choice) = choices.iter_mut().find(|choice| choice.binding == binding) {
+                    choice.patterns.push(pattern);
+                } else {
+                    choices.push(Choice {
+                        patterns: vec![pattern],
+                        binding,
+                    });
+                }
+            } else if possible && target.is_some() {
                 if blocked {
                     return None;
                 }
                 pending.push(pattern);
             }
         }
-        choices.retain(|choice| {
-            pending.iter().all(|other| {
-                alternative_specificity(
-                    (&choice.pattern, self.generics, found),
-                    (other, self.generics, found),
-                ) == Specific::More
-            })
-        });
-        (!choices.is_empty()).then_some(choices)
+        for choice in &mut choices {
+            choice.patterns.retain(|pattern| {
+                pending.iter().all(|other| {
+                    alternative_specificity(
+                        (pattern, self.generics, found),
+                        (other, self.generics, found),
+                    ) == Specific::More
+                })
+            });
+        }
+        choices.retain(|choice| !choice.patterns.is_empty());
+        choices
+            .iter()
+            .any(|choice| choice.binding.is_some())
+            .then_some(choices)
     }
 
-    /// GEN-34.6–7. Keep the undominated interpretations. Compare a
-    /// pattern only to the pattern for the same argument or pack entry.
-    fn best(
-        &self,
-        choices: &[Vec<Choice>],
-        found: &[Option<Argument>],
-        close: &dyn Fn(&mut [Option<Argument>]),
-        rejected: &dyn Fn(&[Option<Argument>]) -> bool,
-    ) -> Option<State> {
-        let compare = |a: &[usize], b: &[usize]| {
-            choices.iter().zip(a.iter().zip(b)).fold(
-                Specific::Same,
-                |order, (options, (&i, &j))| {
-                    order.and(alternative_specificity(
-                        (&options[i].pattern, self.generics, found),
-                        (&options[j].pattern, self.generics, found),
-                    ))
-                },
-            )
-        };
-        let mut winners: Vec<(Vec<usize>, State)> = Vec::new();
-        // Walk prefixes iteratively so a long pack cannot exhaust the stack.
-        let mut path = vec![0];
-        // Track the first occurrence of each shared slot so a long
-        // homogeneous pack takes linear work to check.
-        let mut first: Vec<Option<usize>> = vec![None; found.len()];
-        while let Some(&index) = path.last() {
-            let depth = path.len() - 1;
-            if index == choices[depth].len() {
-                path.pop();
-            } else {
-                let choice = &choices[depth][index];
-                let compatible = first[choice.slot].is_none_or(|at| {
-                    let earlier = &choices[at][path[at]];
-                    same_argument(&earlier.value, &choice.value) == Some(true)
-                });
-                if compatible {
-                    // Charge before branching, including paths which a
-                    // later shared slot rules out before the final trial.
-                    if (depth == 0 || index != 0) && !self.program.start_witness_path() {
-                        return None;
-                    }
-                    first[choice.slot].get_or_insert(depth);
-                    if path.len() < choices.len() {
-                        path.push(0);
-                        continue;
-                    }
-                    let mut trial = found.to_vec();
-                    for (options, &i) in choices.iter().zip(&path) {
-                        let choice = &options[i];
-                        trial[choice.slot] = Some(choice.value.clone());
-                    }
-                    close(&mut trial);
-                    if !rejected(&trial)
-                        && !winners
-                            .iter()
-                            .any(|(other, _)| compare(other, &path) == Specific::More)
-                    {
-                        winners.retain(|(other, _)| compare(&path, other) != Specific::More);
-                        winners.push((path.clone(), trial));
-                    }
-                }
+    /// GEN-34.6–7: every competing pattern must have an equally good
+    /// or better counterpart for the same entry, with a strict improvement
+    /// somewhere. A shared prefix needs no further comparison.
+    fn dominates(&self, a: &Interpretation, b: &Interpretation, base: &[Option<Argument>]) -> bool {
+        let mut strict = false;
+        for (source, right) in &b.selected {
+            let Some(left) = a.selected.get(source) else {
+                return false;
+            };
+            if Rc::ptr_eq(left, right) {
+                continue;
             }
-            let depth = path.len();
-            if let Some(index) = path.last_mut() {
-                let slot = choices[depth - 1][*index].slot;
-                if first[slot] == Some(depth - 1) {
-                    first[slot] = None;
+            for other in &right.patterns {
+                let mut same = false;
+                let better = left.patterns.iter().any(|pattern| {
+                    let order = alternative_specificity(
+                        (pattern, self.generics, base),
+                        (other, self.generics, base),
+                    );
+                    same |= order == Specific::Same;
+                    order == Specific::More
+                });
+                if !better && !same {
+                    return false;
                 }
-                *index += 1;
+                strict |= better;
             }
         }
-        let (_, best) = winners.pop()?;
+        strict
+    }
+
+    /// GEN-3c.3, GEN-34.3–7. Only rank completed trials. A branch
+    /// that cannot satisfy a newly enabled membership has no winner.
+    fn best(
+        &self,
+        terms: &[SourceUse],
+        found: &[Option<Argument>],
+        close: &dyn Fn(&mut [Option<Argument>]),
+        refutes: &Refutes<'_>,
+    ) -> Option<State> {
+        let initial = Interpretation {
+            state: found.to_vec(),
+            selected: BTreeMap::new(),
+        };
+        let sources = self.enabled(terms, &initial);
+        if sources.is_empty() || !self.program.start_witness_path() {
+            return None;
+        }
+        let mut winners = Vec::new();
+        // Share the remaining sources between siblings. A deterministic
+        // pack, even with several patterns per binding, takes one path.
+        let mut work = vec![(initial, Rc::new(sources), 0)];
+        'trial: while let Some((mut trial, sources, start)) = work.pop() {
+            for (index, (source, options)) in sources.iter().enumerate().skip(start) {
+                let mut fits = options.iter().filter(|choice| trial.accepts(choice));
+                let Some(first) = fits.next() else {
+                    continue 'trial;
+                };
+                for other in fits {
+                    if !self.program.start_witness_path() {
+                        return None;
+                    }
+                    let mut sibling = trial.clone();
+                    sibling.select(*source, Rc::clone(other));
+                    work.push((sibling, Rc::clone(&sources), index + 1));
+                }
+                trial.select(*source, Rc::clone(first));
+            }
+            close(&mut trial.state);
+            let next = self.enabled(terms, &trial);
+            if !next.is_empty() {
+                work.push((trial, Rc::new(next), 0));
+                continue;
+            }
+            if terms.iter().any(|term| refutes(term, &trial.state)) {
+                continue;
+            }
+            if winners
+                .iter()
+                .any(|other| self.dominates(other, &trial, found))
+            {
+                continue;
+            }
+            winners.retain(|other| !self.dominates(&trial, other, found));
+            winners.push(trial);
+        }
+        let best = winners.pop()?.state;
         winners
             .iter()
-            .all(|(_, trial)| trial == &best)
+            .all(|trial| trial.state == best)
             .then_some(best)
     }
 }

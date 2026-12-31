@@ -289,7 +289,7 @@ analyser: partial
 
 analyser: partial
 
-- GEN-7a supplies a stated shape to equality inference. With `V == list<W>`, an argument of type `V` supplies `W` to the callee’s `S == list<U>`. Finite choices can exclude a more specific alternative (proposed GEN-34.8). Tests in `requirements::memberships`.
+- GEN-7a supplies a stated shape to equality inference. With `V == list<W>`, an argument of type `V` supplies `W` to the callee’s `S == list<U>`. A nested pattern can read that same equality inside `list<V>` when direct matching fails. Finite choices can exclude a more specific alternative (proposed GEN-34.8). Tests in `requirements::memberships`.
 - Forwarded constants are checked against the callee’s signature sizes (GEN-7l, TYPE-10, TYPE-11). A guard can compare named structs with known fields, including nested fields, using core equality (NUM-5). Folding waits for unresolved fields or a visible user comparison that can take the operands at any depth. It uses the caller’s equality selection for structural parts, including dictionary values. Dictionary keys and set members use key equality (OPS-2, OPS-12, GEN-6, TST-1, UNIT-14). Checks for failed operations and repeated keys use the same guard decision (ERR-9, EXPR-9, CTRL-10). Tests in `constant_parts`.
 - A dependent named spread leaves the written arguments subject to declaration checks. Binding the callback’s inputs waits for the spread keys (GEN-7c, FN-19). Tests in `dependent_packs`.
 - Each instance supplies the payload type for a fixed store key in a directly called anonymous function. A conflict is reported at the later call outside generic bodies (TIME-12, CAP-6, #4729).
@@ -870,7 +870,7 @@ analyser: partial
 
 analyser: partial
 
-- Proposed GEN-34. Positive memberships and complete `each` views offer omitted types to functions and candidates. Connected choices are compared by GEN-12 after checking shared bindings and sibling conditions. A possible two-type pattern waits. An open size can match but needs a separate binding. Tests in `requirements::memberships`.
+- Proposed GEN-34. Positive memberships and complete `each` views offer omitted types to functions and candidates. Connected choices are compared by GEN-12 after each trial follows newly enabled memberships and checks sibling conditions. Patterns giving the same binding share a trial. A concrete match can leave a type for a sibling to supply. A possible two-type pattern waits. An open size can match but needs a separate binding. Tests in `requirements::memberships`.
 - Left to cover are joint ranking with delayed `any` witnesses, incomplete views and naming alternatives in operator rejection reports.
 
 ## GEN-35

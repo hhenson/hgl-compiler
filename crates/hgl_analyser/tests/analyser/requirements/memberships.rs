@@ -594,6 +594,10 @@ fn a_size_is_not_a_second_open_type() {
         "const fn t(x: list<i64, 2>) -> list<i64> {\n    let made = ap(x)\n    return made\n}\n";
     let report = unresolved(&format!("{ap} => []\n{call}"));
     assert!(report.contains("leaves `N` unresolved"), "{report}");
+    assert!(
+        !report.contains("do not determine a unique type"),
+        "{report}"
+    );
     inferred(&format!("{ap} && A == list<P, N> => []\n{call}"));
     // GEN-35, MAP-2. Core's reflected callback still supplies its sizes.
     inferred(
@@ -660,4 +664,58 @@ fn connected_choices_are_checked_before_committing_either_type() {
             ));
         }
     }
+}
+
+/// GEN-3c.3, proposed GEN-34.3–4: the second membership cannot offer
+/// Q until P is known. Its filter forces the first to take the whole.
+#[test]
+fn a_newly_enabled_membership_can_rule_out_an_earlier_choice() {
+    for guard in [
+        "A in {P, list<P, 2>} && P in {Q} && !(Q == i64)",
+        "!(Q == i64) && P in {Q} && A in {list<P, 2>, P}",
+    ] {
+        inferred(&format!(
+            "const fn ap<A, P, Q>(a: A) -> list<tuple<P, Q>> requires {guard} => []\n\
+             const fn t(pair: list<i64, 2>) -> list<tuple<list<i64, 2>, list<i64, 2>>> {{\n    let made = ap(pair)\n    return made\n}}\n"
+        ));
+    }
+}
+
+/// Proposed GEN-34.5: the concrete alternative satisfies the first
+/// membership without deciding the type the other membership supplies.
+#[test]
+fn a_matching_concrete_member_leaves_the_binding_to_a_sibling() {
+    for guard in ["A in {i64, P} && B in {P}", "B in {P} && A in {P, i64}"] {
+        inferred(&format!(
+            "const fn ap<A, B, P>(a: A, b: B) -> list<P> requires {guard} => []\n\
+             const fn t() -> list<str> {{\n    let made = ap(1, \"x\")\n    return made\n}}\n"
+        ));
+    }
+}
+
+/// GEN-3c.1, GEN-7a, GEN-7c: use a nested equality only when the pattern
+/// needs it. A direct match still supplies the caller's own V.
+#[test]
+fn caller_equalities_can_supply_a_nested_list_shape() {
+    for (pattern, result) in [("list<list<U>>", "W"), ("list<U>", "V")] {
+        inferred(&format!(
+            "const fn c<S, U>(x: S) -> list<U> requires S == {pattern} => []\n\
+             const fn g<V, W>(x: list<V>) -> list<{result}> requires V == list<W> {{\n    let made = c(x)\n    return made\n}}\n"
+        ));
+    }
+    unresolved(
+        "const fn c<S, U>(x: S) -> list<U> requires S == list<list<U>> => []\n\
+                const fn g<V>(x: list<V>) -> i64 {\n    let made = c(x)\n    return 1\n}\n",
+    );
+}
+
+/// Proposed GEN-34.6–7: two equally good shapes per entry give one
+/// binding for the entire pack. Enumerating all paths exhausts the limit.
+#[test]
+fn identical_dictionary_bindings_share_one_pack_trial() {
+    let args = ["x"; 16].join(", ");
+    inferred(&format!(
+        "const fn ap<...As, P>(xs: ...As) -> list<P>\n    requires each T in types(As) {{ T in {{dict<P, i64>, dict<i64, P>}} }} => []\n\
+         const fn t(x: dict<i64, i64>) -> list<i64> {{\n    let made = ap({args})\n    return made\n}}\n"
+    ));
 }

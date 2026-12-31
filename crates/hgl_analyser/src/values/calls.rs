@@ -1421,7 +1421,12 @@ impl<'a> Typer<'a> {
                 .filter(|&index| unresolved.contains(&generics[index].name.as_str()))
                 .collect();
             let mut laws = self.unstated_defaults(callee, signature, arguments, &without);
-            let missing: Vec<_> = without.iter().map(|&i| generics[i].at).collect();
+            let missing: Vec<_> = without
+                .iter()
+                .map(|&i| &generics[i])
+                .filter(|g| matches!(g.kind, GenericKind::Plain | GenericKind::Type))
+                .map(|g| g.at)
+                .collect();
             laws.extend(super::quantifiers::unresolved_choices(
                 self.env.program,
                 &self.env.program.modules[callee.0].declarations[callee.1],

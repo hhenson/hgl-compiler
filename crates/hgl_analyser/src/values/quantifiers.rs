@@ -1155,25 +1155,56 @@ pub(super) fn field_subject<'a>(
 
 /// GEN-2b, GEN-3c.1: caller parameters are data. A missing part,
 /// including a size lost while folding an open expression, is not.
-fn known_type(ty: &Type) -> bool {
+pub(super) fn known_type(ty: &Type) -> bool {
     !ty.any_part(&|part| matches!(part, Type::Unknown), &|constant| {
         crate::constant::contains_unknown(&constant.value)
     })
 }
 
-/// GEN-7a: use exact equalities only. A list of admitted types is
-/// evidence against impossible alternatives, never an arbitrary choice.
-fn stated_shape(caller: Option<&super::Typer<'_>>, ty: &Type) -> Option<Type> {
-    if !matches!(ty, Type::Parameter { .. }) {
-        return None;
+/// GEN-3c, GEN-34: read written types with non-pack arguments and
+/// iteration keys in place. An unresolved strip_null supplies no type.
+fn type_reader<'a>(
+    program: &'a Program,
+    generics: &[GenericParameter],
+    packs: &'a PackTypes<'_>,
+    keys: &[(Location, &'a Argument)],
+    values: &'a [Option<Argument>],
+) -> impl Fn(&SourceUse) -> Option<Type> + 'a {
+    let mut map: Vec<_> = generics
+        .iter()
+        .zip(values)
+        .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
+        .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+        .collect();
+    map.extend_from_slice(keys);
+    move |node| {
+        let ty = &program.written_of(node.owner, node.used)?.ty;
+        super::requirements::strip_null(packs.project(ty, &map).ok()?)
     }
-    caller?
-        .flow
-        .equal_types()?
-        .projections([ty])
-        .find_map(|[shape]| {
-            (known_type(&shape) && !matches!(shape, Type::Parameter { .. })).then_some(shape)
-        })
+}
+
+/// GEN-7a: preserve caller parameters wherever the written shape fits.
+/// Only a failed match needs projections of the caller's exact equalities.
+fn match_shape<T>(
+    caller: Option<&super::Typer<'_>>,
+    actual: &Type,
+    mut try_shape: impl FnMut(&Type) -> Option<T>,
+) -> Option<T> {
+    try_shape(actual).or_else(|| {
+        if !names_parameter(actual) {
+            return None;
+        }
+        caller?
+            .flow
+            .equal_types()?
+            .projections([actual])
+            .find_map(|[shape]| {
+                if shape == *actual || !known_type(&shape) {
+                    return None;
+                }
+                try_shape(&shape)
+            })
+    })
 }
 
 fn equality(
@@ -1191,21 +1222,12 @@ fn equality(
     let Some((ref left, ref right)) = relation.predicate_pair() else {
         return false;
     };
-    let written = |node: &SourceUse, values: &[Option<Argument>]| -> Option<Type> {
-        let ty = &program.written_of(node.owner, node.used)?.ty;
-        let mut map: Vec<_> = generics
-            .iter()
-            .zip(values)
-            .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
-            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
-            .collect();
-        map.extend_from_slice(keys);
-        // GEN-3: `strip_null(T)` reads the resolved T; an unresolved T
-        // supplies no type, as it does in a membership.
-        super::requirements::strip_null(packs.project(ty, &map).ok()?)
-    };
-    let (Some(left), Some(right)) = (written(left, found), written(right, found)) else {
-        return false;
+    let (left, right) = {
+        let read = type_reader(program, generics, packs, keys, found);
+        let (Some(left), Some(right)) = (read(left), read(right)) else {
+            return false;
+        };
+        (left, right)
     };
 
     // GEN-3 permits one unresolved generic, with one side known. It
@@ -1225,7 +1247,6 @@ fn equality(
     if unresolved.len() != 1 {
         return false;
     }
-    let mut trial = found.to_vec();
     // GEN-3c.1, GEN-7a: a caller parameter is known. Keep its
     // identity unless the pattern needs the structure the caller states.
     let known = |ty: &Type| known_type(ty) && !super::inference::mentions(ty, &unresolved);
@@ -1236,35 +1257,35 @@ fn equality(
     } else {
         return false;
     };
-    let left = if matches!(pattern, Type::Parameter { .. }) {
-        actual
-    } else {
-        stated_shape(caller, &actual).unwrap_or(actual)
+    let Some(trial) = match_shape(caller, &actual, |left| {
+        let mut trial = found.to_vec();
+        infer(&pattern, left, generics, &mut trial);
+        let sequences = trial_packs(generics, &[], &trial);
+        if sequences.iter().any(|pack| {
+            !super::unification::tuple_pack_fits(pack, &generics[pack.parameter], &[], program)
+        }) {
+            return None;
+        }
+        let map: Vec<_> = generics
+            .iter()
+            .zip(&trial)
+            .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
+            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+            .collect();
+        let projected = PackTypes::new(generics, &sequences);
+        let (Ok(left), Ok(right)) = (
+            projected.project(left, &map),
+            projected.project(&pattern, &map),
+        ) else {
+            return None;
+        };
+        if !known(&left) || !known(&right) || same_type(&left, &right) != Some(true) {
+            return None;
+        }
+        Some(trial)
+    }) else {
+        return false;
     };
-    let right = pattern;
-    infer(&right, &left, generics, &mut trial);
-    let sequences = trial_packs(generics, &[], &trial);
-    if sequences.iter().any(|pack| {
-        !super::unification::tuple_pack_fits(pack, &generics[pack.parameter], &[], program)
-    }) {
-        return false;
-    }
-    let map: Vec<_> = generics
-        .iter()
-        .zip(&trial)
-        .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
-        .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
-        .collect();
-    let projected = PackTypes::new(generics, &sequences);
-    let (Ok(left), Ok(right)) = (
-        projected.project(&left, &map),
-        projected.project(&right, &map),
-    ) else {
-        return false;
-    };
-    if !known(&left) || !known(&right) || same_type(&left, &right) != Some(true) {
-        return false;
-    }
     // One that is held is decided here by no element, a later one included.
     if !held.contains(&unresolved[0]) {
         found.clone_from_slice(&trial);
