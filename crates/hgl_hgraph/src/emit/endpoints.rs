@@ -415,12 +415,21 @@ impl Family for Endpoints {
                         read
                     })
                 }
-                // TIME-7, TYPE-9: scalar and atomic writes update the
-                // whole value of the output view used by the hook.
-                Role::Out if matches!(locals[*local].ty, Type::Scalar(_) | Type::Atomic(_)) => {
+                // TIME-1, TIME-7, ERR-12: read the current whole output,
+                // taking just its payload after a non-null test.
+                Role::Out
+                    if matches!(
+                        locals[*local].ty,
+                        Type::Scalar(_) | Type::Nullable(_) | Type::Atomic(_)
+                    ) =>
+                {
                     scope.read = true;
                     scope.acted = true;
-                    Some(format!("::{lib}::checked_whole({OUT})"))
+                    Some(if value.is_narrowed() {
+                        format!("::{lib}::nullable_payload({OUT})")
+                    } else {
+                        format!("::{lib}::checked_whole({OUT})")
+                    })
                 }
                 // TIME-7: "`inject out` exposes that same result for
                 // reads": a set, a dictionary or a list result is read
