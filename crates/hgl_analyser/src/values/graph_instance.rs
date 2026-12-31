@@ -214,6 +214,8 @@ impl GraphDestinations {
                     .keys()
                     .any(|(_, role, at)| *role == super::Read::Generics && projections.contains(at))
             });
+        // EXPR-9: so does a value of a dictionary kept for its column's type.
+        replay_source |= sources.entries.is_some();
         Self {
             sources,
             expressions,

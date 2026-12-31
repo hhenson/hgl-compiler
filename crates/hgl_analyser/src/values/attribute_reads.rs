@@ -450,6 +450,7 @@ impl<'a> Typer<'a> {
                     value: Some(key),
                 }],
                 value: Some(Box::new(read)),
+                returns: false,
             },
             ty,
         )
