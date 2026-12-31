@@ -224,7 +224,7 @@ fn trial_request(
 }
 
 /// True when `diagnostics` already carries an error inside `at` (ERR-9).
-fn has_error_in(diagnostics: &Diagnostics, at: Location) -> bool {
+pub(super) fn has_error_in(diagnostics: &Diagnostics, at: Location) -> bool {
     diagnostics.as_slice().iter().any(|report| {
         report.severity == Severity::Error
             && report.primary.file == at.file
@@ -346,28 +346,36 @@ fn materialize_function(
         return None;
     }
 
-    let first_pack = signature
-        .generics
+    // GEN-8a.3, GEN-8b: count writable arguments before taking defaults.
+    // Named packs get their entries only from operands, never from this list.
+    let slots = signature.written_generics();
+    let fixed_count = slots
         .iter()
-        .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
-    let fixed_count = first_pack.unwrap_or(signature.generics.len());
-    let completed;
-    let arguments = if arguments.len() < fixed_count {
-        completed = with_defaults(typer, at, callee, signature, arguments)?;
-        &completed[..]
-    } else {
-        arguments
-    };
-    if !arguments[..fixed_count].iter().all(is_resolved_argument) {
+        .position(|&slot| matches!(signature.generics[slot].kind, GenericKind::Pack { .. }))
+        .unwrap_or(slots.len());
+    let complete = arguments.len() >= slots.len();
+    let mut found = vec![None; signature.generics.len()];
+    for (&slot, argument) in slots[..fixed_count].iter().zip(arguments) {
+        found[slot] = Some(argument.clone());
+    }
+    if arguments.len() < fixed_count {
+        let reported = typer.results.diagnostics.len();
+        typer.complete_function_bindings(at, callee, signature, (&[], &[]), &mut found, None);
+        if typer.results.diagnostics.len() > reported {
+            return None;
+        }
+    }
+    if !slots[..fixed_count]
+        .iter()
+        .all(|&slot| found[slot].as_ref().is_some_and(is_resolved_argument))
+    {
         return None;
     }
-
-    let mut generics = arguments[..fixed_count].to_vec();
+    let generics = super::requirements::trial_arguments(&signature.generics, &found);
     let mut type_packs = Vec::new();
-    if let Some(pack_index) = first_pack {
-        // Only a single positional pack (for example `tuple<Ts>`) can be
-        // materialized from written generic arguments alone (GEN-8, GEN-10).
-        if pack_index + 1 != signature.generics.len() {
+    if let Some(&pack_index) = slots.get(fixed_count) {
+        // GEN-8b: a positional pack consumes the entire written suffix.
+        if fixed_count + 1 != slots.len() {
             return None;
         }
         let GenericKind::Pack { minimum, maximum } = signature.generics[pack_index].kind else {
@@ -393,7 +401,6 @@ fn materialize_function(
             }
             pack_types.push(ty.clone());
         }
-        generics.push(Argument::Type(Type::Unknown));
         type_packs.push(hir::TypePackArgument::positional(pack_index, pack_types));
     } else if arguments.len() > fixed_count {
         return None;
@@ -402,7 +409,7 @@ fn materialize_function(
     if let Some((condition, held, _)) =
         typer.requires_told_with_packs(callee, &generics, &type_packs, None)
     {
-        if held == Some(false) && !has_error_in(typer.results.diagnostics, at) {
+        if complete && held == Some(false) && !has_error_in(typer.results.diagnostics, at) {
             typer
                 .results
                 .diagnostics
@@ -416,7 +423,8 @@ fn materialize_function(
     }
     // GEN-8a.3: only after admission do we ask whether lowering can
     // materialize this request without a call.
-    if !arguments.iter().all(is_concrete_argument)
+    if !found.iter().flatten().all(is_concrete_argument)
+        || !arguments.iter().all(is_concrete_argument)
         || program.modules[callee.0].bodies.get(callee.1)?.is_none()
         || !supports_standalone_instance(signature)
     {
@@ -431,30 +439,6 @@ fn materialize_function(
         requirements,
         test_candidates: typer.env.test_candidates,
     })
-}
-
-/// GEN-2d: the arguments of a request of a function, with what a call that
-/// writes the same ones takes for the parameters left out: what `requires`
-/// binds, and then the defaults. `None` where one stays open, or its default
-/// fails or is not of its type here, which is reported.
-fn with_defaults(
-    typer: &mut Typer<'_>,
-    at: Location,
-    callee: (usize, usize),
-    signature: &Signature,
-    arguments: &[Argument],
-) -> Option<Vec<Argument>> {
-    let mut found: Vec<_> = arguments.iter().cloned().map(Some).collect();
-    found.resize(signature.generics.len(), None);
-    let reported = typer.results.diagnostics.len();
-    typer.complete_function_bindings(at, callee, signature, (&[], &[]), &mut found, None);
-    if typer.results.diagnostics.len() > reported {
-        return None;
-    }
-    let first_pack = (signature.generics.iter())
-        .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
-    found.truncate(first_pack.unwrap_or(signature.generics.len()));
-    found.into_iter().collect()
 }
 
 /// CTRL-16, GEN-7j: check branch keys with the request's completed
@@ -723,12 +707,17 @@ fn operator_arguments<'a>(
     arguments: &'a [Argument],
 ) -> Option<OperatorArguments<'a>> {
     let slots = public.written_generics();
-    let (fixed, supplied) =
+    let (fixed, mut supplied) =
         crate::key_types::split_generic_arguments(&public.generics, &slots, arguments);
+    if supplied.is_empty() && arguments.len() > fixed.len() {
+        return None;
+    }
+    // GEN-8a, GEN-8b: an open suffix leaves the fixed prefix available
+    // for candidates that need no types from the pack.
+    supplied.retain(|pack| !matches!(pack.types.as_slice(), [] | [Type::Unknown]));
     if supplied
         .iter()
-        .any(|pack| pack.types.is_empty() || !pack.types.iter().all(is_concrete_type))
-        || supplied.is_empty() && arguments.len() > fixed.len()
+        .any(|pack| !pack.types.iter().all(is_concrete_type))
     {
         return None;
     }
@@ -847,6 +836,26 @@ impl<'r> Requested<'r> {
                         resolved: Box::new(resolved),
                     };
                     return Err(Box::new(unfit.diagnostic(public, at)));
+                }
+                // GEN-8, GEN-13: selection may depend on the type supplied
+                // by this request, just as it does at a call.
+                if whole(&resolved)
+                    && crate::declared::names_parameter(declared)
+                    && default.has_value_operator()
+                    && let Some(mut report) = typer.omitted_operator_error(
+                        &default,
+                        Some(declared),
+                        &resolved,
+                        &own,
+                        asked,
+                    )
+                {
+                    let site = report.primary;
+                    report.primary = at;
+                    return Err(Box::new(report.with_related(
+                        site,
+                        format!("operator in the default of `{}`", generic.name),
+                    )));
                 }
                 let read = typer.read_default(&default, declared, (&own, asked));
                 let known = (typer.env.program, &typer.constants);

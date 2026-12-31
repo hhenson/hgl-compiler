@@ -1287,7 +1287,7 @@ impl<'a> Typer<'a> {
     /// by evaluation. The folded argument no longer records those reads.
     /// `declared` is the parameter's type as written, to leave out what is
     /// reported at the declaration; `None` gives that too.
-    fn omitted_operator_error(
+    pub(super) fn omitted_operator_error(
         &self,
         default: &SourceUse,
         declared: Option<&Type>,

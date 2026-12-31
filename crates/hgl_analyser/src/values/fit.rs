@@ -2280,8 +2280,8 @@ fn fit_float_arms(program: &Program, float: &mut Expr, integer: &mut Expr) -> Op
     Some(ty)
 }
 
-/// EXPR-5: true when every value `branch` gives is an integer literal, so
-/// that it is an `f64` where one is expected.
+/// EXPR-5, TYPE-14: every non-null tail must be an integer literal.
+/// An explicit null keeps the same path as an omitted else.
 ///
 /// It looks at the value tails alone and copies nothing: the returns of an
 /// anonymous function are each compared with the ones before.
@@ -2303,6 +2303,7 @@ pub(super) fn may_be_float(branch: &Expr) -> bool {
                 && (*inference == IfInference::Then
                     || otherwise.as_deref().is_none_or(may_be_float))
         }
+        ExprKind::Literal(Value::Null) => true,
         _ => is_integer_literal(branch),
     }
 }
@@ -2353,6 +2354,7 @@ fn widened_branch(program: &Program, branch: &Expr) -> Expr {
             },
             inference: *inference,
         },
+        ExprKind::Literal(Value::Null) => ExprKind::Literal(Value::Null),
         _ => ExprKind::Widen(Box::new(branch.clone())),
     };
     Expr {

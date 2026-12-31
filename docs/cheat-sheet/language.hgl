@@ -84,6 +84,21 @@ instantiate same<_>
 # expect-error(constraint, "requires.unmet")
 instantiate same<str>
 
+# GEN-8a, GEN-8b. An omitted default leaves the request open.
+const fn offset<const A: i64, const B: i64 = 3>(x: i64) -> i64 requires A != B => x + B
+instantiate offset<3>
+const fn text_fields<T, ...Fields>(x: T, named: ...{Fields}) -> T requires T == str => x
+# expect-error(constraint, "requires.unmet")
+instantiate text_fields<i64>
+
+# GEN-5k, ERR-15. Both optional arguments can be kept whole.
+operator combine<U, V, T>(r: U, v: V, a: T, b: T) -> T
+impl const fn combine<U, V, T>(r: U, v: V, a: T, b: T) -> T requires U == V => a
+const fn optional_item(r: result<i64, error>, extra: bool) -> i64? {
+    let item = combine(r, 10, if extra { 1 }, if extra { 2 })
+    return item
+}
+
 operator without_candidate<T>(value: T) -> i64
 # expect-error(operator, "operator.no_candidate")
 instantiate without_candidate<i64>

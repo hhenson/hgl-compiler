@@ -3115,6 +3115,25 @@ fn integer_zero_policy<'b>(
     // through parentheses. The base, if written, must bind to Core's
     // enum (UNIT-11). Its member numbers are not yet available here.
     let policy = at.to(option.value);
+    // UNIT-13, NUM-12: after numbering, a named policy also has a member.
+    if names_constant_of(policy, scope).is_some() {
+        let ConstantValue::Member(member) = name(policy, scope).ok()?.value else {
+            return None;
+        };
+        let (module, declaration) = member.of?.declared;
+        if Some(module) != scope.program.core()
+            || scope.program.modules[module].declarations[declaration].name != "ZeroPolicy"
+        {
+            return None;
+        }
+        return match member.name.as_str() {
+            "fail" => Some("fail"),
+            "error" => Some("error"),
+            "nan" => Some("nan"),
+            "ieee" => Some("ieee"),
+            _ => None,
+        };
+    }
     let Term::Apply {
         head: Head::Identity(CoreName::GetAttr),
         ..

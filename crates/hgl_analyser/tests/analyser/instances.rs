@@ -2311,3 +2311,74 @@ const fn used(n: i64) -> i64 => fixed(a: n)
         checked.report
     );
 }
+
+/// GEN-8a, GEN-8b: only writable arguments count for admission,
+/// even when a missing argument has a default.
+#[test]
+fn requests_are_judged_by_the_arguments_written() {
+    let checked = module(
+        r#"const fn fn_op<const a: i64, const b: i64 = 3>(x: i64) -> i64 requires a != b => x + b
+instantiate fn_op<3>
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert!(checked.modules()[0].instantiation_requests.is_empty());
+    let checked = module(
+        r#"const fn named_first<...Fields, T>(named: ...{Fields}) -> str requires T == str => "s"
+const fn named_last<T, ...Fields>(x: T, named: ...{Fields}) -> T requires T == str => x
+instantiate named_first<i64>, named_last<i64>
+"#,
+    );
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 2, "{}", checked.report);
+    assert!(
+        summary
+            .iter()
+            .all(|line| line.ends_with("constraint/requires.unmet GEN-8")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8a, GEN-8b, GEN-2d: an omitted or retained pack does not
+/// hide the default decided by the fixed arguments of a valid GEN-6 pack.
+#[test]
+fn open_pack_keeps_the_fixed_bindings_for_defaults() {
+    let source = r#"operator bad_default<const D: i64, T, ...Ts>(x: T, rest: ...Ts) -> T
+impl const fn bad_default<const D: i64, U, const Bad: i64 = 1 // D>(x: U, rest: ...i64{1}) -> U => x
+instantiate bad_default<0, str>
+"#;
+    for request in ["<0, str>", "<0, str, _>"] {
+        let checked = module(&source.replace("<0, str>", request));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:13 type/generic.argument_constant GEN-8"],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-8, GEN-13, NUM-12: both function and operator requests check
+/// the integer division once their argument supplies the default's type.
+#[test]
+fn required_defaults_check_the_selected_operator() {
+    let checked = module(
+        r#"const fn f<T, const N: T = 6 //{zero: .nan} 2>(x: T) -> T => N
+const fn h<const A: i64, const N: i64 = 6 //{zero: .nan} A>() -> i64 => N
+operator op<T, const N: T = 6 //{zero: .nan} 2>(x: T) -> T
+impl const fn op<T, const N: T>(x: T) -> T => N
+instantiate f<i64>, h<2>, op<i64>
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:43 operator/operator.no_candidate OPS-1",
+            "m.hgl:6:13 operator/operator.no_candidate OPS-1",
+            "m.hgl:6:27 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        checked.report
+    );
+}

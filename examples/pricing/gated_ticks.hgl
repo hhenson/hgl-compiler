@@ -8,7 +8,16 @@ fn approved_tick(price: i64, open: bool, const adjustment: i64) -> i64 {
 const fn tick_label(price: i64) -> str =>
     if price > 100 { "high" } else { "regular" }
 
+# CTRL-10, EXPR-5, TYPE-14. Closed markets quote no fee.
+const fn fee_bps(open: bool, preferred: bool) -> f64? {
+    let rate = if open && preferred { 1.5 } else if open { 2 } else { null }
+    return rate
+}
+
 test only_open_market_prices_publish {
+    assert fee_bps(false, false) == null
+    assert fee_bps(true, true) == 1.5
+    assert fee_bps(true, false) == 2.0
     assert tick_label(100) == "regular"
     assert eval tick_label([100, 102]) == ["regular", "high"]
     assert eval approved_tick([100, _, 102, _, 104], [_, true, _, false], 1) == [_, _, 103]

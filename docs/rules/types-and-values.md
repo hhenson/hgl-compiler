@@ -225,6 +225,7 @@ parser: done
 analyser: done
 
 - Numbering starts at zero or the written number. No two members share a number. A non-integer, including `null`, a bare member or an ill-typed operation, gets `enum.value`. A failed evaluation gets `constant.failure` (ERR-9). An unnumbered member after the largest `i64` gets `enum.overflow`.
+- After call selection the analyser checks deferred numbers for invalid operands, unknown options, non-integer results and failure with a named zero policy (OPS-1, NUM-12, ERR-9).
 - The constant reader checks the operand of `!` (EXPR-6). Integer `//` and `%` fold with `.fail` or `ZeroPolicy.fail` as with the default policy. A floating-only policy gives `operator.no_candidate` at the symbol (NUM-12). Only an operator can await operator selection. A set literal gets `enum.value`.
 - A member is of its enum, and `.member` is given its enum by the type its place expects
 - A call of the enum's name constructs a member from an `i64` or a `str`, one argument by position; a constant that is no member's number or name is `member.unknown`

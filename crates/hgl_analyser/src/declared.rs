@@ -400,7 +400,8 @@ fn left_out_number(
     }
 }
 
-fn not_an_integer(at: Location, what: &str, diagnostics: &mut Diagnostics) {
+/// TYPE-7: reject a non-integer during numbering or after call selection.
+pub(crate) fn not_an_integer(at: Location, what: &str, diagnostics: &mut Diagnostics) {
     diagnostics.emit(error(
         Category::Type,
         codes::ENUM_VALUE,

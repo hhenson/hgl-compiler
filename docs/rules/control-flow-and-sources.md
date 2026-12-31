@@ -344,7 +344,7 @@ analyser: done
   and rejects a branch written as `null`.
 - A float arm supplies the type of integer literal tails in nested blocks and
   else-if chains, including when the float arm is nullable. An omitted inner
-  arm keeps its null path (EXPR-5, TYPE-14).
+  arm or an explicit `null` keeps its null path (EXPR-5, TYPE-14).
 
 lowering: partial
 
@@ -578,6 +578,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- A field-name guard can read a qualified enum member or index a generic constant. The instance checks the selected arm (GEN-7j).
 - A computed pack reads only the branch selected in each concrete pack-key pass. A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
 - A standalone `for key in arg_keys(Ps)` in a body unrolls into its passes only where the instance supplies the pack's keys, one pass per key in the pack's order. In a pass the key is a constant, a constant condition or membership selects its branch, and the loop is left unread at the declaration (GEN-7, GEN-17).
 - The current pack key can supply a generic value argument (GEN-8, GEN-17).
