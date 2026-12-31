@@ -308,7 +308,13 @@ const poem: str = """
 
 const opens: zoned_time = @08:00[Europe/London]
 
+# GEN-8c, OPS-2, NUM-1, NUM-3, NUM-4, NUM-12
+const fn flag<const B: bool>() -> bool => B
+
 test value_code {
+    assert flag<(@2024-02-29 < @2024-03-01)>()
+    assert flag<((7.0 // 0.0) == (1.0 / 0.0))>()
+    assert flag<((6.0 /{zero: .fail} 2.0) =={abs: 0.5} 3.25)>()
     assert halvings(8) == 3
     assert mask == 255 && million == 1000000
     assert poem == "one\ntwo"

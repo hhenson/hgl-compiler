@@ -91,6 +91,7 @@ use crate::types::{
 };
 
 mod computed;
+mod configuration;
 mod left_out;
 mod operator_calls;
 mod parts;
@@ -3086,58 +3087,6 @@ fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
 
 // ---- Symbols ----
 
-/// NUM-1, NUM-12: the explicit zero policy of integer `//` or `%`.
-/// Enum numbering runs before the signatures of operators are read.
-fn integer_zero_policy<'b>(
-    at: At<'b>,
-    operator: BinaryOperator,
-    left: &Typed,
-    right: &Typed,
-    scope: &Scope,
-) -> Option<&'b str> {
-    use BinaryOperator as Op;
-    let division = matches!(operator, Op::FloorDivide | Op::Modulo);
-    let integer = Some(Type::Scalar(Scalar::I64));
-    if !division || left.ty != integer || right.ty != integer {
-        return None;
-    }
-    let Term::Apply { inputs, .. } = at.term() else {
-        return None;
-    };
-    // The configuration stands between the two operands (EXPR-10).
-    let [_, option, _] = inputs.as_slice() else {
-        return None;
-    };
-    if !matches!(&option.role, Role::Configuration(label) if label.text.as_ref() == "zero") {
-        return None;
-    }
-    // TYPE-7, EXPR-1: both spellings project the same member, even
-    // through parentheses. The base, if written, must bind to Core's
-    // enum (UNIT-11). Its member numbers are not yet available here.
-    let policy = at.to(option.value);
-    let Term::Apply {
-        head: Head::Identity(CoreName::GetAttr),
-        ..
-    } = policy.term()
-    else {
-        return None;
-    };
-    if let Some(base) = operand(policy, Operand::Base) {
-        let base = policy.to(walk::ungrouped(policy.body, base.value));
-        let (module, declaration) = names_enum(base, scope)?;
-        if Some(module) != scope.program.core()
-            || scope.program.modules[module].declarations[declaration].name != "ZeroPolicy"
-        {
-            return None;
-        }
-    }
-    let key = operand(policy, Operand::Key)?;
-    match policy.to(key.value).term() {
-        Term::Atom(Literal::Member(name)) => Some(name.as_ref()),
-        _ => None,
-    }
-}
-
 /// What a symbol given configuration is, as a constant: no constant
 /// where an entry of its configuration reads a local or a parameter,
 /// `0 +{offset: n} 0`, and otherwise one not worked out.
@@ -3360,30 +3309,7 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         right.failed = false;
     }
     if configured(at) {
-        match integer_zero_policy(at, operator, &left, &right, scope) {
-            // NUM-12: the explicit default uses the same checked
-            // arithmetic below. The other policy gives a tagged result.
-            Some("fail") => {}
-            Some("error") => {
-                let result = Type::Result {
-                    value: Box::new(Type::Scalar(Scalar::I64)),
-                    error: Box::new(Type::Error),
-                };
-                // ERR-9: the policy handles only this division. Both
-                // operands must already have evaluated successfully.
-                return Ok(Typed {
-                    failed: left.failed || right.failed,
-                    invalid_operands: left.invalid_operands || right.invalid_operands,
-                    ..Typed::unevaluated(Some(result))
-                });
-            }
-            Some("nan" | "ieee") => {
-                let symbol = operator_token(at).ok_or(Fault::Reported)?;
-                let location = Location::new(scope.file, symbol.span);
-                return Err(Fault::IntegerZeroPolicy(location));
-            }
-            _ => return configured_value(at, scope, None),
-        }
+        return configuration::configured_binary(at, scope, operator, left, right);
     }
     // TYPE-14: "It does not make null an admitted value of unqualified
     // T": core's operators take no `T?` operand, a `const A: i64? = 1`
@@ -3804,6 +3730,12 @@ pub(crate) fn closed_requirement(used: (OwnerId, Use), scope: &Scope) -> Option<
 pub(crate) fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) -> bool {
     use BinaryOperator as Op;
     use ConstantValue as V;
+    // OPS-1: reject negative repetition without allocating the product.
+    if let (Op::Multiply, V::Str(_), V::Int(count)) | (Op::Multiply, V::Int(count), V::Str(_)) =
+        (operator, left, right)
+    {
+        return *count < 0;
+    }
     matches!(
         (operator, left, right),
         (
@@ -4255,17 +4187,11 @@ fn constant_arithmetic(
         ) => {
             return combined(operator, left, &V::Float(*whole as f64));
         }
-        // NUM-1: `//` and `%` of finite `f64` operands round toward
-        // negative infinity and take the divisor's sign. One of an
-        // infinity, or by a zero, is IEEE's, and not worked out here.
-        (Op::FloorDivide | Op::Modulo, V::Float(left), V::Float(right))
-            if left.is_finite() && right.is_finite() && *right != 0.0 =>
-        {
-            float(match operator {
-                Op::FloorDivide => rules::floor_divide_f64(*left, *right),
-                _ => rules::modulo_f64(*left, *right),
-            })
-        }
+        // NUM-1, NUM-12: the default IEEE policy includes zero and infinities.
+        (Op::FloorDivide | Op::Modulo, V::Float(left), V::Float(right)) => float(match operator {
+            Op::FloorDivide => rules::floor_divide_f64(*left, *right),
+            _ => rules::modulo_f64(*left, *right),
+        }),
         (Op::Add, V::Float(left), V::Float(right)) => float(left + right),
         (Op::Subtract, V::Float(left), V::Float(right)) => float(left - right),
         (Op::Multiply, V::Float(left), V::Float(right)) => float(left * right),
@@ -4469,7 +4395,7 @@ fn one_type(left: &ConstantValue, right: &ConstantValue) -> bool {
     }
 }
 
-/// The order of two numbers, two durations, two strings or two bools
+/// The order of numbers, temporal values, strings and bools
 /// (OPS-2). `None` for two values of any other type.
 fn ordered(left: &ConstantValue, right: &ConstantValue) -> Option<std::cmp::Ordering> {
     match (left, right) {
@@ -4483,6 +4409,19 @@ fn ordered(left: &ConstantValue, right: &ConstantValue) -> Option<std::cmp::Orde
         (ConstantValue::Int(whole), ConstantValue::Float(real)) => Some(mixed(*whole, *real)),
         (ConstantValue::Float(real), ConstantValue::Int(whole)) => {
             Some(mixed(*whole, *real).reverse())
+        }
+        // OPS-2: datetimes compare by instant. Zoned values have no order.
+        (ConstantValue::Temporal(a), ConstantValue::Temporal(b))
+            if temporal_type(a) == temporal_type(b) =>
+        {
+            let date = |d: crate::hir::CalendarDate| (d.year, d.month, d.day);
+            let time = |t: crate::hir::ClockTime| (t.hour, t.minute, t.second, t.microsecond);
+            match temporal_type(a) {
+                Scalar::Date => Some(date(a.date?).cmp(&date(b.date?))),
+                Scalar::Time => Some(time(a.time?).cmp(&time(b.time?))),
+                Scalar::Datetime => Some(instant(a)?.cmp(&instant(b)?)),
+                _ => None,
+            }
         }
         _ => None,
     }

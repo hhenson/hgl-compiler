@@ -1173,3 +1173,33 @@ fn a_box_in_a_skipped_side_is_compared_and_not_computed_with() {
         assert_eq!(checked.summary(), NONE, "{source}{}", checked.report);
     }
 }
+
+/// LEX-12, UNIT-13, EXPR-2. An unused list still evaluates its elements.
+#[test]
+fn required_operator_arguments_keep_zone_dependencies() {
+    says_to_write_the_offset(
+        "const fn width(xs: list<zoned_datetime>) -> i64 => 2\n\
+         const N: i64 = width([@2026-09-03T09:30[Europe/London]])\n\
+         const fn first(xs: list<i64, N>) -> i64 => xs[0]\n",
+        "m.hgl:4:30 type/list.size TYPE-10",
+    );
+    for (function, call) in [
+        ("(xs: list<zoned_datetime>) -> i64 => 2", "width([opens])"),
+        (
+            "(xs: list<zoned_datetime> = [opens]) -> i64 => 2",
+            "width()",
+        ),
+        ("() -> i64 { let xs = [opens]\n return 2 }", "width()"),
+    ] {
+        let source = format!(
+            "const opens: zoned_datetime = @2026-09-03T09:30[Europe/London]\nconst fn width{function}\nconst N: i64 = {call}\nfn f(xs: list<i64, N>) -> i64 => xs[0]\n"
+        );
+        says_to_write_the_offset(
+            &source,
+            &format!(
+                "m.hgl:{}:20 type/list.size TYPE-10",
+                source.lines().count() + 1
+            ),
+        );
+    }
+}

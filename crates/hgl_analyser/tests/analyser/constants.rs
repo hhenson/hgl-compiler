@@ -1340,3 +1340,55 @@ fn open_required_default_in_an_uncalled_relay() {
     let checked = check(&[("m.hgl", text)]);
     assert_eq!(checked.judged(), NONE, "{}", checked.report);
 }
+
+/// UNIT-13, ERR-9, NUM-3/4/9/10/11/12, OPS-1. Only a zero divisor
+/// becomes result data. Invalid tolerances fail even on equal inputs.
+#[test]
+fn required_operator_failures() {
+    let checked = common::module(
+        r#"const BAD: result<i64, error> = -9223372036854775808 //{zero: .error} -1
+const DIV: f64 = 1.0 /{zero: .fail} 0.0
+const EQ: bool = 1.0 =={abs: -1.0} 1.0
+const NE: bool = 1 !={rel: (1.0 / 0.0)} 2
+const S: str = "x" * -1
+const T: str = -1 * "x"
+const REM: result<i64, error> = -9223372036854775808 %{zero: .error} -1
+const ZERO: result<i64, error> = 1 //{zero: .error} 0
+const EMPTY: str = "x" * 0
+const POLICY: ZeroPolicy = .fail
+const NAMED: f64 = 1.0 /{zero: POLICY} -0.0
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:33 type/constant.failure UNIT-13",
+            "m.hgl:3:18 type/constant.failure UNIT-13",
+            "m.hgl:4:18 type/constant.failure UNIT-13",
+            "m.hgl:5:18 type/constant.failure UNIT-13",
+            "m.hgl:6:16 type/constant.failure UNIT-13",
+            "m.hgl:7:16 type/constant.failure UNIT-13",
+            "m.hgl:12:20 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8c, NUM-1/12, OPS-2. Each argument must evaluate to true.
+#[test]
+fn required_operator_values() {
+    let checked = common::module(
+        "struct Flag<const B: bool> { x: i64 }
+const fn flag<const B: bool>() -> bool => B
+const fn f() -> bool => flag<((7.0 // 0.0) == (1.0 / 0.0))>()
+const fn g() -> bool => flag<(@2024-02-29 < @2024-03-01)>()
+const fn a(x: Flag<(@09:30 < @09:31)>) -> Flag<true> => x
+const fn b(x: Flag<(@2024-03-01T01:00+02:00 < @2024-03-01T00:00Z)>) -> Flag<true> => x
+const fn c(x: Flag<((7.0 % (1.0 / 0.0)) == 7.0)>) -> Flag<true> => x
+const fn d(x: Flag<(1.0 =={abs: 0.25} 1.25)>) -> Flag<true> => x
+const fn e(x: Flag<(1 !={rel: 0.1} 2)>) -> Flag<true> => x
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

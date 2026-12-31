@@ -593,6 +593,8 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
         used: body.root(Slot::Body).ok_or(Fault::NotConstant)?,
     };
 
+    // EXPR-2, LEX-12: even unused arguments and lets evaluate every
+    // element, including a zone whose offset only the run can supply.
     let mut locals: Vec<Local> = Vec::new();
     let mut left_out = Vec::new();
     for (parameter, given) in (body.declaration.parameters.iter()).zip(function.given(inputs)?) {
@@ -607,7 +609,7 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
         match given {
             Some(used) => {
                 let read = held(at.to(used), Some(&ty), scope)?;
-                if read.failed || matches!(read.value, ConstantValue::Unevaluated) {
+                if read.failed || !worked_out(&read.value) {
                     return Ok(passed_on(&read, &result));
                 }
                 locals.push((declared, read));
@@ -666,7 +668,7 @@ fn evaluated(
     // UNIT-8: a default is read where the function is declared.
     for (declared, ty, default) in left_out {
         let read = defaulted(root.to(default), &ty, &inside)?;
-        if read.failed || matches!(read.value, ConstantValue::Unevaluated) {
+        if read.failed || !worked_out(&read.value) {
             return Ok(passed_on(&read, result));
         }
         locals.push((declared, read));
@@ -895,7 +897,7 @@ fn statements(
                 if read.failed {
                     return Ok(End::Fails);
                 }
-                if matches!(read.value, ConstantValue::Unevaluated) {
+                if !worked_out(&read.value) {
                     return Err(Fault::NotConstant);
                 }
                 let declared = Location::new(scope.file, name.span);
