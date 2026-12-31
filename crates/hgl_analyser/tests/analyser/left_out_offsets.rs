@@ -1219,6 +1219,58 @@ fn an_option_and_a_label_select_by_the_names_of_the_operator() {
     }
 }
 
+/// GEN-6f.3, GEN-6g, FN-18: a candidate with an option that the call does not
+/// give, and that has no default, takes no part in the selection.
+#[test]
+fn a_candidate_that_misses_an_option_is_not_selected() {
+    let source = |public: &str, first: (&str, &str), second: (&str, &str)| {
+        format!(
+            "operator op{public}(x: i64) -> i64\n\
+             impl const fn op{{{}}}(x: i64) -> i64 => {}\n\
+             impl const fn op{{{}}}(x: i64) -> i64 => {}\n\
+             const H: i64 = op{{mode: 1}}(1)\n\
+             const fn pick<const n: i64>() -> i64 => n\n\
+             const fn use_it() -> i64 => pick<H>()\n",
+            first.0, first.1, second.0, second.1
+        )
+    };
+    let hour = format!("{AT}.hour");
+    for (public, first, second, first_runs) in [
+        // Only the second can run.
+        ("<T>{mode: T}", "mode: i64, extra: bool", "mode: f64", false),
+        (
+            "<T, E>{mode: T, extra: E = \"a\"}",
+            "mode: i64, extra: bool",
+            "mode: f64, extra: str",
+            false,
+        ),
+        // The first can, and is the more specific.
+        ("<T>{mode: T}", "mode: i64", "mode: f64", true),
+        (
+            "<T>{mode: T}",
+            "mode: i64, extra: bool = true",
+            "mode: f64",
+            true,
+        ),
+        (
+            "<T>{mode: T, extra: bool = true}",
+            "mode: i64, extra: bool",
+            "mode: f64, extra: bool",
+            true,
+        ),
+    ] {
+        let read_first = source(public, (first, &hour), (second, "1"));
+        let read_second = source(public, (first, "1"), (second, &hour));
+        let (reads, skips) = match first_runs {
+            true => (read_first, read_second),
+            false => (read_second, read_first),
+        };
+        says_to_write_the_offset(&reads, "m.hgl:7:34 type/generic.argument_constant GEN-8");
+        let checked = checked(&skips);
+        assert_eq!(checked.summary(), NONE, "{skips}{}", checked.report);
+    }
+}
+
 /// EXPR-6, GEN-2d.8: the side that a default skips may be a call.
 #[test]
 fn a_default_may_skip_a_call_that_reads_the_literal() {

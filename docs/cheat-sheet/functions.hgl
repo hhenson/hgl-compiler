@@ -134,6 +134,15 @@ const fn relayed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}
 
 test a_stated_law_goes_on_with_the_pack { assert relayed(add_<i64>, 2, 3) == 5 }
 
+# GEN-8b, GEN-18b: `true` is for `law`, as a named pack takes no written argument.
+const fn by_law<...As, const law: bool = associative(f)>(
+    f: const fn(i64, i64) -> i64, args: ...{As},
+) -> bool => law
+const fn stated_law<...As>(f: const fn(i64, i64) -> i64, args: ...{As}) -> bool =>
+    by_law<true>(f, ...args)
+
+test a_written_argument_passes_over_a_named_pack { assert stated_law(add_<i64>, a: 1) }
+
 const fn forward_named<...Us{1}>(rest: tuple<...Us>, named: ...{Us}) -> i64
     requires "a" in arg_keys(Us) => read_named_pack(rest, ...named)
 

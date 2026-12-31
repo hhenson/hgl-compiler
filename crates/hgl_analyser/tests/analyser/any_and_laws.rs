@@ -3212,6 +3212,97 @@ fn a_written_argument_passes_over_a_named_pack_where_a_pack_is_given_on() {
     }
 }
 
+/// GEN-7c, GEN-10, FN-19b: an `each` that lets a key off states its bound of
+/// the others.
+#[test]
+fn what_is_stated_of_some_keys_is_known_of_the_entries_left() {
+    let text = "each T in types(Ts) { T == str }";
+    for (stated, width, holds) in [
+        ("k == 0 || Us[k] == str", 2, true),
+        ("Us[k] == str || 0 == k", 3, true),
+        ("k in {0, 1} || Us[k] == str", 3, false),
+        ("k == 0 || k == 2 || Us[k] == str", 2, true),
+        ("k == 0 || k == 2 || Us[k] == str", 3, false),
+        ("k != 1 || Us[k] == str", 2, true),
+        ("k != 1 || Us[k] == str", 3, false),
+        ("k == 0 || Us[k] == i64", 2, false),
+        ("k == 1 || Us[k] == str", 2, false),
+        ("k == 0 || Us[k] in {str} && Us[k] == str", 2, false),
+        ("k == 0 || Us[0] == i64 || Us[k] == str", 2, false),
+    ] {
+        let source = format!(
+            "module m\nconst fn need<...Ts>(head: i64, rest: ...Ts) -> i64 requires {text} => 1\n\
+             const fn relay<...Us{{{width}}}>(xs: ...Us) -> i64 \
+             requires each k in arg_keys(Us) {{ {stated} }} => need(...xs)\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+}
+
+/// GEN-10, FN-19b: the width of a pack is known however large it is stated.
+#[test]
+fn the_entries_left_of_a_wide_pack_are_known() {
+    for (asked, widths, given, holds) in [
+        ("any k in arg_keys(Ts) { N == k }", "{256}", "...xs", true),
+        ("any k in arg_keys(Ts) { N == k }", "{257}", "...xs", true),
+        ("255 in arg_keys(Ts)", "{257}", "...xs", true),
+        ("256 in arg_keys(Ts)", "{257}", "...xs", false),
+        ("513 in arg_keys(Ts)", "{257}", "...xs, ...xs", false),
+        ("512 in arg_keys(Ts)", "{257}", "...xs, ...xs", true),
+    ] {
+        let source = format!(
+            "module m\nconst fn need<const N: i64 = 0, ...Ts>(head: i64, rest: ...Ts) -> i64 requires {asked} => 1\n\
+             const fn relay<...Us{widths}>(xs: ...Us) -> i64 => need({given})\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+}
+
+/// GEN-17a, FN-19b: a pack that a function type reads too may have names for
+/// keys, so an entry of it is read by its place.
+#[test]
+fn an_entry_left_of_a_pack_that_a_function_names_is_read_by_place() {
+    for (asked, stated, holds) in [
+        (
+            "each T in types(Ts) { T == str }",
+            "each U in types(Us) { U == str }",
+            true,
+        ),
+        (
+            "each T in types(Ts) { T == str }",
+            "each k in arg_keys(Us) { Us[k] == str }",
+            true,
+        ),
+        (
+            "each T in types(Ts) { T == str }",
+            "each k in arg_keys(Us) { k == 0 || Us[k] == str }",
+            false,
+        ),
+        (
+            "0 in arg_keys(Ts)",
+            "each U in types(Us) { U == str }",
+            true,
+        ),
+        (
+            "1 in arg_keys(Ts)",
+            "each U in types(Us) { U == str }",
+            false,
+        ),
+    ] {
+        let source = format!(
+            "module m\nconst fn need<H, ...Ts>(head: H, rest: ...Ts) -> bool requires {asked} => true\n\
+             const fn relay<...Us{{2}}>(f: const fn(...{{Us}}) -> bool, xs: ...Us) -> bool \
+             requires {stated} => need(...xs)\n\
+             const fn both(a: str, b: str) -> bool => true\n\
+             const fn use_it() -> bool => relay(both, \"x\", \"y\")\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+}
+
 /// GEN-7c, FN-19b: a pack of a stated number of entries fills the fixed
 /// parameters, and the callee's pack has those that are left, from key 0.
 #[test]

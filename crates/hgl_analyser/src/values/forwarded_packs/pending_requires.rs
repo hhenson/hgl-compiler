@@ -11,7 +11,7 @@ use crate::body::{Site, TokenSite};
 use crate::declared::names_parameter;
 use crate::hir::{Expr, PackKey, TypePackArgument};
 use crate::laws::Law;
-use crate::program::{KeyReadings, Role};
+use crate::program::{KeyReadings, Program, Role};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, Pack, Signature, Type,
 };
@@ -24,6 +24,7 @@ use crate::values::law_calls::{unstated_note, verdicts};
 use crate::values::modes::Modes;
 use crate::values::operands::{DeclarationOperands, SourceOperands, generic_default};
 use crate::values::pack_entries::spread_operands;
+use crate::values::pack_lengths::{indexed_member, keyed_by_name};
 use crate::values::quantifiers::positive_anys;
 use crate::values::requirements::{LawAnswer, conjoined_terms, only_names, without_empty};
 use crate::values::shared_packs::waiting_for_part;
@@ -108,9 +109,10 @@ struct GivenOn {
     types: Option<(Location, String)>,
 }
 
-/// How many entries of the packs a call gives on are told apart. A body may
-/// state any width (GEN-10), and each entry is a type here.
-const ENTRIES: usize = 256;
+/// How many entries of the packs a call gives on are told apart, as many as the
+/// other readers of a pack do. A body may state any width (GEN-10), and each
+/// entry is a type here.
+const ENTRIES: usize = crate::INSTANCES;
 
 /// What a call writes for one parameter of its callee.
 enum WrittenInput {
@@ -744,7 +746,8 @@ impl Typer<'_> {
                     continue;
                 }
                 if let Some(types) = &source.types {
-                    infer(&parameter.ty, &entry_type(types, key), generics, found);
+                    let ty = entry_type(self.env.program, types, key);
+                    infer(&parameter.ty, &ty, generics, found);
                 }
                 continue;
             };
@@ -828,17 +831,25 @@ impl Typer<'_> {
             {
                 return None;
             }
+            let (at, name) = types;
+            let named = keyed_by_name(self.env.program, *at);
             entries.extend(
-                (0..count as i64).map(|position| entry_type(types, ConstantValue::Int(position))),
+                (0..count as i64)
+                    .map(|index| indexed_member((*at, name.clone()), index, named, None)),
             );
         }
         Some(entries)
     }
 }
 
-/// GEN-17: the type of the entry under `key` of a pack of the body whose
-/// types are `types`.
-fn entry_type((pack, name): &(Location, String), key: ConstantValue) -> Type {
+/// GEN-17: the type of the entry of a pack of the body, whose types are `types`,
+/// that a fixed parameter takes by `key`: its name, or its place among them. The
+/// keys of a pack that a function type reads may be names (GEN-17a).
+fn entry_type(program: &Program, (pack, name): &(Location, String), key: ConstantValue) -> Type {
+    if let ConstantValue::Int(index) = key {
+        let named = keyed_by_name(program, *pack);
+        return indexed_member((*pack, name.clone()), index, named, None);
+    }
     Type::PackMember {
         pack: *pack,
         name: name.clone(),

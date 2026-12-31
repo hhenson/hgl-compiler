@@ -3,9 +3,9 @@
 //! pack members. Each admitted assignment is tried once per equality class.
 
 use super::{
-    Categories, MemberChoices, RequirementSource, StatedMemberTypes, StatedPackKey,
-    StatedPackMember, category_holds, conjoined_relations, conjoined_terms, implied_terms,
-    pack_view, solving::resolved_argument, strip_null_where_resolved, type_tests,
+    Categories, MemberChoices, PackPredicate, RequirementSource, StatedMemberTypes, StatedPackKey,
+    StatedPackMember, category_holds, conjoined_terms, implied_terms, pack_view,
+    solving::resolved_argument, strip_null_where_resolved, type_tests,
 };
 use crate::body::terms::{CollectionMode, Predicate};
 use crate::constant::{ConstantSubstitution, QueryType};
@@ -305,6 +305,7 @@ impl Typer<'_> {
                 pack,
                 key: StatedPackKey::One(key),
                 types: StatedMemberTypes::Alternatives(types),
+                ..
             }) = self.stated_member_membership(&relation)
                 && types.iter().all(|ty| !mentions(ty, &own))
             {
@@ -474,31 +475,62 @@ impl Typer<'_> {
                 continue;
             };
             let bound = Location::new(self.env.file, bound.span);
-            let mut relations = Vec::new();
-            conjoined_relations(&body, &mut relations);
-            for relation in relations {
+            let mut parts = Vec::new();
+            let either = |part: &SourceUse| part.predicate() == Some(Predicate::Or);
+            let take = |part: &SourceUse| part.relation() || !of_types && either(part);
+            conjoined_terms(&body, &take, &mut parts);
+            for part in parts {
                 // GEN-10: the name bound over `types(Ts)` is each member's type.
                 if of_types {
-                    let types = self.stated_element_bound(&relation, bound);
+                    let types = self.stated_element_bound(&part, bound);
                     members.extend(types.map(|types| StatedPackMember {
                         pack: pack.at,
                         key: StatedPackKey::Every(bound),
                         types,
+                        unless: Vec::new(),
                     }));
                     continue;
                 }
-                let Some(mut member) = self.stated_member_bound(&relation) else {
+                let mut sides = Vec::new();
+                alternatives(&part, &mut sides);
+                let stated = sides.iter().enumerate().find_map(|(index, side)| {
+                    let member = self.stated_member_bound(side)?;
+                    let of_key = matches!(&member.key, StatedPackKey::One(key)
+                        if matches!(key.value, ConstantValue::Parameter { at, .. } if at == bound));
+                    (member.pack == pack.at && of_key).then_some((index, member))
+                });
+                let Some((index, mut member)) = stated else {
                     continue;
                 };
-                if member.pack == pack.at
-                    && matches!(member.key, StatedPackKey::One(ref key) if matches!(key.value, ConstantValue::Parameter { at, .. } if at == bound))
-                {
-                    member.key = StatedPackKey::Every(bound);
-                    members.push(member);
-                }
+                sides.remove(index);
+                let unless = (sides.into_iter())
+                    .map(|body| {
+                        Some(PackPredicate {
+                            body,
+                            ..self.pack_predicate(&term)?
+                        })
+                    })
+                    .collect::<Option<_>>();
+                let Some(unless) = unless else { continue };
+                member.key = StatedPackKey::Every(bound);
+                member.unless = unless;
+                members.push(member);
             }
         }
         members
+    }
+
+    /// GEN-10, GEN-15: whether `member`, what an `each` states of the keys that
+    /// it asks nothing else of, is stated of `key`.
+    pub(super) fn bounds_key(
+        &self,
+        member: &StatedPackMember,
+        given: &[(Location, &Argument)],
+        key: &Constant,
+        by_position: bool,
+    ) -> bool {
+        (member.unless.iter())
+            .all(|other| !other.admits(self, given, key, by_position, &Type::Unknown))
     }
 
     /// GEN-3, GEN-7c, GEN-10: if both alternatives bound every member
@@ -518,6 +550,7 @@ impl Typer<'_> {
                     pack,
                     key: StatedPackKey::Every(key),
                     types: StatedMemberTypes::Alternatives(types),
+                    unless: Vec::new(),
                 })
             })
             .collect()
@@ -541,6 +574,9 @@ impl Typer<'_> {
             let StatedPackKey::Every(key) = member.key else {
                 continue;
             };
+            if !member.unless.is_empty() {
+                continue;
+            }
             let types: Vec<_> = member
                 .types
                 .values()
@@ -591,6 +627,7 @@ impl Typer<'_> {
             pack: *pack,
             key: StatedPackKey::One(key.clone()),
             types: StatedMemberTypes::Equal(given.clone()),
+            unless: Vec::new(),
         })
     }
 
@@ -668,7 +705,9 @@ impl Typer<'_> {
             let StatedPackKey::Every(bound) = member.key else {
                 continue;
             };
-            for (_, key) in present.iter().filter(|(pack, _)| *pack == member.pack) {
+            for (_, key) in present.iter().filter(|(pack, key)| {
+                *pack == member.pack && self.bounds_key(member, &[], key, false)
+            }) {
                 let slot = FiniteSlot::Member(member.pack, key.clone());
                 if let StatedMemberTypes::Equal(Type::Parameter { at, .. }) = &member.types {
                     domains.join(slot, FiniteSlot::Parameter(*at));
@@ -686,6 +725,18 @@ impl Typer<'_> {
                 }
             }
         }
+    }
+}
+
+/// The sides of the `||` that `node` is, or `node` itself.
+fn alternatives(node: &SourceUse, sides: &mut Vec<SourceUse>) {
+    let node = node.condition_term();
+    match node.predicate_pair() {
+        Some((left, right)) if node.predicate() == Some(Predicate::Or) => {
+            alternatives(&left, sides);
+            alternatives(&right, sides);
+        }
+        _ => sides.push(node),
     }
 }
 
@@ -1265,6 +1316,7 @@ impl FiniteDomains {
                         pack: *pack,
                         key: StatedPackKey::One(key.clone()),
                         types: StatedMemberTypes::Alternatives(types.clone()),
+                        unless: Vec::new(),
                     });
                 }
             }

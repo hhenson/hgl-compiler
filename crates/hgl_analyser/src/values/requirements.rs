@@ -1785,7 +1785,9 @@ impl<'a> Typer<'a> {
                                 stated.value.substituted(&constant_at).same(&key.value)
                                     == Some(true)
                             }
-                            StatedPackKey::Every(_) => true,
+                            StatedPackKey::Every(_) => {
+                                self.bounds_key(member, given, &key, by_position)
+                            }
                         }
                 })
                 .map(|member| {
@@ -1957,6 +1959,7 @@ impl<'a> Typer<'a> {
             pack: *pack,
             key: StatedPackKey::One(key.clone()),
             types: StatedMemberTypes::Alternatives(types),
+            unless: Vec::new(),
         })
     }
 
@@ -3409,6 +3412,9 @@ struct StatedPackMember {
     pack: Location,
     key: StatedPackKey,
     types: StatedMemberTypes,
+    /// What the `each` asks of a key instead, `k == 0` of
+    /// `k == 0 || Us[k] == str`. The bound is of the keys that fail them all.
+    unless: Vec<PackPredicate>,
 }
 
 enum StatedMemberTypes {
