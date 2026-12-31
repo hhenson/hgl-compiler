@@ -291,6 +291,40 @@ pub(super) fn floats(alone: &Type, place: &Type) -> bool {
     }
 }
 
+/// GEN-2b, EXPR-5: whether each `i64` of `alone` that is an `f64` in `place` is
+/// one in `declared` too, the type the call makes of the public parameter. A
+/// part of `declared` that is not known yet, or that an instance settles
+/// (GEN-7), rules nothing out.
+pub(super) fn floats_as_declared(alone: &Type, place: &Type, declared: &Type) -> bool {
+    let declared = not_null(Some(declared)).unwrap_or(declared);
+    if matches!(
+        declared,
+        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. }
+    ) {
+        return true;
+    }
+    match (alone, place) {
+        (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::F64)) => {
+            *declared == Type::Scalar(Scalar::F64)
+        }
+        (Type::Nullable(alone), place) => floats_as_declared(alone, place, declared),
+        (alone, Type::Nullable(place)) => floats_as_declared(alone, place, declared),
+        _ => {
+            let Some(parts) = parts_alike(alone, place) else {
+                return true;
+            };
+            match parts_alike(place, declared) {
+                Some(public) if public.len() == parts.len() => {
+                    (parts.into_iter().zip(public)).all(|((alone, place), (_, declared))| {
+                        floats_as_declared(alone, place, declared)
+                    })
+                }
+                _ => !floats(alone, place),
+            }
+        }
+    }
+}
+
 /// What the calls and callbacks of a node write of their types, which no place
 /// changes. Each is told by where it stands.
 pub(super) struct WrittenTypes<'n> {

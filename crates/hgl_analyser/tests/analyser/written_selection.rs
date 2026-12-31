@@ -2,7 +2,10 @@
 //! definition it takes before a default or a first reading does (GEN-5,
 //! GEN-6g, GEN-7e, GEN-8c, FN-4).
 
-use crate::common::{Checked, body, call_generics_in_instances, check, locals, module, selected};
+use crate::common::{
+    Checked, body, call_generics_in_instances, check, locals, module, selected,
+    selected_in_instances,
+};
 use hgl_analyser::call_inputs::{LeftOut, left_out};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, Node, Stmt, Value, walk_statement_nodes};
 use hgl_analyser::{Argument, ConstantValue, DeclarationKind, Detail, Role};
@@ -1935,7 +1938,13 @@ const fn one() -> i64 => typed<1>(2.5)
 const fn by_name() -> i64 => typed(2.5, v: 1)
 const fn more() -> i64 => typed<1>(2.5, 3.5)
 const fn beside() -> i64 => after<1>(\"a\", 2.5)
-const fn beside_by_name() -> i64 => after(\"a\", 2.5, v: 1)",
+const fn beside_by_name() -> i64 => after(\"a\", 2.5, v: 1)
+const fn relay(xs: ...f64) -> i64 => typed<1>(...xs)
+const fn relay_by_name(xs: ...f64) -> i64 => typed(...xs, v: 1)
+const fn relay_after(xs: ...f64) -> i64 => after<1>(\"a\", ...xs)
+const fn relayed() -> i64 => relay(2.5) + relay_by_name(2.5, 3.5) + relay_after(2.5)
+fn graph_relay(xs: ...f64) -> i64 => typed<1>(...xs)
+fn graph_relayed(x: f64) -> i64 => graph_relay(x)",
     );
     for (function, candidate) in [
         ("one", "typed(f64)"),
@@ -1945,6 +1954,16 @@ const fn beside_by_name() -> i64 => after(\"a\", 2.5, v: 1)",
         ("beside_by_name", "after(str, f64)"),
     ] {
         assert_eq!(selected(&checked, function), [candidate], "{function}");
+    }
+    // FN-19: the entries that a spread gives are known in each instance.
+    for (function, candidate) in [
+        ("relay", "value typed<1.0>(f64)"),
+        ("relay_by_name", "value typed<1.0>(f64)"),
+        ("relay_after", "value after<1.0>(str, f64)"),
+        ("graph_relay", "value typed<1.0>(f64)"),
+    ] {
+        let found = selected_in_instances(&checked, function);
+        assert_eq!(found, [candidate], "{function}");
     }
 }
 
@@ -2009,12 +2028,42 @@ fn a_generic_value_widens_only_with_the_input_that_types_it() {
             &["typed<1, i64>(2)"][..],
             &missing[..],
         ),
+        (
+            "const v: T, T>(x: T)",
+            "const v: f64>(x: str)",
+            &["typed<1>(\"a\")", "typed(\"a\", v: 1)"][..],
+            &missing[..],
+        ),
+        (
+            "const v: list<T>, T>(x: T)",
+            "const v: list<f64>>(x: str)",
+            &["typed<[1, 2]>(\"a\")", "typed(\"a\", v: [1, 2])"][..],
+            &missing[..],
+        ),
+        (
+            "const v: tuple<A, B>, A, B>(a: A, b: B)",
+            "const v: tuple<i64, f64>>(a: i64, b: str)",
+            &["typed<(1, 2)>(3, \"a\")", "typed(3, \"a\", v: (1, 2))"][..],
+            &missing[..],
+        ),
+        (
+            "const v: tuple<A, B>, A, B>(a: A, b: B)",
+            "const v: tuple<i64, f64>>(a: i64, b: f64)",
+            &["typed<(1, 2)>(n, 4)", "typed(n, 4, v: (1, 2))"][..],
+            &none[..],
+        ),
+        (
+            "const v: T, T>(x: T)",
+            "const v: f64>(x: f64?)",
+            &["typed<1>(2)", "typed(2, v: 1)", "typed<1>(real)"][..],
+            &none[..],
+        ),
     ] {
         for call in calls {
             let checked = module(&format!(
                 "operator typed<{declared} -> i64
 impl const fn typed<{candidate} -> i64 => 1
-const fn call(n: i64) -> i64 => {call}"
+const fn call(n: i64, real: f64?) -> i64 => {call}"
             ));
             let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
             assert_eq!(codes, expected, "{candidate} {call}: {}", checked.report);

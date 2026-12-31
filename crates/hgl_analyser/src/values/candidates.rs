@@ -2632,7 +2632,8 @@ impl<'a> Typer<'a> {
     /// the arguments as the candidate takes them. With
     /// `operator typed<const v: T, T>(x: T)`, `typed<1>(2)` is no call of a
     /// candidate with `v: f64` and `x: i64`, and one with an `f64` for both
-    /// takes both literals so.
+    /// takes both literals so. Nor is `typed<1>("a")` one of a candidate with
+    /// `v: f64` and `x: str`: a `str` is no `f64` either.
     fn dependent_values_agree(
         &self,
         public: &Signature,
@@ -2654,7 +2655,7 @@ impl<'a> Typer<'a> {
                 return None;
             }
             let ty = place_type(place)?;
-            adapting::floats(argument.ty(), &ty).then_some((declared, ty))
+            adapting::floats(argument.ty(), &ty).then_some((declared, argument.ty(), ty))
         });
         let Some(first) = widened.next() else {
             return true;
@@ -2673,10 +2674,12 @@ impl<'a> Typer<'a> {
         from_place(&inputs, wanted.place, &supplied, &mut found);
         self.infer_operator_inputs(&inputs, &mut found, &supplied);
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
-        std::iter::once(first).chain(widened).all(|(declared, ty)| {
-            let public = super::inference::generic_value_place(declared, &own, &found);
-            !adapting::floats(&public, &ty)
-        })
+        std::iter::once(first)
+            .chain(widened)
+            .all(|(declared, alone, ty)| {
+                let public = super::inference::generic_value_place(declared, &own, &found);
+                adapting::floats_as_declared(alone, &ty, &public)
+            })
     }
 
     /// True when the candidate `signature`, of an operator whose public
