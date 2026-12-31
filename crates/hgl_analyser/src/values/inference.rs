@@ -4623,7 +4623,7 @@ fn partial_bindings_replace_an_open_count_with_an_unknown_constant() {
     };
     assert_eq!(*element, Type::Scalar(Scalar::F64));
     // Unknown constants have no equality proof, even against themselves.
-    assert!(super::unification::is_unsaid(&size), "{size:?}");
+    assert!(crate::substitution::is_unsaid(&size), "{size:?}");
 }
 
 /// The constant that stands for a generic value nothing has said

@@ -623,3 +623,35 @@ test example { assert first((10,), 20) == "i64" }
     )
     .assert_operator_admission(true);
 }
+
+/// CTRL-16, FN-19: a guard written as an `if` reads the arm its key selects,
+/// and the instance expands the spread, whatever the other arm reads.
+#[test]
+fn a_guard_that_is_an_if_expands_its_spread() {
+    for guard in [
+        r#"if k == "a" { c > 0 } else { true }"#,
+        r#"if k == "a" { c > 0 } else { 1 > 0 }"#,
+        r#"if k == "b" { true }"#,
+        r#"if !(if k == "a" { true } else { true }) { c > 0 } else { true }"#,
+    ] {
+        let checked = module(&format!(
+            "const fn one(b: i64 = 7) -> i64 => b\n\
+             const fn g<...Ts>(c: i64, xs: ...{{Ts}}) -> i64 =>\n\
+                 one(...{{for k in arg_keys(Ts): if ({guard}) {{ 1 }}}})\n\
+             const fn use_g(c: i64) -> i64 => g(c, b: 1)\n"
+        ));
+        assert!(checked.findings.is_empty(), "{guard}\n{}", checked.report);
+        let instance = instance_with_keys(&checked, "g", &[("b", Type::Scalar(Scalar::I64))]);
+        let mut given = Vec::new();
+        walk_statements(&instance.statements, &mut |value| {
+            if let ExprKind::Call {
+                callee, arguments, ..
+            } = &value.kind
+                && callee.declaration() == Some(declared(&checked, "one"))
+            {
+                given.push(arguments.len());
+            }
+        });
+        assert_eq!(given, [1], "{guard}");
+    }
+}

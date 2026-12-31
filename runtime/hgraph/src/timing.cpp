@@ -651,7 +651,8 @@ bool held_before(const hgraph::TSDataView& shown, hgraph::DateTime now) {
     }
     const auto* schema = shown.schema();
     if (schema->is_unbounded_tsl() || has_sized_entries(*schema)) {
-        // The writer noted it before its first write of the cycle.
+        // The writer noted it before its first write of the cycle. A dictionary
+        // can have entries, and so be valid to hgraph, and hold no value (END-7).
         if (const auto held = detail::ListGrowth::was_valid(shown, now)) {
             return *held;
         }
