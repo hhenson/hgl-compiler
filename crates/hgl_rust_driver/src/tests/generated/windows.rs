@@ -39,11 +39,17 @@ test runs { eval both([1, 2]) }
 test plain { eval nothing([1]) }
 ";
     let directory = scratch();
-    let made = record(directory.path(), &[("m.hgl", source)]);
+    // Compile both modules in one workspace so the engine is built only once.
+    let made = record(
+        directory.path(),
+        &[("m.hgl", source), ("windows.hgl", ARRIVALS)],
+    );
+    let (plain, arrivals) = made.split_once("test windows::arrivals\n").unwrap();
+    assert!(arrivals.ends_with("passed\n"), "{arrivals}");
     // At 6us the first value leaves the duration window. The exit at 7us
     // empties it, and `last` publishes nothing.
     assert_eq!(
-        made,
+        plain,
         "target hgl-rust\n\
          test m::runs\neval 15\ncell 0 6\ncell 1 7\ncell 6 7\nended\npassed\n\
          test m::plain\neval 16\ncell 0 1\nended\npassed\n"
@@ -61,7 +67,12 @@ fn changes_match_the_baseline() {
     let start = baseline.find("test bench.windows::displace").unwrap();
     let end = baseline.find("test bench.windows::member_counts").unwrap();
     let directory = scratch();
-    let (_, made) = ran(directory.path(), &[("windows.hgl", source)]);
+    let (status, made) = ran(directory.path(), &[("windows.hgl", source)]);
+    // The three unsupported graphs must also affect the command exit code.
+    assert_eq!(
+        format!("{status:?}"),
+        format!("{:?}", ExitCode::from(EXIT_FAILED))
+    );
     let mut expected = format!("target hgl-rust\n{}", &baseline[start..end]);
     for case in ["member_counts", "member_times", "join_on_exit"] {
         expected.push_str(&format!("test bench.windows::{case}\nnot run\n"));
@@ -72,10 +83,7 @@ fn changes_match_the_baseline() {
 
 /// TST-16, FN-11, FN-12, TIME-7, TYPE-11. The trace omits exits, the
 /// lifted reader waits for the minimum, and a rewrite replaces one arrival.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn arrivals_and_held_values() {
-    let source = "module m
+const ARRIVALS: &str = "module windows
 fn pair(x: i64) -> rolling_window<i64, 2> { when { return x } }
 fn recent(x: i64) -> rolling_window<i64, 2us, 0us> { when { return x } }
 fn size(x: i64) -> i64 => len(pair(x))
@@ -115,8 +123,3 @@ test arrivals {
     assert eval own_time([2, 5, _, 6]) == [4, 9, _, 15]
 }
 ";
-    let directory = scratch();
-    let made = record(directory.path(), &[("m.hgl", source)]);
-    assert!(made.ends_with("passed\n"), "{made}");
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
-}
