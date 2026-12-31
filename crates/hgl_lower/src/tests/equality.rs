@@ -53,3 +53,22 @@ const fn same(
         ]
     );
 }
+
+/// OPS-14, COLL-11. A dictionary compares each value by its own equality,
+/// including membership for a set held in a field.
+#[test]
+fn dictionary_values_keep_their_field_equalities() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+struct Group { members: set<i64> }
+struct Book { entries: dict<str, Group> }
+const fn same(a: Book, b: Book) -> bool => a == b
+",
+    )]);
+    let instances = typed(&program, LIMITS);
+    let compared = &signature(&program, "m", "same").parameters[0];
+    let plan = structural(&program, &instances, &compared.ty, (None, compared.at)).unwrap();
+    let group = Equality::Parts(vec![Equality::Set]);
+    assert_eq!(plan, Equality::Parts(vec![Equality::Dict(Box::new(group))]));
+}

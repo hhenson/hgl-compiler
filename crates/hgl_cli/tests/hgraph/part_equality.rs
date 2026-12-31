@@ -945,8 +945,8 @@ fn a_taken_back_trial_leaves_no_reported_part_behind() {
 /// the parts they reported: the `Grade` of `tuple<T, Grade>` is reported
 /// at the declaration, direct or through `same`, and not again by the
 /// instance `inner<bool>`; a part the instance makes newly invalid, the
-/// `Grade` of `tuple<T, i64>` where `T` is `Grade`, is reported once
-/// (#1783, Astra 10199).
+/// `Grade` of `tuple<T, CmpResult>` where `T` is `Grade`, is reported once
+/// (#1783, Astra 10199). The enum forces structural equality (GEN-7b, OPS-14).
 #[test]
 fn a_sole_failed_trial_keeps_the_parts_it_reported() {
     let root = scratch("part-equality-sole-trial");

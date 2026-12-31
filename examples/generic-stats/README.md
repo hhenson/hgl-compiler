@@ -327,8 +327,13 @@ const fn minor_units<T>(amount: T) -> i64
 ```
 
 ```hgl
+# GEN-8c, GEN-13. A computed currency gives the same type as its literal.
+const fn base_currency() -> str => "GBP"
+const fn in_base_units(amount: Amount<base_currency()>) -> i64 => amount.minor
+
 test amounts_carry_their_currency {
     let pounds = add_amounts(Amount<"GBP">(minor: 150), Amount<"GBP">(minor: 250))
+    assert in_base_units(pounds) == 400
     assert pounds.minor == 400
     assert minor_units(pounds) == 400
     assert minor_units(Money(currency: "GBP", minor: 150)) == 150
@@ -676,6 +681,25 @@ fn with_sizes(bid: f64, sizes: atomic<list<i64>?>) -> bool =>
 test a_feed_can_report_unknown_sizes {
     assert eval price_only([1.0]) == [false]
     assert eval with_sizes(bid: [1.0, 2.0, 3.0], sizes: [_, null, [10]]) == [false, true, true]
+}
+```
+
+Without the outer `?`, the feed must supply the levels field. The first
+bid arrives before any levels. The second arrives with a valid report of
+unknown levels and the third with a list ([TYPE-5][types], [TYPE-9][types],
+[TYPE-14][types]).
+
+```hgl
+struct MarketDepth<T> {
+    bid: T
+    levels: atomic<list<i64>?>
+}
+fn levels_seen(d: MarketDepth<f64>) -> bool { when modified(d) { return valid(d.levels) } }
+fn live_levels(bid: f64, levels: atomic<list<i64>?>) -> bool =>
+    levels_seen(MarketDepth<f64>(bid: bid, levels: levels))
+
+test a_null_report_is_valid {
+    assert eval live_levels(bid: [1.0, 2.0, 3.0], levels: [_, null, [1]]) == [false, true, true]
 }
 ```
 
