@@ -31,6 +31,7 @@ pub(super) use hgl_lower::endpoints::{constant_path, key_before_parent};
 
 use super::Emitter;
 use super::forms::Family;
+use super::keyed;
 use super::names::temporary;
 use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
@@ -298,11 +299,24 @@ impl Family for Endpoints {
                 scope.acted = true;
                 Some(view)
             }
-            // TIME-1: an entry or an element of `out`, `out["a"]` or
-            // `out[0]`, is a child endpoint, read under its own admission:
-            // not written yet, though `out` itself is read whole below.
+            // TIME-1, TIME-7: an entry of a dictionary `out`, at any depth, is
+            // a child endpoint, checked where it is read. As `out` itself, it
+            // holds what the hook has written so far. What an atomic entry
+            // holds is a part of the value read.
             ExprKind::Index { .. } if collection_out_child(emitter, locals, value) => {
-                Some(emitter.missing(value.at, "a read of `out`"))
+                match declared(emitter, scope, value) {
+                    Some(Declared::Payload) => None,
+                    Some(Declared::Endpoint(_)) if keyed::out_entry(emitter, value) => {
+                        let view = emitter.read_endpoint_view(scope, value)?;
+                        let at = emitter.source_location(value.at);
+                        scope.read = true;
+                        scope.acted = true;
+                        Some(format!("::{lib}::checked_whole({view}, {at})"))
+                    }
+                    // Left: an element of a list, and an entry whose own parts
+                    // are endpoints (#2026).
+                    _ => Some(emitter.missing(value.at, "a read of `out`")),
+                }
             }
             ExprKind::ChildEndpoint { operation, child } => {
                 let view = emitter.read_endpoint_view(scope, child)?;

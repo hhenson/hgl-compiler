@@ -319,14 +319,10 @@ struct whole<hgraph::TSS<K>> {
 
     template <class E>
     static std::optional<set<K>> read(const E& endpoint) {
-        if constexpr (requires { endpoint.staged_whole(); }) {
-            return endpoint.staged_whole();
-        } else {
-            if (!fn_valid(endpoint)) {
-                return std::nullopt;
-            }
-            return keyed_form<hgraph::TSS<K>>::read(detail::viewed(endpoint));
+        if (!fn_valid(endpoint)) {
+            return std::nullopt;
         }
+        return keyed_form<hgraph::TSS<K>>::read(detail::viewed(endpoint));
     }
 };
 
@@ -348,14 +344,10 @@ struct whole<hgraph::TSD<K, V>> {
 
     template <class E>
     static std::optional<schema_value_t<hgraph::TSD<K, V>>> read(const E& endpoint) {
-        if constexpr (requires { endpoint.staged_whole(); }) {
-            return endpoint.staged_whole();
-        } else {
-            if (!fn_valid(endpoint)) {
-                return std::nullopt;
-            }
-            return keyed_form<hgraph::TSD<K, V>>::held(endpoint);
+        if (!fn_valid(endpoint)) {
+            return std::nullopt;
         }
+        return keyed_form<hgraph::TSD<K, V>>::held(endpoint);
     }
 };
 
@@ -1236,9 +1228,10 @@ struct entry_form<hgraph::TSD<K, V>> {
 /// The one write of a keyed result that its evaluation can write more than
 /// once (TIME-7, END-5): hold the changes until the handlers end, then publish
 /// the net one. What the evaluation holds follows the keys written, not the
-/// number of writes. Within the evaluation `valid`, `all_valid` and a read of
-/// the whole see what the writes so far have made. Its delta exists only once
-/// the evaluation has ended (TIME-9).
+/// number of writes. An `invalidate(out)` is held too. Within the evaluation
+/// `valid`, `all_valid` and a read of the whole or of an entry (`keyed_child`)
+/// see what the actions so far have made. Its delta exists only once the
+/// evaluation has ended (TIME-9).
 template <class O>
 class KeyedEvaluation {
   public:
@@ -1248,8 +1241,8 @@ class KeyedEvaluation {
 
     explicit KeyedEvaluation(const O& output) : output_(output) {}
 
-    /// Whether an earlier action in this evaluation established validity.
-    bool valid() const { return wrote_ || fn_valid(output_); }
+    /// Whether `out` is valid after the actions so far.
+    bool valid() const { return wrote_ || (!cleared_ && fn_valid(output_)); }
 
     /// TIME-9: one-level validity of a staged dictionary evaluation.
     bool staged_all_valid() const
@@ -1257,7 +1250,7 @@ class KeyedEvaluation {
             writes.all_valid(output, true);
         }
     {
-        return whole_.has_value() || staged_.all_valid(output_, wrote_);
+        return !cleared_ && (whole_.has_value() || staged_.all_valid(output_, wrote_));
     }
 
     /// TIME-1, TIME-7: `out` read whole, the value as the evaluation began with
@@ -1279,6 +1272,16 @@ class KeyedEvaluation {
         return held;
     }
 
+    /// The output as the evaluation began, which the writes so far are over;
+    /// none once `invalidate(out)` has dropped it.
+    const O* held() const { return cleared_ ? nullptr : &output_; }
+
+    /// The writes so far, by key.
+    const keyed_detail::KeyedWrites<schema>& writes() const {
+        materialize_whole();
+        return staged_;
+    }
+
     /// `out[key]` as the place that an assignment writes (TIME-7, GEN-20).
     auto entry(typename Value::key_type key)
         requires detail::is_dict<Value>::value
@@ -1298,14 +1301,15 @@ class KeyedEvaluation {
         change(staged_, original());
     }
 
-    /// END-4: drop what is staged, and clear what the output holds. No write
-    /// follows in this evaluation (TIME-7).
+    /// END-4: drop what is staged and what the output held. hgraph is told once,
+    /// when the handlers have ended (END-5). No write follows in this evaluation
+    /// (TIME-7).
     void invalidate() {
         staged_ = {};
         whole_.reset();
         wrote_ = false;
+        cleared_ = true;
         invalidation_.mark();
-        fn_invalidate(output_);
     }
 
     /// TIME-7: a whole write supersedes every earlier write. Leave it whole
@@ -1358,7 +1362,9 @@ class KeyedEvaluation {
     }
 
     void commit() {
-        if (staged_tick()) {
+        if (cleared_) {
+            fn_invalidate(output_);
+        } else if (staged_tick()) {
             hglrt::publish(output_, staged_.delta());
         }
     }
@@ -1367,6 +1373,8 @@ class KeyedEvaluation {
     mutable keyed_detail::KeyedWrites<schema> staged_{};
     mutable std::optional<Value> whole_{};
     bool wrote_{};
+    /// `invalidate(out)` has run, and the output still holds what it held.
+    bool cleared_{};
     Invalidation invalidation_{};
 };
 
@@ -1383,19 +1391,24 @@ class KeyedEvaluation<O> {
 
     explicit KeyedEvaluation(const O& output) : output_(output) {}
 
-    /// TIME-9: read the result of the writes so far.
-    bool valid() const { return fn_valid(output_); }
+    /// TIME-9: read the result of the actions so far.
+    bool valid() const { return !cleared_ && fn_valid(output_); }
     /// TIME-9: read the current validity of the entries.
-    bool staged_all_valid() const { return fn_all_valid(output_); }
+    bool staged_all_valid() const { return !cleared_ && fn_all_valid(output_); }
     /// TIME-1: read `out` whole, which holds the writes so far.
-    std::optional<Value> staged_whole() const { return whole<schema>::read(output_); }
+    std::optional<Value> staged_whole() const {
+        return cleared_ ? std::nullopt : whole<schema>::read(output_);
+    }
+    /// The output, which holds the writes so far; none after `invalidate(out)`.
+    const O* held() const { return cleared_ ? nullptr : &output_; }
     /// `out[key]` as the place that an assignment writes (TIME-7, GEN-20).
     auto entry(const typename Value::key_type& key) { return out_entry(output_, key); }
 
-    /// END-4: invalidate the result and guard subsequent writes.
+    /// END-4: invalidate the result once the handlers have ended, and guard
+    /// subsequent writes.
     void invalidate() {
+        cleared_ = true;
         invalidation_.mark();
-        fn_invalidate(output_);
     }
 
     /// Publish a whole value or delta through the entry publishers.
@@ -1405,14 +1418,28 @@ class KeyedEvaluation<O> {
         hglrt::publish(output_, value, where);
     }
 
-    /// Each write is already published when the handler returns.
+    /// Each write is already published when the handler returns. An
+    /// invalidation is made then, before a failure is passed on (ERR-8).
     template <class F>
     void run(F&& handlers) {
-        handlers(*this);
+        try {
+            handlers(*this);
+        } catch (...) {
+            commit();
+            throw;
+        }
+        commit();
     }
 
   private:
+    void commit() {
+        if (cleared_) {
+            fn_invalidate(output_);
+        }
+    }
+
     const O& output_;
+    bool cleared_{};
     Invalidation invalidation_{};
 };
 
@@ -1662,14 +1689,31 @@ using key_of_t = typename std::remove_cvref_t<E>::key_type;
 template <class E>
 using entry_schema_t = typename std::remove_cvref_t<E>::value_schema;
 
+/// Whether `E` is hgraph's view of an output.
+template <class E>
+concept output_view = requires(const E& view) {
+    { view.base() } -> std::convertible_to<const hgraph::TSOutputView&>;
+};
+
+/// hgraph's view of the entry of `key`, which `book` holds. An output's is the
+/// one that a write takes, `at`, which adds nothing for a key that is there.
+template <class E>
+auto held_entry(const E& book, const key_of_t<E>& key) {
+    if constexpr (output_view<E>) {
+        return book.at(key);
+    } else {
+        return book.at_slot(book.find_slot(key));
+    }
+}
+
 /// The entry of `key` of `book`, where it holds the key: hgraph's view of
 /// the child, read and never made (an output's `at` would add the key).
 template <class E>
-auto entry_view(const E& book, const key_of_t<E>& key) -> std::optional<decltype(book.at_slot(0))> {
+auto entry_view(const E& book, const key_of_t<E>& key) -> std::optional<decltype(held_entry(book, key))> {
     if (!book.contains(key)) {
         return std::nullopt;
     }
-    return book.at_slot(book.find_slot(key));
+    return held_entry(book, key);
 }
 } // namespace keyed_detail
 
@@ -1677,7 +1721,7 @@ auto entry_view(const E& book, const key_of_t<E>& key) -> std::optional<decltype
 /// (TIME-1). A read of a bound entry looks it up when used.
 template <class E, class K>
 auto keyed_child(const E& book, const K& key) {
-    using V = decltype(detail::viewed(book).at_slot(0));
+    using V = decltype(keyed_detail::held_entry(detail::viewed(book), key));
     if (detail::present(book)) {
         auto entry = keyed_detail::entry_view(detail::viewed(book), key);
         if (entry.has_value()) {
@@ -1685,6 +1729,98 @@ auto keyed_child(const E& book, const K& key) {
         }
     }
     return Child<V>{};
+}
+
+namespace keyed_detail {
+
+/// `out[key]`, or an entry of one, read in an evaluation that holds its writes
+/// (TIME-1, TIME-7): `writes`, what the evaluation has written of the entry, or
+/// none, over `held`, the entry as the evaluation began. A key that the
+/// dictionary has not, or has no more, is an endpoint that is not valid. It
+/// reads the evaluation's own state, so it is used before the next write.
+template <class S, class H>
+class KeyedEntry {
+  public:
+    using schema = S;
+    using Value = typename keyed_form<S>::type;
+
+    KeyedEntry() = default;
+    KeyedEntry(const KeyedWrites<S>* writes, H held) : writes_(writes), held_(std::move(held)) {}
+
+    /// A write of an entry makes it valid.
+    [[nodiscard]] bool valid() const { return writes_ != nullptr || fn_valid(held_); }
+
+    /// Read whole, an entry that is not valid is no null (TIME-1).
+    [[nodiscard]] bool is_entry() const noexcept { return true; }
+
+    /// The entry's value now, or nothing where it is not valid.
+    std::optional<Value> staged_whole() const {
+        if (writes_ == nullptr) {
+            return whole<S>::read(held_);
+        }
+        if constexpr (is_staged_keyed_collection<S>::value) {
+            std::optional<Value> now{std::in_place};
+            if (fn_valid(held_)) {
+                now = whole<S>::read(held_);
+            }
+            if (now) {
+                writes_->apply(*now);
+            }
+            return now;
+        } else {
+            return std::optional<Value>{std::in_place, writes_->value()};
+        }
+    }
+
+    /// What the evaluation has written of the entry, or none.
+    const KeyedWrites<S>* writes() const noexcept { return writes_; }
+
+    /// The entry as the evaluation began.
+    const H& held() const noexcept { return held_; }
+
+  private:
+    const KeyedWrites<S>* writes_{};
+    H held_{};
+};
+
+/// The entry of `key` of a dictionary: `writes`, those of the dictionary or
+/// none, over `held`, the entry of `key` as the evaluation began.
+template <class K, class V, class H>
+KeyedEntry<V, H> staged_entry(const KeyedWrites<hgraph::TSD<K, V>>* writes, H held, const K& key) {
+    if (writes != nullptr) {
+        if (const auto found = writes->entries.find(key); found != writes->entries.end()) {
+            if (!found->second.member.current) {
+                return {};
+            }
+            return {&found->second.child, std::move(held)};
+        }
+    }
+    return {nullptr, std::move(held)};
+}
+
+} // namespace keyed_detail
+
+/// `out[key]` read in an evaluation (TIME-1, TIME-7): what its writes so far
+/// have made of the entry.
+template <class O, class K>
+auto keyed_child(const KeyedEvaluation<O>& out, const K& key) {
+    using Schema = schema_of<O>;
+    using Held = decltype(keyed_child(std::declval<const O&>(), key));
+    const O* output = out.held();
+    Held held = output != nullptr ? keyed_child(*output, key) : Held{};
+    if constexpr (keyed_detail::needs_ordered_writes<Schema>::value) {
+        return held;
+    } else {
+        const typename keyed_form<Schema>::type::key_type& wanted = key;
+        return keyed_detail::staged_entry(&out.writes(), std::move(held), wanted);
+    }
+}
+
+/// The same of an entry below another, `out[outer][key]`.
+template <class S, class H, class K>
+auto keyed_child(const keyed_detail::KeyedEntry<S, H>& parent, const K& key) {
+    const typename keyed_form<S>::type::key_type& wanted = key;
+    return keyed_detail::staged_entry(parent.writes(), keyed_child(parent.held(), key), wanted);
 }
 
 /// TIME-1, ERR-14: require a valid child for a structure read. TIME-9a.3

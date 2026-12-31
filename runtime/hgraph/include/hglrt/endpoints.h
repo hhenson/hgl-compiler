@@ -449,7 +449,7 @@ bool present(const E& endpoint) {
 /// Whether the endpoint `endpoint` is a dictionary's own entry (TIME-1).
 template <class E>
 bool entry(const E& endpoint) {
-    if constexpr (is_child<E>::value) {
+    if constexpr (requires { endpoint.is_entry(); }) {
         return endpoint.is_entry();
     } else {
         static_cast<void>(endpoint);
@@ -485,7 +485,15 @@ template <read_as As = read_as::value, class E>
 auto checked_whole(const E& endpoint, std::source_location where = std::source_location::current()) {
     using S = schema_of<E>;
     using T = schema_value_t<S>;
-    auto read = whole<S>::read(endpoint);
+    auto read = [&endpoint] {
+        // TIME-7: an evaluation that holds its writes, or an entry in one,
+        // gives what they have made (keyed.h).
+        if constexpr (requires { endpoint.staged_whole(); }) {
+            return endpoint.staged_whole();
+        } else {
+            return whole<S>::read(endpoint);
+        }
+    }();
     if constexpr (As == read_as::admitted_value || As == read_as::admitted_result) {
         // TIME-9: a field or position the parent holds reads as null when
         // invalid. A missing position or an invalid dictionary entry fails.

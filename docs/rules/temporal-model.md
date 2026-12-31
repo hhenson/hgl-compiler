@@ -266,7 +266,7 @@ hgraph: partial
 - A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written. After `invalidate(out.b)` a write fails where it gives `b` a value, and any other is written.
 - A forwarded child delta passes the same check for the result and its invalidated parts. A child with no update writes nothing (TIME-9a.3, END-11, `given.iteration`, #4412).
 - A scalar `out` read in a `when` sees the latest write in the evaluation or the retained value. A read in `stop` sees the last published value.
-- A set, dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). A read of an entry or element of `out` (`out["a"]`, `out[0]`) is not written yet.
+- A set, dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). So is an entry of a dictionary `out`, `out["a"]` or `out["a"]["b"]`, where the nested leaves are one endpoint (#4702): a key that is missing, or removed in the evaluation, fails the same way. Left: a read of an element of a list, `out[0]`, and of an entry that is or holds a struct, a tuple, a list or a window (#2026).
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
 - Writes `out[i] = v` and `out[key] = v`, alone or on a longer path (GEN-20,
   EXPR-3). An index or a key is evaluated before the value. A new key is added.
@@ -291,11 +291,12 @@ hgraph: partial
   `out = value` and `out[key] = value` each count one, and so does `invalidate(out)`. Runtime condition
   conjuncts count in short-circuit order before the body. Actions already taken still count along paths that
   continue into later handlers after a conjunct fails. A `return` ends its path, so two handlers that each only
-  return count one. A read of `out` counts nothing.
+  return count one. A read of `out` counts nothing, by a native that borrows it too (TIME-9): no `endpoint<T>`
+  parameter is `var` (FN-15).
 - A node with fewer than two publishes at the write.
 - Left for #2026, and written directly: a dictionary with tuples, structs, lists or windows in its entries (A3,
-  A4), a `ref` result (A4), and a node that gives `out` to a native as a `var` endpoint, which writes it unseen
-  (FN-15). A dictionary of nullable structs or tuples publishes each write in order through its entries (A3).
+  A4), and a `ref` result (A4). A dictionary of nullable structs or tuples publishes each write in order
+  through its entries (A3).
 - A key removed and set again in one evaluation starts a new entry, held or written directly: a
   direct write clears what hgraph kept of the old one, at every depth, before the
   delta applies.
@@ -311,9 +312,9 @@ hgraph: partial
   value on entry, even after a temporary write (#2757, #2816, #2907).
 - The delta of a list, tuple, struct or dictionary leaves out a part that ticks only
   because a value left a window in it; the parent still ticks (#2442).
-- `invalidate(out)` drops the writes held and clears the output at once; no value follows it in the
-  evaluation, and a later cycle's write is a fresh publication. An atomic entry publishes the whole struct
-  (TYPE-16).
+- `invalidate(out)` drops the writes held. The handlers read `out` as not valid from there, and hgraph is told
+  once, when they have ended or failed (END-5, #4702). No value follows it in the evaluation, and a later
+  cycle's write is a fresh publication. An atomic entry publishes the whole struct (TYPE-16).
   Staged cancellation leaves an already valid result silent, including
   when the change cancels inside a nested keyed entry. Deltas visit only the keys they name.
   A whole assignment replaces earlier writes and commits its net change against the previously

@@ -252,6 +252,20 @@ fn staged_shape(ty: &Type) -> bool {
     }
 }
 
+/// Whether `value` is an entry, at any depth, of a dictionary `out` whose
+/// writes an evaluation can hold: `out["a"]`, `out["a"]["b"]` (TIME-1, TIME-7).
+pub(super) fn out_entry(emitter: &Emitter, value: &Expr) -> bool {
+    path(value).is_some_and(|path| {
+        path.steps
+            .iter()
+            .all(|step| matches!(step.base.ty, Type::Dict { .. }))
+    }) && emitter
+        .temporal
+        .as_ref()
+        .and_then(|context| context.result.as_ref())
+        .is_some_and(staged_shape)
+}
+
 impl Family for Keyed {
     fn schema(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
         schema(emitter, ty)

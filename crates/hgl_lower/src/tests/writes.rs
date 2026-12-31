@@ -135,8 +135,8 @@ fn a_read_in_stop_does_not_disqualify_staging() {
     ));
 }
 
-/// TIME-7, GEN-20: a read of `out` counts nothing, and an assignment to an
-/// entry of it is a write.
+/// TIME-7, TIME-9, GEN-20: a read of `out` counts nothing, by a native too, and
+/// an assignment to an entry of it is a write.
 #[test]
 fn reads_of_out_and_writes_of_its_entries_are_counted() {
     let cases = [
@@ -158,8 +158,16 @@ fn reads_of_out_and_writes_of_its_entries_are_counted() {
             "for key in [1, 2] { out[key] = step }",
             true,
         ),
+        // TIME-9, FN-15: a native only reads what it borrows.
+        (
+            "lent_to_read",
+            "out = {1: 1}\nif peek(out) > 1 { return {2: 2} }",
+            true,
+        ),
     ];
-    let mut source = "module m\n".to_string();
+    let mut source = "module m\n\
+        native const fn peek(input: endpoint<dict<i64, i64>>) -> i64\n"
+        .to_string();
     for (name, body, _) in cases {
         source.push_str(&format!(
             "fn {name}(step: i64) -> dict<i64, i64> {{\n    inject out\n    when {{ {body} }}\n}}\n"

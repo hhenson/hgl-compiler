@@ -161,6 +161,19 @@ test one_entry {
         [{"a": 1.0}, delta<dict<str, f64>>(updated: {"b": 2.0})]
 }
 
+/** The first two names: a third is written, counted and taken back. */
+fn first_two(name: str) -> set<str> {
+    inject out
+    when {
+        out = delta<set<str>>(added: {name,})
+        if valid(out) && len(out) > 2 { out = delta<set<str>>(removed: {name,}) }
+    }
+}
+
+test two_names {
+    assert eval first_two(name: ["b", "a", "c", "a"]) == [{"b",}, {"a", "b"}, _, _]
+}
+
 /** Each name's two prices: one field of one entry is written, and the other stays. */
 struct Sides {
     bid: f64

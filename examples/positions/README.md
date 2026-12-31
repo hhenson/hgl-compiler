@@ -30,6 +30,9 @@ and not the whole book each time.
   is in the result only while both have it ([FN-6][functions],
   [FN-17][functions], [MAP-5][core-mapping], [MAP-10][core-mapping]).
 - The set of a dictionary's keys with `keys` ([SET-1][core-mapping]).
+- A set that holds at most so many members: its node writes it, reads it
+  whole and takes the write back ([TIME-7][temporal],
+  [END-5][core-endpoints]).
 - A dictionary of whole events, `dict<str, atomic<Fill>>`, each entry
   given whole to its child of `map` ([TYPE-9][types], [TYPE-16][types],
   [MAP-2][core-mapping]). Each child can also get the same whole reference
@@ -227,6 +230,33 @@ test the_instruments_change_only_when_one_arrives {
         Fill(instrument: "MSFT", quantity: 50),
         Fill(instrument: "MSFT", quantity: -50),
     ]) == [{"AAPL",}, {"AAPL", "MSFT"}, _]
+}
+```
+
+A desk can watch only so many instruments at once. `watch_list` keeps the
+first `limit` of them, and reads its own result to know when it is full.
+`inject out` gives the node its result, and `len(out)` counts the
+instrument just added, since a read sees the writes before it
+([TIME-7][temporal]):
+
+```hgl
+fn watch_list(instrument: str, const limit: i64) -> set<str> {
+    inject out
+    when {
+        out = delta<set<str>>(added: {instrument,})
+        if len(out) > limit { out = delta<set<str>>(removed: {instrument,}) }
+    }
+}
+```
+
+A reader is given one change for each evaluation, the net of its writes
+([END-5][core-endpoints]). VOD is added and taken back, so the third cell
+is no tick, and neither is the fourth, as AAPL is on the list already:
+
+```hgl
+test a_full_watch_list_admits_no_other {
+    assert eval watch_list(instrument: ["AAPL", "MSFT", "VOD", "AAPL"], limit: 2) ==
+        [{"AAPL",}, {"AAPL", "MSFT"}, _, _]
 }
 ```
 
@@ -735,6 +765,7 @@ position it kept.
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [core-mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
+[core-endpoints]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-endpoints.md
 [core-numeric]: https://github.com/hhenson/hgl_core/blob/main/spec/numeric-operators.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md

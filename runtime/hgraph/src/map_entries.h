@@ -13,6 +13,15 @@ namespace hglrt::keyed_detail {
 /// can change with no tick of what is around it (SET-1).
 bool holds_dictionary(const hgraph::TSValueTypeMetaData& schema);
 
+/// SET-1: whether a dictionary in `source`, at any depth, holds a key, with a
+/// value or without one.
+bool has_keys(const hgraph::TSInputView& source);
+
+/// TYPE-16, SET-1: give the copy `target` the positions of `source`, and give
+/// their number. A growing list has them with no value in any, as its
+/// dictionaries can hold keys.
+std::size_t match_size(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
+
 /// SET-1, MAP-10: hold `key` with no value. Its key set ticks if the key is
 /// new, and the dictionary itself does not.
 hgraph::TSOutputView hold_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key);
