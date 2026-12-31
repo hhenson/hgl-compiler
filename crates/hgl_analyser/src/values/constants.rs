@@ -736,7 +736,8 @@ impl<'a> Typer<'a> {
         node: &SourceUse,
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
-        let read = self.source_constant(node, expected)?;
+        // GEN-8c: use the same call-aware reading as option admission.
+        let read = self.computed_constant(node, expected)?;
         Ok(self.substitute_given(read))
     }
 
@@ -1669,7 +1670,7 @@ impl<'a> Typer<'a> {
             // GEN-3e: only a concrete right operand closes the domain.
             if is
                 && !dependent_types
-                && super::requirements::abstract_struct(self.env.program, ty) != Some(false)
+                && super::fit::abstract_struct(self.env.program, ty) != Some(false)
             {
                 return None;
             }

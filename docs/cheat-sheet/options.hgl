@@ -113,6 +113,9 @@ test one_side_is_enough {
     assert eval net(a: [_, 5], b: [2, _]) == [-2, 3]
 }
 
+# GEN-8c, NUM-3. Both spellings accept a computed policy.
+const fn policy() -> ZeroPolicy => .fail
+
 test divisions {
     let a = 1.0
     let b = 0.0
@@ -122,6 +125,8 @@ test divisions {
     assert nan != nan
     assert a / b == a /{zero: .ieee} b
     assert raises("numeric.division_by_zero") { let bad = a /{zero: .fail} b }
+    assert raises("numeric.division_by_zero") { let bad = a /{zero: policy()} b }
+    assert div_(a, 2.0, zero: policy()) == 0.5
     let whole = 7 //{zero: .error} 2
     assert is_ok(whole) && whole.value == 3
     let rest = 7 %{zero: .error} 2

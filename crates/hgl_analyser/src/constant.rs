@@ -78,11 +78,9 @@ use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::constant_terms::{operators_checked, temporal};
-use crate::hir::{
-    BinaryOperator, CalendarDate, ClockTime, Temporal, TypePackArgument, UnaryOperator, Value,
-};
+use crate::hir::{BinaryOperator, Temporal, TypePackArgument, UnaryOperator, Value};
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
-use crate::type_facts::contains_query;
+use crate::type_facts::{contains_query, from_civil_parts};
 pub(crate) use crate::type_facts::{instant, temporal_type, type_has_instance_query};
 use crate::types::{
     Argument, ConstantValue, Detail, EnumOf, GenericKind, MemberOf, NamedKind, Scalar, Signature,
@@ -4527,23 +4525,12 @@ fn displaced_date(date: &Temporal, micros: i64, operator: BinaryOperator) -> Opt
     }
     .ok()?;
     let (year, month, day) = civil.date().parts();
-    let micros = civil.time().micros();
-    let seconds = micros / 1_000_000;
-    Some(Temporal {
-        date: Some(CalendarDate {
-            year: u16::try_from(year).ok()?,
-            month: u8::try_from(month).ok()?,
-            day: u8::try_from(day).ok()?,
-        }),
-        time: Some(ClockTime {
-            hour: u8::try_from(seconds / 3600).ok()?,
-            minute: u8::try_from(seconds / 60 % 60).ok()?,
-            second: u8::try_from(seconds % 60).ok()?,
-            microsecond: u32::try_from(micros % 1_000_000).ok()?,
-        }),
-        offset: None,
-        zone: None,
-    })
+    Some(from_civil_parts(
+        year.into(),
+        month.into(),
+        day.into(),
+        civil.time().micros().into(),
+    ))
 }
 
 /// A duration of `count` microseconds divided by `divisor`: "the exact
@@ -4692,7 +4679,8 @@ fn one_type(left: &ConstantValue, right: &ConstantValue) -> bool {
 
 /// The order of numbers, temporal values, strings and bools
 /// (OPS-2). `None` for two values of any other type.
-fn ordered(left: &ConstantValue, right: &ConstantValue) -> Option<std::cmp::Ordering> {
+/// The order of supported native scalar operands (NUM-2, OPS-2).
+pub(crate) fn ordered(left: &ConstantValue, right: &ConstantValue) -> Option<std::cmp::Ordering> {
     match (left, right) {
         (ConstantValue::Int(left), ConstantValue::Int(right))
         | (ConstantValue::Duration(left), ConstantValue::Duration(right)) => Some(left.cmp(right)),

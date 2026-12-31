@@ -8,7 +8,7 @@
 
 use crate::const_inputs::{collection_callback, map_bindings};
 use crate::instance::{DefaultInputs, InstanceDefaults, InstanceReads};
-use crate::layout_queries::LayoutChecks;
+pub use crate::layout_queries::fields_of;
 use crate::values::FieldDefaultInstances;
 use crate::values::FieldDefaults;
 use crate::values::omission_removed;
@@ -1023,24 +1023,4 @@ fn may_hold_dynamic_key(ty: &Type) -> bool {
         },
         &|_| false,
     )
-}
-
-/// The fields of the struct `ty`, each its member and its type with
-/// `ty`'s generic arguments given (TYPE-4: a `Box<i64>`'s `value: T`
-/// is an `i64`), a parent's first. `None` where `ty` is no struct of
-/// the program.
-pub fn fields_of<'p>(program: &'p Program, ty: &Type) -> Option<Vec<(&'p crate::Member, Type)>> {
-    let Type::Named {
-        module,
-        declaration,
-        kind: crate::NamedKind::Struct,
-        ..
-    } = ty
-    else {
-        return None;
-    };
-    let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
-        return None;
-    };
-    Some(read.members.iter().zip(program.field_types(ty)?).collect())
 }

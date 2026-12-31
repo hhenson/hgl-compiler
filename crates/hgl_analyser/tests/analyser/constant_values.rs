@@ -2064,9 +2064,12 @@ fn a_date_displacement_is_checked_at_midnight() {
          const LAST: civil_datetime = 1us + @9999-12-31\n\
          const fn take<const at: civil_datetime>() -> bool requires at == @0001-01-01T00:00 => true\n\
          const fn at_midnight() -> bool => take<FIRST>()\n\
+         const fn take_last<const at: civil_datetime>() -> bool \
+         requires at == @9999-12-31T00:00:00.000001 => true\n\
+         const fn one_microsecond_later() -> bool => take_last<LAST>()\n\
          const BAD: civil_datetime = @0001-01-01 - 1us\n\
          const LATE: civil_datetime = @9999-12-31 + 1d\n",
-        &["6 constant.failure", "7 constant.failure"],
+        &["8 constant.failure", "9 constant.failure"],
     );
 }
 
