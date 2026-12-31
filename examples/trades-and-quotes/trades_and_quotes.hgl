@@ -11,7 +11,9 @@ struct Scaled : Reading {
     source_reading: atomic<Reading?> = null
 }
 
-dispatch magnitude(sample: atomic<Reading>) -> f64
+# LEX-5: the declaration continues on the next line.
+dispatch
+    magnitude(sample: atomic<Reading>) -> f64
 # GEN-39c. A candidate for a parent covers Temperature too.
 impl fn magnitude(sample: atomic<Measurement>) -> f64 => sample.value
 impl fn magnitude(sample: atomic<Count>) -> f64 => convert<f64>(sample.value)
@@ -77,3 +79,10 @@ test a_scaled_reading_takes_every_factor {
     let gross = Scaled(unit: "lots", factor: 12.0, source_reading: dozens)
     assert eval reading_size(sample: [count, gross]) == [3.0, 432.0]
 }
+
+# GEN-2b.6, TYPE-10. The history supplies Reading as the common type.
+const fn latest_or<T>(fallback: T, history: list<T>) -> T =>
+    if len(history) == 0 { fallback } else { history[len(history) - 1] }
+
+const fn latest_reading(fallback: Temperature, history: list<Reading>) -> str =>
+    latest_or(fallback, history).unit

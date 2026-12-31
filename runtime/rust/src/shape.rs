@@ -138,13 +138,65 @@ impl StructWire {
         }
     }
 
-    /// The field `name`, a struct itself. Panics as [`field`](Self::field).
+    /// TIME-9, CTRL-14. A silent graph result has no fields. Make only the
+    /// requested wire, leaving the original struct absent for casts.
+    pub fn field_or_silent<T: Stored + Clone + Default>(
+        &self,
+        name: &str,
+        wiring: &mut Wiring,
+    ) -> Wire<T> {
+        if self.present() {
+            self.field(name)
+        } else {
+            wiring.replay(vec![])
+        }
+    }
+
+    /// TIME-9. A struct field of an absent parent is itself absent. A present
+    /// parent must have the declared field, as for [`field`](Self::field).
     #[must_use]
     pub fn struct_field(&self, name: &str) -> Self {
         match self.part(name) {
+            None if !self.present() => Self::default(),
             Some(StructPart::Struct(part)) => part.clone(),
             _ => panic!("the connection has no struct field `{name}`"),
         }
+    }
+
+    /// GEN-21c, TIME-9. Replace a field even when a bare return left
+    /// its parent absent. At the first absent parent, `silent` builds the
+    /// entire declared root, including replay wires for its other fields.
+    /// Only the missing subtree is taken from that root. Present ancestors
+    /// keep their types and all fields outside the replacement path.
+    #[must_use]
+    pub fn with_or_silent(
+        self,
+        path: &[&str],
+        part: impl Into<StructPart>,
+        silent: impl FnOnce() -> Self,
+    ) -> Self {
+        let mut parent = &self;
+        for (depth, name) in path.iter().enumerate() {
+            if !parent.present() {
+                let (prefix, rest) = path.split_at(depth);
+                let mut missing = silent();
+                for field in prefix {
+                    missing = missing.struct_field(field);
+                }
+                let changed = missing.with(rest, part);
+                return if prefix.is_empty() {
+                    changed
+                } else {
+                    self.with(prefix, changed)
+                };
+            }
+            if let Some(StructPart::Struct(child)) = parent.part(name) {
+                parent = child;
+            } else {
+                break;
+            }
+        }
+        self.with(path, part)
     }
 
     /// GEN-21c, GEN-21e.2: this struct with the field that `path` leads to

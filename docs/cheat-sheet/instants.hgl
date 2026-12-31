@@ -18,9 +18,14 @@ test literals {
     assert @1884-01-01T00:00-05:00[America/New_York] - 60d == early_new_york
     assert instant - offset == 4h
     assert elapsed == 90m
+    assert 0.0000000003125d == 27us
     assert day + settles == @2026-10-24
     assert day + 1B == @2026-07-27
+    # TEN-10, TEN-11: month ends keep the time. Weekdays use the local date.
     assert end_of_month(day) == @2026-07-31
+    assert end_of_month(@2026-09-06T00:30) == @2026-09-30T00:30
+    assert end_of_month(@2026-09-06T00:30+01:00) == @2026-09-30T23:30Z
+    assert day_of_week(@2026-09-06T00:30+01:00[Europe/London]) == DayOfWeek.sunday
     assert day_of_week(day) == DayOfWeek.friday
 }
 
