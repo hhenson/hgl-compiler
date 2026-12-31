@@ -28,32 +28,6 @@ fn branch_parts_have_one_record_on_both_targets() {
     );
 }
 
-/// CTRL-13: a change to a branch whose set has the same members ticks and names no change.
-/// Only for this target: hgraph gives the member as added again (#4911). With that mended
-/// the case belongs in `branch_parts.hgl`.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn a_change_between_equal_sets_names_no_member() {
-    let source = r#"module m
-fn members(first: bool, a: set<str>, b: set<str>) -> set<str> => if first { a } else { b }
-test equal_sets {
-    eval members([true, false], [{"a",}, _], [{"a",}, _])
-}
-"#;
-    let directory = scratch();
-    assert_eq!(
-        record(directory.path(), &[("m.hgl", source)]),
-        r#"target hgl-rust
-test m::equal_sets
-eval 4
-cell 0 delta<set<str>>(added: {"a",}), holding {"a",}
-cell 1 delta<set<str>>(), holding {"a",}
-ended
-passed
-"#
-    );
-}
-
 /// The other places of such a result: after an early `return` (CTRL-5), in a `var` of
 /// which a branch writes one field (CTRL-14), as a `return` with no value, of a struct in a
 /// struct, of an enum, and in a graph that fails as it is built (ERR-17). A branch takes a

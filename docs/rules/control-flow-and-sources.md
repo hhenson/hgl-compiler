@@ -224,7 +224,7 @@ lowering: partial
 - Left: a temporal return in a loop over an ordinary collection or an unresolved
   range (`UNROLLED_RETURN`), and the forms above that keep the value refusal
   (`VALUE_RETURN`), are reported.
-- A `switch` with no `default` whose resolved labels cover its `bool` or enum
+- A `switch` whose resolved labels cover its `bool` or enum
   selector, and every case body of which returns, returns on every path: it
   completes a returning branch's continuation, after a loop pass or inside one
   (#1502, CTRL-6, CTRL-14, CTRL-15). A covered `switch` with a case that can
@@ -249,6 +249,13 @@ analyser: partial
 
 - A label is a compile-time constant of the selector's type (`switch.label_constant`, CTRL-12 and UNIT-13), read by the one reader (`constant`) and compared as the selector's `==` compares them (`ConstantValue::equals`): a literal however written, an enum member however written, a constant followed to its value, a field or an entry of one (FN-1), and a constant expression of those. One whose evaluation fails is `constant.failure` (ERR-9)
 - A repeated value is rejected (`switch.duplicate_label`), `case 1:` beside `case 0x1:` among them, and the coverage by such labels of an enum, or of both values of a `bool`, stands for a `default`
+- A covered `default` is checked. Its exit contributes nothing to assignment, return, proof or invalidation joins (CTRL-11, FN-7, ERR-3, TIME-7, #4814).
+  A temporal default still wires once. Its nested continuation copies count
+  against the limit. Its returns leave later statements in the parent
+  when no named arm returns (FN-3, FN-9, CTRL-5).
+- A selector whose type depends on an operator candidate defers the default's
+  reachability to each instance (GEN-7 I3). A switch with no named cases retains
+  its default even for an empty enum (#4814).
 - A generic graph reads an implied enum label when its selector settles and checks repeats against that enum's resolved labels (TYPE-7, GEN-7).
 - A configured symbol with a readable single return can supply a label directly or through a builtin operator. Declaration checks see same-module implementations in either source order, including configured calls in their returns. Each resolved label counts once, even when a skipped operand names a generic parameter. A reread checks duplicates and coverage with the instance's arguments (EXPR-13, GEN-7 I8).
 - An instance of a declaration whose label names a generic value parameter (CTRL-12), itself or in a constant expression of it (GEN-8), judges its labels by the values the call gives them (GEN-13), and rejects a repeat at the repeated label (`switch.duplicate_label`)
@@ -262,9 +269,9 @@ analyser: partial
 lowering: partial
 
 - A value function's `Switch` records the selector, ordered labels, escaping case bindings (UNIT-12) and the default, coverage or failure at the switch (#4426).
-- A `switch` over a connection is lowered to a selection with a branch for each case and
-  for `default` (`hgl_lower::selection`). Where the resolved labels cover the `bool` or
-  enum selector, a missing `default` cannot fail (`graphs::switch_cases_cover`).
+- A `switch` over a connection wires every case and the written `default` (FN-3, FN-9).
+  A covered default contributes no exit or assignment. An ordinary switch folded
+  to a single default keeps that body (#4814).
 - An ordinary switch with no matching case and no default raises
   `switch.unmatched` in wiring, in a temporal arm that is never selected too
   (`audit.wiring_switch_in_temporal_arm`, FN-3, #1501, #2429).
@@ -483,16 +490,26 @@ hgraph: partial
   more, also where the set it left is cleared in that cycle. Between two sets with the same members it ticks with no
   change, and an entry, a field or a position that is such a set, or holds nothing else that changed, has no update.
   One that the reader did not hold before has one, also where its delta is empty (`members_moved` in
-  `map_entries.cpp`, `left_a_value` in `timing.cpp`; #3021; CTRL-13.1, CTRL-13.3, TIME-10, TYPE-16c). Tests:
+  `map_entries.cpp`, `held_a_value` in `timing.cpp`; #3021; CTRL-13.1, CTRL-13.3, TIME-10, TYPE-16c). Tests:
   `review.moved_members`.
-- Left: a sample of the set that the reader has already gives each member as added, as at a first selection
-  (`demo.branch_samples`, #4911): hgraph's link does not tell the two apart (CTRL-13.3).
+- A sample of the set, dictionary or growing list that the reader has already, as where both branches give one
+  connection or two replays that are alike, gives what that source changed in the cycle: no member again, each key and
+  position that left, and a size only where it changed. hgraph's `resample_current` leaves its link as a first source
+  does, so the selection notes on each link that it was there before (`note_held` in `control.cpp`, `shown_before` in
+  `timing.cpp`; #4911; CTRL-13.1 to CTRL-13.4). An entry or a position that its source gives again in that cycle is no
+  update where it was held and is equal, and one that is new is, also where it is empty (`place_was_held`). Tests:
+  `review.moved_members`, `demo.branch_samples`, `references_tests.cpp`, which has hgraph's part alone.
+  An entry that follows a source of its own, as a map's result, is measured by the slots that got a first value in the
+  cycle (`entry_held_before`), and one that moves in that cycle by what its link followed (`sampled_again`).
+- Left: a position of a growing list that follows a source of its own and is published again with no change in the
+  cycle of such a sample keeps an update with an empty delta (CTRL-13.1): its index is not known there. A position
+  that had no value and gets an empty set or dictionary from a writer that is not the library's has no update: only
+  the library's writers note the vacancy (`writing_position`; #4991).
 - Left: a struct, a tuple, a list or a dictionary with a sampled window in it keeps its update in what holds it after
   a move, also where its delta is empty, as on the far side of a `publish` that crosses a feedback (`keeps_update`
   in `endpoints.h`; CTRL-13.5, SVC-53, TYPE-16c). Test: `publish_crossing_tuples_tests.cpp`.
-- Left: a sample of the growing list that the reader has already gives its size though it did not change, and
-  omits a removal of that cycle (CTRL-13.2, CTRL-13.4). A field with an output of its own that first publishes
-  in the cycle in which the reader leaves it counts as held (CTRL-13.6).
+- Left: a field with an output of its own that first publishes in the cycle in which the reader leaves it counts as
+  held (CTRL-13.6).
 - Left: the forms the `lowering` entry reports.
 
 hgl-rust: partial

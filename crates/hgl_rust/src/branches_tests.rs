@@ -305,3 +305,25 @@ test cells {
         ]
     );
 }
+
+/// CTRL-5, CTRL-6, FN-3: the default wires a return of its own, while
+/// the selection has no result and the graph continues outside it.
+#[test]
+fn a_covered_return_stays_inside_the_default() {
+    let (text, said) = written(
+        "fn pick(b: bool, x: i64) -> i64 {
+    switch b {
+        case true: {}
+        case false: {}
+        default: return x
+    }
+    return doubled(x)
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &["wiring.switch::<_, ()>(", "cases.default(", "let _ = (|| {"],
+    );
+}

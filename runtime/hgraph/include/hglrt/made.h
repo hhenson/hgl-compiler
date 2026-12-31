@@ -28,6 +28,8 @@
 #include <source_location>
 #include <span>
 #include <type_traits>
+#include <typeindex>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -178,6 +180,81 @@ hgraph::Port<S> left_out(hgraph::Wiring& wiring, const T& value, F constant) {
         return never<S>(wiring);
     }
     return constant(value);
+}
+
+namespace detail {
+
+/// Wires the struct at `held` as a constant, and gives its source.
+using StructConstant = GivenSource (*)(hgraph::Wiring& wiring, const void* held);
+
+/// How each struct that the program makes is wired, by its type.
+inline std::unordered_map<std::type_index, StructConstant>& struct_constants() {
+    static std::unordered_map<std::type_index, StructConstant> wired;
+    return wired;
+}
+
+} // namespace detail
+
+/// Has `given_constant` wire the struct of the schema `Leaf` (TIME-9a.1). The
+/// compiler calls it as the program starts, in each unit that makes one.
+template <class Leaf>
+bool register_constant() {
+    using T = detail::struct_of_schema_t<Leaf>;
+    detail::struct_constants().try_emplace(
+        std::type_index{typeid(T)}, +[](hgraph::Wiring& wiring, const void* held) {
+            detail::register_given<Leaf>();
+            return GivenSource{own_source(constant<T, Leaf>(wiring, *static_cast<const T*>(held)))};
+        });
+    return true;
+}
+
+/// `value`, of an abstract struct, wired as a connection of `S` (FN-3, TIME-9a.1:
+/// "The value's own"): the constant of the struct that it holds, given for an `S`.
+template <class S>
+hgraph::Port<S> given_constant(hgraph::Wiring& wiring, const detail::struct_of_schema_t<S>& value,
+                               std::source_location where = std::source_location::current()) {
+    const auto& wired = detail::struct_constants();
+    const auto found = value.held_ ? wired.find(std::type_index{value.held_->struct_type_()}) : wired.end();
+    if (found == wired.end()) {
+        fail_uncoded("a constant connection of this struct is not written yet", where);
+    }
+    return hgraph::Port<S>{wiring, found->second(wiring, value.held_->struct_())};
+}
+
+/// The node of `cast_port`: the struct `S` as its nullable, `Form`, which one
+/// endpoint holds whole (nullables.h). TYPE-9 has a `Round?` valid with some of
+/// its fields alone, which that endpoint cannot hold: such a struct fails here,
+/// as a delta that gives some parts of an absent nullable does (structs.h).
+template <class S, class Form>
+struct NullableStruct {
+    static constexpr auto name = "hgl.nullable_struct";
+
+    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
+                     hgraph::Scalar<"hgl.caller", Caller> caller, hgraph::Out<Form> out) {
+        if (detail::admits_whole(fields)) {
+            hglrt::publish(out, std::optional<detail::struct_of_schema_t<S>>{detail::value_of(fields)});
+        } else if (fn_valid(fields)) {
+            fail_uncoded("a cast connection of a struct that is valid and not all valid is not written yet",
+                         caller.value().where);
+        } else if (fn_valid(out)) {
+            fn_invalidate(out);
+        }
+    }
+};
+
+/// The cast `cast` as a connection of `S?`, `Form` (EXPR-34, condition 9): "`x`
+/// itself where its struct is an S, and else one that holds a null".
+template <class Form, class R>
+hgraph::Port<Form> cast_port(hgraph::Wiring& wiring, const GraphCast<R>& cast,
+                             std::source_location where = std::source_location::current()) {
+    // Condition 3: a type that is no struct is never present.
+    if constexpr (!std::is_void_v<detail::struct_of_schema_t<R>>) {
+        if (cast.present()) {
+            return ::hglrt::shared_node<NullableStruct<R, Form>>(wiring, cast.value(), Caller{where});
+        }
+    }
+    // TYPE-14: the type of the null is that of `Form`, as S can be nullable.
+    return constant<schema_value_t<Form>, Form>(wiring, schema_value_t<Form>{});
 }
 
 /// `whole` with its element `index` from `part` (EXPR-15: "rebinds `point` to
@@ -342,10 +419,11 @@ void follow_selected(hgraph::Port<V>& reader, const GivenSource& source) {
     reader.set_selected(present_source<V>(wiring, present.erased(), source));
 }
 
-/// A connection that `select` wires, selected from every one of `parts`
-/// (TIME-9a.1).
-template <class V, class S, class Key, class Select>
-hgraph::Port<V> selected_from(const hgraph::Port<S>& collection, const hgraph::Port<Key>& key, const Select& select) {
+/// A connection that `select` wires, selected from every one of the parts of
+/// `collection` (TIME-9a.1). `live` gives the part that is selected as the
+/// program runs, and wires what it needs only where the parts share a struct.
+template <class V, class S, class Select, class Live>
+hgraph::Port<V> selected_by(const hgraph::Port<S>& collection, const Select& select, const Live& live) {
     hgraph::Port<V> made = select();
     if constexpr (plain_abstract<V>) {
         SelectedStruct selected{hgraph::schema_descriptor<V>::ts_meta()};
@@ -359,10 +437,16 @@ hgraph::Port<V> selected_from(const hgraph::Port<S>& collection, const hgraph::P
     }
     // A concrete container can itself have abstract children. Join each
     // child independently, even when the container has no derived type.
-    if (auto source = live_part(collection, key)) {
+    if (auto source = live()) {
         follow_selected(made, *source);
     }
     return made;
+}
+
+/// The same at `key`, in the graph that `collection` is in.
+template <class V, class S, class Key, class Select>
+hgraph::Port<V> selected_from(const hgraph::Port<S>& collection, const hgraph::Port<Key>& key, const Select& select) {
+    return selected_by<V>(collection, select, [&] { return live_part(collection, key); });
 }
 
 /// A connection that `select` wires, selected from `whole`, whose parts the graph

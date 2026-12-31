@@ -86,4 +86,8 @@ cell 2 delta<set<str>>(added: {"d",}), holding {"b", "c", "d"}
 cell 3 delta<set<str>>(added: {"a",}, removed: {"c", "d"}), holding {"a", "b"}
 cell 4 delta<set<str>>(added: {"c", "d"}, removed: {"a",}), holding {"b", "c", "d"}
 ended
+eval 157
+cell 0 delta<set<str>>(added: {"a",}), holding {"a",}
+cell 1 delta<set<str>>(), holding {"a",}
+ended
 passed

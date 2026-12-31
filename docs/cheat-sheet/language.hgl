@@ -128,6 +128,12 @@ const fn smaller<T>(a: T, b: T) -> bool
     requires T in {i64, Share} && T != Share => a < b
 const fn negative<N>() -> bool requires type(N) in {i64, f64} => N < 0
 
+# GEN-36, GEN-39b.7. A candidate repeats the same alternative to a law.
+dispatch combine<T>(what: atomic<Instrument>, f: const fn(i64, i64) -> i64, a: T)
+    requires associative(f) || T != i64
+impl fn combine<T>(what: atomic<Share>, f: const fn(i64, i64) -> i64, a: T)
+    requires associative(f) || !(T == i64) {}
+
 const fn regrouped<T>(f: const fn(T, T) -> T, a: T, b: T) -> T
     requires associative(f) && T in {i64, f64} => f(b, a)
 
@@ -389,6 +395,12 @@ test value_code {
     let other: any = "3"
     let pair: any = (3, "3")
     assert boxed != other && pair != boxed
+    # TYPE-8, TYPE-11, TYPE-16b
+    let changes: any = delta<list<rolling_window<i64, 2>>>()
+    assert changes != delta<list<rolling_window<i64, 3>>>()
+    let batch = [delta<list<rolling_window<i64, 2>>>()]
+    let boxed_batch: any = batch
+    assert boxed_batch == batch
     assert (2 <=> 3) == CmpResult.less
     assert all_(true, 1 < 2) && any_(false, true) && !all_(true, false)
     assert abs(-3) == 3

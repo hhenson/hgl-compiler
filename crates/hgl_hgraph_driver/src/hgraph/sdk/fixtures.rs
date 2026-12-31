@@ -10,6 +10,18 @@ use super::compiler::Family;
 use super::identity::{HGRAPH_COMMIT, HGRAPH_TAG};
 use super::toolchain::Toolchain;
 
+/// Install a small runtime with its digest for cache readiness tests.
+pub(super) fn install_fixture(directory: &Path) {
+    let runtime = directory.join("runtime");
+    fs::create_dir_all(runtime.join("lib")).unwrap();
+    fs::write(runtime.join("lib/library"), "library").unwrap();
+    fs::write(
+        directory.join(super::preparation::RUNTIME_DIGEST),
+        super::library::tree_digest(&runtime).unwrap(),
+    )
+    .unwrap();
+}
+
 /// The suffix of a shared library on this platform.
 pub(super) const SUFFIX: &str = std::env::consts::DLL_SUFFIX;
 
