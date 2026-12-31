@@ -53,7 +53,8 @@ on = ["main", "workflow-dispatch"]
 paths = [
     "spec/**", "crates/hgl_analyser/tests/analyser/common/mod.rs",
     "crates/hgl_analyser/tests/analyser/corpus.rs",
-    "crates/hgl_analyser/tests/conformance_warnings.toml", "crates/hgl_cli/tests/check.rs",
+    "crates/hgl_analyser/tests/conformance_warnings.toml",
+    "crates/hgl_analyser/tests/example_lists.toml", "crates/hgl_cli/tests/check.rs",
     "crates/hgl_hgraph/ci/unsupported_cases.toml",
 ]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed run target/debug/hgl_build_tool check-lists --pins --programs target/debug/tests"
