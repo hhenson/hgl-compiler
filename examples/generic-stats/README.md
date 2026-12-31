@@ -102,6 +102,8 @@ function compares two values of any struct field by field.
   `larger_trade<T>` with `requires T is Trade` ([GEN-3][generics],
   [GEN-7][generics]), and one with a branch for one kind,
   `if T is ForwardTrade` ([CTRL-16][control]).
+- A parameter whose default tests the type of another argument,
+  `later: bool = T is DeferredTrade` ([GEN-13a][generics], [UNIT-8][units]).
 - A graph, `weighted`, whose loop over a constant range gives each position
   as a generic argument and to a constant `if` ([CTRL-16][control],
   [EXPR-17][expressions]).
@@ -942,6 +944,26 @@ test a_forward_trade_alone_has_months {
     let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
     assert months_to_settle(spot) == 0
     assert months_to_settle(ForwardTrade(book: "metals", quantity: 5, months: 6)) == 6
+}
+```
+
+A default can test the type too. `settlement_label` leaves `later` to the
+kind of trade, `T is DeferredTrade`, unless the call gives it
+([GEN-13a][generics], [UNIT-8][units]):
+
+```hgl
+/** A trade's book, and whether the trade settles now or later. */
+const fn settlement_label<T>(
+    trade: T, later: bool = T is DeferredTrade
+) -> str requires T is Trade =>
+    if later { trade.book + " later" } else { trade.book + " now" }
+
+test the_kind_of_a_trade_says_when_it_settles {
+    let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    let forward = ForwardTrade(book: "metals", quantity: 5, months: 6)
+    assert settlement_label(spot) == "rates now"
+    assert settlement_label(forward) == "metals later"
+    assert settlement_label(forward, false) == "metals now"
 }
 ```
 

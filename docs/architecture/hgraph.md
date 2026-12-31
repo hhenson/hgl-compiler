@@ -1,6 +1,6 @@
 # hgraph
 
-The compiler's target, designed in [hgraph-target.md](../hgraph-target.md): C++ against
+The compiler's default target, designed in [hgraph-target.md](../hgraph-target.md): C++ against
 hgraph's graph, node, type and runtime layers, linked with `libhglrt`,
 the runtime library in `runtime/hgraph`. It writes value code whole, value
 functions and the tests of them, and the temporal code of scalars,
@@ -1099,9 +1099,10 @@ to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt`,
 at a time, or `--full` to run all SDK tests. By default the script selects the gate
 for plain builds and the full suite for sanitizer builds.
 
-Each suite in `crates/hgl_cli/tests/hgraph/fixtures.rs` runs one folder
-under `hgraph/fixtures/` as a single HGL program. Add related modules
-there, keeping candidates that change another test’s resolution in
+Each line of `crates/hgl_cli/tests/hgraph/fixture_folders.rs` is a suite that
+runs one folder under `hgraph/fixtures/` as a single HGL program. The file
+order tests of `hgl_hgraph` read the same list. Add related modules
+to its folder, keeping candidates that change another test’s resolution in
 separate programs. The `full/` folders run outside the pull request gate.
 The harness lists the files independently and parses their explicit
 paths (UNIT-1). It matches the CLI's directory run to that inventory
@@ -1263,8 +1264,7 @@ use hosted runners only.
 
 `runtime/hgraph` is `libhglrt`, the C++ library that the code of the
 [hgraph target](../hgraph-target.md) links: what that code calls and hgraph does
-not have. It is
-a skeleton that the target's first step fills. It uses hgraph's runtime
+not have. It uses hgraph's runtime
 and wiring libraries (`hgraph::runtime`, `hgraph::wiring`) and the SDK's fmt:
 `hgraph::core` would bring hgraph's standard library, which no generated
 code uses. Its headers take hgraph's front end for generated code,

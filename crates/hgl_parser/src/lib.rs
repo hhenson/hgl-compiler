@@ -75,6 +75,8 @@ use hgl_diagnostics::{Diagnostics, Severity};
 use hgl_lexer::Token;
 use hgl_source::{FileId, SourceMap};
 
+pub use grammar::allows_last_comma;
+pub use grammar::expressions::binary_tier;
 pub use kind::SyntaxKind;
 pub use tree::{
     HasSpan, HglLanguage, Parse, SyntaxElement, SyntaxNode, SyntaxToken, dump, outline,
