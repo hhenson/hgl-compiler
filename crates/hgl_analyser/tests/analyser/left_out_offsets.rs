@@ -1400,3 +1400,48 @@ const B: i64 = supplied([(if false { "x" * 2 } else { label(@2026-09-03T09:30[Eu
         read.report
     );
 }
+
+/// EXPR-7, LEX-12, NUM-3. Every index in a chain is evaluated before
+/// division, even when the list itself needs no zone lookup.
+#[test]
+fn division_waits_for_offsets_in_projected_keys() {
+    let source = "const fn width(xs: list<zoned_datetime>) -> i64 => 2\n\
+                  const N: i64 = width([@2026-09-03T09:30[Europe/London]])\n\
+                  const XS: list<i64> = [1, 2, 3]\n\
+                  const ROWS: list<list<i64>> = [XS, XS, XS]\n\
+                  const A: f64 = XS[N] /{zero: .fail} 0.0\n\
+                  const B: f64 = ROWS[N][0] /{zero: .fail} 0.0\n\
+                  const C: f64 = ROWS[0][N] /{zero: .fail} 0.0\n";
+    let without = checked(source);
+    assert_eq!(without.summary(), NONE, "{}", without.report);
+    let with = checked(&source.replace("09:30[", "09:30+01:00["));
+    assert_eq!(
+        with.summary(),
+        [
+            "m.hgl:6:16 type/constant.failure UNIT-13",
+            "m.hgl:7:16 type/constant.failure UNIT-13",
+            "m.hgl:8:16 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        with.report
+    );
+}
+
+/// CTRL-10, LEX-12, OPS-1, ERR-9. Naming a selected but uncomputed
+/// product must not introduce a dependency from the skipped arm.
+#[test]
+fn named_products_keep_only_the_selected_offset_dependency() {
+    let source = r#"const fn label(z: zoned_datetime) -> str => "y"
+const S: str = if true { "x" * 2 } else { label(@2026-09-03T09:30[Europe/London]) }
+const T: str = if false { "x" * 2 } else { label(@2026-09-03T09:30[Europe/London]) }
+const A: str = S * -1
+const B: str = -1 * T
+"#;
+    let read = checked(source);
+    assert_eq!(
+        read.summary(),
+        ["m.hgl:5:16 type/constant.failure UNIT-13"],
+        "{}",
+        read.report
+    );
+}

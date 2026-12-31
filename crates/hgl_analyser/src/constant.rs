@@ -2221,9 +2221,12 @@ fn constant_expression(
     let expression = crate::constant_terms::constant_expression(body);
     // A call of a value function is held as the constant it is: the
     // same as itself, and not known beside any other.
-    let named = |ty: Option<Type>| {
-        let offset_left_out = expression.is_some_and(|expression| {
-            (scope.constants).reads_left_out(program, (owner, expression))
+    let named = |ty: Option<Type>, evaluated: Option<bool>| {
+        // CTRL-10, LEX-12: do not rescan skipped arms after evaluation.
+        let offset_left_out = evaluated.unwrap_or_else(|| {
+            expression.is_some_and(|expression| {
+                scope.constants.reads_left_out(program, (owner, expression))
+            })
         });
         let key = (module, declaration);
         scope.constants.left_out.borrow().keep(key, offset_left_out);
@@ -2262,7 +2265,7 @@ fn constant_expression(
     if ty == Some(Type::Scalar(Scalar::Bytes))
         && let Some(octets) = parts::made_octets(expression, &inner)
     {
-        let mut read = named(ty);
+        let mut read = named(ty, None);
         read.value = parts::with_octets(read.value, octets);
         return Ok(read);
     }
@@ -2281,7 +2284,7 @@ fn constant_expression(
                     && !worked_out(&value) =>
             {
                 parts::work_out(expression, &inner);
-                Ok(named(ty))
+                Ok(named(ty, None))
             }
             // One this reader does not work out is not taken as known:
             // it is no value a generic value argument may be given
@@ -2295,11 +2298,11 @@ fn constant_expression(
             Ok(value) if value.is_box_projection() => Ok(Typed::of(value, ty)),
             // A part of a constant that a call computes: this one is
             // held by its name too.
-            Ok(ConstantValue::Field(..) | ConstantValue::Entry(..)) => Ok(named(ty)),
+            Ok(ConstantValue::Field(..) | ConstantValue::Entry(..)) => Ok(named(ty, None)),
             Ok(ConstantValue::Octets { read, octets })
                 if matches!(*read, ConstantValue::Field(..) | ConstantValue::Entry(..)) =>
             {
-                let mut read = named(ty);
+                let mut read = named(ty, None);
                 read.value = parts::with_octets(read.value, octets);
                 Ok(read)
             }
@@ -2311,7 +2314,7 @@ fn constant_expression(
                     .then_some((module, declaration)),
                 ..Typed::of(value, ty)
             }),
-            Err(Fault::NotConstant) => Ok(named(ty)),
+            Err(Fault::NotConstant) => Ok(named(ty, None)),
             // What is wrong with a constant's own value is reported
             // where it is declared.
             Err(_) => Err(Fault::Reported),
@@ -2319,13 +2322,11 @@ fn constant_expression(
         Err(Fault::NotConstant) => {
             // UNIT-13: one that a value function computes has its value.
             let key = (module, declaration);
-            if let Some(read) = computed::of_constant(key, expression, ty.as_ref(), &inner) {
-                return read;
-            }
-            // A struct, a dictionary or a call: the parts of other
-            // constants it reads are worked out now, and those are known.
-            parts::work_out(expression, &inner);
-            Ok(named(ty))
+            // Keep the known parts even when the whole is held by name.
+            computed::of_constant(key, expression, ty.as_ref(), &inner, |evaluated| {
+                parts::work_out(expression, &inner);
+                named(ty.clone(), evaluated)
+            })
         }
         Err(_) => Err(Fault::Reported),
     }

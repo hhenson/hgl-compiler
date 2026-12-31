@@ -117,6 +117,18 @@ pub(crate) fn computed(
     expected: Option<&Type>,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
+    Ok(follow_calls(used, expected, scope)?
+        .unwrap_or_else(|| Typed::unevaluated(expected.cloned())))
+}
+
+/// CTRL-10, LEX-12: distinguish a reading that reached the selected
+/// expression but could not fold it from one we could not follow at all.
+/// Only the latter needs a conservative search for zone dependencies.
+fn follow_calls(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+) -> Result<Option<Typed>, Fault> {
     let at = super::at(scope.program, used)?;
     if names(at, |at| runtime_name(at, scope)) {
         return Err(Fault::NotConstant);
@@ -134,7 +146,7 @@ pub(crate) fn computed(
         ..*scope
     };
     match super::typed(used, expected, &calling) {
-        Err(Fault::NotConstant) => Ok(Typed::unevaluated(expected.cloned())),
+        Err(Fault::NotConstant) => Ok(None),
         // A constant that fails is reported where it is declared, and says
         // nothing more here (ERR-9).
         Err(Fault::Failed)
@@ -142,31 +154,39 @@ pub(crate) fn computed(
                 names_constant_of(at, scope).is_some_and(|key| fails_to_evaluate(scope, key))
             }) =>
         {
-            Ok(failure(expected))
+            Ok(Some(failure(expected)))
         }
-        read => read,
+        read => read.map(Some),
     }
 }
 
 /// The value of the constant `key` of a module, where value functions compute
 /// the expression `at` it is declared with, as a value of its type `ty`
-/// (UNIT-13). `None` where that is not worked out, and the constant is held
-/// by its name.
+/// (UNIT-13). If evaluation finishes without a concrete value, `hold`
+/// retains its offset dependency. Pass `None` if we could not follow it.
 pub(super) fn of_constant(
     key: (usize, usize),
     at: At,
     ty: Option<&Type>,
     scope: &Scope,
-) -> Option<Result<Typed, Fault>> {
-    let ty = ty.filter(|_| scope.constants.followed.is_none())?;
-    let read = computed((at.owner, at.used), Some(ty), scope).ok()?;
+    hold: impl FnOnce(Option<bool>) -> Typed,
+) -> Result<Typed, Fault> {
+    let Some(ty) = ty.filter(|_| scope.constants.followed.is_none()) else {
+        return Ok(hold(None));
+    };
+    let Ok(Some(read)) = follow_calls((at.owner, at.used), Some(ty), scope) else {
+        return Ok(hold(None));
+    };
     if read.failed {
-        return Some(Err(Fault::Failed));
+        return Err(Fault::Failed);
     }
-    let read = settled(read, ty, scope)?;
+    let needs_offset = read.needs_offset;
+    let Some(read) = settled(read, ty, scope) else {
+        return Ok(hold(Some(needs_offset)));
+    };
     let mut kept = scope.constants.settled.borrow_mut();
     kept.insert(key, read.clone());
-    Some(Ok(read))
+    Ok(read)
 }
 
 /// `read` as a value of `ty` that nothing is left to say of, a constant held

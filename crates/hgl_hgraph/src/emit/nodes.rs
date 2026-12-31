@@ -133,7 +133,7 @@ pub(super) struct Context {
     pub(super) local_names: names::LocalNames,
     /// True while the body of a handler whose header selects
     /// `modified([])` is written, where it is `true` read as a value
-    /// (TIME-3, `scheduling`).
+    /// (TIME-3, `endpoints`).
     pub(super) selected_empty: bool,
     /// Core's private recorder can write the key reserved for the run's result.
     pub(super) run_recorder: bool,
@@ -1598,7 +1598,7 @@ impl Emitter<'_> {
                 }
             }
             // TIME-3: "In that handler's body `modified([])`, as a bool, is
-            // true" where its header selects it (`scheduling`).
+            // true" where its header selects it (`endpoints`).
             if let Some(current) = emitter.temporal.as_mut() {
                 current.selected_empty = matches!(handler.header.selects, Selects::None);
             }

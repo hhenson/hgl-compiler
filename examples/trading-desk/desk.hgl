@@ -290,7 +290,7 @@ export fn book(
             held = expired(held)
             told = news(shown, held)
             shown = held
-            if !modified() {
+            if modified([]) {
                 let row = row_of(quote_at(mid, spread), average, told, shown, held)
                 told = ""
                 return row
