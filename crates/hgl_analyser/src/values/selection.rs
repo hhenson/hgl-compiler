@@ -603,6 +603,16 @@ impl<'a> Witness<'a> {
                 return;
             }
         };
+        // GEN-41: mixed entries may have no common type yet, and brackets
+        // read alone as a list can be admitted here as a set (EXPR-9).
+        if ty.is_none() && matches!(shape, Type::List { .. } | Type::Set(_)) {
+            parts.extend(
+                entries
+                    .into_iter()
+                    .filter_map(|entry| Self::of(Some(&entry.ty), entry)),
+            );
+            return;
+        }
         // One entry stands for the type they share. The others tell only what
         // is under a tag, which the type of the whole does not: in
         // `[err(e), ok(leaf)]` the second alone supplies a success.

@@ -17,8 +17,8 @@ fn branches_have_one_record_on_both_targets() {
 
 /// CTRL-2, CTRL-6, CTRL-7, CTRL-13, CTRL-15, TYPE-16: a branch gives and takes structs,
 /// tuples, fixed lists, sets and dictionaries, and an enum selects. A field with no value
-/// in the new branch, a dictionary that is left and entered again, and one selection in
-/// another. The test `branch_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+/// in the new branch, a dictionary that is left and entered again, one selection in
+/// another, and a struct as the result of a run. The test `branch_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn branch_parts_have_one_record_on_both_targets() {

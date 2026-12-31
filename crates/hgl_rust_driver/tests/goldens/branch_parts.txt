@@ -91,3 +91,9 @@ cell 0 delta<set<str>>(added: {"a",}), holding {"a",}
 cell 1 delta<set<str>>(), holding {"a",}
 ended
 passed
+test demo.branch_parts::struct_result
+eval 161
+cell 0 delta<demo.branch_parts::Quote>(bid: 9.75, ask: 10.25), holding demo.branch_parts::Quote(bid: 9.75, ask: 10.25)
+cell 1 delta<demo.branch_parts::Quote>(bid: 9.0, ask: 11.0), holding demo.branch_parts::Quote(bid: 9.0, ask: 11.0)
+ended
+passed

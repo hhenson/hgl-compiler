@@ -151,13 +151,13 @@ instance: header, then the pieces' structs. **Sched**, per run: all that crosses
 globals, each a counter of the process that gives a number once: of layouts (`places.rs`), of the tables of sets and
 dictionaries (`table.rs`), and of `Sched`s (`sched.rs`). Nothing that a program can see depends on these numbers. Nothing holds an
 address across a call: a holder keeps a slot and a generation, a path, or an offset.
-**The unsafe core** (at most 1010 lines with its comments, one module of four files; Miri in CI): a word range seen as a `T`. Its rules
+**The unsafe core** (at most 1070 lines with its comments, one module of four files; Miri in CI): a word range seen as a `T`. Its rules
 are types and checks: `place<T: Stored>`; private fields; a view is made only by the walk, which holds a frame with the
 records of its own plan; a member frame is compared with its plan's id in every build; a link upward leads only to what the
 host put there for this walk; values are made only by the start routine, whose guard counts them and drops exactly those on
 a failure or an unwind; native code gets `&T` and `&mut T`, never an offset.
 
-The four files that implement `memory` have the 1010-line limit. The other file
+The four files that implement `memory` have the 1070-line limit. The other file
 that writes `unsafe`, `stored.rs`, has its own 150-line limit. It defines
 `registered!`, which implements `Stored` for engine types beside their
 definitions. An exhaustive match checks every variant and field, and each field

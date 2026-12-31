@@ -2880,7 +2880,7 @@ fn application_launches_preserve_both_explicit_inputs() {
         } else {
             let description: Value = serde_json::from_str(&stdout).unwrap();
             let launch = &description["debugLaunch"];
-            let record = success(super::run_debug_launch(launch));
+            let record = success(super::debugger::run_debug_launch(launch));
             fs::set_permissions(&app, fs::Permissions::from_mode(0o600)).unwrap();
             assert!(
                 record
@@ -2989,7 +2989,7 @@ fn build_debug_reports_the_application_launch() {
         let original = current.join("src/backtest.hgl");
         assert!(unit.contains(&format!("{original:?}")), "{unit}");
         #[cfg(target_os = "linux")]
-        super::check_backtest_line_table(executable);
+        super::debugger::check_backtest_line_table(executable);
     }
     assert_eq!(ninja.calls(), 2);
 }

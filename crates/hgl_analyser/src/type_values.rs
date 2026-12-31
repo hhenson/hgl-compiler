@@ -301,7 +301,7 @@ pub(crate) fn instance_deltas(
 pub(crate) fn written_deltas(
     program: &Program,
     owner: OwnerId,
-    judged: impl Fn(TermKey) -> bool,
+    mut judged: impl FnMut(TermKey) -> bool,
     project: impl Fn(&Type) -> Option<Type>,
     diagnostics: &mut Diagnostics,
 ) {

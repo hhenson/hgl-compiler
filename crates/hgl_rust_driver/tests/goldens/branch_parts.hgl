@@ -157,4 +157,8 @@ test a_set {
     eval members([true, false], [{"a",}, _], [{"a",}, _])
 }
 
-# eval-run: compiler, 7 tests: structs, collections and enums at an if and a switch, by one record for both targets
+test struct_result {
+    assert eval quoted(stressed: [false, true], mid: [10.0, _]) == [Quote(bid: 9.75, ask: 10.25), Quote(bid: 9.0, ask: 11.0)]
+}
+
+# eval-run: compiler, 8 tests: structs, collections and enums at an if and a switch, by one record for both targets
