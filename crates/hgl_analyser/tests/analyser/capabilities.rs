@@ -1966,3 +1966,34 @@ fn both(x: i64) -> i64 {
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert_eq!(checked.findings[0].code, "injectable/store.key_type");
 }
+
+/// TIME-12, FN-7: the body of an anonymous function that is called on the spot
+/// uses the store as any other does.
+#[test]
+fn a_directly_called_lambda_uses_the_type_of_its_store_key() {
+    let source = "\
+module m
+fn both(x: i64) -> i64 {
+    let first = (fn(n: i64) -> i64 {
+        inject global_state
+        put(global_state, \"k\", GIVEN)
+        return n
+    })(1)
+    return (fn(n: i64) -> i64 {
+        inject global_state
+        put(global_state, \"k\", 1)
+        return n
+    })(first) + x
+}
+";
+    let checked = check(&[("m.hgl", &source.replace("GIVEN", "\"text\""))]);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "injectable/store.key_type");
+    assert!(
+        checked.findings[0].at.starts_with("m.hgl:10:"),
+        "{}",
+        checked.report
+    );
+    let checked = check(&[("m.hgl", &source.replace("GIVEN", "2"))]);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}

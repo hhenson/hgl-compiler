@@ -14,6 +14,7 @@
 
 use crate::constant::NoDefault;
 use crate::values::operands::SourceOperands;
+
 use std::cell::RefCell;
 
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location, Severity};
@@ -183,11 +184,14 @@ fn trial_request(
     ) {
         return Vec::new();
     }
-    let requests = match callee_decl.kind {
-        DeclarationKind::Function(_) | DeclarationKind::Mesh | DeclarationKind::Dispatch => {
+    let judged = match callee_decl.kind {
+        // GEN-8a.3: a native function's request is judged as any other,
+        // though it has no body to materialize.
+        DeclarationKind::Function(_)
+        | DeclarationKind::NativeFunction(_)
+        | DeclarationKind::Mesh
+        | DeclarationKind::Dispatch => {
             materialize_function(typer, check.at, check.callee, signature, &arguments)
-                .into_iter()
-                .collect()
         }
         DeclarationKind::Operator => materialize_operator(
             typer,
@@ -199,20 +203,25 @@ fn trial_request(
             signature,
             &arguments,
         ),
-        _ => Vec::new(),
+        _ => Judged::default(),
     };
     // GEN-3, ERR-9: a failed requirement ends this role's
-    // trial before any instance-specific body checks.
-    if !typer.results.diagnostics.as_slice()[before..]
-        .iter()
-        .any(|report| report.severity == Severity::Error)
+    // trial before any instance-specific body checks. GEN-8a.3: where an
+    // argument stays open, a `requires` is not judged and could exclude the
+    // request, so its keys are checked only where there is none.
+    let unrestricted = callee_decl.requirement(program).is_none();
+    let judged_with = (judged.arguments.as_ref()).or(unrestricted.then_some(&arguments));
+    if let Some(arguments) = judged_with
+        && !typer.results.diagnostics.as_slice()[before..]
+            .iter()
+            .any(|report| report.severity == Severity::Error)
     {
         let mut keys = Diagnostics::new();
         crate::key_types::check_instantiation(
             program,
             check,
             signature,
-            &arguments,
+            arguments,
             check_branch_keys,
             &mut keys,
         );
@@ -220,7 +229,18 @@ fn trial_request(
             typer.results.diagnostics.emit(report.clone());
         }
     }
-    requests
+    judged.requests
+}
+
+/// What one role of a request comes to.
+#[derive(Default)]
+struct Judged {
+    /// The arguments it is judged with, in written order: those it writes,
+    /// and what it takes for the ones it leaves out (GEN-2d, GEN-3c). `None`
+    /// where one stays open, or `requires` does not admit it (GEN-8a.3).
+    arguments: Option<Vec<Argument>>,
+    /// The instances lowering makes for it.
+    requests: Vec<InstantiationRequest>,
 }
 
 /// True when `diagnostics` already carries an error inside `at` (ERR-9).
@@ -332,15 +352,60 @@ fn supports_standalone_instance(signature: &Signature) -> bool {
         .any(|parameter| parameter.pack.is_some() || matches!(parameter.ty, Type::Function(_)))
 }
 
-/// Materializes a direct generic function request when all of its generic
-/// parameters are concretely bound and its `requires` hold (GEN-8).
+/// Judges a direct generic function request when all of its generic
+/// parameters are bound, and materializes it when its `requires` hold and
+/// lowering can write it without a call (GEN-8).
 fn materialize_function(
     typer: &mut Typer<'_>,
     at: Location,
     callee: (usize, usize),
     signature: &Signature,
     arguments: &[Argument],
-) -> Option<InstantiationRequest> {
+) -> Judged {
+    let Some((arguments, generics, type_packs)) =
+        admitted_arguments(typer, at, callee, signature, arguments)
+    else {
+        return Judged::default();
+    };
+    // GEN-8a.3: only after admission do we ask whether lowering can
+    // materialize this request without a call.
+    let bodies = &typer.env.program.modules[callee.0].bodies;
+    let written = arguments.iter().all(is_concrete_argument)
+        && bodies.get(callee.1).is_some_and(Option::is_some)
+        && supports_standalone_instance(signature);
+    let requests = if written {
+        let requirements = typer.answers(callee.0, callee.1, &generics);
+        vec![InstantiationRequest {
+            at,
+            target: callee,
+            generics,
+            type_packs,
+            requirements,
+            test_candidates: typer.env.test_candidates,
+        }]
+    } else {
+        Vec::new()
+    };
+    Judged {
+        arguments: Some(arguments),
+        requests,
+    }
+}
+
+/// A request's arguments in written order, then as its instance has them:
+/// one for each generic parameter, and its type packs.
+type Admitted = (Vec<Argument>, Vec<Argument>, Vec<hir::TypePackArgument>);
+
+/// The arguments of a request of a function that writes `arguments`, where
+/// they leave none open and its `requires` holds with them. One that does not
+/// hold is reported (GEN-8a.3).
+fn admitted_arguments(
+    typer: &mut Typer<'_>,
+    at: Location,
+    callee: (usize, usize),
+    signature: &Signature,
+    arguments: &[Argument],
+) -> Option<Admitted> {
     let program = typer.env.program;
     if signature.generics.is_empty() {
         return None;
@@ -414,23 +479,7 @@ fn materialize_function(
             return None;
         }
     }
-    // GEN-8a.3: only after admission do we ask whether lowering can
-    // materialize this request without a call.
-    if !arguments.iter().all(is_concrete_argument)
-        || program.modules[callee.0].bodies.get(callee.1)?.is_none()
-        || !supports_standalone_instance(signature)
-    {
-        return None;
-    }
-    let requirements = typer.answers(callee.0, callee.1, &generics);
-    Some(InstantiationRequest {
-        at,
-        target: callee,
-        generics,
-        type_packs,
-        requirements,
-        test_candidates: typer.env.test_candidates,
-    })
+    Some((arguments.to_vec(), generics, type_packs))
 }
 
 /// GEN-2d: the arguments of a request of a function, with what a call that
@@ -516,7 +565,7 @@ fn materialize_operator(
     operator: OperatorRef,
     public: &Signature,
     arguments: &[Argument],
-) -> Vec<InstantiationRequest> {
+) -> Judged {
     let program = typer.env.program;
     let operator_declaration = &program.modules[operator.module].declarations[operator.declaration];
     let target = (operator.module, operator.declaration);
@@ -526,13 +575,13 @@ fn materialize_operator(
         complete,
     }) = operator_arguments(public, arguments)
     else {
-        return Vec::new();
+        return Judged::default();
     };
     let mut request = match Requested::new(typer, (operator_declaration, public), fixed, at) {
         Ok(request) => request,
         Err(fails) => {
             typer.results.diagnostics.emit(*fails);
-            return Vec::new();
+            return Judged::default();
         }
     };
     // A false public condition excludes all candidates, including those
@@ -547,7 +596,7 @@ fn materialize_operator(
         )
     {
         report_no_candidate(typer, at, operator_declaration, complete);
-        return Vec::new();
+        return Judged::default();
     }
     let mut requests = Vec::new();
     let mut may_admit = false;
@@ -622,7 +671,7 @@ fn materialize_operator(
             }
             if let Some(failed) = bound.failed {
                 typer.results.diagnostics.emit(failed.report(at));
-                return Vec::new();
+                return Judged::default();
             }
             may_admit = true;
             if matches!(condition, Some((_, None, _)))
@@ -655,7 +704,10 @@ fn materialize_operator(
     if !may_admit {
         report_no_candidate(typer, at, operator_declaration, complete);
     }
-    requests
+    Judged {
+        arguments: request.completed(program, (operator_declaration, public), arguments),
+        requests,
+    }
 }
 
 /// GEN-16d: materializing a candidate needs the same evidence
@@ -887,6 +939,30 @@ impl<'r> Requested<'r> {
             parameters,
             result,
         })
+    }
+
+    /// The operator's arguments where the request leaves none open: what it
+    /// writes, what `requires` binds, and an unknown value for a parameter
+    /// left to its default (GEN-2d, GEN-8a.3).
+    fn completed(
+        &self,
+        program: &Program,
+        (operator, public): (&Declaration, &Signature),
+        written: &[Argument],
+    ) -> Option<Vec<Argument>> {
+        let slots = public.written_generics().len();
+        if written.len() >= slots && written.iter().all(is_resolved_argument) {
+            return Some(written.to_vec());
+        }
+        (self.found.iter().zip(&public.generics))
+            .map(|(found, generic)| {
+                found.clone().or_else(|| {
+                    let defaulted = !self.retains(&generic.name)
+                        && generic_default(program, operator, generic).is_some();
+                    defaulted.then(|| Argument::Constant(unsaid()))
+                })
+            })
+            .collect()
     }
 
     /// Whether `_` retains the parameter `name`.

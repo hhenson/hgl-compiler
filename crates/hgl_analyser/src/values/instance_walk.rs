@@ -291,13 +291,69 @@ fn declared_call(
 /// `given` are walked (SVC-35, GEN-7).
 pub(in crate::values) fn instances_hold(
     program: &Program,
-    mut given: Vec<Made>,
+    given: Vec<Made>,
     source: &IndependentSourceBodies,
     store_keys: StoreKeys<'_>,
     read: usize,
     diagnostics: &mut Diagnostics,
 ) {
     let whole_program = store_keys.is_some();
+    walk_instances(
+        program,
+        given,
+        source,
+        (whole_program, store_keys),
+        read,
+        diagnostics,
+    );
+}
+
+/// Checks the instances that `instantiate` requests make, as a call that
+/// writes the same arguments checks its own, and adds their uses of store
+/// keys to `store_keys` (GEN-7, GEN-8, TIME-12).
+pub(in crate::values) fn check_requests(
+    program: &Program,
+    store_keys: &mut crate::store_keys::KeyUses,
+    diagnostics: &mut Diagnostics,
+) {
+    let given: Vec<_> = program
+        .modules
+        .iter()
+        .flat_map(|module| &module.instantiation_requests)
+        .map(|request| Made {
+            rejected: false,
+            callee: request.target,
+            generics: request.generics.clone(),
+            type_packs: request.type_packs.clone(),
+            defaulted: Vec::new(),
+            constants: ConstArguments::default(),
+            answers: request.requirements.clone(),
+            laws: Vec::new(),
+            test_candidates: request.test_candidates,
+            required: None,
+            at: request.at,
+            via: None,
+        })
+        .collect();
+    if given.is_empty() {
+        return;
+    }
+    let source = independent_source_bodies(program);
+    let read = diagnostics.len();
+    let keys = (false, Some(store_keys));
+    walk_instances(program, given, &source, keys, read, diagnostics);
+}
+
+/// [`instances_hold`], from `given` and, with `whole_program`, from every call
+/// the program makes.
+fn walk_instances(
+    program: &Program,
+    mut given: Vec<Made>,
+    source: &IndependentSourceBodies,
+    (whole_program, store_keys): (bool, StoreKeys<'_>),
+    read: usize,
+    diagnostics: &mut Diagnostics,
+) {
     let declared_reports = diagnostics.len();
     let bodies = BodyCalls::collect(program, source, whole_program, &mut given, diagnostics);
     let reached = Reached::of(program, bodies);
@@ -2019,7 +2075,8 @@ fn judging_structs(
     }
 }
 
-/// The calls a body makes at any depth, with its lexical callback laws.
+/// The calls a body makes at any depth, with its lexical callback laws. The
+/// `==` of a `T?`, which is no call itself, makes those of its parts (OPS-2).
 fn made_in(
     program: &Program,
     module: &crate::Module,
@@ -2060,7 +2117,7 @@ fn made_in(
     // nested bindings, once per initializer in this enclosing body.
     // Tests have no lexical caller, but keep initializers in their module.
     if module.direct_anonymous.is_empty() {
-        crate::instance_set::walk_body_calls(body, &mut visit);
+        walk_nested_calls(&body.statements, &mut visit);
         return;
     };
     let mut pending = vec![body.statements.as_slice()];
@@ -2073,9 +2130,7 @@ fn made_in(
                         pending.push(kept.statements.as_slice());
                     }
                 }
-            } else if called_or_referenced(expression).is_some()
-                || matches!(expression.kind, ExprKind::Construct { .. })
-            {
+            } else {
                 visit(expression);
             }
         });
@@ -2259,7 +2314,9 @@ fn concrete_body_calls(
     made: &mut Vec<Made>,
 ) {
     let mut calls = Vec::new();
-    instance.walk_calls(&mut |expression| made_at(program, expression, &mut calls));
+    walk_nested_calls(&instance.body.statements, &mut |expression| {
+        made_at(program, expression, &mut calls);
+    });
     settled_calls(program, calls, independent, made);
 }
 

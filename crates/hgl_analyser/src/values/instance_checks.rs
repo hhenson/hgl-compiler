@@ -9,6 +9,16 @@ use crate::store_keys::KeyUses;
 
 use super::{application_views, forwarding_walk, instance_walk, omitted_defaults, sizes};
 
+/// Checks the instances that the materialized `instantiate` requests make
+/// (GEN-7, GEN-8), adding their store key uses to `store_keys`.
+pub(crate) fn check_requests(
+    program: &Program,
+    store_keys: &mut KeyUses,
+    diagnostics: &mut Diagnostics,
+) {
+    instance_walk::check_requests(program, store_keys, diagnostics);
+}
+
 /// Collects const demands, checks instances and applications, and returns
 /// the store key uses found in instances for the whole-program key check.
 pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) -> KeyUses {

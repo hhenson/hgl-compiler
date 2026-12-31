@@ -59,6 +59,7 @@ use crate::layout_applications::LayoutPreparation;
 use crate::substitution::Specialization;
 use crate::values::InstanceRequests;
 use crate::values::PartEqualities;
+use crate::values::part_equalities::compared_by_parts;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -1677,50 +1678,6 @@ fn exceeds_growth(
         parent = above.parent;
     }
     false
-}
-
-/// The type a comparison compares part by part, with the test
-/// candidates in view where it is read (OPS-2, TST-1): the `T` of a call
-/// of core's structural `eq_<T>`, or the `T?` of `==` or `!=` of a `T?`.
-fn compared_by_parts(
-    program: &Program,
-    value: &Expr,
-) -> Option<(Type, Option<crate::TestCandidateScope>)> {
-    match &value.kind {
-        ExprKind::Call {
-            callee:
-                callee @ Callee::Candidate {
-                    module,
-                    declaration,
-                    generics,
-                    ..
-                },
-            ..
-        } if program.structural_equality() == Some((*module, *declaration)) => {
-            match generics.as_slice() {
-                [GenericArgument::Type(compared)] => {
-                    Some((compared.clone(), callee.test_candidates()))
-                }
-                _ => None,
-            }
-        }
-        ExprKind::Binary {
-            operator: crate::hir::BinaryOperator::Equal | crate::hir::BinaryOperator::NotEqual,
-            left,
-            right,
-            test_candidates,
-        } if ![left, right]
-            .into_iter()
-            .any(|operand| matches!(operand.kind, ExprKind::Literal(crate::hir::Value::Null))) =>
-        {
-            // A test against `null` compares no payloads (TYPE-14).
-            [&left.ty, &right.ty]
-                .into_iter()
-                .find(|ty| matches!(ty, Type::Nullable(_)))
-                .map(|compared| (compared.clone(), *test_candidates))
-        }
-        _ => None,
-    }
 }
 
 /// The key of the instance a call of `declaration` asks for
