@@ -4,7 +4,7 @@ use crate::equality::{Equality, structural};
 
 use super::{LIMITS, declaration, program, signature, typed};
 
-/// OPS-2, OPS-12, TYPE-14: each part is compared by the `==` that its type selects, and
+/// OPS-2, OPS-12, OPS-14, TYPE-14: each part is compared by the `==` that its type selects, and
 /// a `compare_` of the program's by its outcome.
 #[test]
 fn each_part_is_compared_by_its_own_type() {

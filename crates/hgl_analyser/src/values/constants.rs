@@ -735,7 +735,8 @@ impl<'a> Typer<'a> {
         node: &SourceUse,
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
-        let read = self.source_constant(node, expected)?;
+        // GEN-8c: use the same call-aware reading as option admission.
+        let read = self.computed_constant(node, expected)?;
         Ok(self.substitute_given(read))
     }
 

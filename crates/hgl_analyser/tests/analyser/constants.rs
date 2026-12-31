@@ -1421,6 +1421,17 @@ const C: i64 = local(0)
     );
 }
 
+/// GEN-8c, EXPR-10, NUM-3: both spellings admit the same computed option.
+#[test]
+fn a_value_call_supplies_a_division_policy() {
+    let checked = common::module(
+        "const fn policy() -> ZeroPolicy => .fail\n\
+         const fn divide(x: f64, y: f64) -> f64 => x /{zero: policy()} y\n\
+         const fn named(x: f64, y: f64) -> f64 => div_(x, y, zero: policy())\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// NUM-3, UNIT-13, ERR-9. Evaluate the policy itself before applying it.
 #[test]
 fn computed_and_failing_zero_policies() {

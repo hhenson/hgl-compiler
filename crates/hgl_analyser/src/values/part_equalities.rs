@@ -842,11 +842,27 @@ pub(crate) fn part_equality(
     };
     if structural_equality(program) == Some((*module, *declaration)) {
         PartEquality::Structural
-    } else if of_core(program, *module, requirements) {
+    } else if of_core(program, *module, requirements) && !nested_parent(program, requirements) {
         PartEquality::Plain
     } else {
         PartEquality::Declared(answer)
     }
+}
+
+/// OPS-14: a collection's core comparison can reach an abstract struct.
+/// Keep the collection call so its instance registers the held fields'
+/// candidates. A direct parent already has its own `parent_equality_call`.
+fn nested_parent(program: &Program, answers: &[Answer]) -> bool {
+    answers.iter().any(|answer| {
+        let Answer::Candidate { requirements, .. } = answer else {
+            return false;
+        };
+        requirements.iter().any(|required| {
+            matches!(required, Answer::Candidate { generics, .. }
+                if matches!(generics.as_slice(), [Argument::Type(ty)]
+                    if super::requirements::abstract_struct(program, ty) == Some(true)))
+        }) || nested_parent(program, requirements)
+    })
 }
 
 /// True where the candidate is core's, and so is each that answers its

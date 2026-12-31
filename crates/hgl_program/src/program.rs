@@ -559,7 +559,8 @@ pub enum PartEquality {
     /// By core's structural `==` again: part by part.
     Structural,
     /// By a candidate a program declares, or by core's default `==` over
-    /// a `compare_` a program declares (OPS-12): this answer.
+    /// a `compare_` a program declares (OPS-12). A collection comparison
+    /// reaching an abstract struct also keeps its call for the held fields (OPS-14).
     Declared(Answer),
     /// By no one candidate: none takes the type, two tie (GEN-5), or no
     /// selection was recorded for it.

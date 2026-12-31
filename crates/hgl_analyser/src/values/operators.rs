@@ -406,8 +406,8 @@ impl<'a> Typer<'a> {
         if call.before_spread || (request.dependent.is_some() && request.named_spread.is_some()) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
-        self.constants_given(&given, public);
-        if self.results.diagnostics.len() == request.reported {
+        let failed_option = self.constants_given(&given, public);
+        if !failed_option && self.results.diagnostics.len() == request.reported {
             self.missing_configuration(
                 public,
                 &given,
@@ -418,7 +418,7 @@ impl<'a> Typer<'a> {
         // An argument given to no parameter, or rejected itself, has
         // been reported, and one whose type is not known says nothing
         // of the candidates: the call is then not judged (ERR-9).
-        let faulty = self.results.diagnostics.len() != request.reported;
+        let faulty = failed_option || self.results.diagnostics.len() != request.reported;
         // A function in a pack declared for a callback is read once the
         // callback's parameters are matched (FN-8, FN-17), below.
         let unknown = given.iter().any(|given| {

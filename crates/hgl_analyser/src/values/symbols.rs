@@ -2447,8 +2447,9 @@ impl<'a> Typer<'a> {
             }
             given.push(self.give(key, value));
         }
-        self.constants_given(&given, public);
-        let faulty = self.results.diagnostics.len() != reported
+        let failed = self.constants_given(&given, public);
+        let faulty = failed
+            || self.results.diagnostics.len() != reported
             || given
                 .iter()
                 .any(|given| !given.by_place && open(&given.value.ty));
@@ -2460,7 +2461,9 @@ impl<'a> Typer<'a> {
     ///
     /// GEN-8: "The value a call gives a generic value parameter is a
     /// compile-time constant ... Any other rejects."
-    pub(super) fn constants_given(&mut self, given: &[Given], public: &Signature) {
+    /// Return whether an option failed, including one already reported.
+    pub(super) fn constants_given(&mut self, given: &[Given], public: &Signature) -> bool {
+        let mut failed = false;
         for given in given {
             let Key::Generic(name) = &given.key else {
                 continue;
@@ -2471,12 +2474,28 @@ impl<'a> Typer<'a> {
             // Its type is the candidate's to say (GEN-6): it is read as a
             // value of that once the candidate is (`instance`). Whether
             // it is a constant at all is asked here, once.
-            let value = self.source_constant(given.source(), None);
+            // GEN-8c, EXPR-10: an option can be a call on constants.
+            let value = self.computed_constant(given.source(), None);
             if let Some(why) = self.not_constant(&value, given.source().view(), None) {
-                let report = why.report(given.source().at(), &format!("`{name}`"));
+                failed = true;
+                let at = given.source().at();
+                // ERR-9, UNIT-13: do not repeat the enclosing constant's
+                // evaluation failure at the option that caused it.
+                if matches!(why, crate::constant::Refused::Fails)
+                    && self.results.diagnostics.as_slice().iter().any(|prior| {
+                        prior.code == Code::Catalogued(codes::CONSTANT_FAILURE)
+                            && prior.primary.file == at.file
+                            && prior.primary.span.start <= at.span.start
+                            && prior.primary.span.end >= at.span.end
+                    })
+                {
+                    continue;
+                }
+                let report = why.report(at, &format!("`{name}`"));
                 self.results.diagnostics.emit(report);
             }
         }
+        failed
     }
 
     /// EXPR-20, GEN-10b: give the whole selection the same allowance as
