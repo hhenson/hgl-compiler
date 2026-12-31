@@ -5,9 +5,9 @@
 //! ([`types_may_meet`]).
 
 use crate::body::terms::Predicate;
+use crate::declared::names_parameter;
 pub(crate) use crate::declared::types_may_meet;
 pub(super) use crate::declared::types_meet_under;
-use crate::declared::{names_parameter, same_type};
 use crate::hir::TypePackArgument;
 use crate::types::{Argument, ConstantValue, GenericKind, GenericParameter, Type};
 use crate::values::SourceUse;
@@ -50,25 +50,35 @@ pub(super) fn symbolic(ty: &Type) -> bool {
         })
 }
 
-/// What the relation `node` comes to where its left operand is one type
-/// with the right, or with a member of the set. `None` for any other: two
-/// that differ here may be one type in an instance, and
-/// [`super::stated::stated_equality`] says where none can.
+/// What the relation `node` comes to where `same` holds of its left operand
+/// and the right, or a member of the set on the right. `None` for any other:
+/// two that are not known to be the same may be so in an instance.
+pub(super) fn one_and_the_same(
+    node: &SourceUse,
+    same: impl Fn(&SourceUse, &SourceUse) -> bool,
+) -> Option<bool> {
+    let (left, right) = node.predicate_pair()?;
+    match node.predicate()? {
+        Predicate::Equal => same(&left, &right).then_some(true),
+        Predicate::NotEqual => same(&left, &right).then_some(false),
+        Predicate::Membership if right.constraint_set() => right
+            .parts()
+            .any(|member| same(&left, &member))
+            .then_some(true),
+        _ => None,
+    }
+}
+
+/// [`one_and_the_same`] of operands that are types, each read by `project`,
+/// where `equal` tells whether two are one type. Where none can be one,
+/// [`super::stated::stated_equality`] says so.
 pub(super) fn one_type(
     node: &SourceUse,
     project: impl Fn(&SourceUse) -> Option<Type>,
+    equal: impl Fn(&Type, &Type) -> bool,
 ) -> Option<bool> {
-    let (left, right) = node.predicate_pair()?;
-    let subject = project(&left)?;
-    let same = |operand: &SourceUse| {
-        project(operand).is_some_and(|ty| same_type(&ty, &subject) == Some(true))
-    };
-    match node.predicate()? {
-        Predicate::Equal => same(&right).then_some(true),
-        Predicate::NotEqual => same(&right).then_some(false),
-        Predicate::Membership if right.constraint_set() => {
-            right.parts().any(|member| same(&member)).then_some(true)
-        }
-        _ => None,
-    }
+    let subject = project(&node.predicate_pair()?.0)?;
+    one_and_the_same(node, |_, other| {
+        project(other).is_some_and(|ty| equal(&ty, &subject))
+    })
 }

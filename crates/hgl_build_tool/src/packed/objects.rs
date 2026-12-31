@@ -58,15 +58,32 @@ struct Paths {
 
 impl Paths {
     fn add(&mut self, bytes: &[u8]) {
-        if let Some(root) = self.root.as_deref().filter(|root| !root.is_empty()) {
-            let root = root.as_encoded_bytes();
-            if let Some(at) = bytes.windows(root.len()).position(|part| part == root) {
-                self.names.update(&[1]);
-                field(&mut self.names, &bytes[..at]);
-                field(&mut self.names, &bytes[at + root.len()..]);
-                field(&mut self.step, root);
-                return;
+        // The relocated tree and SDK are siblings. Match the tree first
+        // so its random basename also belongs to the step digest.
+        let tree = self.root.as_deref().map(Path::new);
+        let pack = tree
+            .and_then(Path::parent)
+            .filter(|dir| dir.file_name().is_some());
+        for root in tree.into_iter().chain(pack) {
+            let root = root.as_os_str().as_encoded_bytes();
+            if root.is_empty() {
+                continue;
             }
+            let Some(at) = bytes
+                .windows(root.len())
+                .enumerate()
+                .find_map(|(at, part)| {
+                    (part == root && matches!(bytes.get(at + root.len()), None | Some(b'/')))
+                        .then_some(at)
+                })
+            else {
+                continue;
+            };
+            self.names.update(&[1]);
+            field(&mut self.names, &bytes[..at]);
+            field(&mut self.names, &bytes[at + root.len()..]);
+            field(&mut self.step, root);
+            return;
         }
         self.names.update(&[0]);
         field(&mut self.names, bytes);
@@ -190,7 +207,7 @@ pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
     let store = env::var_os("HGL_PACKED_OBJECTS").map(PathBuf::from);
     let bypass = || {
         if let Some(store) = &store {
-            survey::record(store, None);
+            survey::record(store, None)?;
         }
         run()
     };
@@ -210,7 +227,7 @@ pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
     let Ok(Some(key)) = key(store, command, Path::new(source)) else {
         return bypass();
     };
-    survey::record(store, Some(&key));
+    survey::record(store, Some(&key))?;
     let entry = store.join(key.id());
     let lock = File::options()
         .create(true)
@@ -239,18 +256,22 @@ pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
 
 #[test]
 fn moving_the_step_changes_only_the_root_digest() {
-    let digests = |root: &str, file: &str| {
+    let digests = |pack: &str, tree: &str, argument: &str| {
         let mut paths = Paths {
-            root: Some(root.into()),
+            root: Some(format!("{pack}/{tree}").into()),
             step: Hasher::new(),
             names: Hasher::new(),
         };
-        paths.add(format!("-I{root}/{file}").as_bytes());
+        paths.add(argument.as_bytes());
         (paths.step.finalize(), paths.names.finalize())
     };
-    let (step, names) = digests("first", "sdk");
-    let (moved, same) = digests("second", "sdk");
+    let (step, names) = digests("/first", "tree-a", "-I/first/sdk/include");
+    let (moved, same) = digests("/second", "tree-b", "-I/second/sdk/include");
     assert_ne!(step, moved);
     assert_eq!(names, same);
-    assert_ne!(names, digests("first", "other").1);
+    assert_ne!(names, digests("/first", "tree-a", "-I/first/sdk/other").1);
+    let (step, names) = digests("/first", "tree-a", "/first/tree-a/header");
+    let (moved, same) = digests("/first", "tree-b", "/first/tree-b/header");
+    assert_ne!(step, moved);
+    assert_eq!(names, same);
 }

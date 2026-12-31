@@ -152,6 +152,7 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
     #[cfg(unix)]
     if let Some(store) = &store
         && matches!(suite, Suite::GateCore | Suite::GateSdk)
+        && matches!(result, Ok(0))
     {
         objects::report(store.path(), io::stdout().lock())?;
     }

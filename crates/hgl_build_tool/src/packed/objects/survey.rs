@@ -21,6 +21,7 @@ const PARTS: [&str; 7] = [
     "pch",
     "compiler",
 ];
+const SURVEY: &str = "survey";
 const REQUESTS: &str = "requests";
 const ROW: &str = "SDK object v1 ";
 const END: &str = "SDK objects v1 ";
@@ -73,24 +74,31 @@ impl Key {
     }
 }
 
-/// Only the two separate landing gates create this file.
+/// Only the two separate landing gates create a survey directory.
 pub(in crate::packed) fn start(store: &Path) -> io::Result<()> {
-    File::create_new(store.join(REQUESTS))?;
+    let survey = store.join(SURVEY);
+    std::fs::create_dir(&survey)?;
+    File::create_new(survey.join(REQUESTS))?;
     Ok(())
 }
 
 /// One entry per launcher call, including bypasses and run-local hits.
-pub(super) fn record(store: &Path, key: Option<&Key>) {
-    let append = || -> io::Result<()> {
-        let mut file = File::options().append(true).open(store.join(REQUESTS))?;
-        file.lock()?;
-        writeln!(file, "{}", serde_json::to_string(&key)?)
-    };
-    if let Err(error) = append()
-        && error.kind() != io::ErrorKind::NotFound
-    {
-        eprintln!("SDK object survey: {error}");
+pub(super) fn record(store: &Path, key: Option<&Key>) -> io::Result<()> {
+    let survey = store.join(SURVEY);
+    if !survey.try_exists()? {
+        return Ok(());
     }
+    let mut file = File::options().append(true).open(survey.join(REQUESTS))?;
+    file.lock()?;
+    writeln!(file, "{}", serde_json::to_string(&key)?)
+}
+
+/// Tester prefixes and replayed child output can contain arbitrary bytes.
+fn payload<'a>(line: &'a [u8], marker: &str) -> Option<&'a [u8]> {
+    let at = line
+        .windows(marker.len())
+        .position(|part| part == marker.as_bytes())?;
+    Some(&line[at + marker.len()..])
 }
 
 #[derive(Default)]
@@ -121,15 +129,18 @@ impl Survey {
     fn read(log: impl BufRead) -> Result<Self> {
         let mut survey = Self::default();
         let mut summary = None;
-        for line in log.lines() {
+        for line in log.split(b'\n') {
             let line = line?;
-            if let Some((_, row)) = line.split_once(ROW) {
-                let (key, count) = serde_json::from_str(row)?;
+            let line = line.strip_suffix(b"\r").unwrap_or(&line);
+            if let Some(row) = payload(line, ROW) {
+                let (key, count) = serde_json::from_slice(row)?;
                 if count == 0 || survey.counts.insert(key, count).is_some() {
                     return Err("invalid or duplicate SDK object row".into());
                 }
-            } else if let Some((_, end)) = line.split_once(END)
-                && summary.replace(end.to_owned()).is_some()
+            } else if let Some(end) = payload(line, END)
+                && summary
+                    .replace(std::str::from_utf8(end)?.to_owned())
+                    .is_some()
             {
                 return Err("expected a single SDK gate log".into());
             }
@@ -219,7 +230,7 @@ pub(in crate::packed) fn report(store: &Path, mut out: impl Write) -> Result<()>
 
 fn collect(store: &Path) -> Result<Survey> {
     let mut survey = Survey::default();
-    for line in BufReader::new(File::open(store.join(REQUESTS))?).lines() {
+    for line in BufReader::new(File::open(store.join(SURVEY).join(REQUESTS))?).lines() {
         match serde_json::from_str::<Option<Key>>(&line?)? {
             Some(key) => *survey.counts.entry(key).or_default() += 1,
             None => survey.bypass += 1,
@@ -244,6 +255,20 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::fs;
+
+    #[test]
+    fn recording_errors_propagate_only_for_enabled_surveys() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = dir.path();
+        record(store, None)?;
+        start(store)?;
+        let requests = store.join(SURVEY).join(REQUESTS);
+        fs::remove_file(&requests)?;
+        assert!(record(store, None).is_err());
+        fs::create_dir(requests)?;
+        assert!(record(store, None).is_err());
+        Ok(())
+    }
 
     #[test]
     fn gate_keys_and_repeated_requests() -> Result<()> {
@@ -298,11 +323,13 @@ mod tests {
             Some(&text),
             None,
         ] {
-            record(store, request);
+            record(store, request)?;
         }
         let mut log = Vec::new();
         collect(store)?.emit(&mut log)?;
-        let current = Survey::read(log.as_slice())?;
+        let mut replay = b"diagnostic \xff\n\xfe ".to_vec();
+        replay.extend_from_slice(&log);
+        let current = Survey::read(replay.as_slice())?;
         let mut output = Vec::new();
         current.compare(&previous, &mut output)?;
         let output = String::from_utf8(output)?;
