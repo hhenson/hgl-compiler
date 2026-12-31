@@ -11,19 +11,24 @@
 //! Unsupported pieces are reported where they stand and left out with their callers.
 //!
 //! - `names`: the Rust names of crates, functions, tests and locals.
+//! - `collections`: the Rust types of sets and dictionaries.
 //! - `composites`: the Rust types of structs, tuples and fixed lists.
 //! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call
 //!   an `eval` makes. A connection of a struct is written in `graphs::structs`.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
 //! - `nodes`: a written node's interface, guards and hooks. A call of `format` is
 //!   written in `nodes::format`, a read of a list or a window in `nodes::lists`, and
-//!   a part of an input or a value put together in `nodes::parts`.
+//!   a part of an input or a value put together in `nodes::parts`, and what is read
+//!   and published of a set or a dictionary in `nodes::keyed`.
 //! - `program`: which pieces can be written, the crates and the `main`.
 //! - `windows`: the Rust types of rolling windows.
 //! - [`runtime`]: the sources that `hgl` carries.
 //!
 //! It reads no expression and no callee of the typed tree (`tests/boundary.rs`).
 
+mod collections;
+#[cfg(test)]
+mod collections_tests;
 mod composites;
 #[cfg(test)]
 mod composites_tests;

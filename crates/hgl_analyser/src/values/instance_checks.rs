@@ -7,7 +7,7 @@ use crate::Program;
 use crate::const_inputs;
 use crate::store_keys::KeyUses;
 
-use super::{application_views, forwarding_walk, operator_defaults, requirements, sizes};
+use super::{application_views, forwarding_walk, omitted_defaults, requirements, sizes};
 
 /// Collects const demands, checks instances and applications, and returns
 /// the store key uses found in instances for the whole-program key check.
@@ -28,7 +28,7 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) -> Key
     );
     let source = requirements::independent_source_bodies(program);
     let read = diagnostics.len();
-    let mut instance_calls = operator_defaults::check(program, &source, diagnostics);
+    let mut instance_calls = omitted_defaults::check(program, &source, diagnostics);
     let mut store_keys = KeyUses::default();
     forwarding_walk::check_instances(
         program,
