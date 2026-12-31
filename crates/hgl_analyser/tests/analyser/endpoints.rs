@@ -661,6 +661,8 @@ fn the_whole_requires_decides_what_all_valid_takes() {
         "U == T && U == Quote",
         "Quote == T",
         "list<U, 2> == T",
+        "U == list<T, 2> && U in {list<Quote, 2>, list<i64, 2>} && U != list<i64, 2>",
+        "(U == list<T, 2> && U == list<Quote, 2>) || T in struct",
         "(T == U && U == Quote) || T == Quote",
         "(T == U || T == Quote) && U == Quote",
         "T in {i64, Quote} && T != i64",
@@ -679,6 +681,7 @@ fn the_whole_requires_decides_what_all_valid_takes() {
         "T == U",
         "U == T && U == i64",
         "!(T != i64)",
+        "(U == list<T, 2> && U in {list<Quote, 2>, list<i64, 2>}) || T in struct",
         "!(T != Quote && U == T)",
         "(T == U && U == Quote) || U == Quote",
         "(T == U && U == Quote) || T == i64",
@@ -725,6 +728,8 @@ fn all_valid_of_a_child_is_judged_in_each_listed_receiver() {
         "T in {A, C} && T != C || T in abstract struct",
         "!(T != A)",
         "T == E<U> && U == i64 || T == C",
+        "(T == E<U> && U in {i64, A} && T != E<A>) || T == C",
+        "(T in {E<i64>, E<A>} && T == E<U> && U != A) || T == C",
     ] {
         let checked = checked(requires, "");
         assert_eq!(
@@ -741,6 +746,10 @@ fn all_valid_of_a_child_is_judged_in_each_listed_receiver() {
         "T == C || T in abstract struct",
         "T in {A, C} && T != A || T in abstract struct",
         "T == E<U> && U == A || T == C",
+        "(T == E<U> && U in {i64, A} && T != E<i64>) || T == C",
+        "T == E<U> && U in {i64, A} && T != E<i64>",
+        "(T in {E<i64>, E<A>} && T == E<U> && U != i64) || T == C",
+        "(T == E<U> && T in {E<A>, E<C>}) || T == C",
     ] {
         let checked = checked(requires, "");
         assert_eq!(checked.summary(), NONE, "{requires}: {}", checked.report);

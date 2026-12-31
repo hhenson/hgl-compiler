@@ -19,9 +19,9 @@ use super::fit::{nullable, reads_cycle, whole};
 use super::read_state::EntryKey;
 use super::references::RefRead;
 use super::requirements::{ArmTerm, Categories, ParameterLinks, RequirementSource, condition_arms};
-use super::unification::type_pack;
+use super::unification::{infer, type_pack};
 use super::{BOOL, Fact, Typer, children};
-use crate::declared::mentions;
+use crate::declared::{mentions, names_parameter, substitute_within};
 use crate::hir::{
     EndpointOperation, Expr, ExprKind, Hook, LocalId, Node, Stmt, ValueCategory,
     walk_statement_nodes,
@@ -1260,30 +1260,105 @@ impl Typer<'_> {
         let own = self.env.generic_locations();
         let fixed = |ty: &Type| whole(ty) && !mentions(ty, &own);
         // GEN-3e: `T is Shape` leaves the structs that inherit from it too.
-        let single: Vec<_> = (facts.relations.iter())
+        let equations: Vec<_> = (facts.relations.iter())
             .filter_map(|(at, types, predicate)| match types.as_slice() {
-                [only] if fixed(only) && *predicate != Predicate::Is => {
-                    Some((*at, Argument::Type(only.clone())))
-                }
+                [only] if *predicate != Predicate::Is => Some((*at, only.clone())),
                 _ => None,
             })
             .collect();
+        let mut derived = Vec::new();
         for (at, types, predicate) in &mut facts.relations {
             if *predicate == Predicate::Is {
                 continue;
             }
-            // The parameters equal to this one have its type too.
-            let class = facts.same.related([*at]);
+            let mut trials = Vec::new();
             types.retain(|ty| {
-                let given = class.iter().map(|at| (*at, Argument::Type(ty.clone())));
-                let trial: Vec<_> = given.chain(single.iter().cloned()).collect();
-                !fixed(ty) || self.admits_trial_in(&trial, arm)
+                if !fixed(ty) {
+                    return true;
+                }
+                let trial = self.completed_trial((*at, ty), &equations, &facts.same);
+                let admitted = self.admits_trial_in(&trial, arm);
+                if admitted {
+                    trials.push(trial);
+                }
+                admitted
             });
             if types.is_empty() {
                 return None;
             }
+            // What each type that is left gives another parameter bounds it.
+            if trials.len() == types.len() {
+                for generic in &self.env.signature.generics {
+                    let given = trials.iter().map(|trial| {
+                        trial.iter().find_map(|(of, given)| match given {
+                            Argument::Type(ty) if *of == generic.at && fixed(ty) => Some(ty),
+                            _ => None,
+                        })
+                    });
+                    if generic.at != *at
+                        && let Some(given) = given.collect::<Option<Vec<_>>>()
+                    {
+                        let given = given.into_iter().cloned().collect();
+                        derived.push((generic.at, given, Predicate::Membership));
+                    }
+                }
+            }
         }
+        facts.relations.extend(derived);
         Some(())
+    }
+
+    /// The trial that gives a parameter a type, with all that the
+    /// `equations` of an arm then settle (GEN-3c): under `T == Box<U>`, the
+    /// type of U gives that of T, and the type of T that of U. The
+    /// parameters that are the `same` have one type.
+    fn completed_trial(
+        &self,
+        (at, ty): (Location, &Type),
+        equations: &[(Location, Type)],
+        same: &ParameterLinks,
+    ) -> Vec<(Location, Argument)> {
+        let generics = &self.env.signature.generics;
+        let own = self.env.generic_locations();
+        let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
+        let give = |found: &mut Vec<Option<Argument>>, at: Location, given: &Argument| {
+            let class = same.related([at]);
+            for (generic, slot) in generics.iter().zip(found) {
+                if class.contains(&generic.at) {
+                    slot.get_or_insert_with(|| given.clone());
+                }
+            }
+        };
+        give(&mut found, at, &Argument::Type(ty.clone()));
+        loop {
+            let before = found.iter().flatten().count();
+            for (at, pattern) in equations {
+                let map: Vec<_> = (generics.iter().zip(&found))
+                    .filter_map(|(generic, given)| Some((generic.at, given.as_ref()?)))
+                    .collect();
+                let written = substitute_within(pattern, &map);
+                let actual = map.iter().find_map(|(of, given)| match given {
+                    Argument::Type(ty) if of == at => Some(ty.clone()),
+                    _ => None,
+                });
+                if let Some(actual) = actual {
+                    infer(pattern, &actual, generics, &mut found);
+                } else if whole(&written) && !mentions(&written, &own) {
+                    give(&mut found, *at, &Argument::Type(written));
+                }
+            }
+            for (slot, generic) in generics.iter().enumerate() {
+                if let Some(given) = found[slot].clone() {
+                    give(&mut found, generic.at, &given);
+                }
+            }
+            if found.iter().flatten().count() <= before {
+                let settled = generics.iter().zip(found);
+                return settled
+                    .filter_map(|(generic, given)| Some((generic.at, given?)))
+                    .collect();
+            }
+        }
     }
 }
 
@@ -1328,11 +1403,12 @@ impl ArmFacts {
     fn listed(&self, ty: &Type, at: Location, asked: &mut Vec<Location>) -> Vec<Type> {
         let class = self.same.related([at]);
         // Every relation bounds it. The one that says most is read: `T is
-        // Shape` leaves structs unnamed, and a parameter may be open.
+        // Shape` leaves structs unnamed, and a type that names a parameter
+        // may be open.
         let bound = (self.relations.iter())
             .filter(|(of, ..)| class.contains(of))
             .min_by_key(|(_, types, predicate)| {
-                let open = |ty: &&Type| matches!(ty, Type::Parameter { .. });
+                let open = |ty: &&Type| names_parameter(ty);
                 (
                     types.iter().filter(open).count(),
                     *predicate == Predicate::Is,
