@@ -540,10 +540,12 @@ impl Writer<'_> {
             K::OrNull(of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
                 format!("({}).ok()", self.value(of, depth))
             }
-            K::Typed(_) if self.updated.as_ref().is_some_and(|part| part.at == at) => {
+            K::Typed(_) | K::Element(_)
+                if self.updated.as_ref().is_some_and(|part| part.at == at) =>
+            {
                 self.updated_part(at)
             }
-            K::Typed(_) if let Some(of) = &value.element => self.element(of, value, depth),
+            K::Element(of) => self.element(of, value, depth),
             K::Typed(_)
                 if let Some(of) = &value.part
                     && (value.member.is_none() || self.through_engine(of)) =>

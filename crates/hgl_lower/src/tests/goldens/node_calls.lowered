@@ -426,7 +426,9 @@
     valid #0
     @0:803..808 typed
     @0:837..876 publish out whole @0:844..876 i64 fails changes call m.sum hold AsValue
-      to 0 Refer @0:848..856 i64 fails typed
+      to 0 Refer @0:848..856 i64 fails element Inline
+        @0:848..853 list<i64> read #1
+        @0:854..855 i64 literal Written(Int(0))
       to 1 Value @0:858..875 i64 fails changes call m.replace assigns hold No
         to 0 Place { indexed: false, beside: false } @0:866..871 list<i64> typed
         to 1 Value @0:873..874 i64 literal Written(Int(5))
@@ -540,7 +542,9 @@
     @0:2389..2394 typed
     @0:2427..2432 let #2 Own @0:2435..2459 i64 fails changes call m.bump assigns hold InTurn
       to 0 Place { indexed: false, beside: true } @0:2440..2448 i64 fails typed
-      to 1 Copy @0:2450..2458 i64 fails typed
+      to 1 Copy @0:2450..2458 i64 fails element Inline
+        @0:2450..2455 list<i64> read #1
+        @0:2456..2457 i64 literal Written(Int(1))
     @0:2472..2477 let #3 Own @0:2480..2536 i64 fails changes call m.bump assigns hold AsValue
       to 0 Place { indexed: true, beside: false } @0:2492..2500 i64 fails typed
       to 1 Value @0:2506..2535 i64 fails changes do Statements
