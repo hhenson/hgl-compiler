@@ -323,3 +323,16 @@ const fn windows(x: delta<dict<str, list<rolling_window<i64, 2>>>>) -> str => co
 "#;
     marked(&[("m.hgl", source)]);
 }
+
+/// TYPE-14, GEN-5, TYPE-10: len infers its element from the published list.
+#[test]
+fn len_of_an_optional_list_of_window_structs() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+struct Live { w: rolling_window<i64, 2> }
+fn read(xs: list<Live, 2>?) -> i64 => len(xs)
+fn plain(xs: list<Live, 2>) -> i64 => len(xs)
+"#,
+    )]);
+}

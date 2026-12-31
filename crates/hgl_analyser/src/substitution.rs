@@ -1051,13 +1051,15 @@ impl Program {
     /// parameters and type descriptors can occur inside aggregate elements.
     pub(crate) fn specialize_constant(
         &self,
+        select: Option<crate::constant::CoreEquality>,
+        constants: &crate::constant::Constants,
         value: &ConstantValue,
         map: &[(Location, &Argument)],
     ) -> ConstantValue {
         let placed = self.project_constant(value, map, &|descriptor| {
             self.specialize_query(descriptor, map)
         });
-        crate::constant::fold_instance_operation(placed, self)
+        crate::constant::fold_instance_operation(placed, self, constants, select)
     }
 
     /// GEN-5k, TYPE-18: put the arguments in both the value and its
@@ -1550,6 +1552,7 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
             | ConstantValue::Field(part, _, _)
             | ConstantValue::PackKeyMembership { key: part, .. }
             | ConstantValue::Constructed { from: part, .. } => 2 + length(part),
+            ConstantValue::Choice(parts) => 2 + parts.iter().map(length).sum::<usize>(),
             ConstantValue::Binary(_, first, second)
             | ConstantValue::Entry(first, second, _)
             | ConstantValue::RangeLength(first, second) => 2 + length(first) + length(second),
@@ -1752,6 +1755,31 @@ fn simplest_binary(
     }))
 }
 
+/// GEN-3, CTRL-10: an equality can decide the guard. Only the
+/// chosen arm then contributes to the constant.
+fn simplest_choice(
+    parts: &[ConstantValue; 3],
+    rules: &[(ConstantValue, ConstantValue)],
+    room: &mut usize,
+) -> Result<Option<ConstantValue>, TooHeavy> {
+    let [guard, yes, no] = parts;
+    let (guard, changed) = simplest_operand(guard, rules, room)?;
+    Ok(if let ConstantValue::Bool(taken) = *guard {
+        let arm = if taken { yes } else { no };
+        Some(simplest_operand(arm, rules, room)?.0.into_owned())
+    } else {
+        let (yes, y) = simplest_operand(yes, rules, room)?;
+        let (no, n) = simplest_operand(no, rules, room)?;
+        (changed || y || n).then(|| {
+            ConstantValue::Choice(Box::new([
+                guard.into_owned(),
+                yes.into_owned(),
+                no.into_owned(),
+            ]))
+        })
+    })
+}
+
 /// `value` with each of its parts the [`simplest`], and worked out where it
 /// can be. An operation whose evaluation fails stays as it is written. `None`
 /// where no rule applies to a part. The parts are charged to `room`.
@@ -1779,6 +1807,7 @@ fn with_simplest_parts(
             })
         }
         ConstantValue::Binary(..) => simplest_binary(value, rules, room)?,
+        ConstantValue::Choice(parts) => simplest_choice(parts, rules, room)?,
         ConstantValue::Entry(of, key, projection) => {
             let Some([of, key]) = simplest_pair(of, key, rules, room)? else {
                 return Ok(None);
