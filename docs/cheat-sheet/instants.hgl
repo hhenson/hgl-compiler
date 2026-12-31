@@ -29,7 +29,15 @@ const fn hour_known() -> i64 => hour_of<written>()
 # expect-error(type, "generic.argument_constant")
 const fn hour_unknown() -> i64 => hour_of<zoned>()
 
+# EXPR-6, LEX-12: only the second guard reads the time.
+const fn wide<T>(at: T) -> bool => true
+const fn flag<const b: bool>() -> bool => b
+const fn skipped() -> bool => flag<false && !wide(@2026-07-24T12:00[Europe/London])>()
+# expect-error(type, "generic.argument_constant")
+const fn reached() -> bool => flag<true && !wide(@2026-07-24T12:00[Europe/London])>()
+
 test zoned_constants {
+    assert !skipped()
     assert hour_known() == 12
 }
 
