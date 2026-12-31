@@ -14,6 +14,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `const fn costed() -> i64 => 1`, `assert costed() == 1` inside `test imported_helper` | The helper reports `name.duplicate` if any part of the module imports `costed` or uses it as an import alias. The declaration alone is reported, not its uses. | [UNIT-12][unit], [TST-2][tst], [ERR-9][err] |
 | `assert tick_label(100) == "regular"`, `assert eval tick_label([100, 102]) == ["regular", "high"]` | On hgraph and hgl-rust, check a value function directly or over a trace | [FN-6][fn], [TST-4][tst] |
 | `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick. On `hgl-rust`, compare literal numeric, Boolean, text and calendar traces | [TST-6][tst] |
+| `assert eval price([null, _, 7]) == [null, _, 7]` | On both targets, a nullable scalar publishes null, skips a tick, then publishes 7 | [TST-5][tst], [TYPE-14][types] |
+| `assert eval pair([1, _], [2, 3]) == [(1, 2), delta<tuple<i64, i64>>(updated: (null, 3))]` | On both targets, a whole tuple, fixed list or struct checks the held value. A delta checks the exact change, here only the second position | [TST-5][tst], [TYPE-16][types] |
 | `assert eval fee() == [7]` | On hgraph, evaluate the feed directly against the adaptor bound at the default path | [TST-5][tst], [SVC-3][svc] |
 | `assert eval{start: @2300-01-01T00:00Z} doubled(value: [7]) == []` | With no end given, a start at or after `latest_end` gives an empty trace | [RUN-5][run], CRUN-3 |
 | `eval doubled([keep(1us): 7, 1us: 9])` | The generic function `keep(1us)` returns `1us`, so the second key gives `trace.key_order`. Constant keys must increase in both inputs and expectations | [TST-7][tst] |

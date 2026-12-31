@@ -87,7 +87,7 @@ runner: planned
 
 hgl-rust: partial
 
-- Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). Other results, comparisons between runs and tolerances remain unsupported.
+- Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). See TST-5 for nullable and composite results. Comparisons between runs and tolerances remain unsupported.
 
 ## TST-5
 
@@ -151,6 +151,12 @@ hgraph: partial
   matches silence. Payload cells that require conversion to the result
   delta remain unsupported (TST-6, TYPE-16, #4442).
 
+hgl-rust: partial
+
+- A nullable scalar cell publishes or expects a value or null. A fixed list, tuple or concrete struct of supported scalars compares a literal whole with the held value and a literal delta with the exact change (#4692).
+- A null property in a struct delta omits that update. An expectation with an explicitly empty nested delta is declined because leaf updates cannot distinguish it from an omitted child.
+- Left: removal literals, growing lists, nullable parts and nullable composites.
+
 ## TST-6
 
 hgraph: done
@@ -164,7 +170,7 @@ runner: planned
 
 hgl-rust: partial
 
-- Compares dense scalar publications by microsecond offset, skipping placeholders including trailing ones. Bound traces remain unsupported.
+- Compares dense publications by microsecond offset, skipping placeholders including trailing ones. Bound traces remain unsupported.
 
 ## TST-7
 
@@ -201,6 +207,10 @@ lowering: done
 runner: planned
 
 - Eval builds core replay, the target and core record; fresh state for each invocation
+
+hgl-rust: partial
+
+- Records each eval separately. The result wires of a fixed composite feed one recorder (#4692). See TST-5 for the remaining forms.
 
 ## TST-9
 
@@ -344,6 +354,7 @@ runner: planned
 
 hgl-rust: partial
 
+- Records a nullable scalar publication even when null. Records a fixed composite’s changes together, with the held value when all leaves are valid (#4692).
 - A count or duration window replays and records scalar arrivals. A departure
   alone gives no trace cell. Passing a trace to a value function remains open (#4524).
 

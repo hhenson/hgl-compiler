@@ -20,7 +20,7 @@ use crate::natives::{self, Native};
 use crate::program::place;
 
 use super::repr::{MEMBER, Repr};
-use super::{Writer, indent, scalar_type};
+use super::{Writer, indent};
 
 impl Writer<'_> {
     /// The form of an ordinary value of `ty`, where it has one. In a node, a composite and
@@ -132,14 +132,17 @@ impl Writer<'_> {
                     // TIME-7. The whole value is evaluated before it is written.
                     let expected = if self.publishes_parts() {
                         Some(Repr::Composite)
-                    } else if let Some(Type::RollingWindow { value, .. }) = self
-                        .node
-                        .and_then(|node| node.output.as_ref())
-                        .map(|out| &out.ty)
-                    {
-                        self.repr(value)
                     } else {
-                        None
+                        match self
+                            .node
+                            .and_then(|node| node.output.as_ref())
+                            .map(|out| &out.ty)
+                        {
+                            Some(Type::RollingWindow { value, .. }) => self.repr(value),
+                            // TYPE-14. Fit both a present value and a bare null.
+                            Some(ty @ Type::Nullable(_)) => self.repr(ty),
+                            _ => None,
+                        }
                     };
                     let written = self.fitted(value, expected.as_ref(), depth);
                     let value = self.written(value, written);
@@ -958,7 +961,7 @@ impl Writer<'_> {
                     return read;
                 }
                 let view = self.view(local);
-                let how = if scalar_type(&binding.ty) == Some(crate::graphs::STR) {
+                let how = if crate::graphs::text_payload(&binding.ty) {
                     "cloned"
                 } else {
                     "copied"

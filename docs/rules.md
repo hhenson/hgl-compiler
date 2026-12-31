@@ -97,7 +97,8 @@ Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
 no compiler stage implements them.
 
-The Rust test host compares literal scalar traces and checks escaping
+The Rust test host compares literal traces of scalars, nullable scalars,
+fixed lists, tuples, structs and supported collections. It checks escaping
 execution failures. See [Tests and eval](rules/tests-and-eval.md) for the
 supported forms and [Core](rules/core.md) for simulation bounds.
 

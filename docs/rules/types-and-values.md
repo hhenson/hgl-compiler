@@ -850,7 +850,8 @@ hgl-rust: partial
 - The Rust engine preserves null in ordinary values. Its type metadata excludes `T?` as a dictionary key or set element while allowing a nullable part of a key when `T` can be hashed (TYPE-1).
 - Generated scalar handlers use ordinary nullable locals and test their presence.
 - Value code takes, gives, holds and compares a nullable of any ordinary value (#4683).
-- Left: nullable temporal interfaces, `not_null`, temporal widening and collection key checks.
+- Scalar wires and test traces carry nullable payloads, including a published null (#4692).
+- Left: nullable composite interfaces, `not_null`, temporal widening and collection key checks.
 
 ## TYPE-15
 
@@ -942,6 +943,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A test can expect the changed parts of a fixed list, tuple or concrete struct (#4692).
 - A node publishes a written change of a set or a dictionary of scalars, passes on
   the change of an input, and a trace gives and expects one (`collections`, #4599).
   So it does of a dictionary of structs, tuples or fixed lists, whose entries change by
