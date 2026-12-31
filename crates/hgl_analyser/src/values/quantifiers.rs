@@ -625,7 +625,7 @@ impl Witnesses<'_, '_> {
         for (element, argument) in elements.iter().enumerate() {
             let keys = [(at, argument)];
             let (matches, checked) = if let Some(typer) = self.typer
-                && let Some((index, value)) =
+                && let Some((index, value, _)) =
                     typer.value_equality(self.declaration, self.generics, &body, state, &keys)
             {
                 let Some(value) = value else {
@@ -768,7 +768,7 @@ impl Witnesses<'_, '_> {
     ) {
         let Some(typer) = self.typer else { return };
         for term in terms.iter().filter(|term| term.relation()) {
-            if let Some((slot, Some(value))) =
+            if let Some((slot, Some(value), _)) =
                 typer.value_equality(self.declaration, self.generics, term, state, &[])
                 && state[slot].is_none()
                 && !self.held.contains(&self.generics[slot].at)
@@ -1046,7 +1046,7 @@ impl Witnesses<'_, '_> {
                         && !terms.iter().any(|term| {
                             matches!(
                                 typer.value_equality(self.declaration, self.generics, term, &state, &[]),
-                                Some((slot, None)) if links.find(slot) == links.find(first)
+                                Some((slot, None, _)) if links.find(slot) == links.find(first)
                             )
                         })
                     {

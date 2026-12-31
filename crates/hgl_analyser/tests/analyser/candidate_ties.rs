@@ -4020,6 +4020,27 @@ fn different_defaults_can_require_both_options_to_be_explicit() {
     }
 }
 
+/// GEN-6f.3, GEN-6h.2. Only omission lets each guard read its own z.
+/// The required options alone fill the entire 256-call budget.
+#[test]
+fn opposite_defaults_can_tie_only_when_omitted() {
+    let required = "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool";
+    let guard = "a && b && c && d && e && f && g && h";
+    let left = format!("{required}, const z: bool = true");
+    let right = format!("{required}, const z: bool = false");
+    let positive = format!(" requires z && {guard}");
+    let negative = format!(" requires !z && {guard}");
+    let first = (left.as_str(), positive.as_str());
+    let second = (right.as_str(), negative.as_str());
+    for (one, two) in [(first, second), (second, first)] {
+        check_guarded_tie(
+            one,
+            two,
+            "a: true, b: true, c: true, d: true, e: true, f: true, g: true, h: true",
+        );
+    }
+}
+
 /// GEN-6h.2. The hints repeat single changes. Counting them twice
 /// would exhaust the budget before assignment 236.
 #[test]
@@ -4035,12 +4056,20 @@ fn check_boolean_tie(options: &str, guard: &str, arguments: &str) {
     check_boolean_tie_orders(options, options, guard, arguments);
 }
 
-/// GEN-6h.2. Check the warnings before adding the ambiguous call.
 fn check_boolean_tie_orders(left: &str, right: &str, guard: &str, arguments: &str) {
+    check_guarded_tie((left, guard), (right, guard), arguments);
+}
+
+/// GEN-6h.2. Check the warnings before adding the ambiguous call.
+fn check_guarded_tie(
+    (left, left_guard): (&str, &str),
+    (right, right_guard): (&str, &str),
+    arguments: &str,
+) {
     let declarations = format!(
         "operator pick(x: i64) -> i64\n\
-         impl const fn pick<{left}>(x: i64) -> i64{guard} => 1\n\
-         impl const fn pick<{right}>(x: i64) -> i64{guard} => 2\n"
+         impl const fn pick<{left}>(x: i64) -> i64{left_guard} => 1\n\
+         impl const fn pick<{right}>(x: i64) -> i64{right_guard} => 2\n"
     );
     let checked = module(&declarations);
     assert_eq!(checked.front_end_errors, 0, "{}", checked.report);

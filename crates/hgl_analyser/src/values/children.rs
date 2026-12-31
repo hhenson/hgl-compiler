@@ -2252,12 +2252,13 @@ impl<'a> Typer<'a> {
                 return true;
             }
         }
-        if !guarded_entry {
-            return false;
-        }
-        // TIME-1: a runtime child index is checked when it runs.
+        // TIME-1: a runtime child index is checked when it runs, and the
+        // instance tells what the entry is.
         if path.contains(&WrittenStep::Runtime) {
             return true;
+        }
+        if !guarded_entry {
+            return false;
         }
         self.unadmitted_child(read, read.at());
         // One report for one child on a path.

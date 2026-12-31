@@ -1641,7 +1641,6 @@ fn guarded_options(
     let mut inputs = Vec::new();
     let mut alternatives = Vec::new();
     let mut explicit = Vec::new();
-    let mut changes = 0;
     for (index, (key, ty, values)) in required.iter().chain(optional).enumerate() {
         let slot = key.generic_parameter(signature)?;
         let domain = &domains[slot];
@@ -1679,10 +1678,9 @@ fn guarded_options(
         let chosen = if omitted {
             default.as_ref()
         } else {
-            let position = values.iter().position(fits)?;
-            changes += usize::from(position != 0);
-            inputs.push(input(&values[position]));
-            Some(&values[position])
+            let value = values.iter().find(|value| fits(value))?;
+            inputs.push(input(value));
+            Some(value)
         };
         // GEN-6e.4: b || c leaves both domains open. Their union retains
         // the value from each branch, which can complete another conjunct.
@@ -1704,8 +1702,10 @@ fn guarded_options(
         trial.extend(explicit);
         trial
     });
-    let overrides = inputs.len() > required.len();
-    let base = (overrides || (changes > 1 && large)).then(|| inputs.clone());
+    // GEN-6f.3, GEN-6h.2: a tie may require different defaults.
+    // Try omission before overrides can displace it from the product.
+    // The empty call was already judged, and the cache covers repeats.
+    let base = (!inputs.is_empty()).then(|| inputs.clone());
     let variants = alternatives.into_iter().map(move |alternative| {
         let mut trial = inputs.clone();
         if let Some(slot) = trial.iter_mut().find(|arg| arg.key == alternative.key) {
@@ -1715,7 +1715,7 @@ fn guarded_options(
         }
         trial
     });
-    Some(joint.into_iter().chain(base).chain(variants))
+    Some(base.into_iter().chain(joint).chain(variants))
 }
 
 /// GEN-6e.4: enumerate combinations without allocating the product.
