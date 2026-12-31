@@ -127,7 +127,7 @@ use super::dependent_packs::{
 };
 use super::fit::{
     accepts_float, checked_child_result, field_value_type, fixed_list_for_parameter,
-    fixed_list_for_unsized, is_integer_literal, matches_template, not_null, operator_callback_type,
+    fixed_list_widening, is_integer_literal, matches_template, not_null, operator_callback_type,
     placed, whole,
 };
 use super::forms::Taken;
@@ -1643,8 +1643,15 @@ impl<'a> Typer<'a> {
         // GEN-5k (R4): whether it reads the T of a `T?` operand.
         let reads_nullable = given.iter().zip(bound).any(|(given, &place)| {
             // CTRL-10: an `if` its place types can be a `T?` too.
-            parameter_type(&taken.signature, &taken.type_packs, place)
-                .is_some_and(|ty| self.taken(ty, given.ty()) == Some(Taken::Read))
+            parameter_type(&taken.signature, &taken.type_packs, place).is_some_and(|ty| {
+                // FN-3, ERR-12, ERR-15: count the nullable read even
+                // after taking a result or before wiring a constant.
+                let payload = self.wired_atomic(ty, &given.value);
+                matches!(
+                    self.taken(payload.as_ref().unwrap_or(ty), given.ty()),
+                    Some(Taken::Read | Taken::ValueRead)
+                )
+            })
         });
         let valued_anonymous_parameters = given
             .iter()
@@ -1876,13 +1883,14 @@ impl<'a> Typer<'a> {
                 public,
                 &|supplied, left, right| parent_order(program, supplied, left, right),
                 |left_index, right_index| {
-                    given.iter().zip(&left.bound).zip(&right.bound).find_map(
-                        |((argument, left_place), right_place)| {
-                            (left_place.parameter() == Some(left_index)
-                                && right_place.parameter() == Some(right_index))
-                            .then(|| selection::Supplied::of(argument.ty(), &argument.value))
-                            .flatten()
-                        },
+                    selection::Supplied::of(
+                        given.iter().zip(&left.bound).zip(&right.bound).filter_map(
+                            |((argument, left_place), right_place)| {
+                                (left_place.parameter() == Some(left_index)
+                                    && right_place.parameter() == Some(right_index))
+                                .then_some((argument.ty(), &argument.value))
+                            },
+                        ),
                     )
                 },
             )
@@ -1898,7 +1906,7 @@ impl<'a> Typer<'a> {
         let untold = admitted.untold || !pending.is_empty();
         let unjudged = pending.into_iter().find_map(|chosen| chosen.unjudged);
         if widening && selected.len() > 1 {
-            self.prefer_widened(&mut selected, given);
+            self.prefer_widened(public, &mut selected, given);
         }
         // GEN-5: of candidates with the same parameter types, prefer
         // the one the operands can call directly (FN-4, FN-6).
@@ -2429,7 +2437,9 @@ pub(super) fn keeps_function_read(
         return false;
     };
     matches!(value.kind, ExprKind::StaticCallable(_))
-        && whole(&value.ty)
+        // GEN-2, FN-17: an omitted size agrees with any size but
+        // still needs the candidate's reading before applying defaults.
+        && !super::unification::incomplete(&value.ty)
         && template.value == actual.value
         && template.parameters.iter().all(|input| whole(input.ty()))
         && template.result.as_ref().is_none_or(whole)

@@ -30,6 +30,8 @@ missing or of any length, and are totalled too.
 - A size that a `const fn` computes from a constant,
   `flat_batch<readings_for(VENUES)>(2.5)` ([GEN-8][generics],
   [FN-1][functions]).
+- The requested size of `flat_prices(1)` determines the unit of the
+  price ([GEN-5c][generics], [GEN-5j][generics]).
 - A comparison of a constant as a generic argument,
   `report_label<VENUES<3>()` ([GEN-14][generics]).
 - The helper `start_batch` wraps a first reading in a list whose element type
@@ -194,7 +196,12 @@ The second call supplies an optional batch, so the nullable candidate
 handles the missing value ([TYPE-14][types]). Each Boolean flag passed to
 `observations` counts as one reading.
 
+The checker also selects the nullable candidate for an optional pair.
+Running that conversion on HGraph is still [open](https://github.com/hhenson/hgl-compiler/issues/2467).
+
 ```hgl
+const fn pair_total(pair: list<f64, 2>?) -> f64 => batch_total(pair)
+
 test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0
@@ -225,7 +232,8 @@ impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
 
 For one or two readings, `reading_kind` uses the second key to distinguish
 an interval from a point. A single reading skips the arm that needs two
-types for `ReadingBounds`.
+types for `ReadingBounds`. For a pair, `closing_position` can ask for the
+position after the opening reading because both positions exist.
 
 ```hgl
 # CTRL-16, GEN-10c. Only an interval needs opening and closing types.
@@ -240,9 +248,16 @@ const fn reading_kind<...Ts>(values: ...Ts) -> str {
     return "point"
 }
 
+# GEN-3, GEN-7c, GEN-10a. The closing reading follows the opening one.
+const fn next_position<...Ts, const Start: i64 = 0>(readings: tuple<...Ts>) -> i64
+    requires any k in arg_keys(Ts) { k == Start + 1 } => Start + 1
+
+const fn closing_position<...Us{2}>(pair: tuple<...Us>) -> i64 => next_position(pair)
+
 test a_pair_of_readings_has_its_own_candidate {
+    assert closing_position((2.0, 5.0)) == 1
     assert reading_kind(2.0) == "point"
-    assert reading_kind(2.0, 5.0) == "interval"
+    assert reading_kind(2.0, 5.0) == "interval" && reading_kind(2.0, 5) == "interval"
     assert batch_kind([2.0, 5.0]) == "open and close"
     assert batch_kind([1.0, 2.0, 6.0]) == "series"
     # GEN-5h. The second candidate widens the differing literal in closing.
@@ -381,7 +396,8 @@ test a_ratio_check_runs_alongside_raw_fills {
 
 The size of a batch need not be written out. A value function of constants
 computes it where the call is compiled, so `quiet` is a `list<f64, 4>`
-([GEN-8][generics]):
+([GEN-8][generics]). The same calculation inside `ok` supplies a fixed
+result to `usable_size`.
 
 ```hgl
 /** How many readings a batch holds for so many venues, two from each. */
@@ -392,23 +408,59 @@ const VENUES: i64 = 2
 /** A batch of one size that repeats a quiet market's reading. */
 const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..<N: reading]
 
+/** A fixed batch size can also arrive as a successful result (FN-1, ERR-2). */
+const fn usable_size(const size: result<i64, error>) -> bool => is_ok(size)
+const fn has_batch_size(const venues: i64) -> bool => usable_size(ok(readings_for(venues)))
+
 test a_batch_size_is_computed_from_the_venues {
+    assert has_batch_size(VENUES)
     let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
     assert mean(quiet) == 2.5
+}
+```
+
+For a pair of prices, `flat_prices(1)` takes `1` as an integer count of
+ticks. Each tick is worth `0.125`. Asking for three prices sets `N` to
+`3` from the result type ([GEN-5c][generics]). The condition `N == 2`
+then rules out the integer candidate before the compiler settles the
+literal's type ([GEN-5j][generics]). The other candidate takes `1` as
+an `f64` and repeats it three times.
+
+```hgl
+/** A pair of prices in ticks or three prices in currency units. */
+operator flat_prices<T, R>(price: T) -> R
+impl const fn flat_prices<const N: i64>(ticks: i64) -> list<f64, N> requires N == 2 =>
+    flat_batch<N>(convert<f64>(ticks) * 0.125)
+impl const fn flat_prices(price: f64) -> list<f64, 3> => [price, price, price]
+
+test the_requested_size_selects_the_price_unit {
+    # GEN-5c, GEN-5j. Only the result type supplies N.
+    let pair: list<f64, 2> = flat_prices(1)
+    let trio: list<f64, 3> = flat_prices(1)
+    assert pair == [0.125, 0.125]
+    assert trio == [1.0, 1.0, 1.0]
 }
 ```
 
 `report_label` picks its heading from a comparison of the same constant.
 The first `>` closes the argument list, so the `<` after `VENUES` compares,
 with or without spaces ([GEN-14][generics]). A greater-than comparison there
-needs parentheses.
+needs parentheses. After the call, `>(1)` compares its result with one.
 
 ```hgl
 /** Label a desk's report. `single` is settled as the program is compiled. */
 const fn report_label<const single: bool>() -> str =>
     if single { "one page" } else { "page per venue" }
 
+/** Count the pages needed for the report. */
+const fn report_pages<const single: bool>() -> i64 =>
+    if single { 1 } else { VENUES }
+
 test a_report_is_labelled_by_its_venue_count {
+    # GEN-14c, LEX-27: the second > compares the page count.
+    assert report_pages<VENUES<2>() >(1)
+    # EXPR-1: include the cover before comparing the total.
+    assert report_pages<VENUES<2>() + 1 >(2)
     assert report_label<VENUES<3>() == "one page"
     assert [report_label<VENUES<2>(), "summary"] == ["page per venue", "summary"]
 }

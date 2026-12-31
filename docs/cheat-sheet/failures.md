@@ -53,6 +53,8 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 
 | Not captured | What happens | Rule |
 | --- | --- | --- |
+| `capture(step, 3).value` inside a directly called graph | Giving `step` an ordinary function rejects the call with `capture.phase`. The call has no connection to capture | [ERR-7][err] |
+| `capture(increment, derived).value` in a callback | A captured local that settles to an ordinary value gives `capture.phase` when the graph is specialized | [ERR-7][err] |
 | `start { share = 100 // divisor }` | A failure at start-up leaves every `capture` and ends the run | [ERR-8][err] |
 | `stop {` | So does a failure at stop | [ERR-8][err] |
 | `when { return checked(value, value) }` | In a node that gives a `result`, an `err(...)` is data: `seen.value` ticks it, `seen.error` does not | [ERR-7][err] |
@@ -76,7 +78,9 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `is_err(seen.value)` | Whether it is a failure; `is_ok` is the other | none | [ERR-3][err] |
 | `lots_found(value) == null` | In a graph, of a `result<i64?, error>`: true for a failure and for a success that holds null. The failure ends nothing | none | [ERR-15][err] |
 | `let checked_value: i64 = checked(value, value)` | How a failure is raised: an `err` taken where its value is expected. There is no `raise` to write | `raise` | [ERR-5][err], [ERR-15][err] |
-| `expect lots > 0 raises "lots.negative"` | A check of each call, before the body, that raises this code. A call whose constants make it false is refused with the code where it is compiled | an `if` and a `raise` | [FN-20][fn] |
+| `fn sized{floor: i64?}(lots: i64)` with `expect floor != null` | `sized(lots)` skips the check because the omitted input never publishes. `sized{floor: null}(lots)` fails the check at compilation | none | [FN-18][fn], [FN-20][fn] |
+| `expect lots > 0 raises "lots.negative"` | A failed check reports this code and `expect lots > 0` before the body runs. A call whose constants make it false is refused with the code where it is compiled | an `if` and a `raise` | [FN-20][fn] |
+| `expect all_positive(sizes) raises "lots.negative"`<br>`check_sizes({0, 2})` | The compiler runs the loop over the constant set and refuses the call with `lots.negative`. A helper can also loop over dictionary keys and values. | an `if` and a `raise` | [FN-20][fn], [CTRL-12][ctrl] |
 | `errors { "lots.negative", "lots\u{0}zero" }` | Declare a module's own codes here. Use `"impl.unmatched"`, `"graph.instance_limit"`, `"struct.unknown"` and `"mesh.circle"` directly in `error(...)`. Declaring any of them gives `name/error_code.duplicate` | none | [ERR-16][err], [GEN-42][gen], [TIME-9a][time], [MESH-10][mesh] |
 | `assert raises("lots\u{0}zero") { eval nonzero(lots: [0]) }` | In hgraph, the whole guard code must match, including U+0000 | `pytest.raises` | [ERR-16][err], [FN-20][fn], [TST-10][tst] |
 | `assert raises("lots.negative") { doubled(-1) }` | In a test, a failure that nothing captures | `pytest.raises` | [TST-10][tst] |

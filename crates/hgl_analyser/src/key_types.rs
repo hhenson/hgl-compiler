@@ -1598,7 +1598,7 @@ pub(crate) fn instance_key_types(
 pub(crate) fn written_keys(
     program: &Program,
     owner: OwnerId,
-    judged: impl Fn(TermKey) -> bool,
+    mut judged: impl FnMut(TermKey) -> bool,
     project: impl Fn(&Type) -> Option<Type>,
     diagnostics: &mut Diagnostics,
 ) -> Vec<Location> {
@@ -1764,6 +1764,11 @@ impl KeyFault {
 /// can stand. An `atomic` or a window does not hide one (TYPE-1).
 fn parts(ty: &Type) -> Vec<&Type> {
     match ty {
+        // TYPE-1: a forwarded pack still supplies these type arguments.
+        Type::PackMember {
+            sequence: Some(types),
+            ..
+        } => types.iter().collect(),
         Type::Named { arguments, .. } => arguments
             .iter()
             .filter_map(|argument| match argument {
@@ -2051,7 +2056,7 @@ impl KeyWalk {
                 // from a parameter. A permutation of whole parameters is legal.
                 let id = (*module, *declaration);
                 if self.path.iter().any(|(parent, _)| *parent == id)
-                    && crate::declared::grown(declared, own, &|next| next == id).is_some()
+                    && crate::declared::grown(program, declared, own, &|next| next == id).is_some()
                 {
                     return None;
                 }

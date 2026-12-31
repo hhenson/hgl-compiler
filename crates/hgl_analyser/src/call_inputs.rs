@@ -227,6 +227,8 @@ pub struct KeyedMap<'e> {
     /// Each bound argument's source, in the callback call's argument order. The
     /// `path` of a service and the options of a mesh follow with none.
     pub inputs: Vec<KeyedMapInput>,
+    /// MAP-2, TIME-10: written positions passed whole to a ref parameter.
+    pub whole_refs: Vec<usize>,
 }
 
 /// How a checked map argument is delivered to one child.
@@ -304,17 +306,17 @@ fn set_member(ty: &Type, key: &Type) -> Option<Type> {
     [member, whole].into_iter().find(|given| takes(ty, given))
 }
 
-/// MAP-2, MAP-7: the split inputs of an anonymous fixed-position callback.
-pub(crate) struct FixedSplits<'a> {
+/// MAP-2, MAP-7: the inputs of an anonymous fixed-position callback.
+pub(crate) struct FixedInputs<'a> {
     /// The anonymous function supplied to core's map.
     pub function: &'a crate::hir::AnonymousFunction,
-    /// Each child parameter and the list supplying its position.
-    pub inputs: Vec<(usize, &'a Expr)>,
+    /// Each child parameter and how its argument reaches the child.
+    pub inputs: Vec<(usize, KeyedMapInput)>,
 }
 
 /// GEN-39g.1: fixed-size map is written in HGL. Follow the choice made by
-/// core's at_position, leaving whole arguments and the position key alone.
-pub(crate) fn fixed_map_splits<'a>(program: &Program, expr: &'a Expr) -> Option<FixedSplits<'a>> {
+/// core's at_position. The position key has no source argument.
+pub(crate) fn fixed_map_inputs<'a>(program: &Program, expr: &'a Expr) -> Option<FixedInputs<'a>> {
     let ExprKind::Call {
         callee, arguments, ..
     } = &expr.kind
@@ -336,18 +338,24 @@ pub(crate) fn fixed_map_splits<'a>(program: &Program, expr: &'a Expr) -> Option<
     let mut inputs = Vec::new();
     for binding in map_bindings(signature, &function.template.parameters, arguments)? {
         let item = binding.item;
-        if let Some((_, arg)) = binding.given
-            && let Type::List {
-                element,
-                size: Some(_),
-            } = &arg.value.ty
-            && !takes(item.ty(), &arg.value.ty)
+        let Some((source, arg)) = binding.given else {
+            continue;
+        };
+        let input = if takes(item.ty(), &arg.value.ty) {
+            KeyedMapInput::Whole(source)
+        } else if let Type::List {
+            element,
+            size: Some(_),
+        } = &arg.value.ty
             && takes(item.ty(), element)
         {
-            inputs.push((binding.parameter, &arg.value));
-        }
+            KeyedMapInput::Split(source)
+        } else {
+            continue;
+        };
+        inputs.push((binding.parameter, input));
     }
-    Some(FixedSplits { function, inputs })
+    Some(FixedInputs { function, inputs })
 }
 
 /// Bind the checked dependent pack to the selected callback's own slots.
@@ -494,6 +502,7 @@ pub fn keyed_map_call<'e>(
     let mut functions: Vec<(usize, usize)> = Vec::new();
     let mut matched = 0;
     let mut splits = 0;
+    let mut whole_refs = Vec::new();
     for binding in bindings {
         let item = binding.item;
         // TYPE-12, TYPE-14: a struct's fields can say that a `?` marks omission.
@@ -558,6 +567,11 @@ pub fn keyed_map_call<'e>(
                 KeyedMapInput::Split(source)
             }
         };
+        if let KeyedMapInput::Whole(source) = input
+            && item.declared().is_some_and(|parameter| parameter.reference)
+        {
+            whole_refs.push(source);
+        }
         let local = inputs.len();
         inputs.push(input);
         bound.push(Argument {
@@ -660,6 +674,7 @@ pub fn keyed_map_call<'e>(
         target,
         callback,
         inputs,
+        whole_refs,
     }))
 }
 

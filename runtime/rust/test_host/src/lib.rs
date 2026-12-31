@@ -33,9 +33,9 @@
 //! - A test has no time limit here. The driver starts one that has a limit in
 //!   a process of its own, and ends that (TST-17).
 //!
-//! Scalar records use nested text, including quotes on strings. That of a set or a
-//! dictionary has its change and what it holds. An entry can be a struct, a tuple or a
-//! list of a fixed length, whose names the generated test supplies.
+//! Scalar records use nested text, including quotes on strings. Collections and
+//! fixed composites record their change and the value held when readable.
+//! Generated tests supply the names of struct fields and composite types.
 
 #![forbid(unsafe_code)]
 
@@ -123,7 +123,7 @@ use hgl_engine::Key;
 use hgl_engine::collections::{
     DictEdit, DictRecord, EntriesCell, EntriesRecord, Held, SetEdit, SetRecord,
 };
-use hgl_engine::composite::{Described, EntryParts};
+use hgl_engine::composite::{Described, EntryParts, PartsRecord};
 use hgl_engine::types::Str;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
 
@@ -152,6 +152,42 @@ recorded!(
     ClockTime,
     Duration
 );
+
+// TYPE-14, TST-5. The publication stamp distinguishes None from silence.
+recorded!(
+    Option<i64>,
+    Option<bool>,
+    Option<f64>,
+    Option<Str>,
+    Option<Date>,
+    Option<DateTime>,
+    Option<CivilDateTime>,
+    Option<ClockTime>,
+    Option<Duration>
+);
+
+impl<P: EntryParts, D: Described> Recorded for PartsRecord<P, D> {
+    type Cell = Self;
+
+    fn text(&self) -> String {
+        self.to_text()
+    }
+
+    // The group of wires already feeds a single recorder (CEVAL-4).
+    fn observe(_: &mut Wiring, _: Held) {}
+}
+
+impl<P: EntryParts, D: Described> Cell for PartsRecord<P, D> {
+    type Of = Self;
+
+    fn met_by(&self, seen: &Self) -> bool {
+        seen.meets(self)
+    }
+
+    fn cell_text(&self) -> String {
+        self.to_text()
+    }
+}
 
 // OPS-3, TST-4. The record uses the qualified member spelling.
 impl Recorded for hgl_value_rules::compare::CmpResult {
@@ -252,7 +288,16 @@ struct Results {
 /// written, whatever they say, and 2 where the command line is not the one
 /// above or the results cannot be written.
 pub fn main(tests: &[Test]) -> ExitCode {
-    match run(std::env::args_os().skip(1), tests) {
+    // FN-3, RUN-4. Give generated wiring a known stack on every host.
+    // A scoped thread can borrow the test table until it joins.
+    let result = std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .stack_size(Wiring::HOST_STACK_BYTES)
+            .spawn_scoped(scope, || run(std::env::args_os().skip(1), tests))
+            .map_err(|error| format!("cannot start the test thread: {error}"))?;
+        worker.join().unwrap_or_else(|panic| resume_unwind(panic))
+    });
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
             eprintln!("{reason}");

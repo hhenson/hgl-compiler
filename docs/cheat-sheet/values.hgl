@@ -8,6 +8,10 @@ struct Quote {
 
 struct Order { lots: i64 }
 
+# TYPE-5, EXPR-9, EXPR-19. Only the Order candidate takes field entries.
+impl const fn add_(lhs: Order, rhs: Order) -> Order => Order(lots: lhs.lots + rhs.lots)
+impl const fn add_(lhs: Order, rhs: list<i64>) -> list<i64> => [lhs.lots] + rhs
+
 # LEX-5, LEX-9
 struct Flags {
     x: i64 = 1
@@ -35,6 +39,10 @@ test a_size_from_a_field {
     assert resolved_size(Sized<5>(v: 7)).v == 7
 }
 
+# GEN-5d, TYPE-10: a nullable pair keeps its null at an unsized parameter.
+const fn missing_batch(xs: list<i64>?) -> bool => xs == null
+const fn missing_pair(pair: list<i64, 2>?) -> bool => missing_batch(pair)
+
 struct LimitsByRule {
     if: i64
     max: i64
@@ -55,6 +63,8 @@ test a_struct {
     assert eq_(order, {lots: 3})
     assert order == ({lots: 3})
     assert eval three_lots(order: [Order(lots: 3), Order(lots: 4)]) == [true, false]
+    assert (order + ({lots: 2})).lots == 5
+    assert add_(order, {lots: 2}).lots == 5
 }
 
 const GREETING: bytes = convert<bytes>("hello")
@@ -126,6 +136,19 @@ const fn arrival<T>(change: delta<T>) -> delta<T> => change
 
 test window_arrival {
     assert arrival<rolling_window<f64, 3>>(1.5) == 1.5
+}
+
+# GEN-1a, GEN-17, TYPE-16: only the window position is under delta.
+const FIRST: i64 = 0
+const SECOND: i64 = 1
+struct Changes<...Ts> {
+    first: Ts[FIRST]
+    change: delta<Ts[SECOND]>
+}
+const fn has_change<T>(x: Changes<i64, T>?) -> bool => x != null
+
+test a_window_in_a_delta_position {
+    assert !has_change<rolling_window<f64, 3>>(null)
 }
 
 # TYPE-16a: a generic field takes the delta type of its argument.
@@ -226,6 +249,14 @@ fn all_there<T>(value: T) -> bool requires T in struct {
 }
 fn quote_there(quote: Quote) -> bool => all_there(quote)
 
+# GEN-3b.5, GEN-7q, TIME-9: V is i64 in the first arm, so U is Order.
+struct BidOf<T> { bid: T }
+struct Bids { bid: list<i64, 2> }
+fn bids_there<T, U, V>(q: T, other: U, third: V) -> bool
+    requires (T == BidOf<U> && U in {i64, Order} && V in {i64, Quote} && V != Quote && U != V) || T == Bids {
+    when valid([]) { return all_valid(q.bid) }
+}
+
 test valid_and_all_valid {
     assert eval started(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [true, true]
     assert eval complete(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [false, true]
@@ -267,6 +298,15 @@ fn count_prices(r: RecentPrices) -> i64 => count_one(r.prices)
 const fn is_present<T>(x: T?) -> bool => x != null
 # expect-error(type, "type.not_ordinary")
 const fn no_recent() -> bool => is_present<RecentPrices>(null)
+
+# TYPE-12, TST-3: the test local needs the whole value of Rows.
+abstract struct Base { n: i64 }
+struct Rows : Base { rows: list<rolling_window<i64, 3, 1>> }
+test hidden_window {
+    # expect-error(type, "type.not_ordinary")
+    let b: Base = Rows(n: 7, rows: [])
+    assert b.n == 7
+}
 
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
@@ -708,6 +748,23 @@ test keys_with_parts {
     }
 }
 
+# OPS-2, OPS-12, OPS-14
+struct Money {
+    amount: i64
+    note: str
+}
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult => lhs.amount <=> rhs.amount
+abstract struct Leg { cost: Money }
+struct Fee : Leg {}
+
+const fn paired(a: Leg, b: Leg) -> bool => (a, 1) == (b, 1)
+
+test paired_fees_compare_by_amount {
+    let a = Fee(cost: Money(amount: 1, note: "x"))
+    let b = Fee(cost: Money(amount: 1, note: "y"))
+    assert paired(a, b)
+}
+
 export abstract struct Shape { area: f64 }
 struct Round : Shape { radius: f64 }
 
@@ -839,7 +896,19 @@ const fn twice_of(n: i64) -> i64 => n * 2
 const fn sized_by<const n: i64>(lots: i64) -> i64 => lots * n
 const fn stepped(lots: i64, const step: i64) -> i64 => lots + step
 
+# FN-1, ERR-2: the tag takes its type from the fixed parameter.
+const fn fixed_success(const r: result<i64, error>) -> bool => is_ok(r)
+const fn fixed_tag() -> bool => fixed_success(ok(1))
+
+# FN-1, GEN-16b: the requirement supplies a value operation.
+operator advance<T>(x: T) -> T
+impl const fn advance(x: i64) -> i64 => x + 1
+const fn keep_fixed<T>(const x: T) -> T => x
+const fn next_fixed<T>(const a: T) -> T requires advance(T) -> T => keep_fixed(advance(a))
+
 test a_computed_constant {
+    assert next_fixed(3) == 4
+    assert fixed_tag()
     assert sized_by<twice_of(RUNGS)>(3) == 12
     assert stepped(3, step: twice_of(RUNGS)) == 7
 }
@@ -877,7 +946,11 @@ test a_nullable_generic_value {
 const TIGHT: i64 = 2
 const fn is_on<const on: bool>() -> bool => on
 
+const fn flag_count<const on: bool>() -> i64 => if on { 1 } else { 0 }
+
 test a_comparison_as_a_generic_argument {
+    assert flag_count<TIGHT<3>() >(0)
+    assert flag_count<TIGHT<3>() + 1 >(1)
     assert is_on<TIGHT<3>()
     assert is_on<(TIGHT > 3)>() == false
 }
@@ -1044,3 +1117,43 @@ test a_struct_compared_with_a_computed_constant {
     assert ladder_of(6) != FIRST_LADDER
     assert FIRST_LADDER == Ladder(top: 5, sizes: [5, 10], notes: {"b": 2, "a": 1})
 }
+
+# MESH-1, EXPR-3. Only a mutable binding can be assigned.
+mesh quotes(symbol: str) -> result<i64, error> => ok(1)
+const fn write_quotes() -> i64 {
+    # expect-error(name, "binding.immutable")
+    quotes = 2
+    # expect-error(name, "binding.immutable")
+    quotes += 3
+    return 0
+}
+
+# EXPR-18. A connection needs the old binding before the right operand.
+fn late_count(input: i64) -> i64 {
+    var count: i64
+    # expect-error(name, "binding.unassigned")
+    count += {
+        count = input
+        2
+    }
+    return count
+}
+
+# EXPR-18, FN-14. Selection determines whether the captured seed is live.
+operator count_seed<T>(input: T) -> i64
+impl const fn count_seed<T>(input: T) -> i64 => 1
+impl fn count_seed(input: i64) -> i64 { when { return input } }
+fn nested_count<T>(const input: T, x: i64) -> i64 {
+    let seed = count_seed(input)
+    return (fn(y: i64) -> i64 {
+        var count: i64
+        count += {
+            count = seed
+            2
+        }
+        return count
+    })(x)
+}
+fn ordinary_count(x: i64) -> i64 => nested_count("fixed", x)
+# expect-error(name, "binding.unassigned")
+fn live_count(x: i64) -> i64 => nested_count(1, x)

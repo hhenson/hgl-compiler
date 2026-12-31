@@ -330,6 +330,18 @@ pub(crate) fn evaluated_argument(program: &Program, value: &Expr) -> Evaluated<E
 struct Calls<'a>(&'a Program);
 
 impl ValueCalls for Calls<'_> {
+    fn stable_key(&self, ty: &Type) -> Option<bool> {
+        use crate::key_types::UnstableFloats;
+
+        self.0.holds_unstable_float(ty).ok().map(|holds| !holds)
+    }
+
+    fn key_fields(&self, ty: &Type) -> Option<Vec<Type>> {
+        use crate::layout_queries::LayoutChecks;
+
+        self.0.field_types(ty)
+    }
+
     fn instance(&self, call: &Expr) -> Option<Arc<Instance>> {
         let callee = called_or_referenced(call)?;
         let varies = !callee.generics().is_empty() || callee.test_candidates().is_some();
@@ -474,8 +486,8 @@ impl Check<'_> {
             .enumerate()
             .take(own)
             .map(|(slot, parameter)| {
-                let input =
-                    role == Some(Role::Temporal) && !parameter.constant && !parameter.configuration;
+                // FN-18, FN-20. Braces name inputs too, unless marked const.
+                let input = role == Some(Role::Temporal) && !parameter.constant;
                 self.given((callee, arguments), slot, parameter, input)
             })
             .collect();

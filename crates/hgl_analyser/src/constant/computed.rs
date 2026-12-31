@@ -24,7 +24,9 @@ use super::{
     At, Constants, Fault, Scope, Typed, body_of, bound, fails_to_evaluate, fit, names_constant_of,
     parts, value, worked_out, written_type,
 };
-use crate::body::terms::{Arm, Head, Input, Match, Passing, Policy, ReturnScope, Role};
+use crate::body::terms::{
+    Arm, CoreName, Head, Input, Match, Operand, Passing, Policy, ReturnScope, Role,
+};
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
 use crate::constant_terms::default_of;
 use crate::hir::{BinaryOperator, UnaryOperator};
@@ -35,7 +37,7 @@ use hgl_source::FileId;
 
 /// How many calls, and choices an instance makes, one expression is
 /// followed through.
-const STEPS: usize = 4096;
+pub(super) const STEPS: usize = 4096;
 
 /// How many written nodes the functions being followed inside one another
 /// have together. The reader calls itself for what is nested, and the
@@ -119,7 +121,13 @@ pub(crate) fn computed(
     expected: Option<&Type>,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
-    compute(used, expected, scope, None)
+    compute(used, expected, scope, None, false)
+}
+
+/// EXPR-9, GEN-10: the generic slot identifies dictionary braces, but
+/// its pack has yet to supply the types of the entries.
+pub(crate) fn computed_dictionary(used: (OwnerId, Use), scope: &Scope) -> Result<Typed, Fault> {
+    compute(used, None, scope, None, true)
 }
 
 /// GEN-2d, EXPR-6: compute only the value of a generic default or its guard.
@@ -129,7 +137,7 @@ pub(crate) fn computed_default(
     expected: Option<&Type>,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
-    compute(used, expected, scope, Some(used.0))
+    compute(used, expected, scope, Some(used.0), false)
 }
 
 fn compute(
@@ -137,9 +145,12 @@ fn compute(
     expected: Option<&Type>,
     scope: &Scope,
     default_owner: Option<OwnerId>,
+    dictionary: bool,
 ) -> Result<Typed, Fault> {
-    Ok(follow_calls(used, expected, scope, default_owner)?
-        .unwrap_or_else(|| Typed::unevaluated(expected.cloned())))
+    Ok(
+        follow_calls(used, expected, scope, default_owner, dictionary)?
+            .unwrap_or_else(|| Typed::unevaluated(expected.cloned())),
+    )
 }
 
 /// CTRL-10, LEX-12: distinguish a reading that reached the selected
@@ -150,6 +161,7 @@ fn follow_calls(
     expected: Option<&Type>,
     scope: &Scope,
     default_owner: Option<OwnerId>,
+    dictionary: bool,
 ) -> Result<Option<Typed>, Fault> {
     let at = super::at(scope.program, used)?;
     if names(at, |at| runtime_name(at, scope)) {
@@ -159,6 +171,10 @@ fn follow_calls(
     // reading holds it as, so this reading keeps its own.
     let constants = Constants {
         defer_type_queries: scope.constants.defer_type_queries,
+        defer_comparisons: scope.constants.defer_comparisons,
+        left_out: RefCell::new(super::Followed::in_view(
+            scope.constants.left_out.borrow().view(),
+        )),
         followed: Some(Calls {
             default_owner,
             ..Calls::default()
@@ -170,7 +186,12 @@ fn follow_calls(
         constants: &constants,
         ..*scope
     };
-    match super::typed(used, expected, &calling) {
+    let read = if dictionary {
+        super::braced(at.own(), super::Keyed::Key, None, &calling)
+    } else {
+        super::typed(used, expected, &calling)
+    };
+    match read {
         Err(Fault::NotConstant) => Ok(None),
         // A constant that fails is reported where it is declared, and says
         // nothing more here (ERR-9).
@@ -199,7 +220,7 @@ pub(super) fn of_constant(
     let Some(ty) = ty.filter(|_| scope.constants.followed.is_none()) else {
         return Ok(hold(None));
     };
-    let Ok(Some(read)) = follow_calls((at.owner, at.used), Some(ty), scope, None) else {
+    let Ok(Some(read)) = follow_calls((at.owner, at.used), Some(ty), scope, None, false) else {
         return Ok(hold(None));
     };
     if read.failed {
@@ -252,6 +273,19 @@ pub(crate) fn fails_in_part(
     let Ok(at) = super::at(scope.program, used) else {
         return false;
     };
+    // EXPR-1, ERR-9: grouping preserves the context of a constructor.
+    let at = at.to(walk::ungrouped(at.body, at.used));
+    // ERR-2, ERR-9: constructing either tag evaluates its payload, even
+    // where only an instance will supply the value of a generic parameter.
+    if let Some(Type::Result { value, error }) = expected.map(super::non_null)
+        && let Some(success) = crate::constant_terms::result_tag(at.body, at.used)
+        && let Term::Apply { inputs, .. } = at.term()
+        && let [input] = inputs.as_slice()
+        && input.role == Role::Positional
+    {
+        let side = if success { value } else { error };
+        return fails_in_part((at.owner, input.value), Some(side), scope, waiting);
+    }
     match computed(used, expected, scope) {
         Ok(read) if read.failed => return true,
         Ok(read) if !matches!(read.value, ConstantValue::Unevaluated) => {
@@ -262,7 +296,43 @@ pub(crate) fn fails_in_part(
         }
         _ => {}
     }
-    let at = parts::constructor(at.own());
+    // EXPR-6: unary operands are mandatory. LEX-7 keeps the magnitude
+    // of the least i64 with its minus, as in the whole-expression reader.
+    if let Term::Apply {
+        head: Head::Identity(CoreName::Unary(operator)),
+        ..
+    } = at.term()
+        && let Some(input) = super::operand(at, Operand::Sole)
+    {
+        if *operator == UnaryOperator::Negate
+            && !walk::configured(at.body, at.used)
+            && walk::is_least_magnitude(at.body, input.value)
+        {
+            return false;
+        }
+        return fails_in_part(
+            (at.owner, input.value),
+            super::numeric_hint(expected),
+            scope,
+            waiting,
+        );
+    }
+    // EXPR-6: an unknown operand can prevent evaluation of the whole
+    // expression. Only inspect operands that must be evaluated.
+    if let Ok((left, right, op)) = super::operands(at) {
+        let hint = super::operand_hint(op, expected);
+        if fails_in_part((left.owner, left.used), hint, scope, waiting) {
+            return true;
+        }
+        if let Some(skip) = super::skipping(op)
+            && !matches!(computed((left.owner, left.used), hint, scope),
+                Ok(Typed { value: ConstantValue::Bool(b), .. }) if b != skip)
+        {
+            return false;
+        }
+        return fails_in_part((right.owner, right.used), hint, scope, waiting);
+    }
+    let at = parts::constructor(at);
     if let Term::Select {
         subject: None,
         arms,

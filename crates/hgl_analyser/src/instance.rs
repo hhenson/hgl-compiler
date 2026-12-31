@@ -527,20 +527,32 @@ impl Program {
                 // parameter decides whether its captured call is temporal.
                 || (!functions.is_empty() && crate::instance_set::captures_function_parameter(&body)));
         let pending = |body: &Body, sources: Option<crate::values::ReadSources>| {
-            recheck.then(|| {
-                let mut sources = sources
-                    .or_else(|| {
-                        self.graph_sources
-                            .get(&declared.declarations[declaration].typing_owner())
-                            .cloned()
-                    })
-                    .unwrap_or_default();
+            if !graph {
+                return None;
+            }
+            let sources = sources.or_else(|| {
+                self.graph_sources
+                    .get(&declared.declarations[declaration].typing_owner())
+                    .cloned()
+            });
+            // EXPR-18: a deferred first assignment needs its own check
+            // even when no other destination waits for this instance.
+            let compound = sources
+                .as_ref()
+                .and_then(|sources| sources.records.as_ref())
+                .is_some_and(|records| {
+                    records
+                        .keys()
+                        .any(|(_, role, _)| *role == crate::program_tables::Read::UnassignedPlace)
+                });
+            (recheck || compound).then(|| {
+                let mut sources = sources.unwrap_or_default();
                 // GEN-7: what a kept entry relies on names the parameters too.
                 if let Some(entries) = &mut sources.entries {
                     let entries = std::sync::Arc::make_mut(entries);
                     arguments.project_facts(entries.values_mut().flatten());
                 }
-                crate::values::GraphDestinations::pending(body, sources)
+                crate::values::GraphDestinations::pending(body, sources, compound)
             })
         };
         let mut destinations = pending(&body, reread_sources);
@@ -1677,6 +1689,12 @@ fn place_callee(
             instance.project(ty)
         }
     };
+    // TST-1, UNIT-14: the instance supplies the comparison candidates.
+    let constants = std::cell::LazyCell::new(|| {
+        let constants = crate::constant::Constants::default();
+        constants.see(instance.test_candidates);
+        constants
+    });
     let place = |argument: &Argument| match argument {
         Argument::Type(ty) => Argument::Type(instance.place_argument(ty, place_type)),
         Argument::Constant(c) if matches!(c.value, ConstantValue::Parameter { .. }) => {
@@ -1684,9 +1702,12 @@ fn place_callee(
         }
         Argument::Constant(c) => Argument::Constant(Constant {
             text: c.text.clone(),
-            value: instance
-                .program
-                .specialize_constant(&c.value, instance.types),
+            value: instance.program.specialize_constant(
+                Some(crate::values::part_equalities::core_equality),
+                &constants,
+                &c.value,
+                instance.types,
+            ),
         }),
         Argument::NoResult => Argument::NoResult,
     };

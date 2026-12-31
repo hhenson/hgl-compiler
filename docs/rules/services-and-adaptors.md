@@ -13,7 +13,7 @@ analyser: done
 parser: done
 
 - Parses `feed`, `subscribe`, `request`, `publish` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`). A trailing comma after an input reports `syntax.expected_token` at `)`.
-- Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows within one line break. `adaptor` may follow `native` within one line break. In tests the declaration word and name share a line.
+- Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows within one line break. `adaptor` may follow `native` within one line break. In tests the declaration word and name share a line. Recovery after a missing parameter type preserves a multiline interface header (LEX-5, tests in `services.rs`).
 
 analyser: done
 
@@ -186,6 +186,7 @@ lowering: partial
 - Items 1, 2 and 10: each run has its `bind`s in the order written, a graph for each whether or not anything calls it, and what serves each instance (`hgl_lower::services`).
 - Item 7: an instance called and not bound fails admission at the call (local `admission.not_bound`), in the entry's graph, in a child composed under way, in a bound adaptor or in any implementation of a called mesh (MESH-8).
 - Item 7: admission reads the specialized callbacks of native `map` and `reduce` even for forms without a lowering adapter (CTRL-7, FN-17).
+- Item 7: selection includes the entry expression and immutable locals in block initializers. A selected arm that always returns ends the search along that path, including in a graph without an instance (CTRL-5, CTRL-6, CTRL-10, #4148).
 - Item 7 with CTRL-1 and CTRL-15: service and channel admission follows the selected branch when the compiler can evaluate the ordinary selector, including through known immutable locals and inside anonymous graphs. The scan for an unmade graph follows these choices too. Choices that need wiring-time values are still checked conservatively.
 - Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
 - A run that binds at, or calls, a `path` whose constant the compiler does not work out fails (local `admission.path_unread`, UNIT-13).

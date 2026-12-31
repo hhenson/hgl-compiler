@@ -18,7 +18,7 @@ pub use call::{
     Source, Stop, Target, entries_list,
 };
 pub use collection::{Changes, Collection};
-pub use element::Element;
+pub use element::{Element, ElementHold};
 pub use format::{
     Format, FormatArgument, FormatConversion, FormatError, FormatFailure, FormatInput,
     FormatOption, FormatPart,

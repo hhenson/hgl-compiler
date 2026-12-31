@@ -30,7 +30,7 @@ use std::collections::HashSet;
 
 use super::candidates::{is_integer_written, reads_open_value, reads_type, typed_by_place};
 use super::dependent_packs::{PackTypes, given_generic, names_pack, pack_and_callback};
-use super::fit::{collected, entry_count, fixed_list_for_unsized, not_null, open, placed, whole};
+use super::fit::{collected, entry_count, fixed_list_for_parameter, not_null, open, placed, whole};
 use super::forms::Taken;
 use super::held::{ordinary_place, publications, trace_input_type, trace_pack_type};
 use super::operands::{
@@ -45,7 +45,7 @@ use super::shared_packs::{
 };
 use super::slots::{Assigned, Slot, Takes, takes_any_size};
 use super::{Fact, Typer, Written};
-use crate::constant::{Fault, NoDefault, Repeated, Typed};
+use crate::constant::{Fault, NoDefault, Refused, Repeated, Typed};
 pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, Expr, ExprKind, UnaryOperator, ValueCategory};
@@ -487,17 +487,33 @@ impl<'a> Typer<'a> {
             let pattern = callable_value_pattern(self.env.program, signature, index);
             let expected = pattern.as_ref().filter(|ty| !names_parameter(ty));
             self.remember_type_queries_in(&value);
-            let mut read = self.computed_constant(&value, expected);
+            let dictionary = pattern
+                .as_ref()
+                .filter(|_| expected.is_none())
+                .and_then(|ty| self.dependent_dictionary(&value, ty));
+            // GEN-8, ERR-9: without the dictionary context a bare key
+            // looks like a field and a second read misses failed entries.
+            let failed = dictionary
+                .as_ref()
+                .is_some_and(|read| read.as_ref().is_ok_and(Typed::evaluation_failed));
+            let mut read = match dictionary {
+                Some(read) => read.map(|typed| typed.value),
+                None => self.computed_constant(&value, expected),
+            };
             if expected.is_none()
                 && pattern
                     .as_ref()
                     .is_some_and(|ty| inferred_value_place(signature, index, ty))
-                && self
-                    .computed_value(value.view(), None)
-                    .is_ok_and(|read| read.evaluation_failed())
+                && (failed
+                    || self
+                        .computed_value(value.view(), None)
+                        .is_ok_and(|read| read.evaluation_failed()))
             {
                 read = Ok(ConstantValue::Unevaluated);
-            } else if let Some(why) = self.not_constant(&read, value.view(), expected) {
+            } else if let Some(why) = failed
+                .then_some(Refused::Fails)
+                .or_else(|| self.not_constant(&read, value.view(), expected))
+            {
                 let report = why.report(value.at(), &format!("`{}`", name.text));
                 self.results.diagnostics.emit(report);
             }
@@ -694,7 +710,9 @@ impl<'a> Typer<'a> {
             let mut fixed = Vec::new();
             for ty in &patterns {
                 let expected = slot_type(ty, found);
-                if let Some(value) = self.symbolic_pack_value(node, &expected, &place) {
+                if let Some(value) =
+                    self.symbolic_pack_value(node, &expected, &generics[*index].name)
+                {
                     symbolic = Some(value);
                 } else if whole(&expected) {
                     fixed.push(expected);
@@ -1193,7 +1211,7 @@ impl<'a> Typer<'a> {
                             continue;
                         }
                         if let Some(Argument::Constant(mut constant)) =
-                            defaulted_argument(self.env.program, constant, index, &own, found)
+                            defaulted_argument(self, constant, index, &own, found)
                         {
                             // GEN-2d.7: a settled default must give a compile-time
                             // constant before the call's requirement is tested.
@@ -1263,7 +1281,12 @@ impl<'a> Typer<'a> {
         }
         let given = crate::constant::given_to(&own, found);
         let known = (self.env.program, &self.constants);
-        crate::constant::default_failure(&constant.value, &given, known)
+        crate::constant::default_failure(
+            &constant.value,
+            &given,
+            known,
+            Some(crate::values::part_equalities::core_equality),
+        )
     }
 
     /// EXPR-6: a skipped operand can lack a constant value and still have a
@@ -4447,7 +4470,8 @@ pub(super) fn widenable(
         });
     }
     bare_parameter(pattern, generics).filter(|&generic| {
-        by_argument[generic] && matches!(&found[generic], Some(Argument::Type(Type::Named { .. })))
+        by_argument[generic]
+            && matches!(&found[generic], Some(Argument::Type(ty)) if possible_struct(ty))
     })
 }
 
@@ -4607,7 +4631,8 @@ pub(super) fn widen_inputs(
 /// `pattern` as a list of no fixed size and `actual` gives it one of a
 /// fixed size. "A parameter an argument decided as a list takes no list of
 /// another size", though a declared `list<V>` takes a list of any
-/// (TYPE-10). The other way round is no fit already.
+/// (TYPE-10). A bare T can name the entire nullable list, so guard
+/// both forms that GEN-5d would admit at a declared parameter.
 pub(super) fn resized_list(
     pattern: &Type,
     actual: &Type,
@@ -4618,7 +4643,7 @@ pub(super) fn resized_list(
     widening_input(pattern, actual, generics).is_some_and(|(generic, actual)| {
         by_argument[generic]
             && matches!(&found[generic], Some(Argument::Type(decided))
-                if fixed_list_for_unsized(decided, actual))
+                if fixed_list_for_parameter(decided, actual))
     })
 }
 
@@ -4639,11 +4664,25 @@ fn read_only_to_widen(
 /// True where a later argument can widen what `found` says: a struct,
 /// or an atomic connection of one (TYPE-3).
 fn may_widen(found: &Option<Argument>) -> bool {
-    match found {
-        Some(Argument::Type(Type::Atomic(held))) => matches!(**held, Type::Named { .. }),
-        Some(Argument::Type(ty)) => matches!(ty, Type::Named { .. }),
-        _ => false,
-    }
+    // GEN-7d: keep a possible stated parent open until Typer::widens
+    // can check the later argument against the declaration's facts.
+    let Some(Argument::Type(ty)) = found else {
+        return false;
+    };
+    let ty = match ty {
+        Type::Atomic(held) => held.as_ref(),
+        other => other,
+    };
+    possible_struct(ty)
+}
+
+/// GEN-2b, GEN-2e, GEN-7d: a stated struct can be the first value
+/// at a bare parameter in either an argument or a field.
+fn possible_struct(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Named { .. } | Type::Parameter { .. } | Type::PackMember { .. }
+    )
 }
 
 /// GEN-16h, TYPE-10: [`counted`] for a requirement option, whose
@@ -4882,7 +4921,7 @@ pub(super) fn unsaid() -> Constant {
 /// or one the call leaves unresolved, which gives it no value: GEN-8, "A
 /// call rejects when it leaves a generic parameter unresolved".
 pub(super) fn defaulted_argument(
-    program: &crate::Program,
+    typer: &Typer<'_>,
     mut constant: Constant,
     index: usize,
     own: &[Location],
@@ -4905,7 +4944,12 @@ pub(super) fn defaulted_argument(
         .zip(found)
         .filter_map(|(&at, given)| Some((at, given.as_ref()?)))
         .collect();
-    constant.value = program.specialize_constant(&constant.value, &map);
+    constant.value = typer.env.program.specialize_constant(
+        Some(crate::values::part_equalities::core_equality),
+        &typer.constants,
+        &constant.value,
+        &map,
+    );
     Some(Argument::Constant(constant))
 }
 

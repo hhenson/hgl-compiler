@@ -148,7 +148,7 @@ analyser: partial
 - `capture(callable, args...)` in a graph reads the call it names, from the same arguments less the name, as that call is read; in a value function or a hook, of what names no callable, and of a call that composes nothing it is `capture.phase`
 - Bound with `let`, `.value` is the call's output and `.error` an `error`, both connections; `.value` of an outputless call is `capture.output_field`
 - A function parameter is a callable it names (FN-17, #2391): the call is checked against the parameter's function type, and a `const fn` parameter given no connection is `capture.phase` at the call that makes the instance
-- An instance also rechecks captures in nested anonymous graph bodies once the captured callable is known (#2460). Test: `results::a_capture_inside_an_anonymous_graph_is_checked_in_the_instance`.
+- An instance also rechecks captures in nested anonymous graph bodies once the captured callable or the category of a captured local is known (FN-14, #2460, #4183). Test: `results::a_capture_inside_an_anonymous_graph_is_checked_in_the_instance`.
 - Checks a direct `.value` or `.error` read as well as projection from a `let` binding.
 - Core's captured `slice` rejects a constant zero step at the argument (EXPR-35). A live zero step fails inside the boundary. Tests: `slices`, `child_sinks`.
 - Any other use of a whole `capture`, bound with `var` among them, is `type.mismatch` at it: the name a `let` gives it is read only as `.value` or `.error`, and a second `let` takes neither.
@@ -242,6 +242,7 @@ analyser: done
 
 lowering: done
 
+- ERR-8.3, MAP-2, TIME-10: a captured map watches value ticks of free connections and designation changes of whole arguments passed by reference (#4148).
 - The enclosing graph evaluates the option before the arguments of the covered call.
   Admission and cycle checks include its service calls (SVC-11, SVC-39).
   Its writes and possible failures count in argument order (EXPR-2, EXPR-3).
@@ -284,8 +285,12 @@ hgraph: partial
   run with the helpers assembled by `hgl_cli/tests/hgraph/captured_functions.rs`.
 - The first part starts with its parent before evaluation, including in runs
   with no cycles. HGL start and stop failures
-  escape enclosing boundaries with their raise sites (ERR-17). Host exceptions
-  remain #2079.
+  escape enclosing boundaries with their raise sites (ERR-17). An exception of
+  the host is no HGL failure (ERR-1): it ends the run from evaluation and hooks
+  alike, and ticks no error (#2079). One from evaluation passes as it was
+  thrown, and hgraph's root graph nests it in one that names the node.
+- Left: the place of a failure that native code held and threw again, as listed
+  under ERR-17 (#5032).
 - A writer's completed shrink clears dropped empty children before a capture
   resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
 - Left: Capture support follows the unsupported callable and instance limits
@@ -314,6 +319,7 @@ runner: done
 
 analyser: partial
 
+- A grouped constructor, a result payload (ERR-2) and a required operand under a unary operator or beside a deferred input still report `constant.failure`. A short-circuited operand is skipped (EXPR-6). Tests in `constant_parts`.
 - A type that is not known is reported once, and nothing is reported of its uses
 - A named test's helper that takes a name imported in any part is reported at its declaration (TST-2). It still binds in its test, so a use in a part without the import is of the helper and is not reported.
 - When a callback input lacks a type, `generic.unresolved` stands alone. A sibling argument that needs a reflected member reports `pack.name` only when the pack is known and lacks that key (FN-17, GEN-17, #495).
@@ -543,6 +549,7 @@ lowering: partial
 
 hgraph: partial
 
+- An operation in a callback emitted with core’s `map` retains its own line for a failed `expect` (ERR-17.3, FN-20). Tests in `checked_calls`.
 - A captured hook failure keeps its HGL raise site when it escapes during
   teardown or restart, including through an enclosing capture (ERR-8).
 - Value operations, hooks, yields and writes report their HGL places. A false
@@ -557,6 +564,11 @@ hgraph: partial
 - ERR-4, FN-3: constant connections compare error provenance when sharing
   nodes, including errors in tuples, fixed lists and nested structs. Tested
   by `demo.constant_connections` and `sources_tests`.
+- Left (#5032): hgraph replaces a failure inside the node that threw it, and
+  drops its place. Where hand-written C++ holds a failure and equal ones from
+  other places can account for the one thrown, the error says that its place is
+  not known. An `ExecutionFailure` thrown without `count_failure`, against its
+  contract, can still have the place of an equal failure that is held.
 - Left: user native temporal functions are unsupported by this target.
   Cross-target coverage still depends on the other targets.
 

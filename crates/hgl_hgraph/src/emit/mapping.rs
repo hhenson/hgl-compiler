@@ -203,12 +203,11 @@ impl Emitter<'_> {
                         split.push(input_ports.len());
                         let original = format!("{}.erased()", parent_name(source.position));
                         originals.push((original, members.is_some()));
-                        // MAP-7, MAP-8. The original dictionary can already have
+                        // MAP-7, TIME-5. The original collection can already have
                         // changed when a failure prevents the map from gathering.
                         if stop_readers.contains(&position)
                             && matches!(ty, Type::Scalar(_))
-                            && let Some(key) =
-                                super::keyed::key_connection(self.program, &source.binding.ty)
+                            && let Some(key) = split_key(self.program, &source.binding.ty)
                         {
                             let Some(book) = self.temporal_schema(&source.binding.ty, at) else {
                                 return "0".to_string();
@@ -323,13 +322,8 @@ impl Emitter<'_> {
             |position: usize| matches!(map.inputs[position].source, MapSource::Split(_));
         if key_parameter.is_none()
             && let Some((_, _, ty)) = held_given.iter().find(|held| split_given(held.0))
+            && let Some(key) = split_key(self.program, ty)
         {
-            let key = match ty {
-                Type::Dict { key, .. } => {
-                    super::keyed::whole_key(self.program, key).unwrap_or_else(|| (**key).clone())
-                }
-                _ => Type::Scalar(Scalar::I64),
-            };
             let Some(key) = self.temporal_schema(&key, map.at) else {
                 return "0".to_string();
             };
@@ -632,7 +626,7 @@ impl Emitter<'_> {
 }
 
 /// The key type of the first split dictionary or set (MAP-4). `None` by position.
-fn split_key(map: &KeyedMap) -> Option<&Type> {
+fn first_split_key(map: &KeyedMap) -> Option<&Type> {
     map.inputs.iter().find_map(|input| match &input.source {
         MapSource::Split(Parent { binding, .. }) => match binding.ty.omission_removed() {
             Type::Dict { key, .. } | Type::Set(key) => Some(&**key),
@@ -650,7 +644,15 @@ fn key_of(map: &KeyedMap) -> Option<&Type> {
             Type::Set(element) => Some(element),
             _ => None,
         },
-        None => split_key(map),
+        None => first_split_key(map),
+    }
+}
+
+/// MAP-9: a child receives its dictionary key or its zero-based list position.
+fn split_key(program: &hgl_analyser::Program, collection: &Type) -> Option<Type> {
+    match collection {
+        Type::List { .. } => Some(Type::Scalar(Scalar::I64)),
+        _ => super::keyed::key_connection(program, collection),
     }
 }
 
@@ -658,7 +660,7 @@ fn key_of(map: &KeyedMap) -> Option<&Type> {
 /// `TS<bool>`: by position, or by the key of a split dictionary or set (MAP-4).
 fn nothing_of(map: &KeyedMap) -> Type {
     let nothing = Box::new(Type::Scalar(Scalar::Bool));
-    match split_key(map) {
+    match first_split_key(map) {
         Some(key) => Type::Dict {
             key: Box::new(key.clone()),
             value: nothing,

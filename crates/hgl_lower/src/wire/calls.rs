@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, ReceivingForm, Value};
 use hgl_analyser::{
-    DeclarationKind, Detail, InterfaceKind, Parameter, Program, REQUEST_TIMEOUT, Type,
+    DeclarationKind, Detail, InterfaceKind, LocalKind, Parameter, Program, REQUEST_TIMEOUT, Type,
     interface_signature, omission_removed,
 };
 use hgl_diagnostics::Location;
@@ -264,6 +264,10 @@ impl Builder<'_, '_> {
         let mut inputs = vec![None; parameters.len()];
         let mut order = Order::default();
         let mut path = None;
+        let last_change = runtime_arguments(arguments)
+            .filter(|(position, arg)| !held.given.contains(position) && changes(&arg.value))
+            .map(|(position, _)| position)
+            .last();
         for (position, argument) in runtime_arguments(arguments) {
             let value = &argument.value;
             let index = parameter_for(argument)
@@ -315,13 +319,28 @@ impl Builder<'_, '_> {
             } else if parameter.constant {
                 Ok(self.ordinary(value))
             } else if leaves_out(program, &parameter.ty, value) {
-                let ty = parameter.ty.clone();
-                Ok(self.push(value.at, Wired::Silent { ty: ty.clone() }, &ty, false))
+                // UNIT-8, TYPE-14: the caller's instance has settled the
+                // omission mark. Leave the slot for the ordinary default
+                // pass, in declaration order, just as if it were absent.
+                continue;
             } else if reading.is_some() {
                 self.port(reader_operand(value))
             } else {
                 self.connection(value, if signal { &value.ty } else { &parameter.ty })
             };
+            // EXPR-2: take the current connection before a later argument
+            // can rebind the local. The call then reads the temporary.
+            if last_change.is_some_and(|later| position < later)
+                && let Ok(Operand::Local { local }) = from
+                && site.locals[local].kind == LocalKind::Var
+            {
+                from = Ok(self.push(
+                    value.at,
+                    Wired::Alias { of: from },
+                    &site.locals[local].ty,
+                    false,
+                ));
+            }
             // TYPE-12: this also applies to a replay supplied by the harness.
             if signal && let Ok(of) = from {
                 from = Ok(self.push(

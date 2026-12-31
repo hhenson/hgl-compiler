@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use hgl_analyser::hir::Cell;
+use hgl_analyser::hir::{Cell, Expr};
 use hgl_analyser::{Detail, NamedKind, Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
@@ -38,12 +38,20 @@ use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
 use crate::collections::{Entries, Keyed};
 use crate::composites::{self, PATH, Shape, together};
-use crate::names::{self, ProgramNames};
+use crate::names::ProgramNames;
 use crate::natives;
 use crate::program::place;
 
 /// What is said of a cell whose value is not written out.
 const NO_LITERAL: &str = "a cell of a trace that is no literal";
+
+/// A composite trace cell with its publication form and resolved time.
+struct PartCell<'a> {
+    time: i64,
+    at: Location,
+    leaves: Leaves<'a>,
+    delta: bool,
+}
 
 /// The Rust type of a struct's connection.
 pub(crate) const WIRE: &str = "::hgl_engine::StructWire";
@@ -319,6 +327,11 @@ impl Writer<'_> {
             parent => (parent, false),
         };
         let shape = Shape::of(self.lowered.program, whole).ok_or(PART)?;
+        // Rust follows references for field access and indexing (EXPR-7).
+        let mut base = || match of {
+            Ok(operand) if let Some(name) = self.borrowed_name(operand) => name,
+            _ => self.taken(of, at),
+        };
         match by {
             Selector::Member {
                 save_parent: false,
@@ -330,7 +343,7 @@ impl Writer<'_> {
                 };
                 let place = composites::member(*index);
                 let part = members.get(*index).ok_or(PART)?;
-                let of = self.taken(of, at);
+                let of = base();
                 if !atomic {
                     return Ok(of + &place);
                 }
@@ -354,7 +367,7 @@ impl Writer<'_> {
                 if !(0..length).contains(&place) {
                     return Err("a part of a connection at an index outside the list");
                 }
-                Ok(format!("{}[{place}]", self.taken(of, at)))
+                Ok(format!("{}[{place}]", base()))
             }
             _ => Err(PART),
         }
@@ -569,7 +582,7 @@ impl Writer<'_> {
             };
             let mut body = self.statements(&arm.body, depth + 1, ends);
             if let Some(gives) = &arm.gives {
-                let given = self.operand(gives, choice.at);
+                let given = self.scope_tail(gives, choice.at, choice.gives.as_ref());
                 body.push_str(&self.noted(depth + 1));
                 let _ = writeln!(body, "{tab}    {given}");
             }
@@ -585,12 +598,10 @@ impl Writer<'_> {
         if !other.is_empty() {
             let _ = write!(text, " else {{\n{other}{tab}}}");
         }
-        match choice.gives.as_ref().and_then(|output| match output {
-            hgl_lower::selection::Output::Value { name, .. } => Some(name.0),
-            _ => None,
-        }) {
-            Some(name) => format!("{tab}let {} = {text};\n", names::temporary(name)),
-            None => format!("{tab}{text}\n"),
+        if choice.gives.is_some() {
+            self.scope_result(choice.gives.as_ref(), text, depth, ends)
+        } else {
+            format!("{tab}{text}\n")
         }
     }
 
@@ -645,7 +656,7 @@ impl Writer<'_> {
         // TST-7, TYPE-16. Transpose once in time order. A missing path
         // in a delta contributes no event to that wire.
         let mut published = Columns::new();
-        for (time, leaves, _) in self.cells_of(replayed, ty, start) {
+        for PartCell { time, leaves, .. } in self.replay_cells(replayed, ty, start) {
             for (path, leaf) in leaves {
                 published.entry(path).or_default().push((time, leaf));
             }
@@ -653,28 +664,61 @@ impl Writer<'_> {
         self.replayed(ty, at, &mut Vec::new(), &published)
     }
 
-    /// CEVAL-1: the cells of the trace `replayed` that publish, each with its time,
-    /// its leaves and its place. `ty` is the composite that a cell holds.
-    fn cells_of<'t>(
+    /// CEVAL-1. Only written traces can supply replay wires.
+    fn replay_cells<'t>(
         &mut self,
         replayed: &'t Replayed,
         ty: &Type,
         start: i64,
-    ) -> Vec<(i64, Leaves<'t>, Location)> {
+    ) -> Vec<PartCell<'t>> {
         let Trace::Cells(cells) = &replayed.trace else {
             self.decline(replayed.at, "a trace that is not written out");
             return Vec::new();
         };
+        self.cells_of(cells, ty, start, TraceUse::Replay)
+    }
+
+    /// TST-4, TST-5. Replay needs only the published leaves. An expectation
+    /// must also distinguish an empty child update from an omitted child.
+    fn trace_leaves<'t>(
+        &mut self,
+        ty: &Type,
+        value: &'t Expr,
+        usage: TraceUse,
+    ) -> Option<Leaves<'t>> {
+        let leaves = simple::leaves(self.lowered.program, ty, value)?;
+        if matches!(usage, TraceUse::Expected)
+            && let Some(at) = leaves.empty_child
+        {
+            self.decline(at, "an empty nested delta in a trace expectation");
+            return None;
+        }
+        Some(leaves.paths)
+    }
+
+    /// TST-5 to TST-7. Skip holes and resolve each written publication once.
+    fn cells_of<'t>(
+        &mut self,
+        cells: &'t [Cell],
+        ty: &Type,
+        start: i64,
+        usage: TraceUse,
+    ) -> Vec<PartCell<'t>> {
         let mut published = Vec::new();
         for (index, cell) in (0..).zip(cells) {
             let Some(value) = &cell.value else {
                 continue;
             };
-            let Some(time) = self.cell_time(cell, index, start, TraceUse::Replay) else {
+            let Some(time) = self.cell_time(cell, index, start, usage) else {
                 continue;
             };
-            match simple::leaves(self.lowered.program, ty, value) {
-                Some(leaves) => published.push((time, leaves, value.at)),
+            match self.trace_leaves(ty, value, usage) {
+                Some(leaves) => published.push(PartCell {
+                    time,
+                    leaves,
+                    at: value.at,
+                    delta: cell.publication.is_delta(),
+                }),
                 None => self.decline(value.at, NO_LITERAL),
             }
         }
@@ -744,7 +788,10 @@ impl Writer<'_> {
     ) -> String {
         let ty = self.port(&replayed.ty, replayed.at);
         let mut written = String::new();
-        for (time, leaves, at) in self.cells_of(replayed, whole, start) {
+        for PartCell {
+            time, leaves, at, ..
+        } in self.replay_cells(replayed, whole, start)
+        {
             let leaves = leaves.into_iter().collect();
             match self.plain(whole, &mut Vec::new(), &leaves, at) {
                 Some(text) => {
@@ -802,7 +849,7 @@ impl Writer<'_> {
             for (key, value) in entries.changed {
                 let key = writer.held_literal(key);
                 let value = value.expect("a key of a dictionary has a value");
-                let leaves = simple::leaves(writer.lowered.program, held, value);
+                let leaves = writer.trace_leaves(held, value, usage);
                 let entry = leaves.and_then(|leaves| {
                     let leaves = leaves.into_iter().collect();
                     let path = &mut Vec::new();
@@ -880,6 +927,16 @@ impl Writer<'_> {
         let Some(value) = Entries::held(self.lowered.program, ty) else {
             unreachable!("the caller asked what its entries are");
         };
+        let name = self.describe(value);
+        format!(
+            "::hgl_engine::collections::EntriesRecord<{}, {}, {name}>",
+            entries.key,
+            entries.shape.places()
+        )
+    }
+
+    /// A local type carries field names into a test's record (TST-16).
+    pub(super) fn describe(&mut self, value: &Type) -> String {
         let name = format!("Entry{}", self.node_count);
         self.node_count += 1;
         let names = self.names_of(value);
@@ -890,11 +947,32 @@ impl Writer<'_> {
             const NAMES: &'static {PATH}::Names = &{names};
         }}"
         );
-        format!(
-            "::hgl_engine::collections::EntriesRecord<{}, {}, {name}>",
-            entries.key,
-            entries.shape.places()
-        )
+        name
+    }
+
+    /// TST-5. Whole expectations read every part, deltas only the ones named.
+    pub(super) fn expected_parts(&mut self, cells: &[Cell], ty: &Type, start: i64) -> String {
+        let mut written = Vec::new();
+        for PartCell {
+            time,
+            leaves,
+            at,
+            delta,
+        } in self.cells_of(cells, ty, start, TraceUse::Expected)
+        {
+            let leaves = leaves.into_iter().collect();
+            let mut path = Vec::new();
+            let (kind, data) = if delta {
+                ("delta", self.moved(ty, &mut path, &leaves, at))
+            } else if let Some(whole) = self.plain(ty, &mut path, &leaves, at) {
+                ("whole", whole)
+            } else {
+                self.decline(at, NO_LITERAL);
+                continue;
+            };
+            written.push(format!("({time}, {PATH}::PartsRecord::{kind}({data}))"));
+        }
+        written.join(", ")
     }
 
     /// The names in the text of a value of `ty`, for the engine.

@@ -93,7 +93,7 @@ mod configuration;
 mod left_out;
 mod operator_calls;
 mod parts;
-pub(crate) use computed::{computed, computed_default, fails_in_part};
+pub(crate) use computed::{computed, computed_default, computed_dictionary, fails_in_part};
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::declared_result;
@@ -137,10 +137,16 @@ pub(crate) enum QueryType {
     Unresolved,
 }
 
+/// OPS-2: the typing pass supplies its scoped selection for a whole comparison.
+pub(crate) type CoreEquality =
+    fn(&Program, &Type, Option<crate::TestCandidateScope>, BinaryOperator) -> bool;
+
 /// What following the constants of modules keeps (UNIT-13: "The
 /// constant has that one value wherever it is read").
 #[derive(Default)]
 pub(crate) struct Constants {
+    /// TST-1, UNIT-14: a projection without a caller cannot select equality.
+    defer_comparisons: bool,
     /// True during `read`, before declaration details, struct fields and
     /// body locals exist: `type(e)` queries defer to a later pass (TYPE-18).
     defer_type_queries: bool,
@@ -179,6 +185,15 @@ pub(crate) struct Constants {
 }
 
 impl Constants {
+    /// Read projections that have no candidate view without choosing a
+    /// structural comparison for an unknown caller (TST-1, UNIT-14).
+    pub(crate) fn unscoped() -> Self {
+        Self {
+            defer_comparisons: true,
+            ..Self::default()
+        }
+    }
+
     /// A cache for the early `read` pass that defers `type(e)` queries until
     /// signatures, struct fields, and body locals are available (TYPE-18).
     pub(crate) fn deferred() -> Self {
@@ -197,6 +212,7 @@ impl Constants {
         }
         self.known.borrow_mut().clear();
         self.parts.borrow_mut().clear();
+        self.settled.borrow_mut().clear();
         *self.left_out.borrow_mut() = Followed::in_view(view);
     }
 
@@ -1066,7 +1082,7 @@ fn fit_or_inherit(
 /// The set or the dictionary of `parts`, each given the type `of` now. Two
 /// that were read as different constants can be the same one in it: `1` and
 /// `1.0` are one `f64` (EXPR-5, EXPR-9).
-fn refitted(
+pub(crate) fn refitted(
     parts: Vec<Typed>,
     kind: Keyed,
     of: &Type,
@@ -4874,13 +4890,20 @@ fn constructed<'m>(
 /// GEN-8c: an operation on a named constant's field or entry can
 /// become concrete after substitution. Keep a direct read by name
 /// (UNIT-13), and retain failures for the argument diagnostic (ERR-9).
-pub(crate) fn fold_instance_operation(value: ConstantValue, program: &Program) -> ConstantValue {
-    if !matches!(value, ConstantValue::Unary(..) | ConstantValue::Binary(..))
-        || !contains_query(&value, &|part| matches!(part, ConstantValue::Named { .. }))
+pub(crate) fn fold_instance_operation(
+    value: ConstantValue,
+    program: &Program,
+    constants: &Constants,
+    select: Option<CoreEquality>,
+) -> ConstantValue {
+    if !matches!(
+        value,
+        ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
+    ) || !contains_query(&value, &|part| matches!(part, ConstantValue::Named { .. }))
     {
         return value;
     }
-    let read = parts::read_out(&value, program, &Constants::default());
+    let read = parts::read_out(&value, program, constants, select);
     if fails_when_given(&read, &|_| None) {
         return value;
     }
@@ -4920,7 +4943,7 @@ pub(crate) fn fold_projected_entries(
     (has_boolean_index(value)
         && contains_query(value, &|part| matches!(part, ConstantValue::Named { .. })))
     .then(|| {
-        let value = parts::read_out(value, program, &Constants::default());
+        let value = parts::read_out(value, program, &Constants::unscoped(), None);
         if fails_when_given(&value, &|_| None) {
             value
         } else {
@@ -4931,14 +4954,17 @@ pub(crate) fn fold_projected_entries(
 
 /// Why `value`, with what `given` gives each generic value parameter in it,
 /// has no value, where it has none. A part it reads of a constant is looked
-/// for in what declares that ([`parts::read_out`]).
+/// for in what declares that ([`parts::read_out`]). GEN-7l, ERR-9: use
+/// the same equality selection as specialization when revisiting a guard
+/// whose selected arm failed. Early reads have no solver yet.
 pub(crate) fn unvalued_when_given(
     value: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),
+    select: Option<CoreEquality>,
 ) -> Option<Unvalued> {
     let placed = value.substituted(given);
-    let repeated = || repeated_when_given(value, given, known).map(Unvalued::Repeats);
+    let repeated = || repeated_when_given(value, given, known, select).map(Unvalued::Repeats);
     if !worked_out(&placed) {
         return Some(repeated().unwrap_or_else(|| {
             if fails_when_given(value, given) {
@@ -4948,7 +4974,7 @@ pub(crate) fn unvalued_when_given(
             }
         }));
     }
-    let read = parts::read_out(&placed, known.0, known.1);
+    let read = parts::read_out(&placed, known.0, known.1, select);
     if fails_when_given(&read, &|_| None) {
         return Some(repeated().unwrap_or(Unvalued::Fails));
     }
@@ -4980,8 +5006,18 @@ pub(crate) fn default_failure(
     default: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),
+    select: Option<CoreEquality>,
 ) -> Option<NoDefault> {
-    repeated_when_given(default, given, known)
+    // GEN-2d, CTRL-10: a default can contain the same guarded failure
+    // as an explicit argument. An undecided choice alone is no failure.
+    if select.is_some() {
+        return match unvalued_when_given(default, given, known, select)? {
+            Unvalued::Repeats(repeated) => Some(NoDefault::Repeats(repeated)),
+            Unvalued::Fails => Some(NoDefault::Fails),
+            Unvalued::Unworked => None,
+        };
+    }
+    repeated_when_given(default, given, known, select)
         .map(NoDefault::Repeats)
         .or_else(|| fails_when_given(default, given).then_some(NoDefault::Fails))
 }
@@ -4992,9 +5028,12 @@ pub(crate) fn repeated_when_given(
     value: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),
+    select: Option<CoreEquality>,
 ) -> Option<Repeated> {
-    let within = |value: &ConstantValue| repeated_when_given(value, given, known);
-    let read = |value: &ConstantValue| parts::read_out(&value.substituted(given), known.0, known.1);
+    let within = |value: &ConstantValue| repeated_when_given(value, given, known, select);
+    let read = |value: &ConstantValue| {
+        parts::read_out(&value.substituted(given), known.0, known.1, select)
+    };
     let (kind, parts, places) = match value {
         ConstantValue::Set(parts, places) => (Keyed::Member, parts, places),
         ConstantValue::Dict(parts, places) => (Keyed::Key, parts, places),

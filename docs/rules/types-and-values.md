@@ -6,6 +6,8 @@
 
 analyser: partial
 
+- In an `expect` condition, whole struct keys include the concrete type arguments even when a parameter names an abstract parent (GEN-2, FN-20, tested in `expected_calls.rs`).
+- In an `expect` condition, inserting an `any` that holds an unstable type into a set or as a dictionary key fails the evaluation of that line. Later lines can still reject the call (FN-20, tested in `expected_calls.rs`).
 - An inferred key that always holds an `f64` rejects at the literal, even when another component is generic (GEN-7).
 - Scalar type identities
 - Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes either side of a result, window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
@@ -120,6 +122,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- TYPE-4, GEN-17: parent field agreements use the expanded arguments even through a wrapper or generic call (#4148).
 - A field's type, and so its optionality, agrees between a struct and its parents, and between parents; `name = value` overrides a parent's field; one member to a name; a default of null only on an optional field
 - A default is read as a value of what its field's type publishes: the field's type, an `atomic<...>` of a composite's whole payload (TYPE-9) or a window's arrival, or the delta of one for a window of nullable values (TYPE-11, TIME-7); `name = value` as one of the parent's field (`type.mismatch`). It is kept for the stages after, `Module::defaults`; each field a struct has says which default a construction takes
 - Reading a composite `atomic<V>` or `atomic<V>?` field of an ordinary struct value yields its payload (`V` or `V?`), while a temporal connection and hook endpoint operations keep the field's `atomic<...>` boundary (TYPE-9, TIME-9).
@@ -176,6 +179,7 @@ hgl-rust: partial
 
 analyser: done
 
+- Cycle and growth checks follow the pack entries that can reach the selected index. Repeated expansions share one length (GEN-10d). A selected nullable field can end recursion inside `atomic` (TYPE-6). Pack arguments also undergo key, extent and arity checks (TYPE-1, TYPE-10, TYPE-11, GEN-10c, #4148).
 - No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant
 - A collection on the path is inside an `atomic<...>`, or is an unsized list or a dictionary whose elements are each an `atomic<...>`: `dict<str, atomic<Folder>>`.
 - A recursive field names a struct of another module, by which it holds its own, inside an `atomic<...>` at every place. Such a field makes no field of another module recursive: each module's fields are judged without those of the others.
@@ -267,6 +271,7 @@ hgraph: done
 
 analyser: partial
 
+- When looking up, counting or iterating entries in an `expect` condition, the reader compares boxed keys by payload type and contents, including boxes inside a struct. Projected keys still wait for the run (FN-20, TYPE-25, tested in `expected_calls.rs`).
 - Equality in an `expect` line and native value constraints distinguishes boxed integers from boxed floats, including generic values. A required generic `any` retains a nullable payload’s type even when it holds null. At an `any?` parameter a null optional argument leaves the box absent (FN-20, NATIVE-2, #4477).
 - A box widens no further to a concrete value (EXPR-5). A place expecting
   `any` reads `any?` with `NullRead`, including the result of an `if` with
@@ -550,7 +555,8 @@ analyser: partial
   a fixed-size list at an unsized `list<T>` parameter when the element type
   agrees. A value candidate does in a lifted call too, as Core's `join` of a
   `map` result. A `list<T>?` parameter takes it too, and so does either as
-  a parameter's default (GEN-5d, #2376).
+  a parameter's default (GEN-5d, #2376). A nullable fixed list fits a declared
+  nullable unsized parameter whole, without widening (GEN-5d, #4821).
 - A fixed-size connection does at an input declared `list<T>` or `list<T>?` of
   a node, a graph or a lifted value function, and at a `T` or `T?` that the
   call writes, its place expects, or a function type gives as such a list. An
@@ -571,6 +577,7 @@ analyser: partial
 
 lowering: partial
 
+- Left to lower and emit is the conversion of a nullable fixed list to a nullable unsized list when present (#2467).
 - A fixed list given to an unsized ordinary parameter, or to a nullable of one, by the call or by a default, gives its entries, and a composition loop gives the extent its result needs, zero included (`hgl_lower::wire`, `each`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -713,7 +720,8 @@ analyser: partial
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
 - A hook's value locals, a source's working `let`, `state` and `cache` reject a struct with a window in an own, inherited or nested field outside a `delta` (`type.not_ordinary`). This includes computed lets and instances whose input is a bare `T`. Inferred endpoint aliases keep the input or child, including a field selected through an alias of a homogeneous pack entry before fitting (ERR-14, FN-19, SOURCE-1, #2528, #3062).
 - For a window given as a generic argument, the ordinary field `value: T` holds the list even when another field uses `delta<T>`. The latter keeps the window's arrival type (TYPE-11, TYPE-16, #3062).
-- Written ordinary positions, including value signatures and atomic payloads, reject a named type with a window in an instantiated own, inherited or nested field outside a `delta` argument (#2066). So does what is under the `?` of a local's annotation in a graph or a test, and a type a call writes for a parameter of a value function, `is_present<Recent>(null)` (TYPE-14, FN-1, #4503). Tests: `window_values`, `window_generics`. An annotation whose type an instance supplies is checked at a `state`, a `cache` and a local of a hook, a source or a value function (#4614). Left: one in a graph, a test or inside the initializer of a `state` or a `cache` (#4773), such a call whose type an instance supplies, and a `T?` inside a generic temporal signature.
+- Written ordinary positions, including value signatures and atomic payloads, reject a named type with a window in an instantiated own, inherited or nested field outside a `delta` argument (#2066). So does what is under the `?` of a local's annotation in a graph or a test, and a type a call writes for a parameter of a value function, `is_present<Recent>(null)` (TYPE-14, FN-1, #4503). Tests: `window_values`, `window_generics`. An annotation whose type an instance supplies is checked at a `state`, a `cache` and a local of a hook, a source or a value function (#4614). Left: a nullable annotation in a generic graph, such a call whose type an instance supplies, and a `T?` inside a generic temporal signature.
+- A test local outside the call of an `eval` or `run` rejects a struct with a window even when the annotation names its abstract parent. A graph can alias that connection. A nullable local in a runnable example or a test’s run configuration is checked once as a value (SDOC-9, RUN-6, TST-17). Locals inside `state` and `cache` initializers require ordinary values in each instance (TST-3, GEN-7, #4773). Test: `window_values::test_and_initializer_locals_require_ordinary_values`.
 - Value calls in graphs and hooks check the actual argument, including inferred packs and joins at an abstract parent or `any`. Ordinary hook literals, result payloads, atomic publications and `convert<list<Shape>>` also require whole values. A loop binds a child and checks it where a whole value is needed (TIME-9a). A dictionary, list or list comprehension published by `return` or `out =` writes each entry to its own place, including a constructed struct or a forwarded child (TIME-7). A graph wires struct, tuple, list, comprehension and ordinary-keyed dictionary entries as connections. Sets and dictionaries with connected keys take values whole (TYPE-5, EXPR-8, EXPR-9, EXPR-17, #4282). Tests: `window_values`.
 - A value function's locals, assignments and widened results, and the assignments of `start` and a source, reject a constructed struct with a window at its abstract parent. A `state`, a `cache` and a local of `start`, a source or a value function whose type names a type parameter is checked in each instance (GEN-7, #4614). Tests: `window_values::a_widened_construction_with_a_window_is_no_value`, `window_values::each_generic_value_local_is_checked_in_its_instance`.
 - Left: checking remaining whole-value reads, including conversions and implicit reads deferred to candidate or pack selection.
@@ -750,6 +758,8 @@ parser: done
 
 analyser: partial
 
+- A written `null` that becomes omission in a generic caller takes the parameter’s default in lowering (UNIT-8). Tests in `omitted`.
+- An operator infers and checks a fixed list without its omission mark even when a struct field supplies the window. Tests in `omission_shapes`. The hgraph target still lacks this list shape (#4750).
 - A generic hook reads the held value when substitution makes an input's `?` mark omission. An implicit read drops the omission marker and keeps any nullable atomic payload. A null test on a window below its minimum sees null (ERR-12, ERR-14, ERR-15, #3723).
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
 - Whether a `?` marks omission is read from the whole shape of the type, the fields of a struct at any depth among them: `list<Recent>?`, with a window in a field of `Recent`, is left out by a bare `null`, publishes no null, and has the delta of a `list<Recent>`. A generic input is judged once the call's arguments are known, written or inferred (TYPE-9, TYPE-12, TYPE-16a, TST-5, UNIT-8, #2064). A graph gives such a connection to a place with or without the `?` as it is: no null is read and nothing is widened (ERR-12). A generic graph's own forwarding is settled in each instance (GEN-7), and a `list<Recent, 2>?` is given where a `list<Recent>` is taken (TYPE-10). Tests: `omission_shapes`, and `omitted` in `hgl_lower`.
@@ -843,7 +853,8 @@ hgl-rust: partial
 - The Rust engine preserves null in ordinary values. Its type metadata excludes `T?` as a dictionary key or set element while allowing a nullable part of a key when `T` can be hashed (TYPE-1).
 - Generated scalar handlers use ordinary nullable locals and test their presence.
 - Value code takes, gives, holds and compares a nullable of any ordinary value (#4683).
-- Left: nullable temporal interfaces, `not_null`, temporal widening and collection key checks.
+- Scalar wires and test traces carry nullable payloads, including a published null (#4692).
+- Left: nullable composite interfaces, `not_null`, temporal widening and collection key checks.
 
 ## TYPE-15
 
@@ -935,6 +946,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A test can expect the changed parts of a fixed list, tuple or concrete struct (#4692).
 - A node publishes a written change of a set or a dictionary of scalars, passes on
   the change of an input, and a trace gives and expects one (`collections`, #4599).
   So it does of a dictionary of structs, tuples or fixed lists, whose entries change by
@@ -1064,7 +1076,7 @@ analyser: partial
 
 - Check repeated and overlapping parts, field paths, terminal field stability and collection identity. Loop bindings, dictionary indices and collection entries use ordinary values. Generic substitution carries parts through key positions (#3884).
 - A struct argument that its struct uses in a key, the `Bond with key {.id}` of a `Bucket` with a field `items: set<T>`, gives a call's T its parts, after a plain argument too. A struct that does not use it is the plain one in an operator's result as in a function's (conditions 7 and 8, GEN-2b.8, #4432). A listed result whose key names a part that the type lacks is passed over (condition 3, GEN-1a.3, GEN-5c.5). Tests: `types::a_struct_holding_a_key_decides_its_parts`, `types::an_impossible_key_is_no_listed_result`.
-- A call in the body of a generic function or a candidate gives its callee the key that the instance has, parts included, through any number of helpers, in core's `+`, `-` and `map` too. A `list<K>` in an instance has no parts, so a callee that takes K from one has the K that the declaration gives it (condition 7, GEN-2b.8, GEN-7, #4552). One case waits: a call without a spread, inside the arguments of a call with one, that takes K only from a `list<K>` can still lose the parts (#4595). Tests: `types::a_helper_of_an_instance_keeps_the_parts_of_its_key`, `types::a_list_of_keys_gives_a_helper_the_key_of_the_instance`, `types::each_field_gives_a_helper_its_own_type`, `types::a_pack_gives_a_selected_candidate_the_parts_of_its_key`, `types::core_joins_collections_by_the_parts_of_their_key`.
+- A call in the body of a generic function or a candidate gives its callee the key that the instance has, parts included, through any number of helpers, in core's `+`, `-` and `map` too. A `list<K>` in an instance has no parts, so a callee that takes K from one has the K that the declaration gives it (condition 7, GEN-2b.8, GEN-7, #4552). This includes an ordinary call inside the arguments of a call with a spread (#4595). Tests: `types::a_helper_of_an_instance_keeps_the_parts_of_its_key`, `types::a_list_of_keys_gives_a_helper_the_key_of_the_instance`, `types::each_field_gives_a_helper_its_own_type`, `types::a_pack_gives_a_selected_candidate_the_parts_of_its_key`, `types::core_joins_collections_by_the_parts_of_their_key`.
 - A pack that a struct passes on, `Inner<...Ts>`, gives each entry to the parameter that takes it: the entry keeps its parts where that parameter stands in a key (condition 8, GEN-10, GEN-17, #4614). An entry that `Ts[k]` does not select loses them where `k` is a literal, a parameter given a known integer, a constant that is one, or the minus of these. Left: where a struct passes on any other index, as the `k + 1` of `Indexed<k + 1, ...Ts>`, each entry that it could select keeps its parts, also one that reaches no key. Tests: `types::key_parts_follow_each_entry_of_a_forwarded_pack`, `types::key_parts_follow_a_pack_given_whole_inside_a_pattern`, `types::key_parts_follow_the_selected_entry_of_a_pack`, `types::key_parts_wait_for_a_pack_yet_to_be_expanded`.
 - EXPR-9, EXPR-22 and TYPE-16h compare constant keys by their declared parts, including nested fields, null paths, constructor defaults and the type that an `any` contains (TYPE-8). A mesh's key without `type` can warn `mesh.key_struct` (GEN-40).
 

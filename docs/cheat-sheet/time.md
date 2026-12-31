@@ -14,17 +14,21 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `offset.hour`, `written.hour` | 8 and 12: a `datetime` is read in UTC, a `zoned_datetime` in its zone | [TYPE-2][types], [IDX-8][idx] |
 | `fn month_of(trade: date) -> i64 => trade.month` | In a graph, a tick each time the date ticks, with an equal month too. Of a connection of a `date?` it rejects: test for `null`, or read it in a node | [EXPR-7][expr], [GEN-19][gen] |
 | `1h30m`, `500ms`, `0.0000000003125d` (= `27us`) | `duration`: `d` `h` `m` `s` `ms` `us` | [LEX-13][lex] |
+| `end_of_month(day)` | `@2026-07-31`, the last date of the month | [TEN-10][ten] |
+| `end_of_month(@2026-09-06T00:30)` | `@2026-09-30T00:30`, keeping the civil time | [TEN-10][ten] |
+| `end_of_month(@2026-09-06T00:30+01:00)` | `@2026-09-30T23:30Z`, keeping the time in UTC | [TEN-10][ten] |
 | `3M`, `1B` | `tenor`: `Y` `M` `W` `D`, or `B` business days | [LEX-28][lex] |
 | `rolling_window<f64, 3>`, `rolling_window<f64, 3, 2>` | The last 3 ticks, read once it holds 3; read from 2 | [TYPE-11][types] |
 | `rolling_window<f64, 2s, 0s>` | The last 2 seconds, read from the first tick | [TYPE-11][types] |
-| `let window = convert<rolling_window<f64, 3>>(price)` | A window of the written sizes, by your own `impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min>` | [GEN-8][gen], [TYPE-11][types] |
+| `let window = convert<rolling_window<f64, 3>>(price)` | Core collects the last three prices. The minimum defaults to the maximum | [OPS-17][ops], [GEN-8][gen], [TYPE-11][types] |
 | `rolling_window<f64?, 3, 1>`, `rolling_window<set<i64>, 3, 1>` | A price that can be null: a null takes its place and counts. A set, list, dictionary or tuple is held whole | [TYPE-11][types] |
 | `struct Asks { prices: rolling_window<f64?, 3, 1> }` | The same window as a struct's field: `asks.prices` keeps each arrival, a null too | [TYPE-9][types], [TYPE-11][types] |
 | `struct Recent<T> { fills: rolling_window<T, 3, 1> }`, `Recent<list<tuple<i64, i64>>>` | A window of whole lists | [TYPE-9][types], [TYPE-11][types] |
 | `prices: rolling_window<f64, 3, 1>?`, `Quoted(bid: bid)` | A window field, with no value if left out | [TYPE-5][types], [TYPE-14][types] |
 | `fn count_held(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)` | Count the held readings once the window reaches its minimum. An omitted window gives no count | [TYPE-11][types], [TYPE-14][types], [FN-12][fn] |
 | `fn relay<T>(f: fn(T?) -> i64, x: T)`, `fn watch<T>(x: T, change: delta<T?>)` | A generic graph or node that takes a window: `relay(count_held, from_two(price))`, `watch(from_two(price), price)` | [FN-17][fn], [TYPE-14][types], [TYPE-16a][types] |
-| `delta_value(xs).size_modified`, `eval length_change(xs: null)` | Of `xs: list<rolling_window<i64, 2>>?`: the list's new length where this cycle changed it (2 for a list cut from 3 to 2), otherwise null. In a test, a bare `null` leaves the input out, and `[null]` rejects. The same holds of a list of structs that have a window. A `list<i64>?` can publish a null: its delta has just `value`, and it takes `[null]` | [TYPE-14][types], [TYPE-16][types], [TST-5][tst] |
+| `xs: list<Recent, 2>?`, `eval recent_count(xs: null)` | A field of `Recent` is a window. The checker accepts `len(xs)` and a bare `null` leaves the input out. The hgraph target does **not yet** emit this list shape (#4750) | [TYPE-14][types], [TYPE-10][types] |
+| `delta_value(xs).size_modified`, `eval length_change(xs: null)` | Of `xs: list<rolling_window<i64, 2>>?`: the list's new length where this cycle changed it (2 for a list cut from 3 to 2), otherwise null. In a test, a bare `null` leaves the input out, and `[null]` rejects. A `list<i64>?` can publish a null: its delta has just `value`, and it takes `[null]` | [TYPE-14][types], [TYPE-16][types], [TST-5][tst] |
 | `const fn sum_a(prices: dict<str, list<f64>>) -> f64 => total(prices["a"])` | Pass a dictionary of windows to a value function. Each valid window must reach its minimum before the function receives the lists | [TYPE-11][types], [FN-12][fn] |
 | `fn sum_recent(price: f64) -> f64 => total(recent(price))`, `sum_a({"a": recent(price)})` | A value function takes the window as a list, even inside a dictionary. It waits for the window's minimum | [GEN-5c][gen], [FN-12][fn] |
 | `operator sum_prices_in(prices: list<f64>) -> f64`, `impl const fn sum_prices_in(prices: list<f64>) -> f64 => total(prices)`, `sum_prices_in(recent(price))` | The value candidate receives the list once the window holds three prices. For `[1.0, 2.0, 3.0, 4.0]` it gives `[_, _, 6.0, 9.0]` | [GEN-5c][gen], [FN-12][fn] |
@@ -43,6 +47,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | --- | --- | --- | --- |
 | `@08:00[Europe/London]`, `@[Europe/London]` | `zoned_time`, `timezone` | `ZonedTime`, `ZoneId` | [LEX-11][lex], [TYPE-2][types] |
 | `day_of_week(day)` | `DayOfWeek.friday` | `weekday`, a number | [TEN-11][ten], [TEN-12][ten] |
+| `day_of_week(@2026-09-06T00:30+01:00[Europe/London])` | `DayOfWeek.sunday` in London, while UTC is still on Saturday | `weekday`, a number | [TEN-11][ten], [TEN-12][ten] |
 | `business_day(Weekdays(), day)` | Whether it is one; your own calendar has a candidate of this | none | [TEN-5][ten] |
 | `roll(Rolling.following, Weekdays(), @2026-07-25)` | The day moved to a business day | none | [TEN-7][ten] |
 | `earliest_start`, `latest_end`, `smallest_step` | A run's bounds, and the least time between two cycles; `never` and `forever` are just outside | `MIN_ST`, `MAX_ET`, `MIN_TD`; `MIN_DT`, `MAX_DT` | [CRUN-2][crun], [CRUN-3][crun] |
@@ -52,7 +57,6 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | Write | What is missing | Rule |
 | --- | --- | --- |
 | `when { return held }` | Returning a whole struct, tuple, list or dictionary that holds a window is **not yet** supported ([2417][i2417]). Use `return delta_value(held)` to publish what changed | [TIME-7][time] |
-| `end_of_month(day)` | **Not yet** ([core 744][c744]) | [TEN-10][ten] |
 
 [crun]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
 [end]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-endpoints.md
@@ -65,6 +69,6 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [tst]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
-[c744]: https://github.com/hhenson/hgl_core/issues/744
+[ops]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [s1]: https://github.com/hhenson/hgl_std/issues/1

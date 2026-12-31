@@ -102,13 +102,22 @@ pub(super) fn fixed_list_for_unsized(expected: &Type, actual: &Type) -> bool {
     )
 }
 
-/// GEN-5d, TYPE-14: [`fixed_list_for_unsized`], or the same list widened to
-/// the `list<T>?` a parameter is declared with.
+/// GEN-5d, TYPE-10, TYPE-14: a nullable fixed list fits whole. Only a
+/// present list needs widening to a nullable parameter. None means that
+/// the fixed-to-unsized parameter rule does not apply.
+pub(super) fn fixed_list_widening(expected: &Type, actual: &Type) -> Option<bool> {
+    let (expected, actual, widened) = match (expected.omission_removed(), actual.omission_removed())
+    {
+        (Type::Nullable(place), Type::Nullable(value)) => (place.as_ref(), value.as_ref(), false),
+        (Type::Nullable(place), value) => (place.as_ref(), value, true),
+        (place, value) => (place, value, false),
+    };
+    fixed_list_for_unsized(expected, actual).then_some(widened)
+}
+
+/// GEN-5d: admission and final fitting accept either list match.
 pub(super) fn fixed_list_for_parameter(expected: &Type, actual: &Type) -> bool {
-    match expected.omission_removed() {
-        Type::Nullable(payload) => fixed_list_for_unsized(payload, actual),
-        present => fixed_list_for_unsized(present, actual),
-    }
+    fixed_list_widening(expected, actual).is_some()
 }
 
 /// TYPE-14: "a `T` is a value where a `T?` is expected". The analyser
@@ -122,12 +131,6 @@ pub(super) fn mark_widened(program: &Program, value: &mut Expr, expected: &Type)
     {
         value.widened = true;
     }
-}
-
-/// [`mark_widened`] of a value taken by its owner.
-fn mark_widened_value(program: &Program, mut value: Expr, expected: &Type) -> Expr {
-    mark_widened(program, &mut value, expected);
-    value
 }
 
 /// TYPE-10: when an operand or a component fits a public input pattern, keep
@@ -363,11 +366,39 @@ impl<'a> Typer<'a> {
             return value;
         }
         let mut value = as_tuple_delta(value, expected);
-        mark_widened(self.env.program, &mut value, expected);
+        self.mark_fitted_widening(&mut value, expected);
         if let Some(report) = self.conformance_fault(&value.ty, expected, value.at, what) {
             self.report_conversion_failure(report, [&value.ty, written_place]);
         }
         value
+    }
+
+    /// TYPE-14: retain the widening for both graph inputs and ordinary values.
+    fn mark_fitted_widening(&self, value: &mut Expr, expected: &Type) {
+        mark_widened(self.env.program, value, expected);
+        // GEN-3e, TYPE-14: a singleton bound can make this exactly the
+        // payload even before the graph instance substitutes its type.
+        let Type::Nullable(payload) = super::held::omission_removed(self.env.program, expected)
+        else {
+            return;
+        };
+        if self.singleton_type_bound(&value.ty).as_ref() == Some(payload.as_ref()) {
+            value.widened = true;
+            return;
+        }
+        // GEN-7d: bind_required stores Box<3> for Box<N> under N == 3.
+        // Compare the payload under the same equalities, even when other
+        // arguments of the concrete struct are still open.
+        if !self.flow.stated_structs().is_empty() {
+            let placed = self.flow.equated().placed_in(payload);
+            let payload = placed.as_ref().unwrap_or(payload);
+            if self.has_stated_parent(&value.ty, |parent| {
+                parent == payload
+                    && super::requirements::abstract_struct(self.env.program, parent) == Some(false)
+            }) {
+                value.widened = true;
+            }
+        }
     }
 
     /// TYPE-14: a connection whose `?` marks omission publishes no null, so
@@ -528,7 +559,9 @@ impl<'a> Typer<'a> {
     /// T takes a connection of T as any parameter of T does (FN-16).
     pub(super) fn fit_input(&mut self, value: Expr, expected: &Type, what: &str) -> Expr {
         if self.composes(&value) && self.crosses(expected, &value.ty) {
-            return mark_widened_value(self.env.program, value, expected);
+            let mut value = value;
+            self.mark_fitted_widening(&mut value, expected);
+            return value;
         }
         self.fit(value, expected, what)
     }
@@ -674,12 +707,19 @@ impl<'a> Typer<'a> {
             && descriptor.abstract_struct
             && whole(decided)
             && !agree(later, decided)
-            && self.inherits(decided, later)
+            && (self.inherits(decided, later) || self.stated_as(decided, later))
     }
 
     /// GEN-1c: true where a later argument can widen the struct `decided`:
     /// it inherits from another ([`Self::widens`]).
     pub(super) fn may_widen(&self, decided: &Type) -> bool {
+        if let Type::Atomic(held) = decided {
+            return self.may_widen(held);
+        }
+        // GEN-7d: a stated parent can be supplied by a later argument.
+        if matches!(decided, Type::Parameter { .. } | Type::PackMember { .. }) {
+            return self.has_stated_parent(decided, |_| true);
+        }
         matches!(decided, Type::Named { module, declaration, kind: NamedKind::Struct, .. }
             if matches!(&self.env.program.modules[*module].details[*declaration],
                 Detail::Struct(structure) if !structure.parents.is_empty()))
@@ -1001,18 +1041,9 @@ impl<'a> Typer<'a> {
             }
         }
         let proven = match self.flow.stated_trials(&named) {
-            Some(trials) => {
+            Some(mut pending) => {
                 // One projection may settle several trials. Only keep the
                 // maps for those that still need a different equality.
-                let mut pending: Vec<Vec<_>> = trials
-                    .iter()
-                    .map(|trial| {
-                        trial
-                            .iter()
-                            .map(|(at, given)| (*at, given.as_ref()))
-                            .collect()
-                    })
-                    .collect();
                 pending.retain(|map| {
                     !holds(
                         &substitute_within(left, map),
@@ -1130,13 +1161,20 @@ impl<'a> Typer<'a> {
     /// generic parameter, a member of a pack or the value of a loop over a
     /// struct's fields, is `expected` or a struct that inherits from it.
     pub(super) fn stated_as(&self, ty: &Type, expected: &Type) -> bool {
+        self.has_stated_parent(ty, |stated| {
+            is_or_inherits(self.env.program, stated, expected) == Some(true)
+        })
+    }
+
+    /// GEN-7d: check only the struct facts retained for this subject.
+    fn has_stated_parent(&self, ty: &Type, accepts: impl Fn(&Type) -> bool) -> bool {
         let over = self.flow.fields().iter().find_map(|field| {
             matches!(ty, Type::Parameter { at, .. } if *at == field.at).then_some(&field.over)
         });
-        self.flow.stated_structs().iter().any(|(of, stated)| {
-            self.stated_subject(of, ty, over)
-                && is_or_inherits(self.env.program, stated, expected) == Some(true)
-        })
+        self.flow
+            .stated_structs()
+            .iter()
+            .any(|(of, stated)| self.stated_subject(of, ty, over) && accepts(stated))
     }
 
     /// Match a retained struct fact to its subject, including a pack

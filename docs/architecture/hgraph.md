@@ -877,10 +877,11 @@ module sources keep their objects and statement maps. A partial run
 stamp covers the applications with verified executables. A full build
 always completes a partial inventory, including units no entry uses.
 
-To inspect the plan, add `--test abs_ignores_an_order_that_always_holds`
-to the Core command below. With Core `0619f072`, the selected entry needs
-three module objects (the test, Core's eighth unit and its calendar part).
-The full plan has 147 module objects and 20 entries.
+To inspect the plan for one test, add `--test abs_drops_the_sign` to the
+Core command below. With Core `0619f072`, selecting
+`abs_ignores_an_order_that_always_holds` needed three module objects
+(the test, Core's eighth unit and its calendar part). The full plan had
+147 module objects and 20 entries.
 
 Measurements for #3789 use macOS arm64, Apple clang 21, SDK 0.9.41 and
 a release CLI, one run per variant. CPU includes descendants. To repeat,
