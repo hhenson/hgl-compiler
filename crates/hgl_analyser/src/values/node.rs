@@ -120,7 +120,24 @@ impl<'a> Typer<'a> {
                 .map(|(at, arg)| (*at, arg))
                 .partition(|(_, arg)| matches!(arg, Argument::Constant(_)));
             let inputs = self.invalidation_inputs(&values);
+            // TYPE-16, END-11: projected keys must share one pool across
+            // invalidations, direct writes and delta updates.
+            let keys = std::cell::RefCell::new(super::collection_constants::KeyPool::default());
+            // One slot per concrete key throughout this handler analysis,
+            // including both arms of a branch and repeated loop passes.
+            let slots = std::cell::RefCell::new(HashMap::new());
             let node = invalidated::Node {
+                key: &|ty, index| {
+                    let written = self.index_source(index, None)?;
+                    let value =
+                        self.constant_key(written, ty, Some(index), &mut keys.borrow_mut())?;
+                    let slot = value.key().and_then(|key| {
+                        let mut slots = slots.borrow_mut();
+                        let next = i64::try_from(slots.len()).ok()?;
+                        Some(*slots.entry(key).or_insert(next))
+                    });
+                    Some(super::list_extent::Key { value, slot })
+                },
                 fields: &|ty| self.env.program.field_types(ty),
                 locals: self.flow.locals(),
                 typed_lets: self.flow.typed_lets(),

@@ -240,8 +240,7 @@ hgraph: partial
 - Writes an entry of an atomic dictionary, or a part of one, as a node that reads it as
   the dictionary or the key ticks (`hglrt::atomic_entry`, #4514). A key that is not there
   fails with `value.missing_key` (ERR-6). Left: an entry kept as a connection, as by a
-  `let`, where its struct has no temporal form: one with an optional atomic field,
-  `atomic<S>?`, among them (#2871); an entry with a plain abstract struct in it (TIME-9a); a key
+  `let`, where its struct has no temporal form (TYPE-9); an entry with a plain abstract struct in it (TIME-9a); a key
   with one inside it, as in a tuple, where a key that is one is read whole
   (`hglrt::whole_port`, TIME-9a.2); and a part whose `?` only says that it may be left
   out, `atomic<Quote>?` (TYPE-14). Tests: `demo.atomic_entries`, `emit/elements.rs`.

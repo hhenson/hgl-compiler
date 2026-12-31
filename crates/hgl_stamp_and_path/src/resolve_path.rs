@@ -25,7 +25,7 @@ fn directory_suffix(path: &Path) -> Option<&'static str> {
 /// Resolve each link before processing the next component. The caller
 /// decides which lookup errors can be ignored, including at `..` and
 /// where a link's target must be a directory.
-pub(crate) fn resolve_path(
+pub fn resolve_path(
     path: &Path,
     lookup: fn(&Path) -> io::Result<Option<PathBuf>>,
 ) -> io::Result<PathBuf> {

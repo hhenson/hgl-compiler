@@ -216,20 +216,11 @@ fn written_node_cycles_allocate_nothing() {
         output.tests
     );
 
-    let module = output
-        .files
-        .iter_mut()
-        .find(|file| file.path == "crates/bench_nodes/src/lib.rs")
-        .unwrap();
-    let quiet = module.text.find("pub fn quiet(").unwrap();
-    let entry = ") -> Result<(), Fault> {\n";
-    let entry = quiet + module.text[quiet..].find(entry).unwrap() + entry.len();
-    module.text.insert_str(
-        entry,
-        "            EVALUATIONS.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);\n",
+    count_evaluations(
+        &mut output,
+        "crates/bench_nodes/src/lib.rs",
+        "pub fn quiet(",
     );
-    module.text.push_str("\n/// Hook entries in the native node probe.\npub static EVALUATIONS: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);\n");
-
     output.files.push(File {
         path: "program/src/alloc_count.rs".into(),
         text: include_str!("../../../../../runtime/rust/alloc_count/src/lib.rs").into(),

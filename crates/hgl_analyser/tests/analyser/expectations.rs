@@ -1142,7 +1142,7 @@ fn a_graphs_and_a_nodes_line_fault_keeps_its_making_calls() {
             "    requires add_(T, T)\n",
             "=> scaled(price, value, zero)\n",
             "fn floored<T>(price: T, floor: T) -> T\n",
-            "    requires add_(T, T)\n",
+            "    requires add_(T, T) && T in struct\n",
             "    expect floor + floor == price raises \"order.floor\"\n",
             "{\n",
             "    when all_valid(price) { return price }\n",
