@@ -287,6 +287,41 @@ fn resolve_store(
     (program, before_bodies)
 }
 
+/// TYPE-12, TYPE-14: whether the typing of a node's or a source's body
+/// reports the annotation that `input` stands in: that of a local which is
+/// checked with its whole type (`Typer::ordinary_local`).
+fn reported_by_its_local(program: &Program, input: &read::OrdinaryInput) -> bool {
+    use body::terms::Term;
+
+    if input.rule != "TYPE-14" {
+        return false;
+    }
+    let store = &program.body_tree;
+    let body = store.owner(input.owner);
+    let mut inner = store.annotation_key(input.owner, input.used).term();
+    let mut around = body.parents.ancestors(inner);
+    let binder = loop {
+        let Some(parent) = around.next() else {
+            return false;
+        };
+        if let Term::Bind { binder } = body.term(parent.term) {
+            break binder;
+        }
+        inner = parent.term;
+    };
+    // The initializer's own types are no part of the annotation.
+    let Some(annotation) = binder.annotation.filter(|written| written.term == inner) else {
+        return false;
+    };
+    let kept = matches!(binder.policy, body::Policy::State | body::Policy::Cache);
+    (kept || phases::holds_a_value(program, input.owner, around))
+        && program
+            .written_of(input.owner, annotation)
+            .is_some_and(|written| {
+                !matches!(values::struct_with_a_window(program, &written.ty), Ok(None))
+            })
+}
+
 /// Checks ordinary positions once inherited fields and declaration-level
 /// type queries have been resolved (TYPE-12).
 fn check_ordinary_inputs(
@@ -313,14 +348,19 @@ fn check_ordinary_inputs(
             match values::written_struct_with_a_window(program, ty) {
                 Ok(window) => window.is_some(),
                 Err(_) => {
-                    if reported.insert((input.at, "GEN-13")) {
+                    if !reported_by_its_local(program, &input)
+                        && reported.insert((input.at, "GEN-13"))
+                    {
                         diagnostics.emit(crate::key_types::storage_limit(input.at));
                     }
                     continue;
                 }
             }
         };
-        if invalid && reported.insert((input.at, input.rule)) {
+        if invalid
+            && !reported_by_its_local(program, &input)
+            && reported.insert((input.at, input.rule))
+        {
             if input.rule == "TYPE-14" {
                 let body = store.owner(input.owner);
                 for parent in body.parents.ancestors(key.term()) {

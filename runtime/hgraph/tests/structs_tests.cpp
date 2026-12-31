@@ -375,8 +375,8 @@ TEST_CASE("TYPE-16i: what a struct's delta removes is part of its value and of i
     const t::d_::Quote gone{1, std::nullopt, {"ask"}};
     CHECK_FALSE(gone == t::d_::Quote{1, std::nullopt});
     CHECK(hglrt::hash_of(gone) != hglrt::hash_of(t::d_::Quote{1, std::nullopt}));
-    CHECK(hglrt::text_of(gone) == "delta<test.structs::Quote>(bid: 1, removed: [\"ask\"])");
-    CHECK(hglrt::text_of(t::d_::Quote{{}, {}, {"ask"}}) == "delta<test.structs::Quote>(removed: [\"ask\"])");
+    CHECK(hglrt::text_of(gone) == "delta<test.structs::Quote>(bid: 1, removed: {\"ask\",})");
+    CHECK(hglrt::text_of(t::d_::Quote{{}, {}, {"ask"}}) == "delta<test.structs::Quote>(removed: {\"ask\",})");
 }
 
 /// A reader of a quote read whole.

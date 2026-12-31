@@ -46,6 +46,7 @@ impl<'e> Parts<'e> {
             kind: LocalKind::Parameter,
             ty: ty.clone(),
             category: ValueCategory::Value,
+            holds: None,
         });
         self.arguments.push(Argument {
             parameter: Some(index),

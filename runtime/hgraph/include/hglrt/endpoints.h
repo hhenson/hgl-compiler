@@ -658,6 +658,26 @@ bool value_moved(const hgraph::TSInputView& view);
 /// whatever its entries hold, also where each has only the size of a list.
 [[nodiscard]] bool holds_entry_value(const hgraph::TSDataView& data);
 
+/// TIME-7, END-5: the keys of `dictionary`, whose entries can have the size of a
+/// list and no value, that held a value before the cycle and hold none now, for
+/// a reader that did not move. hgraph lists the key of such an entry as it
+/// leaves, with a value or not, and not as it loses its last value.
+[[nodiscard]] std::vector<hgraph::Value> keys_that_lost_a_value(const hgraph::TSInputView& dictionary);
+[[nodiscard]] std::vector<hgraph::Value> keys_that_lost_a_value(const hgraph::TSOutputView& dictionary);
+
+/// CTRL-13.2: whether the entry at `slot` of `dictionary`, which a reader left in
+/// the cycle `now`, held a value before the cycle, where hgraph says it was
+/// published. An entry with only the size of a list held none.
+[[nodiscard]] bool entry_was_held(const hgraph::TSDataView& dictionary, std::size_t slot, hgraph::DateTime now);
+
+/// Whether the dictionary entry `entry` holds a value now, by the same measure.
+[[nodiscard]] bool entry_is_held(const hgraph::TSInputView& entry);
+
+/// CTRL-13.1, CTRL-13.2: whether the reader of `child` held a value there that it
+/// left in the cycle for another source, of the whole or of a part. False of a
+/// first source, and of a sample of the source that it has already.
+[[nodiscard]] bool left_a_value(const hgraph::TSInputView& child);
+
 } // namespace detail
 
 /// `modified<T>(input: endpoint<T>) -> bool` (END-2): whether the endpoint
@@ -771,12 +791,44 @@ class Departures {
     bool some_ = false;
 };
 
+/// `left_a_value` of the endpoint `child`. An output does not move.
+template <class E>
+bool child_left_a_value(const E& child) {
+    const auto& view = viewed(child);
+    if constexpr (requires { left_a_value(view); }) {
+        return left_a_value(view);
+    } else if constexpr (requires { left_a_value(view.base()); }) {
+        return left_a_value(view.base());
+    } else {
+        return false;
+    }
+}
+
 /// Whether its parent's delta has an update for the child `child` (TIME-7,
 /// TYPE-16c, core's END-5): it "ends valid and has a delta in the cycle", and
 /// "that delta must name a change, or the child must have become valid".
+/// A reader can move to a set with the members it held (CTRL-13.1), and so to
+/// what holds such a set. A form that can be or hold one has the
+/// `endpoint_read::names_change` this asks.
 template <class E>
 bool has_update(const E& child) {
-    return has_delta(child) && !only_departures(child);
+    if (!has_delta(child) || only_departures(child)) {
+        return false;
+    }
+    if constexpr (requires { endpoint_read<schema_of<E>>::names_change(child); }) {
+        return endpoint_read<schema_of<E>>::names_change(child) || !child_left_a_value(child);
+    } else {
+        return true;
+    }
+}
+
+/// Whether the part `part` keeps the update of what holds it, for `names_change`:
+/// it has one itself, or it is a window that is sampled, which ticks with no
+/// delta. A `publish` that crosses a feedback writes such a sample to a reader
+/// that did not move, and both sides give the same (SVC-53).
+template <class E>
+bool keeps_update(const E& part) {
+    return has_update(part) || (fn_modified(part) && !has_delta(part) && !only_departures(part));
 }
 
 /// What a reader held of a child as the cycle began, where the child has no

@@ -474,36 +474,36 @@
   input #0 active valid
   input #1 active valid
   output i64
-  when @0:788..948 valid [0, 1]
+  when @0:788..953 valid [0, 1]
     valid #0
     valid #1
-    @0:807..808 let #3 Own @0:811..877 i64 fails changes if Statements
+    @0:807..808 let #3 Own @0:811..882 i64 fails changes if Statements
       @0:814..818 bool read #1
-      @0:819..866 i64 fails changes do Statements
-        @0:837..838 let #2 Own @0:841..842 i64 read #0
-        @0:855..856 i64 read #2
-      @0:872..877 i64 fails do Plain
-        @0:874..875 i64 literal Written(Int(1))
-    @0:890..891 let #4 Own @0:894..925 i64 fails changes if Returning(false)
-      @0:897..901 bool read #1
-      @0:902..914 Unknown fails changes do Returning(false)
-        @0:904..912 publish out whole @0:911..912 i64 read #3
-        @0:904..912 leave
-      @0:920..925 i64 fails do Plain
-        @0:922..923 i64 read #0
-    @0:934..942 publish out whole @0:941..942 i64 read #4
-    @0:934..942 leave
---- m node `wake` @0:1005..1009 line 41
+      @0:819..871 i64 fails changes do Statements
+        @0:837..838 let #2 Own @0:846..847 i64 read #0
+        @0:860..861 i64 read #2
+      @0:877..882 i64 fails do Plain
+        @0:879..880 i64 literal Written(Int(1))
+    @0:895..896 let #4 Own @0:899..930 i64 fails changes if Returning(false)
+      @0:902..906 bool read #1
+      @0:907..919 Unknown fails changes do Returning(false)
+        @0:909..917 publish out whole @0:916..917 i64 read #3
+        @0:909..917 leave
+      @0:925..930 i64 fails do Plain
+        @0:927..928 i64 read #0
+    @0:939..947 publish out whole @0:946..947 i64 read #4
+    @0:939..947 leave
+--- m node `wake` @0:1010..1014 line 41
   x#0: i64 Input
   scheduler#1: core::Scheduler Injected
   input #0 valid
   output bool
-  inject Scheduler #1 @0:1039..1048
+  inject Scheduler #1 @0:1044..1053
   timer Scheduler #1
-  start @0:1053..1087
-    @0:1061..1085 typed
-  when @0:1092..1133 selects None valid [0]
+  start @0:1058..1092
+    @0:1066..1090 typed
+  when @0:1097..1138 selects None valid [0]
     woken Timer
     valid #0
-    @0:1112..1131 publish out whole @0:1119..1131 bool fails literal Written(Bool(true))
-    @0:1112..1131 leave
+    @0:1117..1136 publish out whole @0:1124..1136 bool fails literal Written(Bool(true))
+    @0:1117..1136 leave

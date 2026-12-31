@@ -17,7 +17,6 @@ use super::expressions::ExpressionFit;
 use super::fit::{not_null, nullable, whole};
 use super::lifting::captured_output;
 use super::modes::{CapturePlace, Modes};
-use super::null_tests::proof_binding;
 use super::{BOOL, CapturedOutput, Fact, Typer};
 use crate::hir::{ErrorPart, Expr, ExprKind, ValueCategory};
 use crate::program::Binding;
@@ -208,7 +207,7 @@ impl<'a> Typer<'a> {
 
     /// The lexical fact a direct field projection needs on this binding.
     pub(super) fn payload_proven(&self, base: &Expr, name: &str) -> bool {
-        let fact = match (name, proof_binding(base)) {
+        let fact = match (name, self.proof_binding(base)) {
             ("value", Some(local)) => Fact::Success(local),
             ("error", Some(local)) => Fact::Failure(local),
             _ => return false,
@@ -245,7 +244,7 @@ impl<'a> Typer<'a> {
                 return (ExprKind::Unread, Type::Unknown);
             }
         };
-        let binding = proof_binding(&base);
+        let binding = self.proof_binding(&base);
         if !variant_proven {
             let (test, tag) = if success {
                 ("is_ok", "a success")

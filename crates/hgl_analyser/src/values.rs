@@ -143,7 +143,8 @@ pub(crate) use graph_instance::GraphDestinations;
 // The type of the value a connection holds, read or written whole (TYPE-9, TYPE-11).
 mod held;
 pub(crate) use held::{
-    check_omission_limits, connection_in_ordinary, written_struct_with_a_window,
+    check_omission_limits, connection_in_ordinary, struct_with_a_window,
+    written_struct_with_a_window,
 };
 pub use held::{held_type, omission_removed};
 // A write after an `invalidate` that the program shows (TIME-7, END-4).
@@ -158,6 +159,8 @@ mod shared_packs;
 pub(crate) mod dispatch;
 pub use dispatch::entry_name;
 pub(crate) mod instance_checks;
+// The walk over the instances that calls make (GEN-3, GEN-7, GEN-16).
+pub(crate) mod instance_walk;
 // The request for an instance, made once for its key (GEN-2, GEN-13).
 mod instance_requests;
 // Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
@@ -1327,16 +1330,6 @@ pub(crate) fn applied_bind(
         Typer::read(env, found.selecting, diagnostics).bind_statement_for(Some(generics))?;
     lifting::record(program, &mut body, false);
     (diagnostics.len() == before).then_some(body)
-}
-
-/// Checks `GEN-7` body obligations for the adaptor instantiations in `calls`
-/// (SVC-35, GEN-7).
-pub(crate) fn check_bind_instances(
-    program: &Program,
-    calls: &[&hir::Expr],
-    diagnostics: &mut Diagnostics,
-) {
-    requirements::check_bind_instances(program, calls, diagnostics);
 }
 
 /// Gives `read` the environment, the tables and the signature that

@@ -90,11 +90,8 @@ const OUTPUTS: [(&str, &[(u32, &str)]); 7] = [
     (
         "keyed",
         &[
-            (
-                2,
-                "delta<dict<i64, list<i64>>>(updated: [1: 7], removed: [])",
-            ),
-            (5, "delta<dict<i64, list<i64>>>(updated: [], removed: [])"),
+            (2, "delta<dict<i64, list<i64>>>(updated: {1: 7})"),
+            (5, "delta<dict<i64, list<i64>>>()"),
         ],
     ),
 ];

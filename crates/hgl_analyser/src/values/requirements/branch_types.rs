@@ -1,7 +1,7 @@
 //! The types written in a branch that a test of a type selects (GEN-7j,
 //! condition 2): "The one selected is judged here alone". Part of [`super`].
 //!
-//! Two readers ask. The instance walk ([`super::instances`]) reaches every
+//! Two readers ask. The instance walk ([`crate::values::instance_walk`]) reaches every
 //! instance, and reads the enclosing domains and conditions with its
 //! arguments and the bindings of each pass ([`InstanceBranches`]).
 //! The reading of an instance's body judges the branch where it reads it
@@ -107,7 +107,7 @@ fn faults(
 
 /// The generic declarations with a branch that only an instance selects by a
 /// test of a type. Fed to the instance walk.
-pub(super) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
+pub(in crate::values) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     for (module, unit) in program.modules.iter().enumerate() {
         for (declaration, declared) in unit.declarations.iter().enumerate() {
@@ -299,7 +299,7 @@ impl PassBinding {
 
 /// The branches that tests of a type select in one instance, as its arguments
 /// alone tell (CTRL-16, GEN-7j condition 2).
-pub(super) struct InstanceBranches {
+pub(in crate::values) struct InstanceBranches {
     /// Those it judges, each with the pass that selects it.
     selected: Vec<(Site, Pass)>,
     /// The others: not selected, or left open by an `instantiate` request.
@@ -335,7 +335,7 @@ enum Enclosing {
 impl InstanceBranches {
     /// Reads the conditions of `callee` that no reading of the declaration has
     /// decided, with the arguments `map` and the packs `packs`.
-    pub(super) fn of(
+    pub(in crate::values) fn of(
         program: &Program,
         (module, declaration): (usize, usize),
         map: &[(Location, &Argument)],
@@ -472,7 +472,11 @@ impl InstanceBranches {
 
     /// Whether each instance judges the term with the rest of the body: it is in
     /// no branch that a test of a type selects.
-    pub(super) fn leave_to_each_instance(&self, program: &Program, key: TermKey) -> bool {
+    pub(in crate::values) fn leave_to_each_instance(
+        &self,
+        program: &Program,
+        key: TermKey,
+    ) -> bool {
         let holds = |branch: &Site| program.body_tree.contains_term(*branch, key);
         let mut selected = self.selected.iter().map(|(branch, _)| branch);
         !(selected.any(holds) || self.left_out.iter().any(holds))
@@ -481,7 +485,7 @@ impl InstanceBranches {
     /// The first fault in the types of a selected branch: its deltas, what
     /// makes a type none, its keys (as [`Typer::branch_types_stand`]) and its
     /// sizes (TYPE-10, TYPE-11). One rejects the instance (ERR-9).
-    pub(super) fn reports(
+    pub(in crate::values) fn reports(
         &self,
         program: &Program,
         (module, declaration): (usize, usize),
@@ -512,7 +516,7 @@ impl InstanceBranches {
     /// selected branch of `made`, or by one that a loop pass of `checked`, its
     /// reading, has, as the instance has it: the walk holds it to its
     /// `requires`, and what its own fields apply to theirs, at any depth.
-    pub(super) fn applied(
+    pub(in crate::values) fn applied(
         &self,
         program: &Program,
         made: &Made,
@@ -1200,7 +1204,7 @@ impl Replay {
                     });
                 } else {
                     typer.lexical_read(|typer| {
-                        if !typer.replay_pack(&local) {
+                        if !typer.replay_pack(&local) && !typer.bind_let_input(&local) {
                             typer.statement(&local);
                         }
                     });
@@ -1433,6 +1437,7 @@ impl Typer<'_> {
                                 ty: entry.value.ty.clone(),
                                 kind: LocalKind::Let,
                                 category: ValueCategory::Value,
+                                holds: None,
                             });
                             (entry.key, id, Rc::new(entry.value))
                         })

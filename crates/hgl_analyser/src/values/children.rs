@@ -26,7 +26,7 @@ use super::modes::Modes;
 use super::{SourceUse, Written};
 use crate::body::{
     Term,
-    terms::{CollectionMode, CoreName, Head, IterationKind, Literal, Operand},
+    terms::{CollectionMode, CoreName, Head, IterationKind, Literal, Operand, Policy},
     walk::Edge,
 };
 use crate::hir;
@@ -276,6 +276,57 @@ impl<'a> Typer<'a> {
             parent: None,
             may_be_absent: false,
         })
+    }
+
+    /// ERR-14: an inferred `let` of a whole temporal input, `let x = a`,
+    /// "holds the endpoint": nothing is read there and nothing fails there.
+    /// An input is one endpoint for the whole evaluation, so each use of the
+    /// name is a use of the input, which its guards admit and which is read,
+    /// asked or designated there. No statement stands for the `let`. In
+    /// `start` too: TIME-5 bars a read there and an endpoint operation, and
+    /// each is reported at the use. False where `declaration` is no such `let`.
+    pub(super) fn bind_let_input(&mut self, declaration: &SourceUse) -> bool {
+        let Term::Bind { binder } = declaration.term() else {
+            return false;
+        };
+        let (Policy::Let, None, Some(name), Some(value)) = (
+            &binder.policy,
+            &binder.annotation,
+            &binder.name,
+            binder.default,
+        ) else {
+            return false;
+        };
+        if self.modes.hook().is_none() || self.modes.initializer().is_some() {
+            return false;
+        }
+        let Some(input) = self.whole_input(&declaration.to(value).ungrouped()) else {
+            return false;
+        };
+        let held = &self.flow.locals()[input];
+        let source = held.at;
+        let declared = super::held::omission_removed(self.env.program, &held.ty);
+        let ty = held_type(self.env.program, declared);
+        let at = Location::new(self.env.file, name.span);
+        let local = self.declare(name.text.as_ref(), at, LocalKind::Let, ty, true);
+        self.flow.record_held_input(local, source);
+        true
+    }
+
+    /// The temporal input that `node` names whole, where an inferred `let`
+    /// holds its endpoint. A `ref` parameter (FN-16) and a `signal` (TYPE-12)
+    /// are still read there, and reported (hgl-compiler#2463). A pack is no
+    /// one endpoint (FN-19).
+    fn whole_input(&self, node: &SourceUse) -> Option<LocalId> {
+        let local = node.is_name().then(|| self.source_local(node)).flatten()?;
+        (self.is_temporal_input(local)
+            && !self.is_reference(local)
+            && !self.names_pack(local)
+            && !matches!(
+                self.flow.locals()[local].ty.omission_removed(),
+                Type::Signal
+            ))
+        .then_some(local)
     }
 
     /// The temporal input `value` is rooted at, through fields and
@@ -1273,6 +1324,7 @@ impl<'a> Typer<'a> {
             kind: LocalKind::Parameter,
             ty: read.ty.clone(),
             category: ValueCategory::Value,
+            holds: None,
         });
         self.anonymous_flow
             .as_mut()?

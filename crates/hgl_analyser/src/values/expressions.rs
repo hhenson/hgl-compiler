@@ -8,7 +8,6 @@ use super::candidates::Given;
 use super::deltas::listed;
 use super::endpoints::EndpointShapes;
 use super::modes::Modes;
-use super::null_tests::proof_binding;
 use super::read_state::{self, Expected};
 use super::readings::plain;
 use crate::RESULT_FORMS;
@@ -997,7 +996,7 @@ impl<'a> Typer<'a> {
     /// EXPR-34, conditions 4 and 5: whether a test proves the binding that
     /// `value` reads, of the type `held`, an `of`.
     fn proves_struct(&self, value: &Expr, held: &Type, of: &Type) -> bool {
-        let Some(local) = proof_binding(value) else {
+        let Some(local) = self.proof_binding(value) else {
             return false;
         };
         let binding = &self.flow.locals()[local];
@@ -1008,11 +1007,13 @@ impl<'a> Typer<'a> {
             LocalKind::Parameter | LocalKind::Let | LocalKind::Iteration
         );
         // Not "an endpoint of a type with children": an input that is no
-        // `atomic<S>`, or a `let` that holds a child.
+        // `atomic<S>`, or a `let` that holds one or a child.
+        let input = self.held_input(local).unwrap_or(local);
+        let declared = &self.flow.locals()[input].ty;
         let endpoint = self.flow.bound_children().contains_key(&local)
             || (self.modes.hook().is_some() || self.node_condition())
-                && self.is_temporal_input(local)
-                && !matches!(binding.ty.omission_removed(), Type::Atomic(_));
+                && self.is_temporal_input(input)
+                && !matches!(declared.omission_removed(), Type::Atomic(_));
         // EXPR-34.8: only the plain struct test composes a branch.
         let connection = self.modes.graph()
             && binding.category != ValueCategory::Value
@@ -1561,7 +1562,10 @@ impl<'a> Typer<'a> {
                 ),
             );
         }
-        let (ty, present) = self.local_read_type(local);
+        // ERR-3, ERR-12: a test of another name of the input proves
+        // nothing of this one.
+        let name = self.read_name(local, node);
+        let (ty, present) = self.read_type_by(local, name);
         let narrowed = present && *ty != self.flow.locals()[local].ty;
         let ty = self.membership_type(ty.into_owned());
         if let Some((_, Argument::Constant(value))) = self
@@ -1625,7 +1629,7 @@ impl<'a> Typer<'a> {
         };
         // EXPR-34, condition 4: "Its fields are those of S there, and it is
         // given there as an S." An endpoint that is named is not read.
-        match self.flow.proved_struct(local) {
+        match self.flow.proved_struct(name) {
             Some(proved) if self.modes.naming() != Some(at) => Expr {
                 ty: proved.clone(),
                 kind: ExprKind::ProvedStruct(Box::new(read)),
