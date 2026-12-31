@@ -1725,7 +1725,11 @@ hgraph: partial
 - A reference split loses validity when its source is invalid and has no
   keys. A valid empty source gives a valid empty split (SET-1, TIME-7, #3229).
 - One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
-- Left: child lifetimes for several split growing lists (#370).
+- A direct scalar dictionary input in `stop` sees the current entry,
+  including a first arrival before gather. A continuing binding keeps
+  the child's own sample time (MAP-8, TIME-5, END-6, #2151).
+- Left: child lifetimes for several split growing lists (#370) and
+  checking first arrivals of composite entries in `stop`.
 
 hgl-rust: partial
 
@@ -2429,7 +2433,7 @@ hgraph: partial
 hgraph: partial
 
 - Channel arrivals never join an active cycle, preserve arrival order per instance, and wake real-time runs.
-- The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending. A cycle is fixed for every instance before a `stop` that begins with it (CSVC-42), which may offer another an arrival.
+- The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending. Native instances share one cutoff for concurrent offers. All locks are released before a `stop` that begins with the cycle (CSVC-42), which may offer another an arrival.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: a cycle one smallest step later for what a cycle leaves pending (CSVC-12).
 
@@ -2679,7 +2683,7 @@ hgl-rust: partial
 hgraph: done
 
 - Propagates native adaptor `start`, input-entry and `stop` failures with adaptor and channel context.
-- The runtime library's part: the failure names the adaptor, the channel, the path and the phase.
+- The runtime library's part: the failure names the adaptor, the channel, any supplied path (including `""`) and the phase.
 - `emit/channels.rs` writes what uses it.
 
 ## CSVC-31

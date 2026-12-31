@@ -815,8 +815,13 @@ impl Step<'_, '_, '_> {
     fn may_be_another(&mut self, instance: usize, at: Location) -> bool {
         let all = &self.shared.table.all;
         let this = &all[instance];
+        // SVC-3b: without arguments the instance key already settles identity.
+        if this.generics.is_empty() && this.type_packs.is_empty() {
+            return false;
+        }
         let mut serving = self.state.plan.serving.iter();
         let Some((&other, served)) = serving.find(|&(&other, _)| {
+            note(Work::InstanceComparison);
             let other = (other != instance).then(|| &all[other]);
             other.is_some_and(|other| {
                 (other.interface, &other.path) == (this.interface, &this.path)

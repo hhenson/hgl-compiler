@@ -98,6 +98,8 @@ pub(crate) use candidate_contracts::{CoreTies, check_candidate_contracts, warn_t
 mod binds;
 mod candidates;
 mod channels;
+#[cfg(test)]
+pub(crate) use channels::CHANNEL_SCANS;
 // Capabilities, and the uses of one that reject (TIME-8).
 mod capabilities;
 // The read of a child of a type with children, and the endpoint a child is
