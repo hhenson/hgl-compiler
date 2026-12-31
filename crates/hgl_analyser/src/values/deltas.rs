@@ -288,9 +288,7 @@ impl<'a> Typer<'a> {
     /// `size_modified` written in the same delta gives contradicts it:
     /// where the compiler sees both ... it rejects (`delta.index_bounds`
     /// ...)". A negative `size_modified` is a count the size reduces
-    /// by, whose new size the compiler does not see, so it rejects
-    /// nothing. A position known only as the program runs is checked
-    /// then.
+    /// by. TYPE-16f.7 checks positions against reductions at publication.
     ///
     /// TYPE-16f.1, GEN-7: a bound that names a generic value parameter
     /// is held in each instance, which reads this body again with the
@@ -322,20 +320,22 @@ impl<'a> Typer<'a> {
             _ => None,
         };
         let mut constants = Vec::new();
-        // TYPE-16f.1, TYPE-16f.7: the size a compile-time constant
-        // written for `size_modified` gives, when it is no reduction.
-        let given = written
+        // TYPE-16e.2–3: a reduction stops at zero. Only a fixed
+        // list has a known size before the write.
+        let resize = written
             .iter()
             .find(|(position, _, _)| *position == 2)
             .and_then(|(_, value, expected)| {
                 let constant = self.read_value(*value, Some(expected)).ok()?;
                 note_symbolic(&constant, value.at());
                 constants.push((*value, constant.clone()));
-                match constant {
-                    ConstantValue::Int(size) if size >= 0 => Some(size),
-                    _ => None,
-                }
+                let ConstantValue::Int(size) = constant else {
+                    return None;
+                };
+                Some((value.at(), size))
             });
+        // TYPE-16f.7 checks only nonreductions against constant positions.
+        let given = resize.map(|(_, size)| size).filter(|size| *size >= 0);
         // A list's `updated` is keyed by position, and its `removed`
         // holds positions.
         let mut outside = Vec::new();
@@ -401,6 +401,24 @@ impl<'a> Typer<'a> {
                 format!("`{of}` has no position {value}: {bounds}"),
                 "TYPE-16",
             ));
+        }
+        // TYPE-10, TYPE-16e.2, ERR-18: a position failure wins in this phase.
+        if !rejected && let (Some(size), Some((at, written))) = (fixed, resize) {
+            let after = if written < 0 {
+                (size + written).max(0)
+            } else {
+                written
+            };
+            if size != after {
+                self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::DELTA_SIZE_MISMATCH,
+                    at,
+                    format!("`{of}` has fixed size {size}, but the delta gives size {after}"),
+                    "TYPE-16e",
+                ));
+                return;
+            }
         }
         // GEN-7: what a generic value parameter decides is no rejection
         // here. The declaration leaves the check to its instances, and

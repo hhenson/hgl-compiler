@@ -598,16 +598,16 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
         // its own member is no other type.
         (
             "operator p<...Ps{2}>(x: tuple<...Ps>, y: Ps[pos_one]) -> i64\nimpl const fn p<...Qs{1}>(x: tuple<...Qs, i64>, y: str) -> i64 => 1\n",
-            "3:48",
+            "3:49",
         ),
         (
             "operator p<...Ps{2}>(x: tuple<...Ps>, y: Ps[pos_zero]) -> i64\nimpl const fn p<...Qs{1}>(x: tuple<...Qs, i64>, y: str) -> i64 => 1\n",
-            "3:48",
+            "3:49",
         ),
         // The first type of a pack that has at least one.
         (
             "operator p<...Ps{1:*}>(x: tuple<...Ps>, y: Ps[pos_zero]) -> i64\nimpl const fn p<...Qs{1:*}>(x: tuple<...Qs, i64>, y: str) -> i64 => 1\n",
-            "3:50",
+            "3:51",
         ),
         // GEN-3c: the candidate's condition says what its callback takes.
         (

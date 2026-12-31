@@ -1236,7 +1236,7 @@ fn an_expression_of_an_open_public_size_decides_no_type() {
         }
     }
     refused(
-        "operator o<T, V, const N: i64>(x: i64) -> list<tuple<list<V, N + 1>, T>> requires T == i64\n\
+        "operator o<T, V, const N: i64>(x: i64) -> list<tuple<list<V, N + 1>, T>> requires T == i64 && V == i64\n\
          impl const fn o<X, Y, U>(x: i64) -> list<tuple<Y, X>> requires Y == list<U, 2> => []\n\
          const fn t() -> i64 {\n    let made = o(1)\n    return 1\n}\n",
         NO_CANDIDATE,

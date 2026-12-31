@@ -1348,3 +1348,45 @@ fn check_zero_guard(extra: &str, guard: &str) {
     assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
+
+/// GEN-18: the request supplies no callback. Each call proves its own law.
+#[test]
+fn a_request_does_not_promise_a_law() {
+    let checked = module(
+        "const fn twice<T>(f: const fn(T, T) -> T, x: T) -> T
+    requires associative(f) => f(x, x)
+instantiate twice<i64>
+operator total<T>(a: T, b: T) -> T properties<i64> { associative }
+impl const fn total(a: i64, b: i64) -> i64 => a + b
+const fn plain(a: i64, b: i64) -> i64 => a + b
+const fn good() -> i64 => twice<i64>(total, 2)
+const fn bad() -> i64 => twice<i64>(plain, 2)
+",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:9:26 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3c, GEN-13c: both signs satisfy both equalities. No filter breaks the tie.
+#[test]
+fn equally_valid_identities_stay_unresolved() {
+    for offers in ["k == 0.0 && k == -0.0", "k == -0.0 && k == 0.0"] {
+        let checked = module(&format!(
+            "const fn reciprocal<const k: f64>() -> f64
+    requires {offers} => 1.0 / k
+const fn f() -> f64 => reciprocal()
+const fn given() -> f64 => reciprocal<-0.0>()
+"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:24 type/generic.unresolved GEN-8"],
+            "{}",
+            checked.report
+        );
+    }
+}
