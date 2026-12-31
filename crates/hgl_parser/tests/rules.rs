@@ -4799,3 +4799,50 @@ fn only_closed_documentation_needs_an_attachment() {
         assert_eq!(outcome.findings[0].code, code);
     }
 }
+
+/// EXPR-1, EXPR-21, LEX-10: only the word between operands is an operator.
+#[test]
+fn membership_binds_as_a_comparison() {
+    assert_eq!(
+        statements("a + 1 in s == in"),
+        r#"ExprStmt[BinaryExpr[BinaryExpr[BinaryExpr[NameExpr["a"] "+" Literal["1"]] "in" NameExpr["s"]] "==" NameExpr["in"]]]"#
+    );
+    assert_eq!(
+        statements("!x in s"),
+        r#"ExprStmt[BinaryExpr[UnaryExpr["!" NameExpr["x"]] "in" NameExpr["s"]]]"#
+    );
+    assert!(statements("in in arg_keys(Ps)").contains("PackKeyMembership["));
+    assert!(statements("x in arg_keys").contains("BinaryExpr["));
+    statements("for in in items { use_item(in) }");
+    declarations("const fn f<T>(in: T) -> bool requires T in {i64} => in in {1, 2}");
+}
+
+/// EXPR-21, LEX-5, LEX-26: a leading name starts a new logical line.
+#[test]
+fn membership_continues_only_on_its_logical_line() {
+    use Entry::Statements;
+    same_tree(Statements, "day in\nclosed", "day in closed");
+    same_tree(Statements, "day \\\nin closed", "day in closed");
+    same_tree(Statements, "(day\nin closed)", "(day in closed)");
+    same_tree(Statements, "[day\nin closed]", "[day in closed]");
+    same_tree(
+        Statements,
+        "let s = {day\nin closed,}",
+        "let s = {day in closed,}",
+    );
+    same_tree(Statements, "f<day\nin closed>()", "f<day in closed>()");
+    statements("let found = day\nin = closed");
+    rejected(Statements, "if day\nin closed { return false }");
+    rejected(Statements, "day in\n\nclosed");
+}
+
+/// EXPR-10, EXPR-21, CTRL-9: braces after the operator have the usual roles.
+#[test]
+fn membership_distinguishes_options_from_operands() {
+    assert!(statements("x in{strict: true} s").contains("OperatorConfig["));
+    for source in [r#"x in {"key": 1}"#, "x in ({key: 1})"] {
+        assert!(statements(source).contains("KeyedExpr["));
+    }
+    statements("if n in ({1, 2}) { return true }");
+    rejected(Entry::Statements, "if n in {1, 2} { return true }");
+}

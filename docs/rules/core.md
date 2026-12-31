@@ -2283,13 +2283,13 @@ hgraph: done
 
 ## COLL-6
 
-analyser: planned
+analyser: done
 
 - Binds `entry in values` to `in_(entry, values)` for lists, sets, dictionary keys and dictionary entries (#1339).
 
-hgraph: planned
+hgraph: done
 
-- Emits `in_` over lists, sets and dictionaries.
+- Uses the selected core function in value code and lifted calls (EXPR-21, FN-6). The values cheat sheet tests collection membership and ticks from either operand.
 
 ## COLL-7
 

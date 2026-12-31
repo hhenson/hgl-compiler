@@ -540,13 +540,13 @@ analyser: partial
 
 ## EXPR-21
 
-parser: planned
+parser: done
 
-- `x in c` as a comparison-tier operator, #1339.
+- Reads contextual `in` at comparison precedence. The formatter keeps it on the left operand's line (LEX-5). Pack keys, loop binders and constraints keep their own syntax.
 
-analyser: planned
+analyser: done
 
-- Binds `x in c` to core's `in_`, #1339.
+- Resolves `x in c` as `in_(x, c)` with ordinary configuration, candidate selection and lifting (EXPR-10, GEN-5, FN-6). See `operator_symbols` and the [settlement example](../../examples/settlement-dates/README.md).
 
 ## EXPR-22
 
