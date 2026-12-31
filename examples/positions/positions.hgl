@@ -306,6 +306,21 @@ test a_snapshot_arrives_whole {
     ) == [60, 0]
 }
 
+/** Follow one instrument of a live snapshot, which ticks as its own entry does. */
+export fn live_quantity(snapshot: PositionSnapshot, const instrument: str) -> i64 =>
+    snapshot.quantities[instrument]
+
+test one_instrument_of_a_live_snapshot {
+    assert eval live_quantity(
+        snapshot: [
+            PositionSnapshot(quantities: {"AAPL": 60, "MSFT": 50}),
+            delta<PositionSnapshot>(quantities: delta<dict<str, i64>>(updated: {"MSFT": 40})),
+            delta<PositionSnapshot>(quantities: delta<dict<str, i64>>(updated: {"AAPL": 20})),
+        ],
+        instrument: "AAPL",
+    ) == [60, _, 20]
+}
+
 /** One reporting row of a snapshot: an instrument and its quantity. */
 export struct PositionRow {
     instrument: str

@@ -208,7 +208,7 @@ The builder keeps one store for each file set. Source text and line tables come 
 
 | Join | Why it is there | Removed by |
 | --- | --- | --- |
-| `Typer::retained_operand`: a sparse record of the sites a later read needs, by owner, role and `Expr.at` (deferred pack reads, index keys, captures, contextual arguments, defaults, projected inputs, selected branches). The read that makes the typed value makes the record, so it survives trials, and a fresh instance reading supplies its own | The reader holds HIR alone | Typed HIR whose expressions can be named |
+| `Typer::retained_operand`: a sparse record of the sites a later read needs, by owner, role and `Expr.at` (deferred pack reads, index keys, captures, contextual arguments, defaults, projected inputs, selected branches, the name an input is read by). The read that makes the typed value makes the record, so it survives trials, and a fresh instance reading supplies its own | The reader holds HIR alone | Typed HIR whose expressions can be named |
 | `Program::term_key_at`, `local_binding`, `store_binding` and the direct index reads after typing | The pass holds typed HIR and an owner, or no owner | #1744 |
 | The location-keyed sets of `GraphDestinations` (`values/graph_instance.rs`) | They name typed expressions of one body, and make no read of the store | Typed HIR whose expressions can be named |
 | Membership by span where the record is typed HIR or a diagnostic: `has_dependent_index`, `reread_parameter_default`, `Declaration::declares_default`, `contains_location` | The record has no site | With the record |

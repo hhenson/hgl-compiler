@@ -94,6 +94,16 @@ fn last_sets(sizes: atomic<set<i64>>) -> rolling_window<set<i64>, 3, 1> {
 }
 fn count_sets(sizes: atomic<set<i64>>) -> i64 => len(last_sets(sizes))
 
+# TYPE-9, TYPE-11: a struct's field holds such a window as it is alone.
+struct Asks { prices: rolling_window<f64?, 3, 1> }
+fn asked(price: f64?) -> Asks {
+    when { return delta<Asks>(prices: delta_value(price)) }
+}
+fn count_asked(asks: Asks) -> i64 {
+    when modified(asks) && valid(asks.prices) { return len(asks.prices) }
+}
+fn asked_count(price: f64?) -> i64 => count_asked(asked(price))
+
 # TYPE-11, FN-12: read each window as a list.
 const fn sum_a(prices: dict<str, list<f64>>) -> f64 => total(prices["a"])
 fn prices_by_key(price: f64) -> dict<str, rolling_window<f64, 2>> {
@@ -123,6 +133,7 @@ test windows {
     assert eval count_held(prices: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
     assert eval count_maybe(price: [1.0, null, 2.0]) == [1, 2, 3]
     assert eval count_sets(sizes: [{1, 2}, {1, 2}]) == [1, 2]
+    assert eval asked_count(price: [1.0, null]) == [1, 2]
 }
 
 /** The value before this one: what other libraries call `lag`. */

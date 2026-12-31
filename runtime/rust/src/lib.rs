@@ -43,6 +43,8 @@
 //! - [`Source`] drives a source body from one [`Yield`] to the next.
 //! - [`composite`] has the structs, tuples and fixed lists that a node reads or
 //!   gives, each part in place, and [`Wiring::parts`] the parts of an output.
+//! - [`collections`] has the changes of a set or a dictionary as ordinary values: what
+//!   a node publishes, a trace gives and a test records.
 //! - [`StructWire`] is a connection of a struct while a graph is built (`shape`):
 //!   it keeps the leaf under an abstract parent, and is no node.
 //! - [`Wiring::replay`] is a source of the engine's own: it publishes the values
@@ -67,6 +69,7 @@ mod activity;
 mod alarm;
 mod branch;
 mod capture;
+pub mod collections;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 #[allow(unsafe_code, reason = "`stored!` writes it, in another crate unseen")]

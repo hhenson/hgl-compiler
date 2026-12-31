@@ -33,7 +33,8 @@
 //! - A test has no time limit here. The driver starts one that has a limit in
 //!   a process of its own, and ends that (TST-17).
 //!
-//! Scalar records use nested text, including quotes on strings.
+//! Scalar records use nested text, including quotes on strings. That of a set or a
+//! dictionary has its change and what it holds.
 
 #![forbid(unsafe_code)]
 
@@ -64,17 +65,70 @@ const DEFAULT_BOUNDS: Bounds = Bounds {
 
 /// A type of a result that a test records: its values have the text that a record
 /// gives them (`docs/architecture/runner.md`). `()` stands for no result.
-pub trait Recorded: Stored + PartialEq {
+pub trait Recorded: Stored {
+    /// What a cell of a trace written out expects of one publication.
+    type Cell: Cell<Of = Self>;
+
     /// The value as the language writes it.
     fn text(&self) -> String;
+
+    /// Puts the node after the result that observes it. `held` says in which cycles
+    /// the test needs what a collection holds, and not its change alone.
+    fn observe(wiring: &mut Wiring, held: Held)
+    where
+        Self: Clone + Default,
+    {
+        let _ = held;
+        wiring.record_result::<Self>();
+    }
 }
 
+/// One cell of a trace written out, as an expectation (TST-5).
+pub trait Cell {
+    /// The type of a result that it is held to.
+    type Of: Recorded;
+
+    /// Whether the publication `seen` is what the cell says.
+    fn met_by(&self, seen: &Self::Of) -> bool;
+
+    /// The cell as the language writes it.
+    fn cell_text(&self) -> String;
+
+    /// Whether it is held to what a collection holds.
+    fn holds(&self) -> bool {
+        false
+    }
+}
+
+/// A value that publishes whole is its own cell.
+macro_rules! own_cell {
+    ($($ty:ty),*) => {$(
+        impl Cell for $ty {
+            type Of = Self;
+
+            fn met_by(&self, seen: &Self) -> bool {
+                self == seen
+            }
+
+            fn cell_text(&self) -> String {
+                Recorded::text(self)
+            }
+        }
+    )*};
+}
+own_cell!((), hgl_value_rules::compare::CmpResult);
+
+use hgl_engine::Key;
+use hgl_engine::collections::{DictEdit, DictRecord, Held, SetEdit, SetRecord};
 use hgl_engine::types::Str;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
 
 macro_rules! recorded {
     ($($ty:ty),*) => {$(
+        own_cell!($ty);
         impl Recorded for $ty {
+            type Cell = Self;
+
             fn text(&self) -> String {
                 let mut out = String::new();
                 hgl_engine::types::Value::write_text(self, &mut out, true);
@@ -97,6 +151,8 @@ recorded!(
 
 // OPS-3, TST-4. The record uses the qualified member spelling.
 impl Recorded for hgl_value_rules::compare::CmpResult {
+    type Cell = Self;
+
     fn text(&self) -> String {
         match self {
             Self::Less => "CmpResult.less",
@@ -108,7 +164,48 @@ impl Recorded for hgl_value_rules::compare::CmpResult {
     }
 }
 
+/// TST-5. The result is a collection, its record the change with what it holds, and a
+/// cell the same edit that a trace gives. How the two are compared is the engine's.
+macro_rules! recorded_collection {
+    ([$($of:tt)*] $collection:ty, $record:ty, $edit:ty) => {
+        impl<$($of)*> Recorded for $record {
+            type Cell = $edit;
+
+            fn text(&self) -> String {
+                self.to_text()
+            }
+
+            fn observe(wiring: &mut Wiring, held: Held) {
+                wiring.record_changes::<$collection>(held);
+            }
+        }
+
+        impl<$($of)*> Cell for $edit {
+            type Of = $record;
+
+            fn met_by(&self, seen: &Self::Of) -> bool {
+                seen.meets(self)
+            }
+
+            fn cell_text(&self) -> String {
+                self.to_text()
+            }
+
+            fn holds(&self) -> bool {
+                matches!(self, Self::Whole(_))
+            }
+        }
+    };
+}
+recorded_collection!([K: Key] hgl_engine::Set<K>, SetRecord<K>, SetEdit<K>);
+recorded_collection!(
+    [K: Key, V: hgl_engine::types::Value + Stored + PartialEq]
+    hgl_engine::Dict<K, V>, DictRecord<K, V>, DictEdit<K, V>
+);
+
 impl Recorded for () {
+    type Cell = Self;
+
     fn text(&self) -> String {
         "()".to_owned()
     }
@@ -232,7 +329,7 @@ impl Running<'_> {
         &mut self,
         statement: usize,
         config: Option<(RunConfig, Place)>,
-        mut expected: Option<Expected<'_, T>>,
+        mut expected: Option<Expected<'_, T::Cell>>,
         wire: impl FnOnce(&mut Wiring),
     ) -> TestResult {
         self.statement = statement;
@@ -245,7 +342,15 @@ impl Running<'_> {
             if let Some(failure) = wiring.failure() {
                 return Err(single(failure));
             }
-            wiring.record_result::<T>();
+            // A copy of a whole collection is made only where it is written or compared.
+            let held = if self.recording {
+                Held::Always
+            } else {
+                let cells = expected.as_ref().map_or(&[][..], |trace| trace.cells);
+                let whole = cells.iter().filter(|(_, cell)| cell.holds());
+                Held::At(whole.map(|(time, _)| bounds.start + time).collect())
+            };
+            T::observe(&mut wiring, held);
             simulate_with(&Arc::new(wiring.plan()), bounds, |time, run| {
                 if let Some(value) = publication::<T>(run) {
                     if self.recording {

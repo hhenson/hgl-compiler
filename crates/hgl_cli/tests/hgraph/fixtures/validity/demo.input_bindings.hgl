@@ -207,7 +207,7 @@ test captured_by_a_function {
 operator pick<T>(xs: list<T>, d: T?) -> T
 impl const fn pick<T>(xs: list<T>, d: T?) -> T requires T in {i64, str} => xs[0]
 
-const fn first<T>(xs: list<T>, d: T?) -> T => xs[0]
+const fn head_of<T>(xs: list<T>, d: T?) -> T => xs[0]
 const fn applied<T>(f: const fn(T) -> T, v: T) -> T => f(v)
 
 fn operated<T>(a: T, b: T) -> T requires T in {i64, str} {
@@ -221,7 +221,7 @@ fn operated<T>(a: T, b: T) -> T requires T in {i64, str} {
 fn reread<T>(a: T, b: T) -> T requires T in {i64, str} {
     when {
         let x = a
-        let z = first([if modified(b) { x } else { b }], null)
+        let z = head_of([if modified(b) { x } else { b }], null)
         return applied(fn(v) => if v == b { x } else { v }, z)
     }
 }
