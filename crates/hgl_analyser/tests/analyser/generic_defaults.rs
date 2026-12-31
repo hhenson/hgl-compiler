@@ -1187,14 +1187,57 @@ const fn nothing<U>() -> U? => null
     assert!(finding.at.starts_with("m.hgl:6:"), "{}", checked.report);
 
     // UNIT-8: neither a concrete argument nor a fixed result depends on T.
-    for operand in ["nothing<str>()", "fixed<T>()"] {
+    for operand in [
+        "nothing<str>()",
+        "fixed<T>()",
+        "keep<str, T>(nothing<T>())",
+        "nothing<list<T>>()",
+    ] {
         let checked = module(&format!(
             "{head}const fn fixed<U>() -> str? => null\n\
+             const fn keep<A, B>(v: B?) -> A? => null\n\
              const fn n<T, const on: bool = true || probe({operand})>() -> bool => on\n"
         ));
         assert_eq!(checked.findings.len(), 1, "{}", checked.report);
         let finding = &checked.findings[0];
         assert_eq!(finding.code, "operator/operator.no_candidate");
         assert_eq!(finding.primary, "probe", "{}", checked.report);
+    }
+}
+
+/// UNIT-8, GEN-8b,d, TYPE-10: a later pack entry or a list extent in a
+/// written type can decide whether a candidate takes the operand.
+#[test]
+fn default_operands_keep_pack_entries_and_list_extents() {
+    for (parameter, input, operand, good, bad) in [
+        ("T", "tuple<i64, str>?", "blank<i64, T>()", "str", "i64"),
+        (
+            "const N: i64",
+            "list<i64, 2>?",
+            "nothing<list<i64, N>>()",
+            "2",
+            "3",
+        ),
+    ] {
+        let declared = format!(
+            "operator probe<U>(v: U) -> bool\n\
+             impl const fn probe(v: {input}) -> bool => true\n\
+             const fn blank<...Ts>() -> tuple<...Ts>? => null\n\
+             const fn nothing<U>() -> U? => null\n\
+             const fn n<{parameter}, const on: bool = true || probe({operand})>() -> bool => on\n"
+        );
+        let checked = module(&format!(
+            "{declared}const fn good() -> bool => n<{good}>()\n"
+        ));
+        assert!(checked.findings.is_empty(), "{operand}\n{}", checked.report);
+        let checked = module(&format!("{declared}const fn bad() -> bool => n<{bad}>()\n"));
+        assert_eq!(checked.findings.len(), 1, "{operand}\n{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert!(
+            finding.at.starts_with("m.hgl:7:"),
+            "{operand}\n{}",
+            checked.report
+        );
     }
 }

@@ -1614,6 +1614,28 @@ impl<'a> Typer<'a> {
         if self.solver.cycles() > cycles_before {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
+        // UNIT-8, GEN-8b,d: use the operand types after inference and
+        // pack expansion. Only an open result reaches this operator, not
+        // an unrelated type argument buried in the operand's inputs.
+        if selected.len() != 1
+            && (self.results.part() == crate::selections::Part::Default
+                || !self.checking_defaults.is_empty())
+            && given.iter().any(|arg| mentions_any(arg.ty()))
+            && candidates.iter().any(|(_, _, signature)| {
+                given.iter().all(|arg| {
+                    !mentions_any(arg.ty())
+                        || arg.key.input_parameter(signature).is_none_or(|slot| {
+                            crate::declared::forwards(arg.ty(), &signature.parameters[slot].ty, &[])
+                        })
+                })
+            })
+        {
+            self.report_per_instance(at);
+            return (
+                self.unselected(given, Form::Named),
+                output.requested.unwrap_or(Type::Unknown),
+            );
+        }
         // EXPR-12: "Resolve configuration that selects an expression's
         // source result type during source checking." An option a
         // candidate's condition reads is given here as no constant this

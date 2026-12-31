@@ -64,62 +64,6 @@ fn default_callee<'p>(program: &'p Program, call: &SourceUse) -> Option<&'p Bind
         })
 }
 
-/// UNIT-8, GEN-8: a written type can decide an operand through a nested
-/// call's result. Use the current reading so nothing<T>() becomes concrete
-/// at omission. A call with a fixed result hides its inputs from its parent.
-fn open_operand_type(
-    program: &Program,
-    operation: &SourceUse,
-    written: &WrittenArguments<'_>,
-) -> bool {
-    let mut open = false;
-    operation.visit(|call| {
-        if open {
-            return false;
-        }
-        let root = call.used.term == operation.used.term;
-        let callee = default_callee(program, call);
-        if !root && callee.is_none() {
-            return true;
-        }
-        let given = written(call).map_or(&[][..], |args| &args.arguments);
-        let unresolved = |(_, arg): &(Location, Argument)| {
-            matches!(arg, Argument::Type(ty) if names_parameter(ty))
-        };
-        if root {
-            open = given.iter().any(unresolved);
-            return !open;
-        }
-        let Some(Binding::Declarations { module, declarations }) = callee
-        else {
-            return true;
-        };
-        let mut descend = false;
-        for &index in declarations {
-            match &program.modules[*module].details[index] {
-                Detail::Callable(signature) => {
-                    let Some(result) = &signature.result else {
-                        continue;
-                    };
-                    descend |= names_parameter(result);
-                    open |= signature.written_generics().into_iter().zip(given).any(
-                        |(slot, arg)| {
-                            unresolved(arg) && mentions(result, &[signature.generics[slot].at])
-                        },
-                    );
-                }
-                Detail::Struct(_) => {
-                    open |= given.iter().any(unresolved);
-                    descend = true;
-                }
-                _ => descend = true,
-            }
-        }
-        descend && !open
-    });
-    open
-}
-
 /// GEN-2: a function infers from its result before reading arguments.
 /// For `pass<U>(v: U) -> U`, the requested U also selects a call in v, and
 /// so does the T of `pass<T>(..)`, whatever result is requested (GEN-8). A
@@ -263,7 +207,7 @@ pub(in crate::values) fn settled_operator_error(
     if takes_default_result((program, written), default, expected, operand) {
         return false;
     }
-    !reads_open_value(program, generics, operand) && !open_operand_type(program, operand, written)
+    !reads_open_value(program, generics, operand)
 }
 
 /// GEN-13: a value can be unknown while its declared type is already fixed.
@@ -289,10 +233,21 @@ pub(in crate::values) fn reads_type(
     generics: &[GenericParameter],
     default: &SourceUse,
 ) -> bool {
-    default.generic_reads(program).any(|at| {
+    if default.generic_reads(program).any(|at| {
         generics
             .iter()
             .any(|generic| generic.at == at && !matches!(generic.kind, GenericKind::Value(_)))
+    }) {
+        return true;
+    }
+    // TYPE-10: a fixed-type value parameter can still decide a list
+    // extent in a written type, as in nothing<list<i64, N>>().
+    program.module_of(default.owner).is_some_and(|module| {
+        module.applications().any(|(_, args)| {
+            contains_location(default.at(), args.at) && args.arguments.iter().any(
+                |(_, arg)| matches!(arg, Argument::Type(ty) if crate::type_facts::mentions_any(ty)),
+            )
+        })
     })
 }
 
@@ -783,12 +738,13 @@ impl Typer<'_> {
         &mut self,
         default: &SourceUse,
         expected: &Type,
-        declaration: Option<(&[GenericParameter], &Type)>,
+        declaration: Option<(&Signature, &Type)>,
     ) -> Option<Diagnostic> {
         self.read_source(default, Some(expected));
         let program = self.env.program;
         let here = |call: &SourceUse| self.env.call_of(call.owner, call.used);
-        let declared = |call: &SourceUse| declared_arguments(program, call);
+        // Read the original at most once, and only on a projected failure.
+        let original = std::cell::OnceCell::new();
         self.results
             .diagnostics
             .as_slice()
@@ -801,8 +757,36 @@ impl Typer<'_> {
                     expected,
                     report,
                     &here,
-                ) && !declaration.is_some_and(|(generics, ty)| {
-                    settled_operator_error(program, generics, default, ty, report, &declared)
+                ) && !declaration.is_some_and(|(signature, ty)| {
+                    if !settled_operator_error(
+                        program,
+                        &signature.generics,
+                        default,
+                        ty,
+                        report,
+                        &|call| declared_arguments(program, call),
+                    ) {
+                        return false;
+                    }
+                    // ERR-9: a projected operand no longer tells us whether
+                    // any candidate could take its original shape. Replay
+                    // only on failure, with the declaration's written types.
+                    original
+                        .get_or_init(|| {
+                            let scope = (self.env.module, self.env.declaration, signature);
+                            self.read_default_in_instance(scope, default, &[], |reader| {
+                                reader.read_source(default, Some(ty));
+                                reader
+                                    .results
+                                    .diagnostics
+                                    .as_slice()
+                                    .iter()
+                                    .map(|d| (d.primary, d.code.clone()))
+                                    .collect::<Vec<_>>()
+                            })
+                        })
+                        .iter()
+                        .any(|(at, code)| *at == report.primary && *code == report.code)
                 })
             })
             .cloned()
