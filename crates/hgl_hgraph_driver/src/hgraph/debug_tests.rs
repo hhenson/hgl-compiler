@@ -16,7 +16,7 @@ use super::application::{DebugLaunch, debug_path};
 use super::commands::{BuildRequest, TestFailure, build_error};
 use super::{BuildPlan, BuildSession, Description, Interrupt, sdk, stamp::Coverage};
 use crate::case_outcome::CaseOutcome;
-use crate::{EXIT_FAILED, EXIT_REJECTED, ProgramSources, TestArgs};
+use crate::{EXIT_REJECTED, ProgramSources, TestArgs};
 
 /// The JSON contract read by IDEs. A launch never starts in this command.
 #[derive(Serialize)]

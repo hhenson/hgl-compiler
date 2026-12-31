@@ -37,7 +37,7 @@ use super::replace::Replacements;
 use super::target::TargetDriver;
 use super::{BuildArgs, LimitArgs, ProgramSources, RunArgs, TestArgs, count, report};
 use build::{BuildPlan, COMPILE_COMMANDS, Interrupt, Workspace, write_if_changed};
-use hgl_driver::cases::{Action, TestCase};
+use hgl_driver::cases::Action;
 use hgl_driver::launch::{Host, TestRuns, print_cases, print_cases_with_stop, write_record};
 use hgl_driver::progress::{self, Phase};
 use hgl_driver::record::RecordFile;
