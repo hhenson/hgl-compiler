@@ -3,6 +3,17 @@
 
 use super::*;
 
+/// The generated file of `module m`.
+const MODULE: &str = "crates/m/src/lib.rs";
+
+/// Lets a probe call the graph `name` of `module m`.
+fn publish(output: &mut Output, name: &str) {
+    let text = &mut emitted(output, MODULE).text;
+    let private = format!("\nfn {name}(");
+    assert!(text.contains(&private), "{text}");
+    *text = text.replacen(&private, &format!("\npub fn {name}("), 1);
+}
+
 /// MAP-2, MAP-5, MAP-7, MAP-8, MAP-10, END-5, ERR-1: a member for each key with state of
 /// its own, what all members share, keys that come and go, also in one cycle, a member
 /// that gives nothing yet and one that fails, an empty dictionary, and two dictionaries.
@@ -122,27 +133,55 @@ test wired { assert eval all([{1: 2}], [3]) == [{1: 6}] }
 ";
     let directory = scratch();
     let mut output = Checked::from_source(directory.path(), source).output;
-    let module = output
-        .files
-        .iter_mut()
-        .find(|file| file.path == "crates/m/src/lib.rs")
-        .unwrap();
-    let entry = ") -> Result<(), Fault> {\n";
-    let scaled = module.text.find("fn scaled(").unwrap();
-    let entry = scaled + module.text[scaled..].find(entry).unwrap() + entry.len();
-    module.text.insert_str(
-        entry,
-        "crate::EVALUATIONS.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);\n",
-    );
-    module.text.push_str(
-        "\n/// How often a member was evaluated.\n\
-         pub static EVALUATIONS: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);\n",
-    );
+    count_evaluations(&mut output, MODULE, "fn scaled(");
     // The program calls the graph by itself, with a dictionary of its own.
-    module.text = module.text.replacen("\nfn all(", "\npub fn all(", 1);
+    publish(&mut output, "all");
     run_probe(
         directory.path(),
         &mut output,
         include_str!("../../../tests/goldens/maps_probe.rs"),
     );
+}
+
+/// ERR-7, ERR-8, MAP-7: a member that fails ends the whole `map` that a `capture` holds.
+/// The error names the member and the operation, the members that were due still publish,
+/// and the next input starts every member fresh. The transpiler writes no `capture` yet,
+/// so the program puts the generated graph in one.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_captured_map_restarts_with_fresh_members() {
+    let source = "module m
+fn portion(x: i64) -> i64 {
+    state n: i64 = 0
+    when valid(x) {
+        n += 1
+        return n * 100 + 12 // x
+    }
+}
+fn portions(xs: dict<i64, i64>) -> dict<i64, i64> => map(portion, xs)
+test wired { assert eval portions([{1: 2}]) == [{1: 106}] }
+";
+    let directory = scratch();
+    let mut output = Checked::from_source(directory.path(), source).output;
+    publish(&mut output, "portions");
+    run_probe(
+        directory.path(),
+        &mut output,
+        include_str!("../../../tests/goldens/maps_capture_probe.rs"),
+    );
+}
+
+/// The calculation of the pricing example that its README says runs on both targets.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_pricing_example_maps_its_instruments() {
+    let example = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../examples/pricing");
+    let source = fs::read_to_string(example.join("pricing.hgl")).unwrap();
+    let directory = scratch();
+    // Other tests of the file may still wait for this target.
+    let (_, record) = ran(directory.path(), &[("pricing.hgl", &source)]);
+    let test = "test examples.pricing::one_skew_moves_every_instrument\n";
+    let (_, ours) = record.split_once(test).unwrap();
+    let ours = ours.split("test ").next().unwrap();
+    assert!(ours.ends_with("\npassed\n"), "{record}");
 }

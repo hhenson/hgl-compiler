@@ -22,12 +22,7 @@ mod windows;
 
 /// Builds and runs a native probe over emitted graph functions.
 fn run_probe(directory: &Path, output: &mut Output, source: &str) {
-    let main = output
-        .files
-        .iter_mut()
-        .find(|file| file.path == MAIN)
-        .unwrap();
-    main.text = source.into();
+    emitted(output, MAIN).text = source.into();
     let program = output
         .crates
         .iter_mut()
@@ -48,6 +43,30 @@ fn run_probe(directory: &Path, output: &mut Output, source: &str) {
         "{}",
         String::from_utf8_lossy(&ran.stderr)
     );
+}
+
+/// Counts how often the hook of a generated function runs, for a probe to read from
+/// `EVALUATIONS` of its crate. `path` is the module's file, and `function` the start of
+/// the function's declaration there, such as `fn scaled(`.
+fn count_evaluations(output: &mut Output, path: &str, function: &str) {
+    const ENTRY: &str = ") -> Result<(), Fault> {\n";
+    let text = &mut emitted(output, path).text;
+    let from = text.find(function).unwrap();
+    let entry = from + text[from..].find(ENTRY).unwrap() + ENTRY.len();
+    text.insert_str(
+        entry,
+        "crate::EVALUATIONS.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);\n",
+    );
+    text.push_str(
+        "\n/// How often the hook ran.\n\
+         pub static EVALUATIONS: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);\n",
+    );
+}
+
+/// The generated file `path`.
+fn emitted<'a>(output: &'a mut Output, path: &str) -> &'a mut File {
+    let mut files = output.files.iter_mut();
+    files.find(|file| file.path == path).unwrap()
 }
 
 /// Names that Rust or the generated code has a use for, as functions,
