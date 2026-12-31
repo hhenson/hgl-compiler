@@ -4,6 +4,28 @@ use crate::common;
 
 use common::module;
 
+/// FMT-2, FMT-6, FMT-9: only a real evaluation-time place needs a cycle.
+#[test]
+fn graph_clock_lifts_the_value_candidate_without_temporal_arguments() {
+    let checked = module(
+        r#"fn opening() -> str => format("{engine_time}")
+fn named() -> str => format("{engine_time:%T} {n}", n: 7)
+fn escaped() -> str => format("{{engine_time}}")
+fn wall() -> str => format("{wall_time}")"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (name, expected) in [
+        ("opening", true),
+        ("named", true),
+        ("escaped", false),
+        ("wall", false),
+    ] {
+        let mut calls = Vec::new();
+        common::visit_selected(&checked, name, |_, _, lifted| calls.push(lifted));
+        assert_eq!(calls, [expected], "{name}");
+    }
+}
+
 #[test]
 fn graph_format_calls_admit_evaluation_time_as_a_datetime() {
     // FMT-9: reserved clock places consume none of the call's arguments.

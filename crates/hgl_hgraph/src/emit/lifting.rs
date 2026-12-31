@@ -579,6 +579,15 @@ impl Emitter<'_> {
             let schema = self.temporal_schema(result, at)?;
             parameters.push(format!("::hgraph::Out<{schema}> {OUT}"));
         }
+        // FMT-6, FMT-9: a lift driven only by the cycle clock has no
+        // input to wake it. Schedule its single publication like FN-3.
+        if lifted.admits.iter().all(Option::is_none)
+            && hgl_analyser::formatting::renderer(program, &lifted.call.callee).is_some()
+        {
+            start.push_str(&format!(
+                "{INDENT}static constexpr bool schedule_on_start = true;\n"
+            ));
+        }
         let mut context = Context::new(Kind::Lifted, roles.len(), lifted_scope.local_names.clone());
         context.roles = roles;
         context.result = result.cloned();

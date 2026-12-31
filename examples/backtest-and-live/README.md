@@ -157,6 +157,16 @@ test the_blotter_stamps_each_price_with_venue_and_time {
 }
 ```
 
+With no inputs, `format` publishes once at graph start. The opening
+line uses the simulation clock ([FMT-6][core-formatting], [FMT-9][core-formatting]).
+
+```hgl
+test the_session_opens_on_simulation_time {
+    fn opening() -> str => format("session opened at {engine_time:%T}")
+    assert eval{start: @2026-01-05T09:30:00Z} opening() == ["session opened at 09:30:00"]
+}
+```
+
 A test can pass a run configuration in braces after `eval`
 ([RUN-6][execution]). Because a run's `end` is exclusive
 ([RUN-3][execution], [CRUN-2][core-execution]), `length: 3s` stops before
