@@ -163,9 +163,9 @@ fn across_rows(s: Shape) -> set<i64> => capture(first_keys, s).value
 fn silent_keys(rows: list<dict<i64, i64>>) -> set<i64> =>
     across_rows(Rows(name: "rows", rows: map(silent, rows)))
 
-# TIME-1, ERR-8.3: the second key cannot restart the failed part. A name tick can.
+# ERR-8.3: the second key cannot restart the failed part. A name tick can.
 fn reject_name(s: Shape) -> i64 {
-    when modified(s.name) && valid(s.name) {
+    when modified(s.name) {
         let failure: result<i64, error> = err(error(message: s.name))
         return failure
     }
@@ -328,9 +328,22 @@ fn partial(side: bool, a: Round) -> f64 => by_branch(side, a)
 fn some(s: Shape?) -> bool => s != null
 fn parent(a: Round) -> bool => some(a as Shape)
 
+# TYPE-9, ERR-12: a hook reads a field of the whole value that is held.
+fn named(s: Shape?) -> str {
+    when all_valid(s) {
+        if s == null { return "none" }
+        return s.name
+    }
+}
+fn parent_name(a: Round) -> str => named(a as Shape)
+
 test cast_fields {
     assert eval partial(side: [true, false], a: [delta<Round>(radius: 3.0)]) == [3.0, 0.0]
     assert eval parent(a: [Round(name: "a", radius: 1.0)]) == [true]
+    assert eval parent_name(a: [Round(name: "a", radius: 1.0)]) == ["a"]
+    # A round with only a radius is held back until its name is there.
+    assert eval parent(a: [delta<Round>(radius: 1.0), delta<Round>(name: "a")]) == [_, true]
+    assert eval parent_name(a: [delta<Round>(radius: 1.0), delta<Round>(name: "a")]) == [_, "a"]
 }
 
 # eval-run: compiler, 4 tests: concrete fields across hgraph child graphs and whole reads #4724

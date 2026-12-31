@@ -1,16 +1,13 @@
-//! A delta that takes a part of a nullable struct, which is held whole.
+//! A delta that takes a part of a nullable struct, whose parts are endpoints.
 
 use super::emit_with;
 
-/// TYPE-16i: a delta that removes a part of a nullable struct, which is held whole
-/// with no part's validity (TYPE-9), is reported where it is written out: returned,
-/// given to `out` by an arm, widened from the struct's own delta
-/// (TYPE-16g), of a struct inside the nullable, yielded, and as a trace
-/// cell. So is one of an optional field, and one that a constant names (UNIT-13). One
-/// of a struct that is no nullable is written, and a name that only the run gives is
-/// left to it.
+/// TYPE-9, TYPE-16i, #1605: a delta that removes a part of a nullable struct is
+/// written wherever one of the struct is: returned, given to `out` by an arm,
+/// widened from the struct's own delta (TYPE-16g), of a struct inside the
+/// nullable, yielded, and as a trace cell.
 #[test]
-fn a_removal_of_a_part_of_a_nullable_is_reported() {
+fn a_removal_of_a_part_of_a_nullable_is_written() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -46,44 +43,6 @@ fn a_removal_of_a_part_of_a_nullable_is_reported() {
         )],
         &hgl_hgraph::runtime::provides,
     );
-    let mut reported: Vec<_> = emitted
-        .reported
-        .iter()
-        .map(|report| {
-            report
-                .split(" the hgraph target does not write ")
-                .collect::<Vec<_>>()
-        })
-        .map(|parts| {
-            (
-                parts[0].split(':').nth(1).unwrap().to_string(),
-                parts[1].to_string(),
-            )
-        })
-        .collect();
-    reported.sort();
-    let lost = |line: &str, ty: &str| {
-        (
-            line.to_string(),
-            format!("a delta that removes a field, inside `{ty}` yet"),
-        )
-    };
-    assert_eq!(
-        reported,
-        [
-            lost("14", "Pair?"),
-            lost("15", "Pair?"),
-            lost("16", "Outer?"),
-            lost("18", "Pair?"),
-            lost("20", "list<Own>"),
-            lost("21", "Pair?"),
-            lost("22", "Pair?"),
-            lost("25", "Pair?"),
-            lost("29", "Pair?"),
-            lost("30", "Pair?"),
-            lost("31", "Pair?"),
-            lost("32", "Pair?"),
-            lost("34", "tuple<Pair?, i64>"),
-        ]
-    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("cell"), None);
 }

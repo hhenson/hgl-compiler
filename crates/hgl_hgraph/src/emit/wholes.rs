@@ -25,7 +25,7 @@
 //! a trace of either names that delta beside the value it holds
 //! (`tests::held_and_delta`).
 
-use hgl_analyser::hir::{Expr, Publication};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Publication};
 use hgl_analyser::{NamedKind, Type};
 use hgl_diagnostics::Location;
 
@@ -35,7 +35,7 @@ use super::graphs::WIRING;
 use super::names;
 use super::nodes::{Kind, Role};
 use super::statements::Scope;
-use super::structs::{abstract_atomic, bundled, carried, recursive_whole};
+use super::structs::{abstract_atomic, bundled, carried, endpoint_type, recursive_whole};
 use crate::runtime;
 
 /// The family of whole collections and distinct delta values.
@@ -189,6 +189,24 @@ impl Family for Wholes {
         scope: &mut Scope<'_>,
         value: &Expr,
     ) -> Option<String> {
+        // TIME-9, TIME-9a: each publication of an abstract struct's nullable is
+        // a complete value or a null, so it is all valid where it is valid.
+        if let ExprKind::Endpoint {
+            operation: EndpointOperation::AllValid,
+            inputs: Some(inputs),
+        } = &value.kind
+        {
+            let &[local] = inputs.as_slice() else {
+                return None;
+            };
+            let ty = endpoint_type(emitter, &scope.body.locals, local)?;
+            if !matches!(ty, Type::Nullable(_)) {
+                return None;
+            }
+            held(emitter, &ty)?;
+            let view = emitter.view(&scope.body.locals, local)?;
+            return Some(format!("::{}::fn_valid({view})", runtime::NAMESPACE));
+        }
         let local = value.local_read()?;
         if !matches!(emitter.kind(), Some(Kind::Hook(_) | Kind::Lifted))
             || emitter.role(local) != Role::Input

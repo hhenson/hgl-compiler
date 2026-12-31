@@ -324,6 +324,21 @@ test clears_a_field {
     assert eval one_side(price: [2.0, 1.0]) == [Quote(bid: 2.0, ask: 2.0), delta<Quote>(bid: 1.0, removed: {"ask",})]
 }
 
+struct Pair {
+    a: i64
+    b: i64
+}
+fn first_only(x: i64) -> Pair? {
+    inject out
+    when {
+        if x > 1 { out = Pair(a: x, b: x) } else { invalidate(out.b) }
+    }
+}
+
+test clears_a_field_of_a_nullable {
+    assert eval first_only(x: [2, 1]) == [Pair(a: 2, b: 2), delta<Pair>(removed: {"b",})]
+}
+
 fn cleared_first(price: f64) -> f64 {
     inject out
     when {

@@ -26,7 +26,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked. A default can test one too, `round: bool = T is Round` | [CTRL-16][ctrl] |
 | `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is. In a graph it asks a connection. hgl-rust runs that one alone so far ([4056][i4056]) | [EXPR-34][expr] |
 | `fn hook_radius<T>(shape: atomic<T>?) -> f64 requires T is Shape`<br>`if shape is Round { return shape.radius }` | In a hook the test proves the held struct. The outer `?` allows omission. The hook returns the radius for a round shape and 0.0 for a square. | [EXPR-34][expr], [TYPE-14][types], [FN-12][fn] |
-| `shape as Round` | The value as a `Round?`, null for another shape. In a graph a plain `Shape` gives a connection of `Round?`, and an `atomic<Shape>` one of `atomic<Round?>`. On hgraph a plain cast that is returned or given on fails while only some of its fields are valid ([4746][i4746]); one held by a `let` and tested against `null` does not | [EXPR-34][expr] |
+| `shape as Round` | The value as a `Round?`, null for another shape. In a graph a plain `Shape` gives a connection of `Round?`, and an `atomic<Shape>` one of `atomic<Round?>` | [EXPR-34][expr] |
 | `fn radius(shape: Shape) -> f64`, `radius(circle)` | A graph keeps the `Round` it is given for a `Shape`: `shape as Round` gives its connection back, known as the graph is built. A node has the fields of `Shape` alone | [TIME-9a][time], [EXPR-34][expr] |
 | `let rounds: dict<str, Shape> = {"left": left, "right": right}`<br>`map(radius, rounds)` | `{"left": 2.0, "right": 1.0}` for two of `Round`: each call has the struct that every entry has | [TIME-9a][time], [CTRL-7][ctrl] |
 | `fn captured_radius(shape: Shape) -> f64 => capture(radius, shape).value` | `[2.0]` for a `Round` of radius `2.0`. The captured graph sees the extra field and restarts on the next argument tick after failure by default | [TIME-9a][time] |
@@ -74,7 +74,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `fn all_there<T>(value: T) -> bool requires T in struct` | `all_valid(value)` of a generic input: the `requires` makes `T` a type with children | [TIME-9][time], [GEN-7][gen] |
 | `all_valid(q.bid)` in `bids_there` | Each arm of `requires` leaves a bid with children. In the first, `V != Quote` leaves only `i64` for `V`, so `U != V` leaves `Order` for `U` | [TIME-9][time], [GEN-7][gen] |
 | `quote: Quote` | A connection per field: a reader of `quote.bid` wakes for it alone | [TYPE-9][types] |
-| `fn optional_bid(quote: Quote?) -> i64 => quote.bid` | Forward a field of a nullable connection. The field is invalid while the quote holds null. Positions and slices of nullable tuples follow the same rule | [TIME-9][time], [GEN-21][gen] |
+| `fn optional_bid(quote: Quote?) -> i64 => quote.bid` | Forward a field of a nullable connection. The field ticks alone, and is invalid while the quote holds null. Positions and slices of nullable tuples follow the same rule | [TIME-9][time], [GEN-21][gen] |
 | `quote: atomic<Quote>` | Every tick carries a whole quote. A window in a struct field makes the payload invalid when the window is outside a `delta` argument. | [TYPE-9][types], [TYPE-12][types] |
 | `count_one(r)`, `count_one(r.prices)`, `is_present<RecentPrices>(null)` | With `r: RecentPrices` and a window field `prices`, the generic value function rejects `r` with `type.not_ordinary`. It takes `r.prices` as a list. The type written with a `null` is rejected too. | [TYPE-11][types], [TYPE-12][types] |
 | `let b: Base = Rows(n: 7, rows: [])` | A test local requires a whole value. The window in `Rows` gives `type.not_ordinary` even through its abstract parent `Base`. A graph can wire the connection. | [TYPE-12][types] |
@@ -195,4 +195,3 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
-[i4746]: https://github.com/hhenson/hgl-compiler/issues/4746

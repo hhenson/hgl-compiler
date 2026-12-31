@@ -5,12 +5,12 @@ use super::{assert_goldens, emit, emit_with};
 
 /// TYPE-14, TYPE-15: a nullable of a bundled struct whose fields (at any
 /// depth) are scalars, enums, optional scalars or enums, nested structs or
-/// atomic structs is held whole, hgraph's `TS<Optional<S>>`, a published null
-/// among its publications (#965, #1234). One whose struct holds an optional
+/// atomic structs keeps its struct's own form, with a null mark beside it
+/// (`null_or`, TYPE-9, #965, #1234, #1605). One whose struct holds an optional
 /// struct field or a list field (at any depth, including behind an atomic
 /// field) is reported.
 #[test]
-fn a_nullable_struct_is_held_whole_and_one_with_a_list_field_is_reported() {
+fn a_nullable_struct_keeps_its_fields_and_one_with_a_list_field_is_reported() {
     let emitted = emit(&[(
         "m.hgl",
         concat!(
@@ -73,13 +73,14 @@ fn a_nullable_struct_is_held_whole_and_one_with_a_list_field_is_reported() {
         .find(|file| file.path == "modules/mod-m.cpp")
         .unwrap()
         .text;
+    // A struct with a field that the plain bundle cannot hold names its fields.
     for name in ["Quote", "Tagged", "Nested", "Wrapped"] {
-        assert!(
+        let written = ["NativeTSB", "NominalTSB"].iter().any(|form| {
             unit.contains(&format!(
-                "::hgraph::TS<::hgraph::Optional<::hgl::m_hgl::m_::{name}_hgl>>"
-            )),
-            "missing TS<Optional<{name}>> in:\n{unit}"
-        );
+                "::hglrt::null_or<::hgraph::{form}<::hgl::m_hgl::m_::{name}_hgl"
+            ))
+        });
+        assert!(written, "missing the form of `{name}?` in:\n{unit}");
     }
 }
 
@@ -106,7 +107,7 @@ fn a_nullable_struct_with_shared_nested_fields_is_memoized() {
         .unwrap()
         .text;
     assert!(
-        unit.contains("::hgraph::TS<::hgraph::Optional<::hgl::m_hgl::m_::Level8_hgl>>"),
+        unit.contains("::hglrt::null_or<::hgl::m_hgl::m_::schema_"),
         "{unit}"
     );
 }
@@ -159,12 +160,12 @@ fn two_nullable_connections_compare_whole_in_a_graph() {
 }
 
 /// TYPE-14, TYPE-15 and OPS-2 (#1777): a graph input of `tuple<i64, i64>?`
-/// is one endpoint, `TS<Optional<std::tuple<...>>>`; its test against null
+/// has an endpoint for each position and a null mark, `null_or`; its test against null
 /// is `::hglrt::CompareNull` and two of them compare whole. The tests that
 /// reach them are run, and each trace cell of the nullable tuple is written
 /// whole, as a nullable struct's is (TST-5).
 #[test]
-fn a_nullable_tuple_connection_is_one_endpoint_in_a_graph() {
+fn a_nullable_tuple_connection_is_tested_and_compared_in_a_graph() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -192,7 +193,7 @@ fn a_nullable_tuple_connection_is_one_endpoint_in_a_graph() {
         .unwrap()
         .text;
     let payload = "::std::tuple<::hgraph::Int, ::hgraph::Int>";
-    let schema = format!("::hgraph::TS<::hgraph::Optional<{payload}>>");
+    let schema = "::hglrt::null_or<::hgraph::UnNamedTSB<::hgraph::Field<\"0\", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<\"1\", ::hgraph::TS<::hgraph::Int>>>>";
     for written in [
         format!("::hglrt::shared_node<::hglrt::CompareNull<{schema}, false>>(wiring_, x_hgl)"),
         format!(
@@ -207,15 +208,13 @@ fn a_nullable_tuple_connection_is_one_endpoint_in_a_graph() {
 }
 
 /// TYPE-14, TYPE-16 (#1777): a nullable tuple with a collection position,
-/// whose delta the held value cannot take, one with a
+/// one with a
 /// `timezone?` or `zoned_time?` position, a connection of a tuple given where
-/// its `T?` is expected (hgraph widens a `TS` alone), and a delta of a nullable tuple a declaration publishes,
-/// `yield`ed, returned or written as a trace cell, are reported, not written.
-/// So is one returned by an instance of a user's generic function, which a
-/// capture reaches: only core's `replay` is exempt, whose cells are whole
-/// or null (TIME-7, ERR-7). In `wrapped`, the atomic position makes the
-/// tuple non-ordinary. Its `?` marks omission, so the input has a tuple
-/// schema (TYPE-9, TYPE-14). The comparison still requires a nullable
+/// its `T?` is expected (hgraph widens a `TS` alone) are reported, not written. A
+/// delta of a nullable tuple is written where it is `yield`ed, returned, a trace
+/// cell, or returned by an instance of a user's generic function (TIME-7,
+/// #1605). In `wrapped`, the atomic position makes the tuple non-ordinary. Its
+/// `?` marks omission, so the input has a tuple schema (TYPE-9, TYPE-14). The comparison still requires a nullable
 /// schema and is reported at `x != null` (OPS-2).
 #[test]
 fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
@@ -272,10 +271,6 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
         reported,
         vec![
             "m.hgl:10:53 the hgraph target does not write a connection of `tuple<i64, i64>` where `tuple<i64, i64>?` is expected yet",
-            "m.hgl:15:15 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
-            "m.hgl:20:16 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
-            "m.hgl:26:35 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
-            "m.hgl:31:16 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
             "m.hgl:38:10 the hgraph target does not write a temporal value of `tuple<timezone?, i64>?` yet",
             "m.hgl:39:10 the hgraph target does not write a temporal value of `tuple<zoned_time?, i64>?` yet",
             "m.hgl:6:11 the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet",
@@ -284,13 +279,11 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
     );
 }
 
-/// TIME-7, TYPE-16, ERR-7 (#1777): a delta that reaches a nullable tuple
-/// inside another value, a tuple's position or a list's element, is
-/// reported where it is returned, yielded or written as a trace cell, and a
-/// capture of the node that returns one is not written to fail on a valid
-/// write. A whole value of such a type, and a null, are written.
+/// TIME-7, TYPE-16, ERR-7 (#1777, #1605): a delta that reaches a nullable tuple
+/// inside another value, a tuple's position or a list's element, is written
+/// where it is returned, yielded or a trace cell, as a whole value is.
 #[test]
-fn a_delta_into_a_nested_nullable_tuple_is_reported() {
+fn a_delta_into_a_nested_nullable_tuple_is_written() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -337,19 +330,9 @@ fn a_delta_into_a_nested_nullable_tuple_is_reported() {
         )],
         &hgl_hgraph::runtime::provides,
     );
-    let mut reported = emitted.reported.clone();
-    reported.sort();
-    assert_eq!(
-        reported,
-        vec![
-            "m.hgl:17:16 the hgraph target does not write a delta published to `list<tuple<tuple<i64, i64>?, i64>>` yet",
-            "m.hgl:24:15 the hgraph target does not write a delta published to `tuple<tuple<i64, i64>?, i64>` yet",
-            "m.hgl:32:33 the hgraph target does not write a delta published to `tuple<tuple<i64, i64>?, i64>` yet",
-            "m.hgl:6:16 the hgraph target does not write a delta published to `tuple<tuple<i64, i64>?, i64>` yet",
-        ]
-    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     assert_eq!(emitted.blocked("whole_values"), None);
-    assert!(emitted.blocked("cells").is_some());
+    assert_eq!(emitted.blocked("cells"), None);
 }
 
 /// OPS-2, TST-1 (#1777): two connections of a nullable tuple whose position
@@ -384,7 +367,7 @@ fn a_nullable_tuple_compares_by_its_positions_selected_equality_in_a_graph() {
         .find(|file| file.path == "modules/mod-m.cpp")
         .unwrap()
         .text;
-    let plain = "::hgraph::TS<::hgraph::Optional<::std::tuple<::hgraph::Int, ::hgraph::Int>>>";
+    let plain = "::hglrt::null_or<::hgraph::UnNamedTSB<::hgraph::Field<\"0\", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<\"1\", ::hgraph::TS<::hgraph::Int>>>>";
     for written in [
         "::hglrt::CompareNullable<".to_string(),
         ", true, equal_".to_string(),

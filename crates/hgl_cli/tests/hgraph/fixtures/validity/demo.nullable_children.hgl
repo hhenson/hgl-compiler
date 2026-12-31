@@ -1,0 +1,177 @@
+module demo.nullable_children
+
+# eval-run: compiler, 10 tests: emitting the endpoints of a nullable's parts
+# TYPE-9, TIME-9, FN-11 (#1605): a `Quote?` has the children of a `Quote`.
+# A delta makes only the parts it names valid, and no other part reads as zero.
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+struct Mixed {
+    price: f64
+    count: i64
+    live: bool
+    name: str
+}
+
+const fn ask_or(quote: Quote?) -> f64 {
+    if quote == null { return -99.0 }
+    return quote.ask
+}
+
+fn partial(bid: f64) -> Quote? {
+    when modified(bid) { return delta<Quote>(bid: bid) }
+}
+fn through(bid: f64) -> f64 => ask_or(partial(bid))
+
+test a_first_bid_gives_no_ask {
+    assert eval through(bid: [1.0]) == [_]
+    assert eval partial(bid: [1.0]) == [delta<Quote>(bid: 1.0)]
+}
+
+const fn told(trigger: i64, quote: Quote?) -> f64 => ask_or(quote)
+fn top(trigger: i64, quote: Quote?) -> f64 => told(trigger, quote)
+
+test a_lifted_argument_waits_for_its_ask {
+    assert eval top(trigger: [1, 2, 3], quote: [_, delta<Quote>(bid: 1.0), delta<Quote>(ask: 3.0)]) == [-99.0, _, 3.0]
+    assert eval top(trigger: [1, 2, 3], quote: [null, delta<Quote>(bid: 1.0), delta<Quote>(ask: 3.0)]) == [-99.0, _, 3.0]
+}
+
+const fn entry_ask(entry: tuple<str, Quote?>) -> f64 => ask_or(entry[1])
+fn lifted_entry(entry: tuple<str, Quote?>) -> f64 => entry_ask(entry)
+fn hook_entry(entry: tuple<str, Quote?>) -> f64 {
+    when all_valid(entry) { return entry_ask(entry) }
+}
+fn guarded_entry(entry: tuple<str, Quote?>) -> f64 {
+    when all_valid(entry) && all_valid(entry[1]) { return entry_ask(entry) }
+}
+
+test a_child_of_a_tuple_waits_or_fails {
+    assert eval lifted_entry(entry: [("a", delta<Quote>(bid: 1.0)), (null, delta<Quote>(ask: 3.0))]) == [_, 3.0]
+    assert eval guarded_entry(entry: [("a", delta<Quote>(bid: 1.0)), (null, delta<Quote>(ask: 3.0))]) == [_, 3.0]
+    assert raises("value.unset_read") {
+        eval hook_entry(entry: [("a", delta<Quote>(bid: 1.0))])
+    }
+}
+
+const fn shown(mixed: Mixed?) -> str {
+    if mixed == null { return "null" }
+    return format("{} {} {} {}", mixed.price, mixed.count, mixed.live, mixed.name)
+}
+fn lifted_mixed(mixed: Mixed?) -> str => shown(mixed)
+fn relay_mixed(mixed: Mixed?) -> Mixed? => mixed
+
+test an_unset_field_is_no_zero {
+    assert eval lifted_mixed(mixed: [delta<Mixed>(price: 0.0), delta<Mixed>(count: 0), delta<Mixed>(live: false), delta<Mixed>(name: "")]) == [_, _, _, shown(Mixed(price: 0.0, count: 0, live: false, name: ""))]
+    assert eval relay_mixed(mixed: [delta<Mixed>(count: 0), delta<Mixed>(name: "")]) == [delta<Mixed>(count: 0), delta<Mixed>(name: "")]
+}
+
+fn relay(quote: Quote?) -> Quote? => quote
+fn passed(quote: Quote?) -> Quote? {
+    when modified(quote) { return delta_value(quote) }
+}
+
+test a_delta_keeps_the_fields_it_leaves_out {
+    assert eval relay(quote: [Quote(bid: 1.0, ask: 3.0), delta<Quote>(bid: 2.0)]) == [Quote(bid: 1.0, ask: 3.0), Quote(bid: 2.0, ask: 3.0)]
+    assert eval relay(quote: [Quote(bid: 1.0, ask: 3.0), delta<Quote>(bid: 2.0)]) == [Quote(bid: 1.0, ask: 3.0), delta<Quote>(bid: 2.0)]
+    assert eval passed(quote: [Quote(bid: 1.0, ask: 3.0), delta<Quote>(bid: 2.0), null]) == [Quote(bid: 1.0, ask: 3.0), delta<Quote>(bid: 2.0), null]
+    assert eval relay(quote: [delta<Quote>(bid: 1.0)]) == [delta<Quote?>(value: delta<Quote>(bid: 1.0))]
+}
+
+test an_empty_delta_sets_nothing {
+    assert eval relay(quote: [delta<Quote>(), Quote(bid: 1.0, ask: 3.0), delta<Quote>()]) == [_, Quote(bid: 1.0, ask: 3.0), _]
+}
+
+# The illustration of TIME-9.
+fn asked(quote: Quote?) -> f64 => ask_or(quote)
+fn bid_seen(quote: Quote?) -> bool {
+    when modified(quote) { return valid(quote.bid) }
+}
+fn whole(quote: Quote?) -> bool {
+    when modified(quote) { return all_valid(quote) }
+}
+fn ask_read(quote: Quote?) -> f64 {
+    when all_valid(quote) { return quote.ask }
+}
+fn ask_bound(quote: Quote?) -> f64 {
+    when all_valid(quote) {
+        let ask: f64? = quote.ask
+        if ask == null { return -1.0 }
+        return ask
+    }
+}
+fn ask_tested(quote: Quote?) -> f64 {
+    when all_valid(quote) {
+        if quote == null { return -1.0 }
+        return quote.ask
+    }
+}
+fn ask_alone(quote: Quote?) -> f64 {
+    when valid(quote.ask) { return quote.ask }
+}
+fn present(quote: Quote?) -> bool {
+    when { return quote != null }
+}
+fn absent(quote: Quote?) -> bool {
+    when { return null == quote }
+}
+fn present_in_a_graph(quote: Quote?) -> bool => quote != null
+fn same(a: Quote?, b: Quote?) -> bool => a == b
+fn held(quote: Quote?) -> f64 {
+    when all_valid(quote) && quote != null {
+        let kept: Quote = quote
+        return kept.ask - kept.bid
+    }
+}
+
+fn bid_cleared(bid: f64) -> bool {
+    when valid([]) { return valid(bid) }
+}
+fn bid_held(bid: f64) -> f64 {
+    when { return bid }
+}
+fn bid_ticked(bid: f64) -> bool {
+    when valid([]) && modified(bid) { return true }
+}
+fn bid_withdrawn(bid: f64) -> bool {
+    when valid([]) && !modified(bid) { return true }
+}
+fn watch_bid(quote: Quote?) -> bool => bid_cleared(quote.bid)
+fn read_bid(quote: Quote?) -> f64 => bid_held(quote.bid)
+fn tick_bid(quote: Quote?) -> bool => bid_ticked(quote.bid)
+fn lose_bid(quote: Quote?) -> bool => bid_withdrawn(quote.bid)
+
+test the_table_of_the_rule {
+    let quotes = eval relay(quote: [delta<Quote>(bid: 1.0), delta<Quote>(ask: 3.0), null, delta<Quote>(ask: 4.0), delta<Quote>(bid: 2.0)])
+    assert eval bid_seen(quote: quotes) == [true, true, false, false, true]
+    assert eval whole(quote: quotes) == [false, true, true, false, true]
+    assert eval asked(quote: quotes) == [_, 3.0, -99.0, _, 4.0]
+    assert eval ask_tested(quote: quotes) == [_, 3.0, -1.0, _, 4.0]
+    assert eval ask_alone(quote: quotes) == [_, 3.0, _, 4.0, 4.0]
+    assert eval present(quote: quotes) == [true, true, false, true, true]
+    assert eval absent(quote: quotes) == [false, false, true, false, false]
+    assert eval present_in_a_graph(quote: quotes) == [true, true, false, true, true]
+    assert eval held(quote: quotes) == [_, 2.0, _, _, 2.0]
+}
+
+# FN-6, FN-11: the comparison is a lifted call, and waits for a whole quote.
+test two_are_compared_whole {
+    assert eval same(a: [delta<Quote>(bid: 1.0), delta<Quote>(ask: 3.0), null, _], b: [Quote(bid: 1.0, ask: 3.0), _, _, null]) == [_, true, false, true]
+}
+
+test a_null_withdraws_each_child {
+    let quotes = eval relay(quote: [delta<Quote>(bid: 1.0), delta<Quote>(ask: 3.0), null, delta<Quote>(ask: 4.0), delta<Quote>(bid: 2.0)])
+    assert eval watch_bid(quote: quotes) == [true, _, false, _, true]
+    assert eval read_bid(quote: quotes) == [1.0, _, _, _, 2.0]
+    assert eval tick_bid(quote: quotes) == [true, _, _, _, true]
+    assert eval lose_bid(quote: quotes) == [_, _, true, _, _]
+    # A second null has nothing to withdraw.
+    assert eval watch_bid(quote: [delta<Quote>(bid: 1.0), null, null]) == [true, false, _]
+}
+
+test a_value_read_through_a_null_fails {
+    assert raises("value.null") { eval ask_read(quote: [Quote(bid: 1.0, ask: 3.0), null]) }
+    assert raises("value.null") { eval ask_bound(quote: [Quote(bid: 1.0, ask: 3.0), null]) }
+}
