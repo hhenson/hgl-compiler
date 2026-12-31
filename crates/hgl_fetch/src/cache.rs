@@ -52,7 +52,7 @@ impl Cache {
     }
 
     /// Checks that a cache name is one directory component (LIB-11).
-    /// The language check for a module name belongs to LIB-16 (#1933).
+    /// The library's manifest holds the name to LIB-16's form.
     pub fn check_name(name: &str) -> Result<(), String> {
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return Err(format!(

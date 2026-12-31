@@ -107,7 +107,7 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 flow_writers = 1
 functions_over_150 = 80
 functions_over_400 = 0
-largest_cycle = 106
+largest_cycle = 105
 largest_cycle_without_doors = 56
 modes_writers = 1
 program_writers = 21
@@ -254,7 +254,9 @@ results_writers = 1
 "obligations" = 14
 "store_keys" = 14
 "values/instance_checks" = 14
+"values/instance_walk" = 14
 "values/forwarding_walk" = 14
+"values/omitted_defaults" = 14
 # 15 Whole-program checks
 "call_inputs" = 15
 "cycles" = 15
@@ -308,15 +310,5 @@ results_writers = 1
 [exceptions."values/operands"]
 "values/expressions" = 1
 
-[exceptions."values/operator_defaults"]
-"instance" = 1
-
 [exceptions."values/requirements"]
-"const_inputs" = 2
-"formatting" = 1
-"obligations" = 1
-"store_keys" = 2
-"values" = 1
-"values/endpoints" = 2
-"values/members" = 1
-"values/selected_calls" = 2
+"const_inputs" = 1
