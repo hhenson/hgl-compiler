@@ -835,6 +835,29 @@ fn a_constructed_member_and_a_sized_list_are_held_to_their_types() {
     );
 }
 
+/// NUM-1, NUM-2: a typed i64 keeps its low bits through mixed arithmetic.
+#[test]
+fn mixed_arithmetic_rounds_only_the_result() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const N: i64 = 9007199254740993\n",
+            "const fn diff(n: i64) -> f64 => n - 9007199254740992.0\n",
+            "const RAW: f64 = 9007199254740993 - 9007199254740992.0\n",
+            "const fn raw(x: FBox<RAW>) -> FBox<1.0> => x\n",
+            "const fn a(x: FBox<diff(N)>) -> FBox<1.0> => x\n",
+            "const fn b(x: FBox<9007199254740992.0 - N>) -> FBox<-1.0> => x\n",
+            "const fn c(x: FBox<N + 1.0>) -> FBox<9007199254740994.0> => x\n",
+            "const fn d(x: FBox<1.0 + N>) -> FBox<9007199254740994.0> => x\n",
+            "const fn e(x: FBox<N * 3.0>) -> FBox<27021597764222980.0> => x\n",
+            "const fn f(x: FBox<3.0 * N>) -> FBox<27021597764222980.0> => x\n",
+            "const fn g(x: FBox<N / 3.0>) -> FBox<3002399751580331.0> => x\n",
+            "const fn h(x: FBox<9007199254740992.0 / N>) -> FBox<0.9999999999999999> => x\n",
+        ),
+        &[],
+    );
+}
+
 /// NUM-1, NUM-3: `/` of two `i64` is an `f64` already, so where an
 /// `f64` is expected its literals are not widened (GEN-5), and the
 /// quotient is rounded once. NUM-2: "Mixed numeric comparison must not

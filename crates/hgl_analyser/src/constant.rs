@@ -3542,6 +3542,18 @@ fn operand_hint(operator: BinaryOperator, expected: Option<&Type>) -> Option<&Ty
     }
 }
 
+/// EXPR-5, GEN-5h: a literal, including one under unary minus, can
+/// have acquired an f64 hint before the other operand was known.
+fn integer_operand(mut at: At) -> bool {
+    while at.form() == WrittenForm::Unary && !walk::configured(at.body, at.used) {
+        let Some(input) = operand(at, Operand::Sole) else {
+            return false;
+        };
+        at = at.to(input.value);
+    }
+    matches!(at.term(), Term::Atom(Literal::Integer(_)))
+}
+
 /// `left op right` of the binary operation `at`, its left operand read
 /// as `left`.
 fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
@@ -3582,6 +3594,23 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         }
         read => read?,
     };
+    // GEN-5h, NUM-2: with one integer literal and one f64 the mixed
+    // candidate already gives the requested f64. Undo the provisional
+    // hint on that literal alone. Two integer literals still need it.
+    if matches!(
+        operator,
+        BinaryOperator::Add | BinaryOperator::Subtract | BinaryOperator::Multiply
+    ) && matches!(
+        (&left.value, &right.value),
+        (ConstantValue::Float(_), ConstantValue::Float(_))
+    ) && expected.is_some_and(is_float)
+    {
+        match (integer_operand(left_node), integer_operand(right_node)) {
+            (true, false) => left = value(left_node, None, scope)?,
+            (false, true) => right = value(right_node, None, scope)?,
+            _ => {}
+        }
+    }
     if skipped && right.failed {
         right.value = left.value.clone();
         right.failed = false;
@@ -3742,13 +3771,8 @@ fn awaits_left(left: &ConstantValue) -> bool {
 
 /// Fold two checked operands, retaining the literal widening options
 /// (EXPR-5) and any required-constant failure (ERR-9).
-fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> Typed {
-    // An integer literal beside an `f64` in arithmetic is taken as the
-    // `f64` it is nearest: core's mixed candidates make it one (NUM-1,
-    // "Unconfigured mixed i64/f64 and f64 arithmetic returns f64"). A
-    // comparison keeps it an `i64`: NUM-2, "Mixed numeric comparison
-    // must not first round an i64 operand to f64".
-    let float = Some(Type::Scalar(Scalar::F64));
+fn fold_binary(operator: BinaryOperator, left: Typed, right: Typed) -> Typed {
+    // NUM-2, GEN-5: keep integers that operand_hint did not widen.
     let arithmetic = matches!(
         operator,
         BinaryOperator::Add
@@ -3758,12 +3782,6 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
             | BinaryOperator::FloorDivide
             | BinaryOperator::Modulo
     );
-    if arithmetic && left.open == Open::Integer && right.ty == float {
-        left = widened(left);
-    }
-    if arithmetic && right.open == Open::Integer && left.ty == float {
-        right = widened(right);
-    }
     let ty = binary_type(operator, left.ty.as_ref(), right.ty.as_ref());
     // NUM-1, OPS-1: distinguish incompatible scalar operands such as
     // 1 + "x" from a deferred operation on a type we do not yet know.
@@ -4127,15 +4145,6 @@ fn implies(value: &ConstantValue) -> bool {
     }
 }
 
-/// An integer literal as the `f64` it is where one is expected.
-fn widened(read: Typed) -> Typed {
-    match read.value {
-        // `as` converts an integer to the nearest `f64`.
-        ConstantValue::Int(value) => Typed::scalar(ConstantValue::Float(value as f64), Scalar::F64),
-        _ => read,
-    }
-}
-
 /// The type of `left op right`, from its operands' (OPS-1, NUM-1,
 /// TEN-1). `None` where that is not known.
 pub(crate) fn binary_type(
@@ -4466,20 +4475,21 @@ fn constant_arithmetic(
         // zero is a signed infinity, and zero by zero a NaN, which is a
         // constant, the same as any NaN constant (UNIT-13).
         (Op::Divide, V::Int(left), V::Int(right)) => float(rules::divide(*left, *right)),
-        // NUM-1: "Unconfigured mixed i64/f64 and f64 arithmetic returns
-        // f64": the `i64` as the `f64` nearest it.
-        (
-            Op::Add | Op::Subtract | Op::Multiply | Op::Divide | Op::FloorDivide | Op::Modulo,
-            V::Int(whole),
-            V::Float(_),
-        ) => {
+        // NUM-1, NUM-2: round only the result of mixed +, -, * and /.
+        (Op::Add, V::Int(n), V::Float(x)) | (Op::Add, V::Float(x), V::Int(n)) => {
+            float(rules::mixed::add(*n, *x))
+        }
+        (Op::Subtract, V::Int(n), V::Float(x)) => float(rules::mixed::subtract(*n, *x)),
+        (Op::Subtract, V::Float(x), V::Int(n)) => float(rules::mixed::subtract_from(*x, *n)),
+        (Op::Multiply, V::Int(n), V::Float(x)) | (Op::Multiply, V::Float(x), V::Int(n)) => {
+            float(rules::mixed::multiply(*n, *x))
+        }
+        (Op::Divide, V::Int(n), V::Float(x)) => float(rules::mixed::divide(*n, *x)),
+        (Op::Divide, V::Float(x), V::Int(n)) => float(rules::mixed::divide_by(*x, *n)),
+        (Op::FloorDivide | Op::Modulo, V::Int(whole), V::Float(_)) => {
             return combined(operator, &V::Float(*whole as f64), right);
         }
-        (
-            Op::Add | Op::Subtract | Op::Multiply | Op::Divide | Op::FloorDivide | Op::Modulo,
-            V::Float(_),
-            V::Int(whole),
-        ) => {
+        (Op::FloorDivide | Op::Modulo, V::Float(_), V::Int(whole)) => {
             return combined(operator, left, &V::Float(*whole as f64));
         }
         // NUM-1, NUM-12: the default IEEE policy includes zero and infinities.
