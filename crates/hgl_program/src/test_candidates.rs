@@ -132,6 +132,11 @@ impl TestCandidateScope {
             }
     }
 
+    /// True for the view of a module's testing run (TST-1).
+    pub fn is_tests(self) -> bool {
+        self.view == View::Tests
+    }
+
     /// The position of the testing module or application in
     /// `Program::modules`. For a shared view this is the first
     /// application whose private candidates are being excluded.

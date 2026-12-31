@@ -48,6 +48,7 @@
 
 mod callbacks;
 mod graphs;
+mod tests_view;
 
 use crate::layout_queries::LayoutChecks;
 use crate::values::{BranchTables, HeaderConstants};
@@ -78,6 +79,8 @@ use callbacks::CallbackUses;
 
 /// Reports cyclic constants at their names and cyclic defaults at their
 /// expressions. It reads the typed program, after the pass that types it.
+/// The defaults are judged again with the candidates of each module's tests
+/// ([`tests_view`]).
 /// Then reports the graphs that always call themselves ([`graphs`]).
 pub(crate) fn check(program: &Program, headers: &HeaderConstants, diagnostics: &mut Diagnostics) {
     let has_constant = !headers.is_empty()
@@ -94,6 +97,9 @@ pub(crate) fn check(program: &Program, headers: &HeaderConstants, diagnostics: &
             .any(|module| module.defaults.iter().flatten().any(Option::is_some));
     if has_constant || has_default {
         cycles(program, headers, diagnostics, has_constant, has_default);
+    }
+    if has_default {
+        tests_view::check(program, diagnostics);
     }
     graphs::check(program, diagnostics);
 }
@@ -662,7 +668,7 @@ impl AnswerReads<'_> {
         let _apart = self.program.read_apart();
         let answers = crate::values::operator_default_answers(
             self.program,
-            operator,
+            (operator, None),
             arguments,
             &uses,
             &mut Diagnostics::new(),
@@ -1286,7 +1292,7 @@ fn cycles(
 }
 
 /// A one-node component cycles only when it has an edge to itself.
-fn cyclic(graph: &DiGraph<Part, ()>, group: &[NodeIndex]) -> bool {
+fn cyclic<N>(graph: &DiGraph<N, ()>, group: &[NodeIndex]) -> bool {
     group.len() > 1 || graph.contains_edge(group[0], group[0])
 }
 

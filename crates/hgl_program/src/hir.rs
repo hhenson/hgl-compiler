@@ -302,6 +302,26 @@ impl DefaultExpr {
         pending
     }
 
+    /// TST-1: true where evaluating the default may select a candidate, itself
+    /// or in what it calls. A literal, a member of an enum, a module constant
+    /// and a collection of those select none.
+    pub fn may_select(&self) -> bool {
+        let mut selects = false;
+        self.value.walk(&mut |value| {
+            selects |= !matches!(
+                value.kind,
+                ExprKind::Literal(_)
+                    | ExprKind::EnumMember { .. }
+                    | ExprKind::Constant { .. }
+                    | ExprKind::Widen(_)
+                    | ExprKind::Tuple(_)
+                    | ExprKind::Sequence(_)
+                    | ExprKind::Pairs(_)
+            );
+        });
+        selects
+    }
+
     /// Treat the expression as a body for specialization and analysis of its locals.
     pub fn into_body(self) -> Body {
         Body {

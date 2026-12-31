@@ -1553,8 +1553,11 @@ const fn original<T>(x: T, tag: Type = type(sample(make<T>()))) -> Type => tag
                     .unwrap(),
                 declaration,
             ),
-            &[hgl_analyser::Argument::Type(Type::Scalar(argument))],
-            &[],
+            hgl_analyser::DefaultInputs {
+                generics: &[hgl_analyser::Argument::Type(Type::Scalar(argument))],
+                type_packs: &[],
+                ..Default::default()
+            },
             &signature.parameters[1],
             &mut diagnostics,
         );
@@ -1677,8 +1680,11 @@ const fn single() -> str => inspect(("one",))
                 .as_ref()
                 .unwrap(),
             (module, declaration),
-            callee.generics(),
-            callee.type_packs(),
+            hgl_analyser::DefaultInputs {
+                generics: callee.generics(),
+                type_packs: callee.type_packs(),
+                ..Default::default()
+            },
             &signature.parameters[1],
             &mut diagnostics,
         );

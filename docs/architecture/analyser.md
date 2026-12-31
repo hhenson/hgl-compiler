@@ -519,6 +519,10 @@ carries its view to what it calls, whose instance in that view is a
 separate one (`InstanceKey::scope`). A module's body that no other
 application's run reaches is read again in that view for its reports
 alone (`values/application_views.rs`).
+A parameter default is read again where a call in a testing run's view
+leaves it out (`DefaultInputs::test_candidates`): it is part of the
+function a test calls (TST-1). A module constant and a field default have
+one value in every view.
 
 A test's block is then read as value code (`Typer::test`, into
 `Module::test_bodies`), as an application's statements are (TST-3,
