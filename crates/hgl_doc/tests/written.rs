@@ -309,7 +309,7 @@ fn compare(label: &str, sources: &SourceMap, files: &[FileId], supplied: &[Parse
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let program = analyse(&parsed, &mut diagnostics);
     // TST-13: include the examples' rejection cases: mixed_currencies and its
-    // type mismatch, and trial_size, which an `expect` line rejects (FN-20).
+    // type mismatch, and the two rejected order trials (FN-20).
     let errors: Vec<_> = diagnostics
         .as_slice()
         .iter()
@@ -317,7 +317,7 @@ fn compare(label: &str, sources: &SourceMap, files: &[FileId], supplied: &[Parse
         .map(|d| d.code.as_str())
         .collect();
     let expected: &[&str] = if label == "examples" {
-        &["type.mismatch", "order.minimum"]
+        &["type.mismatch", "order.minimum", "order.lot"]
     } else {
         &[]
     };

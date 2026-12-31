@@ -165,6 +165,15 @@ pub(crate) fn scalar_type(ty: &Type) -> Option<&'static str> {
     }
 }
 
+/// A string, also inside a nullable, needs a clone when read by value.
+pub(crate) fn text_payload(ty: &Type) -> bool {
+    let inner = match ty {
+        Type::Nullable(inner) => inner.as_ref(),
+        _ => ty,
+    };
+    scalar_type(inner) == Some(STR)
+}
+
 /// FN-3, TYPE-5, TYPE-10. A graph can pass the same array of wires to
 /// many parameters. Borrow it so those arguments need only one copy,
 /// even when a tuple contains the array.
@@ -294,10 +303,7 @@ impl<'a> Writer<'a> {
             .iter()
             .map(|local| local.kind == LocalKind::Var)
             .collect();
-        self.text_locals = locals
-            .iter()
-            .map(|l| scalar_type(&l.ty) == Some(STR))
-            .collect();
+        self.text_locals = locals.iter().map(|l| text_payload(&l.ty)).collect();
         self.structs = locals
             .iter()
             .map(|local| structs::struct_of(&local.ty).is_some())
