@@ -1,4 +1,4 @@
-//! FN-3, ERR-15, hgl-compiler#2156: a result taken whole in one place and as
+//! FN-3, ERR-15, hgl-compiler#2156, hgl-compiler#4585: a result taken whole in one place and as
 //! a nullable in another is one call's. The trace of a run is the same with
 //! two nodes, so these cases count the lines that the producer prints.
 
@@ -94,6 +94,41 @@ fn told_saved(x: i64) -> i64 {
 test told_case { assert eval told([5, -1]) == [10, -2] }
 test told_saved_case { assert eval told_saved([5, -1]) == [10, -2] }
 
+# FN-3: a saved result read as its nullable is the connection that a call
+# taking the nullable is given, also through a graph.
+fn told_beside(x: i64) -> i64 {
+    let r = quote(x)
+    return tell(quote(x)) + tell(r)
+}
+fn told_before(x: i64) -> i64 {
+    let r = quote(x)
+    return tell(r) + tell(quote(x))
+}
+fn relayed(r: result<i64, error>) -> i64 => tell(r)
+fn told_relayed(x: i64) -> i64 => tell(quote(x)) + relayed(quote(x))
+fn told_lifted(x: i64) -> i64 {
+    let r = priced(x)
+    return tell(priced(x)) + tell(r)
+}
+fn told_apart(x: i64, y: i64) -> i64 {
+    let r = quote(y)
+    return tell(quote(x)) + tell(r)
+}
+test told_beside_case { assert eval told_beside([1, -1]) == [2, -2] }
+test told_before_case { assert eval told_before([1, -1]) == [2, -2] }
+test told_relayed_case { assert eval told_relayed([1, -1]) == [2, -2] }
+test told_lifted_case { assert eval told_lifted([1, -1]) == [2, -2] }
+test told_apart_case { assert eval told_apart([1, -1], [1, -2]) == [2, -2] }
+
+# END-4: the saved nullable is withdrawn with the result.
+fn watched_saved(x: i64) -> str {
+    let r = quote(x)
+    return watch(x, r, r)
+}
+test withdrawn_saved_case {
+    assert eval watched_saved([5, 0, -1, 0, 7]) == ["both", "none", "both", "none", "both"]
+}
+
 # FN-3: the options of the call are compared as they were.
 fn limited(x: i64, const limit: i64 = 0) -> result<i64, error> {
     when {
@@ -116,7 +151,7 @@ fn one_result_in_two_forms_is_one_node_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let run = printed_cases("shared_results", "probe.results", SOURCE, 13);
+    let run = printed_cases("shared_results", "probe.results", SOURCE, 19);
     let once = "open\ncheck 5\ncheck -1\ncheck -1\ncheck 0\ncheck 7\ncheck 8\nclose\n";
     for case in ["direct_case", "reversed_case", "saved_case", "mixed_case"] {
         assert_eq!(run(case), once, "{case}");
@@ -149,6 +184,25 @@ fn one_result_in_two_forms_is_one_node_on_the_sdk() {
         assert_eq!(printed.matches("tell\n").count(), 2, "{case}:\n{printed}");
         assert_eq!(printed.matches("check").count(), 2, "{case}:\n{printed}");
     }
+
+    // The consumer and the producer are counted apart.
+    for (case, producer) in [
+        ("told_beside_case", "check"),
+        ("told_before_case", "check"),
+        ("told_relayed_case", "check"),
+        ("told_lifted_case", "price"),
+    ] {
+        let printed = run(case);
+        assert_eq!(printed.matches("tell\n").count(), 2, "{case}:\n{printed}");
+        assert_eq!(printed.matches(producer).count(), 2, "{case}:\n{printed}");
+    }
+    let printed = run("told_apart_case");
+    assert_eq!(printed.matches("tell\n").count(), 4, "{printed}");
+    assert_eq!(printed.matches("check").count(), 4, "{printed}");
+    assert_eq!(
+        run("withdrawn_saved_case"),
+        "open\ncheck 5\ncheck 0\ncheck -1\ncheck 0\ncheck 7\nclose\n"
+    );
 
     assert_eq!(run("same_limit_case"), "limit 0\n");
     let printed = run("other_limit_case");
