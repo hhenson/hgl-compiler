@@ -347,14 +347,20 @@ fn found(program: &Program, index: usize, root: ProviderRoot, format: u32) -> Op
         root: None,
         deltas: BTreeSet::new(),
     };
-    // A header declares a struct once, so first what each adaptor needs of the
-    // structs it may share with another declaration.
+    // NATIVE-7: collect shared struct deltas before declaring any struct.
+    // A function naming a native type needs its provider root in both passes.
     let mut deltas = BTreeSet::new();
     for (position, (declaration, detail)) in
         module.declarations.iter().zip(&module.details).enumerate()
     {
-        if native(declaration.kind).is_some()
-            && let Ok(written) = written(program, (index, position), declaration, detail, &shared)
+        if native(declaration.kind).is_none() {
+            continue;
+        }
+        let Ok(directory) = root(declaration.at) else {
+            continue;
+        };
+        shared.root = Some(directory);
+        if let Ok(written) = written(program, (index, position), declaration, detail, &shared)
             && written.format <= format
         {
             deltas.extend(written.deltas);

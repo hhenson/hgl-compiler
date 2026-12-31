@@ -2113,6 +2113,43 @@ fn a_conversion_has_the_librarys_header() {
     assert!(!plain.contains(library), "{plain}");
 }
 
+/// NATIVE-6, TYPE-16i: even a scalar-only struct needs the removal
+/// check when its delta comes from a property with no channel in the unit.
+#[test]
+fn a_delta_property_includes_the_removal_check() {
+    let read = unit(
+        "module demo.wires\nstruct Point { x: i64 }\n\
+         native type Wire { update: delta<Point> }\n\
+         native const fn wire() -> Wire\n\
+         const fn latest() -> delta<Point> => wire().update\n",
+    );
+    assert!(read.contains("::hglrt::channels::lost_fields<"), "{read}");
+    assert!(
+        read.contains("#include <hglrt/channel_calls.h>\n"),
+        "{read}"
+    );
+}
+
+/// NATIVE-7, TYPE-16: a function returning a native type can be the only
+/// declaration that needs the delta of a struct in its argument.
+#[test]
+fn a_native_result_keeps_the_argument_structs_delta() {
+    let (found, reported) = provided(&[(
+        "m.hgl",
+        "module demo.wires\nstruct Point { x: i64 }\n\
+         struct Packet { update: delta<Point> }\n\
+         native type Wire { id: i64 }\n\
+         native const fn make(packet: Packet) -> Wire\n",
+    )]);
+    assert_eq!(reported, [""; 0]);
+    let header = &found[0].text;
+    let (before, _) = header
+        .split_once("Point_hgl::delta update_hgl;")
+        .expect(header);
+    assert!(before.contains("struct delta\n"), "{header}");
+    assert!(header.contains("make_hgl("), "{header}");
+}
+
 /// NATIVE-6, NATIVE-7 (#2868): a header with no adaptor includes what defines
 /// a `result`, for a property and for a struct that a function gives or takes.
 /// An adaptor's header has it of the connector, and keeps its bytes.

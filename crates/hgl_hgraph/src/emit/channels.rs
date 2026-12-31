@@ -479,6 +479,7 @@ impl Emitter<'_> {
         };
         let delta = self.change_target(made, ty, way)?;
         let value = names::temporary("value", depth);
+        self.piece.channels = true;
         let body = format!("{LIBRARY}::change<{delta}>({value}, {members})");
         Some(Some(convert(depth, &body)))
     }
@@ -508,14 +509,21 @@ impl Emitter<'_> {
         for member in &read.members {
             let field = field(&member.name);
             fields.push(match self.changed(made, &member.ty, 1, way)? {
-                Some(made) => format!("{LIBRARY}::within({field}, {made})"),
+                Some(made) => {
+                    self.piece.channels = true;
+                    format!("{LIBRARY}::within({field}, {made})")
+                }
                 None => field,
             });
         }
         // TYPE-16i: the delta's last member names what lost its value.
         let value = names::temporary("value", 0);
         fields.push(match way {
-            Way::In => format!("{LIBRARY}::lost_fields<{delta}>({value}.removed)"),
+            Way::In => {
+                // NATIVE-6: a property can need this helper without a channel.
+                self.piece.channels = true;
+                format!("{LIBRARY}::lost_fields<{delta}>({value}.removed)")
+            }
             Way::Out => format!("{value}.removed_"),
         });
         Some(format!("{delta}{{{}}}", fields.join(", ")))
