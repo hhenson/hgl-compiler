@@ -283,8 +283,7 @@ impl Emitter<'_> {
                 continue;
             }
             // GEN-39e.7, FN-3: compose each reachable child once during wiring.
-            let compiled =
-                format!("::hglrt::compile_branch<{branch}>(wiring_, shaped_.shapes{configs})");
+            let compiled = format!("::hglrt::compile_branch<{branch}>(wiring_, shaped_{configs})");
             body.push_str(&format!("        branches_.push_back(::hgraph::SwitchBranchGraph{{::hgraph::Value{{::hgraph::Int{{{number}}}}}, {compiled}}});\n"));
         }
         if !plain {

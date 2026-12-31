@@ -1,6 +1,8 @@
 // Core's growing-list folds (RED-2, RED-3, RED-5).
 #pragma once
 
+#include <hglrt/calls.h>
+
 #include <hglrt/endpoints.h>
 #include <hglrt/list_endpoints.h>
 
@@ -39,7 +41,9 @@ T entered(hgraph::Wiring&, const T& value) {
 /// (TIME-10, FN-16; core's END-10).
 template <class S>
 hgraph::Port<S> entered(hgraph::Wiring& wiring, const hgraph::Port<S>& port) {
-    return {wiring, wiring.capture_outer_source(port.erased())};
+    auto inner = wiring.capture_outer_source(port.erased());
+    Calls::inherit(port.erased(), inner);
+    return {wiring, std::move(inner)};
 }
 
 /// EXPR-9, EXPR-15: a fixed list or struct made of separate connections has
@@ -53,7 +57,9 @@ hgraph::Port<hgraph::REF<S>> entered(hgraph::Wiring& wiring, const hgraph::Port<
     if (source.is_structural_source()) {
         source.schema = hgraph::schema_descriptor<S>::ts_meta();
     }
-    return {wiring, wiring.capture_outer_source(std::move(source))};
+    auto inner = wiring.capture_outer_source(std::move(source));
+    Calls::inherit(port.erased(), inner);
+    return {wiring, std::move(inner)};
 }
 
 template <class... T>
@@ -111,14 +117,17 @@ struct GuardedCombiner {
         // or be withdrawn. Select the combiner only while both satisfy HGL
         // `valid`; otherwise forward the accumulator (including its invalid
         // state) so the step stops and resets its state.
+        Calls step;
         const auto present = hgraph::wire<MemberPresent<Accumulator, Member>>(wiring, accumulator, member);
         const std::array inputs{accumulator.erased(), member.erased()};
+        // Reserve the two explicit slots before any additional captures.
+        auto origins = Calls::inputs(inputs);
         std::vector<hgraph::SwitchBranchGraph> branches;
         // FN-14: the step registers any connections the callback captures,
         // and the present branch the step's. The switch carries them.
         using Present = EnteredCombiner<Combiner, Accumulator, Member, Captures...>;
-        branches.push_back({hgraph::Value{hgraph::Bool{true}},
-                            hgraph::compile_subgraph<Present>(wiring, entered(wiring, captures.value())...)});
+        auto branch = compile_child<Present>(wiring, std::move(origins), entered(wiring, captures.value())...);
+        branches.push_back({hgraph::Value{hgraph::Bool{true}}, std::move(branch)});
         hgraph::SwitchBranchGraph absent{
             {}, hgraph::compile_subgraph<PassAccumulator<Accumulator, Member>>(wiring)};
         return {wiring, hgraph::compiled::switch_(wiring, present.erased(), inputs, std::move(branches),

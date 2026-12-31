@@ -413,7 +413,7 @@ impl<'p, 'd> Scan<'p, 'd> {
                     Selector::At { index, .. } => {
                         found |= self.mark_ordinary(index);
                     }
-                    Selector::Followed { key, .. } => {
+                    Selector::Followed { key, .. } | Selector::Entry { key, .. } => {
                         found |= self.mark_result(key);
                     }
                     Selector::Member { .. } => {}

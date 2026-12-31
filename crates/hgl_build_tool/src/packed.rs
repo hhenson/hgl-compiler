@@ -18,7 +18,7 @@ use crate::Result;
 #[cfg(unix)]
 pub(super) mod objects;
 pub(crate) mod programs;
-mod timing;
+pub(crate) mod timing;
 
 #[cfg(unix)]
 pub(crate) mod children;
@@ -113,10 +113,8 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
     let plan = sdk_plan(suite, standalone.is_some(), report.enabled);
     children::watch()?;
     let timings = tempfile::tempdir()?;
-    // Full (nightly) and custom flags (including sanitizers) bypass sharing.
-    let share = matches!(suite, Suite::Gate | Suite::GateCore | Suite::GateSdk)
-        && env::var_os("HGL_CPP_FLAGS").is_none_or(|flags| flags.is_empty())
-        && env::var_os("HGL_SDK_OBJECTS").is_none_or(|value| value != "0");
+    // Full (nightly) bypasses sharing.
+    let share = matches!(suite, Suite::Gate | Suite::GateCore | Suite::GateSdk) && shares_objects();
     let store = share.then(tempfile::tempdir).transpose()?;
     let clock = Instant::now();
     let start = timing::now();
@@ -147,6 +145,13 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
     let wall = clock.elapsed();
     timing::report(timings.path(), start, wall, io::stdout().lock())?;
     result
+}
+
+/// Whether the step's programs may share compiled units. Custom flags,
+/// including sanitizers, bypass sharing.
+pub(crate) fn shares_objects() -> bool {
+    env::var_os("HGL_CPP_FLAGS").is_none_or(|flags| flags.is_empty())
+        && env::var_os("HGL_SDK_OBJECTS").is_none_or(|value| value != "0")
 }
 
 fn first_failure(first: u8, next: u8) -> u8 {
