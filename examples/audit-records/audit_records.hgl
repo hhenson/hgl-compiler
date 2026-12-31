@@ -70,3 +70,15 @@ test records_a_count_and_a_change_of_symbols {
     assert symbols.change.added == {"VOD.L",}
     assert symbols.change.removed == {"BP.L",}
 }
+
+# GEN-7c, GEN-13b. An audit count has an integer value and a string label.
+const fn count_row<T, Name>(value: T) -> tuple<str, T>
+    requires T == i64 && type(Name) == str => (Name, value)
+
+const fn audit_count<U, Label>(value: U) -> tuple<str, U>
+    requires U in {i64} && type(Label) == str => count_row<U, Label>(value)
+
+test labels_an_audit_count {
+    let row = audit_count<i64, "fills">(3)
+    assert row[0] == "fills" && row[1] == 3
+}

@@ -30,6 +30,8 @@ missing or of any length, and are totalled too.
 - A size that a `const fn` computes from a constant,
   `flat_batch<readings_for(VENUES)>(2.5)` ([GEN-8][generics],
   [FN-1][functions]).
+- A comparison of a constant as a generic argument,
+  `report_label<VENUES<3>()` ([GEN-14][generics]).
 - The helper `start_batch` wraps a first reading in a list whose element type
   is the reading's type ([GEN-7d][generics]).
 - Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
@@ -40,6 +42,8 @@ missing or of any length, and are totalled too.
 - An `observations` candidate counts a Boolean flag. Its requirement
   `T == delta<strip_null(bool?)>` accepts `bool`, the delta type of the
   non-null flag ([GEN-3d][generics], [TYPE-16a][types]).
+- A generic node, `first_venue<T>`, that names a child of its input and gives
+  the name to an operator ([ERR-14][errors], [GEN-7][generics]).
 - `primary_update` publishes the primary reading's change from a pack of
   live readings. It uses `modified(readings[0])` to admit that entry's
   delta ([FN-19][functions], [TIME-4][temporal]).
@@ -85,12 +89,12 @@ condition that failed:
 
 ```text
 error[constraint/requires.unmet]: the `requires` of `mean` does not hold for this call
-    ┌─ ./sized_batches.hgl:254:12
+    ┌─ ./sized_batches.hgl:295:12
     │
   5 │ export const fn mean<const N: i64>(values: list<f64, N>) -> f64 requires N != 0 {
     │                                                                          ------ the condition that does not hold
     ·
-254 │     return mean(empty)
+295 │     return mean(empty)
     │            ^^^^^^^^^^^
     │
     = rule GEN-3
@@ -137,6 +141,30 @@ const fn bin_edges<const Edges: i64, const Bins: i64>(
 ) -> list<f64, Bins + 1> requires Edges == Bins + 1 => edges
 ```
 
+`first_venue` names one child of its input, `let first = venues[0]`. The
+name holds the endpoint and reads nothing ([ERR-14][errors]). The operator
+call reads it, and each instance selects the candidate for its own `T`
+([GEN-7][generics]).
+
+```hgl
+/** The reading that leads a batch. */
+operator lead_reading<T>(readings: list<T>) -> T
+impl const fn lead_reading<T>(readings: list<T>) -> T requires T in {i64, f64} => readings[0]
+
+/** Publish the first venue's reading of each pair, whatever its type. */
+fn first_venue<T>(venues: list<T, 2>) -> T requires T in {i64, f64} {
+    when all_valid(venues) {
+        let first = venues[0]
+        return lead_reading([first])
+    }
+}
+
+test the_first_venue_leads {
+    assert eval first_venue(venues: [[3, 5], _, [4, 6]]) == [3, _, 4]
+    assert eval first_venue(venues: [[2.5, 1.0]]) == [2.5]
+}
+```
+
 The equality in `opening_totals` gives the type of one reading, which no
 argument states by itself. The operator alone states it, and its
 candidate takes `Reading` from there ([GEN-3c][generics]):
@@ -179,8 +207,26 @@ impl const fn batch_kind(values: list<f64, 2>) -> str => "open and close"
 impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
 ```
 
+For one or two readings, `reading_kind` uses the second key to distinguish
+an interval from a point. A single reading skips the arm that needs two
+types for `ReadingBounds`.
+
 ```hgl
+# CTRL-16, GEN-10c. Only an interval needs opening and closing types.
+const CLOSING: i64 = 1
+struct Interval<...Ts> { bounds: ReadingBounds<...Ts> }
+
+const fn reading_kind<...Ts>(values: ...Ts) -> str {
+    if CLOSING in arg_keys(Ts) {
+        let pending: Interval<...Ts>? = null
+        return "interval"
+    }
+    return "point"
+}
+
 test a_pair_of_readings_has_its_own_candidate {
+    assert reading_kind(2.0) == "point"
+    assert reading_kind(2.0, 5.0) == "interval"
     assert batch_kind([2.0, 5.0]) == "open and close"
     assert batch_kind([1.0, 2.0, 6.0]) == "series"
     # GEN-5h. The second candidate widens the differing literal in closing.
@@ -336,6 +382,22 @@ test a_batch_size_is_computed_from_the_venues {
 }
 ```
 
+`report_label` picks its heading from a comparison of the same constant.
+The first `>` closes the argument list, so the `<` after `VENUES` compares,
+with or without spaces ([GEN-14][generics]). A greater-than comparison there
+needs parentheses.
+
+```hgl
+/** Label a desk's report. `single` is settled as the program is compiled. */
+const fn report_label<const single: bool>() -> str =>
+    if single { "one page" } else { "page per venue" }
+
+test a_report_is_labelled_by_its_venue_count {
+    assert report_label<VENUES<3>() == "one page"
+    assert [report_label<VENUES<2>(), "summary"] == ["page per venue", "summary"]
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -359,5 +421,6 @@ no lock file.
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
+[errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
 [core-numeric]: https://github.com/hhenson/hgl_core/blob/main/spec/numeric-operators.md
