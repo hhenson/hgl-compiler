@@ -60,7 +60,7 @@
 
 use crate::substitution::Specialization;
 use easy_ext::ext;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -78,7 +78,7 @@ use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::constant_terms::{operators_checked, temporal};
-use crate::hir::{BinaryOperator, Temporal, TypePackArgument, UnaryOperator, Value};
+use crate::hir::{Answer, BinaryOperator, Temporal, TypePackArgument, UnaryOperator, Value};
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
 use crate::type_facts::{contains_query, from_civil_parts};
 pub(crate) use crate::type_facts::{instant, temporal_type, type_has_instance_query};
@@ -144,7 +144,28 @@ pub(crate) type CompareConstants = fn(
     Option<crate::TestCandidateScope>,
     BinaryOperator,
     [&ConstantValue; 2],
+    &ComparisonSelections,
 ) -> Comparison;
+
+/// A scoped selection reused by all positions of one structural comparison.
+pub(crate) enum ComparisonSelection {
+    /// Core structural equality compares each part.
+    Structural,
+    /// A selected compare_ candidate and the site of the comparison probe.
+    Selected(Answer, Location),
+}
+
+/// A cached answer, including an unsuccessful selection.
+pub(crate) type ComparisonEntry = (Type, BinaryOperator, Option<Rc<ComparisonSelection>>);
+
+/// Only selection is shared. Each pair evaluates with its own operands.
+#[derive(Default)]
+pub(crate) struct ComparisonSelections {
+    /// An isolated program for synthetic answers, created only on demand.
+    pub(crate) program: Rc<OnceCell<Program>>,
+    /// The answer for each operand type and operator in the caller's view.
+    pub(crate) answers: RefCell<Vec<ComparisonEntry>>,
+}
 
 /// The result of checking a constant comparison in its candidate scope.
 pub(crate) enum Comparison {

@@ -614,16 +614,17 @@ fn compare(
     let view = constants.left_out.borrow();
     let candidates = view.candidates();
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+    let selections = super::ComparisonSelections::default();
     let selected = if equality
         && !candidates.has_user_comparison(program, BinaryOperator::Equal)
         && !candidates.has_user_comparison(program, operator)
     {
         Comparison::Structural
     } else {
-        select?(program, &ty, view.view(), operator, operands)
+        select?(program, &ty, view.view(), operator, operands, &selections)
     };
     let field_selection = if candidates.has_user_comparison(program, BinaryOperator::Equal) {
-        select.map(|select| (select, view.view()))
+        select.map(|select| (select, view.view(), &selections))
     } else {
         None
     };
@@ -745,11 +746,15 @@ fn read_struct(
 }
 
 /// Candidate selection inherited from the comparison's caller.
-type FieldSelection = (super::CompareConstants, Option<crate::TestCandidateScope>);
+type FieldSelection<'a> = (
+    super::CompareConstants,
+    Option<crate::TestCandidateScope>,
+    &'a super::ComparisonSelections,
+);
 
 /// GEN-7l, NUM-5: project through nested structs before reading the leaves.
 fn equal_fields(
-    known: (&Program, &Constants, Option<FieldSelection>),
+    known: (&Program, &Constants, Option<FieldSelection<'_>>),
     ty: &Type,
     pair: [&ConstantValue; 2],
     depth: usize,
@@ -759,8 +764,15 @@ fn equal_fields(
     let depth = depth.checked_sub(1)?;
     let mut compare_part = |ty: &Type, operands: [&ConstantValue; 2]| {
         *steps = steps.checked_sub(1)?;
-        match selection.map_or(Comparison::Structural, |(select, view)| {
-            select(program, ty, view, BinaryOperator::Equal, operands)
+        match selection.map_or(Comparison::Structural, |(select, view, selections)| {
+            select(
+                program,
+                ty,
+                view,
+                BinaryOperator::Equal,
+                operands,
+                selections,
+            )
         }) {
             Comparison::Value(value) => Some(value),
             Comparison::Failed => Some(super::computed::failing()),
