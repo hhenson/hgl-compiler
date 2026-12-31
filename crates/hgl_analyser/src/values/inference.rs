@@ -3416,6 +3416,26 @@ impl Typer<'_> {
         value
     }
 
+    /// EXPR-9, GEN-2, GEN-7: keeps the dictionary's value `node`, whose column
+    /// has no type yet, for a generic graph's instance to read again in the
+    /// type the column settles as. One whose type does not turn on its place
+    /// is not kept.
+    pub(super) fn retain_entry(&mut self, node: &SourceUse) {
+        if !self.modes.graph()
+            || self.env.signature.generics.is_empty()
+            || !reads_by_place(self.env.program, node)
+        {
+            return;
+        }
+        let facts = self.argument_facts();
+        self.retain_read(super::Read::Contextual, node.at(), node.view());
+        let entries = self.sources.entries.get_or_insert_default();
+        std::sync::Arc::make_mut(entries)
+            .entry((node.view().site().owner, node.at()))
+            .and_modify(|known| known.retain(|fact| facts.contains(fact)))
+            .or_insert(facts);
+    }
+
     /// EXPR-9, GEN-2b: keeps the argument `node`, read as `value`, for its
     /// graph instance to read again, where `facts` says that it waits for its
     /// place and it still lacks a type or can never decide a pack. One that

@@ -2061,8 +2061,11 @@ impl<'a> Typer<'a> {
     /// GEN-2 and GEN-12: settled argument types can complete a named
     /// call that the source pass could not infer. Keep arguments already
     /// decided by the source and apply the usual checks when all are known.
-    /// A construction settles the fields it kept.
+    /// A construction settles the fields it kept, and a dictionary its values.
     pub(super) fn settle_function_call(&mut self, call: &mut Expr) -> bool {
+        if let (ExprKind::Pairs(entries), Type::Dict { value, .. }) = (&mut call.kind, &call.ty) {
+            return self.replay_entries(entries, value);
+        }
         if matches!(call.kind, ExprKind::Construct { .. }) {
             return self.settle_fields(call);
         }
@@ -2721,8 +2724,13 @@ impl<'a> Typer<'a> {
     /// where the retained argument was written, and gives what is known
     /// here, for the caller to restore once the argument is read.
     fn replay_facts(&mut self, source: &hir::ContextualArgument) -> Vec<Fact> {
+        self.known_facts(&source.facts)
+    }
+
+    /// [`Typer::replay_facts`] of the `known` facts alone.
+    fn known_facts(&mut self, known: &[hir::ArgumentFact]) -> Vec<Fact> {
         let local = |at: &Location| self.flow.declared().get(at).copied();
-        let facts = source.facts.iter().filter_map(|fact| match fact {
+        let facts = known.iter().filter_map(|fact| match fact {
             hir::ArgumentFact::Struct(at, ty) => local(at).map(|id| Fact::Struct(id, ty.clone())),
             hir::ArgumentFact::Present(at) => local(at).map(Fact::Present),
             hir::ArgumentFact::Valid(at) => local(at).map(Fact::Valid),
@@ -2731,6 +2739,58 @@ impl<'a> Typer<'a> {
         });
         let facts = facts.collect();
         self.flow.replace_facts(facts)
+    }
+
+    /// EXPR-5, EXPR-9: reads each kept value among the `entries` of a
+    /// dictionary again in `place`, the type that its column has settled as,
+    /// where the type it has alone does not fit there. One that reports is
+    /// not judged again with the graph's destinations (ERR-9). True where one
+    /// now has another type.
+    fn replay_entries(&mut self, entries: &mut [(Expr, Expr)], place: &Type) -> bool {
+        let Some(kept) = self.sources.entries.clone() else {
+            return false;
+        };
+        let owner = self.env.read_root().owner;
+        let mut changed = false;
+        for (_, value) in entries {
+            if !whole(&value.ty) || value.ty == *place {
+                continue;
+            }
+            let Some(facts) = kept.get(&(owner, value.at)) else {
+                continue;
+            };
+            let Some(node) = self.contextual_source(value.at) else {
+                continue;
+            };
+            let what = "a dictionary's value";
+            let mark = self.mark();
+            let before = self.results.diagnostics.len();
+            let mut read = self.fit_parts(value.clone(), place, what);
+            if self.results.diagnostics.len() != before {
+                self.take_back(mark, false);
+                if !self.may_reread() {
+                    return changed;
+                }
+                self.index_instance_locals();
+                let previous = self.known_facts(facts);
+                read = self.read_source(&node, Some(place));
+                read = self.fit_parts(read, place, what);
+                self.flow.replace_facts(previous);
+                let reports = &self.results.diagnostics.as_slice()[before..];
+                if (reports.iter())
+                    .any(|report| report.severity == hgl_diagnostics::Severity::Error)
+                {
+                    read.kind = ExprKind::Unread;
+                    read.ty.clone_from(place);
+                }
+            }
+            // One that fits with the type it has is left as it was read.
+            if read.ty != value.ty {
+                *value = read;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// GEN-2, GEN-7, EXPR-9: reads each retained argument whose graph values

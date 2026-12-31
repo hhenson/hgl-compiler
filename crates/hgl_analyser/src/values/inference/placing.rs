@@ -4,8 +4,8 @@
 
 use super::{
     ArgumentPlace, CallPacks, GivenArguments, Learned, PlacedArguments, Places, Placing, awaited,
-    brackets_select, contains_contextual_leaf, field_needs_argument_place, known_arguments,
-    late_callback_types, needs_argument_place, pack_bounds, reads_by_place, resized_list, unfound,
+    contains_contextual_leaf, field_needs_argument_place, known_arguments, late_callback_types,
+    needs_argument_place, pack_bounds, reads_by_place, resized_list, unfound,
 };
 use crate::body::TokenSite;
 use crate::declared::{mentions, names_parameter};
@@ -267,7 +267,6 @@ impl<'a> Typer<'a> {
             placeless,
             provisional: facts.is_some()
                 && placing.generic_body
-                && placing.takes == Takes::Parameters
                 && node.ungrouped().callee().is_some()
                 && reads_by_place(self.env.program, node),
         };
@@ -317,14 +316,12 @@ impl<'a> Typer<'a> {
             let read = (position, &argument.value);
             // GEN-2, EXPR-5: one that has a type already says what it is,
             // and the place that an earlier argument settles can change it.
-            let offers = (facts.is_some()
-                && placing.takes == Takes::Parameters
-                && reads_by_place(self.env.program, node))
-            .then(|| {
-                self.inferred_from(slot.listed, &argument.value, placing.takes)
-                    .clone()
-            })
-            .filter(whole);
+            let offers = (facts.is_some() && reads_by_place(self.env.program, node))
+                .then(|| {
+                    self.inferred_from(slot.listed, &argument.value, placing.takes)
+                        .clone()
+                })
+                .filter(whole);
             placed.contextual.extend(self.keep_contextual(
                 node,
                 (pattern, places.generics),
@@ -531,21 +528,16 @@ impl<'a> Typer<'a> {
                     .filter(|at| mentions(pattern, &[**at]))
                     .peekable();
                 let needs_place = in_packs && contains_contextual_leaf(program, node)
+                    || placing.generic_body
+                        && reads_by_place(program, node)
+                        && placing.instance_supplies(position, pattern)
                     || match placing.takes {
                         Takes::Parameters => {
                             needs_argument_place(node)
-                                || placing.generic_body
-                                    && reads_by_place(program, node)
-                                    && placing.instance_supplies(position, pattern)
                                 || matches!(slot.ty, Type::Function(_))
                                     && node.ungrouped().lambda()
                         }
-                        Takes::Fields => {
-                            field_needs_argument_place(node)
-                                || placing.generic_body
-                                    && brackets_select(pattern, node)
-                                    && placing.instance_supplies(position, pattern)
-                        }
+                        Takes::Fields => field_needs_argument_place(node),
                     };
                 // FN-17d, EXPR-9: the place of an ordinary argument can
                 // come from a callback result as well as a direct input.
