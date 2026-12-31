@@ -94,7 +94,7 @@ dispatch adjusted_depth(what: atomic<Contract>, offsets: list<i64, 2>) -> i64 =>
 impl fn adjusted_depth(what: atomic<Warrant>, offsets: list<i64, 2>) -> i64 {
     let future = not_null(what.on) as Future
     let depths = map(
-        fn(offset: i64, part: atomic<Future>) => adjusted_depth(part, offsets) + offset,
+        fn(offset: i64, underlying: atomic<Future>) => adjusted_depth(underlying, offsets) + offset,
         offsets,
         not_null(future),
     )

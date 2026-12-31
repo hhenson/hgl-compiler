@@ -196,7 +196,7 @@ impl Program {
         test_candidates: Option<crate::TestCandidateScope>,
         at: Location,
     ) -> Vec<crate::hir::Expr> {
-        part_calls(self, ty, test_candidates, at).calls
+        part_calls(self, ty, test_candidates, at).equality_calls
     }
 
     /// OPS-2: the types of the parts of a value of `ty` that core's
@@ -963,7 +963,7 @@ fn candidate_call(
 #[derive(Default)]
 pub(super) struct PartCalls {
     /// All calls needed by the instance pass.
-    pub(super) calls: Vec<Expr>,
+    equality_calls: Vec<Expr>,
     /// Whether any call uses a candidate the program declares.
     pub(super) declared: bool,
     /// Abstract parts whose held fields may need such a candidate.
@@ -996,14 +996,14 @@ pub(super) fn part_calls(
                     seen.push(part.clone());
                     if let Some(call) = part_call(program, &answer, &part, scope, at) {
                         found.declared = true;
-                        found.calls.push(call);
+                        found.equality_calls.push(call);
                     }
                 }
                 PartEquality::Plain if !seen.contains(&part) => {
                     seen.push(part.clone());
                     if let Some(call) = program.parent_equality_call(&part, scope, at) {
                         found.parents.push(part);
-                        found.calls.push(call);
+                        found.equality_calls.push(call);
                     }
                 }
                 PartEquality::Structural => walk(program, &part, (scope, at), seen, found),

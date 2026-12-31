@@ -323,10 +323,9 @@ fn pick(a: bool, b: bool, x: i64) -> i64 {{
         switch b {{
             case true: {arm}
             case false: {{}}
-            default: {{
+            default:
                 y = -x
                 z = -x
-            }}
         }}
     }}
     return y + z
