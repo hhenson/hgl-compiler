@@ -129,6 +129,7 @@ define_syntax_kinds! {
         TimeoutAnnotation,
         /// A declaration's braced configuration parameters (FN-18).
         ConfigParamList,
+        /// A comparison declaration's `ordered: false` or `ordered: requires …` entry (GEN-45).
         OrderStatement,
         /// `(value: f64, const factor: f64 = 2.0)`, of a declaration or of
         /// a function expression
