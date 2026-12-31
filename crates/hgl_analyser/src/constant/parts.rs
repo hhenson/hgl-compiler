@@ -503,8 +503,8 @@ pub(super) fn read_out(
     let boxed = |value: &ConstantValue| Box::new(part(value));
     // EXPR-9: two that are the same once they are read fail too, and are told
     // before a set of strings would hold them as one.
-    let braces = |kind: Keyed, parts: Vec<ConstantValue>, written: &[Location]| {
-        if kind.repeated(&parts).is_some() {
+    let braces = |kind: Keyed, parts: Vec<ConstantValue>, written: &[super::EntryOrigin]| {
+        if kind.repeated(&parts, written).is_some() {
             return super::computed::failing();
         }
         kind.collection(parts, written.to_vec(), None)
@@ -2051,7 +2051,12 @@ impl ConstantValue {
                     None => Selected::Outside,
                 }
             }
-            (ConstantValue::Dict(_, _), key) => {
+            (ConstantValue::Dict(..), key) => {
+                // EXPR-9, GEN-7l: a later local key can still replace a
+                // known entry. Keep the whole read until its inputs settle.
+                if self.pending_local_entries() {
+                    return Selected::Untold;
+                }
                 let mut told = true;
                 for (name, value) in self.entries() {
                     match name.equals(key) {

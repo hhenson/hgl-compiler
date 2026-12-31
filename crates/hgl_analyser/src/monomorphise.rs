@@ -2201,6 +2201,21 @@ fn key(
 mod tests {
     use super::*;
 
+    fn call_positions(program: &Program, pass: &Monomorphised) -> Vec<usize> {
+        let mut positions = Vec::new();
+        for body in program.modules[0].bodies.iter().flatten() {
+            walk_statements(&body.statements, &mut |value| {
+                if let ExprKind::Call {
+                    callee, arguments, ..
+                } = &value.kind
+                {
+                    positions.push(pass.find_call(program, callee, arguments).unwrap());
+                }
+            });
+        }
+        positions
+    }
+
     /// GEN-3c, GEN-2d, GEN-8d: a sibling default or a later conjunct
     /// supplies a value. Each call must have a complete instance key.
     #[test]
@@ -2218,22 +2233,12 @@ const fn by_chain() -> i64 => chained([1, 2, 3])
         let pass = monomorphise(&program, CallableLimits::default(), &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
         let mut widths = Vec::new();
-        for body in program.modules[0].bodies.iter().flatten() {
-            walk_statements(&body.statements, &mut |value| {
-                if let ExprKind::Call {
-                    callee, arguments, ..
-                } = &value.kind
-                {
-                    let index = pass
-                        .find_call(&program, callee, arguments)
-                        .expect("instance");
-                    let generics = &pass.instances()[index].key.generics;
-                    widths.push(generics.len());
-                    for argument in generics {
-                        assert_eq!(argument.text().as_deref(), Some("3"));
-                    }
-                }
-            });
+        for index in call_positions(&program, &pass) {
+            let generics = &pass.instances()[index].key.generics;
+            widths.push(generics.len());
+            for argument in generics {
+                assert_eq!(argument.text().as_deref(), Some("3"));
+            }
         }
         assert_eq!(widths, [2, 3]);
     }
@@ -2260,17 +2265,7 @@ const fn by_chain() -> i64 => chained([1, 2, 3])
         };
         let pass = monomorphise(&program, limits, &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-        let mut positions = Vec::new();
-        for body in program.modules[0].bodies.iter().flatten() {
-            walk_statements(&body.statements, &mut |value| {
-                if let ExprKind::Call {
-                    callee, arguments, ..
-                } = &value.kind
-                {
-                    positions.push(pass.find_call(&program, callee, arguments).unwrap());
-                }
-            });
-        }
+        let positions = call_positions(&program, &pass);
         assert_eq!(positions.len(), 3);
         assert_eq!(positions[0], positions[1]);
         // GEN-2d: the nested call supplies the value of outer's own y.

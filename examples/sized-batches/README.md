@@ -203,9 +203,16 @@ handles the missing value ([TYPE-14][types]). Each Boolean flag passed to
 
 For an optional pair, the nullable candidate receives both readings
 as a growing list when present and null otherwise ([TYPE-10][types]).
+The same conversion applies to default pairs.
 
 ```hgl
 const fn pair_total(pair: list<f64, 2>?) -> f64 => batch_total(pair)
+
+# UNIT-8, TYPE-10: an omitted batch can supply a pair or null.
+const OPENING_PAIR: list<f64, 2>? = [2.0, 5.0]
+const NO_PAIR: list<f64, 2>? = null
+const fn opening_total(values: list<f64>? = OPENING_PAIR) -> f64 => batch_total(values)
+const fn no_readings(values: list<f64>? = NO_PAIR) -> bool => values == null
 
 test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
@@ -213,6 +220,8 @@ test batch_totals_accept_missing_readings {
     assert batch_total(missing) == 0.0
     assert pair_total([2.0, 5.0]) == 7.0
     assert pair_total(null) == 0.0
+    assert opening_total() == 7.0
+    assert no_readings()
     assert observations(true) + observations(false) == 2
 }
 ```

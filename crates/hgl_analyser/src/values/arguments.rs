@@ -231,6 +231,17 @@ impl<'a> Typer<'a> {
         let check = if spread.is_some() {
             SpreadCheck::Tuple
         } else if braces_only && self.pending_named_spread(list) {
+            // EXPR-10, FN-18: check_unreached_parameters diagnoses a
+            // braced duplicate. Reading the ill-placed prefix first
+            // would check the callback against an ordinary parameter.
+            if operator.is_none()
+                && !self
+                    .written_entries(unit, signature, list)
+                    .duplicates
+                    .is_empty()
+            {
+                return (signature.result.as_ref(), SpreadCheck::Names);
+            }
             SpreadCheck::Prefix
         } else {
             SpreadCheck::Names

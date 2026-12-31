@@ -10,7 +10,7 @@ use hgl_lower::types::{
 };
 
 use crate::emit::Emitter;
-use crate::emit::calls::{changes, may_fail};
+use crate::emit::calls::may_fail;
 use crate::emit::expressions::null_only;
 use crate::emit::names::{self, identifier};
 use crate::emit::reasons;
@@ -48,7 +48,7 @@ struct Given {
     text: String,
     /// True where it may fail or do anything ([`may_fail`]).
     fails: bool,
-    /// True where it runs statements of its own ([`changes`]).
+    /// True where it runs statements or calls with a var parameter (EXPR-2, FN-15).
     changes: bool,
     /// True where it reads what a local or a constant holds ([`refers`]).
     refers: bool,
@@ -160,7 +160,11 @@ impl Emitter<'_> {
                         slot,
                         text: made,
                         fails: may_fail(&default),
-                        changes: changes(&default),
+                        changes: hgl_lower::calls::changes_in_scope(
+                            program,
+                            &default.body().locals,
+                            &default,
+                        ),
                         refers: false,
                         ty: slot_type,
                         recursive: recursive_payload(program, field_type).is_some(),
@@ -200,8 +204,8 @@ impl Emitter<'_> {
             slot,
             text,
             fails: self.may_fail_here(argument),
-            changes: changes(argument),
-            refers: self.refers(argument),
+            changes: self.changes(scope, argument),
+            refers: self.refers(scope, argument),
             ty,
             recursive: false,
         })
@@ -325,9 +329,8 @@ impl Emitter<'_> {
     /// an aggregate, or a function that gives one) of `slots` values,
     /// `open` and `close` around them, each given by one of `given`, which
     /// are in the order HGL evaluates them. Where more than one of them
-    /// may fail, or one runs statements, which may change what another
-    /// reads, each is first held in that order, as a value of its own where
-    /// one runs statements: C++ evaluates them in the order of the slots.
+    /// may fail or one may assign, hold each in written order (EXPR-2).
+    /// Copy the values if one may assign, since C++ uses slot order.
     #[allow(clippy::too_many_arguments)]
     fn made_in_order(
         &mut self,

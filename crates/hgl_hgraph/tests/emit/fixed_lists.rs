@@ -5,7 +5,7 @@
 
 use super::emit;
 
-/// TYPE-10, GEN-5d: a `list<T>` or `list<T>?` parameter given a fixed-size
+/// UNIT-8, TYPE-10, GEN-5d: a `list<T>` or `list<T>?` parameter given a fixed-size
 /// list, by a call or by its default, is given an unsized list of its
 /// entries: the C++ types of the two lists differ.
 #[test]
@@ -14,6 +14,11 @@ fn a_fixed_list_reaches_an_unsized_parameter_as_its_entries() {
         "m.hgl",
         "module m
 const L: list<i64, 2> = [4, 5]
+const PRESENT: list<i64, 2>? = [4, 5]
+const ABSENT: list<i64, 2>? = null
+const fn defaults(xs: list<i64>? = PRESENT, ys: list<i64>? = ABSENT) -> i64 =>
+    if xs == null || ys != null { 0 } else { xs[1] }
+const fn use_defaults() -> i64 => defaults()
 const fn plain(xs: list<i64> = L) -> i64 => xs[1]
 const fn maybe(xs: list<i64>? = L) -> i64 => if xs == null { 0 } else { xs[1] }
 const fn given(v: list<i64, 2>) -> i64 => maybe(v)
@@ -43,6 +48,21 @@ fn lifted(a: i64, const v: list<i64, 2>) -> i64 => a + maybe(v)
         body("given").contains(&format!("return {list}(entries_.begin(), entries_.end());")),
         "{}",
         body("given")
+    );
+    let defaults = body("use_defaults");
+    assert_eq!(
+        defaults
+            .matches("if (!entries_) return ::std::nullopt;")
+            .count(),
+        2,
+        "{defaults}"
+    );
+    assert_eq!(
+        defaults
+            .matches("entries_->begin(), entries_->end()")
+            .count(),
+        2,
+        "{defaults}"
     );
     let optional = body("optional");
     assert!(

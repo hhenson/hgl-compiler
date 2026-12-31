@@ -610,7 +610,8 @@ hgraph: partial
 - A fixed-size list given to an unsized parameter is copied into a growing
   list (`emit::calls`), in a lifted call with a default too (`emit::lifting`).
   A lifted call waits until every position of its connection is valid (FN-12).
-  For a nullable fixed list in a value call, only a present payload is copied.
+  For a nullable fixed list in a value call, only a present payload is copied,
+  including when the argument comes from a default (UNIT-8).
   Tested in `fixed_lists` and `examples.sized_batches` (GEN-5d, #2467).
 - Left: a fixed-size connection given to an unsized input of a node or a graph
   is reported (`WIRE_FIXED_LIST`, #1045).

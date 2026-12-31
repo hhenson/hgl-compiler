@@ -231,7 +231,7 @@ impl Emitter<'_> {
                     return Some(select(&parent, &held));
                 }
                 // EXPR-2: the parent is written first here.
-                if self.held_read(step.base, index) {
+                if self.held_read(scope, step.base, index) {
                     let held = temporary("parent", self.temporary());
                     let selected = temporary("selector", self.temporary());
                     let view = select(&held, &selected);

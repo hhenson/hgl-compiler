@@ -66,7 +66,7 @@ impl Values<'_> {
             ElementHold::Own
         } else if !list.fails || !position.fails {
             ElementHold::Inline
-        } else if self.reads.refers(base) {
+        } else if self.reads.refers(self.program, self.locals, base) {
             ElementHold::Borrow
         } else {
             ElementHold::Own

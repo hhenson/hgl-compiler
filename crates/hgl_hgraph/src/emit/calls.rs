@@ -50,7 +50,7 @@ use hgl_analyser::{
 };
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
-pub(super) use hgl_lower::calls::{changes, may_fail};
+pub(super) use hgl_lower::calls::may_fail;
 use hgl_lower::code::{
     Argument as Given, Call, Endpoint, Hold, Instance, Open, Pass, Scoped, Source, Stop, Target,
     Value as Code, entries_list,

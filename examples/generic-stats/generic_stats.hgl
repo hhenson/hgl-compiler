@@ -90,6 +90,8 @@ test advancing_counts {
     assert advance(count) == 6
     assert count == 6
     assert advance(count) + count == 14
+    # EXPR-2: the first entry keeps the count before the call.
+    assert (count, advance(count)) == (7, 8)
     assert eval advance_input(count: [5, 7]) == [0, 0]
 }
 

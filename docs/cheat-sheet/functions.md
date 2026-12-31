@@ -17,6 +17,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `count_units<4>(1.0)`, `read_units(count_units<4>)` | The literal supplies a value for plain `N` and satisfies `type(N) in {i64}`. There is no default | none | [GEN-13a][gen], [GEN-6f][gen], [FN-17d][fn] |
 | `fn wired(count: i64) -> i64 => advance_count(count)` | A connection selects the plain candidate. A local mutable integer selects the changing one | none | [GEN-5b][gen], [FN-15][fn] |
 | `var n = 5`, `advance_count(n) + n` | Gives `12`. The call increments `n` before the second operand reads it | none | [FN-15][fn] |
+| `(n, advance_count(n))` | With `n` now at 6, gives `(6, 7)`. The first entry keeps its earlier value | none | [EXPR-2][expr], [FN-15][fn] |
 | `adjust_tick(next_tick, x)` or `adjust_tick(same_tick<i64>, x)` inside a `const fn` | A temporal callback leaves no value candidate and gives `operator.no_candidate` | none | [GEN-6j][gen] |
 | `convert<str>(value)` with `value: str?` | No candidate. A text conversion cannot create a nullable delta from the argument | none | [GEN-5d][gen], [GEN-16][gen] |
 | `range_kind(Bounds(low: 1, high: 2))` or `range_kind(make_bounds(1, 2))` | Selects `Bounds<f64, f64>` by widening the high field or the corresponding argument | The selected candidate | [GEN-5h][gen] |
@@ -85,6 +86,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `each T in types(Ts) { any k in arg_keys(Ts) { k == k } }` | Each type guarantees a key. Both `forward_row()` and `forward_row(price: 12)` return true | `requires=` | [GEN-10a][gen], [GEN-17a][gen] |
 | `forward_named<...Us{1}>`, `requires "a" in arg_keys(Us)`, `read_named_pack(rest, ...named)` | The only key is `a`, so forwarding cannot supply `rest` twice | `requires=` | [GEN-17a][gen], [GEN-17c][gen] |
 | `forward_to_operator((10,), a: 20)`, `has_a(rest, ...named)` | Forward the single named entry to an operator whose candidate requires key `a` | `**kwargs` | [FN-19][fn], [GEN-32][gen] |
+| `requires k == -0.0 && k == 0.0 && !(ZeroTag<k> == ZeroTag<-0.0>)` | `positive_zero()` infers positive zero. Both signs compare equal, but only one passes the type test | none | [GEN-3c][gen], [GEN-13c][gen] |
+| `operator same_pair<R>(x: i64) -> tuple<R, R>` | Both entries must have the same type. A candidate returning `tuple<i64, str>` gets `impl.result` | none | [GEN-1][gen], [GEN-6d][gen] |
 | `requires A in {P, list<P, 2>}`, `pending_for(pair)` | A pair of integers gives `P` as `i64`. A single integer also gives `i64`. A written type or result place can select the whole pair | `requires=` | Proposed [GEN-34][gen] |
 | `requires S == list<U>`, `empty_items(items)` | Inside a generic function, `items: list<V>` gives `U` as `V`. With `items: V` and `V == list<W>`, it gives `W` | `requires=` | [GEN-3c][gen], [GEN-7a][gen] |
 | `requires A == list<P, 2>`, `requires tuple<...Ts> == tuple<i64, str>` | An equality supplies what the call leaves out, also when only the operator states it. Given a pair of integers, `empty_like(pair)` infers `P` as `i64`. `no_rows()` infers the pack `Ts` as `i64, str` | `requires=` | [GEN-3c][gen], [GEN-31][gen] |
