@@ -39,6 +39,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `const k: bool = if m { true } else { false }`, `requires j == k` | The call can infer omitted `j` from `k` after taking the default, even when `m` is a generic Boolean of the caller | none | [GEN-2d][gen], [GEN-3c][gen], [GEN-7c][gen] |
 | `requires posts == gaps + 1`, `list<i64, gaps + 1>`, `posts_for(widths)` | One size computed from another. In the body a `list<i64, posts>` is a `list<i64, gaps + 1>`. A call that gives only `gaps` binds `posts`; it does not work `gaps` out from `posts` | none | [GEN-3c][gen], [GEN-7][gen] |
 | `const SLOTS: i64 = twice(2)`, `list<i64, SLOTS>`, `rolling_window<i64, SLOTS>` | A size names a constant that a call gives. The call written in the size itself is refused: `list<i64, twice(2)>` with `list.size`, and `rolling_window<i64, twice(2)>` with `rolling_window.size_kind`. So is an `if` | none | [UNIT-13][unit], [TYPE-10][types], [TYPE-11][types] |
+| `dispatch`<br>`label(what: atomic<Instrument>) -> str` | At file scope the name can follow `dispatch` on the next line. A blank line before the name is a syntax error. | `dispatch_` | [LEX-5][lex], [GEN-39][gen] |
+| `if FIRST_SLOT in`<br>`arg_keys(Ps) { return 1 }` | Returns 1 if the pack has a first slot. Outside a list, one line break can follow `in`. A blank line ends the statement. | none | [GEN-17][gen], [LEX-5][lex] |
 | `list<i64, PACK_WIDTHS[FIRST_SLOT in arg_keys(Ps)]>` | A pack-key test can select a constant size | none | [GEN-17][gen], [UNIT-13][unit], [TYPE-10][types], [TYPE-11][types] |
 | `instantiate same<i64>`, `instantiate same<_>`, `instantiate offset<3>`, `instantiate text_fields<i64>`, `instantiate without_candidate<any>` | The concrete instance is made without a call. `_` or an omitted defaulted argument keeps a slot open. `any` fills a slot for admission. Named packs take no written slot. A fully specified request rejects with `requires.unmet` if the callable’s condition fails, or `operator.no_candidate` if no operator candidate admits it | none | [GEN-8][gen] |
 | `instantiate scale_by<0, str, i64, _>` | The last type stays open. The fixed divisor is zero, so the matching candidate’s default `1 // D` gives `generic.argument_constant` | none | [GEN-8b][gen], [GEN-2d][gen] |
@@ -82,6 +84,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [err]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
 [expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
+[lex]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-text.md
 [gen]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
 [num]: https://github.com/hhenson/hgl_core/blob/main/spec/numeric-operators.md
 [unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md

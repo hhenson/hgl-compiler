@@ -11,7 +11,9 @@ struct Scaled : Reading {
     source_reading: atomic<Reading?> = null
 }
 
-dispatch magnitude(sample: atomic<Reading>) -> f64
+# LEX-5: the declaration continues on the next line.
+dispatch
+    magnitude(sample: atomic<Reading>) -> f64
 # GEN-39c. A candidate for a parent covers Temperature too.
 impl fn magnitude(sample: atomic<Measurement>) -> f64 => sample.value
 impl fn magnitude(sample: atomic<Count>) -> f64 => convert<f64>(sample.value)

@@ -41,7 +41,15 @@ const fn flag_sign(b: bool?) -> i64 {
     }
 }
 
+# LEX-10, CTRL-6
+const fn selected_case() -> i64 {
+    var case = 0
+    switch true { case true: case = 1 }
+    return case
+}
+
 test in_value_code {
+    assert selected_case() == 1
     assert price(true) == 100
     assert maybe(false) == null
     assert fee(2) == 20

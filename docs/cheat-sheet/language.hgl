@@ -17,7 +17,8 @@ impl const fn combined(a: str, b: str) -> str => a + b
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
 struct Option : Instrument {}
-dispatch label(what: atomic<Instrument>) -> str
+dispatch
+    label(what: atomic<Instrument>) -> str
 impl fn label(what: atomic<Share>) -> str => what.id
 impl fn label(what: atomic<Option>) -> str => what.id
 # GEN-39e. The argument has the abstract type at this call.
@@ -48,7 +49,8 @@ test structs_that_hold_their_own {
 }
 
 # MESH-1, MESH-9. An ask in composition, checked only.
-mesh price(id: str) -> result<f64, error>
+mesh
+    price(id: str) -> result<f64, error>
 fn quote(id: str) -> result<f64, error> => price{path: "b"}(id)
 # GEN-40, TYPE-25. Two values of one struct and one `id` ask for one member.
 abstract struct Contract { id: str }
@@ -248,6 +250,8 @@ const FIRST_SLOT: i64 = 0
 const PACK_WIDTHS: dict<bool, i64> = {true: 2, false: 4}
 const fn pack_width<...Ps>(values: ...Ps) -> i64 {
     let slots: list<i64, PACK_WIDTHS[FIRST_SLOT in arg_keys(Ps)]>? = null
+    if FIRST_SLOT in
+        arg_keys(Ps) { return 1 }
     return 0
 }
 
