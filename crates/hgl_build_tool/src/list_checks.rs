@@ -686,6 +686,7 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
     // Presence of inert makes the planner run everything on an unknown path.
     assert!(build["inert"].is_array());
     let mut inputs = None;
+    let mut occasions = None;
     for host in ["linux", "macos"] {
         let prefix = if host == "linux" { "" } else { "macos-" };
         for mode in ["plain", "sanitize"] {
@@ -701,7 +702,8 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
                     step["platforms"].as_array().unwrap(),
                     &[toml::Value::from(host)]
                 );
-                assert!(step.get("on").is_none(), "{name}");
+                let on = step["on"].as_array().unwrap();
+                assert_eq!(occasions.get_or_insert(on), &on, "{name}");
                 let paths = step["paths"].as_array().unwrap();
                 assert_eq!(inputs.get_or_insert(paths), &paths, "{name}");
                 for required in [
