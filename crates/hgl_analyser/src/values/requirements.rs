@@ -321,7 +321,11 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let site = super::tables::branch_site(program, branch.owner, branch.used);
         let within = program.written_in_branch(site);
-        let written = program.types_in_branch(site, &within);
+        // CTRL-16, GEN-7j: select the inner arms before checking spreads
+        // or requirements, using the bindings of this reading's pass.
+        let written = program.types_in_branch(site, |key| {
+            within(key) && self.composes_in_branch(site, key)
+        });
         // CTRL-16, GEN-17: sizes and keys depend on the same loop pass.
         let instance = !self.env.instance().is_empty();
         let given: Vec<_> = self
@@ -343,9 +347,7 @@ impl<'a> Typer<'a> {
             return;
         }
         for (key, written) in written.types {
-            if let Some(ty) = self.env.written_at(key)
-                && self.composes_in_branch(site, key)
-            {
+            if let Some(ty) = self.env.written_at(key) {
                 let ty = self.project_pack_pass_type(ty, written.at);
                 self.check_struct_applications(written.at, &ty);
                 if sized {
@@ -364,9 +366,6 @@ impl<'a> Typer<'a> {
             let Some(call) = self.env.call_at(key) else {
                 continue;
             };
-            if !self.composes_in_branch(site, key) {
-                continue;
-            }
             for (at, argument) in &call.arguments {
                 if let Argument::Type(ty) = argument {
                     let ty = self.project_pack_pass_type(ty, *at);
