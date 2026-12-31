@@ -13,6 +13,8 @@
 
 use std::any::{Any, TypeId};
 use std::cell::Cell;
+use std::collections::HashSet;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use super::refs::Leads;
@@ -22,13 +24,17 @@ use super::{
 };
 use crate::flow::{Flow, Job};
 use crate::host::{ByKey, Find, Host, Join, State, Template, Wanted, find_split};
-use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stamped, Stored};
+use crate::memory::{
+    Called, Layout, LayoutId, Link, Node, Off, Out, Records, Room, Stamped, Stored,
+};
 use crate::mesh::Board;
 use crate::outer::{MOST_SPLITS, Source, Tell, tell};
-use crate::piece::{NodeDesc, Place};
+use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
 use crate::plan;
 use crate::refs::Name;
+use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
+use crate::views::In;
 
 /// What the wiring of a member has of the one around.
 pub(crate) struct Outer {
@@ -401,6 +407,45 @@ impl<K: Key, A: Stored, B: Stored> Splits for (Wire<Dict<K, A>>, Wire<Dict<K, B>
     }
 }
 
+/// Gives on what its input holds ([`Wiring::owned`]), and nothing while that is
+/// invalid, as an entry is whose dictionary lacks the key (MAP-8).
+struct Copied<T>(PhantomData<fn(T) -> T>);
+
+registered! {
+    [T: Stored] Copied<T> { Self(of) }
+}
+
+impl<T: Stored + Clone + Default> Piece for Copied<T> {
+    const DESC: &'static NodeDesc = &NodeDesc {
+        name: "copied",
+        at: Place {
+            file: file!(),
+            line: line!(),
+        },
+    };
+    type Consts = ();
+    type In = (T,);
+    type Out = T;
+
+    fn init((): &()) -> Result<Self, Fault> {
+        Ok(Copied(PhantomData))
+    }
+
+    fn run(
+        &mut self,
+        (): &(),
+        (input,): (In<'_, T>,),
+        out: &mut Out<'_, T>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        match input.value() {
+            Some(value) => out.write(value.clone()),
+            None => out.invalidate(),
+        }
+        Ok(())
+    }
+}
+
 /// How the used nodes of a graph read each of its nodes.
 #[derive(Clone, Copy, Default)]
 struct Reads {
@@ -448,7 +493,12 @@ impl Wiring {
         );
 
         let rank = self.child_rank(&member);
-        let (edges, uses) = member.edges_around(split, |port| self.is_by_key(port));
+        let taken: Vec<_> = member.taken().collect();
+        let (mut edges, uses) = member.edges_around(split, |port| self.is_by_key(port));
+        // TIME-2.3, FN-3: the host depends on an argument that no node of a member
+        // reads too. These come last, as the record reads only what is before them.
+        let mut seen: HashSet<u32> = edges.iter().map(|edge| edge.node()).collect();
+        edges.extend(taken.into_iter().filter(|input| seen.insert(input.node())));
         let (kind, Hosts(hosts)) = self.kinds.of::<Hosts<HostOf<S::Key, V>>>();
         let of_kind = hosts.len() as u32;
         hosts.push(HostOf {
@@ -462,6 +512,17 @@ impl Wiring {
         let host = self.host(kind, of_kind, edges, uses);
         self.graph.nodes[host.node.index as usize].rank = rank;
         host
+    }
+
+    /// What a member gives, as a node of its own graph, which [`map`](Self::map) asks
+    /// for: `wire` itself, or a copy of an input that the member gives on as it is.
+    /// The copy loses its value where the input does (MAP-10).
+    pub fn owned<T: Stored + Clone + Default>(&mut self, wire: Wire<T>) -> Wire<T> {
+        let ports = self.ports();
+        match ports.binary_search_by_key(&wire.node.index, |port| port.node) {
+            Ok(_) => self.node::<Copied<T>>((), (wire,)),
+            Err(_) => wire,
+        }
     }
 
     /// Begins a member, with the type of its key, or a branch. It borrows the outer graph's reference

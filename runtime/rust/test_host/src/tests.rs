@@ -172,10 +172,10 @@ fn a_record_has_the_runs_of_each_test() {
          failed 1 2 demo.hgl:3: demo.past_the_last, in run of `counts`\n\
          start 2\neval 2 1\ncell 2 1 1\ncell 2 2 2\nbroke 2 -\n\
          failed 2 1 demo.hgl:2: engine.panic, in run of `counts`: a node\\npanicked\n\
-         start 3\neval 3 1\nfailed 3 1 panicked: no graph\n\
+         start 3\neval 3 1\nbroke 3 -\nfailed 3 1 panicked: no graph\n\
          start 4\neval 4 1\ncell 4 0 true\ncell 4 2 false\nended 4\n\
          eval 4 2\ncell 4 0 -9223372036854775808\ncell 4 7 -1\nended 4\npassed 4\n\
-         start 5\neval 5 1\nfailed 5 1 panicked: the result has another type\n"
+         start 5\neval 5 1\nbroke 5 -\nfailed 5 1 panicked: the result has another type\n"
     );
 }
 
