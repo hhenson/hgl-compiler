@@ -292,10 +292,13 @@ impl<'a> Typer<'a> {
             Type::Unknown => bound_constant_type(self.env.program, at, given.iter().copied()),
             // The call has yet to say what a part of the type is.
             ty if !whole(&ty) || mentions(&ty, &own) => None,
+            // ERR-12: the typing pass selects an operator that reads a `T?`.
+            Type::Nullable(_) if default.has_value_operator() => None,
             // ERR-12: an ordinary `T?` that holds a value is read as its T,
             // but a box takes the whole `T?` (TYPE-8).
             Type::Nullable(payload)
-                if expected.is_some_and(|ty| !ty.is_any_box())
+                if expected
+                    .is_some_and(|ty| !ty.any_part(&|part| part.is_any_box(), &|_| false))
                     && !given.iter().any(|(given, argument)| {
                         *given == at
                             && matches!(argument, Argument::Constant(constant)

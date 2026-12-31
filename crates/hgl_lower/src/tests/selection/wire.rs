@@ -1276,6 +1276,61 @@ fn inside(x: i64?) -> bool => x != null && ({
     }
 }
 
+/// EXPR-3, ERR-12, CTRL-10: a let can bind a block or a conditional. Its
+/// reads are guarded when every connection it can come from is tested.
+#[test]
+fn a_let_is_guarded_when_all_its_sources_are_tested() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+fn block(q: Quote?) -> bool => q != null && ({
+    let current = { q }
+    current.bid > 3
+})
+fn inner_let(q: Quote?) -> bool => q == null || ({
+    let current = {
+        let inner = q
+        inner
+    }
+    current.bid > 3
+})
+fn projected(q: Quote?) -> bool => q != null && ({
+    let inner = q
+    inner
+}).bid > 3
+fn both(c: bool, a: Quote?, b: Quote?) -> bool => a != null && b != null && ({
+    let current = if c { a } else { b }
+    current.bid > 3
+})
+fn one(c: bool, a: Quote?, b: Quote?) -> bool => a != null && ({
+    let current = if c { a } else { b }
+    current.bid > 3
+})
+fn absent(c: bool, a: Quote?) -> bool => a != null && ({
+    let current = if c { a } else { null }
+    current.bid > 3
+})
+"#,
+    )]);
+    for (name, guarded) in [
+        ("block", true),
+        ("inner_let", true),
+        ("projected", true),
+        ("both", true),
+        ("one", false),
+        ("absent", false),
+    ] {
+        let at = At::new(&program, name, 0);
+        let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
+        assert_eq!(
+            matches!(run.steps.last(), Some(Step::Selection(_))),
+            guarded,
+            "{name}"
+        );
+    }
+}
+
 /// EXPR-6, CTRL-14: a selected operand cannot own an assignment.
 #[test]
 fn a_guarded_operand_that_rebinds_is_refused() {

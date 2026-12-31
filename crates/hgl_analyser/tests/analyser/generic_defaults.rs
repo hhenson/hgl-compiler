@@ -905,6 +905,29 @@ fn a_default_has_the_type_of_the_parameter_it_names() {
     }
 }
 
+/// GEN-13: the call can decide the type of what is given to a fixed one, by
+/// itself or in an aggregate (EXPR-9).
+#[test]
+fn a_default_of_a_known_type_is_held_to_what_the_call_gives() {
+    for (ty, default, result) in [("str", "x", "y"), ("list<str>", "[x]", "y[0]")] {
+        let source = |given: &str| {
+            format!(
+                "const fn f<U, const x: U, const y: {ty} = {default}>() -> str => {result}\n\
+                 const fn use_it() -> str => f<{given}>()\n"
+            )
+        };
+        let checked = module(&source("str, \"a\""));
+        assert!(checked.summary().is_empty(), "{}", checked.report);
+        let checked = module(&source("i64, 1"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:3:29 type/type.mismatch GEN-13"],
+            "{default}\n{}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-13, ERR-9: where no call decides either type, the declaration is
 /// wrong, whether a call takes the default or not.
 #[test]
@@ -954,6 +977,29 @@ fn a_candidates_default_has_the_type_of_the_parameter_it_names() {
     assert_eq!(
         checked.summary(),
         ["m.hgl:5:26 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-6g, GEN-13: so is one that the candidate takes from the operator. The
+/// call is rejected once, by the operator's own reading or the candidate's.
+#[test]
+fn an_inherited_default_has_the_type_of_the_parameter_it_names() {
+    let head = concat!(
+        "operator pick<T, const x: i64, const y: T = x>(v: T) -> T\n",
+        "impl const fn pick<T, const x: i64, const y: T>(v: T) -> T => y\n",
+    );
+    let checked = module(&format!("{head}const fn good() -> i64 => pick(2, x: 1)\n"));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let checked = module(&format!(
+        "{head}const fn bad() -> str => pick(\"a\", x: 1)\n"
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert!(finding.at.starts_with("m.hgl:4:"), "{}", checked.report);
+    assert!(
+        ["operator/operator.no_candidate", "type/type.mismatch"].contains(&finding.code.as_str()),
         "{}",
         checked.report
     );

@@ -1671,15 +1671,13 @@ impl<'a> Typer<'a> {
 
     /// GEN-7a (D1), GEN-10b: whether a call in a generic graph that keeps
     /// arguments for their place, the `[]` of `f([], 1)`, waits for nothing an
-    /// instance gives: its packs, its other arguments and what the kept ones
-    /// read are all known where it is written. It is then judged there, and a
-    /// `requires` no instance can meet rejects the declaration.
-    ///
-    /// A call given a function is left to its instances: the settled template
-    /// can select a callback, whose captures and laws are theirs (FN-17).
+    /// instance gives: its packs, its other arguments and all that `node`, the
+    /// call as written, reads are known there. It names no generic parameter
+    /// then, is judged where it is written (condition 4), and a `requires` no
+    /// instance can meet rejects the declaration.
     fn settles_where_written(
         &self,
-        signature: &Signature,
+        (signature, node): (&Signature, &SourceUse),
         (arguments, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
         (resolved, packs): (&[Argument], &[hir::TypePackArgument]),
         late: bool,
@@ -1718,56 +1716,39 @@ impl<'a> Typer<'a> {
             && !resolved
                 .iter()
                 .any(|argument| mentions_any(argument, &enclosing))
-            && !signature
-                .parameters
+            // FN-17: a capture has a slot beyond the written arguments.
+            && arguments
                 .iter()
-                .any(|parameter| matches!(parameter.ty, Type::Function(_)))
-            && arguments.iter().enumerate().all(|(position, argument)| {
-                match contextual.iter().find(|kept| kept.position == position) {
-                    Some(kept) => self
-                        .contextual_source(kept.at)
-                        .is_some_and(|node| self.reads_only_known(&node, &enclosing)),
-                    None => {
-                        known(&argument.value.ty)
+                .filter(|argument| written_input(signature, argument))
+                .enumerate()
+                .all(|(position, argument)| {
+                    contextual.iter().any(|kept| kept.position == position)
+                        || known(&argument.value.ty)
                             && self.category(&argument.value) != ValueCategory::Unsettled
-                    }
-                }
-            })
+                })
+            && self.reads_only_known(node, &enclosing)
     }
 
-    /// Whether `node` is made of literals, members, aggregates and structs
-    /// alone, over locals whose types name none of the `enclosing` generic
-    /// parameters. An operation, a block or a callback can wait for more.
+    /// GEN-7a.4: whether `node` reads nothing that an instance gives: none of
+    /// the `enclosing` generic parameters, no local whose type names one or is
+    /// still to settle, and no function the enclosing declaration is given,
+    /// whose target and laws are its instance's (FN-17, GEN-18b). A local
+    /// that `node` declares is of what `node` itself reads.
     fn reads_only_known(&self, node: &SourceUse, enclosing: &[Location]) -> bool {
         let program = self.env.program;
         let mut known = true;
         node.visit(|part| {
-            let constructs = part.callee().is_none_or(|callee| {
-                part.result_tag().is_some()
-                    || matches!(program.binding_of(callee.owner, callee.used),
-                    Some(Binding::Declarations { module, declarations })
-                        if declarations.iter().all(|&index| {
-                            program.modules[*module].declarations[index].kind
-                                == DeclarationKind::Struct
-                        }))
-            });
-            let local = match program.binding_of(part.owner, part.used) {
-                Some(Binding::Local { at, .. }) => {
-                    self.flow.declared().get(at).is_some_and(|&local| {
-                        let local = &self.flow.locals()[local];
-                        local.category != ValueCategory::Unsettled
-                            && whole(&local.ty)
-                            && !mentions(&local.ty, enclosing)
-                    })
-                }
-                _ => true,
-            };
-            known &= constructs
-                && local
-                && !part.is_operation()
-                && !part.block()
-                && !part.conditional()
-                && !part.lambda();
+            if let Some(Binding::Local { at, .. }) = program.binding_of(part.owner, part.used)
+                && !super::requirements::contains_location(node.at(), *at)
+            {
+                known &= self.flow.declared().get(at).is_some_and(|&local| {
+                    let local = &self.flow.locals()[local];
+                    local.category != ValueCategory::Unsettled
+                        && whole(&local.ty)
+                        && !matches!(local.ty, Type::Function(_))
+                        && !mentions(&local.ty, enclosing)
+                });
+            }
             known
         });
         known
@@ -1788,7 +1769,7 @@ impl<'a> Typer<'a> {
             arguments,
             ..
         } if self.settles_where_written(
-            call.signature,
+            (call.signature, call.list),
             (arguments, contextual),
             (generics, type_packs),
             late,

@@ -1396,8 +1396,8 @@ impl<'a> Typer<'a> {
     /// `Ok` with it where it is one, and `Err` with what it is where it
     /// is of another type and of the one declared, or what it repeats in the
     /// type the call gives (EXPR-9). `None` where that is
-    /// not known, and where it is not of the type declared, which is
-    /// reported where it is declared. `scope` has the parameters it can name
+    /// not known, and where it is not of the type declared whatever a call
+    /// gives, which is reported where it is declared. `scope` has the parameters it can name
     /// and what the call gives them ([`Typer::typed_default`]).
     pub(super) fn unfit_default(
         &self,
@@ -1425,16 +1425,26 @@ impl<'a> Typer<'a> {
             let repeated = Repeated::of(fault).filter(|_| names_parameter(declared))?;
             Some(Err(Misfit::Repeats(repeated)))
         };
+        // GEN-13, ERR-9: the declaration rejects a default that its own types
+        // show to be of another one. In `<U, const x: U, const y: str = x>`
+        // only the call says what `x` is, and so what `y` is given.
+        let by_call = || {
+            names_parameter(declared)
+                || self
+                    .typed_default(default, Some(declared), (scope.0, &[]))
+                    .and_then(|read| crate::constant::fit(read, Some(declared), self.env.program))
+                    .is_ok()
+        };
         let read = match self.typed_default(default, Some(resolved), scope) {
             Ok(read) => read,
             Err(fault) if no_member(&fault) && names_parameter(declared) => return as_written(),
+            // EXPR-9: an entry of an aggregate is held to its place as it is read.
+            Err(Fault::Mismatch(_)) if by_call() => return as_written(),
             Err(fault) => return repeats(&fault),
         };
-        let fits_declared = names_parameter(declared)
-            || crate::constant::fit(read.clone(), Some(declared), self.env.program).is_ok();
         match crate::constant::fit(read.clone(), Some(resolved), self.env.program) {
             Ok(value) => Some(Ok(value)),
-            Err(Fault::Mismatch(_)) if fits_declared => {
+            Err(Fault::Mismatch(_)) if by_call() => {
                 Some(Err(Misfit::Type(crate::constant::described(&read))))
             }
             Err(fault) if no_member(&fault) && names_parameter(declared) => as_written(),
@@ -3604,6 +3614,25 @@ pub(super) struct ExplicitGenerics<'a> {
     pub(super) faulty: bool,
     /// The complete type sequence the call writes for the positional pack.
     pub(super) pack: Option<hir::TypePackArgument>,
+}
+
+/// The generic parameters of `signature` that the first `count` arguments a
+/// call writes give (GEN-8, GEN-8b): one for each before the first pack, then
+/// the [`written_pack`], which takes all the rest.
+pub(super) fn given_slots(signature: &Signature, count: usize) -> Vec<usize> {
+    let slots = signature.written_generics();
+    let is_pack =
+        |index: &usize| matches!(signature.generics[*index].kind, GenericKind::Pack { .. });
+    let first_pack = slots.iter().copied().find(is_pack);
+    let mut given: Vec<_> = (slots.into_iter())
+        .take_while(|index| !is_pack(index))
+        .collect();
+    if count > given.len() {
+        given.extend(written_pack(signature, first_pack));
+    } else {
+        given.truncate(count);
+    }
+    given
 }
 
 /// The type pack whose types a call of `signature` writes: a positional

@@ -576,17 +576,17 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 constants: &constants,
             };
             // GEN-13, GEN-2d: a default that names another parameter is of
-            // that one's type. One whose type a call decides is judged there,
-            // and so is a `T?`, which is read as a T where it is no null
-            // (ERR-12).
+            // that one's type, and one whose type a call decides is judged
+            // there. A `T?` is read as a T where it is no null, which the
+            // call tells (ERR-12).
             let sibling = |at: Location| {
                 let generic = generics.iter().find(|generic| generic.at == at)?;
                 match &generic.kind {
-                    GenericKind::Value(ty)
-                        if !names_parameter(ty)
-                            && !matches!(ty, Type::Unknown | Type::Nullable(_)) =>
-                    {
-                        Some(ty.clone())
+                    GenericKind::Value(ty) if !names_parameter(ty) && *ty != Type::Unknown => {
+                        Some(match ty {
+                            Type::Nullable(payload) => (**payload).clone(),
+                            ty => ty.clone(),
+                        })
                     }
                     _ => None,
                 }
