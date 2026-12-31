@@ -2165,9 +2165,9 @@ fn made_in(
             }
         }
     };
-    // FN-7, GEN-13d: a let-bound anonymous function has a checked
-    // body but no callee in the HIR. Follow those bodies too, including
-    // nested bindings, once per initializer in this enclosing body.
+    // FN-7, GEN-13d: an anonymous function given where its place is not
+    // known has a checked body but no callee in the HIR. Follow those
+    // bodies too, including nested ones, once each in this enclosing body.
     // Tests have no lexical caller, but keep initializers in their module.
     if module.direct_anonymous.is_empty() {
         walk_nested_calls(&body.statements, &mut visit);
