@@ -673,3 +673,93 @@ fn a_guard_that_is_an_if_expands_its_spread() {
         assert_eq!(given, [1], "{guard}");
     }
 }
+
+/// FN-19a.3, FN-1: a guard that reads a runtime binding in any part is no
+/// constant: an entry of a literal, a statement of a block, a `switch` or
+/// the body of an anonymous function it calls. Where the arguments of that
+/// call select the arm that is read, the instance refuses it (GEN-7), as "a
+/// constant bool".
+#[test]
+fn a_guard_that_reads_a_runtime_binding_in_any_part_is_refused() {
+    let mut wrong = Vec::new();
+    for guard in [
+        "[c > 0][0]",
+        "(c > 0, true)[0]",
+        "(true, c > 0)[0]",
+        "[xs[k] > 0][0]",
+        "({ let q = c > 0\n        true })",
+        "({ var q = true\n        q = c > 0\n        true })",
+        "({ var q = [true, false]\n        q[c] = false\n        true })",
+        "({ var q = [[true], [false]]\n        q[c][0] = false\n        true })",
+        "({ for i in 0..<c { }\n        true })",
+        "({ switch c { default: true } })",
+        "(fn() -> bool => c > 0)()",
+        "(fn(a: bool) -> bool => if a { c > 0 } else { true })(true)",
+        "(fn(a: bool) -> bool => if a { true } else { c > 0 })(false)",
+        "(fn(a: i64, b: i64) -> bool => if a > b { c > 0 } else { true })(b: 1, a: 2)",
+        "(fn(a: bool) -> bool => if a { c > 0 } else { c < 0 })(pos(1))",
+        "(s is Round)",
+        "((s as Round) != null)",
+    ] {
+        let checked = module(&format!(
+            "abstract struct Shape {{ v: i64 }}\n\
+             struct Round : Shape {{ r: i64 }}\n\
+             const fn one(b: i64 = 7) -> i64 => b\n\
+             const fn pos(n: i64) -> bool => n > 0\n\
+             const fn g<...Ts>(c: i64, s: Shape, xs: ...{{Ts}}) -> i64 =>\n\
+                 one(...{{for k in arg_keys(Ts): if {guard} {{ 1 }}}})\n\
+             const fn use_g(c: i64, s: Shape) -> i64 => g(c, s, b: 1)\n"
+        ));
+        let refused: Vec<_> = (checked.findings.iter())
+            .filter(|finding| finding.code == "type/type.mismatch")
+            .collect();
+        let once = matches!(refused.as_slice(), [finding]
+            if ["constant", "a constant bool"]
+                .iter()
+                .any(|what| finding.message == format!("a pack loop condition must be {what}")));
+        if !once {
+            wrong.push(format!("{guard}\n{}", checked.report));
+        }
+    }
+    // Every guard is tried, so that one run names each that is wrong.
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// CTRL-16, FN-19a.3: a runtime key of a membership test is refused once, at
+/// the key.
+#[test]
+fn a_guard_that_tests_a_runtime_key_is_refused_at_the_key() {
+    let checked = module(concat!(
+        "const fn one(b: i64 = 7) -> i64 => b\n",
+        "const fn g<...Ts>(c: str, xs: ...{Ts}) -> i64 =>\n",
+        "    one(...{for k in arg_keys(Ts): if (c in arg_keys(Ts)) { 1 }})\n",
+        "const fn use_g(c: str) -> i64 => g(c, b: 1)\n",
+    ));
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "type/type.mismatch");
+    assert_eq!(finding.primary, "c");
+}
+
+/// FN-1, FN-19a.3: a constant expression can call a value function and read
+/// a `const` parameter, so neither is refused as a runtime read.
+#[test]
+fn a_guard_of_constants_is_not_a_runtime_read() {
+    for guard in [
+        "pos(1)",
+        "pos(d)",
+        "[d > 0][0]",
+        "(fn(a: i64) -> bool => a > 0)(1)",
+        "(fn(a: bool) -> bool => if a { d > 0 } else { d < 0 })(pos(1))",
+    ] {
+        let checked = module(&format!(
+            "const fn one(b: i64 = 7) -> i64 => b\n\
+             const fn pos(n: i64) -> bool => n > 0\n\
+             const fn g<...Ts>(const d: i64, xs: ...{{Ts}}) -> i64 =>\n\
+                 one(...{{for k in arg_keys(Ts): if {guard} {{ 1 }}}})\n\
+             const fn use_g() -> i64 => g(1, b: 1)\n"
+        ));
+        assert!(checked.findings.is_empty(), "{guard}\n{}", checked.report);
+    }
+}
