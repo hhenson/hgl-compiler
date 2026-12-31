@@ -106,6 +106,35 @@ impl Walk {
             count,
         }
     }
+
+    /// The fewest and the most elements the walk takes of a row whose own
+    /// length is in `row`, with no most where the row has none.
+    ///
+    /// An end stands still or moves with the length of the row, until it
+    /// meets an edge of the row, at a length next to the number written. So
+    /// between two such lengths what is taken only rises or only falls, and
+    /// the lengths around each, with the shortest and the longest row, give
+    /// the bounds.
+    pub(super) fn extent(self, row: (u64, Option<u64>)) -> (u64, Option<u64>) {
+        /// The longest row there is: a length is an `i64`.
+        const LONGEST: u64 = i64::MAX.unsigned_abs();
+        let (least, most) = row;
+        let ends = || [self.begin, self.end].into_iter().flatten();
+        // In a row longer than both ends together the begin is before the
+        // end or after it as in every longer one, so what is taken never
+        // falls from there on: that length stands for the longer ones.
+        let settled = ends().fold(1, |sum: u64, end| sum.saturating_add(end.unsigned_abs()));
+        let last = most.unwrap_or(settled.max(least)).min(LONGEST);
+        let taken = ends()
+            .map(i64::unsigned_abs)
+            .flat_map(|edge| edge.saturating_sub(2)..=edge.saturating_add(2))
+            .chain([least, last])
+            .filter(|length| (least..=last).contains(length))
+            .filter_map(|length| i64::try_from(length).ok())
+            .map(|length| self.taken(length).count.unsigned_abs());
+        let fewest = taken.clone().min().unwrap_or(0);
+        (fewest, most.and_then(|_| taken.max()))
+    }
 }
 
 #[cfg(test)]
@@ -169,6 +198,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// FN-19d: the extent holds for every length of the row, whichever ends
+    /// are taken, and however far from the row an end is written.
+    #[test]
+    fn an_extent_bounds_each_length() {
+        let ends = || (-4..=4).map(Some).chain([None]);
+        for (least, most) in [(0, None), (2, None), (2, Some(2)), (1, Some(30))] {
+            for begin in ends() {
+                for end in ends() {
+                    for (step, closed) in [-3, -1, 1, 2].into_iter().flat_map(|step| {
+                        ["begin", "end", "both", "neither"].map(|closed| (step, closed))
+                    }) {
+                        let walk = Walk {
+                            begin,
+                            end,
+                            step,
+                            closed: Closed::member(closed).expect("a member"),
+                        };
+                        let longest = most.unwrap_or(40);
+                        let counts = (least..=longest).map(|length| {
+                            let length = i64::try_from(length).expect("a short row");
+                            walk.taken(length).count.unsigned_abs()
+                        });
+                        let (fewest, greatest) = walk.extent((least, most));
+                        let shown =
+                            format!("[{begin:?}:{end:?}:{step}] {closed} of {least}..{most:?}");
+                        assert_eq!(counts.clone().min(), Some(fewest), "{shown}");
+                        assert_eq!(greatest, most.and(counts.max()), "{shown}");
+                    }
+                }
+            }
+        }
+        let far = |begin, end, step| Walk {
+            begin,
+            end,
+            step,
+            closed: Closed::BRACKETS,
+        };
+        let last = far(Some(-1000), None, 1);
+        assert_eq!(last.extent((2, None)), (2, None));
+        assert_eq!(last.extent((2, Some(5000))), (2, Some(1000)));
+        assert_eq!(far(None, Some(-1000), 1).extent((2, None)), (0, None));
+        assert_eq!(far(None, Some(-1000), 1).extent((1002, None)), (2, None));
+        assert_eq!(far(Some(1000), None, -1).extent((2, None)), (2, None));
+        assert_eq!(far(Some(i64::MIN), None, 1).extent((2, None)), (2, None));
+        assert_eq!(far(Some(i64::MAX), None, 1).extent((2, None)), (0, None));
     }
 
     /// EXPR-35, condition 3: "any `i64` is an end, and any but 0 a step".
