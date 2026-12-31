@@ -339,6 +339,16 @@ pub(crate) fn is_membership(id: OperationId) -> bool {
     row.name == "has" && collections.contains(&row.parameters)
 }
 
+/// OPS-2. Whether `id` is core's structural `==`, called for two values of `ty`. It has
+/// no row here: the parts of the two are compared (`nodes::ordinary`). That of two
+/// `CmpResult` is a scalar's ([`resolve`]).
+pub(crate) fn is_structural(id: OperationId, ty: &Type) -> bool {
+    let row = id.get();
+    row.name == "eq_"
+        && row.parameters == ["T", "T"]
+        && crate::graphs::scalar_type(ty) != Some(crate::graphs::CMP)
+}
+
 /// NUM-11. Both signs of numeric zero are the default tolerance.
 pub(crate) fn zero_tolerance(literal: Option<Simple>) -> bool {
     matches!(literal, Some(Simple::Float(0.0) | Simple::Int(0)))

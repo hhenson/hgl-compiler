@@ -264,6 +264,8 @@ hgl-rust: partial
 
 - Value code reads an element of a list of scalars and of a window it is given, from
   either end. An index outside fails with `value.index_out_of_range` (#4507).
+- Value code reads a field, a position of a tuple and the value of a dictionary's key. A key
+  that is not there fails with `value.missing_key` (#4683).
 - A graph selects a field of a struct connection (#3968).
 - A node reads an element of a fixed list it is given, from either end, and a graph one
   at a literal index or a position of a tuple (#4543).
