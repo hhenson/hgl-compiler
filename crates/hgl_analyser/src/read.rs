@@ -124,6 +124,7 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) -> Vec<
         // ending its borrow of the program before publication.
         let Reader {
             paired_default_names,
+            constants,
             calls,
             field_name_arguments,
             dependent_packs,
@@ -164,6 +165,7 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) -> Vec<
         module.application_keys = keys;
         module.call_arguments = records;
         module.field_name_arguments = field_name_arguments;
+        module.folded_structs = constants.folded_structs.take();
         module.paired_default_names = paired_default_names;
     }
     normalize_read_pack_members(program, None);

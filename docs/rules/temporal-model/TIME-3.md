@@ -64,6 +64,8 @@ hgraph: partial
 
 hgl-rust: partial
 
+- The plan groups readers by output leaf. A write or loss wakes only readers
+  of that part and of the enclosing value (#4547).
 - `when modified(p)` observes the loss of a part when the composite stays valid (END-3, END-4).
 - Runs generated scalar handlers in lowered order. The engine skips passive
   input publications and cycles with no wake. A return skips later handlers.

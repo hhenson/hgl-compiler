@@ -126,6 +126,16 @@ impl Writer<'_> {
                     text.push_str(&written);
                 }
                 StatementKind::Publish {
+                    to,
+                    change: Change::Whole(value),
+                } if let Some(shape) = self.edited() => {
+                    let edit = self.edit(&shape, &to.path, Some(value), statement.at, depth);
+                    let _ = writeln!(text, "{tab}{edit}");
+                }
+                StatementKind::Publish { to, .. } if !to.path.is_empty() => {
+                    self.decline(statement.at, "a write of this part of the result");
+                }
+                StatementKind::Publish {
                     to: _,
                     change: Change::Whole(value),
                 } => {

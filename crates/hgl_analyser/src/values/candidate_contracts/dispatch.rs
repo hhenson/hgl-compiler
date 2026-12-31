@@ -662,7 +662,15 @@ impl<'a> Sets<'a> {
         let value = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Value(_));
         let pair = |(generic, given): (&GenericParameter, &Option<Argument>)| {
             signature.generics.iter().position(|own| match given {
-                Some(Argument::Type(Type::Parameter { at, .. })) => own.at == *at,
+                // GEN-8: a size inferred from the key or result has a
+                // declaration just as an inferred type does.
+                Some(
+                    Argument::Type(Type::Parameter { at, .. })
+                    | Argument::Constant(Constant {
+                        value: ConstantValue::Parameter { at, .. },
+                        ..
+                    }),
+                ) => own.at == *at,
                 _ => own.name == generic.name && value(own) && value(generic),
             })
         };
@@ -987,6 +995,16 @@ fn listed_choices(
             };
             Some(vec![choice(&other)?])
         }
+        // GEN-3e.3: only an abstract struct can have descendants.
+        Predicate::Is => {
+            let (left, right) = node.predicate_pair()?;
+            let Argument::Type(ty) = choice(&right)? else {
+                return None;
+            };
+            let ty = crate::substitution::strip_null_where_resolved(ty);
+            (named(&left) && abstract_struct(program, &ty) == Some(false))
+                .then_some(vec![Argument::Type(ty)])
+        }
         Predicate::Membership => {
             let (element, domain) = node.predicate_pair()?;
             let domain = domain.ungrouped();
@@ -1223,16 +1241,38 @@ fn parameter_types(
     bindings: &[(Location, &Argument)],
     parameters: &ParameterTypes<'_>,
 ) -> Option<Diagnostic> {
+    // GEN-40: a size can be determined solely by the result.
+    let mut result = vec![None; public.generics.len()];
+    if choice.mesh
+        && let (Some(pattern), Some(own)) = (&public.result, &signature.result)
+    {
+        infer_result(pattern, own, public, &mut result);
+    }
     for option in &signature.generics {
         let GenericKind::Value(ty) = &option.kind else {
             continue;
         };
-        let matches = public.generics.iter().any(|parameter| {
-            let GenericKind::Value(expected) = &parameter.kind else {
-                return false;
-            };
-            parameter.name == option.name && accepts(&substitute_within(expected, bindings), ty)
-        });
+        let matches = public.generics.iter().zip(bindings).zip(&result).any(
+            |((parameter, (_, input)), output)| {
+                let GenericKind::Value(expected) = &parameter.kind else {
+                    return false;
+                };
+                // GEN-40: the mesh key can bind a size under a new name.
+                // An independent option still needs its declared name (GEN-39b).
+                let inferred = match input {
+                    Argument::Type(Type::Unknown) => output.as_ref(),
+                    argument => Some(*argument),
+                };
+                let paired = match inferred {
+                    Some(Argument::Constant(Constant {
+                        value: ConstantValue::Parameter { at, .. },
+                        ..
+                    })) if choice.mesh => *at == option.at,
+                    _ => parameter.name == option.name,
+                };
+                paired && accepts(&substitute_within(expected, bindings), ty)
+            },
+        );
         if !matches {
             return Some(choice.parameter_error(
                 option.at,
