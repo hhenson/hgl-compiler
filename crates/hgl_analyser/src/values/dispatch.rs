@@ -1228,7 +1228,7 @@ impl<'a> Cover<'a> {
             let caller = dispatch_caller(program, id, Some(instance.key()), Some(&request));
             (instance.body(), caller, sites)
         };
-        rounds::calls(program, &caller, inputs.functions, sites, body, pending);
+        rounds::calls(program, &caller, &inputs, sites, body, pending);
         Ok(())
     }
 
