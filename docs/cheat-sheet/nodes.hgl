@@ -204,7 +204,19 @@ fn arrived(prices: rolling_window<i64, 2>) -> i64 {
 }
 fn left(price: i64) -> i64 => dropped(last_two(price))
 
+# TIME-7. Read the updated window and replace this cycle's arrival.
+fn adjusted(price: i64) -> rolling_window<i64, 2, 1> {
+    inject out
+    when {
+        out = price
+        let held: list<i64> = out
+        return held[0] + price
+    }
+}
+
 test leaves_a_window {
+    # TST-16. A window trace shows arrivals.
+    assert eval adjusted([2, 5, 6]) == [4, 9, 15]
     assert eval arrived([1, _, 3]) == [1, _, 3]
     assert eval left(price: [1, 2, 3]) == [_, _, 1]
 }

@@ -17,6 +17,7 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::call_checks::fixed_expression;
 use super::constants::INTEGER;
+use super::constants::RangePasses;
 use super::expressions::{ExpressionFit, ListEntry};
 use super::fit::{no_context, not_null, nullable, open, pending_box, widen_tail};
 use super::forms::{iterates, received_type};
@@ -27,7 +28,6 @@ use super::lifting::{
 };
 use super::modes::{ArmAdmission, CapturePlace, Modes};
 use super::operands::{branch_is_null, branch_needs_context};
-use super::range_passes::RangePasses;
 use super::read_flow::LoopMark;
 use super::read_results::Reports;
 
@@ -370,11 +370,17 @@ impl<'a> Typer<'a> {
         } else {
             outcome
         };
+        // The tree keeps a tail that is not reached, and says so.
+        let returns = matches!(outcome, Outcome::Returns);
         let ty = match &outcome {
             Outcome::Value(ty) => ty.clone(),
             Outcome::Nothing | Outcome::Returns | Outcome::Null => Type::Unknown,
         };
-        let kind = ExprKind::Block { statements, value };
+        let kind = ExprKind::Block {
+            statements,
+            value,
+            returns,
+        };
         (
             Expr {
                 kind,
@@ -441,7 +447,7 @@ impl<'a> Typer<'a> {
         // ERR-3: the arm starts with its side of the condition.
         let frame = self.flow.proof_frame();
         self.flow.prove(proved.iter().cloned());
-        let (value, outcome, _) = self.flow_with_fit(node, expected, value_use, fit);
+        let (mut value, outcome, _) = self.flow_with_fit(node, expected, value_use, fit);
         // CTRL-10, GEN-7 I3: a returning switch contributes no branch
         // value. Leave the proof of coverage to the instance without
         // marking this path unconditionally returned (CTRL-14).
@@ -449,6 +455,9 @@ impl<'a> Typer<'a> {
             && matches!(outcome, Outcome::Nothing)
             && self.returning_expression(&value).is_some()
         {
+            if let ExprKind::Block { returns, .. } = &mut value.kind {
+                *returns = true;
+            }
             self.leave_result_use(node, value.at);
             Outcome::Returns
         } else {
@@ -710,6 +719,7 @@ impl<'a> Typer<'a> {
                     ExprKind::Block {
                         statements: Vec::new(),
                         value: None,
+                        returns: false,
                     },
                     Outcome::Nothing,
                 )
@@ -1818,6 +1828,7 @@ impl<'a> Typer<'a> {
                     ExprKind::Block {
                         statements,
                         value: Some(Box::new(value)),
+                        returns: false,
                     },
                     ty.clone(),
                     entry.at(),
@@ -1853,6 +1864,7 @@ impl<'a> Typer<'a> {
             ExprKind::Block {
                 statements,
                 value: Some(Box::new(value)),
+                returns: false,
             },
             ty,
         )
@@ -2871,7 +2883,10 @@ impl<'a> Typer<'a> {
     }
 
     fn returning_expression(&self, tail: &Expr) -> Option<&[Location]> {
-        if let ExprKind::Block { statements, value } = &tail.kind {
+        if let ExprKind::Block {
+            statements, value, ..
+        } = &tail.kind
+        {
             match value {
                 Some(value) => self.returning_expression(value),
                 None => self.returning_statement(statements.last()),
@@ -2892,6 +2907,7 @@ fn pass_block(statements: Vec<Stmt>, at: Location) -> Stmt {
         kind: ExprKind::Block {
             statements,
             value: None,
+            returns: false,
         },
         ty: Type::Unknown,
         at,
