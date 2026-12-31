@@ -486,6 +486,43 @@ fn dropped(end: End, scope: &Scope) -> Result<ConstantValue, Fault> {
     }
 }
 
+/// A call bound to one declaration, before deciding whether to read its body.
+struct NamedCall<'b> {
+    id: (usize, usize),
+    callee: At<'b>,
+    inputs: &'b [Input],
+}
+
+/// Resolve a named call for both evaluation and signature inspection.
+fn named_call<'b>(at: At<'b>, scope: &Scope) -> Option<NamedCall<'b>> {
+    let Term::Apply {
+        head: Head::Callable(callee),
+        inputs,
+    } = at.term()
+    else {
+        return None;
+    };
+    let callee = at.to(*callee).own();
+    let (
+        _,
+        Binding::Declarations {
+            module,
+            declarations,
+        },
+    ) = bound(callee, scope)?
+    else {
+        return None;
+    };
+    let [declaration] = declarations.as_slice() else {
+        return None;
+    };
+    Some(NamedCall {
+        id: (*module, *declaration),
+        callee,
+        inputs,
+    })
+}
+
 /// A function or operator whose signature the constant reader can inspect.
 struct Function<'b> {
     owner: OwnerId,
@@ -506,42 +543,22 @@ impl<'b> Function<'b> {
         })
     }
 
-    /// The function the call `at` names, and what the call gives it.
+    /// The value function whose body the constant reader can follow.
     fn called(at: At<'b>, scope: &Scope<'b>) -> Option<(Self, &'b [Input])> {
-        let program = scope.program;
-        let Term::Apply {
-            head: Head::Callable(callee),
-            inputs,
-        } = at.term()
-        else {
-            return None;
-        };
-        let (
-            _,
-            Binding::Declarations {
-                module,
-                declarations,
-            },
-        ) = bound(at.to(*callee).own(), scope)?
-        else {
-            return None;
-        };
-        let unit = &program.modules[*module];
-        let [declaration] = declarations.as_slice() else {
-            return None;
-        };
-        let declared = &unit.declarations[*declaration];
+        let call = named_call(at, scope)?;
+        let (module, index) = call.id;
+        let declared = &scope.program.modules[module].declarations[index];
         if declared.kind != DeclarationKind::Function(FunctionRole::Value) {
             return None;
         }
-        let function = Self::of(scope, (*module, *declaration))?;
+        let function = Self::of(scope, call.id)?;
         let body = function.body;
         let conditional =
             |(slot, _): &(Slot, Use)| matches!(slot, Slot::Requires | Slot::Expect(_));
         let followed = body.declaration.generics.is_empty()
             && body.declaration.configuration.is_empty()
             && !body.roots.iter().any(conditional);
-        followed.then_some((function, inputs.as_slice()))
+        followed.then_some((function, call.inputs))
     }
 
     /// The type written at `written` of the declaration.
@@ -587,34 +604,37 @@ impl<'b> Function<'b> {
 /// where we cannot compute its argument or follow its body. For an operator
 /// require a single visible implementation with a matching signature.
 pub(super) fn boolean_call(at: At, scope: &Scope) -> bool {
-    let at = at.to(walk::ungrouped(at.body, at.used));
-    let Term::Apply {
-        head: Head::Callable(callee),
+    // EXPR-6: each plain `!` takes and returns bool. Only the type
+    // matters here, so no negation needs the value of the skipped call.
+    let mut at = at.to(walk::ungrouped(at.body, at.used));
+    while let Term::Apply {
+        head: Head::Identity(super::CoreName::Unary(UnaryOperator::Not)),
         inputs,
     } = at.term()
+    {
+        let [input] = inputs.as_slice() else {
+            return false;
+        };
+        if input.role != Role::Operand(super::Operand::Sole) || super::configured(at) {
+            return false;
+        }
+        at = at.to(walk::ungrouped(at.body, input.value));
+    }
+    let Some(NamedCall {
+        id,
+        callee,
+        inputs: [input],
+    }) = named_call(at, scope)
     else {
         return false;
     };
-    let [input] = inputs.as_slice() else {
-        return false;
-    };
-    if input.role != Role::Positional || !matches!(at.to(*callee).term(), Term::Ref(_)) {
+    if input.role != Role::Positional || !matches!(callee.term(), Term::Ref(_)) {
         return false;
     }
     let Some(argument) = temporal_argument(at.to(input.value)) else {
         return false;
     };
     let program = scope.program;
-    let Some(Binding::Declarations {
-        module,
-        declarations,
-    }) = program.binding_of(at.owner, *callee)
-    else {
-        return false;
-    };
-    let [index] = declarations.as_slice() else {
-        return false;
-    };
     let accepts = |id| {
         let Some(function) = Function::of(scope, id) else {
             return false;
@@ -641,8 +661,7 @@ pub(super) fn boolean_call(at: At, scope: &Scope) -> bool {
             _ => false,
         }
     };
-    let id = (*module, *index);
-    match program.modules[*module].declarations[*index].kind {
+    match program.modules[id.0].declarations[id.1].kind {
         DeclarationKind::Function(FunctionRole::Value) => accepts(id),
         DeclarationKind::Operator if accepts(id) => {
             let candidates = scope.constants.left_out.borrow();

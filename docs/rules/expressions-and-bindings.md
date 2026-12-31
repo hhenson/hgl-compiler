@@ -100,7 +100,10 @@ hgl-rust: partial
 
 - Emits immutable scalar and nullable-scalar locals in supported node handlers.
 - A `var` of a node's hook and what assigns it (#4543).
-- Left: place assignments and other value types.
+- An assignment, plain or compound, to an element of a list or an entry of a
+  dictionary, in a local of a value function or a test (#4682).
+- Left: a field, a tuple position or a nested place of a local, a place of a
+  node's local, and other value types.
 
 ## EXPR-4
 
@@ -149,7 +152,7 @@ analyser: partial
 - Composition selects core's Boolean operators, with unparenthesized chains selecting `all_` or `any_` over their operands. A graph instance selects after any deferred operands settle (FN-6, GEN-7, OPS-5).
 - Boolean category probes defer nested scalar-flow retries to the real read, so 24 nested guards can each read the binding they refine without exponential rereading. Scalar subtrees retain their own short-circuit facts inside a temporal outer form (ERR-12, FN-6).
 - A compile-time constant short-circuits (`constant`): the right operand of `false &&` and `true ||` is not needed where it is a parameter, a constant held by its name, or one whose evaluation fails, which is then no failure (`const NO: bool = false && (1 // 0 == 0)` is `false`); one of no type is held to a `bool` still
-- A skipped Boolean call on a zoned literal or its property can keep its result type without evaluating the argument, including when a struct default decides the guard (GEN-2d, LEX-12, `left_out_offsets`).
+- A skipped Boolean call on a zoned literal or its property keeps its type through `!` without evaluating the argument, including when a struct default decides the guard (GEN-2d, LEX-12, `left_out_offsets`).
 - A generic value argument keeps each `!`, `&&` and `||` around comparisons of boxes that wait for the run, in its instance key and in the instance, which short-circuits as it runs (GEN-8, GEN-13, #4571). Left: a connective with an operand of another kind that waits for the run, as `COUNT == 3` with `COUNT` held by its name.
 - In a handler with manual validity, a leading `valid(input)` guards a read of
   that input on the right of `&&`. The reversed order reports `payload.unguarded`.
