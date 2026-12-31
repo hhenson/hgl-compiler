@@ -109,6 +109,24 @@ test the_midpoint_uses_both_sides_of_the_selected_venue {
                           [19.0, 20.0, 22.0, _], [21.0, 24.0, _, _]) == [10.0, 22.0, 23.0, 10.0]
 }
 
+# CTRL-13: the branch gives a whole struct.
+/** The quote of the selected venue. Both of its sides change venue in one tick. */
+export fn venue_quote(backup: bool, primary: Quote, secondary: Quote) -> Quote =>
+    if backup { secondary } else { primary }
+
+/** The price to buy at the selected venue. */
+export fn venue_ask(backup: bool, primary: Quote, secondary: Quote) -> f64 {
+    let quote = venue_quote(backup, primary, secondary)
+    return quote.ask
+}
+
+test the_ask_follows_the_quote_of_the_selected_venue {
+    assert eval venue_ask(backup: [false, true, _],
+                          primary: [Quote(bid: 99.0, ask: 101.0), _, _],
+                          secondary: [Quote(bid: 98.0, ask: 102.0), _, Quote(bid: 98.5, ask: 101.5)])
+        == [101.0, 102.0, 101.5]
+}
+
 /** The primary venue's price, or the backup's while the primary shows none; null while neither does. */
 export fn price_from_either(prices: dict<str, f64>) -> f64? {
     when all_valid(prices) {
