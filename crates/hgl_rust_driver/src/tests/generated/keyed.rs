@@ -110,6 +110,13 @@ fn sum_of(a: i64, b: i64) -> i64 {
         return sum
     }
 }
+fn outcomes(x: i64) -> i64 {
+    when {
+        let seen: set<CmpResult> = {CmpResult.less, CmpResult.greater}
+        let named: dict<CmpResult, i64> = {CmpResult.less: x}
+        return len(seen) + len(named)
+    }
+}
 fn kept(id: i64, x: i64) -> dict<i64, i64> {
     when { return {id: x} }
 }
@@ -126,6 +133,7 @@ test reads {
     assert eval knows([{\"a\": 1}], [\"a\", \"b\"]) == [true, false]
     assert eval absent([{\"a\": 1}], [\"a\", \"b\"]) == [false, true]
     assert eval sum_of([1, 1], [2, 1]) == [5, 2]
+    assert eval outcomes([1]) == [3]
 }
 test composes {
     assert eval early([1, 2], [1, 2]) == [{1: 3}, {2: 4}]

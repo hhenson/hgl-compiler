@@ -379,12 +379,7 @@ impl Writer<'_> {
                 let removed: Vec<_> = removed.map(|key| self.held_literal(key)).collect();
                 keyed.delta(&given, &format!("vec![{}]", removed.join(", ")))
             };
-            let made = match (usage, whole) {
-                (TraceUse::Replay, true) => keyed.made("Edit::Whole"),
-                (TraceUse::Replay, false) => keyed.made("Edit::Delta"),
-                (TraceUse::Expected, true) => keyed.made("Record::whole"),
-                (TraceUse::Expected, false) => keyed.made("Record::delta"),
-            };
+            let made = keyed.made(if whole { "Edit::Whole" } else { "Edit::Delta" });
             written.push(format!("({time}, {made}({content}))"));
         }
         written.join(", ")

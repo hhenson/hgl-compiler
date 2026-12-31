@@ -20,7 +20,7 @@ crate::stored::registered! {
 
     // END-4. The members go with the whole.
     fn invalidate_children(out: &mut Out<'_, Self>) {
-        out.edit().invalidate_all();
+        out.edit().invalidate();
     }
 }
 

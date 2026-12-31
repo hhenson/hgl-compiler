@@ -364,13 +364,8 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
 
     /// TIME-7. Publish one entry. A removal permits a later write.
     pub fn set(&mut self, key: K, value: V) -> Result<(), &'static str> {
-        self.dict.table.check_write()?;
         // Reject a barred write before moving a removed entry.
-        if self.dict.table.barred
-            && let Some(at) = self.dict.table.locate(&key, hash(&key))
-        {
-            self.dict.table.check_entry(at)?;
-        }
+        self.dict.table.admit(std::iter::once(&key))?;
         self.dict.set(key, value);
         Ok(())
     }
@@ -407,16 +402,7 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
 
     // Check the entire write before applying any of it (TIME-7).
     fn check(&self, updates: &[(K, V)]) -> Result<(), &'static str> {
-        let table = &self.dict.table;
-        table.check_write()?;
-        if table.barred {
-            for (key, _) in updates {
-                if let Some(at) = table.locate(key, hash(key)) {
-                    table.check_entry(at)?;
-                }
-            }
-        }
-        Ok(())
+        self.dict.table.admit(updates.iter().map(|(key, _)| key))
     }
 
     fn update(&mut self, updates: &[(K, V)]) -> Result<(), &'static str> {

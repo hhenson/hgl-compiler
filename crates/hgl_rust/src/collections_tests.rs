@@ -114,7 +114,7 @@ test t {
             "wiring.replay_edits::<::hgl_engine::Set<i64>>(vec![(0, \
              ::hgl_engine::collections::SetEdit::Whole(vec![1, 2]))])",
             "test.evaluate::<::hgl_engine::collections::SetRecord<i64>>(2, None, ",
-            "::hgl_engine::collections::SetRecord::whole(vec![2, 1])",
+            "cells: &[(0, ::hgl_engine::collections::SetEdit::Whole(vec![2, 1]))]",
         ],
     );
 }

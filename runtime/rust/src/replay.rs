@@ -49,8 +49,9 @@ impl<T: Stored + Clone> Publishes<T> for T {
     }
 }
 
-/// Stands for the type of the output and that of a cell, and holds neither.
-type Of<T, C> = fn((T, C)) -> (T, C);
+/// Stands for the type of an endpoint and that of a cell or an observation of it, and
+/// holds neither.
+pub(crate) type Of<T, C> = fn((T, C)) -> (T, C);
 
 /// A source that wakes itself for each of its [`Cells`] in turn. With none it
 /// never wakes. `C` is what a cell holds.

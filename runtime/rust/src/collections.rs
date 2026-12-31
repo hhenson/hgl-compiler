@@ -5,7 +5,7 @@
 //! ```text
 //! generated code --[SetDelta, DictDelta]--> Out --> Set, Dict --> In --[delta]--> a node
 //! a trace        --[SetEdit, DictEdit]----> a replay
-//! a result       --[SetRecord, DictRecord]--> the test host
+//! a result       --[SetRecord, DictRecord]--> the test host, which holds it to an edit
 //! ```
 //!
 //! A list stands for the members or the entries in each. None of them promises an
@@ -21,7 +21,7 @@ use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
 use crate::table::set::Set;
 use crate::types::Value;
-use crate::views::{In, Out};
+use crate::views::{In, Out, Time};
 
 /// `delta<set<K>>` (TYPE-16c).
 #[derive(Clone, Debug)]
@@ -91,7 +91,7 @@ pub fn dict<K: Eq + Hash + Clone, V>(written: Vec<(K, V)>) -> Vec<(K, V)> {
     entries
 }
 
-/// What one cell of the trace of a set publishes (TST-5).
+/// What one cell of the trace of a set publishes, or expects of a result (TST-5).
 #[derive(Clone, Debug)]
 pub enum SetEdit<K> {
     /// The set of these members.
@@ -104,7 +104,8 @@ registered! {
     [K: 'static + Send + Sync] SetEdit<K> { Self::Whole(members), Self::Delta(delta) }
 }
 
-/// What one cell of the trace of a dictionary publishes (TST-5).
+/// What one cell of the trace of a dictionary publishes, or expects of a result
+/// (TST-5).
 #[derive(Clone, Debug)]
 pub enum DictEdit<K, V> {
     /// The dictionary of these entries.
@@ -137,149 +138,140 @@ impl<K: Key, V: Stored + Clone> Publishes<Dict<K, V>> for DictEdit<K, V> {
     }
 }
 
-/// What a set published in one cycle: the change, and the members it held after it.
-///
-/// A cell of an expectation has one of the two (TST-5: "A cell written as a
-/// `delta<T>` is compared with the delta its tuple holds, and one written as a T
-/// with the value the result holds"). So two records are equal where each part that
-/// both have is.
+/// What a collection published in one cycle: its change of the type `D`, and the
+/// members or the entries `E` that it held after it, where a test [asks](Held) for
+/// them.
 #[derive(Clone, Debug)]
-pub struct SetRecord<K> {
-    change: Option<SetDelta<K>>,
-    held: Option<Vec<K>>,
+pub struct Record<D, E> {
+    change: D,
+    held: Option<Vec<E>>,
 }
 
 registered! {
-    [K: 'static + Send + Sync] SetRecord<K> { Self { change, held } }
+    [D: Stored, E: 'static + Send + Sync] Record<D, E> { Self { change, held } }
 }
 
-impl<K> Default for SetRecord<K> {
+impl<D: Default, E> Default for Record<D, E> {
     fn default() -> Self {
         Self {
-            change: None,
+            change: D::default(),
             held: None,
         }
     }
 }
 
-impl<K> SetRecord<K> {
-    /// A cell that expects this change.
-    pub fn delta(change: SetDelta<K>) -> Self {
-        Self {
-            change: Some(change),
-            held: None,
+/// What a set published in one cycle.
+pub type SetRecord<K> = Record<SetDelta<K>, K>;
+
+/// What a dictionary published in one cycle.
+pub type DictRecord<K, V> = Record<DictDelta<K, V>, (K, V)>;
+
+impl<K: Key> SetRecord<K> {
+    /// Whether it is what `cell` expects. TST-5: "A cell written as a `delta<T>` is
+    /// compared with the delta its tuple holds, and one written as a T with the value
+    /// the result holds".
+    pub fn meets(&self, cell: &SetEdit<K>) -> bool {
+        match cell {
+            SetEdit::Whole(members) => {
+                let held = self.held.as_ref();
+                held.is_some_and(|held| same_members(held, members))
+            }
+            SetEdit::Delta(delta) => {
+                same_members(&self.change.added, &delta.added)
+                    && same_members(&self.change.removed, &delta.removed)
+            }
         }
     }
 
-    /// A cell that expects these members.
-    pub fn whole(members: Vec<K>) -> Self {
-        Self {
-            change: None,
-            held: Some(members),
-        }
-    }
-}
-
-impl<K: Eq + Hash> PartialEq for SetRecord<K> {
-    fn eq(&self, other: &Self) -> bool {
-        let change = |one: &SetDelta<K>, other: &SetDelta<K>| {
-            same_members(&one.added, &other.added) && same_members(&one.removed, &other.removed)
-        };
-        agree(&self.change, &other.change, change)
-            && agree(&self.held, &other.held, |one, other| {
-                same_members(one, other)
-            })
-    }
-}
-
-impl<K: Value> SetRecord<K> {
     /// The text of a record (`docs/architecture/runner.md`).
     pub fn to_text(&self) -> String {
-        let change = self.change.as_ref().map(|change| {
-            format!(
-                "delta<set<{}>>(added: {}, removed: {})",
-                K::NAME,
-                members_text(&change.added),
-                members_text(&change.removed)
-            )
-        });
-        joined(change, self.held.as_ref().map(|held| members_text(held)))
+        let held = self.held.as_ref().map(|held| members_text(held));
+        holding(self.change.to_text(), held)
     }
 }
 
-/// What a dictionary published in one cycle, as [`SetRecord`] has it of a set.
-#[derive(Clone, Debug)]
-pub struct DictRecord<K, V> {
-    change: Option<DictDelta<K, V>>,
-    held: Option<Vec<(K, V)>>,
+impl<K: Key, V: Value + PartialEq> DictRecord<K, V> {
+    /// Whether it is what `cell` expects, as [`SetRecord`] has it of a set.
+    pub fn meets(&self, cell: &DictEdit<K, V>) -> bool {
+        match cell {
+            DictEdit::Whole(entries) => {
+                let held = self.held.as_ref();
+                held.is_some_and(|held| same_entries(held, entries))
+            }
+            DictEdit::Delta(delta) => {
+                same_entries(&self.change.updated, &delta.updated)
+                    && same_members(&self.change.removed, &delta.removed)
+            }
+        }
+    }
+
+    /// The text of a record (`docs/architecture/runner.md`).
+    pub fn to_text(&self) -> String {
+        let held = self.held.as_ref().map(|held| entries_text(held));
+        holding(self.change.to_text(), held)
+    }
+}
+
+impl<K: Value> SetDelta<K> {
+    fn to_text(&self) -> String {
+        let [added, removed] = [&self.added, &self.removed].map(|members| members_text(members));
+        format!(
+            "delta<set<{}>>(added: {added}, removed: {removed})",
+            K::NAME
+        )
+    }
+}
+
+impl<K: Value, V: Value> DictDelta<K, V> {
+    fn to_text(&self) -> String {
+        let (key, value) = (K::NAME, V::NAME);
+        let (updated, removed) = (entries_text(&self.updated), members_text(&self.removed));
+        format!("delta<dict<{key}, {value}>>(updated: {updated}, removed: {removed})")
+    }
+}
+
+impl<K: Value> SetEdit<K> {
+    /// Its text in the message of a comparison that fails.
+    pub fn to_text(&self) -> String {
+        match self {
+            Self::Whole(members) => members_text(members),
+            Self::Delta(delta) => delta.to_text(),
+        }
+    }
+}
+
+impl<K: Value, V: Value> DictEdit<K, V> {
+    /// Its text in the message of a comparison that fails.
+    pub fn to_text(&self) -> String {
+        match self {
+            Self::Whole(entries) => entries_text(entries),
+            Self::Delta(delta) => delta.to_text(),
+        }
+    }
+}
+
+/// In which cycles a record has what the collection holds. That is a copy of the
+/// whole, so a test asks for it only where it writes the record out or compares a
+/// whole value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// In each one.
+    Always,
+    /// In those at these times, which rise.
+    At(Vec<Time>),
 }
 
 registered! {
-    [K: 'static + Send + Sync, V: 'static + Send + Sync] DictRecord<K, V> {
-        Self { change, held }
-    }
+    [] Held { Self::Always, Self::At(times) }
 }
 
-impl<K, V> Default for DictRecord<K, V> {
-    fn default() -> Self {
-        Self {
-            change: None,
-            held: None,
+impl Held {
+    /// Whether it is asked for in the cycle at `now`.
+    pub(crate) fn at(&self, now: Time) -> bool {
+        match self {
+            Self::Always => true,
+            Self::At(times) => times.binary_search(&now).is_ok(),
         }
-    }
-}
-
-impl<K, V> DictRecord<K, V> {
-    /// A cell that expects this change.
-    pub fn delta(change: DictDelta<K, V>) -> Self {
-        Self {
-            change: Some(change),
-            held: None,
-        }
-    }
-
-    /// A cell that expects these entries.
-    pub fn whole(entries: Vec<(K, V)>) -> Self {
-        Self {
-            change: None,
-            held: Some(entries),
-        }
-    }
-}
-
-impl<K: Eq + Hash, V: PartialEq> PartialEq for DictRecord<K, V> {
-    fn eq(&self, other: &Self) -> bool {
-        let change = |one: &DictDelta<K, V>, other: &DictDelta<K, V>| {
-            same_entries(&one.updated, &other.updated) && same_members(&one.removed, &other.removed)
-        };
-        agree(&self.change, &other.change, change)
-            && agree(&self.held, &other.held, |one, other| {
-                same_entries(one, other)
-            })
-    }
-}
-
-impl<K: Value, V: Value> DictRecord<K, V> {
-    /// The text of a record (`docs/architecture/runner.md`).
-    pub fn to_text(&self) -> String {
-        let change = self.change.as_ref().map(|change| {
-            format!(
-                "delta<dict<{}, {}>>(updated: {}, removed: {})",
-                K::NAME,
-                V::NAME,
-                entries_text(&change.updated),
-                members_text(&change.removed)
-            )
-        });
-        joined(change, self.held.as_ref().map(|held| entries_text(held)))
-    }
-}
-
-/// Whether the parts that both have are the same.
-fn agree<T>(one: &Option<T>, other: &Option<T>, same: impl Fn(&T, &T) -> bool) -> bool {
-    match (one, other) {
-        (Some(one), Some(other)) => same(one, other),
-        _ => true,
     }
 }
 
@@ -294,11 +286,11 @@ fn same_entries<K: Eq + Hash, V: PartialEq>(one: &[(K, V)], other: &[(K, V)]) ->
     by_key(one) == by_key(other)
 }
 
-/// The change, `, holding ` and the value held, or the one of the two that is there.
-fn joined(change: Option<String>, held: Option<String>) -> String {
-    match (change, held) {
-        (Some(change), Some(held)) => format!("{change}, holding {held}"),
-        (one, other) => one.or(other).unwrap_or_default(),
+/// The text of a change, then `, holding ` and that of what is held, if it is there.
+fn holding(change: String, held: Option<String>) -> String {
+    match held {
+        Some(held) => format!("{change}, holding {held}"),
+        None => change,
     }
 }
 
@@ -335,19 +327,21 @@ pub trait Collection: Stored + Default {
     /// What a test records of one publication.
     type Record: Stored + Clone + Default;
 
-    /// The record of what `input` published in this cycle, if it did.
+    /// The record of what `input` published in this cycle, if it did, with what it
+    /// holds where `held` says so.
     #[doc(hidden)]
-    fn observe(input: In<'_, Self>) -> Option<Self::Record>;
+    fn observe(input: In<'_, Self>, held: bool) -> Option<Self::Record>;
 }
 
 impl<K: Key> Collection for Set<K> {
     type Edit = SetEdit<K>;
     type Record = SetRecord<K>;
 
-    fn observe(input: In<'_, Self>) -> Option<SetRecord<K>> {
-        Some(SetRecord {
-            change: Some(input.delta()?),
-            held: input.value().map(|set| set.members().collect()),
+    fn observe(input: In<'_, Self>, held: bool) -> Option<SetRecord<K>> {
+        let whole = input.value().filter(|_| held);
+        Some(Record {
+            change: input.delta()?,
+            held: whole.map(|set| set.members().collect()),
         })
     }
 }
@@ -356,10 +350,11 @@ impl<K: Key, V: Stored + Clone> Collection for Dict<K, V> {
     type Edit = DictEdit<K, V>;
     type Record = DictRecord<K, V>;
 
-    fn observe(input: In<'_, Self>) -> Option<DictRecord<K, V>> {
-        Some(DictRecord {
-            change: Some(input.delta()?),
-            held: input.value().map(|dict| dict.entries().collect()),
+    fn observe(input: In<'_, Self>, held: bool) -> Option<DictRecord<K, V>> {
+        let whole = input.value().filter(|_| held);
+        Some(Record {
+            change: input.delta()?,
+            held: whole.map(|dict| dict.entries().collect()),
         })
     }
 }
@@ -371,7 +366,7 @@ mod tests {
     use crate::memory::Stamped;
     use crate::trial::counts;
     use crate::types::Str;
-    use crate::views::{Evaluation, Time};
+    use crate::views::Evaluation;
 
     const AT: Place = Place {
         file: "m.hgl",
@@ -392,7 +387,7 @@ mod tests {
         acts: impl FnOnce(&mut Out<'_, Book>) -> Result<(), Fault>,
     ) -> (Result<(), &'static str>, String) {
         let ended = acts(&mut Evaluation::new(place, now)).map_err(|fault| fault.code);
-        let seen = Book::observe(In::new(place, now));
+        let seen = Book::observe(In::new(place, now), true);
         (
             ended,
             seen.map_or_else(|| "_".into(), |seen| seen.to_text()),
@@ -504,7 +499,7 @@ mod tests {
         let mut place = Stamped::never(Set::<Str>::default());
         let mut cycle = |now, acts: Acts<'_, Set<Str>>| {
             acts(&mut Evaluation::new(&mut place, now)).unwrap();
-            let seen = Set::observe(In::new(&place, now));
+            let seen = Set::observe(In::new(&place, now), true);
             seen.map_or_else(|| "_".to_owned(), |seen| seen.to_text())
         };
         let delta = |added: &[&str], removed: &[&str]| SetDelta {
@@ -545,7 +540,8 @@ mod tests {
     }
 
     /// G3, G4: an update of one entry visits as many touched slots at 10 entries as
-    /// at 100,000, for the writer and for one who reads the change.
+    /// at 100,000, for the writer and for a recorder of the change, and neither walks
+    /// over the whole. A recorder of what is held does.
     #[test]
     fn an_update_costs_the_same_at_any_size() {
         let cost = |entries: i64| {
@@ -561,9 +557,14 @@ mod tests {
             out.put(3, 7, AT).unwrap();
             out.apply(change(&[(4, 8)], &[5]), AT).unwrap();
             drop(out);
-            let delta = In::new(&place, 3).delta().unwrap();
-            assert_eq!((delta.updated.len(), delta.removed.len()), (2, 1));
-            counts().touches
+            let seen = Book::observe(In::new(&place, 3), false).unwrap();
+            assert!(seen.meets(&DictEdit::Delta(change(&[(3, 7), (4, 8)], &[5]))));
+            let updated = counts();
+            assert_eq!(updated.walked, 0);
+            Book::observe(In::new(&place, 3), true).unwrap();
+            // One key has left.
+            assert_eq!(counts().walked, entries as usize - 1);
+            updated.touches
         };
         let few = cost(10);
         assert!(few > 0);
@@ -571,22 +572,34 @@ mod tests {
         assert_eq!(cost(many), few);
     }
 
-    /// COLL-7, TST-5. Two of one value are one, the last value of a key counts, and
-    /// the parts that both records have decide.
+    /// COLL-7. Two of one value are one, and the last value of a key counts.
     #[test]
-    fn literals_and_records() {
+    fn a_literal_has_each_key_once() {
         assert_eq!(set(vec![2, 1, 2]), [2, 1]);
         assert_eq!(
             dict(vec![(1, 'a'), (2, 'b'), (1, 'c')]),
             [(1, 'c'), (2, 'b')]
         );
-        let seen = DictRecord {
-            change: Some(change(&[(1, 10)], &[2])),
+    }
+
+    /// TST-5. A whole cell is held to what the result holds, and a delta to its change.
+    /// A record without what is held meets no whole cell.
+    #[test]
+    fn a_record_meets_a_cell() {
+        let mut seen = DictRecord {
+            change: change(&[(1, 10)], &[2]),
             held: Some(vec![(3, 30), (1, 10)]),
         };
-        assert!(seen == DictRecord::whole(vec![(1, 10), (3, 30)]));
-        assert!(seen != DictRecord::whole(vec![(1, 10)]));
-        assert!(seen == DictRecord::delta(change(&[(1, 10)], &[2])));
-        assert!(seen != DictRecord::delta(change(&[(1, 10)], &[])));
+        let whole = |entries: &[(i64, i64)]| DictEdit::Whole(entries.to_vec());
+        assert!(seen.meets(&whole(&[(1, 10), (3, 30)])));
+        assert!(!seen.meets(&whole(&[(1, 10)])));
+        assert!(seen.meets(&DictEdit::Delta(change(&[(1, 10)], &[2]))));
+        assert!(!seen.meets(&DictEdit::Delta(change(&[(1, 10)], &[]))));
+        seen.held = None;
+        assert!(!seen.meets(&whole(&[(1, 10), (3, 30)])));
+        assert_eq!(
+            [1, 2].map(|now| Held::At(vec![2, 5]).at(now)),
+            [false, true]
+        );
     }
 }

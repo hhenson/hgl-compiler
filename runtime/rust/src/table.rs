@@ -878,6 +878,23 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         }
     }
 
+    /// TIME-7. Checks a whole write that gives each of `keys` a value, before any of
+    /// it is applied. Without an invalidated entry it looks no key up.
+    fn admit<'k>(&self, keys: impl Iterator<Item = &'k K>) -> Result<(), &'static str>
+    where
+        K: 'k,
+    {
+        self.check_write()?;
+        if self.barred {
+            for key in keys {
+                if let Some(at) = self.locate(key, hash(key)) {
+                    self.check_entry(at)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// TYPE-16h, END-3. Even a delta with no effective edits gives the
     /// set a value, so check and record it before touching any slot.
     fn write_keys(&mut self) -> Result<(), &'static str> {

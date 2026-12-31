@@ -6,7 +6,7 @@ use super::{Dict, Key, Store};
 use crate::collections::DictDelta;
 use crate::memory::Stored;
 use crate::piece::{Fault, Place};
-use crate::table::hash;
+use crate::table::reads::walked;
 use crate::views::{In, Out, Time};
 
 impl<K: Key, V: Stored> Dict<K, V> {
@@ -27,6 +27,7 @@ impl<K: Key, V: Stored> Dict<K, V> {
     {
         (0..self.slots().count()).filter_map(move |at| {
             let value = self.value(at)?.clone();
+            walked();
             Some((self.key(at), value))
         })
     }
@@ -36,15 +37,7 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     /// Refuses, at `at`, a write that gives one of `keys` a value after the
     /// evaluation invalidated the whole or that entry. Nothing is written before.
     fn admit<'k>(&mut self, keys: impl Iterator<Item = &'k K>, at: Place) -> Result<(), Fault> {
-        let table = &self.edit().table;
-        let mut admitted = table.check_write();
-        if table.barred {
-            for key in keys {
-                if let Some(slot) = table.locate(key, hash(key)) {
-                    admitted = admitted.and_then(|()| table.check_entry(slot));
-                }
-            }
-        }
+        let admitted = self.edit().table.admit(keys);
         admitted.map_err(|code| Fault::new(code, at))
     }
 
