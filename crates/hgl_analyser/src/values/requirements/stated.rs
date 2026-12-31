@@ -359,11 +359,70 @@ impl super::PackPredicate {
     }
 }
 
+/// The combinations a call in a generic body is judged for
+/// ([`Typer::call_trials`]).
+pub(in crate::values) struct CallTrials {
+    /// The finite choices that the combinations are made of.
+    pub(in crate::values) memberships: Vec<(Location, Vec<Argument>)>,
+    /// Each combination left. More than the limit are for the caller to report.
+    pub(in crate::values) trials: Vec<Vec<(Location, Argument)>>,
+    /// Whether the connected parameters were left out because they have too
+    /// many combinations. A trial that fails may then be one that the
+    /// `requires` excludes, so the report names the limit instead.
+    pub(in crate::values) past_limit: bool,
+}
+
 impl Typer<'_> {
+    /// GEN-3b.5, GEN-7: the combinations to judge a call for. They include
+    /// the parameters that the `requires` connects to the call's own, which
+    /// can exclude a choice. The call's own choices are the whole proof where
+    /// the connected parameters contradict each other, which supplies no
+    /// evidence, or where they have more combinations than can be tried.
+    pub(in crate::values) fn call_trials(
+        &self,
+        domains: &FiniteDomains,
+        relevant: &[Location],
+        dependencies: &[Location],
+        forwarded_values: &[Location],
+    ) -> CallTrials {
+        let memberships = self.call_memberships(domains, relevant, dependencies, forwarded_values);
+        let trials = self.admitted_trials(domains, &memberships);
+        let past_limit = trials.len() > crate::INSTANCES;
+        let all = CallTrials {
+            memberships,
+            trials,
+            past_limit: false,
+        };
+        if !past_limit && !all.trials.is_empty() {
+            return all;
+        }
+        let (direct, connected): (Vec<_>, Vec<_>) = all
+            .memberships
+            .iter()
+            .cloned()
+            .partition(|(at, _)| relevant.contains(at) || dependencies.contains(at));
+        // Connected parameters that have a combination of their own rule out
+        // each choice of the call, as in `T in {f64} && T != U && U == f64`.
+        if connected.is_empty()
+            || (!past_limit && !self.admitted_trials(domains, &connected).is_empty())
+        {
+            return all;
+        }
+        let trials = self.admitted_trials(domains, &direct);
+        if trials.len() > crate::INSTANCES {
+            return all;
+        }
+        CallTrials {
+            memberships: direct,
+            trials,
+            past_limit,
+        }
+    }
+
     /// GEN-3b.5, GEN-7: another parameter can exclude a choice without
     /// appearing in an operand, as U does in T != U. Independent conditions
     /// need not multiply the trials of this call.
-    pub(in crate::values) fn call_memberships(
+    fn call_memberships(
         &self,
         domains: &FiniteDomains,
         relevant: &[Location],
@@ -392,10 +451,9 @@ impl Typer<'_> {
         let mut memberships: Vec<_> = domains
             .parameter_memberships()
             .filter(|(at, choices)| {
-                // An each does not require a nonempty pack. Keep an empty
-                // domain for a parameter used directly by the call.
-                related.contains(at)
-                    && (!choices.is_empty() || relevant.contains(at) || !dependencies.contains(at))
+                // GEN-3b.5: an empty domain supplies no evidence. Keep it
+                // only for a parameter used directly by the call.
+                related.contains(at) && (!choices.is_empty() || relevant.contains(at))
             })
             .map(|(at, choices)| (at, choices.to_vec()))
             .collect();

@@ -1254,8 +1254,9 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let domains = self.finite_domains();
-        let memberships = self.call_memberships(&domains, &relevant, &dependencies, &values);
-        let mut combinations = self.admitted_trials(&domains, &memberships);
+        let choices = self.call_trials(&domains, &relevant, &dependencies, &values);
+        let (memberships, past_limit) = (choices.memberships, choices.past_limit);
+        let mut combinations = choices.trials;
         let mut stated = self.stated_parts(callee, (generics, type_packs), condition);
         // GEN-7c, condition 6: what the callee asks of an operator is judged
         // in each instance.
@@ -1293,14 +1294,9 @@ impl<'a> Typer<'a> {
         let name = &program.modules[callee.0].declarations[callee.1].name;
         let body = &self.env.declaration.name;
         let mut remaining = crate::INSTANCES;
+        let limit = || untold_with_reason(program, callee, at, condition, TRIAL_LIMIT);
         if combinations.len() > remaining {
-            self.report_branch_admission(untold_with_reason(
-                program,
-                callee,
-                at,
-                condition,
-                TRIAL_LIMIT,
-            ));
+            self.report_branch_admission(limit());
             return !reflected;
         }
         for combination in &combinations {
@@ -1334,6 +1330,10 @@ impl<'a> Typer<'a> {
                 via: None,
             };
             if let Some(report) = argument_fails(program, &made, &given, &own, &self.constants) {
+                if past_limit {
+                    self.report_branch_admission(limit());
+                    return !reflected;
+                }
                 self.results.diagnostics.emit(if combination.is_empty() {
                     report
                 } else {
@@ -1349,13 +1349,7 @@ impl<'a> Typer<'a> {
                 member_trials.push(Vec::new());
             }
             let Some(rest) = remaining.checked_sub(member_trials.len()) else {
-                self.report_branch_admission(untold_with_reason(
-                    program,
-                    callee,
-                    at,
-                    condition,
-                    TRIAL_LIMIT,
-                ));
+                self.report_branch_admission(limit());
                 return !reflected;
             };
             remaining = rest;
@@ -1416,6 +1410,10 @@ impl<'a> Typer<'a> {
             // requirement tested past [`REQUIRING`], that is the reason,
             // as it is at a call that gives the member itself.
             if held != Some(Some(false)) && self.report_past_requiring(before, at) {
+                return !reflected;
+            }
+            if past_limit {
+                self.report_branch_admission(limit());
                 return !reflected;
             }
             let members = self.members_named(combination);
