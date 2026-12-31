@@ -4049,6 +4049,17 @@ fn a_tie_can_require_two_disjunctions_to_override_defaults_together() {
     );
 }
 
+/// GEN-6h.2. Each candidate needs an override from a separate guard.
+#[test]
+fn separate_guards_can_require_joint_overrides() {
+    let options = "const z: bool = false, const w: bool = false, const p: bool = false, const q: bool = false";
+    let left = (options, " requires z || w");
+    let right = (options, " requires p || q");
+    for (one, two) in [(left, right), (right, left)] {
+        check_guarded_tie(one, two, "z: true, p: true");
+    }
+}
+
 /// GEN-6h.2. Both defaults already satisfy the last disjunction.
 /// A failed override must leave room for the last required assignment.
 #[test]

@@ -828,8 +828,8 @@ namespace n_::captured_over_hgl
 // captured_over(x: f64, const by: f64) -> bool (graph), module demo.configurations, line 408
 struct impl_
 {
-    // The `capture` of `over` on line 408 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `over` on line 408 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_02_
     {
         static constexpr auto name = "demo.configurations:capture(over)";

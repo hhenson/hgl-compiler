@@ -1395,6 +1395,21 @@ fn repeated_output_parameters_agree_without_a_call() {
     }
 }
 
+/// TYPE-14, GEN-1.2, GEN-6d.1. The bare occurrence fixes R even
+/// when the nullable occurrence precedes it.
+#[test]
+fn repeated_nullable_output_uses_the_bare_occurrence() {
+    for pattern in ["R?, R", "R, R?"] {
+        check_candidate_result(
+            &format!(
+                "operator pair<R>(x: i64?) -> tuple<{pattern}>\n\
+                 impl const fn pair(x: i64?) -> tuple<i64?, i64?> => (x, x)\n"
+            ),
+            true,
+        );
+    }
+}
+
 /// GEN-3c, GEN-6d.1. The element type can stay open while the list
 /// already rules out a scalar result.
 #[test]

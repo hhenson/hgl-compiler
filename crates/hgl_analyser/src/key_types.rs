@@ -1608,7 +1608,7 @@ pub(crate) fn instance_key_types(
 pub(crate) fn written_keys(
     program: &Program,
     owner: OwnerId,
-    judged: impl Fn(TermKey) -> bool,
+    mut judged: impl FnMut(TermKey) -> bool,
     project: impl Fn(&Type) -> Option<Type>,
     diagnostics: &mut Diagnostics,
 ) -> Vec<Location> {

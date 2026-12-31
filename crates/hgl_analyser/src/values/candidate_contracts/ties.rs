@@ -1478,6 +1478,7 @@ fn record_tied_call<'t>(
         true
     };
     let mut fallbacks = Vec::new();
+    let mut overrides = Vec::new();
     let mut products: Vec<Vec<OptionDomain<'_>>> = Vec::new();
     let mut tried = Vec::new();
     for &(module, index, signature) in candidates {
@@ -1586,6 +1587,15 @@ fn record_tied_call<'t>(
                 }
             }
         }
+        // GEN-6h.2: different guards can require different overrides
+        // in the same call. Keep small products for the remaining budget
+        // after calls that let each candidate use its own defaults.
+        if !optional.is_empty() && product_fits(required.iter().chain(&optional)) {
+            let product: Vec<_> = required.iter().chain(&optional).cloned().collect();
+            if !overrides.contains(&product) {
+                overrides.push(product);
+            }
+        }
         if !singles.is_empty() || (!seeds.is_empty() && !optional.is_empty()) {
             fallbacks.push((singles, seeds, optional));
         }
@@ -1597,9 +1607,9 @@ fn record_tied_call<'t>(
     // incomplete calls. Large products still get the remaining budget.
     let (complete, large): (Vec<_>, Vec<_>) = products
         .into_iter()
-        .partition(|product| product_fits(product));
+        .partition(|product| product_fits(product.iter()));
     for product in complete {
-        if !remaining_combinations(declaration.at, &product, |inputs| judge(typer, inputs)) {
+        if !option_combinations(declaration.at, &product, |inputs| judge(typer, inputs)) {
             return outcome;
         }
     }
@@ -1619,8 +1629,8 @@ fn record_tied_call<'t>(
             }
         }
     }
-    for product in large {
-        if !remaining_combinations(declaration.at, &product, |inputs| judge(typer, inputs)) {
+    for product in large.into_iter().chain(overrides) {
+        if !option_combinations(declaration.at, &product, |inputs| judge(typer, inputs)) {
             return outcome;
         }
     }
@@ -1631,10 +1641,15 @@ fn record_tied_call<'t>(
 type OptionDomain<'a> = (Key, &'a Type, Vec<Constant>);
 
 /// Whether the entire product fits the GEN-6h trial budget.
-fn product_fits(product: &[OptionDomain<'_>]) -> bool {
-    product.iter().fold(1usize, |size, (_, _, values)| {
-        size.saturating_mul(values.len())
-    }) <= MAX_CONFIG_TRIALS
+fn product_fits<'a, 't: 'a>(product: impl IntoIterator<Item = &'a OptionDomain<'t>>) -> bool {
+    let mut size = 1usize;
+    for (_, _, values) in product {
+        size = size.saturating_mul(values.len());
+        if size == 0 || size > MAX_CONFIG_TRIALS {
+            return false;
+        }
+    }
+    true
 }
 
 /// GEN-6e.4, GEN-6h.2: the guard suggests complete calls. The normal
@@ -1742,25 +1757,23 @@ fn guarded_options(
 }
 
 /// GEN-6e.4: enumerate combinations without allocating the product.
-/// Skip the seed and single changes already judged. Stop at the shared limit.
-fn remaining_combinations(
+/// The shared cache skips previously judged seeds and single changes.
+fn option_combinations(
     at: Location,
     product: &[OptionDomain<'_>],
     mut judge: impl FnMut(&[Given]) -> bool,
 ) -> bool {
-    for mut trial in 1..MAX_CONFIG_TRIALS {
+    for mut trial in 0..MAX_CONFIG_TRIALS {
         let mut inputs = Vec::new();
-        let mut changed = 0;
         for (key, ty, values) in product {
             let index = trial % values.len();
             trial /= values.len();
-            changed += usize::from(index != 0);
             inputs.push(generic_input(at, key.clone(), ty, values[index].clone()));
         }
         if trial != 0 {
             break;
         }
-        if changed > 1 && !judge(&inputs) {
+        if !judge(&inputs) {
             return false;
         }
     }

@@ -218,6 +218,29 @@ fn settle_output(public: &Signature, signature: &Signature, arguments: &mut [Arg
         let mut found = vec![None; public.generics.len()];
         let pattern = super::candidates::success_pattern(pattern, result);
         super::unification::infer(pattern, result, &public.generics, &mut found);
+        // TYPE-14: R? matching i64? permits both i64 and i64? for R.
+        // A bare R matching i64? decides between them. Keep ordinary
+        // inference for all other slots and check the full projection below.
+        if pattern.any_part(
+            &|ty| matches!(ty, Type::Nullable(inner) if matches!(inner.as_ref(), Type::Parameter { .. })),
+            &|_| false,
+        ) {
+            crate::substitution::infer_type_occurrences(
+                pattern,
+                result,
+                &public.generics,
+                &mut found.clone(),
+                &mut |at, ty| {
+                    if let Type::Nullable(inner) = ty
+                        && let Some(index) = public.generics.iter().position(|g| g.at == at)
+                        && let Some(Argument::Type(bound)) = &mut found[index]
+                        && bound == inner.as_ref()
+                    {
+                        *bound = ty.clone();
+                    }
+                },
+            );
+        }
         for ((generic, argument), inferred) in public.generics.iter().zip(arguments).zip(found) {
             if !matches!(generic.kind, GenericKind::Pack { .. })
                 && !public

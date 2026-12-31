@@ -7,7 +7,7 @@
 //! writes arrivals directly or supplies them to a separate duration node
 //! that wakes as each value leaves (END-9).
 
-use crate::composites::Shape;
+use crate::composites::{Shape, nullable_scalar};
 use hgl_analyser::{ConstantValue, Program, Type};
 
 use crate::graphs::{CMP, scalar_type};
@@ -106,7 +106,7 @@ impl Window {
 fn element_type(program: &Program, ty: &Type) -> Option<String> {
     let scalar = |ty| scalar_type(ty).filter(|&name| name != CMP);
     Some(match ty {
-        Type::Nullable(inner) => format!("::std::option::Option<{}>", scalar(inner)?),
+        Type::Nullable(_) => nullable_scalar(ty)?,
         Type::List { element, .. } | Type::Set(element) => {
             format!("::std::vec::Vec<{}>", scalar(element)?)
         }

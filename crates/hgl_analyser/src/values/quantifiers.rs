@@ -1033,11 +1033,10 @@ impl Witnesses<'_, '_> {
                 {
                     let mut links = petgraph::unionfind::UnionFind::<usize>::new(state.len());
                     let mut pending = Vec::new();
-                    let mut waits = vec![false; state.len()];
+                    let mut bare = links.clone();
                     for term in terms {
                         if let Some((i, j)) = typer.open_value_pair(self.generics, term, &state) {
-                            waits[i] = true;
-                            waits[j] = true;
+                            bare.union(i, j);
                             links.union(i, j);
                         } else if let Some((slot, None, source)) =
                             typer.value_equality(self.declaration, self.generics, term, &state, &[])
@@ -1045,7 +1044,6 @@ impl Witnesses<'_, '_> {
                             // GEN-3c.3, GEN-15a.1: k == j + 0.0 can supply
                             // another sign for k only after j is bound.
                             pending.push(slot);
-                            waits[slot] = true;
                             for input in self.open_slots(&source, &state) {
                                 links.union(slot, input);
                             }
@@ -1053,12 +1051,17 @@ impl Witnesses<'_, '_> {
                     }
                     let connected = |slot| links.find(first) == links.find(slot);
                     other.retain(|(slot, _)| connected(*slot));
-                    // GEN-3c.3, GEN-15a.1: a slot with no incoming
-                    // offers left to evaluate has all its choices now.
-                    // Settle it before permuting its dependent expressions.
-                    if let Some(&(source, _)) = other.iter().find(|(slot, _)| !waits[*slot]) {
-                        other.retain(|(slot, _)| *slot == source);
-                    } else if !pending.into_iter().any(connected) {
+                    // GEN-3c.3, GEN-15a.1: settle a group of bare
+                    // aliases before the expressions that read it. Only
+                    // an incoming computed offer can add a new identity.
+                    let mut waits = vec![false; state.len()];
+                    for slot in pending {
+                        waits[bare.find(slot)] = true;
+                    }
+                    if let Some(&(source, _)) =
+                        other.iter().find(|(slot, _)| !waits[bare.find(*slot)])
+                    {
+                        other.retain(|(slot, _)| bare.find(*slot) == bare.find(source));
                         // GEN-3c.3: bare links only copy identities. If a
                         // slot already offers every identity in the group,
                         // settle it first, keeping every one of its choices.
