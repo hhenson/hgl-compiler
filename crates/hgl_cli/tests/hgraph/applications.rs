@@ -754,11 +754,21 @@ const SIDES: &str = concat!(
     "export fn echo<T>(const value: T) -> T {\n",
     "    yield 1s: value\n",
     "}\n",
+    "export fn second<T, U, const N: i64>(const tag: T, const value: U) -> U { yield 1s: value }\n",
+    "export fn emit<const N: i64, const M: i64 = 2>(const value: i64 = 1) -> i64 { yield 1s: value }\n",
 );
 
 /// The applications of `SIDES`: of the enum's entry; of the generic one,
 /// whose `T` its argument makes an `i64`, a `Side` and an `f64`.
-const SIDED: [(&str, &str); 4] = [
+const SIDED: [(&str, &str); 6] = [
+    (
+        "omitted.hgl",
+        "application demo.sides.omitted\n\nuse demo.sides::{emit}\n\neval emit(N: 4)\n",
+    ),
+    (
+        "suffix.hgl",
+        "application demo.sides.suffix\n\nuse demo.sides::{second}\n\neval second<i64>(1, 2.5, N: 4)\n",
+    ),
     (
         "sided.hgl",
         "application demo.sides.sided\n\nuse demo.sides::{sided}\n\neval sided(side: .buy)\n",
@@ -854,6 +864,23 @@ fn an_application_runs_with_what_starts_it_replaces() {
     assert_eq!(
         text(&output.stdout),
         "1970-01-01T00:00:01.000001Z  3.0\nran demo.sides.real on hgraph: 1 publication\n",
+        "{}",
+        text(&output.stderr)
+    );
+    // RUN-2, GEN-8c: the reread keeps N by name and still makes 3 an f64.
+    let output = run("demo.sides.suffix", &["--arg", "value=3"]);
+    assert_eq!(
+        text(&output.stdout),
+        "1970-01-01T00:00:01.000001Z  3.0\nran demo.sides.suffix on hgraph: 1 publication\n",
+        "{}",
+        text(&output.stderr)
+    );
+    // RUN-2, GEN-8c, GEN-8d: the guarded reread moves N to reach M's
+    // default. The override then supplies the first ordinary argument.
+    let output = run("demo.sides.omitted", &["--arg", "value=3"]);
+    assert_eq!(
+        text(&output.stdout),
+        "1970-01-01T00:00:01.000001Z  3\nran demo.sides.omitted on hgraph: 1 publication\n",
         "{}",
         text(&output.stderr)
     );
