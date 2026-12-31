@@ -214,6 +214,12 @@ test totals_start_at_zero {
 }
 ```
 
+A default can also select an operator by its input. In
+`const on: bool = true || probe(nothing<T>())`, suppose `nothing<T>()`
+returns `T?` and `probe` accepts only `i64?`. Omitting `on` works for
+`i64` and rejects for `str`, even though `true` skips the call
+([UNIT-8][units], [GEN-8d][generics], [EXPR-6][expressions]).
+
 Value tests check `Money`'s operator candidates and `larger` directly
 ([TST-3][tests]):
 
