@@ -14,8 +14,7 @@ use super::{
 };
 use crate::constant::ConstantSubstitution;
 use crate::hir::{
-    Argument, BinaryOperator, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value,
-    selected_case,
+    Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value, selected_case,
 };
 use crate::instance_set::Instance;
 use crate::program_tables::ConstInputFault;
