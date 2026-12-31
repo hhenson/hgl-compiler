@@ -229,12 +229,27 @@ fn a_direct_stop_reaches_the_sdk() {
     ];
     let mut child = gate_with(input, tree.path(), 2, scripts, "");
     let pids = link.line(&mut child);
-    let (parent, sdk) = pids.split_once(' ').unwrap();
     // The gate launches the SDK itself. The installed trap is ready
     // before the script sends its PID, regardless of when the gate waits.
-    assert_eq!(parent, child.id().to_string());
-    let pid = Pid::from_raw(sdk.parse().unwrap()).unwrap();
-    kill_process(pid, Signal::TERM).unwrap();
+    let gate = child.id().to_string();
+    let Some((parent, sdk)) = pids.split_once(' ') else {
+        link.give_up(
+            &mut child,
+            &format!("expected parent and SDK PIDs, got {pids:?}"),
+        );
+    };
+    if parent != gate {
+        link.give_up(
+            &mut child,
+            &format!("expected SDK parent {gate}, got {parent}"),
+        );
+    }
+    let Some(pid) = sdk.parse().ok().and_then(Pid::from_raw) else {
+        link.give_up(&mut child, &format!("invalid SDK PID {sdk:?}"));
+    };
+    if let Err(error) = kill_process(pid, Signal::TERM) {
+        link.give_up(&mut child, &format!("cannot stop SDK {sdk}: {error}"));
+    }
     link.ended(&mut child);
     let output = child.wait_with_output().unwrap();
     assert!(
