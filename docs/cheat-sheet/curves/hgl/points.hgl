@@ -1,0 +1,4 @@
+module curves.points
+
+# LIB-16: each module of the library `curves` begins with its name.
+export const fn basis_points(percent: i64) -> i64 => percent * 100

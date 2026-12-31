@@ -712,10 +712,10 @@ and each feed yields its first value a second later:
 
 ```console
 $ hgl run .
-1970-01-01T00:00:01.000001Z  delta<dict<str, f64>>(updated: ["AAPL": 1000.0], removed: [])
-1970-01-01T00:00:02.000001Z  delta<dict<str, f64>>(updated: ["AAPL": 1050.0, "MSFT": 1000.0], removed: [])
-1970-01-01T00:00:03.000001Z  delta<dict<str, f64>>(updated: ["AAPL": 630.0], removed: ["MSFT"])
-1970-01-01T00:00:04.000001Z  delta<dict<str, f64>>(updated: ["MSFT": 1050.0], removed: [])
+1970-01-01T00:00:01.000001Z  delta<dict<str, f64>>(updated: {"AAPL": 1000.0})
+1970-01-01T00:00:02.000001Z  delta<dict<str, f64>>(updated: {"AAPL": 1050.0, "MSFT": 1000.0})
+1970-01-01T00:00:03.000001Z  delta<dict<str, f64>>(updated: {"AAPL": 630.0}, removed: {"MSFT",})
+1970-01-01T00:00:04.000001Z  delta<dict<str, f64>>(updated: {"MSFT": 1050.0})
 ran examples.positions.trading_day on hgraph: 4 publications
 ```
 

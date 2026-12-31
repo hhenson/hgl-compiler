@@ -224,7 +224,7 @@ impl<'a> Typer<'a> {
 
     /// A reader that has declared nothing and checked nothing: for what
     /// is asked of the typed program as a whole, the `requires` of each
-    /// instance a call makes ([`super::requirements::instances_hold`]).
+    /// instance a call makes ([`super::instance_walk::instances_hold`]).
     pub(super) fn bare(
         program: &'a Program,
         module: &'a Module,

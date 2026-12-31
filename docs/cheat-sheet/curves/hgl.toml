@@ -1,0 +1,5 @@
+# A library in a directory of its own (LIB-6, LIB-7).
+source = ["hgl"]
+
+[library]
+name = "curves"
