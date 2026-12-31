@@ -121,14 +121,57 @@ fn a_call_given_a_connection_beside_a_pack_is_one() {
         r#"module m
 const fn k(const x: i64) -> i64 => x
 const fn add(x: i64, tail: ...i64) -> i64 => x
+operator total(x: i64, tail: ...i64) -> i64
+impl const fn total(x: i64, tail: ...i64) -> i64 => x
+fn by_operator(x: i64, rest: ...i64) -> i64 => k(total(x, ...rest)) #! phase/connection.as_constant FN-3
 fn name(x: i64, rest: ...i64) -> i64 => k(add(x, ...rest)) #! phase/connection.as_constant FN-3
 fn sum(x: i64, rest: ...i64) -> i64 => k(add(1 + x, ...rest)) #! phase/connection.as_constant FN-3
 fn nested(x: i64, rest: ...i64) -> i64 => k(add(add(x), ...rest)) #! phase/connection.as_constant FN-3
 fn entry(rest: ...i64{1:*}) -> i64 => k(add(rest[0], ...rest[1:])) #! phase/connection.as_constant FN-3
 fn chosen(x: i64, open: bool, rest: ...i64) -> i64 => k(add(if open { x } else { x + 1 }, ...rest)) #! phase/connection.as_constant FN-3
+fn asked(open: bool, rest: ...i64) -> i64 => k(add(if open { 1 } else { 2 }, ...rest)) #! phase/connection.as_constant FN-3
+fn deep(x: i64, rest: ...i64) -> i64 => k(add(add(add(x, ...rest), ...rest), ...rest)) #! phase/connection.as_constant FN-3
+fn made<...As>(x: i64, args: ...As) -> i64 => k(add(x, ...{for a in arg_keys(As): 1})) #! phase/connection.as_constant FN-3
 fn composed(f: fn(i64) -> i64, rest: ...i64) -> i64 => k(f(...rest)) #! phase/connection.as_constant FN-3
 fn fixed(const x: i64, rest: ...i64) -> i64 => k(add(x, ...rest))
 fn left(const x: i64, rest: ...i64) -> i64 => k(add(-x, ...rest))
+"#,
+    )]);
+}
+
+/// EXPR-34.8, EXPR-34.9: what a graph asks of the shape of a connection is an
+/// ordinary value, and a call given it beside a pack that may be empty is
+/// left to the instance.
+#[test]
+fn a_shape_asked_beside_a_pack_is_an_ordinary_value() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Shape { name: str }
+struct Round: Shape { radius: i64 }
+const fn k(const x: i64) -> i64 => x
+const fn pick(open: bool, tail: ...i64) -> i64 => 3
+fn cast(shape: Shape, rest: ...i64) -> i64 {
+    let round = shape as Round
+    return k(pick(round != null, ...rest))
+}
+fn tested(shape: Shape, rest: ...i64) -> i64 => k(pick(shape is Round, ...rest))
+fn compared(x: i64, rest: ...i64) -> i64 => k(pick(x != 1, ...rest)) #! phase/connection.as_constant FN-3
+"#,
+    )]);
+}
+
+/// FN-7, FN-19: a direct call of an anonymous function that spreads a pack is
+/// a connection as a named call is.
+#[test]
+fn a_direct_call_given_a_pack_is_a_connection() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn k(const x: i64) -> i64 => x
+fn spread(rest: ...i64{1}) -> i64 => k((fn(x: i64) -> i64 => x)(...rest)) #! phase/connection.as_constant FN-3
+fn beside(x: i64, rest: ...i64{0:1}) -> i64 => k((fn(a: i64, b: i64) -> i64 => a)(x, ...rest)) #! phase/connection.as_constant FN-3
+fn open(rest: ...i64{0:1}) -> i64 => k((fn(x: i64) -> i64 => 1)(2, ...rest))
 "#,
     )]);
 }
@@ -149,6 +192,8 @@ fn twice(rest: ...i64{3}) -> i64 {
     let some = rest[1:]
     return k(count(...some[1:])) #! phase/connection.as_constant FN-3
 }
+fn far(rest: ...i64{2:*}) -> i64 => k(count(...rest[-1000:])) #! phase/connection.as_constant FN-3
+fn far_empty(rest: ...i64{2:*}) -> i64 => k(count(...rest[:-1000]))
 fn may_be_empty(rest: ...i64{1:*}) -> i64 => k(count(...rest[1:]))
 fn empty(rest: ...i64{2}) -> i64 => k(count(...rest[2:]))
 "#,

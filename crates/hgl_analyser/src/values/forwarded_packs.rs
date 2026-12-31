@@ -177,9 +177,11 @@ impl<'a> Typer<'a> {
             .or(expected)
             .cloned()
             .unwrap_or(Type::Unknown);
-        let connects = self.spread_connects(list);
+        // The call below keeps the arguments it reads, or drops them.
+        let keeps = computed || named_tuple;
+        let connects = self.spread_connects(list) || !keeps && self.written_connects(list);
         self.record_pack_connection(list.at(), connects);
-        if computed || named_tuple {
+        if keeps {
             // GEN-7: keep the written arguments, but reread the spread
             // and the call after the enclosing instance supplies its keys.
             let mut kind = read_written(self);
@@ -225,8 +227,9 @@ impl<'a> Typer<'a> {
 
     /// Whether the call `list` gives a connection whatever entries its
     /// spreads have: a temporal function's result is one (FN-3), and so is
-    /// that of any call given one (FN-6), by an argument it writes or by a
-    /// pack, or a slice of one, that cannot be empty (GEN-10, FN-19d).
+    /// that of any call given a pack, or a slice of one, that cannot be empty
+    /// (FN-6, GEN-10, FN-19d). The arguments it writes beside them count
+    /// where the call keeps them, or by [`Typer::written_connects`].
     fn spread_connects(&self, list: &SourceUse) -> bool {
         if !self.in_composition() {
             return false;
@@ -253,7 +256,6 @@ impl<'a> Typer<'a> {
         });
         template
             || temporal
-            || (self.call_entries(list).iter()).any(|(_, _, value)| self.written_connects(value))
             || spread_operands(list).any(|spread| {
                 self.connected_pack(spread.view()).is_some_and(|pack| {
                     let generics = &self.env.signature.generics;
@@ -266,68 +268,29 @@ impl<'a> Typer<'a> {
             })
     }
 
-    /// Whether the operand `node` is a connection, as [`Typer::category`]
-    /// says of one that is read. A call that waits for a pack does not keep
-    /// its arguments, so this follows what is written, and reads and reports
-    /// nothing. A form it does not follow, a loop or a `switch` among them,
-    /// is left to the instance.
-    fn written_connects(&self, node: &SourceUse) -> bool {
-        let node = node.ungrouped();
-        let connects = |slot| {
-            node.operand(slot)
-                .is_some_and(|part| self.written_connects(&part))
-        };
-        match node.term() {
-            _ if node.is_name() => self.source_local(&node).is_some_and(|local| {
-                let read = &self.flow.locals()[local];
-                !self.names_pack(local)
-                    && !matches!(read.ty, Type::Function(_))
-                    && match read.category {
-                        ValueCategory::Connection => true,
-                        ValueCategory::Unsettled => self.pack_connections.contains(&read.at),
-                        ValueCategory::Value => false,
-                    }
-            }),
-            Term::Apply {
-                head: Head::Identity(name),
-                ..
-            } => match name {
-                CoreName::GetItem => match node.operand(Operand::Base) {
-                    Some(base) if self.pack_named(base.view()).is_some() => {
-                        self.connected_pack(base.view()).is_some()
-                    }
-                    _ => connects(Operand::Base) || connects(Operand::Key),
-                },
-                CoreName::GetAttr | CoreName::Slice => connects(Operand::Base),
-                CoreName::Binary(_) => connects(Operand::Left) || connects(Operand::Right),
-                CoreName::Unary(_) => connects(Operand::Sole),
-            },
-            Term::Apply {
-                head: Head::Primitive(Primitive::Aggregate(_)),
-                ..
-            } => (node.view().entries()).any(|entry| self.written_connects(&entry.retain())),
-            Term::Apply {
-                head: Head::Callable(_),
-                ..
-            } => {
-                let called = node.callee().is_some_and(|callee| {
-                    callee.lambda()
-                        || self.named_declarations(&callee).is_some()
-                        || self.source_local(&callee).is_some()
-                }) || self.named_declarations(&node).is_some();
-                called && self.spread_connects(&node)
-            }
-            // CTRL-13. A constant condition can leave either branch out.
-            _ if node.conditional() => {
-                let branch = |yes| {
-                    node.branch(yes)
-                        .and_then(|branch| branch.tail())
-                        .is_some_and(|tail| self.written_connects(&tail))
-                };
-                branch(true) && branch(false)
-            }
-            _ => false,
+    /// Whether an argument that the call `list` writes beside its spreads is
+    /// a connection (FN-6), for a call that does not keep what it reads. Each
+    /// is read as any expression is, so that [`Typer::category`] says it, and
+    /// the reading is taken back: it reports nothing, makes no instance and
+    /// spends none of the construct's allowance (EXPR-5).
+    fn written_connects(&mut self, list: &SourceUse) -> bool {
+        if !self.in_composition() {
+            return false;
         }
+        let program = self.env.program;
+        self.call_entries(list).into_iter().any(|(_, _, value)| {
+            let _apart = program.read_apart();
+            let mark = self.mark();
+            let allowance = (self.rereads, self.spent);
+            let connects =
+                self.trial_expression(&value, &Type::Unknown)
+                    .is_some_and(|(read, _)| {
+                        self.constant_place_category(&read) == ValueCategory::Connection
+                    });
+            self.take_back(mark, false);
+            (self.rereads, self.spent) = allowance;
+            connects
+        })
     }
 
     /// Check the declaration-time shape and bindings of a pack comprehension.
