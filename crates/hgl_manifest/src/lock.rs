@@ -452,7 +452,7 @@ impl fmt::Display for OutOfStep {
 /// `manifests` holds libraries' own manifests, by name: that of each `path`
 /// library, and those of fetched ones the caller has. A fetched tree is fixed
 /// by its commit. What only a manifest that is not given would show is not
-/// refused: [`unread_libraries`] says which those are. A missing lock is in
+/// refused: [`LockGraph::unread`] says which those are. A missing lock is in
 /// step with a manifest that names no library.
 pub fn check_in_step(
     lock: Option<&Lock>,
@@ -460,112 +460,23 @@ pub fn check_in_step(
     manifests: &BTreeMap<String, Manifest>,
 ) -> Result<(), OutOfStep> {
     match lock {
-        Some(lock) => unread_libraries(lock, project, manifests, true).map(drop),
+        Some(lock) => LockGraph::new(lock, project)?
+            .unread(manifests, true)
+            .map(drop),
         None if project.dependencies.is_empty() && project.test_dependencies.is_empty() => Ok(()),
         None => Err(OutOfStep::NoLock),
     }
 }
 
-/// Checks `lock` as [`check_in_step`] does, and gives the libraries whose
-/// manifests it still needs: those that the project reaches through the
-/// `manifests` given, in the lock's order. With `test` false, those that only
-/// `[test-dependencies]` reach are left out.
-///
-/// A caller reads these and asks again until there are none. So it reads, and
-/// fetches, only what a manifest it has checked names, and a row that no
-/// manifest accounts for is refused unread.
-pub fn unread_libraries<'a>(
+/// A lock held to the project's own tables, and its rows by name: what stays
+/// the same while the manifests of its libraries are read.
+pub struct LockGraph<'a> {
     lock: &'a Lock,
-    project: &Manifest,
-    manifests: &BTreeMap<String, Manifest>,
-    test: bool,
-) -> Result<Vec<&'a Library>, OutOfStep> {
-    for (table, held, now) in [
-        ("dependencies", &lock.dependencies, &project.dependencies),
-        (
-            "test-dependencies",
-            &lock.test_dependencies,
-            &project.test_dependencies,
-        ),
-    ] {
-        if let Some(name) = differing_entry(held, now) {
-            return Err(OutOfStep::Entry { table, name });
-        }
-    }
-    let requirements = project.requirements();
-    for (name, wanted) in &requirements {
-        let Some(row) = lock.libraries.iter().find(|row| &row.name == name) else {
-            return Err(OutOfStep::NoLibrary { name: name.clone() });
-        };
-        // One that only `[test-dependencies]` name may still be reached
-        // through an ordinary library; the walk below sees that.
-        let marked = row.test && !wanted.test_only;
-        if marked || !resolves_to(name, &wanted.requirement, &row.source) {
-            return Err(OutOfStep::Library { name: name.clone() });
-        }
-    }
-    // A lock built in memory can bypass the reader, which refuses this.
-    let mut rows = BTreeMap::new();
-    for row in &lock.libraries {
-        if rows.insert(row.name.as_str(), row).is_some() {
-            return Err(OutOfStep::Library {
-                name: row.name.clone(),
-            });
-        }
-    }
-    for library in &lock.libraries {
-        let Source::Path { dependencies, .. } = &library.source else {
-            continue;
-        };
-        let Some(manifest) = manifests.get(&library.name) else {
-            return Err(OutOfStep::PathManifestMissing {
-                name: library.name.clone(),
-            });
-        };
-        if *dependencies != manifest.dependencies {
-            return Err(OutOfStep::PathDependencies {
-                name: library.name.clone(),
-            });
-        }
-    }
-    let graph = Graph {
-        project,
-        requirements,
-        rows,
-        manifests,
-    };
-    let ordinary = graph.reach(&project.dependencies)?;
-    let tests = graph.reach(&project.test_dependencies)?;
-    let whole = ordinary.unread.is_empty();
-    for row in &lock.libraries {
-        let name = row.name.clone();
-        if ordinary.names.contains(&row.name) {
-            if row.test {
-                return Err(OutOfStep::Library { name });
-            }
-        } else if whole && tests.names.contains(&row.name) {
-            if !row.test {
-                return Err(OutOfStep::Library { name });
-            }
-        } else if whole && (tests.unread.is_empty() || !row.test) {
-            return Err(OutOfStep::Orphan { name });
-        }
-    }
-    let unread = |row: &&Library| {
-        ordinary.unread.contains(&row.name) || (test && tests.unread.contains(&row.name))
-    };
-    Ok(lock.libraries.iter().filter(unread).collect())
-}
-
-/// The locked libraries and what their manifests name.
-struct Graph<'a> {
     project: &'a Manifest,
     /// The project's own entries.
     requirements: BTreeMap<String, Wanted>,
     /// The lock's libraries, by name.
     rows: BTreeMap<&'a str, &'a Library>,
-    /// The manifests the caller has, by name.
-    manifests: &'a BTreeMap<String, Manifest>,
 }
 
 /// The libraries that one of the project's tables reaches.
@@ -576,10 +487,109 @@ struct Reach {
     unread: BTreeSet<String>,
 }
 
-impl Graph<'_> {
+impl<'a> LockGraph<'a> {
+    /// Checks what [`check_in_step`] can with no library's manifest: the
+    /// lock's `[project]` tables, and a row for each entry in them.
+    pub fn new(lock: &'a Lock, project: &'a Manifest) -> Result<Self, OutOfStep> {
+        for (table, held, now) in [
+            ("dependencies", &lock.dependencies, &project.dependencies),
+            (
+                "test-dependencies",
+                &lock.test_dependencies,
+                &project.test_dependencies,
+            ),
+        ] {
+            if let Some(name) = differing_entry(held, now) {
+                return Err(OutOfStep::Entry { table, name });
+            }
+        }
+        // A lock built in memory can bypass the reader, which refuses this.
+        let mut rows = BTreeMap::new();
+        for row in &lock.libraries {
+            if rows.insert(row.name.as_str(), row).is_some() {
+                return Err(OutOfStep::Library {
+                    name: row.name.clone(),
+                });
+            }
+        }
+        let requirements = project.requirements();
+        for (name, wanted) in &requirements {
+            let Some(row) = rows.get(name.as_str()) else {
+                return Err(OutOfStep::NoLibrary { name: name.clone() });
+            };
+            // One that only `[test-dependencies]` name may still be reached
+            // through an ordinary library; `unread` sees that.
+            let marked = row.test && !wanted.test_only;
+            if marked || !resolves_to(name, &wanted.requirement, &row.source) {
+                return Err(OutOfStep::Library { name: name.clone() });
+            }
+        }
+        Ok(LockGraph {
+            lock,
+            project,
+            requirements,
+            rows,
+        })
+    }
+
+    /// Checks the rest of what [`check_in_step`] does, and gives the libraries
+    /// whose manifests it still needs: those that the project reaches through
+    /// the `manifests` given, in the lock's order. With `test` false, those
+    /// that only `[test-dependencies]` reach are left out.
+    ///
+    /// A caller reads these and asks again until there are none. So it reads,
+    /// and fetches, only what a manifest it has checked names, and a row that
+    /// no manifest accounts for is refused unread.
+    pub fn unread(
+        &self,
+        manifests: &BTreeMap<String, Manifest>,
+        test: bool,
+    ) -> Result<Vec<&'a Library>, OutOfStep> {
+        for library in &self.lock.libraries {
+            let Source::Path { dependencies, .. } = &library.source else {
+                continue;
+            };
+            let Some(manifest) = manifests.get(&library.name) else {
+                return Err(OutOfStep::PathManifestMissing {
+                    name: library.name.clone(),
+                });
+            };
+            if *dependencies != manifest.dependencies {
+                return Err(OutOfStep::PathDependencies {
+                    name: library.name.clone(),
+                });
+            }
+        }
+        let ordinary = self.reach(&self.project.dependencies, manifests)?;
+        let tests = self.reach(&self.project.test_dependencies, manifests)?;
+        let whole = ordinary.unread.is_empty();
+        for row in &self.lock.libraries {
+            let name = row.name.clone();
+            if ordinary.names.contains(&row.name) {
+                if row.test {
+                    return Err(OutOfStep::Library { name });
+                }
+            } else if whole && tests.names.contains(&row.name) {
+                if !row.test {
+                    return Err(OutOfStep::Library { name });
+                }
+            } else if whole && (tests.unread.is_empty() || !row.test) {
+                return Err(OutOfStep::Orphan { name });
+            }
+        }
+        let unread = |row: &&Library| {
+            ordinary.unread.contains(&row.name) || (test && tests.unread.contains(&row.name))
+        };
+        Ok(self.lock.libraries.iter().filter(unread).collect())
+    }
+
     /// The libraries `entries` of the project reach, each held to every
     /// entry that names it on the way (LIB-3, LIB-9).
-    fn reach(&self, entries: &Entries) -> Result<Reach, OutOfStep> {
+    fn reach(
+        &self,
+        entries: &Entries,
+        manifests: &BTreeMap<String, Manifest>,
+    ) -> Result<Reach, OutOfStep> {
         let mut reach = Reach {
             names: BTreeSet::new(),
             unread: BTreeSet::new(),
@@ -592,7 +602,7 @@ impl Graph<'_> {
             let Some(row) = self.rows.get(name.as_str()) else {
                 return Err(OutOfStep::NoLibrary { name: name.clone() });
             };
-            let Some(manifest) = self.manifests.get(name) else {
+            let Some(manifest) = manifests.get(name) else {
                 reach.unread.insert(name.clone());
                 continue;
             };

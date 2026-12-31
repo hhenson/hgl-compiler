@@ -5,8 +5,8 @@ use std::path::Path;
 
 use super::{commit, manifest};
 use crate::{
-    Library, Lock, Manifest, OutOfStep, Release, Requirement, Source, Tree, check_in_step, resolve,
-    unread_libraries,
+    Library, Lock, LockGraph, Manifest, OutOfStep, Release, Requirement, Source, Tree,
+    check_in_step, resolve,
 };
 
 fn release(text: &str) -> Release {
@@ -665,9 +665,11 @@ fn only_what_a_known_manifest_names_is_still_to_be_read() {
     let rows = [("a", false), ("b", false), ("t", true), ("x", true)]
         .map(|(name, test)| row(name, "2026.1.1", test));
     let lock = Lock::new(&project, rows.to_vec());
+    let graph = LockGraph::new(&lock, &project).expect("as the project names");
     let unread = |known: &[(String, Manifest)], test: bool| {
         let known = known.iter().cloned().collect();
-        unread_libraries(&lock, &project, &known, test)
+        graph
+            .unread(&known, test)
             .map(|rows| rows.iter().map(|row| row.name.clone()).collect::<Vec<_>>())
     };
     assert_eq!(unread(&[], true), Ok(vec!["a".into(), "t".into()]));

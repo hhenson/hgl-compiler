@@ -462,6 +462,7 @@ fn an_address_moved_to_the_project_is_read_back_as_a_directory() {
         ("libs/a", "libs/a/../rates"),
         ("-vendor", "./-vendor/../rates"),
         ("libs:a", "./libs:a/../rates"),
+        ("libs://a", "./libs://a/../rates"),
     ] {
         let path = format!("/p/{directory}");
         let trees = Trees::from([

@@ -128,7 +128,7 @@ impl Requirement {
             let moved = format!("{}/{text}", base.trim_end_matches('/'));
             // It is still a directory: the lock's reader takes a `-` in front
             // for an option, and `a:b/c` for a host.
-            if !library.has_root() && (moved.starts_with('-') || is_remote(&moved)) {
+            if moved.starts_with('-') || is_remote(&moved) {
                 format!("./{moved}")
             } else {
                 moved
@@ -163,11 +163,9 @@ impl Requirement {
 /// Whether `address` is an `https` or `ssh` address, a URL or git's
 /// `host:path` form, rather than a directory (LIB-7). On Windows a colon
 /// after one letter is a drive, so `C:\libs\x` is a directory there; on
-/// other systems `g:team/pricing` is the host `g`, as git reads it.
+/// other systems `g:team/pricing` is the host `g`, as git reads it. A colon
+/// after a slash, `://` too, is in a directory's name: `./libs://a`.
 pub fn is_remote(address: &str) -> bool {
-    if address.contains("://") {
-        return true;
-    }
     match address.split_once(':') {
         Some((host, _)) if cfg!(windows) && host.len() == 1 => false,
         Some((host, _)) => !host.is_empty() && !host.contains(['/', '\\']),
@@ -324,9 +322,26 @@ impl Manifest {
         Ok(())
     }
 
+    /// The project's own entry that counts for the library `name`. Where both
+    /// tables name it, [`Manifest::check_project_tables`] has made sure they
+    /// agree, so the greater release is the one to use (LIB-3).
+    pub fn requirement(&self, name: &str) -> Option<&Requirement> {
+        self.counting(name).map(|(_, requirement)| requirement)
+    }
+
+    /// [`Manifest::requirement`] with the table that holds it.
+    fn counting(&self, name: &str) -> Option<(&'static str, &Requirement)> {
+        let ordinary = self.dependencies.get(name);
+        let test = self.test_dependencies.get(name);
+        match (ordinary, test) {
+            (Some(a), Some(b)) if b.release() > a.release() => Some(("test-dependencies", b)),
+            (Some(a), _) => Some(("dependencies", a)),
+            (None, Some(b)) => Some(("test-dependencies", b)),
+            (None, None) => None,
+        }
+    }
+
     /// The entry that counts for each library the two tables name, by name.
-    /// Where both name one library, [`Manifest::check_project_tables`] has
-    /// made sure they agree, so the greater release is the one to use (LIB-3).
     pub(crate) fn requirements(&self) -> BTreeMap<String, Wanted> {
         let names: BTreeSet<&String> = self
             .dependencies
@@ -335,26 +350,15 @@ impl Manifest {
             .collect();
         let mut wanted = BTreeMap::new();
         for name in names {
-            let ordinary = self.dependencies.get(name);
-            let test = self.test_dependencies.get(name);
-            let (table, requirement) = match (ordinary, test) {
-                (Some(a), Some(b)) => match (a, b) {
-                    (
-                        Requirement::Release { release: x, .. },
-                        Requirement::Release { release: y, .. },
-                    ) if y > x => ("test-dependencies", b),
-                    _ => ("dependencies", a),
-                },
-                (Some(a), None) => ("dependencies", a),
-                (None, Some(b)) => ("test-dependencies", b),
-                (None, None) => continue,
+            let Some((table, requirement)) = self.counting(name) else {
+                continue;
             };
             wanted.insert(
                 name.clone(),
                 Wanted {
                     requirement: requirement.clone(),
                     table,
-                    test_only: ordinary.is_none(),
+                    test_only: !self.dependencies.contains_key(name),
                 },
             );
         }

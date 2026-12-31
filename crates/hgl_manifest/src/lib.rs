@@ -17,7 +17,7 @@
 //! * [`edit_project`]: edits to release requirements for add and update (LIB-12).
 //! * [`resolve`]: which tree each library of a build uses (LIB-3, LIB-9).
 //! * [`Lock`]: the lock, read and written, [`check_in_step`] and
-//!   [`unread_libraries`] (LIB-10).
+//!   [`LockGraph`] (LIB-10).
 //!
 //! # For readers coming from C++
 //!
@@ -37,7 +37,7 @@ mod tests;
 
 pub use edit::{Edit, edit_project};
 pub use error::{Error, Warning};
-pub use lock::{Library, Lock, OutOfStep, Source, check_in_step, unread_libraries};
+pub use lock::{Library, Lock, LockGraph, OutOfStep, Source, check_in_step};
 pub use manifest::{
     Entries, LOCK_FILE, LibraryTable, MANIFEST_FILE, Manifest, Parsed, Requirement, STD_ADDRESS,
     find_manifest, is_remote,

@@ -1661,13 +1661,15 @@ fn a_locked_library_that_nothing_names_is_not_fetched() {
 }
 
 /// LIB-10, LIB-14: `--std-address` stands for std's address only where the
-/// entry leaves it out, also where a locked tree is fetched again. The lock
-/// holds the same address for both forms.
+/// entry that counts leaves it out, also where a locked tree is fetched again.
+/// The lock holds the same address for both forms.
 #[test]
 fn a_locked_std_is_fetched_from_the_address_its_entry_means() {
     let world = World::new();
-    let (repository, commit) = world.repository("hgl_std", &library("std"));
+    let (repository, first) = world.repository("hgl_std", &library("std"));
     world.git(&repository, &["tag", "2026.12.1"]);
+    let second = world.commit(&repository, &format!("{}# 2\n", library("std")));
+    world.git(&repository, &["tag", "2026.12.2"]);
     // git takes the test's repository for std's own address.
     let config = format!(
         "[url \"{}\"]\n\tinsteadOf = {STD_ADDRESS}\n",
@@ -1675,16 +1677,23 @@ fn a_locked_std_is_fetched_from_the_address_its_entry_means() {
     );
     fs::write(world.git_config(), config).unwrap();
     let absent = world.path("absent").display().to_string();
-    for (entry, status) in [
-        (
-            format!("{{ git = \"{STD_ADDRESS}\", release = \"2026.12.1\" }}"),
-            0,
-        ),
-        ("\"2026.12.1\"".to_owned(), 2),
+    let bare = |release: &str| format!("std = \"{release}\"\n");
+    let explicit =
+        |release: &str| format!("std = {{ git = \"{STD_ADDRESS}\", release = \"{release}\" }}\n");
+    let (one, two) = ("2026.12.1", "2026.12.2");
+    for (ordinary, test, commit, status) in [
+        (explicit(one), String::new(), &first, 0),
+        (bare(one), String::new(), &first, 2),
+        (bare(one), explicit(two), &second, 0),
+        (explicit(one), bare(two), &second, 2),
+        (explicit(two), bare(one), &second, 0),
+        (bare(two), explicit(one), &second, 2),
     ] {
-        world.manifest(&format!("[dependencies]\nstd = {entry}\n"));
+        world.manifest(&format!(
+            "[dependencies]\n{ordinary}[test-dependencies]\n{test}"
+        ));
         assert_status(&world.fetch(&[]), 0);
-        assert_eq!(locked_commit(&world.lock(), "std"), commit);
+        assert_eq!(locked_commit(&world.lock(), "std"), *commit);
         fs::remove_dir_all(world.cache().join("std")).unwrap();
         assert_status(&world.fetch(&["--std-address", &absent]), status);
     }

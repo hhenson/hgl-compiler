@@ -599,20 +599,18 @@ impl Version {
 }
 
 /// The entry that a locked library was resolved from, for the form of its
-/// address: the project's own, or one of the libraries whose manifests are
-/// `known`.
+/// address: the project's own that counts, as [`resolve`] takes it, or one of
+/// the libraries whose manifests are `known`.
 fn entry_of<'m>(
     project: &'m Manifest,
     known: &'m BTreeMap<String, Manifest>,
     name: &str,
 ) -> Option<&'m Requirement> {
-    let own = project.dependencies.get(name);
-    own.or_else(|| project.test_dependencies.get(name))
-        .or_else(|| {
-            known
-                .values()
-                .find_map(|manifest| manifest.dependencies.get(name))
-        })
+    project.requirement(name).or_else(|| {
+        known
+            .values()
+            .find_map(|manifest| manifest.dependencies.get(name))
+    })
 }
 
 impl<'a> Fetcher<'a> {
@@ -700,9 +698,12 @@ impl<'a> Fetcher<'a> {
             if let Source::Path { .. } = library.source {
                 let name = &library.name;
                 let version = Version::of(&library.source, project.directory());
-                self.read(name, &version, "path")?
+                let manifest = self.read(name, &version, "path")?;
+                manifest
                     .check_library_name(name)
                     .map_err(|error| refuse(name, error))?;
+                // The tree is live: the lock is held to what is read last.
+                manifests.insert(name.clone(), manifest);
             }
         }
         let load =
@@ -941,8 +942,50 @@ fn short(commit: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_remote, locate, plain_path};
+    use super::{
+        Cache, Fetcher, Lock, Manifest, Options, Selections, is_remote, locate, path_manifests,
+        plain_path,
+    };
+    use std::fs;
     use std::path::Path;
+
+    /// LIB-10: a path library that changes after the lock was first checked
+    /// is held to the lock as it is read last.
+    #[test]
+    fn a_path_library_changed_between_two_reads_is_out_of_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = "[dependencies]\nlocal = { path = \"local\" }\n";
+        let library = dir.path().join("local/hgl.toml");
+        fs::create_dir(dir.path().join("local")).unwrap();
+        fs::write(&library, "[library]\nname = \"local\"\n").unwrap();
+        let project = Manifest::parse_project(&dir.path().join("hgl.toml"), entry)
+            .unwrap()
+            .manifest;
+        let text = format!(
+            "{}\n[[library]]\nname = \"local\"\npath = \"local\"\n",
+            entry.replace("[dep", "[project.dep")
+        );
+        let (lock, _) = Lock::parse(&dir.path().join("hgl.lock"), &text).unwrap();
+        let options = Options {
+            start: dir.path().to_path_buf(),
+            offline: true,
+            cache: Cache::new(dir.path().join("cache")),
+            std_address: None,
+        };
+        let selections = Selections::new();
+        let keep = |snapshot| {
+            Fetcher::new(&options, &selections, &project, Some(&lock), true)
+                .keep_all(&lock, snapshot)
+        };
+        let snapshot = path_manifests(&project, Some(&lock)).manifests;
+        assert_eq!(keep(snapshot.clone()), Ok(true));
+        fs::write(
+            &library,
+            "[library]\nname = \"local\"\n[dependencies]\nother = { path = \"../other\" }\n",
+        )
+        .unwrap();
+        assert_eq!(keep(snapshot), Ok(false));
+    }
 
     #[test]
     fn urls_and_host_paths_are_remote() {
@@ -953,6 +996,7 @@ mod tests {
         assert!(!is_remote("../libs/pricing"));
         assert!(!is_remote("/srv/libs/pricing"));
         assert!(!is_remote("libs/a:b"), "a colon after a slash is in a path");
+        assert!(!is_remote("./libs://a/../rates"), "and so is `://`");
     }
 
     /// LIB-7: a one-letter host is an ssh alias except on Windows, where it

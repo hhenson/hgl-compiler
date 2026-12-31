@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use hgl_manifest::{
-    LOCK_FILE, Library, Lock, MANIFEST_FILE, Manifest, OutOfStep, Source, check_in_step,
-    unread_libraries,
+    LOCK_FILE, Library, Lock, LockGraph, MANIFEST_FILE, Manifest, OutOfStep, Source, check_in_step,
 };
 
 use crate::{Cache, Event, FETCHED, Fetcher, Options, Selections, Version, read_lock};
@@ -216,9 +215,9 @@ pub(crate) enum Stopped<E> {
 ///
 /// `load` puts one library's tree in the cache where it is not, and gives its
 /// manifest. It is told the manifests known so far. It is called only for a
-/// library that a checked manifest names, and first for those in the cache: a
-/// lock that they show to be out of step is refused with nothing fetched for
-/// it. With [`Missing::Allow`] only trees in the cache are read, those among
+/// library that a checked manifest names, and first for all of those in the
+/// cache: a lock that they show to be out of step is refused with nothing
+/// fetched for it. With [`Missing::Allow`] only trees in the cache are read, those among
 /// them that a missing one would lead to.
 pub(crate) fn walk<E>(
     lock: &Lock,
@@ -235,24 +234,30 @@ pub(crate) fn walk<E>(
         }
         Source::Path { .. } => false,
     };
+    let graph = LockGraph::new(lock, project).map_err(Stopped::OutOfStep)?;
     loop {
-        let unread =
-            unread_libraries(lock, project, manifests, test).map_err(Stopped::OutOfStep)?;
-        let held = unread.iter().copied().find(in_cache);
-        let next = held.or_else(|| match missing {
-            Missing::Fetch | Missing::Refuse => unread.first().copied(),
-            Missing::Allow => lock
-                .libraries
-                .iter()
-                .filter(|library| test || !library.test)
-                .filter(|library| !manifests.contains_key(&library.name))
-                .find(in_cache),
-        });
-        let Some(library) = next else {
+        let unread = graph.unread(manifests, test).map_err(Stopped::OutOfStep)?;
+        let mut next: Vec<&Library> = unread.iter().copied().filter(in_cache).collect();
+        if next.is_empty() {
+            match missing {
+                // One at a time: it may lead to a tree in the cache.
+                Missing::Fetch | Missing::Refuse => next.extend(unread.first().copied()),
+                Missing::Allow => next.extend(
+                    lock.libraries
+                        .iter()
+                        .filter(|library| test || !library.test)
+                        .filter(|library| !manifests.contains_key(&library.name))
+                        .filter(in_cache),
+                ),
+            }
+        }
+        if next.is_empty() {
             return Ok(());
-        };
-        let manifest = load(library, manifests).map_err(Stopped::Failed)?;
-        manifests.insert(library.name.clone(), manifest);
+        }
+        for library in next {
+            let manifest = load(library, manifests).map_err(Stopped::Failed)?;
+            manifests.insert(library.name.clone(), manifest);
+        }
     }
 }
 
