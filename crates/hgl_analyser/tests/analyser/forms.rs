@@ -490,19 +490,19 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
             "operator p<...Ps>(x: tuple<...Ps>) -> i64\nimpl const fn p(x: str) -> i64 => 1\n",
             "3:17",
         ),
-        // GEN-17: the candidate's callback says what `Ps[0]` is.
+        // GEN-17: the candidate's callback says what `Ps[pos_zero]` is.
         (
-            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[0]) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: str) -> i64 => 1\n",
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[pos_zero]) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: str) -> i64 => 1\n",
             "3:43",
         ),
         // GEN-17a: a named input has no position, and a written callback has no
         // member beyond its inputs, whatever takes it.
         (
-            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[0]) -> i64\nimpl const fn p(f: const fn(item: i64) -> bool, x: i64) -> i64 => 1\n",
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[pos_zero]) -> i64\nimpl const fn p(f: const fn(item: i64) -> bool, x: i64) -> i64 => 1\n",
             "3:49",
         ),
         (
-            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[1]) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: any) -> i64 => 1\n",
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[pos_one]) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: any) -> i64 => 1\n",
             "3:43",
         ),
         // GEN-17: two callbacks that reflect one pack take the same inputs.
@@ -522,7 +522,7 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
             "3:50",
         ),
         (
-            "operator p<...Ps>(x: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> i64 requires Ps[0] == i64\nimpl const fn p<...Qs>(x: tuple<...Qs>, f: const fn(str) -> bool) -> i64 => 1\n",
+            "operator p<...Ps>(x: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> i64 requires Ps[pos_zero] == i64\nimpl const fn p<...Qs>(x: tuple<...Qs>, f: const fn(str) -> bool) -> i64 => 1\n",
             "3:24",
         ),
         (
@@ -530,7 +530,7 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
             "3:59",
         ),
         (
-            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[1]) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: any) -> i64 => 1\n",
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[pos_one]) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: any) -> i64 => 1\n",
             "3:43",
         ),
         (
@@ -587,27 +587,27 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
         // GEN-17b: a member of a pack that a tuple gives, whole or by its only
         // split.
         (
-            "operator p<...As{1:*}>(x: tuple<...As>, y: As[0]) -> i64\nimpl const fn p(x: tuple<str>, y: i64) -> i64 => 1\n",
+            "operator p<...As{1:*}>(x: tuple<...As>, y: As[pos_zero]) -> i64\nimpl const fn p(x: tuple<str>, y: i64) -> i64 => 1\n",
             "3:32",
         ),
         (
-            "operator p<...As{1:*}, ...Bs>(x: tuple<...As, i64, ...Bs>, y: As[0]) -> i64\nimpl const fn p(x: tuple<str, i64, bool>, y: i64) -> i64 => 1\n",
+            "operator p<...As{1:*}, ...Bs>(x: tuple<...As, i64, ...Bs>, y: As[pos_zero]) -> i64\nimpl const fn p(x: tuple<str, i64, bool>, y: i64) -> i64 => 1\n",
             "3:43",
         ),
         // GEN-10c: a pack of one width does not hide the entry after it, and
         // its own member is no other type.
         (
-            "operator p<...Ps{2}>(x: tuple<...Ps>, y: Ps[1]) -> i64\nimpl const fn p<...Qs{1}>(x: tuple<...Qs, i64>, y: str) -> i64 => 1\n",
-            "3:51",
+            "operator p<...Ps{2}>(x: tuple<...Ps>, y: Ps[pos_one]) -> i64\nimpl const fn p<...Qs{1}>(x: tuple<...Qs, i64>, y: str) -> i64 => 1\n",
+            "3:48",
         ),
         (
-            "operator p<...Ps{2}>(x: tuple<...Ps>, y: Ps[0]) -> i64\nimpl const fn p<...Qs{1}>(x: tuple<...Qs, i64>, y: str) -> i64 => 1\n",
-            "3:51",
+            "operator p<...Ps{2}>(x: tuple<...Ps>, y: Ps[pos_zero]) -> i64\nimpl const fn p<...Qs{1}>(x: tuple<...Qs, i64>, y: str) -> i64 => 1\n",
+            "3:48",
         ),
         // The first type of a pack that has at least one.
         (
-            "operator p<...Ps{1:*}>(x: tuple<...Ps>, y: Ps[0]) -> i64\nimpl const fn p<...Qs{1:*}>(x: tuple<...Qs, i64>, y: str) -> i64 => 1\n",
-            "3:53",
+            "operator p<...Ps{1:*}>(x: tuple<...Ps>, y: Ps[pos_zero]) -> i64\nimpl const fn p<...Qs{1:*}>(x: tuple<...Qs, i64>, y: str) -> i64 => 1\n",
+            "3:50",
         ),
         // GEN-3c: the candidate's condition says what its callback takes.
         (
@@ -620,7 +620,9 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
             "3:15",
         ),
     ] {
-        let checked = module(text);
+        let checked = module(&format!(
+            "{text}const pos_zero: i64 = 0\nconst pos_one: i64 = 1\n"
+        ));
         assert_eq!(
             checked.summary(),
             [format!("m.hgl:{at} operator/impl.parameter GEN-6")],
@@ -654,7 +656,12 @@ fn a_candidate_binds_the_operators_generic_parameters() {
         // A condition, and a callback, that give the operator's type.
         "operator plain(value: i64) -> i64\n",
         "impl const fn plain<U>(value: U) -> i64 requires U == i64 => 1\n",
-        "operator first<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[0]) -> i64\n",
+        // GEN-17a,b: pack_member takes an identifier even for a position.
+        "const pos_zero: i64 = 0\n",
+        "const pos_one: i64 = 1\n",
+        "const end_one: i64 = -1\n",
+        "const end_two: i64 = -2\n",
+        "operator first<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[pos_zero]) -> i64\n",
         "impl const fn first(f: const fn(i64) -> bool, x: i64) -> i64 => x\n",
         "operator both<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> i64) -> i64\n",
         "impl const fn both(f: const fn(i64) -> bool, g: const fn(i64) -> i64) -> i64 => 1\n",
@@ -681,17 +688,17 @@ fn a_candidate_binds_the_operators_generic_parameters() {
         "operator even<...As{1}, ...Bs{1}>(x: tuple<...As, ...Bs>) -> i64\n",
         "impl const fn even<...Qs>(x: tuple<...Qs, ...Qs>) -> i64 => 1\n",
         // GEN-17b: a member of a pack that the only split of a tuple gives.
-        "operator beside<...As{1:*}, ...Bs>(x: tuple<...As, i64, ...Bs>, y: As[0]) -> i64\n",
+        "operator beside<...As{1:*}, ...Bs>(x: tuple<...As, i64, ...Bs>, y: As[pos_zero]) -> i64\n",
         "impl const fn beside(x: tuple<str, i64, bool>, y: str) -> i64 => 1\n",
         // GEN-10c, GEN-17a: the same members, from the start and from the end.
-        "operator ends<...Ps{2}>(x: tuple<...Ps>, y: Ps[-2], z: Ps[1], w: Ps[0]) -> i64\n",
-        "impl const fn ends<...Qs{1}>(x: tuple<...Qs, i64>, y: Qs[0], z: i64, w: Qs[-1]) -> i64 => z\n",
-        "operator edges<...Ps{1:*}>(x: tuple<...Ps>, y: Ps[0], z: list<tuple<...Ps>>) -> i64\n",
-        "impl const fn edges<...Qs{1:*}>(x: tuple<...Qs, i64>, y: Qs[0], z: list<tuple<...Qs, i64>>) -> i64 => 1\n",
-        "operator last<...Ps{1:*}>(x: tuple<...Ps>, y: Ps[-1]) -> i64\n",
-        "impl const fn last<...Qs{1:*}>(x: tuple<i64, ...Qs>, y: Qs[-1]) -> i64 => 1\n",
-        "operator told<...Ps{2}>(x: tuple<...Ps>, y: Ps[0]) -> i64\n",
-        "impl const fn told<...Qs{1}>(x: tuple<...Qs, i64>, y: str) -> i64 requires Qs[0] == str => 1\n",
+        "operator ends<...Ps{2}>(x: tuple<...Ps>, y: Ps[end_two], z: Ps[pos_one], w: Ps[pos_zero]) -> i64\n",
+        "impl const fn ends<...Qs{1}>(x: tuple<...Qs, i64>, y: Qs[pos_zero], z: i64, w: Qs[end_one]) -> i64 => z\n",
+        "operator edges<...Ps{1:*}>(x: tuple<...Ps>, y: Ps[pos_zero], z: list<tuple<...Ps>>) -> i64\n",
+        "impl const fn edges<...Qs{1:*}>(x: tuple<...Qs, i64>, y: Qs[pos_zero], z: list<tuple<...Qs, i64>>) -> i64 => 1\n",
+        "operator last<...Ps{1:*}>(x: tuple<...Ps>, y: Ps[end_one]) -> i64\n",
+        "impl const fn last<...Qs{1:*}>(x: tuple<i64, ...Qs>, y: Qs[end_one]) -> i64 => 1\n",
+        "operator told<...Ps{2}>(x: tuple<...Ps>, y: Ps[pos_zero]) -> i64\n",
+        "impl const fn told<...Qs{1}>(x: tuple<...Qs, i64>, y: str) -> i64 requires Qs[pos_zero] == str => 1\n",
         // GEN-3c: a condition that gives the callback the operator's inputs.
         "operator agreed<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\n",
         "impl const fn agreed<...Qs>(f: const fn(i64) -> bool, g: const fn(...{Qs}) -> bool) -> i64 requires tuple<...Qs> == tuple<i64> => 1\n",
@@ -707,7 +714,7 @@ fn a_candidate_binds_the_operators_generic_parameters() {
 }
 
 /// GEN-6b.1, GEN-6b.4, TYPE-14: a `T?` taken as `i64` beside a `T` taken as
-/// `i64?` binds `T` to `i64?`, in either order and for any number of them.
+/// `i64?` binds `T` to `i64?`. UNIT-8 permits either order in braces.
 #[test]
 fn a_nullable_input_never_hides_the_type_of_another() {
     for nullable_first in [true, false] {
@@ -731,7 +738,7 @@ fn a_nullable_input_never_hides_the_type_of_another() {
         let public = list(&|n| [format!("a{n}: T{n}?"), format!("b{n}: T{n}")]);
         let given = list(&|n| [format!("a{n}: i64"), format!("b{n}: i64?")]);
         let checked = module(&format!(
-            "operator many<{generics}>({public}) -> i64\nimpl const fn many({given}) -> i64 => 1\n"
+            "operator many<{generics}>{{{public}}}() -> i64\nimpl const fn many{{{given}}}() -> i64 => 1\n"
         ));
         assert_eq!(checked.summary(), NONE, "{}", checked.report);
     }
@@ -772,15 +779,15 @@ fn a_fixed_entry_after_many_packs_is_compared() {
 #[test]
 fn a_written_callback_honours_the_operators_requires() {
     for (requires, candidate, rejects) in [
-        ("Ps[0] == i64", "p(f: const fn(str) -> bool)", true),
-        ("Ps[0] == i64", "p(f: const fn(i64) -> bool)", false),
+        ("Ps[pos_zero] == i64", "p(f: const fn(str) -> bool)", true),
+        ("Ps[pos_zero] == i64", "p(f: const fn(i64) -> bool)", false),
         (
-            "Ps[0] == i64",
+            "Ps[pos_zero] == i64",
             "p<...Qs>(f: const fn(str, ...{Qs}) -> bool)",
             true,
         ),
         (
-            "Ps[0] == i64",
+            "Ps[pos_zero] == i64",
             "p<...Qs>(f: const fn(i64, ...{Qs}) -> bool)",
             false,
         ),
@@ -806,7 +813,7 @@ fn a_written_callback_honours_the_operators_requires() {
         ),
     ] {
         let checked = module(&format!(
-            "operator p<...Ps>(f: const fn(...{{Ps}}) -> bool) -> i64 requires {requires}\nimpl const fn {candidate} -> i64 => 1\n"
+            "operator p<...Ps>(f: const fn(...{{Ps}}) -> bool) -> i64 requires {requires}\nimpl const fn {candidate} -> i64 => 1\nconst pos_zero: i64 = 0\n"
         ));
         let expected: &[&str] = if rejects {
             &["m.hgl:3:15 operator/impl.requires GEN-6"]
@@ -860,7 +867,7 @@ fn an_input_that_binds_a_type_leaves_the_result_checked() {
             "3:36",
         ),
         (
-            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[0]) -> Ps[0]\nimpl const fn p(f: const fn(i64) -> bool, x: i64) -> str => \"bad\"\n",
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[pos_zero]) -> Ps[pos_zero]\nimpl const fn p(f: const fn(i64) -> bool, x: i64) -> str => \"bad\"\n",
             "3:54",
         ),
         (
@@ -873,7 +880,7 @@ fn an_input_that_binds_a_type_leaves_the_result_checked() {
             "3:46",
         ),
     ] {
-        let checked = module(text);
+        let checked = module(&format!("{text}const pos_zero: i64 = 0\n"));
         assert_eq!(
             checked.summary(),
             [format!("m.hgl:{at} operator/impl.result GEN-6")],

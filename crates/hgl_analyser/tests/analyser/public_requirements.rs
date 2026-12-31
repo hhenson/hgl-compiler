@@ -1139,9 +1139,15 @@ fn public_and_candidate_equalities_share_only_resolved_arguments() {
              const fn t() -> list<tuple<str, str>> {{\n    let made = o(1)\n    return made\n}}\n"
         ));
     }
-    // GEN-2: an open public size leaves its type partial too. The candidate
-    // says that X is such a list, as its result must (GEN-6d).
-    for order in ["list<T, 2>, list<i64, N>", "list<i64, N>, list<T, 2>"] {
+    // GEN-6d: U cannot promise a fixed i64 element at declaration.
+    check_candidate_result(
+        "operator o<T, const N: i64>(x: i64) -> list<tuple<list<T, 2>, list<i64, N>>> requires T == i64\n\
+         impl const fn o<X, U>(x: i64) -> list<tuple<X, X>> requires X == list<U, 2> => []\n",
+        false,
+    );
+    // GEN-6d: both elements are T. Only the public equality fixes it
+    // to i64. GEN-2: the occurrence with an open size stays partial.
+    for order in ["list<T, 2>, list<T, N>", "list<T, N>, list<T, 2>"] {
         admitted(&format!(
             "operator o<T, const N: i64>(x: i64) -> list<tuple<{order}>> requires T == i64\n\
              impl const fn o<X, U>(x: i64) -> list<tuple<X, X>> requires X == list<U, 2> => []\n\
@@ -1216,10 +1222,7 @@ fn a_public_condition_reads_the_pack_a_candidate_captured() {
 /// neither decides a type nor keeps another occurrence from deciding it.
 #[test]
 fn an_expression_of_an_open_public_size_decides_no_type() {
-    for order in [
-        "list<i64, N + 1>, list<T, 2>",
-        "list<T, 2>, list<i64, N + 1>",
-    ] {
+    for order in ["list<T, N + 1>, list<T, 2>", "list<T, 2>, list<T, N + 1>"] {
         let operator = format!(
             "operator o<T, const N: i64>(x: i64) -> list<tuple<{order}>> requires T == i64\n\
              impl const fn o<X, U>(x: i64) -> list<tuple<X, X>> requires X == list<U, 2> => []\n"
@@ -1233,7 +1236,7 @@ fn an_expression_of_an_open_public_size_decides_no_type() {
         }
     }
     refused(
-        "operator o<T, const N: i64>(x: i64) -> list<tuple<list<i64, N + 1>, T>> requires T == i64\n\
+        "operator o<T, V, const N: i64>(x: i64) -> list<tuple<list<V, N + 1>, T>> requires T == i64\n\
          impl const fn o<X, Y, U>(x: i64) -> list<tuple<Y, X>> requires Y == list<U, 2> => []\n\
          const fn t() -> i64 {\n    let made = o(1)\n    return 1\n}\n",
         NO_CANDIDATE,
