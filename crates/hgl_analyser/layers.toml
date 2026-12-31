@@ -197,6 +197,7 @@ results_writers = 1
 "values/law_calls" = 9
 "values/instance_requests" = 9
 "values/part_equalities" = 9
+"values/part_orders" = 9
 "values/requests" = 9
 "values/braces" = 9
 "values/readings" = 9
@@ -275,6 +276,7 @@ results_writers = 1
 "typed_dump" = 16
 "written" = 16
 # 17 Entry
+"core_base" = 17
 "pipeline" = 17
 
 # Each dependency of a unit on a unit in a higher layer, with its uses. A row

@@ -464,6 +464,7 @@ impl Copies {
             ExprKind::Block {
                 statements,
                 value: last,
+                ..
             } => self.block(program, locals, statements, last.as_deref(), loops),
             _ => {
                 // Every other expression: the blocks directly inside
@@ -498,9 +499,9 @@ fn can_continue(statements: &[Stmt]) -> bool {
 /// An `if` can continue through either branch, including an omitted `else`.
 fn expression_can_continue(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Block { statements, value } => {
-            can_continue(statements) && value.as_deref().is_none_or(expression_can_continue)
-        }
+        ExprKind::Block {
+            statements, value, ..
+        } => can_continue(statements) && value.as_deref().is_none_or(expression_can_continue),
         ExprKind::If {
             then, otherwise, ..
         } => {

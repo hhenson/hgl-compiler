@@ -488,8 +488,8 @@ fn a_void_operator_cannot_supply_a_value_callback() {
             "const fn wrong<T>(x: T) requires measure(T) -> i64 { run_void(measure, x) }",
         ],
         &[
-            "m.hgl:5:57 type/type.mismatch FN-17",
-            "m.hgl:9:63 type/type.mismatch FN-17",
+            "m.hgl:5:57 operator/operator.no_candidate FN-17",
+            "m.hgl:9:63 operator/operator.no_candidate FN-17",
         ],
     );
 }
@@ -916,7 +916,7 @@ fn a_stated_result_cannot_supply_a_void_callback() {
             "const fn run_void<T>(f: const fn(T), x: T) { f(x) }",
             "const fn accept<T>(x: T) requires act(T) -> i64 { run_void(act, x) }",
         ],
-        &["m.hgl:5:60 type/type.mismatch FN-17"],
+        &["m.hgl:5:60 operator/operator.no_candidate FN-17"],
     );
 }
 
@@ -1122,7 +1122,7 @@ fn unarrowed_requirement_respects_the_fixed_callback_result() {
             "const fn good<T>(x: T) -> str requires open_result(T) => run_val(open_result, x)",
             "const GOOD: str = good(1)",
         ],
-        &["m.hgl:5:61 type/type.mismatch FN-17"],
+        &["m.hgl:5:61 operator/operator.no_candidate FN-17"],
     );
 }
 
@@ -1199,7 +1199,7 @@ fn a_fixed_callback_result_does_not_widen() {
             "const fn good<T>(x: T) -> i64 requires measure(T) => exact(measure, x)",
             "const GOOD: i64 = good(1)",
         ],
-        &["m.hgl:5:62 type/type.mismatch FN-17"],
+        &["m.hgl:5:62 operator/operator.no_candidate FN-17"],
     );
 }
 
@@ -1369,7 +1369,7 @@ fn a_plain_arrow_cannot_widen_for_a_callback() {
     for (candidate, expected) in [
         (
             "impl const fn measure(x: i64) -> i64 => x",
-            &["m.hgl:5:69 type/type.mismatch FN-17"][..],
+            &["m.hgl:5:69 operator/operator.no_candidate FN-17"][..],
         ),
         ("impl const fn measure<T>(x: T) -> i64 => 1", &[]),
     ] {
@@ -1555,7 +1555,9 @@ fn check_list_callback_result(mark: &str, column: usize) {
                 ),
                 "const GOOD: i64 = good(1)",
             ],
-            &[&format!("m.hgl:5:{column} type/type.mismatch FN-17")],
+            &[&format!(
+                "m.hgl:5:{column} operator/operator.no_candidate FN-17"
+            )],
         );
     }
 }
