@@ -571,7 +571,7 @@ impl Emitter<'_> {
             let library = crate::runtime::NAMESPACE;
             declared.push(match &part.by {
                 PartOrdering::Compared(call) => {
-                    let compared = self.unread_call(call, ty, ("lhs", "rhs"), true)?;
+                    let compared = self.unread_call(call, ty, ("lhs", "rhs"))?;
                     format!(
                         "::{library}::ordered_by<{named}>([](const auto& lhs, const auto& rhs) {{ return {compared}; }})"
                     )
@@ -733,8 +733,7 @@ impl Emitter<'_> {
     /// the comparison's test candidates make of it (TST-1). Each value is
     /// given as the candidate's parameter takes it: a fixed-size list's
     /// entries as a list (TYPE-10). `None` where the target does not
-    /// write it, reported at the comparison: a generic candidate, or one
-    /// with options.
+    /// write it, reported at the comparison: a candidate with options.
     fn declared_call(
         &mut self,
         answer: &Answer,
@@ -755,7 +754,7 @@ impl Emitter<'_> {
         let Some(call) = program.part_call(answer, ty, comparison.scope, at) else {
             return self.declined_part(*module, *declaration, at);
         };
-        let called = self.unread_call(&call, ty, (left, right), false)?;
+        let called = self.unread_call(&call, ty, (left, right))?;
         if Some(*module) == program.core() {
             // OPS-12: core's default `==` "reads the outcome" of the
             // `compare_` it requires, here one the program declares.
@@ -765,15 +764,13 @@ impl Emitter<'_> {
     }
 
     /// The call `call` of a candidate the program declares, with `left` and
-    /// `right`, values of `ty`, for its two unread arguments. `generic` says
-    /// whether one with generic parameters is written. `None` where the target
-    /// does not write it, reported at the call.
+    /// `right`, values of `ty`, for its two unread arguments. `None` where the
+    /// target does not write it, reported at the call.
     fn unread_call(
         &mut self,
         call: &Expr,
         ty: &Type,
         (left, right): (&str, &str),
-        generic: bool,
     ) -> Option<String> {
         let (program, at) = (self.program, call.at);
         let ExprKind::Call {
@@ -782,7 +779,7 @@ impl Emitter<'_> {
         else {
             return None;
         };
-        let called = self.part_candidate(callee, arguments, generic, at)?;
+        let called = self.part_candidate(callee, arguments, at)?;
         let (called_module, called_declaration) = callee.declaration()?;
         let Some(Detail::Callable(signature)) = program.modules[called_module]
             .details
@@ -805,15 +802,13 @@ impl Emitter<'_> {
     }
 
     /// The C++ name of the value candidate `callee` calls, which takes
-    /// two values and nothing more and has no generic parameters, unless
-    /// `generic` admits them: its instance where it is written by instance
+    /// two values and nothing more: its instance where it is written by instance
     /// (GEN-2) or the call's test candidates make one (TST-1).
     /// `None` for any other, reported at `at`.
     fn part_candidate(
         &mut self,
         callee: &Callee,
         arguments: &[hgl_analyser::hir::Argument],
-        generic: bool,
         at: Location,
     ) -> Option<String> {
         let program = self.program;
@@ -823,8 +818,7 @@ impl Emitter<'_> {
             program.modules[module].details.get(declaration),
             Some(Detail::Callable(signature)) if signature.parameters.len() == 2
         );
-        if !(generic || callee.generics().is_empty())
-            || !two
+        if !two
             || !matches!(
                 declared.kind,
                 DeclarationKind::Implementation(Role::Value, _)

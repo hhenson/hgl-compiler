@@ -16,17 +16,25 @@
 //! element, a tuple's positions, a concrete struct's fields, and again the
 //! structs that a parent among them can hold. A type with a candidate the
 //! program declares is compared by it whole, and its parts are not looked at.
+//!
+//! A type that candidates take, with no one of them selected, is not one that
+//! has none: the comparison is rejected (GEN-5).
 
 use std::collections::HashSet;
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
-use super::part_equalities::{core_candidate, part_call, part_calls, part_equality};
+use super::part_equalities::{complement, core_candidate, part_call, part_calls, part_equality};
 use super::requirements::abstract_struct;
 use crate::hir::{Answer, Body, Callee, Expr};
-use crate::layout_queries::{LayoutChecks, body_types, program_types, signature_types};
+use crate::layout_queries::{
+    LayoutChecks, body_types, program_types, signature_types, struct_applications,
+};
 use crate::types::{Argument, NamedKind, Type};
-use crate::{DeclarationKind, Detail, PartEquality, Program, Role, Signature, TestCandidateScope};
+use crate::{
+    DeclarationKind, Detail, PartEquality, Program, Role, Signature, TestCandidateScope, codes,
+    error,
+};
 
 use super::PartEqualities;
 
@@ -50,6 +58,17 @@ pub enum PartOrdering {
     /// Its `==` (OPS-2), which is or reaches one the program declares: it has
     /// no `compare_`, or is a dictionary, whose values count by their `==`.
     Equal,
+}
+
+/// What the program declares for one comparison of two values of an abstract
+/// struct ([`part_orders`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PartOrders {
+    /// What it declares for each type reached.
+    pub(crate) declared: Vec<PartOrder>,
+    /// The report, at the comparison, of each type reached that candidates
+    /// take with no one of them selected (GEN-5).
+    pub(crate) faults: Vec<Diagnostic>,
 }
 
 /// The abstract struct whose two values `callee` compares, where it is core's
@@ -80,21 +99,22 @@ pub(crate) fn part_orders(
     parent: &Type,
     (scope, at): (Option<TestCandidateScope>, Location),
     structs: &[Type],
-) -> Vec<PartOrder> {
+) -> PartOrders {
     let single = |kind| matches!(kind, DeclarationKind::Implementation(Role::Value, _));
     // Its one requirement is `compare_(T, T) -> CmpResult` (OPS-12).
     let Some(below) = core_candidate(program, "lt_", single) else {
-        return Vec::new();
+        return PartOrders::default();
     };
     let mut walk = Walk {
         program,
+        parent,
         below,
         scope,
         at,
         structs,
         selected: Vec::new(),
         seen: Vec::new(),
-        found: Vec::new(),
+        found: PartOrders::default(),
     };
     walk.held(parent);
     walk.found
@@ -103,6 +123,8 @@ pub(crate) fn part_orders(
 /// One walk of the types a comparison reaches ([`part_orders`]).
 struct Walk<'a> {
     program: &'a Program,
+    /// The abstract struct whose values are compared.
+    parent: &'a Type,
     /// Core's `lt_<T>`, whose requirement asks for `compare_` of a type.
     below: (usize, usize),
     scope: Option<TestCandidateScope>,
@@ -112,22 +134,44 @@ struct Walk<'a> {
     selected: Vec<(Type, Answer)>,
     /// The types reached, each looked at once (TYPE-6).
     seen: Vec<Type>,
-    found: Vec<PartOrder>,
+    found: PartOrders,
 }
 
 impl Walk<'_> {
     /// The fields of each concrete struct that a value of `parent` can hold.
     /// Such a struct compares by its fields "whatever candidate of `compare_`
-    /// or `eq_` the struct itself has".
+    /// or `eq_` the struct itself has". A struct of a test counts in the runs of
+    /// its module's tests alone, which have a view of their own wherever the
+    /// program declares a candidate (TST-1): an application, which has no such
+    /// struct, makes the other comparisons too.
     fn held(&mut self, parent: &Type) {
         self.seen.push(parent.clone());
         for held in self.structs {
-            if super::fit::is_or_inherits(self.program, held, parent) == Some(true) {
+            if self.visible(held)
+                && super::fit::is_or_inherits(self.program, held, parent) == Some(true)
+            {
                 for field in self.fields(held) {
                     self.part(&field);
                 }
             }
         }
+    }
+
+    /// True unless `ty` names a type of a test that is not in view.
+    fn visible(&self, ty: &Type) -> bool {
+        let program = self.program;
+        let tests = self.scope.filter(|scope| {
+            let module = &program.modules[scope.module()];
+            TestCandidateScope::of(program, module, true) == Some(*scope)
+        });
+        !ty.any_part(
+            &|part| {
+                matches!(part, Type::Named { module, declaration, .. }
+                    if program.modules[*module].declarations[*declaration].test_only
+                        && tests.is_none_or(|scope| scope.module() != *module))
+            },
+            &|_| false,
+        )
     }
 
     /// The types of the fields of the struct `ty`, each as the value it holds
@@ -153,20 +197,65 @@ impl Walk<'_> {
         }
     }
 
-    /// What `compare_` selects for two values of `ty`.
+    /// What `compare_` selects for two values of `ty`. Reported where it
+    /// selects no one of the candidates that take them.
     fn select(&mut self, ty: &Type) -> Answer {
         if let Some((_, answer)) = self.selected.iter().find(|(asked, _)| asked == ty) {
             return answer.clone();
         }
         let (module, declaration) = self.below;
-        let answer = scoped(self.program, self.below, self.scope, |typer| {
-            typer.answers(module, declaration, &[Argument::Type(ty.clone())])
-        })
-        .into_iter()
-        .next()
-        .unwrap_or(Answer::Unread);
+        let (answer, admitted) = self.answer((module, declaration), ty);
+        if !matches!(answer, Answer::Candidate { .. }) {
+            self.fault(ty, "compare_", &admitted);
+        }
         self.selected.push((ty.clone(), answer.clone()));
         answer
+    }
+
+    /// What answers the one requirement of core's `asking` for `ty`, with the
+    /// most specific candidates that take it.
+    fn answer(&self, asking: (usize, usize), ty: &Type) -> (Answer, Vec<(usize, usize)>) {
+        scoped(self.program, self.below, self.scope, |typer| {
+            typer.admitted = Some(Vec::new());
+            let answers = typer.answers(asking.0, asking.1, &[Argument::Type(ty.clone())]);
+            let answer = answers.into_iter().next().unwrap_or(Answer::Unread);
+            (answer, typer.admitted.take().unwrap_or_default())
+        })
+    }
+
+    /// Reports that `operator` selects no one of `admitted`, the candidates
+    /// that take two values of the part's type `ty`. Nothing where none does.
+    fn fault(&mut self, ty: &Type, operator: &str, admitted: &[(usize, usize)]) {
+        if admitted.is_empty() {
+            return;
+        }
+        let (code, fault) = match admitted.len() {
+            1 => (
+                codes::OPERATOR_NO_CANDIDATE,
+                "whose one candidate for it is not selected".to_string(),
+            ),
+            tied => (
+                codes::OPERATOR_AMBIGUOUS,
+                format!("which {tied} candidates take equally"),
+            ),
+        };
+        let mut report = error(
+            Category::Operator,
+            code,
+            self.at,
+            format!(
+                "`compare_` of `{}` compares a part of type `{ty}` by `{operator}`, {fault}",
+                self.parent
+            ),
+            "OPS-14, GEN-5",
+        );
+        for &(module, declaration) in admitted {
+            let candidate = &self.program.modules[module].declarations[declaration];
+            report = report.with_related(candidate.at, "this candidate");
+        }
+        if !self.found.faults.contains(&report) {
+            self.found.faults.push(report);
+        }
     }
 
     /// True where two values of `ty` have an order: a candidate of `compare_`,
@@ -201,7 +290,7 @@ impl Walk<'_> {
         {
             self.seen.push(ty.clone());
             if let Some(call) = part_call(program, &answer, ty, self.scope, self.at) {
-                self.give(ty, PartOrdering::Compared(Box::new(call)));
+                self.keep(ty, PartOrdering::Compared(Box::new(call)));
             }
         } else if abstract_struct(program, ty) == Some(true) {
             self.held(ty);
@@ -212,32 +301,35 @@ impl Walk<'_> {
                 for part in self.ordered_parts(ty).unwrap_or_default() {
                     self.part(&part);
                 }
-            } else if self.declares_equality(ty) {
-                self.give(ty, PartOrdering::Equal);
+            } else {
+                self.unselected(ty);
+                if self.declares_equality(ty) {
+                    self.keep(ty, PartOrdering::Equal);
+                }
             }
         }
     }
 
-    /// Keeps what compares two values of `ty`. Not where `ty` names a type of
-    /// a test and the comparison is not of its module's test runs alone (TST-1):
-    /// an application makes that comparison too, and has no such type. Only a
-    /// generic candidate takes one there.
-    fn give(&mut self, ty: &Type, by: PartOrdering) {
-        let program = self.program;
-        let testing = self.scope.is_some_and(|scope| {
-            let module = &program.modules[scope.module()];
-            TestCandidateScope::of(program, module, true) == Some(scope)
+    /// Keeps what compares two values of `ty`.
+    fn keep(&mut self, ty: &Type, by: PartOrdering) {
+        let ty = ty.clone();
+        self.found.declared.push(PartOrder { ty, by });
+    }
+
+    /// Reports each type that `==` of two values of `ty` compares, itself
+    /// included, with no one of the candidates that take it selected (OPS-2).
+    fn unselected(&mut self, ty: &Type) {
+        // Core's `ne_<T>` has the single requirement `eq_(T, T) -> bool`.
+        let Some(complement) = complement(self.program) else {
+            return;
+        };
+        let unselected = scoped(self.program, self.below, self.scope, |typer| {
+            typer.unselected_equalities(ty)
         });
-        let of_a_test = ty.any_part(
-            &|part| {
-                matches!(part, Type::Named { module, declaration, .. }
-                    if program.modules[*module].declarations[*declaration].test_only)
-            },
-            &|_| false,
-        );
-        if testing || !of_a_test {
-            let ty = ty.clone();
-            self.found.push(PartOrder { ty, by });
+        for part in unselected {
+            let (_, admitted) = self.answer(complement, &part);
+            self.fault(&part, "==", &admitted);
+            self.select(&part);
         }
     }
 
@@ -310,24 +402,7 @@ impl ConcreteStructs {
 
     /// Adds each struct that `ty` names, at any depth.
     fn within(&mut self, program: &Program, ty: &Type) {
-        // `any_part` takes a shared closure: the `RefCell` lets it collect.
-        let named = std::cell::RefCell::new(Vec::new());
-        ty.any_part(
-            &|part| {
-                if matches!(
-                    part,
-                    Type::Named {
-                        kind: NamedKind::Struct,
-                        ..
-                    }
-                ) {
-                    named.borrow_mut().push(part.clone());
-                }
-                false
-            },
-            &|_| false,
-        );
-        for ty in named.into_inner() {
+        for ty in struct_applications(ty) {
             self.add(program, &ty);
         }
     }

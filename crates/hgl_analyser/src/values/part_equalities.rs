@@ -395,6 +395,21 @@ impl Typer<'_> {
         self.check_roots(&roots, at);
     }
 
+    /// `ty`, or its parts at any depth that its structural `==` compares, for
+    /// which `==` selects no one candidate (OPS-2).
+    pub(super) fn unselected_equalities(&mut self, ty: &Type) -> Vec<Type> {
+        self.note_equality(ty.clone());
+        match part_equality(self.env.program, ty, self.env.test_candidates) {
+            PartEquality::Unselected => vec![ty.clone()],
+            PartEquality::Structural => {
+                let mut walk = PartWalk::default();
+                self.unselected_parts(ty, &mut walk);
+                walk.found
+            }
+            PartEquality::Declared(_) | PartEquality::Plain => Vec::new(),
+        }
+    }
+
     /// The parts of `compared`, at any depth, whose `==` selects no one
     /// candidate, each once, in `walk.found`. `walk.seen` holds the types
     /// already looked at: each is looked at once, however many places hold
@@ -951,7 +966,7 @@ pub(crate) fn structural_equality(program: &Program) -> Option<(usize, usize)> {
 }
 
 /// Core's `ne_<T>(lhs: T, rhs: T) requires eq_(T, T) -> bool` (OPS-12).
-fn complement(program: &Program) -> Option<(usize, usize)> {
+pub(super) fn complement(program: &Program) -> Option<(usize, usize)> {
     core_candidate(program, "ne_", |kind| {
         matches!(kind, DeclarationKind::Implementation(Role::Value, _))
     })

@@ -6,7 +6,7 @@
 //! are private" (UNIT-14): each application is a program of its own, made
 //! of the modules and that application.
 
-use crate::program::{Declaration, Module, OperatorRef, Program, Role};
+use crate::program::{Declaration, DeclarationKind, Module, OperatorRef, Program, Role};
 
 /// The view a body is read in, where it is not the ordinary one: a
 /// module's testing run, one application, or the modules alone.
@@ -29,7 +29,8 @@ pub struct TestCandidateScope {
 enum View {
     /// Only module candidates, for a definition shared by entries (UNIT-14).
     Shared,
-    /// Its tests: the candidates they declare are visible (TST-1).
+    /// Its tests: the candidates they declare are visible (TST-1), and a
+    /// comparison of two values of an abstract struct can meet their types.
     Tests,
     /// Its run, for an application (UNIT-14).
     Application,
@@ -52,7 +53,7 @@ impl TestCandidateScope {
                 .position(|candidate| std::ptr::eq(candidate, module));
             Some(offset.map_or(start, |offset| start + offset))
         };
-        if test && declares_test_candidates(module) {
+        if test && (declares_test_candidates(module) || compares_test_types(program, module)) {
             return Some(Self {
                 module: index()?,
                 view: View::Tests,
@@ -187,6 +188,39 @@ fn first_application(program: &Program) -> Option<usize> {
 pub fn declares_test_candidates(module: &Module) -> bool {
     module.declarations.iter().any(|declaration| {
         declaration.test_owner.is_some() && declaration.kind.candidate().is_some()
+    })
+}
+
+/// Whether a value of an abstract struct can hold one of a type that the tests
+/// of `module` declare, whose parts a candidate of the program compares
+/// (OPS-14, TST-1). What the tests run then has comparisons of its own, which
+/// can name those types: an application, which has none of them, makes the
+/// shared one too.
+fn compares_test_types(program: &Program, module: &Module) -> bool {
+    let of_a_test = |declaration: &Declaration| {
+        declaration.test_only
+            && matches!(
+                declaration.kind,
+                DeclarationKind::Struct | DeclarationKind::Enum
+            )
+    };
+    if !module.declarations.iter().any(of_a_test) {
+        return false;
+    }
+    let core = program.core();
+    let declares = |wanted: &dyn Fn(&Declaration) -> bool| {
+        (program.modules.iter().enumerate())
+            .any(|(index, unit)| Some(index) != core && unit.declarations.iter().any(wanted))
+    };
+    declares(&|declaration| {
+        matches!(declaration.name.as_str(), "compare_" | "eq_")
+            && declaration.kind.candidate().is_some()
+    }) && declares(&|declaration| {
+        let owner = |owner| &program.body_tree.owner(owner).declaration;
+        matches!(declaration.kind, DeclarationKind::Struct)
+            && declaration
+                .owner
+                .is_some_and(|id| owner(id).abstract_struct)
     })
 }
 

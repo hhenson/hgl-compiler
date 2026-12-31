@@ -60,12 +60,12 @@ use crate::substitution::Specialization;
 use crate::values::InstanceRequests;
 use crate::values::PartEqualities;
 use crate::values::part_orders::{
-    ConcreteStructs, PartOrder, PartOrdering, compared_parent, part_orders,
+    ConcreteStructs, PartOrder, PartOrdering, PartOrders, compared_parent, part_orders,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
 use crate::call_inputs::{
     DefaultValue, LeftOut, applied_field_default, keyed_map_call, left_out,
@@ -151,7 +151,7 @@ pub struct Monomorphised {
     parents: std::cell::RefCell<Vec<ComparedParent>>,
     /// What the program declares for the types that each comparison of
     /// `parents` reaches, in the same order.
-    orders: Vec<Vec<PartOrder>>,
+    orders: Vec<PartOrders>,
 }
 
 /// One abstract struct compared by core's `compare_` (OPS-14).
@@ -398,7 +398,11 @@ pub fn monomorphise_with(
         });
         set.edge(from, next.at, index);
     }
-    set.report_faults(program, &roots, &reached, diagnostics);
+    // OPS-14: a comparison is rejected as the instance it is written in is.
+    let faults = (comparing.iter().zip(&set.orders))
+        .filter(|(_, orders)| !orders.faults.is_empty())
+        .map(|(&(_, _, from), orders)| (from, orders.faults.as_slice()));
+    set.report_faults(program, (&roots, &reached), faults.collect(), diagnostics);
     set
 }
 
@@ -417,7 +421,7 @@ impl Monomorphised {
             .iter()
             .position(|compared| compared.parent == *parent && compared.scope == scope)
             .and_then(|index| self.orders.get(index))
-            .map_or(&[], Vec::as_slice)
+            .map_or(&[], |orders| orders.declared.as_slice())
     }
 
     /// Finds [`Monomorphised::part_orders`] of each comparison again, with the
@@ -468,7 +472,7 @@ impl Monomorphised {
     ) -> Vec<Asked> {
         let ComparedParent { scope, at, .. } = self.parents.borrow()[index];
         let mut found = Vec::new();
-        for part in &self.orders[index] {
+        for part in &self.orders[index].declared {
             let calls = match &part.by {
                 PartOrdering::Compared(call) => vec![(**call).clone()],
                 PartOrdering::Equal => {
@@ -586,37 +590,50 @@ impl Monomorphised {
     /// instance is related, and so is each call between them that
     /// makes an instance, named. `reached` holds the roots whose
     /// request makes each instance.
+    /// `comparisons` holds the reports of each comparison of two values of an
+    /// abstract struct that rejects (OPS-14), with the instance whose body
+    /// makes it, if one does.
     fn report_faults(
         &self,
         program: &Program,
-        roots: &[Root],
-        reached: &[BTreeSet<usize>],
+        (roots, reached): (&[Root], &[BTreeSet<usize>]),
+        comparisons: Vec<(Option<usize>, &[Diagnostic])>,
         diagnostics: &mut Diagnostics,
     ) {
-        // The instances whose calls make each instance, made only once
-        // an instance is found to reject.
-        let mut callers: Option<Vec<Vec<usize>>> = None;
+        let mut rejected: Vec<(usize, Vec<Diagnostic>)> = Vec::new();
         for (index, made) in self.made.iter().enumerate() {
-            if program.instances().analysed(made.id) {
-                continue;
+            if !program.instances().analysed(made.id) {
+                let instance = program.instance(made.id);
+                if instance.state() == InstanceState::Rejected {
+                    rejected.push((index, instance.reports().cloned().collect()));
+                }
             }
-            let instance = program.instance(made.id);
-            if instance.state() != InstanceState::Rejected {
-                continue;
-            }
-            let callers = callers.get_or_insert_with(|| {
-                let mut callers = vec![Vec::new(); self.made.len()];
-                for (caller, made) in self.made.iter().enumerate() {
-                    for &(_, next) in &made.makes {
-                        callers[next].push(caller);
+        }
+        for (from, reports) in comparisons {
+            match from {
+                Some(index) => rejected.push((index, reports.to_vec())),
+                None => {
+                    for report in reports {
+                        diagnostics.emit(report.clone());
                     }
                 }
-                callers
-            });
-            for root in Self::reaching(index, reached, callers) {
+            }
+        }
+        if rejected.is_empty() {
+            return;
+        }
+        // The instances whose calls make each instance.
+        let mut callers = vec![Vec::new(); self.made.len()];
+        for (caller, made) in self.made.iter().enumerate() {
+            for &(_, next) in &made.makes {
+                callers[next].push(caller);
+            }
+        }
+        for (index, reports) in rejected {
+            for root in Self::reaching(index, reached, &callers) {
                 let Root { at: root, used } = roots[root];
                 let path = self.making_path(root, index);
-                for report in instance.reports() {
+                for report in &reports {
                     let mut here = report
                         .clone()
                         .with_related(report.primary, "the instance's body rejects here");
