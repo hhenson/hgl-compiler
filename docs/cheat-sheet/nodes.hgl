@@ -33,6 +33,18 @@ test reads_an_input_by_another_name {
     assert eval once_valid(price: [_, 2, _]) == [_, 2, _]
 }
 
+# ERR-14, TYPE-12. A signal has no value to read, and its other name is asked as it is.
+fn ticked(tick: signal, price: i64) -> bool {
+    when valid(price) {
+        let seen = tick
+        return modified(seen)
+    }
+}
+
+test asks_a_signal_by_another_name {
+    assert eval ticked(tick: [true, _], price: [1, 2]) == [true, false]
+}
+
 # GEN-7, TIME-1, TIME-9. A constraint lets the hook name a field endpoint.
 fn constrained_bid<T>(q: T) -> i64 requires T == Quote {
     when valid(q.bid) && valid([]) { return q.bid }

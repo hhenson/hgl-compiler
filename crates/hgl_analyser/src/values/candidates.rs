@@ -3484,6 +3484,12 @@ impl<'a> Typer<'a> {
         let past_requiring = self.solver.past_requiring();
         let cycles_before = self.solver.cycles();
         let diagnostics_before = self.results.diagnostics.len();
+        // TIME-1: an instance reads operands again with no hook around them.
+        if self.modes.hook().is_none() && !selecting.graph {
+            for given in &given {
+                self.keep_checked_reads(&given.value);
+            }
+        }
         let ((mut selected, untold), unjudged) = self.with_call_requirements(
             operator,
             &given,

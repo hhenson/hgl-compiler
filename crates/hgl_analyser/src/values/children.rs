@@ -262,19 +262,11 @@ impl<'a> Typer<'a> {
     }
 
     /// The temporal input that `node` names whole, where an inferred `let`
-    /// holds its endpoint. A `ref` parameter (FN-16) and a `signal` (TYPE-12)
-    /// are still read there, and reported (hgl-compiler#2463). A pack is no
-    /// one endpoint (FN-19).
+    /// holds its endpoint: a `ref` parameter (FN-16) and a `signal` (TYPE-12)
+    /// among them, whose value no use reads. A pack is no one endpoint (FN-19).
     fn whole_input(&self, node: &SourceUse) -> Option<LocalId> {
         let local = node.is_name().then(|| self.source_local(node)).flatten()?;
-        (self.is_temporal_input(local)
-            && !self.is_reference(local)
-            && !self.names_pack(local)
-            && !matches!(
-                self.flow.locals()[local].ty.omission_removed(),
-                Type::Signal
-            ))
-        .then_some(local)
+        (self.is_temporal_input(local) && !self.names_pack(local)).then_some(local)
     }
 
     /// The temporal input `value` is rooted at, through fields and
@@ -1128,6 +1120,32 @@ impl<'a> Typer<'a> {
             at,
             category: ValueCategory::Unsettled,
             widened: false,
+        }
+    }
+
+    /// Keeps which child reads in `value`, an operand as the generic body
+    /// read it, are checked when they run ([`Typer::checked_again`]).
+    pub(super) fn keep_checked_reads(&mut self, value: &Expr) {
+        value.walk(&mut |part| {
+            if let ExprKind::CheckedChild { admitted, .. } = part.kind {
+                self.checked_reads.insert(part.at, admitted);
+            }
+        });
+    }
+
+    /// The child read `value` of an operand that an instance reads again
+    /// (GEN-7), checked when it runs where the generic body's is (TIME-1).
+    pub(super) fn checked_again(&self, value: Expr) -> Expr {
+        match self.checked_reads.get(&value.at) {
+            Some(&admitted)
+                if matches!(
+                    value.kind,
+                    ExprKind::Index { .. } | ExprKind::Field { .. } | ExprKind::BoundChild(_)
+                ) =>
+            {
+                self.checked_child(value, admitted)
+            }
+            _ => value,
         }
     }
 

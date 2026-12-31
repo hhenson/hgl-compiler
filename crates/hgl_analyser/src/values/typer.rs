@@ -144,6 +144,11 @@ pub(super) struct Typer<'a> {
     /// passes of a loop over a pack give two. A reading taken back leaves
     /// it as it is, for it reads the same constant again.
     pub(super) delta_constants: HashMap<Location, Option<ListConstant>>,
+    /// GEN-7, TIME-1: each child read of the generic body that is checked
+    /// when it runs, by where it is, with whether `all_valid` of its parent
+    /// admits it. An instance reads the operands of a call again with no
+    /// guards in place ([`Typer::checked_again`]).
+    pub(super) checked_reads: HashMap<Location, bool>,
 }
 
 /// The pack arguments available while rereading an instance (FN-19).
@@ -261,6 +266,7 @@ impl<'a> Typer<'a> {
             symbol_tokens: HashMap::new(),
             scoped_symbol: None,
             delta_constants: HashMap::new(),
+            checked_reads: HashMap::new(),
             rereads,
             expressing: 0,
             construct: declaration.at,

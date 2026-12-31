@@ -396,7 +396,10 @@ impl Typer<'_> {
 
     /// TIME-1: check the child when the projection ends.
     pub(super) fn child_read(&mut self, node: Written<'_>, value: Expr) -> Expr {
-        if !self.reads_children() || self.continues_chain(node, &value.ty) {
+        if !self.reads_children() {
+            return self.checked_again(value);
+        }
+        if self.continues_chain(node, &value.ty) {
             return value;
         }
         let names_fields = self.names_fields(node, &value.ty);
