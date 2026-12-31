@@ -18,6 +18,7 @@ test literals {
     assert @1884-01-01T00:00-05:00[America/New_York] - 60d == early_new_york
     assert instant - offset == 4h
     assert elapsed == 90m
+    assert 0.0000000003125d == 27us
     assert day + settles == @2026-10-24
     assert day + 1B == @2026-07-27
     assert day_of_week(day) == DayOfWeek.friday
