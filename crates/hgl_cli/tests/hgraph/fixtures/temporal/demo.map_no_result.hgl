@@ -142,6 +142,15 @@ test the_keys_given {
 # ---- By position -----------------------------------------------------------------
 
 fn placed(key: i64, value: i64) => named(key, value)
+fn pair_at(key: i64, left: i64, right: i64) => pair(at(key), left, right)
+fn joined_at(const join: Join, xs: list<i64>, ys: list<i64>, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    if join == .inner { map(pair_at, xs, ys) }
+    if join == .left { map{join: .left}(pair_at, right: ys, left: xs) }
+    if join == .outer { map{join: .outer}(pair_at, xs, ys) }
+    return log_at(ask)
+}
 fn by_position(items: list<i64>, ask: bool) -> dict<str, str> {
     inject global_state
     put(global_state, "log", no_notes())
@@ -154,6 +163,18 @@ test a_list_that_grows_and_shrinks {
         items: [[1], [1, 5], [2, 6], [3], [3, 7]],
         ask: [_, _, _, _, _, true],
     ) == [_, _, _, _, _, {"at 0": "1:1 2:1 3:2 4:3 5:3", "at 1": "1:5 2:6 end 1:7"}]
+    # MAP-6, MAP-8, MAP-9: observe the children themselves, including a
+    # missing side. The left split comes first in parameter order.
+    assert eval joined_at{join: .inner}(xs: [[1, 2]], ys: [[3]], ask: [_, true]) ==
+        [_, {"at 0": "lr"}]
+    assert eval joined_at{join: .left}(xs: [[1, 2]], ys: [[3]], ask: [_, true]) ==
+        [_, {"at 0": "lr", "at 1": "l-"}]
+    assert eval joined_at{join: .outer}(xs: [[1]], ys: [[2, 3]], ask: [_, true]) ==
+        [_, {"at 0": "lr", "at 1": "-r"}]
+    # MAP-8: the right position leaves and returns while the left keeps the child.
+    assert eval joined_at{join: .left}(
+        xs: [[1, 2], [8, 9], [10, 11]], ys: [[3, 4], [5], [6, 7]], ask: [_, _, _, true],
+    ) == [_, _, _, {"at 0": "lr lr lr", "at 1": "lr l- lr"}]
 }
 
 # ---- A parameter of `T?` ---------------------------------------------------------
