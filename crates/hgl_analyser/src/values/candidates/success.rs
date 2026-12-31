@@ -188,7 +188,7 @@ fn paired_inputs<'a>(
 
 /// GEN-6b: what the inputs of a candidate of an ordinary operator bind, all of
 /// them together, with the inputs themselves. The declaration check compares
-/// each input with these bindings (`input_mismatch`), and the result and the
+/// each input with these bindings (`compared_inputs`), and the result and the
 /// requirements are read with the same ones. A dispatch or a mesh has another
 /// comparison: see [`parameter_types`].
 pub(in crate::values) fn operator_types<'a>(
@@ -672,17 +672,16 @@ fn reflected_packs(
     reflected
 }
 
-/// GEN-10c: whether a pack that the candidate reflects as `own` can hold
-/// `count` inputs, wherever its bounds are written.
-fn admits_width(candidate: &Signature, own: &ReflectedPack, count: usize) -> bool {
-    let declared = candidate
-        .generics
-        .iter()
-        .find(|generic| generic.at == own.at)
-        .map_or(own.bounds, |generic| reflected_bounds(own, generic));
-    let (low, high) = reflected_widths(candidate, own.at, declared);
-    let count = count as u64;
-    low <= count && high.is_none_or(|high| count <= high)
+/// GEN-10c: the widths that `signature` admits for its type pack at `at`,
+/// wherever it writes the bounds.
+pub(in crate::values) fn pack_widths(signature: &Signature, at: Location) -> (u64, Option<u64>) {
+    let declared = signature.generics.iter().find_map(|generic| {
+        let GenericKind::Pack { minimum, maximum } = generic.kind else {
+            return None;
+        };
+        (generic.at == at).then_some((minimum, maximum))
+    });
+    reflected_widths(signature, at, declared.unwrap_or((0, None)))
 }
 
 /// Whether an entry of a pack that callbacks reflect has no name yet.
@@ -820,6 +819,11 @@ impl ParameterTypes<'_> {
             .find(|pack| public.generics[pack.parameter].at == at)
     }
 
+    /// Whether a callback writes something of the operator's pack `at`.
+    pub(in crate::values) fn reflects(&self, public: &Signature, at: Location) -> bool {
+        self.reflected_pack(public, at).is_some()
+    }
+
     /// GEN-6b.5: each pack of the operator that the inputs say something of,
     /// also one that is open after what a callback writes.
     pub(in crate::values) fn known_packs(&self) -> Vec<hir::TypePackArgument> {
@@ -898,8 +902,11 @@ impl ParameterTypes<'_> {
         let open = match (&given.named_pack, &pack.forwarded_from) {
             (Some(own), None) => {
                 limited(&own.at)
-                    && (pack.types.len().checked_sub(written))
-                        .is_some_and(|rest| admits_width(candidate, own, rest))
+                    && (pack.types.len().checked_sub(written)).is_some_and(|rest| {
+                        let (low, high) = pack_widths(candidate, own.at);
+                        let rest = rest as u64;
+                        low <= rest && high.is_none_or(|high| rest <= high)
+                    })
             }
             (own, Some(source)) => {
                 limited(source) || own.as_ref().is_some_and(|own| limited(&own.at))

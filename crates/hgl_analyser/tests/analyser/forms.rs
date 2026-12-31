@@ -565,6 +565,21 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
             "operator p<...As, ...Bs>(x: tuple<...As, ...Bs>, y: list<tuple<...Bs, ...As>>) -> i64\nimpl const fn p(x: tuple<i64, str>, y: list<tuple<i64, i64>>) -> i64 => 1\n",
             "3:37",
         ),
+        // GEN-10c: no split gives both packs two types, and a pack alone has
+        // no fewer than its operator admits.
+        (
+            "operator p<...As{2}, ...Bs{2}>(x: tuple<...As, ...Bs>) -> i64\nimpl const fn p(x: tuple<str>) -> i64 => 1\n",
+            "3:17",
+        ),
+        (
+            "operator p<...As{2}>(x: tuple<...As>) -> i64\nimpl const fn p(x: tuple<str>) -> i64 => 1\n",
+            "3:17",
+        ),
+        // GEN-3c: the candidate's condition says what its callback takes.
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\nimpl const fn p<...Qs>(f: const fn(i64) -> bool, g: const fn(...{Qs}) -> bool) -> i64 requires tuple<...Qs> == tuple<str> => 1\n",
+            "3:50",
+        ),
         // A parameter that the candidate leaves out.
         (
             "operator two(a: i64, b: i64) -> i64\nimpl const fn two(a: i64) -> i64 => a\n",
@@ -626,6 +641,12 @@ fn a_candidate_binds_the_operators_generic_parameters() {
         "impl const fn passed_on<...Qs>(x: tuple<i64, ...Qs>, f: const fn(i64, ...{Qs}) -> bool) -> tuple<i64, ...Qs> => x\n",
         "operator repeat<...As, ...Bs>(x: tuple<...As, bool, ...Bs, ...As>) -> i64\n",
         "impl const fn repeat(x: tuple<str, bool, i64, str>) -> i64 => 1\n",
+        // GEN-10c: the bounds of both packs admit one split.
+        "operator pairs<...As{2}, ...Bs{2}>(x: tuple<...As, ...Bs>) -> tuple<...As>\n",
+        "impl const fn pairs(x: tuple<str, i64, bool, f64>) -> tuple<str, i64> => (x[0], x[1])\n",
+        // GEN-3c: a condition that gives the callback the operator's inputs.
+        "operator agreed<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\n",
+        "impl const fn agreed<...Qs>(f: const fn(i64) -> bool, g: const fn(...{Qs}) -> bool) -> i64 requires tuple<...Qs> == tuple<i64> => 1\n",
         "operator single(values: ...i64) -> i64\n",
         "impl const fn single(values: ...i64{1}) -> i64 => values[0]\n",
         "operator bump<T>(value: T, by: i64) -> i64\n",
@@ -753,6 +774,33 @@ fn a_written_callback_honours_the_operators_requires() {
     }
 }
 
+/// GEN-6b.5, GEN-10: the operator's condition is judged with the packs that the
+/// only split of a tuple gives. Where there are more, none is chosen.
+#[test]
+fn the_only_split_of_a_tuple_honours_the_operators_requires() {
+    for (requires, given, rejects) in [
+        ("tuple<...As> == tuple<i64>", "str, i64, bool", true),
+        ("tuple<...As> == tuple<str>", "str, i64, bool", false),
+        ("tuple<...Bs> == tuple<str>", "str, i64, bool", true),
+        ("tuple<...As> == tuple<i64>", "i64, i64, i64", false),
+    ] {
+        let checked = module(&format!(
+            "operator p<...As, ...Bs>(x: tuple<...As, i64, ...Bs>) -> i64 requires {requires}\nimpl const fn p(x: tuple<{given}>) -> i64 => 1\n"
+        ));
+        let expected: &[&str] = if rejects {
+            &["m.hgl:3:15 operator/impl.requires GEN-6"]
+        } else {
+            &[]
+        };
+        assert_eq!(
+            checked.summary(),
+            expected,
+            "{requires}, {given}: {}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-6b.4, GEN-6d, GEN-17: the result is judged with the types that the
 /// parameters bind together, an `any` beside an `i64` and the member of a
 /// written callback among them.
@@ -770,6 +818,11 @@ fn an_input_that_binds_a_type_leaves_the_result_checked() {
         (
             "operator p<...Ps>(f: const fn(...{Ps}) -> bool) -> tuple<...Ps>\nimpl const fn p(f: const fn(i64, i64) -> bool) -> tuple<i64, str> => (1, \"bad\")\n",
             "3:51",
+        ),
+        // GEN-10: one split of the tuple decides both packs.
+        (
+            "operator p<...As, ...Bs>(x: tuple<...As, i64, ...Bs>) -> tuple<...As>\nimpl const fn p(x: tuple<str, i64, bool>) -> tuple<bool> => (x[2],)\n",
+            "3:46",
         ),
     ] {
         let checked = module(text);

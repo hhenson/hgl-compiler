@@ -1125,7 +1125,7 @@ impl Typer<'_> {
 
     /// GEN-7a.1, GEN-3c: only positive type equalities give the body
     /// the entries of a caller pack. Keep the original HIR for instances.
-    fn stated_entries(&self, source: Location) -> Option<Vec<Type>> {
+    pub(super) fn stated_entries(&self, source: Location) -> Option<Vec<Type>> {
         if self.stated_widths(source) == (0, Some(0)) {
             return Some(Vec::new());
         }

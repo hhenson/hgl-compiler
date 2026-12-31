@@ -4,7 +4,7 @@
 //! before bodies are typed.
 
 use super::candidates::{
-    Input, InputScope, ParameterTypes, Unpaired, input_mismatch, operator_types, parameter_types,
+    Input, InputScope, ParameterTypes, Unpaired, compared_inputs, operator_types, parameter_types,
     payload_fits,
 };
 use crate::values::operands::DeclarationOperands;
@@ -23,8 +23,8 @@ use crate::declared::{
 use crate::hir::TypePackArgument;
 use crate::program::{Declaration, OperatorRef, Program, Role};
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Parameter,
-    Scalar, Signature, Type,
+    Argument, Constant, ConstantValue, Detail, FunctionParameter, GenericKind, GenericParameter,
+    NamedKind, Parameter, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -94,16 +94,14 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
             if parents.is_some() {
                 key_structs.record(program, operator, candidate.at);
             }
-            if let Some(problem) = missing_modifier(public, signature) {
-                diagnostics.emit(problem);
-                continue;
-            }
-            if let Some(problem) =
-                core_read(program, (index, candidate, signature), operator, declared)
+            if let Some(problem) = missing_modifier(public, signature)
+                .or_else(|| core_read(program, (index, candidate, signature), operator, declared))
             {
                 diagnostics.emit(problem);
                 continue;
             }
+            let stated = stated_signature(choice, program, readers(index), (candidate, signature));
+            let signature = stated.as_ref().unwrap_or(signature);
             let bound = bound_parameters(
                 choice,
                 (candidate, signature),
@@ -136,23 +134,25 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
                 diagnostics.emit(problem.with_related(declared.at, "the public declaration"));
                 continue;
             }
-            let expected = parameters.projected_result(public, signature);
-            let constraints = result_constraints(
-                program,
-                (readers(index), candidate, signature),
-                (readers(operator.module), declared, public),
-                (&bindings, &parameters.known_packs()),
-            );
-            if let Some(problem) = other_input(
+            let constraints = |parameters: &ParameterTypes<'_>| {
+                result_constraints(
+                    program,
+                    (readers(index), candidate, signature),
+                    (readers(operator.module), declared, public),
+                    (&parameters.bindings(public), &parameters.known_packs()),
+                )
+            };
+            let Ok(constraints) = compared_constraints(
                 (declared, public),
                 signature,
                 &inputs,
-                &parameters,
+                &mut parameters,
                 &constraints,
-            ) {
-                diagnostics.emit(problem);
+            )
+            .map_err(|problem| diagnostics.emit(*problem)) else {
                 continue;
-            }
+            };
+            let expected = parameters.projected_result(public, signature);
             if let Some(message) = result_error(&expected, &signature.result, &constraints) {
                 diagnostics.emit(other_result(program, candidate, declared, message));
             } else if let Some(choice) = choice
@@ -644,15 +644,93 @@ fn bound_parameters<'a>(
     })
 }
 
+/// GEN-3c, GEN-7a.1: the signature of an operator's candidate with the entries
+/// that its own `requires` states for its type packs in place of them, as
+/// `tuple<...Qs> == tuple<str>` does. `None` where it states none.
+fn stated_signature(
+    choice: Option<dispatch::Choice>,
+    program: &Program,
+    module: &BareReaders,
+    (candidate, signature): (&Declaration, &Signature),
+) -> Option<Signature> {
+    if choice.is_some() || candidate.written_condition(program).is_none() {
+        return None;
+    }
+    let packs = signature
+        .generics
+        .iter()
+        .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
+    let mut diagnostics = Diagnostics::default();
+    let typer = module.signature_reader(candidate, signature, &mut diagnostics);
+    let stated: Vec<(Location, Vec<Type>)> = packs
+        .filter_map(|generic| Some((generic.at, typer.stated_entries(generic.at)?)))
+        .collect();
+    if stated.is_empty() {
+        return None;
+    }
+    let entries = |at: Location| {
+        let (_, types) = stated.iter().find(|(pack, _)| *pack == at)?;
+        Some(types)
+    };
+    // GEN-17a: the equality states no names, so a pack that can have them
+    // keeps its members open.
+    let member = |at: Location, _: &str, key: &Constant| {
+        let ConstantValue::Int(position) = key.value else {
+            return None;
+        };
+        let types = entries(at)?;
+        if super::pack_lengths::keyed_by_name(program, at) {
+            return None;
+        }
+        types
+            .get(crate::hir::resolve_index(position, types.len())?)
+            .cloned()
+    };
+    let weight = stated
+        .iter()
+        .flat_map(|(_, types)| types)
+        .map(crate::substitution::weight)
+        .fold(1, usize::saturating_add);
+    let place = |ty: &Type| {
+        let sequence = |at| entries(at).cloned();
+        let mut ty = crate::declared::substitute_with_packs(ty, &[], &member, &sequence, weight);
+        if let Type::Function(function) = &mut ty
+            && let Some(types) = function.named_pack.as_ref().and_then(|own| entries(own.at))
+        {
+            let inputs = types.iter().map(|ty| FunctionParameter::Fixed {
+                name: None,
+                ty: ty.clone(),
+            });
+            function.parameters.extend(inputs);
+            function.named_pack = None;
+        }
+        ty
+    };
+    let mut signature = signature.clone();
+    // The arguments of a value pack stay a pack of the call.
+    for parameter in signature
+        .parameters
+        .iter_mut()
+        .filter(|input| input.pack.is_none())
+    {
+        parameter.ty = place(&parameter.ty);
+    }
+    signature.result = signature.result.as_ref().map(place);
+    Some(signature)
+}
+
 /// GEN-6b, GEN-23: the first parameter that a candidate of an operator takes
-/// as another type than its operator gives it.
-fn other_input(
+/// as another type than its operator gives it. Where there is none, the packs
+/// that the comparison settles are added to `parameters`, and the constraints
+/// are those that `read` gives with them.
+fn compared_constraints(
     (declared, public): (&Declaration, &Signature),
     signature: &Signature,
     inputs: &[Input<'_>],
-    parameters: &ParameterTypes<'_>,
-    constraints: &Constraints,
-) -> Option<Diagnostic> {
+    parameters: &mut ParameterTypes<'_>,
+    read: &dyn Fn(&ParameterTypes<'_>) -> Constraints,
+) -> Result<Constraints, Box<Diagnostic>> {
+    let constraints = read(parameters);
     // A pack of the candidate is a sequence of its own, and so is a size of
     // the operator that no input decides, as a list without one leaves it.
     let own_packs = signature.generics.iter().filter(|generic| {
@@ -673,12 +751,21 @@ fn other_input(
         replacements: &constraints.replacements,
     };
     let (Input { parameter, given }, expected) =
-        input_mismatch(public, signature, inputs, parameters, &scope)?;
+        match compared_inputs(public, signature, inputs, parameters, &scope) {
+            Ok(settled) if settled.is_empty() => return Ok(constraints),
+            Ok(settled) => {
+                parameters.captured.extend(settled);
+                return Ok(read(parameters));
+            }
+            Err(mismatch) => mismatch,
+        };
     let message = format!(
         "parameter `{}: {}` must have the type `{expected}` of the operator's `{}`",
         given.name, given.ty, parameter.name
     );
-    Some(parameter_problem(given.at, message, parameter, declared))
+    Err(Box::new(parameter_problem(
+        given.at, message, parameter, declared,
+    )))
 }
 
 /// GEN-23: a problem of a candidate's parameter, beside the operator's.
