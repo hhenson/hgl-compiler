@@ -708,6 +708,34 @@ const TargetLink* link_above(const hgraph::TSInputView& view, F accept) {
     }
 }
 
+/// The link at or above `view` that a selection sampled in the cycle `now` with the
+/// source that it had already (CTRL-13), or null. hgraph records no move of such a
+/// link, as it records none of a first source. A binding older than the cycle was
+/// told of its source (`note_held` in `control.cpp`, or a change of the source).
+/// One made in the cycle came after that.
+const TargetLink* resampled_above(const hgraph::TSInputView& view, hgraph::DateTime now) {
+    const auto* link = link_above(view, [now](const TargetLink& at) { return at.last_sample_time == now; });
+    return link != nullptr && !link->previous_target_output().bound() && link->state()->producer_notified ? link
+                                                                                                          : nullptr;
+}
+
+/// The data of the source that the reader of `view` had before the cycle and was
+/// given again in it, none where there is no such sample. What the source did in
+/// the cycle is in its own record, as it is for a source that a reader left.
+hgraph::TSDataView sampled_again(const hgraph::TSInputView& view) {
+    const auto now = view.evaluation_time();
+    const auto* sampled = resampled_above(view, now);
+    if (sampled == nullptr) {
+        return {};
+    }
+    const auto& data = view.data_view();
+    const auto* own = hgraph::detail::target_link_storage(data);
+    if (own == nullptr) {
+        return data.borrowed_ref();
+    }
+    return own == sampled || !moved_in(*own, now) ? own->producer_view() : own->previous_target_view();
+}
+
 /// END-7: whether the reader held a part of `child`, a struct, a tuple or a
 /// fixed list whose parts each follow a source of their own.
 bool part_was_held(const hgraph::TSInputView& child) {
@@ -739,9 +767,22 @@ bool detail::entry_was_held(const hgraph::TSDataView& dictionary, std::size_t sl
     return entries.slot_removed(slot) ? lost_entry(entries, slot, now) : part_held_before(entries.at_slot(slot), now);
 }
 
-bool detail::left_a_value(const hgraph::TSInputView& child) {
+hgraph::TSDataView detail::shown_before(const hgraph::TSInputView& view) {
+    if (auto before = view.sampled_move().prior; before.valid()) {
+        return before;
+    }
+    return sampled_again(view);
+}
+
+bool detail::held_a_value(const hgraph::TSInputView& child) {
+    const auto now = child.evaluation_time();
     if (const auto before = child.sampled_move().prior; before.valid()) {
-        return held_before(before, child.evaluation_time());
+        return held_before(before, now);
+    }
+    // One that its source published in the cycle may be new to the reader, as an
+    // entry with an empty set is, which nothing records.
+    if (const auto before = sampled_again(child); before.valid() && before.last_modified_time() != now) {
+        return held_before(before, now);
     }
     // TIME-10: the parts of one followed through a reference move by themselves.
     return part_was_held(child);
@@ -791,17 +832,12 @@ detail::Before detail::before_cycle(const hgraph::TSInputView& parent, std::size
     // has already, of which hgraph records no move, as it records none of a
     // first source. A binding older than the cycle was told of the change that
     // its source made in it. One made in the cycle came after that change.
-    const auto* sampled =
-        link_above(parent, [now](const TargetLink& link) { return link.last_sample_time == now; });
-    return sampled == nullptr || sampled->previous_target_output().bound() ||
-                   !sampled->state()->producer_notified
-               ? Before::Nothing
-               : Before::Unmoved;
+    return resampled_above(parent, now) == nullptr ? Before::Nothing : Before::Unmoved;
 }
 
 std::optional<detail::ListBefore> detail::list_before(const hgraph::TSInputView& list) {
     const auto now = list.evaluation_time();
-    const auto before = list.sampled_move().prior;
+    const auto before = shown_before(list);
     if (!before.valid() || before.schema()->kind != hgraph::TSTypeKind::TSL) {
         return std::nullopt;
     }

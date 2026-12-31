@@ -672,10 +672,16 @@ bool value_moved(const hgraph::TSInputView& view);
 /// Whether the dictionary entry `entry` holds a value now, by the same measure.
 [[nodiscard]] bool entry_is_held(const hgraph::TSInputView& entry);
 
-/// CTRL-13.1, CTRL-13.2: whether the reader of `child` held a value there that it
-/// left in the cycle for another source, of the whole or of a part. False of a
-/// first source, and of a sample of the source that it has already.
-[[nodiscard]] bool left_a_value(const hgraph::TSInputView& child);
+/// CTRL-13: the data that the reader of `view` had there before the cycle, where a
+/// selection samples in it: of the source that it left, or of the one that it has
+/// already. What either did in the cycle is in the data's own record. None where
+/// it had no source, and where nothing is sampled.
+[[nodiscard]] hgraph::TSDataView shown_before(const hgraph::TSInputView& view);
+
+/// CTRL-13.1, CTRL-13.2: whether the reader of `child`, which a selection samples in
+/// the cycle, held a value there before it, of the whole or of a part. False of a
+/// first source.
+[[nodiscard]] bool held_a_value(const hgraph::TSInputView& child);
 
 } // namespace detail
 
@@ -790,14 +796,14 @@ class Departures {
     bool some_ = false;
 };
 
-/// `left_a_value` of the endpoint `child`. An output does not move.
+/// `held_a_value` of the endpoint `child`. An output is not sampled.
 template <class E>
-bool child_left_a_value(const E& child) {
+bool child_held_a_value(const E& child) {
     const auto& view = viewed(child);
-    if constexpr (requires { left_a_value(view); }) {
-        return left_a_value(view);
-    } else if constexpr (requires { left_a_value(view.base()); }) {
-        return left_a_value(view.base());
+    if constexpr (requires { held_a_value(view); }) {
+        return held_a_value(view);
+    } else if constexpr (requires { held_a_value(view.base()); }) {
+        return held_a_value(view.base());
     } else {
         return false;
     }
@@ -815,7 +821,7 @@ bool has_update(const E& child) {
         return false;
     }
     if constexpr (requires { endpoint_read<schema_of<E>>::names_change(child); }) {
-        return endpoint_read<schema_of<E>>::names_change(child) || !child_left_a_value(child);
+        return endpoint_read<schema_of<E>>::names_change(child) || !child_held_a_value(child);
     } else {
         return true;
     }
@@ -848,16 +854,16 @@ enum class Before {
 /// no value now.
 [[nodiscard]] Before before_cycle(const hgraph::TSInputView& parent, std::size_t index);
 
-/// What a reader held of a list that it moved away from in the cycle: the size,
+/// What a reader held of a list before the cycle in which it is sampled: the size,
 /// and each position that held a value.
 struct ListBefore {
     std::size_t size{0};
     std::vector<std::size_t> held{};
 };
 
-/// What the reader of `list` held before it moved to it from another list in
-/// this cycle (CTRL-13.2, CTRL-13.4). None where it did not move, or held
-/// nothing.
+/// What the reader of `list` held before a selection gave it that list in this
+/// cycle, another one or the one that it had already (CTRL-13.2, CTRL-13.4). None
+/// where nothing is sampled, or it held nothing.
 [[nodiscard]] std::optional<ListBefore> list_before(const hgraph::TSInputView& list);
 
 /// Keeps, for the cycle, that `part` of the output of a struct, a tuple or a

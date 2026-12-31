@@ -239,13 +239,13 @@ auto update_taken(const P& child, taking mode) -> std::optional<typename endpoin
     }
     if constexpr (requires { endpoint_read<C>::delta(child, mode); }) {
         auto change = endpoint_read<C>::delta(child, mode);
-        if (!endpoint_read<C>::taken_names_change(change) && child_left_a_value(child)) {
+        if (!endpoint_read<C>::taken_names_change(change) && child_held_a_value(child)) {
             return std::nullopt;
         }
         return change;
     } else {
         if constexpr (requires { endpoint_read<C>::names_change(child); }) {
-            if (!endpoint_read<C>::names_change(child) && child_left_a_value(child)) {
+            if (!endpoint_read<C>::names_change(child) && child_held_a_value(child)) {
                 return std::nullopt;
             }
         }

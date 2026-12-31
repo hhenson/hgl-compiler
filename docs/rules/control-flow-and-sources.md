@@ -477,16 +477,20 @@ hgraph: partial
   more, also where the set it left is cleared in that cycle. Between two sets with the same members it ticks with no
   change, and an entry, a field or a position that is such a set, or holds nothing else that changed, has no update.
   One that the reader did not hold before has one, also where its delta is empty (`members_moved` in
-  `map_entries.cpp`, `left_a_value` in `timing.cpp`; #3021; CTRL-13.1, CTRL-13.3, TIME-10, TYPE-16c). Tests:
+  `map_entries.cpp`, `held_a_value` in `timing.cpp`; #3021; CTRL-13.1, CTRL-13.3, TIME-10, TYPE-16c). Tests:
   `review.moved_members`.
-- Left: a sample of the set that the reader has already gives each member as added, as at a first selection
-  (`demo.branch_samples`): hgraph's link does not tell the two apart (CTRL-13.3).
+- A sample of the set, dictionary or growing list that the reader has already, as where both branches give one
+  connection or two replays that are alike, gives what that source changed in the cycle: no member again, each key and
+  position that left, and a size only where it changed. hgraph's `resample_current` leaves its link as a first source
+  does, so the selection notes on each link that it was there before (`note_held` in `control.cpp`, `shown_before` in
+  `timing.cpp`; #4911; CTRL-13.1 to CTRL-13.4). Tests: `review.moved_members`, `demo.branch_samples`.
+- Left: an entry with an equal set that its source publishes again in the cycle of such a sample keeps an update with
+  an empty delta (CTRL-13.1): nothing records whether it was there before.
 - Left: a struct, a tuple, a list or a dictionary with a sampled window in it keeps its update in what holds it after
   a move, also where its delta is empty, as on the far side of a `publish` that crosses a feedback (`keeps_update`
   in `endpoints.h`; CTRL-13.5, SVC-53, TYPE-16c). Test: `publish_crossing_tuples_tests.cpp`.
-- Left: a sample of the growing list that the reader has already gives its size though it did not change, and
-  omits a removal of that cycle (CTRL-13.2, CTRL-13.4). A field with an output of its own that first publishes
-  in the cycle in which the reader leaves it counts as held (CTRL-13.6).
+- Left: a field with an output of its own that first publishes in the cycle in which the reader leaves it counts as
+  held (CTRL-13.6).
 - Left: the forms the `lowering` entry reports.
 
 hgl-rust: partial
