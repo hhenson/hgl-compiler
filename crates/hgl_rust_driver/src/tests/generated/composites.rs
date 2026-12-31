@@ -80,3 +80,79 @@ test runs {
     );
     assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
+
+/// END-3, END-4, TIME-3: losing a field publishes a removal while a
+/// sibling still holds a value. Losing the last field only wakes the reader.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_removal_ticks_a_still_valid_struct() {
+    let source = "module m
+struct Pair {
+    a: i64
+    b: i64
+}
+fn tick(p: Pair) -> i64 { when modified(p) { return 1 } }
+fn watch(d: dict<i64, i64>, b: i64) -> i64 => tick(Pair(a: d[0], b: b))
+test loss {
+    assert eval watch([{0: 7}, delta<dict<i64, i64>>(removed: {0,})], [8, _]) == [1, 1]
+    assert eval watch([{0: 7}, delta<dict<i64, i64>>(removed: {0,})], [_, _]) == [1, _]
+}
+";
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(
+        made,
+        "target hgl-rust\n\
+         test m::loss\neval 9\ncell 0 1\ncell 1 1\nended\n\
+         eval 10\ncell 0 1\nended\npassed\n"
+    );
+}
+
+/// FN-3, CTRL-1, CTRL-10. Both arms and a block-local copy must give the
+/// caller the selected row after the inner scope has ended.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn composite_arguments_outlive_their_scopes() {
+    let source = "module m
+fn first(xs: list<i64, 2>) -> i64 => xs[0]
+fn choose(a: list<i64, 2>, b: list<i64, 2>, const flag: bool) -> i64 {
+    let chosen = first(if flag { a } else { b })
+    return chosen + first({
+        let saved = b
+        saved
+    })
+}
+test rows {
+    assert eval choose([[1, 2]], [[3, 4]], true) == [4]
+    assert eval choose([[1, 2]], [[3, 4]], false) == [6]
+}
+";
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [CaseOutcome::Passed]);
+}
+
+/// EXPR-2: a later call argument can rebind a local after an earlier argument
+/// has taken its connection.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn composite_argument_keeps_its_connection_across_a_rebind() {
+    let source = "module m
+fn pick(first: list<i64, 2>, second: list<i64, 2>) -> i64 => first[0]
+fn run_pick(a: list<i64, 2>, b: list<i64, 2>) -> i64 {
+    var xs = a
+    return pick(xs, {
+        xs = b
+        xs
+    })
+}
+test order { assert eval run_pick([[1, 2]], [[3, 4]]) == [1] }
+";
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [CaseOutcome::Passed]);
+}

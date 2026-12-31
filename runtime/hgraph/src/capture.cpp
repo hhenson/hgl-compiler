@@ -6,20 +6,28 @@
 
 #include <hglrt/capture.h>
 #include <hglrt/keyed.h>
+#include <hglrt/list_endpoints.h>
+#include <hglrt/references.h>
 
 #include <hgraph/runtime/graph.h>
 #include <hgraph/runtime/nested_bindings.h>
 #include <hgraph/runtime/nested_graph_node.h>
+#include <hgraph/runtime/raising_node.h>
 #include <hgraph/types/graph_wiring.h>
+#include <hgraph/types/metadata/debug_descriptor.h>
 #include <hgraph/types/metadata/type_registry.h>
+#include <hgraph/types/subgraph_wiring.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <exception>
 #include <map>
 #include <optional>
+#include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -131,25 +139,16 @@ EndedEndpoint ended_endpoint(const hgraph::TimeSeriesReference& reference, const
 }
 
 void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now) {
-    // ERR-8, ERR-17: context describes the original error, not the phase
-    // raising it now. Keep the exception across every enclosing SDK catch.
+    // ERR-8, ERR-17: only a failure of an evaluation gets here, as
+    // `evaluate_part` lets those of a start or a stop out. The phase in the
+    // context can be another: that of the error's origin (ERR-4).
     auto* run = CaptureRun::active;
     if (run && run->escaping) {
         std::rethrow_exception(run->escaping);
     }
-    const auto event = run ? run->pending : std::nullopt;
+    const auto event = run ? run->raise_of(raised) : std::nullopt;
     if (event) {
-        raised.place = event->place;
-    }
-    const bool propagated = event ? event->propagated : !run && propagated_failure();
-    if ((event && event->operation.hook) ||
-        (!propagated && raised.context && raised.context->phase != "evaluate")) {
-        if (run) {
-            const auto where = event ? event->place.where : std::source_location{};
-            run->escaping = std::make_exception_ptr(Failure{raised, where});
-            std::rethrow_exception(run->escaping);
-        }
-        throw hgraph::ExecutionFailure{raised};
+        raised.place = event->failure.place;
     }
     auto& attempt = Attempt::of(selector);
     if (auto* part = std::exchange(attempt.part, nullptr)) {
@@ -189,10 +188,7 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
         if (run) {
             // The evaluation failure is caught. A stop failure now
             // starts a separate, escaping operation (ERR-17).
-            if (event) {
-                contain_evaluation_failure();
-            }
-            run->pending.reset();
+            run->forget_raises();
         }
         try {
             part->view().stop();
@@ -485,19 +481,15 @@ std::optional<hgraph::WiringPortRef> crossed_designation(const hgraph::WiringPor
     return std::nullopt;
 }
 
-/// Whether `name` is that of a node that designates an element of its first
-/// input: at a live index (`FixedElement`), or one that the compiler writes for
-/// an index of a growing list or a dictionary's key, `MODULE:element` and
-/// `MODULE:entry`. A function of either name is `MODULE::entry`.
+/// Whether `type` is that of a node that designates an element of its first
+/// input: at a live index of a fixed list (`FixedElement`) or of a growing one
+/// (`SelectedElement`), or at a dictionary's key (`SelectedEntry`).
 bool selects_element(const hgraph::NodeTypeMetaData& type) {
     if (!type.display_name || !type.output_schema || type.output_schema->kind != hgraph::TSTypeKind::REF) {
         return false;
     }
     const std::string_view name{type.display_name};
-    const auto written = [name](std::string_view suffix) {
-        return name.ends_with(suffix) && !name.substr(0, name.size() - suffix.size()).ends_with(':');
-    };
-    return name == "hgl.list_element" || written(":element") || written(":entry");
+    return name == fixed_element_name || name == selected_element_name || name == selected_entry_name;
 }
 
 /// EXPR-7, FN-16: where `port` is of an element that a node selects from a
@@ -618,7 +610,7 @@ void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
     }
     attempt.sampled_at = now;
 
-    // CTRL-2: the switch samples the host inputs. try_except_ binds the
+    // CTRL-2: the switch samples the host inputs. The boundary binds the
     // actual consumers silently before starting the part, so sample their
     // own routes. The SDK schedules active boundary consumers after start.
     const auto nested = boundary.as<hgraph::SingleNestedGraphNodeView>();
@@ -684,6 +676,80 @@ static hgraph::NodeTypeDescriptor cached_compute(const char* name,
     descriptor.schema = std::move(schema);
     descriptor.callbacks.evaluate = &State::evaluate;
     return descriptor;
+}
+
+/// Evaluates a captured part as hgraph's `try_except_node` does, but for an
+/// exception that carries no failure: that one is the host's (ERR-1), so it
+/// goes on as it is. hgraph's node would publish it as an error, and drop the
+/// exception that tells the two apart.
+static bool evaluate_part(const void*, const hgraph::NodeView& view, hgraph::DateTime now) {
+    if (!view.started()) {
+        return true;
+    }
+    const auto nested = view.as<hgraph::SingleNestedGraphNodeView>();
+    const auto interrupting = failures_interrupting_evaluation();
+    bool completed = true;
+    try {
+        completed = hgraph::single_nested_graph_evaluate(view, now);
+    } catch (const std::exception& cause) {
+        if (!carried_error(cause)) {
+            throw;
+        }
+        const auto failed = hgraph::raising_node(nested.child_graph().failed_node(), now);
+        auto failure = hgraph::canonicalize_failure(failed.valid() ? failed : view, now, "evaluate", cause);
+        // ERR-8: "Start/stop failures escape".
+        const auto phase = hgraph::execution_failure_phase(cause);
+        if (phase != hgraph::FailurePhase::Evaluate) {
+            throw hgraph::ExecutionFailure{failure, phase};
+        }
+        const auto output = view.output(now);
+        const auto target =
+            output.schema()->kind == hgraph::TSTypeKind::TSB ? output.indexed_child_at(1) : output.borrowed_ref();
+        const hgraph::ValueView published{target.value().binding(), &failure};
+        static_cast<void>(target.begin_mutation(now).copy_value_from(published));
+        nested.child_graph().finish_failed_evaluation();
+        exclude_captured_evaluation(interrupting);
+    }
+    hgraph::single_nested_graph_propagate_schedule(nested);
+    return completed;
+}
+
+/// `built`, a node of hgraph's `try_except_`, with `evaluate_part` in the place
+/// of its evaluator and all else as hgraph set it.
+static hgraph::NodeBuilder with_part_evaluator(const hgraph::NodeBuilder& built) {
+    const auto type = built.type();
+    hgraph::NodeTypeDescriptor descriptor;
+    descriptor.schema = *type.schema();
+    descriptor.storage_plan = &type.checked_plan();
+    // A type does not give its callbacks back. These are a nested graph's own.
+    descriptor.callbacks.start = &hgraph::single_nested_graph_start;
+    descriptor.callbacks.stop = &hgraph::single_nested_graph_stop;
+    descriptor.ops = type.ops_ref();
+    descriptor.ops.evaluate_impl = &evaluate_part;
+    // hgraph adds the fields that every node has. The child is this one's own.
+    if (const auto* debug = type.record()->debug) {
+        for (const auto& field : std::span{debug->fields, debug->field_count}) {
+            if (field.name && std::string_view{field.name} == "child_graph") {
+                descriptor.debug_fields.push_back(field);
+            }
+        }
+    }
+    return hgraph::NodeBuilder::from_descriptor(std::move(descriptor), built.input_endpoint());
+}
+
+hgraph::WiringPortRef capture_boundary(hgraph::Wiring& wiring, std::span<const hgraph::WiringPortRef> inputs,
+                                       hgraph::CompiledSubGraph part) {
+    namespace wired = hgraph::subgraph_wiring_detail;
+    std::vector<hgraph::WiringPortRef> sources;
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        sources.push_back(
+            hgraph::graph_wiring_detail::adapt_source_for_input(wiring, part.input_schemas.at(i), inputs[i]));
+    }
+    auto plan = wired::bind_subgraph_inputs(wiring, std::move(sources), std::move(part));
+    const auto* output = wired::try_except_output_schema(plan.compiled, capture_options);
+    const auto built = wired::make_try_except_builder(plan, output, capture_options, "try_except");
+    struct CapturedPart {};
+    return wiring.add_unique_node(typeid(CapturedPart), with_part_evaluator(built), plan.inputs, hgraph::Value{});
 }
 
 hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<CaptureKey>& ticks) {

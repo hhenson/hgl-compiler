@@ -1,6 +1,13 @@
 module sheet.failures
 
-errors { "lots.negative" }
+errors { "lots.negative", "lots\u{0}zero" }
+
+# FN-20, ERR-16, TST-10: the zero byte is part of the code.
+fn nonzero(lots: i64) -> i64
+    expect lots != 0 raises "lots\u{0}zero"
+{
+    when { return lots }
+}
 
 # ERR-16, GEN-42, TIME-9a, MESH-10: catalogue codes need no declaration.
 test execution_codes {
@@ -234,11 +241,38 @@ const fn per_lot(cost: i64, lots: i64) -> i64
     => cost // lots
 const fn split(cost: i64, lots: i64) -> i64 => per_lot(cost, lots)
 
+# FN-18, FN-20, UNIT-8. Omission leaves an input silent. A written null publishes.
+fn sized{floor: i64?}(lots: i64) -> i64
+    expect floor != null raises "numeric.out_of_range"
+{
+    when modified(lots) && valid(lots) { return lots }
+}
+fn without_floor(lots: i64) -> i64 => sized(lots)
+test omitted { assert eval without_floor([7]) == [7] }
+
+# expect-error(constraint, "numeric.out_of_range")
+fn null_floor(lots: i64) -> i64 => sized{floor: null}(lots)
+
 # FN-20: constants that make a line false reject the call where it is compiled.
 # expect-error(constraint, "lots.negative")
 const fn no_lots() -> i64 => per_lot(10, -5)
 
+# FN-20, CTRL-12: the loop runs when the argument is constant.
+const fn all_positive(sizes: set<i64>) -> bool {
+    for size in sizes {
+        if size <= 0 { return false }
+    }
+    return true
+}
+const fn check_sizes(sizes: set<i64>) -> bool
+    expect all_positive(sizes) raises "lots.negative"
+=> true
+
+# expect-error(constraint, "lots.negative")
+const fn bad_sizes() -> bool => check_sizes({0, 2})
+
 test raised {
+    assert raises("lots\u{0}zero") { eval nonzero(lots: [0]) }
     assert is_err(checked(-1, 0))
     assert raises("lots.negative") { doubled(-1) }
     assert per_lot(10, 5) == 2
@@ -252,3 +286,22 @@ fn invoice(x: i64) -> i64 {
     null_sink(charge(x))
     return x
 }
+
+# ERR-7, FN-7. The direct call has a live input, but step has none.
+const fn increment(n: i64) -> i64 => n + 1
+fn guarded_step(step: const fn(i64) -> i64, x: i64) -> i64? =>
+    (fn(y: i64) => capture(step, 3).value)(x)
+# expect-error(phase, "capture.phase")
+fn ordinary_step(x: i64) -> i64? => guarded_step(increment, x)
+
+# FN-14, ERR-7. The selected implementation supplies an ordinary value.
+operator starting_value<T>(input: T) -> i64
+impl const fn starting_value<T>(input: T) -> i64 => 3
+impl fn starting_value(input: i64) -> i64 { when { return input } }
+fn run_guard(f: fn(i64) -> i64?, x: i64) -> i64? => f(x)
+fn guard_local<T>(const input: T, x: i64) -> i64? {
+    let derived = starting_value(input)
+    return run_guard(fn(y: i64) => capture(increment, derived).value, x)
+}
+# expect-error(phase, "capture.phase")
+fn ordinary_local(x: i64) -> i64? => guard_local("fixed", x)

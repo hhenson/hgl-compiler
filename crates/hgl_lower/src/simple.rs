@@ -42,10 +42,28 @@ impl Ordinary {
 
 /// `value`, where it is a literal or a local.
 pub(crate) fn simple(value: &Expr) -> Option<Simple> {
+    local(value).or_else(|| literal(value))
+}
+
+/// `value`, where it is a local read as it is declared, with no conversion.
+pub fn local(value: &Expr) -> Option<Simple> {
     match value.kind {
         ExprKind::Local(local) if !value.widened => Some(Simple::Local(local)),
-        _ => literal(value),
+        _ => None,
     }
+}
+
+/// TST-5, TYPE-14. The payload of a nullable scalar cell in either spelling.
+/// A published null has no payload. The caller handles an absent cell separately.
+pub fn nullable_payload(value: &Expr) -> Option<Expr> {
+    let value = match &value.kind {
+        ExprKind::Delta { arguments } => &arguments.first()?.value,
+        _ => value,
+    };
+    (!null(value)).then(|| Expr {
+        widened: false,
+        ..value.clone()
+    })
 }
 
 /// A leaf of a composite that is written out: a part of a scalar type.
@@ -62,12 +80,21 @@ pub enum Leaf<'a> {
 /// number.
 pub type Leaves<'a> = Vec<(Vec<String>, Leaf<'a>)>;
 
+/// A written composite cell, including updates with no leaf to carry them.
+#[derive(Debug, Default)]
+pub struct CellLeaves<'a> {
+    /// The path and value of each scalar update.
+    pub paths: Leaves<'a>,
+    /// The first explicitly present child without any leaf updates (TST-5).
+    pub empty_child: Option<hgl_diagnostics::Location>,
+}
+
 /// The leaves that `value`, a cell of the trace of a struct, a tuple or a fixed
 /// list, publishes. `of` is the type of the trace. A whole value gives every leaf
 /// of `of`, and the fields of its own struct beside them (TIME-9a.1, TYPE-5), and
 /// a delta those that it names (TYPE-16). `None` where a part of it is not
 /// written out, and for a delta that takes a value away.
-pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<Leaves<'a>> {
+pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<CellLeaves<'a>> {
     let parts: Vec<(String, Type, &'a Expr)> = match (&value.kind, of) {
         (ExprKind::Tuple(entries), Type::Tuple(positions)) if entries.len() == positions.len() => {
             let entries = entries.iter().zip(positions).enumerate();
@@ -117,15 +144,26 @@ pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<Leave
             }
             named(fields, arguments)?
         }
-        (ExprKind::Delta { arguments }, _) => named(fields_of(program, of)?, arguments)?,
+        (ExprKind::Delta { arguments }, _) => {
+            // TYPE-16c. Null in a struct delta means no update to that field.
+            let mut fields = named(fields_of(program, of)?, arguments)?;
+            fields.retain(|(_, _, field)| !null(field));
+            fields
+        }
         _ => return None,
     };
-    let mut found = Vec::new();
+    let mut found = CellLeaves::default();
     for (name, ty, given) in parts {
         if composite(&ty) {
-            for (mut path, leaf) in leaves(program, &ty, given)? {
+            let child = leaves(program, &ty, given)?;
+            if found.empty_child.is_none() {
+                found.empty_child = child
+                    .empty_child
+                    .or_else(|| child.paths.is_empty().then_some(given.at));
+            }
+            for (mut path, leaf) in child.paths {
                 path.insert(0, name.clone());
-                found.push((path, leaf));
+                found.paths.push((path, leaf));
             }
             continue;
         }
@@ -140,7 +178,7 @@ pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<Leave
                 Leaf::Simple(fitted_literal(&given).filter(|value| *value != Simple::Null)?)
             }
         };
-        found.push((vec![name], leaf));
+        found.paths.push((vec![name], leaf));
     }
     Some(found)
 }

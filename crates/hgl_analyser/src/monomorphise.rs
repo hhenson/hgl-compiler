@@ -59,6 +59,7 @@ use crate::layout_applications::LayoutPreparation;
 use crate::substitution::Specialization;
 use crate::values::InstanceRequests;
 use crate::values::PartEqualities;
+use crate::values::part_equalities::compared_by_parts;
 use crate::values::part_orders::{
     ConcreteStructs, PartOrder, PartOrdering, PartOrders, compared_parent, part_orders,
 };
@@ -164,6 +165,39 @@ struct ComparedParent {
     parent: Type,
     scope: Option<crate::TestCandidateScope>,
     at: Location,
+}
+
+/// OPS-2, OPS-14: propagate declared candidates back through structural
+/// equalities in the same view. Only a parent with a declared candidate
+/// starts propagation, so a cycle of core defaults alone stays empty.
+fn resolve_parent_equalities(parents: &[ComparedParent], orders: &mut [PartOrders]) {
+    if orders.iter().all(|order| order.indirect.is_empty()) {
+        return;
+    }
+    let mut waiting: Vec<_> = parents
+        .iter()
+        .zip(orders.iter())
+        .filter_map(|(parent, order)| (!order.declared.is_empty()).then_some(parent))
+        .collect();
+    while let Some(active) = waiting.pop() {
+        for (parent, order) in parents.iter().zip(orders.iter_mut()) {
+            if parent.scope != active.scope || order.indirect.is_empty() {
+                continue;
+            }
+            let was_empty = order.declared.is_empty();
+            order.indirect.retain(|(part, dependencies)| {
+                if dependencies.contains(&active.parent) {
+                    order.declared.push(part.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            if was_empty && !order.declared.is_empty() {
+                waiting.push(parent);
+            }
+        }
+    }
 }
 
 /// A call that a use of a generic binding makes of its adaptor, which no
@@ -453,13 +487,14 @@ impl Monomorphised {
         if !grown && self.orders.len() == parents.len() {
             return false;
         }
-        let orders: Vec<_> = parents
+        let mut orders: Vec<_> = parents
             .iter()
             .map(|compared| {
                 let view = (compared.scope, compared.at);
                 part_orders(program, &compared.parent, view, &structs.found)
             })
             .collect();
+        resolve_parent_equalities(&parents, &mut orders);
         drop(parents);
         let changed = orders != self.orders;
         self.orders = orders;
@@ -490,7 +525,10 @@ impl Monomorphised {
         let (plan, at) = self.comparisons.borrow()[index];
         let scope = self.parents.borrow()[plan].scope;
         let mut found = Vec::new();
-        for part in &self.orders[plan].declared {
+        let orders = &self.orders[plan];
+        // An indirect equality can itself register a previously unseen parent.
+        let indirect = orders.indirect.iter().map(|(part, _)| part);
+        for part in orders.declared.iter().chain(indirect) {
             let calls = match &part.by {
                 PartOrdering::Compared(call) => {
                     let mut call = (**call).clone();
@@ -975,8 +1013,12 @@ impl Monomorphised {
         }
         found.extend(self.call_requests(program, callee, arguments, value.at));
         // A taken default can introduce concrete calls and layouts that
-        // do not exist in the declaration's open expression (UNIT-8, GEN-6g).
-        if !generics.is_empty() || matches!(callee, Callee::Candidate { .. }) {
+        // do not exist in the declaration's open expression (UNIT-8, GEN-6g),
+        // and one read in a test's view the instances of that view (TST-1).
+        if !generics.is_empty()
+            || matches!(callee, Callee::Candidate { .. })
+            || callee.test_candidates().is_some()
+        {
             let map: Vec<(Location, &GenericArgument)> = signature
                 .generics
                 .iter()
@@ -1667,10 +1709,10 @@ fn generic(program: &Program, module: usize, declaration: usize) -> bool {
 }
 
 /// Read the static callable arguments by the original parameter index.
-fn function_arguments(
-    arguments: &[Argument],
-) -> impl Iterator<Item = (usize, &Arc<Callee>)> + Clone {
-    arguments.iter().filter_map(|argument| {
+fn function_arguments<'a>(
+    arguments: impl IntoIterator<Item = &'a Argument>,
+) -> impl Iterator<Item = (usize, &'a Arc<Callee>)> {
+    arguments.into_iter().filter_map(|argument| {
         let ExprKind::StaticCallable(target) = &argument.value.kind else {
             return None;
         };
@@ -1678,8 +1720,11 @@ fn function_arguments(
     })
 }
 
+/// The function given at each parameter of function type. One given as an
+/// entry of a pack is that entry's ([`crate::hir::PackInput::function`]).
 fn functions_of(arguments: &[Argument]) -> Vec<(usize, Arc<Callee>)> {
-    let mut functions: Vec<_> = function_arguments(arguments)
+    let fixed = arguments.iter().filter(|argument| argument.pack.is_none());
+    let mut functions: Vec<_> = function_arguments(fixed)
         .map(|(slot, target)| (slot, Arc::clone(target)))
         .collect();
     functions.sort_by_key(|(slot, _)| *slot);
@@ -1862,50 +1907,6 @@ fn exceeds_growth(
         parent = above.parent;
     }
     false
-}
-
-/// The type a comparison compares part by part, with the test
-/// candidates in view where it is read (OPS-2, TST-1): the `T` of a call
-/// of core's structural `eq_<T>`, or the `T?` of `==` or `!=` of a `T?`.
-fn compared_by_parts(
-    program: &Program,
-    value: &Expr,
-) -> Option<(Type, Option<crate::TestCandidateScope>)> {
-    match &value.kind {
-        ExprKind::Call {
-            callee:
-                callee @ Callee::Candidate {
-                    module,
-                    declaration,
-                    generics,
-                    ..
-                },
-            ..
-        } if program.structural_equality() == Some((*module, *declaration)) => {
-            match generics.as_slice() {
-                [GenericArgument::Type(compared)] => {
-                    Some((compared.clone(), callee.test_candidates()))
-                }
-                _ => None,
-            }
-        }
-        ExprKind::Binary {
-            operator: crate::hir::BinaryOperator::Equal | crate::hir::BinaryOperator::NotEqual,
-            left,
-            right,
-            test_candidates,
-        } if ![left, right]
-            .into_iter()
-            .any(|operand| matches!(operand.kind, ExprKind::Literal(crate::hir::Value::Null))) =>
-        {
-            // A test against `null` compares no payloads (TYPE-14).
-            [&left.ty, &right.ty]
-                .into_iter()
-                .find(|ty| matches!(ty, Type::Nullable(_)))
-                .map(|compared| (compared.clone(), *test_candidates))
-        }
-        _ => None,
-    }
 }
 
 /// The key of the instance a call of `declaration` asks for

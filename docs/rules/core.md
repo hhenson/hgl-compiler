@@ -60,6 +60,7 @@ analyser: partial
 
 analyser: done
 
+- The constant reader folds floating `//` and `%` with zero divisors and nonfinite operands (NUM-12).
 - Selects core's numeric arithmetic and unary negation candidates in value functions, node hooks and graph composition.
 
 hgraph: done
@@ -91,6 +92,10 @@ hgl-rust: partial
 
 ## NUM-3
 
+analyser: partial
+
+- Constant division evaluates the zero policy, including a policy read from a constant field (FN-1) or returned by a value function. A failing policy expression fails the declaration (UNIT-13). Under `.error`, a zero divisor is data and overflow still fails (NUM-9, ERR-9). The reader does not construct the tagged result.
+
 hgraph: done
 
 - Names the selected zero policy as a native template argument. The provider supplies
@@ -103,6 +108,10 @@ hgl-rust: partial
   Emitting the tagged result of `.error` remains open.
 
 ## NUM-4
+
+analyser: partial
+
+- Constant numeric `==` and `!=` with known `abs` and `rel` use the shared comparison rules. Invalid tolerances fail even for equal operands. Configured calls by name remain unevaluated.
 
 hgraph: done
 
@@ -276,6 +285,8 @@ hgl-rust: partial
 
 analyser: partial
 
+- Constant arguments order dates by calendar fields, times by clock fields and datetimes by UTC instant (GEN-8c).
+- Structural equality requests core's default `eq_` for an abstract struct part, so its instance selects the held fields' candidates in the comparison's view (OPS-12, OPS-14, #4630).
 - Structural equality compares an atomic field by the equality of its held value, including in a recursive struct (TYPE-9, #3723).
 - In a value function, ordering between two of one ordered type and equality between two values of one type, by symbol and by name through core's candidates
 - Selects Core's unsigned-octet ordering candidates when both operands are `bytes`.
@@ -284,17 +295,22 @@ analyser: partial
 - Two zoned datetimes, in a value function, a hook and a graph: `==` and `!=` select core's candidates for them. The ordinary `utc` parameter can be a lifted input (EXPR-14). A zoned type has no ordering.
 - A tuple written out beside a `T?` operand of `==` or `!=` is read as its `T`, so its entries are fitted to `T`'s positions, a `null` among them, and so is a list, a set or a dictionary written out there, `[]` among them (TYPE-14, EXPR-5, EXPR-9, #1742, #1756). So is a constructor that writes no generic arguments, or a call whose result takes its type from its place, on either side: `Box(value: 1) == p` for a `Box<f64>?` `p` (GEN-2e, #2437)
 - `==` or `!=` with a nullable operand, where a program declares a candidate of the operator, `eq_` or `compare_`, is first selected as any call is, tentatively; a selection that reaches a declared candidate taking a `T?` as a `T?`, or a result whole, stands with what its call reports (GEN-16), as does a tie (`operator.ambiguous`, GEN-6), with contextual operands read as its parameters (OPS-12, GEN-5, ERR-15). Otherwise it is recorded as written, with its test candidates (TST-1). Judged with a result operand's payload read (ERR-15), a pair that is no values of one type (an unrelated type, a tuple of another length, or one written out whose entries do not read as the other's positions, a nullable of another payload, two numbers of different types, a nested result) is selected as any call is, its operands as written: with no candidate it is `operator.no_candidate` (#1749). A test against `null` stays one.
-- Where core's structural `eq_<T>` is answered, and where a `T?` is compared with a `T`, records what `==` selects for each part's type, a tuple's positions, a nullable's payload, a result's value and error, a list's element, a dictionary's value and a concrete struct's fields, at every depth, per test-candidate view (`Program::equality`, #1748). A part whose `==` selects no one candidate is `operator.no_candidate` at the comparison, `!=` included through core's `ne_<T>`, and at a call whose requirement a structural `==` answers, at any depth of a declared candidate's answers, where the call settles late too, and at a callback specialized where its types are known: a generic function whose requirement a structural `==` answers, or a bare `eq_` or `ne_`, given for a function parameter (GEN-16, #1773): only for one that fits its template and whose `requires` holds, each failed part once per call however many requirements or compared types reach it, and once at its site however many readings reach it, each distinct type reported, a same-named one of another module included, the report naming the declaration of each named type in the part and, where two of them are shown alike, noting the part's type with their modules, three parts shown alike told apart (UNIT-4), as a field loop's for fields of one or two types, one reading's rejection by its own `requires` or by its call's packs, at the callback, at another input or at the call's close, leaving another's checked (CTRL-12, GEN-3, GEN-10, GEN-17, #1786, #1789), not while an enclosing call's candidates are ranked, a lambda's body included, but on the selected candidate's callback, and in the body of a lambda kept against a reflected template once that holds, a direct anonymous call's body in it included, each typed reading of it, as a field loop's (FN-10, FN-17, CTRL-12), and a `type(...)` query's operand, which its type replaces (TYPE-18), a Type-valued generic argument's included (#1787), a folded `if` guard's included (CTRL-16), all kept within the lambda wherever their own site went, but none an enclosing call's discarded candidate made (GEN-5), a kept reflected one included (GEN-5, FN-17), after its `requires` is tested where its open result left it untested (GEN-3), after the call's shared packs settle and its inputs take their places for one read against a reflected template, unless an input naming its pack, or the call, is rejected (GEN-17), and once its own reflected pack holds and a candidate is selected for one read against a reflected public template, a fitting sibling still checked beside another callback's pack fault unless an input whose type names its bound pack, `Ps[key]` included, does not fit it in context, names a member that pack has not (each such pack, the known members still fitted), or, as an entry of a value pack of it, does not fit its own entry type, or where that value pack's entries, none included, are not as many as its types (GEN-10, GEN-17, EXPR-5), and for a scalar requirement beside a type pack, one that spells the pack, `eq_(tuple<Ps>, tuple<Ps>)`, read with its types, and one the `requires` states of every member, `each T in types(Ps) { eq_(T, T) -> bool }`, over `arg_keys(Ps)` or in a nested `each` too, not one under a `!`, an `||` or an `any` (GEN-15, GEN-17), at a callback, at a direct call, once a graph settles the call, a type pack a tuple parameter captures included, `tuple<...Ps>`, when a member or the whole tuple settles late. The part check waits for tuple splits (including those inside contextual arguments), the typing of nested constructors, literals, value pack entries and anonymous callbacks, equalities and defaults that use the fitted generic values, and requirements on the settled pack (GEN-2b, GEN-2d, GEN-3c, GEN-10b, GEN-13, FN-17, #1909). The check also applies for an operator candidate, its callback and a candidate answering a requirement at any depth, a declared equality reached as a part included, only where the call's `requires` holds with its packs settled and nothing else was reported of it, no part its answers reach reported beside a rejection (GEN-3, GEN-10, GEN-13, ERR-9, #1779). A direct call or comparison read in a lambda while an enclosing call's candidates are ranked is checked on the selected reading, a kept lambda's included, and does not drop a candidate (GEN-5, FN-17). A field loop's folded `if` guard holding a `type(...)` query is checked before it folds, its operand typed and not evaluated, so a bare `eq_` or `ne_` callback in it is checked with no enclosing callback (CTRL-16, TYPE-18, #1788). A part naming a generic parameter is judged where its instance is read (GEN-7, GEN-16): a generic body where a structural `==` answers a requirement or callback over such a part, `tuple<T, i64>`, is read again in each instance, which records and checks the parts it then has, and does not report again a part the declaration reported (#1783). Each type is judged once however many parts hold it. A declared equality whose requirements reach a new type at each step, `Box<T>` requiring a comparison of a `Box<list<T>>`, is followed no more than the requirement bound deep and then reported once at the comparison, `generic.instance_limit` (GEN-13d). Monomorphisation makes the instance of each part's declared candidate in the comparison's view; a test against `null` asks for none.
+- Where core's structural `eq_<T>` is answered, and where a `T?` is compared with a `T`, records what `==` selects for each part's type, a tuple's positions, a nullable's payload, a result's value and error, a list's element, a dictionary's value and a concrete struct's fields, at every depth, per test-candidate view (`Program::equality`, #1748). A part whose `==` selects no one candidate is `operator.no_candidate` at the comparison, `!=` included through core's `ne_<T>`, and at a call whose requirement a structural `==` answers, at any depth of a declared candidate's answers, where the call settles late too, and at a callback specialized where its types are known: a generic function whose requirement a structural `==` answers, or a bare `eq_` or `ne_`, given for a function parameter (GEN-16, #1773): only for one that fits its template and whose `requires` holds, each failed part once per call however many requirements or compared types reach it, and once at its site however many readings reach it, each distinct type reported, a same-named one of another module included, the report naming the declaration of each named type in the part and, where two of them are shown alike, noting the part's type with their modules, three parts shown alike told apart (UNIT-4), as a field loop's for fields of one or two types, one reading's rejection by its own `requires` or by its call's packs, at the callback, at another input or at the call's close, leaving another's checked (CTRL-12, GEN-3, GEN-10, GEN-17, #1786, #1789), not while an enclosing call's candidates are ranked, a lambda's body included, but on the selected candidate's callback, and in the body of a lambda kept against a reflected template once that holds, a direct anonymous call's body in it included, each typed reading of it, as a field loop's (FN-10, FN-17, CTRL-12), and a `type(...)` query's operand, which its type replaces (TYPE-18), a Type-valued generic argument's included (#1787), a folded `if` guard's included (CTRL-16), all kept within the lambda wherever their own site went, but none an enclosing call's discarded candidate made (GEN-5), a kept reflected one included (GEN-5, FN-17), after its `requires` is tested where its open result left it untested (GEN-3), after the call's shared packs settle and its inputs take their places for one read against a reflected template, unless an input naming its pack, or the call, is rejected (GEN-17), and once its own reflected pack holds and a candidate is selected for one read against a reflected public template, a fitting sibling still checked beside another callback's pack fault unless an input whose type names its bound pack, `Ps[key]` included, does not fit it in context, names a member that pack has not (each such pack, the known members still fitted), or, as an entry of a value pack of it, does not fit its own entry type, or where that value pack's entries, none included, are not as many as its types (GEN-10, GEN-17, EXPR-5), and for a scalar requirement beside a type pack, one that spells the pack, `eq_(tuple<Ps>, tuple<Ps>)`, read with its types, and one the `requires` states of every member, `each T in types(Ps) { eq_(T, T) -> bool }`, over `arg_keys(Ps)` or in a nested `each` too, not one under a `!`, an `||` or an `any` (GEN-15, GEN-17), at a callback, at a direct call, once a graph settles the call, a type pack a tuple parameter captures included, `tuple<...Ps>`, when a member or the whole tuple settles late. The part check waits for tuple splits (including those inside contextual arguments), the typing of nested constructors, literals, value pack entries and anonymous callbacks, equalities and defaults that use the fitted generic values, and requirements on the settled pack (GEN-2b, GEN-2d, GEN-3c, GEN-10b, GEN-13, FN-17, #1909). The check also applies for an operator candidate, its callback and a candidate answering a requirement at any depth, a declared equality reached as a part included, only where the call's `requires` holds with its packs settled and nothing else was reported of it, no part its answers reach reported beside a rejection (GEN-3, GEN-10, GEN-13, ERR-9, #1779). A direct call or comparison read in a lambda while an enclosing call's candidates are ranked is checked on the selected reading, a kept lambda's included, and does not drop a candidate (GEN-5, FN-17). A field loop's folded `if` guard holding a `type(...)` query is checked before it folds, its operand typed and not evaluated, so a bare `eq_` or `ne_` callback in it is checked with no enclosing callback (CTRL-16, TYPE-18, #1788). A part naming a generic parameter is judged where its instance is read (GEN-7, GEN-16): a generic body where a structural `==` answers a requirement or callback over such a part, `tuple<T, i64>`, is read again in each instance, which records and checks the parts it then has, and does not report again a part the declaration reported (#1783). Each type is judged once however many parts hold it. A declared equality whose requirements reach a new type at each step, `Box<T>` requiring a comparison of a `Box<list<T>>`, is followed no more than the requirement bound deep and then reported once at the comparison, `generic.instance_limit` (GEN-13d). Monomorphisation makes the instance of each part's declared candidate in the comparison's view; a test against `null` asks for none. The instance walk checks that instance too, at the comparison (GEN-7, #4060). It also checks the declared equality of each part when a generic body calls a required equality answered by structural `==` (GEN-16, #4728).
 - A part whose type depends on a generic value argument, such as `Tag<N>` or `Tag<N + 1>` in a tuple, has its equality selected in each instance. A direct call and a callback both use the concrete candidate or report `operator.no_candidate` once when candidates tie (GEN-7 I1, GEN-13, #1795).
 - Left: other types in temporal bodies; a type-pack loop's folded `if` guard holding a `type(...)` query is not typed before it folds, as a field loop's is, and its callbacks' part checks are not examined there (CTRL-16, TYPE-18).
 
 lowering: partial
 
 - A graph's `==` or `!=` of a nullable scalar or tuple connection with null, or with a second connection of its type, is a read step of its own (`hgl_lower::wire::reads`).
+- `hgl_lower::equality` plans the structural `==` of two ordinary values: how each part is compared, at every depth, and the function that a program declares for a part's type (#4683). A result and a type that holds itself have no plan. The hgraph target does not read it yet.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
+- An abstract struct inside a structural comparison uses the same held field
+  candidates as a direct comparison (OPS-12, OPS-14, #4630). A cycle of
+  core defaults alone needs no structural helper (TYPE-6). Tests include
+  `emit` `parent_order` and SDK `audit.parent_equality`.
 - Writes core's ordered comparison and value equality, including zoned equality and the
   `utc` option.
 - Compares `bytes` lexicographically as unsigned octets (TYPE-1).
@@ -330,6 +346,11 @@ hgl-rust: partial
 - The shared generic `compare_` candidate uses concrete scalar types, including
   text and unzoned temporal values. Byte connections, general enum connections
   and zoned equality remain open.
+- Value code compares two structs, tuples, lists, sets, dictionaries, nullables or enum
+  members part by part, each by the `==` that its type selects (#4683).
+- Left: the lifted `==` of these, a result, an abstract struct, and a comparison in an
+  instance of another module's generic function, core's `!=` among them, that would have to
+  call an `==` of a module whose crate uses its own.
 
 ## OPS-3
 
@@ -498,7 +519,12 @@ hgl-rust: partial
 
 - The shared text, byte and temporal cases check that equality agrees with the
   `equivalent` comparison outcome.
-  Scalar comparisons use core’s ordered defaults and the concrete comparison operation. Composite emission remains open.
+  Scalar comparisons use core’s ordered defaults and the concrete comparison operation.
+- Boolean equality in handlers and lifted calls uses Rust equality only when
+  core's native `compare_` answers the requirement. Otherwise the caller
+  evaluates core's specialised equality expression (#4881).
+- A part's own `compare_` or `eq_` decides the `==` of the whole in value code (#4683).
+- Left: the order of composites, and all of these as lifted calls.
 
 ## OPS-13
 
@@ -524,9 +550,9 @@ hgl-rust: partial
 
 hgraph: partial
 
-- Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); only the abstract-struct candidate is emitted.
+- Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); the abstract-struct candidate is native.
 - A type that such a comparison reaches at any depth, for which the program declares `compare_`, is compared by that candidate, and one with no order by the `==` the program declares for it or its parts (#1436). The analyser selects them (`values/part_orders.rs`) and the target gives them to `compare__S_S` by type. A test's candidate, and a field whose type a test declares, count in the comparison that its module's tests run, which has a view of its own (TST-1); an application's types count in its own comparisons alone, and not in those that a module's own code makes (UNIT-14). A part that candidates take, with no one selected, is reported at each comparison, `operator.ambiguous` for a tie (GEN-5). A list, tuple or concrete struct with a part that has no order counts by its `==`, wherever that part stands. Tests: `emit` `parent_order`, SDK `audit.parent_candidates`, `audit.parent_test_candidates`, `audit.parent_test_types`.
-- Left: the list, tuple, concrete struct, set and dictionary candidates await their core implementations. `==` of a list, a tuple, a nullable or a concrete struct that holds a value of an abstract struct compares the struct held by C++'s `==`, not by a candidate the program declares for a field (#4630).
+- Core supplies list, tuple, set and dictionary candidates in `collection_order.hgl`. The concrete struct candidate still awaits core (hgl_core#957).
 
 hgl-rust: partial
 
@@ -549,6 +575,19 @@ hgl-rust: partial
 
 - The value helper returns an already contiguous `Vec<u8>` with its existing
   allocation, as checked by the shared cases. Byte storage and emission still wait.
+
+## OPS-17
+
+analyser: partial
+
+- Core supplies the window conversions. Written sizes select the result
+  even in an untyped binding (`written_selection`). Atomic inputs and
+  partially valid composites still need coverage.
+
+hgraph: partial
+
+- The SDK case in `window_values` checks a tick window and its eviction.
+  Duration windows through `convert` still need coverage.
 
 ## LIST-1
 
@@ -812,16 +851,18 @@ hgl-rust: partial
 
 ## TEN-10
 
-hgraph: planned
+hgraph: partial
 
-- `end_of_month`. Core declares none yet (hgl_core#744).
+- Writes core's `end_of_month` for dates, UTC instants and civil datetimes
+  in value code. Lifted calls still need coverage.
 
 ## TEN-11
 
 hgraph: partial
 
 - Writes core's `day_of_week` of a `date`, a `datetime` and a `civil_datetime`, in value code and lifted. Core writes it in HGL.
-- Left: a `zoned_datetime`. Core declares no candidate for it yet (hgl_core#744).
+- Core also supplies the weekday in a `zoned_datetime`'s own zone.
+  Lifted calls for that type still need coverage.
 
 ## TEN-12
 
@@ -872,6 +913,7 @@ hgl-rust: partial
 - The engine dictionary exposes updates and removals on publication, including an empty first delta. Branch sampling remains open.
 - A window lends its arrival even below the minimum. At a sample or an
   exit alone the checked delta read gives `value.unset_read` (#3798).
+  Generated readers can keep this result and test its tag (#4524).
   Propagating window deltas to parents remains open.
 
 ## END-4
@@ -882,6 +924,9 @@ analyser: partial
 - A write that the program shows to follow an `invalidate(out)` is `out.write_after_invalidate` (TIME-7).
   A list's delta whose updates the program does not show to fit the size it gives is left to the run (TYPE-16f).
 - The same holds of a part that was invalidated alone, `invalidate(out.b)` (END-11).
+  Dictionary entries match by constant key in direct writes and explicit delta updates.
+  A dynamic key leaves the check to the run only where it can change whether the write supplies the place (EXPR-9, TIME-7).
+  Whole dictionary replacements are left to the run.
 
 lowering: done
 
@@ -894,8 +939,8 @@ hgraph: partial
 - Withdrawing a window discards its history (END-3, END-9, #2035).
   A keyed map also discards its published copy when the child clears
   the window but keeps its input key (END-5, #2161).
-- `invalidate(out)` clears at once what the output holds and what the evaluation has staged, and
-  marks the evaluation. Staged writes of an unset output that it drops wake no subscriber (TIME-7, #1812).
+- `invalidate(out)` clears at once what the output holds, and marks the evaluation. In one that holds its
+  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber, including for scalars, nullables and atomic structs (TIME-7, #1812, #4837).
 - A connection that reads a held or relayed `result` as a `T?` is cleared when the result is
   (ERR-15, #2155).
 - A write that gives the result a value after an invalidation in one evaluation fails with
@@ -904,6 +949,8 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A struct, tuple or fixed list assembled from parts ticks on a loss if it stays valid (END-3, TIME-3).
+  Losing its last valid part wakes the reader with `modified` false.
 - Whole dictionary invalidation retires the entries and their designations.
   A returning key gets a fresh map member (END-10, MAP-7, #3796).
 - The dictionary rejects writes that restore an explicitly invalidated entry or whole in the same evaluation. Nested places remain open.
@@ -943,11 +990,14 @@ hgraph: partial
   evaluation wakes its readers even when the position stays quiet.
   A write followed by a clear in one evaluation loses a value only if
   the list held one before (END-4).
-- Left: one net change across all writes, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
+- A scalar, enum, nullable or atomic struct result commits at most once, even when a later handler fails.
+  A clear wakes readers only for a value held on entry (TIME-7, END-4, ERR-8, #4837).
+  Tests in `demo.cancelled_whole.hgl` and `structs_nullable_tests.cpp`.
+- Left: one net change across all writes of composite and reference outputs, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
 
 hgl-rust: partial
 
-- The engine dictionary reports net changes on both planes across writes and walks. Entry values publish whole. Nested deltas remain open.
+- The engine dictionary reports net changes on both planes across writes and walks. For structs, tuples and fixed lists, only surviving field writes and losses of held fields publish a still-valid entry (#4889). General nested collection deltas remain open.
 - Repeated writes to a window at one time retain the last arrival and displace
   at most one value by count. Both kinds notify active readers even below
   the minimum. A simultaneous arrival and exit give one tick (#3798).
@@ -977,6 +1027,7 @@ hgl-rust: partial
 analyser: done
 
 - `all_valid` takes a list, tuple, struct, dictionary or window. A set rejects with `endpoint.argument` (TIME-9).
+- For an input or a child whose type is a type parameter, `all_valid` rejects with `endpoint.argument` where the body is declared, unless the `requires` makes the parameter one of these types (TIME-9, GEN-7q, #1227). A child of a type parameter is judged there in each type that the `requires`, in any arm of a disjunction, lists for the parameter and does not rule out. The analyser checks linked finite lists together and propagates singleton choices before deriving receiver types (GEN-3b.5, #5004). Above the 4,096 combination budget for a trial, it keeps choices that direct checks cannot exclude. Where an arm lists none (`T in struct`), the child is judged in the instance too. So is an entry of a type pack.
 
 hgraph: partial
 
@@ -1039,6 +1090,8 @@ analyser: partial
 
 hgraph: partial
 
+- A default applies before the first arrival and stays unused after the last
+  expiry of a duration window (LIFT-12, `empty_after_expiry`, #4889).
 - Maps rolling windows to the SDK, writes their arrival publication and reads validity,
   deltas and removed values in supported contexts.
 - Uses the same reads for a window child of a dictionary, struct, tuple or
@@ -1064,10 +1117,13 @@ hgl-rust: partial
   The plan drops an unread window with its exit wake (#3798).
 - Generated nodes read `valid`, `modified` and `all_valid` of a window, and its held
   values once it is ready. A node's publication is an arrival, one in each
-  evaluation (END-5). A window of a duration is held by the engine's own node
-  beside the one that gives it, which wakes for each exit (#4507).
-- Left: capture, selection through references and composite deltas. Emission of
-  `delta_value` and `removed_value`, and of a node's reads of its own window.
+  evaluation (END-5). A separate engine node handles duration exits (#4507)
+  unless the producer needs the window itself for storage or reads of `out`.
+  An active input losing its value at an exit still wakes the producer (TIME-3, #4524).
+- Generated readers take `delta_value` and `removed_value` as checked scalar
+  results, including simultaneous changes (#4524).
+- A new dictionary member samples the shared window without either change
+  (`join_on_exit`, #4524). Selection through references and composite deltas remain open.
 
 ## END-10
 
@@ -1247,7 +1303,7 @@ hgraph: done
 
 ## CAP-6
 
-analyser: done
+analyser: partial
 
 - `get`, `has` and `put` on the global store, through core's candidates: the key a `str` that is a constant expression (`argument.constant`, FN-1), and `get` gives a `result<V, error>`, with V written by the caller or inferred from the place
 - A `"run.output"` key the text fixes is rejected (`store.reserved_key`):
@@ -1262,7 +1318,10 @@ analyser: done
   instance is made to check each key such a cycle reaches; an instance
   another check needs still leaves the key to the run (TIME-12).
 - A known key is used with one type in a program. A `put` or a `get` of a
-  different type than an earlier use is `store.key_type` (TIME-12).
+  different type than an earlier use is `store.key_type` (TIME-12). So is one
+  in the body of an anonymous function called on the spot (FN-7, #4404).
+  In a generic function each instance supplies the payload type for a fixed
+  key in that body (GEN-7, #4729).
 - Core's private `_store_put` participates in the same key and type checks as `put`.
 - A helper outside the cycle given a changing key is the run's on that
   route, even where it formats its key and an instance is made for each
@@ -1338,7 +1397,7 @@ hgl-rust: partial
 
 analyser: done
 
-- A call of `make_buffer_pool` whose known settings condition 5 fails is `constant.failure` (UNIT-13, #2825). Tests: `buffer_pools`.
+- The analyser checks known settings of `make_buffer_pool`, including results of value calls, against condition 5. Invalid settings report `constant.failure` in constants, adaptor defaults and binds (UNIT-13, UNIT-8, ERR-9). Tests include `buffer_pools`.
 
 hgraph: done
 
@@ -1377,7 +1436,7 @@ runner: planned
 lowering: partial
 
 - Plans each eval's run once: a core `replay` of each trace, its instance, the inputs held, the target's call over them and core's `record` of its result (`hgl_lower::runs::RunPlan`, #1950). The call takes those inputs as held (`hgl_lower::wire::Held`).
-- Refusals, each defensive: `EVAL_TARGET`, `EVAL_TRACE`, `EVAL_CORE`, `REPLAY_INSTANCE`, `RECORD_INSTANCE`.
+- An eval of a program given without core is refused (`EVAL_CORE`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -1402,6 +1461,10 @@ hgraph: done
 
 - Builds timestamped replay entries from literal traces, using the run start, dense
   offsets, and silent cells with no event.
+- Replays the timestamps and deltas from the recording selected by an `if`, including
+  when the branches hold different types with the same delta type. The selected
+  recording is checked against the replay start (CTRL-10, TST-5, #4763).
+  Tests: `demo.delta_results`.
 
 ## CEVAL-3
 
@@ -1487,6 +1550,7 @@ runner: planned
 
 hgl-rust: partial
 
+- A start at or after `latest_end` with no end runs startup and shutdown without a cycle.
 - Checks the range of literal bounds and stops before the latest end even without a stated end. Computed bounds remain unsupported.
 - A duration window schedules its oldest arrival's exit one microsecond
   past the maximum age, excluding deadlines at or beyond `forever` (#3798).
@@ -1571,7 +1635,7 @@ analyser: done
 lowering: partial
 
 - Gives the inputs an application's run has already evaluated, which its entry call takes as held (`hgl_lower::wire::Held`).
-- Plans core's `record` of the entry's result, an eval's or an application's, and its instance (`hgl_lower::runs::Record`); none for an entry with no result. A missing instance is `RECORD_INSTANCE`, defensive.
+- Plans core's `record` of the entry's result, an eval's or an application's, and its instance (`hgl_lower::runs::Record`); none for an entry with no result.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -1602,12 +1666,17 @@ runner: planned
 lowering: partial
 
 - Turns the selected callback of a map into a child graph for each key or position (`hgl_lower::wire::mapping`). A map of a function that gives no result is a statement (#3149).
-- Left: a keyed map passing a function argument to its child is reported (`MAP_FUNCTION`).
+- Gives each child a function passed whole as an argument that is no input of the child, with what it captures as inputs or configuration (FN-14, FN-17, #2720). A child written in place takes none, as only a declared parameter has a function type (FN-17a). Left: a function that the checker still defers is reported (`MAP_DEFERRED`).
 
 hgraph: partial
 
-- Fixed-size list `map` runs its HGL candidates. C++ wires a keyed map over one or more split dictionaries and sets, and a positional map over one split growing list, each of a function with a result or with none (#3149).
-- Left: several split growing lists (#370).
+- Fixed-size list `map` runs its HGL candidates. C++ wires a keyed map over one or more split dictionaries and sets, and a positional map over one or more split growing lists, each of a function with a result or with none (#3149).
+- Left: a function still deferred by the checker (`MAP_DEFERRED`). Named children take whole functions and their captures (#2720, `demo.given_functions.hgl`).
+
+hgl-rust: partial
+
+- Generated code has the keyed form over dictionaries of scalars, with a scalar result: one child graph, wired once (`hgl_rust`'s `graphs::maps`, #4736). Tests: `maps_tests` and `generated::maps`.
+- Left: the forms by position, over a set, and of a function with no result. A struct or a collection as a value or a result.
 
 ## MAP-2
 
@@ -1615,7 +1684,7 @@ analyser: done
 
 - A bare operator or generic function prefers the collection member when its type fits the call. A known type can require a less specific whole-collection reading. The candidate's declared membership supplies both possibilities, and the call still splits an input (GEN-3, FN-17, MAP-3).
 - An inline list or dictionary argument takes the one type its candidate's `each` membership admits that it is a value of: whole where it is its parameter's type, split where it is a `dict<K, P>` or `list<P>`. An empty literal takes its callback parameter's type, and an integer literal can widen to an `f64` member (EXPR-5, EXPR-9, GEN-17).
-- Over lists of one fixed size, in the form with a result and the form with none (MAP-7), the body's `at_position<Ps[arg]>(args[arg], i)` is core's private selection, which the compiler reads: a whole argument, a function included, is given to every child, and a split one gives its entry at `i` (FN-17, hgl_core#322). The hgraph target declines the instance with a whole function (`target.unsupported`).
+- Over lists of one fixed size, in the form with a result and the form with none (MAP-7), the body's `at_position<Ps[arg]>(args[arg], i)` is core's private selection, which the compiler reads: a whole argument, a function included, is given to every child, and a split one gives its entry at `i` (FN-17, hgl_core#322). The instance is written with the function in place, and what it captures as parameters (#2720).
 
 lowering: partial
 
@@ -1633,9 +1702,17 @@ hgraph: partial
 - A set whose members are sets splits alike, each set the key of its child (TYPE-1, #4519).
 - Switching a split dictionary samples its held entries once, including equal values. Ordinary writes reach only the changed entries (END-2, END-5, TIME-10, #2061).
 - A split given to a `ref` reader carries the selected dictionary entry's designation into the child (END-10, #2061).
-- The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
+- A positional map binds each split list's element at the child's position and passes whole inputs unchanged.
 - A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole, also in a branch that takes one made outside it (EXPR-7, EXPR-9, EXPR-15, #2617, #2049).
-- Left: a function supplied to a keyed child and several split growing lists (#370). Bare operator selection is tracked in #776.
+- A fixed-size map gives a whole tuple, struct or fixed list, or an entry of a list of them, to a value function's parameter of `T?`, which waits for its parts as FN-11 says (TYPE-14, #1564). Tests: `demo.map_nullable_wholes.hgl`, `whole_forms::a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened`.
+- A keyed child is given a function whole, with what it captures (FN-14, FN-17, #2720). Test: `demo.given_functions.hgl`.
+- Left: a whole tuple, struct or fixed list, or an entry of a list of them, given by a fixed-size map to a node's or a graph's `T?`, which keeps each part's validity and delta (#1605, #2351).
+- Left: a function given to a keyed child that the checker still defers (`MAP_DEFERRED`). Bare operator selection is tracked in #776.
+
+hgl-rust: partial
+
+- One or two arguments are split. The others are given whole, as scalar connections, windows (#4524) or ordinary settings (#4736). The callback is named or written in place.
+- Left: more than two split dictionaries, a split set, and a collection or a struct given whole.
 
 ## MAP-3
 
@@ -1657,46 +1734,59 @@ hgraph: done
 
 lowering: partial
 
-- Gives the supplied lifecycle keys, and the join of several splits without explicit keys (`hgl_lower::wire::mapping`).
+- Keeps supplied keys and every written join in source order (EXPR-2, #4818) (`hgl_lower::wire::mapping`).
 - Left: nullable `keys` connections, which need nullable set publications to switch the key set (#370).
 
 hgraph: partial
 
 - When `keys` is omitted or written as `null`, an inner join uses the intersection, an outer join uses the union, and a left join uses the first split dictionary in callback parameter order. An explicit nonnullable set takes precedence and has no children before it becomes valid.
+- A written join runs once during wiring even with explicit keys or a single split (DBG-3, #4818).
 - A split set takes part in the join as its own key set (#4519).
 - A change of explicit set or split dictionary reconciles membership by key, independent of insertion order (#2061).
 - Left: the forms the `lowering` entry reports.
 
+hgl-rust: partial
+
+- All three literal joins of one dictionary use its keys (#4818). Two dictionaries support inner and outer joins (#4736).
+- Left: `.left` with two dictionaries, `keys`, and a join that only wiring knows.
+
 ## MAP-6
 
-lowering: partial
+lowering: done
 
-- Says whether a map's children correspond to list positions (`hgl_lower::wire::mapping`).
-- Left: the forms the `hgraph` entry lists.
+- Keeps split lists in parameter order and carries the join for multiple splits (`hgl_lower::wire::mapping`).
 
-hgraph: partial
+hgraph: done
 
 - Fixed-size maps compose positions `0..<N`. One split growing list gives positions `0..<n` for its length n, as hgraph's list map does.
-- The result over positions is a copy that HGL's own node writes (`published_map_positions`), as the result over keys is, so a dropped position is cleared as it leaves (END-10, #2342).
-- Left: the join of lengths for several growing lists (#370).
+- A growing list returned by a keyed child keeps its positions on entry, loss of the last value and size-only changes, even while invalid. A positional map of a selected list observes the designation as well as the list (TIME-7, TIME-10, #4818).
+- The result over positions is a copy that HGL's own node writes (`published_map_positions` for one split, `position_list` for several), as the result over keys is, so a dropped position is cleared as it leaves (END-10, #2342).
+- For several growing lists, `position_entries` gives each split an integer key per position, including holes. `joined_map_keys` takes the intersection for `.inner`, the union for `.outer`, or the first split’s positions for `.left`. Tests in `docs/cheat-sheet/options.hgl` cover all three.
 
 ## MAP-7
 
 hgraph: partial
 
-- A fixed-size map composes a child for each position at build time. A live map wires its function once, before the run, with its store calls and other ordinary work, also where no child is ever made (FN-3, FN-9, #2429). A child starts from that wiring on entry. Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle starts a fresh child.
+- A fixed-size map composes each position in the caller’s graph. Equal calls share one node (FN-3, #4818). A live map wires its function once, before the run, with its store calls and other ordinary work, also where no child is ever made (FN-3, FN-9, #2429). A child starts from that wiring on entry. Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle starts a fresh child.
 - A key enters the keyed map's result as its child starts, and leaves as it stops, whether or not the child ever published (SET-1, #2043).
 - Common keys keep their children across switches. Changing only the explicit key set leaves those children idle unless another input wakes them (#2061).
 - A reference split loses validity when its source is invalid and has no
   keys. A valid empty source gives a valid empty split (SET-1, TIME-7, #3229).
-- One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
-- Left: child lifetimes for several split growing lists (#370).
+- The joined length starts and stops children. A position that returns starts a new child.
+- A stopping child sees the current value of a longer split when the join shrinks (TIME-5). A nested list keeps its positions while all are invalid (TYPE-16). Tests in `demo.map_no_result.hgl` cover both. A dictionary in a split list sends key-only changes through `KeyTicks` (SET-1, `demo.map_boundaries.hgl`).
+- A direct scalar split in `stop` reads the current dictionary entry or list
+  position, including a first arrival before gather. A continuing binding
+  keeps the child's own sample time (MAP-8, TIME-5, END-6, #2151, #4998).
+  A switch to another dictionary in that cycle changes the designation
+  even when the price is equal (END-10, `probe.engine_order::equal_switch`).
+- First arrivals of composite entries in `stop` remain unchecked.
 
 hgl-rust: partial
 
 - Dictionary members see current splits in stop, including a key that
   arrived before a failure prevented the host from running (TIME-5, #3796).
   Split growing lists remain open.
+- In generated code a key that comes starts a fresh child, one that goes stops it, and one that goes and comes back in one cycle keeps it. A cycle evaluates the children with something new only (TIME-3, #4736). Tests: `generated::maps`.
 
 ## MAP-8
 
@@ -1705,7 +1795,13 @@ hgraph: partial
 - A keyed map with an outer join, left join, or explicit keys leaves a split input invalid while its selected key has no entry. A `ref` reader also sees an invalid input until the entry appears (FN-16, END-10, #2061).
 - A split set that lacks the key gives an invalid input in the same way, until the member enters (#4519).
 - A lifted child takes null for a missing entry at a parameter of `T?` (FN-11, #1562).
-- Left: missing entries under joins of growing lists (#370).
+- For `.outer` and `.left`, a shorter split supplies invalid positions until it grows.
+- A left join keeps child state when a peer position leaves and returns, including a switch to a shorter list (`demo.map_no_result.hgl`, `demo.map_boundaries.hgl`).
+
+hgl-rust: partial
+
+- With an outer join a child sees an entry that is not there as invalid (#4736). Tests: the golden `maps`.
+- Left: `.left`, explicit keys and lists.
 
 ## MAP-9
 
@@ -1714,16 +1810,20 @@ analyser: partial
 - A keyed map, or a native map over a growing list, rejects a callback whose selected key parameter is `const`, because the child's key or position is a connection (`connection.as_constant`, FN-1).
 - Over a list the selected parameter is an `i64`, the position: core's candidates require it, and a callback with another type there has none (`operator.no_candidate`).
 
-lowering: partial
+lowering: done
 
 - Gives the callback's slots in parameter order, the key's among them (`hgl_lower::wire::mapping`).
-- Left: a keyed map with a `const` key parameter is reported (`MAP_CONST_KEY`).
 
 hgraph: partial
 
 - A fixed-size map supplies each child's position to the default `key` parameter or the renamed parameter. The supported keyed map supplies a key connection when the child starts, regardless of the parameter's position.
 - The positional map over a growing list supplies the position as an `i64` connection when the child starts.
 - Left: Key injection in the remaining native forms remains in #370.
+
+hgl-rust: partial
+
+- The parameter that `key` names has the key, a scalar (#4736).
+- Left: positions.
 
 ## MAP-10
 
@@ -1748,13 +1848,14 @@ hgraph: partial
 - Switching a live key to a fresh window discards the old history and
   expiry, even an exit due in that cycle. A continuing window keeps its
   departures and arrivals (CTRL-2, TYPE-11, END-9, #2177).
-- The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
+- A positional map over growing lists gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
 - Left: other native result shapes (#370).
 
 hgl-rust: partial
 
 - The hand-wired dictionary tracks membership separately from value publication and loss. The hand-wired `map` publishes its result in it, for keys of `i64`, `str` and a struct. Tests: `host::tests`, `graph::keys`, and `keys.hgl` against hgraph's record.
-- Left: generated code.
+- Generated code gives an entry for each child of a scalar result, with no value until the child gives one (#4736). A child that gives on an input as it is has a node that copies it.
+- Left: results that are no scalars.
 
 ## MAP-11
 
@@ -1800,7 +1901,8 @@ hgl-rust: partial
 
 hgraph: partial
 
-- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2). The tree of a function that takes `V?` still rejects it.
+- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2).
+- The pinned nullable tree forwards an invalid intermediate result even when the next member is valid (#4879). When the core pin fixes this, move [the standalone reproducer](../../crates/hgl_cli/tests/fixtures/demo.nullable_tree.hgl) into the hgraph `fixtures/collections` suite.
 - The nullable growing-list tree groups from the left, starting at position zero, even when it holds a gap. Only an empty list uses the supplied identity. The candidate must preserve the actual collection type through selection to exclude fixed lists (hgl_core#871). Other native trees await #370.
 
 hgl-rust: partial
@@ -1883,9 +1985,10 @@ hgraph: partial
 
 ## RED-9
 
-hgraph: planned
+hgraph: partial
 
-- A step runs after the steps whose result it takes. No test of this stage cites it yet.
+- `child_sinks` checks that two fixed steps reading the same member connection each run their own sink (FN-3). The growing-list case checks print order.
+- Left: check step ranks for growing lists, sets and dictionaries.
 
 ## SET-1
 
@@ -1933,13 +2036,17 @@ analyser: partial
 - Direct native calls take a constant `str` pattern followed by positional and named packs. A generic value pattern and dependent argument types are checked together at their concrete call.
 - An enclosing function can pass or capture an ordinary `const` parameter as the pattern. A generic value body carries the demand through deferred operator selection to the concrete call (FN-1, #695, #704).
 - A `const` parameter given beside forwarded packs, `format(fmt_str, ...args, ...kwargs)`, through forwarding calls, generic relays given a pack entry, and candidates an instance selects, is an input of each instance whose body reads it at compile time, and is read there with the entries (FN-19, #706). So is one an enclosing value function, node, graph, option or operator candidate gives with its own `const`.
-- Left: the graph and diagnostic candidates (#368, #434). A pattern in a `let`-bound anonymous function is not checked, forwarded or not (#750).
+- Left: the graph and diagnostic candidates (#368, #434).
 
 ## FMT-2
 
 analyser: done
 
 - The pattern is split into literal text and positional or named places. Doubled braces become literal braces.
+
+lowering: done
+
+- Both writers receive literal text and places bound to evaluated arguments in `Value::format`. The plan records payloads, marks, options and clock sources (FMT-7 to FMT-9).
 
 ## FMT-3
 
@@ -1950,6 +2057,7 @@ analyser: partial
 - The analyser checks demanded const inputs and concrete argument conversions after selecting the value candidate. GEN-7 reports failures that depend on the instance at its outside call. Lowering uses the same concrete values to select the checked body.
 - A pattern reached through forwarded calls is checked in the instance the entries make, and a failure is reported at the call outside every generic body that makes it, with the code of the same direct call (GEN-7, #706).
 - The same conditional demand reaches calls through a named operator requirement and an indexed pack entry (#710, #755). A selected candidate that only returns the pattern at run time does not require its compile-time value.
+- A pattern that `map` hands to a named callback's `const` parameter is checked in the callback's instance: written at the `map`, given through the enclosing function's `const`, or captured by a callback that a forwarding call is given (MAP-2, GEN-7). A callback with a pack of its own is not followed. Tested in `forwarded_callbacks.rs`.
 - Module constants produced by nongeneric string helpers with explicit arguments or immutable local declarations followed by a returned expression are checked after typed helper bodies are available. Every written module-constant root, including dependencies in dead branches, is proved independently (UNIT-13). Existing typed/source folds and their limit outcomes retain priority over the helper fallback. The same values reach forwarded concrete instances.
 - A constant dictionary literal is normalized and its last entry for a constant key supplies the pattern, including through a const dictionary parameter (EXPR-7, EXPR-9, FN-1, #761).
 - Left: patterns made by general constant function evaluation (#695); effects, mutation, loops, recursive or generic helpers and helper defaults remain outside the bounded reader.
@@ -1980,7 +2088,7 @@ hgl-rust: partial
 
 analyser: partial
 
-- Core declares a native value candidate for `convert<str>(Type)`.
+- Core declares a native value candidate for `convert<str>(Type)`. Reflected generic arguments use ISO dates, times with seconds and nonzero fractions in six digits, UTC datetimes and largest-unit tenors (TYPE-18, TEN-9). Test `reflected_temporal_arguments_use_value_text`.
 
 - A user type uses its selected `convert<str>` and rejects if there is no candidate.
 - The implicit conversion tests value candidates in every formatting context. When a rejected conversion has a recorded repeat with a known candidate, the diagnostic names the candidate left out and the requirement chain, including when the module pattern is checked late (GEN-16).
@@ -2015,7 +2123,8 @@ hgraph: partial
 - A call that gives `{trigger: beat}` selects Core's trigger candidate, which declares the option with no default (GEN-6): it ticks in each cycle the trigger ticks and in no other, with or without arguments, and not at graph start.
 - A call with no arguments, no trigger and neither `sample` nor `require_valid` is all-scalar (FN-6): its constant text publishes once at graph start (FN-3).
 - A call with no arguments that gives `sample` or `require_valid` selects Core's start candidate. With a `sample` of 1, the default, the node writes once, as the graph starts, with that cycle's `{engine_time}`. With a larger one it writes nothing (FMT-8).
-- Left: `{engine_time}` in an all-scalar call with neither option nor trigger is declined by the C++ target, and the other argument types (#434). The lifted value candidate binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
+- An all-scalar call that requests `{engine_time}` runs once at graph start, even with no options or trigger.
+- Left: the other argument types (#434). The lifted value candidate binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
 
 hgl-rust: partial
 
@@ -2044,7 +2153,8 @@ analyser: partial
 
 - Value calls admit `{wall_time}` and reject `{engine_time}` with `format.argument`. A marked place accepts `Marked<T>`.
 - An argument a call of core's public `format` names `engine_time` or `wall_time` is `format.unused`, at the key, in a value and in a graph call.
-- A native call from a graph admits `{engine_time}` as a reserved datetime place; it consumes no supplied argument and uses datetime's checked specifiers.
+- A native call from a graph admits `{engine_time}` as a reserved datetime place; it consumes no supplied argument and uses datetime's checked specifiers. The checked place lifts the value candidate even without temporal arguments. Escaped braces leave the call scalar.
+- The analyser types a module constant's pattern helpers before graph calls so `{engine_time}` affects candidate selection (GEN-5) and constant arguments (FN-3, UNIT-13).
 - Trace cells and const arguments supplied to an eval remain value code and reject `{engine_time}` (TST-3).
 - Core's private `_format` takes the graph node's injected `Clock`. The private `_format_value` checks forwarded packs like the public value candidate, including in `debug_print` (DBG-3).
 
@@ -2113,7 +2223,7 @@ hgraph: done
 
 hgraph: done
 
-- The lines of one cycle stand in the order their nodes are evaluated, a node after those it reads, and the trace is that of the program without them.
+- The lines of one cycle stand in the order their nodes are evaluated, a node after those it reads, and the trace is that of the program without them. Independent map members print whole lines in either order (MAP-12, `child_sinks`).
 
 ## DBG-8
 
@@ -2131,6 +2241,10 @@ hgraph: partial
 
 ## COLL-1
 
+analyser: partial
+
+- For FN-20, `len` counts characters of a `str`, list entries, distinct set members and dictionary keys (`known_constants.rs`, tested in `expected_calls.rs`). Projected keys and `bytes` remain unsupported.
+
 hgraph: done
 
 - `len` of a list, a list of a fixed size, a set, a dictionary, a `str` and a `bytes` (#1337).
@@ -2146,7 +2260,8 @@ hgl-rust: partial
 
 hgraph: done
 
-- `has` of a dictionary (#1337).
+- `has` of a dictionary (#1337). For abstract children, check the parent and
+  probe the requested entry for validity (TIME-9a.3, #4824).
 
 ## COLL-3
 
@@ -2377,7 +2492,7 @@ hgraph: partial
 hgraph: partial
 
 - Channel arrivals never join an active cycle, preserve arrival order per instance, and wake real-time runs.
-- The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending. A cycle is fixed for every instance before a `stop` that begins with it (CSVC-42), which may offer another an arrival.
+- The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending. Native instances share one cutoff for concurrent offers. All locks are released before a `stop` that begins with the cycle (CSVC-42), which may offer another an arrival.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: a cycle one smallest step later for what a cycle leaves pending (CSVC-12).
 
@@ -2484,7 +2599,7 @@ hgraph: partial
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
 - `arrivals.h` merges offers to a native adaptor's channel as they arrive. Mergeable offers produce at most two deltas for removals and updates, published in one evaluation (END-5). Sets and dictionaries publish the net change alone (CSVC-3, item 3). See the remaining list and structured dictionary cases below.
-- An offer stays separate when it shrinks a list by a count from an unknown size (TYPE-16e), when a list cannot take it (TYPE-16f), or when it removes a part of a nullable struct or tuple that may hold a value (TYPE-16i). A valid nullable delta that sets no part leaves a preceding null in place (TIME-7).
+- Consecutive size-only drops from an unknown list size share one step with a saturating count (TYPE-16e.3). Other drops from an unknown size stay separate. An offer also stays separate when a list cannot take it (TYPE-16f), or when it removes a part of a nullable struct or tuple that may hold a value (TYPE-16i). A valid nullable delta that sets no part leaves a preceding null in place (TIME-7).
 - A struct field or tuple position removal stays separate from updates when the offers do not establish whether its growing list had a value. A list offer removing a position whose type can retain a growing list's size stays in its own publication step, so the removal sees the value left by preceding offers. Consecutive valid removal-only offers share a step that removes their combined set of positions. Identical consecutive removals also share a step through struct fields, tuple positions and dictionary entries (TYPE-16h.6).
 - A delta removing an unknown struct field or an out-of-range tuple position stays separate so publication reports the removal error, including inside nullable composites (TYPE-16i.4–5).
 - A batch of partial updates to a nullable struct, including a nested nullable field, can keep its first update as a separate publication to check that a payload exists. The first updates that check independent nested fields can share that publication, and later updates and nulls can merge into one delta (TYPE-16, #3227).
@@ -2551,9 +2666,10 @@ hgraph: partial
 
 ## CSVC-20
 
-hgraph: done
+hgraph: partial
 
 - A native adaptor's queue collapses deltas as it fills; no take merges. The whole-value test is of a send only.
+- CSVC-20.7: `emit/provider/adaptors.rs` and `emit/channels.rs` pass a delta value in either direction with its own change shape, including a dictionary of window samples. The provider still excludes tuple deltas and generic structs.
 - The whole-value test of a send.
 - The runtime library's queue (`arrivals.h`): an accepted delta of a dictionary, a struct, a set or a list joins the last pending arrival where they name no part in common and no cycle under way fixes it, an offer that waited for room as it is let in. At the bound none is accepted.
 - `emit/channels.rs` writes what uses it for a native adaptor, and gives the queue the form of the result, by which it joins.
@@ -2627,7 +2743,7 @@ hgl-rust: partial
 hgraph: done
 
 - Propagates native adaptor `start`, input-entry and `stop` failures with adaptor and channel context.
-- The runtime library's part: the failure names the adaptor, the channel, the path and the phase.
+- The runtime library's part: the failure names the adaptor, the channel, any supplied path (including `""`) and the phase.
 - `emit/channels.rs` writes what uses it.
 
 ## CSVC-31
@@ -2727,7 +2843,7 @@ hgraph: done
 
 hgraph: done
 
-- Delivers joins, ticks and removals of a `publish`'s dictionary in the same cycle, or one cycle later across a feedback (`CSVC-5`) with no merging, dropping deltas past run end; a `rolling_window` crosses as `CSVC-5` item 6 says.
+- Delivers joins, ticks and removals of a `publish`'s dictionary in the same cycle, or one cycle later across a feedback (`CSVC-5`) with no merging, dropping deltas past run end; a `rolling_window` crosses as `CSVC-5` item 6 says. Feedback visits changed clients, including silent dictionary key changes (SET-1), and samples all clients on rebind.
 
 ## CSVC-47
 
@@ -2777,5 +2893,5 @@ analyser: partial
 hgraph: partial
 
 - Writes `ok_value` of a `result<i64?, error>`, `err_value` of a result whose error is an enum, and `not_null` of a plain T and of a `result<T, error>` where a T is expected.
-- Writes `not_null` of an `atomic<T?>` for a composite T, and of a result with no T expected, whose result is the `result`.
+- Writes `not_null` of an `atomic<T?>` for a composite T, and of a result with no T expected, preserving failures (GEN-2b, `inferred_result_keeps_failures`, #4889).
 - Left: `not_null` of a `result<i64?, error>` where an `i64` is expected (#2157).

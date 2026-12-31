@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, ReceivingForm, Value};
 use hgl_analyser::{
-    DeclarationKind, Detail, InterfaceKind, Parameter, Program, REQUEST_TIMEOUT, Type,
+    DeclarationKind, Detail, InterfaceKind, LocalKind, Parameter, Program, REQUEST_TIMEOUT, Type,
     interface_signature, omission_removed,
 };
 use hgl_diagnostics::Location;
@@ -88,7 +88,7 @@ impl Builder<'_, '_> {
         let at = held.named.unwrap_or(expr.at);
         let site = self.site;
         let program = site.program;
-        let unknown = || Unwritten::new(at, &reasons::WIRE_CALL);
+        let unknown = || Unwritten::ruled_out(at, "FN-3");
         let ExprKind::Call {
             callee, arguments, ..
         } = &expr.kind
@@ -101,7 +101,7 @@ impl Builder<'_, '_> {
             Callee::Anonymous(function) if !function.template.value => {
                 signature = anonymous_signature(function);
                 captured = anonymous_arguments(site.locals, function, arguments)
-                    .ok_or_else(|| Unwritten::new(function.at, &reasons::WIRE_CAPTURE))?;
+                    .ok_or_else(|| Unwritten::ruled_out(function.at, "FN-17"))?;
                 (&signature.parameters, &captured, None)
             }
             _ => {
@@ -174,7 +174,14 @@ impl Builder<'_, '_> {
                                     || arg.parameter.is_none_or(|i| i >= declared.parameters.len())
                             }))
                 {
-                    return Ok(self.refused(expr, Unwritten::new(at, &reasons::WIRE_NATIVE)));
+                    let refusal = match core_collection(program, callee) {
+                        Some(name) => Unwritten {
+                            parameter: Some(name.to_string()),
+                            ..Unwritten::new(at, &reasons::COLLECTION_CALL)
+                        },
+                        None => Unwritten::new(at, &reasons::WIRE_NATIVE),
+                    };
+                    return Ok(self.refused(expr, refusal));
                 }
                 let instance = if site.instances.instanced_call(program, callee) {
                     Some(
@@ -257,11 +264,15 @@ impl Builder<'_, '_> {
         let mut inputs = vec![None; parameters.len()];
         let mut order = Order::default();
         let mut path = None;
+        let last_change = runtime_arguments(arguments)
+            .filter(|(position, arg)| !held.given.contains(position) && changes(&arg.value))
+            .map(|(position, _)| position)
+            .last();
         for (position, argument) in runtime_arguments(arguments) {
             let value = &argument.value;
             let index = parameter_for(argument)
                 .filter(|&i| i < parameters.len())
-                .ok_or_else(|| Unwritten::new(value.at, &reasons::WIRE_PACK))?;
+                .ok_or_else(|| Unwritten::ruled_out(value.at, "GEN-10"))?;
             let parameter = &parameters[index];
             if names_instance(parameter) {
                 path = Some(Box::new(value.clone()));
@@ -308,13 +319,28 @@ impl Builder<'_, '_> {
             } else if parameter.constant {
                 Ok(self.ordinary(value))
             } else if leaves_out(program, &parameter.ty, value) {
-                let ty = parameter.ty.clone();
-                Ok(self.push(value.at, Wired::Silent { ty: ty.clone() }, &ty, false))
+                // UNIT-8, TYPE-14: the caller's instance has settled the
+                // omission mark. Leave the slot for the ordinary default
+                // pass, in declaration order, just as if it were absent.
+                continue;
             } else if reading.is_some() {
                 self.port(reader_operand(value))
             } else {
                 self.connection(value, if signal { &value.ty } else { &parameter.ty })
             };
+            // EXPR-2: take the current connection before a later argument
+            // can rebind the local. The call then reads the temporary.
+            if last_change.is_some_and(|later| position < later)
+                && let Ok(Operand::Local { local }) = from
+                && site.locals[local].kind == LocalKind::Var
+            {
+                from = Ok(self.push(
+                    value.at,
+                    Wired::Alias { of: from },
+                    &site.locals[local].ty,
+                    false,
+                ));
+            }
             // TYPE-12: this also applies to a replay supplied by the harness.
             if signal && let Ok(of) = from {
                 from = Ok(self.push(
@@ -418,7 +444,7 @@ impl Builder<'_, '_> {
             let key = inputs
                 .iter()
                 .position(|input| !parameters[input.parameter].configuration)
-                .ok_or_else(|| Unwritten::new(at, &reasons::WIRE_CALL))?;
+                .ok_or_else(|| Unwritten::ruled_out(at, "MESH-1"))?;
             let ask = Ask {
                 callee: callee.clone(),
                 site: expr.at,
@@ -512,10 +538,7 @@ impl Builder<'_, '_> {
                     Ok(default_operand(index, default))
                 }
                 Some(LeftOut::Null) => Ok(Operand::Null {}),
-                None => Err(Unwritten {
-                    parameter: Some(parameter.name.clone()),
-                    ..Unwritten::new(at, &reasons::WIRE_ARGUMENT)
-                }),
+                None => Err(Unwritten::ruled_out(at, "UNIT-8")),
             };
         }
         let ty = &parameter.ty;
@@ -547,7 +570,7 @@ impl Builder<'_, '_> {
             }
             // UNIT-8: omitted temporal null means silence, never a null tick.
             Some(_) => Ok(self.push(at, Wired::Silent { ty: ty.clone() }, ty, false)),
-            None => Err(Unwritten::new(at, &reasons::WIRE_TEMPORAL)),
+            None => Err(Unwritten::ruled_out(at, "UNIT-8")),
         }
     }
 }
@@ -621,6 +644,17 @@ impl Input {
                 .then(|| (parameter.ty.clone(), parameter.at)),
         }
     }
+}
+
+/// The name of core's `map` or `reduce`, where `callee` is a candidate of one,
+/// or the operator itself that the analyser still defers.
+pub(super) fn core_collection<'p>(program: &'p Program, callee: &Callee) -> Option<&'p str> {
+    let (module, declaration) = match callee {
+        Callee::DeferredOperator(call) => (call.identity.module, call.identity.declaration),
+        _ => callee.declaration()?,
+    };
+    let name = &*program.modules[module].declarations[declaration].name;
+    (Some(module) == program.core() && matches!(name, "map" | "reduce")).then_some(name)
 }
 
 /// The place of each held default among `defaults`, by the declared parameter

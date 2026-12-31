@@ -3,8 +3,8 @@
 //! The parser attaches each `/** ... */` to the declaration after it
 //! (SDOC-1): the comment is that declaration's first token. This pass
 //! reads its text as SDOC-2 lays it out, finds the sections SDOC-3
-//! names, and checks that each key of an `Args:` or a `Type Args:`
-//! section names a parameter or a generic parameter of the declaration.
+//! names, and checks their keys against the signature, written requirement
+//! and declared operator properties.
 //!
 //! SDOC-6: "Documentation-only changes do not affect execution,
 //! overload resolution, or provider semantics." This pass records
@@ -19,99 +19,81 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_parser::documentation::Comment;
 use hgl_source::FileId;
 
-use crate::body::{BodyStore, OriginId, OwnerBody, Policy, TokenSite, WrittenForm};
+use crate::body::{BodyStore, OriginId, OwnerBody, Policy, Slot, TokenSite, WrittenForm};
 use crate::program::Program;
 use crate::types::Detail;
 use crate::{codes, error};
 
 /// The names a declaration's documentation may key its sections by.
-/// `None` where this pass does not check that section.
+#[derive(Default)]
 struct Keys<'a> {
-    /// Its parameters, for `Args:`.
-    parameters: Option<Vec<&'a str>>,
-    /// Its generic parameters, for `Type Args:`.
-    generics: Option<Vec<&'a str>>,
-}
-
-impl Keys<'_> {
-    /// A declaration that has neither parameters nor generic
-    /// parameters: a module, an enum and its members, a struct field,
-    /// a native type and its properties, a constant, an error code,
-    /// a test.
-    fn none() -> Keys<'static> {
-        Keys {
-            parameters: Some(Vec::new()),
-            generics: Some(Vec::new()),
-        }
-    }
+    parameters: Vec<&'a str>,
+    generics: Vec<&'a str>,
+    requirement: Option<&'a str>,
+    properties: Vec<&'a str>,
 }
 
 /// Checks the documentation of every declaration of the program.
 pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
-        // The `module` line of each file.
+        // The `module` or `application` line of each file, which has neither
+        // parameters nor generic parameters (UNIT-14).
         for file in &module.files {
             let header = &store.files[file.header];
-            if let Some(line) = header.module.as_ref().filter(|line| !line.application) {
+            if let Some(line) = &header.module {
                 documented(
                     header.comment(line.at),
                     file.file,
-                    &Keys::none(),
+                    &Keys::default(),
                     diagnostics,
                 );
             }
         }
         for (index, declaration) in module.declarations.iter().enumerate() {
             let file = module.files[declaration.file].file;
-            let keys = match module.details.get(index) {
-                Some(Detail::Callable(signature)) => Keys {
-                    parameters: Some(
-                        signature
-                            .parameters
-                            .iter()
-                            .map(|parameter| parameter.name.as_str())
-                            .collect(),
-                    ),
-                    generics: Some(
-                        signature
-                            .generics
-                            .iter()
-                            .map(|generic| generic.name.as_str())
-                            .collect(),
-                    ),
-                },
-                // A struct has fields and no parameters, and SDOC-3
-                // does not say whether `Args:` may key its fields,
-                // which its construction is given by name (TYPE-5):
-                // that section is not checked.
-                Some(Detail::Struct(fields)) => Keys {
-                    parameters: None,
-                    generics: Some(
-                        fields
-                            .generics
-                            .iter()
-                            .map(|generic| generic.name.as_str())
-                            .collect(),
-                    ),
-                },
-                Some(Detail::Enum(_) | Detail::Native(_) | Detail::Constant(_)) => Keys::none(),
-                // A signature that could not be read says nothing of
-                // what its documentation names (ERR-9).
-                _ => Keys {
-                    parameters: None,
-                    generics: None,
-                },
-            };
-            // Each declaration a module lists has an owner; only a
-            // stand-in for a written query has none.
-            let Some(owner) = declaration.owner else {
+            // Only stand-ins for written queries lack an owner.
+            let Some(id) = declaration.owner else {
                 continue;
             };
-            let owner = store.owner(owner);
-            documented(owner.comment(owner.at), file, &keys, diagnostics);
+            let owner = store.owner(id);
+            if let Some(comment) = owner.comment(owner.at)
+                && let Some(detail) = module.details.get(index)
+            {
+                let mut keys = Keys::default();
+                let generics = match detail {
+                    Detail::Callable(signature) => {
+                        keys.parameters
+                            .extend(signature.parameters.iter().map(|p| p.name.as_str()));
+                        Some(&signature.generics)
+                    }
+                    // SDOC-3: fields have their own comments, never Args keys.
+                    Detail::Struct(fields) => Some(&fields.generics),
+                    Detail::Enum(_) | Detail::Native(_) | Detail::Constant(_) => None,
+                    // ERR-9: the signature could not be read.
+                    _ => continue,
+                };
+                if let Some(generics) = generics {
+                    keys.generics
+                        .extend(generics.iter().map(|g| g.name.as_str()));
+                }
+                // SDOC-3: keep the spelling before folding or substituting.
+                keys.requirement = owner.root(Slot::Requires).map(|root| {
+                    let header = &store.files[module.files[declaration.file].header];
+                    header.spelling(id, owner.origin(root.at).span).trim()
+                });
+                keys.properties.extend(
+                    owner
+                        .declaration
+                        .members
+                        .iter()
+                        .filter(|member| member.policy == Policy::OperatorProperty)
+                        .filter_map(|member| member.name.as_ref().map(|name| name.text.as_ref())),
+                );
+                documented(Some(comment), file, &keys, diagnostics);
+            }
             // A struct field, enum member or native property (SDOC-1).
             for member in members(owner) {
-                documented(owner.comment(member), file, &Keys::none(), diagnostics);
+                documented(owner.comment(member), file, &Keys::default(), diagnostics);
             }
         }
         for &(file_index, owner) in &module.error_blocks {
@@ -124,7 +106,7 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     documented(
                         owner.comment(OriginId(index as u32)),
                         file,
-                        &Keys::none(),
+                        &Keys::default(),
                         diagnostics,
                     );
                 }
@@ -133,7 +115,7 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
         for test in &module.tests {
             let file = module.files[test.file].file;
             let owner = store.owner(test.owner);
-            documented(owner.comment(owner.at), file, &Keys::none(), diagnostics);
+            documented(owner.comment(owner.at), file, &Keys::default(), diagnostics);
         }
     }
 }
@@ -166,18 +148,19 @@ fn documented(
         return;
     };
     for section in Comment::of_text(&comment.text, comment.span.start).sections() {
-        let (heading, names, what) = match section.heading() {
-            Some(heading @ "Args:") => (heading, &keys.parameters, "parameter"),
-            Some(heading @ "Type Args:") => (heading, &keys.generics, "generic parameter"),
-            // The spelling of requirement and property keys is unspecified.
-            _ => continue,
-        };
-        let Some(names) = names else {
+        let Some(heading) = section.heading() else {
             continue;
         };
         for entry in section.entries() {
             let key = entry.name;
-            if names.contains(&key) {
+            let (known, what) = match heading {
+                "Args:" => (keys.parameters.contains(&key), "parameter"),
+                "Type Args:" => (keys.generics.contains(&key), "generic parameter"),
+                "Requires:" => (keys.requirement == Some(key), "requirement"),
+                "Properties:" => (keys.properties.contains(&key), "operator property"),
+                _ => continue,
+            };
+            if known {
                 continue;
             }
             diagnostics.emit(
@@ -192,7 +175,7 @@ fn documented(
                 )
                 .with_note(
                     "a structured key names a real parameter, generic parameter, requirement or \
-                     property domain of the declaration",
+                     operator property of the declaration",
                 ),
             );
         }

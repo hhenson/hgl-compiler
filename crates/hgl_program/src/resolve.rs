@@ -1381,7 +1381,11 @@ impl<'a> Resolver<'a> {
                 names
                     .next()
                     .and_then(|name| self.qualified(first, name, None))
-            } else if names_a_parameter_around(body, node.term, &first.text) {
+            } else if crate::hir::ReceivingForm::of(&first.text).is_some()
+                || names_a_parameter_around(body, node.term, &first.text)
+            {
+                // SVC-16 item 1, LEX-10: a bare receiving form calls
+                // no channel by that name, whatever else binds it.
                 None
             } else {
                 self.lookup(first, None)
@@ -1609,11 +1613,7 @@ impl<'a> Resolver<'a> {
             if generics.contains(&&*alias.text) {
                 return Vec::new();
             }
-            let Some(import) = declared.files[file]
-                .imports
-                .iter()
-                .find(|import| *import.name == *alias.text && import.kind == ImportKind::Alias)
-            else {
+            let Some(import) = declared.files[file].alias(&alias.text) else {
                 return Vec::new();
             };
             let Some(target) = import.module else {
@@ -1626,11 +1626,7 @@ impl<'a> Resolver<'a> {
         } else if generics.contains(&name) {
             // The struct's own generic parameter is no parent.
             Vec::new()
-        } else if let Some(import) = declared.files[file]
-            .imports
-            .iter()
-            .find(|import| import.name == name)
-        {
+        } else if let Some(import) = declared.files[file].import(name) {
             if import.kind == ImportKind::Alias {
                 return Vec::new();
             }
@@ -1847,17 +1843,23 @@ impl<'a> Resolver<'a> {
                         };
                         self.walk(*callee, callee_parent, within);
                     }
-                    // GEN-8: a written generic application supplies its own callee.
-                    WrittenForm::TypedConstructor => {
-                        self.own_name(*callee, Named::Constructor, parent, within)
+                    // GEN-14, GEN-14c: even a call with no comparison
+                    // inside its list can decide the enclosing closer.
+                    WrittenForm::TypedConstructor | WrittenForm::UndecidedConstructor => {
+                        match self.publish_guard(callee.term) {
+                            // UNIT-10: an unresolved guard hides only this run.
+                            Some(None) => return,
+                            Some(Some(_)) => (),
+                            None => {
+                                let named = if form == WrittenForm::TypedConstructor {
+                                    Named::Constructor
+                                } else {
+                                    Named::Undecided
+                                };
+                                self.own_name(*callee, named, parent, within)
+                            }
+                        }
                     }
-                    // GEN-14: publish the guard when the selected arm reaches the run.
-                    WrittenForm::UndecidedConstructor => match self.publish_guard(callee.term) {
-                        // UNIT-10: an unresolved guard hides only this run.
-                        Some(None) => return,
-                        Some(Some(_)) => (),
-                        None => self.own_name(*callee, Named::Undecided, parent, within),
-                    },
                     // SVC-11 item 9: the adaptor is named as any
                     // declaration is.
                     WrittenForm::BindTarget => {
@@ -1870,15 +1872,10 @@ impl<'a> Resolver<'a> {
                 }
                 self.arguments(inputs, within);
             }
-            Head::Identity(identity) => {
+            Head::Identity(_) => {
                 self.inputs(inputs, within);
-                // GEN-14: only a written binary comparison can open generic arguments.
-                if *identity
-                    == crate::body::terms::CoreName::Binary(crate::hir::BinaryOperator::Less)
-                    && form == WrittenForm::Binary
-                {
-                    self.check_application(term, inputs);
-                }
+                // GEN-14: a written comparison may be a malformed application.
+                self.check_application(term);
             }
             Head::Primitive(primitive) => match primitive {
                 Primitive::Specialize => {
@@ -3056,7 +3053,11 @@ impl<'a> Resolver<'a> {
             self.hidden_callables
                 .push((site, name.into(), token.span, hidden));
         }
-        self.note_hidden_declaration(name, at, kind, hidden_site.is_some());
+        // FN-15, UNIT-12: a var parameter is mutable like a local var,
+        // but binds for the whole body and gets no local hiding warning.
+        if self.body().origin(origin).form != WrittenForm::Param {
+            self.note_hidden_declaration(name, at, kind, hidden_site.is_some());
+        }
         if let Some(frame) = self.frames.last_mut() {
             frame
                 .bound
@@ -3097,10 +3098,7 @@ impl<'a> Resolver<'a> {
     /// The module, import or prelude name that a local hides, by where it is
     /// bound (UNIT-12).
     fn hidden_declaration(&self, name: &str) -> Option<Location> {
-        let import = self.module.files[self.file]
-            .imports
-            .iter()
-            .find(|import| import.name == name);
+        let import = self.module.files[self.file].import(name);
         match import {
             Some(import) => Some(import.at),
             None => self.module_or_prelude(name).map(|declared| declared.at),
@@ -3123,11 +3121,7 @@ impl<'a> Resolver<'a> {
 
     /// A module, import or prelude callable that an ordinary binding hides.
     fn hidden_callable(&self, name: &str) -> Option<Location> {
-        let declaration = if let Some(import) = self.module.files[self.file]
-            .imports
-            .iter()
-            .find(|import| import.name == name)
-        {
+        let declaration = if let Some(import) = self.module.files[self.file].import(name) {
             if import.kind == ImportKind::Alias {
                 return None;
             }
@@ -3234,7 +3228,8 @@ impl<'a> Resolver<'a> {
         let name = node.identifiers().next()?;
         // ERR-13 and UNIT-10: result forms and the TIME-9 wake selector
         // keep their meaning when called, through grouping too (EXPR-1).
-        if reserved_call(&name.text) && (node.is_callee() || node.parent == Parent::GroupedCallee) {
+        let callee = node.is_callee() || node.parent == Parent::GroupedCallee;
+        if reserved_call(&name.text) && callee {
             return None;
         }
         // SVC-16 item 1, LEX-10: "As the callee of a call in an adaptor's
@@ -3288,6 +3283,11 @@ impl<'a> Resolver<'a> {
                 if !node.within.requires && !node.within.generic_parameter =>
             {
                 MissingName::PackView
+            }
+            // TIME-9, UNIT-10: only a call can be an endpoint operation.
+            // A bare value must have a binding, even for `scheduled`.
+            (name, _) if callee && EndpointOperation::language_form(name).is_some() => {
+                MissingName::Form
             }
             _ => MissingName::Unknown,
         };
@@ -3375,10 +3375,7 @@ impl<'a> Resolver<'a> {
         }
 
         // A `use` of the file (UNIT-2: imports bind in their own file).
-        let import = self.module.files[self.file]
-            .imports
-            .iter()
-            .find(|import| import.name == name);
+        let import = self.module.files[self.file].import(name);
         if let Some(import) = import {
             if import.kind == ImportKind::Alias {
                 self.diagnostics.emit(
@@ -3478,6 +3475,14 @@ impl<'a> Resolver<'a> {
             }
         }
 
+        // UNIT-10, LEX-10, GEN-17b: an unbound arg_keys here is a pack
+        // view, so a later local cannot turn it into a premature use.
+        if let MissingName::PackKeyLoop(loop_key, matched) = missing {
+            self.pack_key_loops.insert(loop_key);
+            *matched = true;
+            return None;
+        }
+
         // UNIT-6: "Ordinary block locals become visible after
         // declaration."
         let later = self
@@ -3496,20 +3501,6 @@ impl<'a> Resolver<'a> {
                 )
                 .with_related(later, "declared here"),
             );
-            return None;
-        }
-
-        // TIME-9: "The operations on an endpoint are intrinsics of the
-        // language ... These reserved intrinsics cannot be shadowed."
-        // No declaration binds one, the prelude's included, so its name
-        // is not one the prelude is waited on for.
-        if EndpointOperation::language_form(name).is_some() {
-            return None;
-        }
-
-        if let MissingName::PackKeyLoop(loop_key, matched) = missing {
-            self.pack_key_loops.insert(loop_key);
-            *matched = true;
             return None;
         }
 
@@ -3582,10 +3573,7 @@ impl<'a> Resolver<'a> {
         if bound.is_none() && self.reject_default_name(alias) {
             return None;
         }
-        let import = self.module.files[self.file]
-            .imports
-            .iter()
-            .find(|import| *import.name == *alias.text && import.kind == ImportKind::Alias);
+        let import = self.module.files[self.file].alias(&alias.text);
         let Some(import) = import else {
             self.diagnostics.emit(
                 error(
@@ -3668,98 +3656,30 @@ impl<'a> Resolver<'a> {
 
     // ---- Generic types (GEN-14) ----
 
-    /// True when the declaration at `index` of module `module` writes a
-    /// generic parameter list.
-    fn writes_generics(&self, module: usize, index: usize) -> bool {
-        let declaration = &self.program.modules[module].declarations[index];
-        declaration
-            .owner
-            .is_some_and(|owner| self.store.owner(owner).declaration.generic_list.is_some())
-    }
-
-    /// True when a binding is a generic type: a struct with generic
-    /// parameters.
+    /// True when a binding is a generic type ([`is_generic_type`]).
     fn is_generic_type(&self, binding: &Binding) -> bool {
-        let Binding::Declarations {
-            module,
-            declarations,
-        } = binding
-        else {
-            return false;
-        };
-        declarations.iter().any(|&index| {
-            let declaration = &self.program.modules[*module].declarations[index];
-            declaration.kind == DeclarationKind::Struct && self.writes_generics(*module, index)
-        })
+        is_generic_type(self.store, &self.program.modules, binding)
     }
 
-    /// True when `binding` is a function or an operator with generic
-    /// parameters: a call may write its generic arguments (GEN-8).
+    /// True when `binding` is a generic callable
+    /// ([`is_generic_callable`]).
     fn is_generic_callable(&self, binding: &Binding) -> bool {
-        let Binding::Declarations {
-            module,
-            declarations,
-        } = binding
-        else {
-            return false;
-        };
-        declarations.iter().any(|&index| {
-            let declaration = &self.program.modules[*module].declarations[index];
-            matches!(
-                declaration.kind,
-                DeclarationKind::Function(_)
-                    | DeclarationKind::Mesh
-                    | DeclarationKind::Dispatch
-                    | DeclarationKind::NativeFunction(_)
-                    | DeclarationKind::Operator
-                    | DeclarationKind::Interface(_)
-            ) && self.writes_generics(*module, index)
-        })
+        is_generic_callable(self.store, &self.program.modules, binding)
     }
 
     /// GEN-14: reject a malformed application that the parser read as a
     /// comparison. A callable's opening `<` must touch its name (LEX-27).
     /// A type name cannot be ordered even when the `<` is spaced.
     #[inline(never)]
-    fn check_application(&mut self, term: TermId, inputs: &[Input]) {
-        let store = self.store;
-        let body = store.owner(self.owner());
-        // The bare left name of the comparison.
-        let Some(left) = inputs
-            .iter()
-            .find(|input| input.role == InputRole::Operand(Operand::Left))
-        else {
-            return;
-        };
-        // GEN-14, LEX-27: only an adjacent name can start the application.
-        if self.form(left.value) != WrittenForm::Name {
-            return;
-        }
-        let Term::Ref(NameKey::Lexical(path)) = body.term(left.value.term) else {
-            return;
-        };
-        let Some(name) = name_token(path) else {
-            return;
-        };
+    fn check_application(&mut self, term: TermId) {
         // The name was resolved when the operand was walked.
+        let owner = self.owner();
+        let binding = |used| crate::lookup::binding_of(&self.bindings, owner, used);
+        let found = malformed_application(self.store, &self.program.modules, binding, owner, term);
+        let Some((name, kind)) = found else {
+            return;
+        };
         let at = self.at(name);
-        let Some(binding) = crate::lookup::binding_of(&self.bindings, self.owner(), left.value)
-        else {
-            return;
-        };
-        let operator = body.origin(body.term_site(term));
-        let kind = if self.is_generic_type(binding) {
-            "type"
-        } else if self.is_generic_callable(binding)
-            && operator
-                .tokens
-                .iter()
-                .any(|(_, token)| token.is_less_than() && token.span.start == name.span.end)
-        {
-            "callable"
-        } else {
-            return;
-        };
         self.diagnostics.emit(
             error(
                 Category::Type,
@@ -3777,6 +3697,110 @@ impl<'a> Resolver<'a> {
                 name.text
             )),
         );
+    }
+}
+
+/// True when a declaration that `binding` names is one that `wanted` takes
+/// and writes a generic parameter list.
+fn names_generic(
+    store: &BodyStore,
+    modules: &[Module],
+    binding: &Binding,
+    wanted: impl Fn(&DeclarationKind) -> bool,
+) -> bool {
+    let Binding::Declarations {
+        module,
+        declarations,
+    } = binding
+    else {
+        return false;
+    };
+    declarations.iter().any(|&index| {
+        let declaration = &modules[*module].declarations[index];
+        wanted(&declaration.kind)
+            && declaration
+                .owner
+                .is_some_and(|owner| store.owner(owner).declaration.generic_list.is_some())
+    })
+}
+
+/// GEN-14: true when a binding is a generic type: a struct with generic
+/// parameters.
+fn is_generic_type(store: &BodyStore, modules: &[Module], binding: &Binding) -> bool {
+    names_generic(store, modules, binding, |kind| {
+        *kind == DeclarationKind::Struct
+    })
+}
+
+/// GEN-14: true when `binding` is a function or an operator with generic
+/// parameters: a call may write its generic arguments (GEN-8).
+fn is_generic_callable(store: &BodyStore, modules: &[Module], binding: &Binding) -> bool {
+    names_generic(store, modules, binding, |kind| {
+        matches!(
+            kind,
+            DeclarationKind::Function(_)
+                | DeclarationKind::Mesh
+                | DeclarationKind::Dispatch
+                | DeclarationKind::NativeFunction(_)
+                | DeclarationKind::Operator
+                | DeclarationKind::Interface(_)
+        )
+    })
+}
+
+/// GEN-14: the name and the kind of the generic type or callable whose
+/// malformed application the parser read as the comparison `term`. None
+/// where `term` is a comparison indeed.
+///
+/// Only a bare name can start an application: a construction such as
+/// `Box<i64>(1) < 3` is a value. A callable's opening `<` must touch its
+/// name (LEX-27). A type name cannot be ordered even when the `<` is
+/// spaced. `binding` gives what a reference is bound to.
+///
+/// The resolver reports what this finds, and the analyser asks it
+/// again so as to report nothing more.
+pub(crate) fn malformed_application<'s, 'b>(
+    store: &'s BodyStore,
+    modules: &[Module],
+    binding: impl Fn(Use) -> Option<&'b Binding>,
+    owner: OwnerId,
+    term: TermId,
+) -> Option<(&'s TokenSite, &'static str)> {
+    let body = store.owner(owner);
+    let operator = body.origin(body.term_site(term));
+    let Term::Apply {
+        head: Head::Identity(crate::body::terms::CoreName::Binary(hir::BinaryOperator::Less)),
+        inputs,
+        ..
+    } = body.term(term)
+    else {
+        return None;
+    };
+    if operator.form != WrittenForm::Binary {
+        return None;
+    }
+    let left = inputs
+        .iter()
+        .find(|input| input.role == InputRole::Operand(Operand::Left))?;
+    if body.origin(left.value.at).form != WrittenForm::Name {
+        return None;
+    }
+    let Term::Ref(NameKey::Lexical(path)) = body.term(left.value.term) else {
+        return None;
+    };
+    let name = name_token(path)?;
+    let binding = binding(left.value)?;
+    if is_generic_type(store, modules, binding) {
+        Some((name, "type"))
+    } else if is_generic_callable(store, modules, binding)
+        && operator
+            .tokens
+            .iter()
+            .any(|(_, token)| token.is_less_than() && token.span.start == name.span.end)
+    {
+        Some((name, "callable"))
+    } else {
+        None
     }
 }
 

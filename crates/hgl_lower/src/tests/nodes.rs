@@ -83,7 +83,7 @@ fn a_local_is_an_input_by_its_position_and_out_by_its_kind() {
 }
 
 /// EXPR-7, TYPE-11: an element of a window's held list, and of an ordinary one,
-/// has its list and its index beside the typed read. EXPR-2: a key written
+/// lowers to just the list, index and evaluation plan. EXPR-2: a key written
 /// first is evaluated first, one that is not constant in a block around the
 /// read. TIME-1: a child of a temporal list has no plan.
 #[test]
@@ -115,8 +115,9 @@ fn child(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[0] } }
         }
     };
     let element = |value: &Value| {
-        assert!(matches!(value.kind, ValueKind::Typed(_)), "{value:?}");
-        let element = value.element.as_ref().unwrap();
+        let ValueKind::Element(element) = &value.kind else {
+            panic!("{value:?}");
+        };
         assert_eq!(element.list.local(), Some(0));
         (element.index.local(), element.index_first)
     };
@@ -130,7 +131,56 @@ fn child(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[0] } }
     };
     assert_eq!(value.local(), Some(1));
     assert_eq!(element(read).0, Some(*local));
-    assert!(returned("child").element.is_none());
+    assert!(matches!(returned("child").kind, ValueKind::Typed(_)));
+}
+
+/// EXPR-2, EXPR-7. Both inner reads can fail. Hold the row before
+/// looking up the column, with no typed subtree for either operand.
+#[test]
+fn nested_elements_lower_both_operands() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+const fn pick(rows: list<list<i64>>, cols: list<i64>, i: i64) -> i64 => rows[i][cols[i]]
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let dump = crate::print::functions(&lowered, Some(module));
+    assert!(
+        dump.starts_with("=== functions 1 typed statements 0 values 0"),
+        "{dump}"
+    );
+    assert_eq!(dump.matches("element Borrow").count(), 1, "{dump}");
+    assert_eq!(dump.matches("element Inline").count(), 2, "{dump}");
+}
+
+/// EXPR-2, EXPR-7, FN-15. A call in the index can replace the list
+/// through a var parameter without a statement block at the call site.
+#[test]
+fn an_index_that_writes_the_list_requires_a_snapshot() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+const fn replace(var items: list<i64>, by: i64) -> i64 {
+    items = [by]
+    return by
+}
+const fn pick(var items: list<i64>) -> i64 => items[replace(items, 0)]
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let id = (module, declaration(&program.modules[module], "pick"));
+    let function = lowered.functions.get(id, None).unwrap();
+    let StatementKind::Give(Some(value)) = &function.body.statements[0].kind else {
+        panic!("expected a return");
+    };
+    let ValueKind::Element(of) = &value.kind else {
+        panic!("expected an element read");
+    };
+    assert!(of.index.changes);
+    assert_eq!(of.hold, crate::code::ElementHold::Own);
 }
 
 /// TIME-1, TIME-9, TYPE-5, EXPR-2: a read and a question of a part of an input
@@ -435,5 +485,102 @@ fn whole(k: str) -> set<str> { when { return {k,} } }
     assert!(matches!(
         published("whole").collection.as_deref(),
         Some(Collection::Set(_))
+    ));
+}
+
+/// FMT-2, FMT-7, FMT-9. Repeated places share a held argument, with a
+/// separate mark and specifier per place. Only operands can still be typed.
+#[test]
+fn format_is_an_operation_in_the_function_dump() {
+    use crate::code::{FormatInput, FormatOption, FormatPart};
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn show(x: Marked<i64>) -> str =>
+    format{ticked: "!"}("{*n:04x}{n}{wall_time:%S}", n: x)
+"#,
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let id = (module, declaration(&program.modules[module], "show"));
+    let function = lowered.functions.get(id, None).unwrap();
+    let StatementKind::Give(Some(value)) = &function.body.statements[0].kind else {
+        panic!()
+    };
+    let plan = value.format().unwrap();
+    assert_eq!(plan.arguments.len(), 2);
+    assert!(matches!(plan.ticked, FormatOption::Given(0)));
+    assert!(matches!(plan.not_valid, FormatOption::Default(_)));
+    assert!(matches!(plan.arguments[1].input, FormatInput::Marked(_)));
+    assert_eq!(plan.arguments[1].value.local(), Some(0));
+    assert_eq!(
+        plan.parts,
+        [
+            FormatPart::Field {
+                argument: 1,
+                marked: true,
+                specifier: "04x".into()
+            },
+            FormatPart::Field {
+                argument: 1,
+                marked: false,
+                specifier: String::new()
+            },
+            FormatPart::Clock {
+                name: "wall_time".into(),
+                specifier: "%S".into()
+            },
+        ]
+    );
+    let dump = crate::print::functions(&lowered, Some(module));
+    assert!(
+        dump.starts_with("=== functions 1 typed statements 0 values 0"),
+        "{dump}"
+    );
+    assert!(
+        dump.contains(&format!("format {:?}", plan.pattern)),
+        "{dump}"
+    );
+}
+
+/// FMT-8, FMT-9. The private renderer borrows its input and takes the
+/// injected clock. Both indices exclude the pattern.
+#[test]
+fn format_binds_the_graph_clock_and_endpoint() {
+    use crate::code::{FormatInput, FormatOption, FormatPart};
+    let program = program(&[(
+        "render.hgl",
+        r#"module core part render_test
+fn render_input(x: i64) -> str {
+    inject clock
+    when { return _format{not_valid: "_"}("{engine_time:%S}{*}", clock, x) }
+}
+"#,
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.core().unwrap();
+    let id = (
+        module,
+        declaration(&program.modules[module], "render_input"),
+    );
+    let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+    let StatementKind::Publish {
+        change: Change::Whole(value),
+        ..
+    } = &handlers[0].body.code.statements[0].kind
+    else {
+        panic!()
+    };
+    let plan = value.format().unwrap();
+    assert!(matches!(plan.not_valid, FormatOption::Given(0)));
+    assert_eq!(plan.clock, Some(1));
+    assert!(matches!(plan.arguments[2].input, FormatInput::Endpoint(_)));
+    assert!(matches!(
+        plan.parts[1],
+        FormatPart::Field {
+            argument: 2,
+            marked: true,
+            ..
+        }
     ));
 }

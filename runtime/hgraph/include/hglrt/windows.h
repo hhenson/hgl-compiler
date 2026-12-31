@@ -416,6 +416,13 @@ decltype(auto) item(const window_samples<V>& samples, i64 index,
     return samples[detail::list_position(index, samples.size(), where)];
 }
 
+/// TYPE-11, EXPR-7: a direct index owns its result after the view expires.
+template <class V>
+V item(window_samples<V>&& samples, i64 index,
+       std::source_location where = std::source_location::current()) {
+    return item(samples, index, where);
+}
+
 /// COLL-1: a length read needs no member access.
 template <class V>
 i64 len_list_T_(const window_samples<V>& samples,

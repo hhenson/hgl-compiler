@@ -65,8 +65,8 @@ struct Changes {
 }
 test fields {
     let changes = Changes(
-        numbers: delta<list<i64>>(updated: [0: 1]),
-        words: delta<list<str>>(updated: [0: \"one\"]),
+        numbers: delta<list<i64>>(updated: {0: 1}),
+        words: delta<list<str>>(updated: {0: \"one\"}),
     )
     for name, val in changes {
         let same = { eval echo([val]) } == [val]
@@ -294,6 +294,22 @@ fn empty_blocks_preserve_trace_bindings_and_comparisons() {
     );
     assert!(cpp.contains("const auto saved_hgl = seen_hgl;"));
     assert!(cpp.contains("::testing::expect_same("));
+}
+
+/// TST-4, CTRL-10: a failing conditional trace assertion uses the
+/// harness's first-mismatch reporting path.
+#[test]
+fn conditional_trace_assertions_report_the_trace_difference() {
+    let cpp = written(
+        "test chosen {
+    let first = true
+    let seen = eval pass([1])
+    let other = eval pass([2])
+    assert (if first { seen } else { other }) == [2]
+}",
+    );
+    assert!(cpp.contains("::testing::expect_same("), "{cpp}");
+    assert!(!cpp.contains("::testing::check("), "{cpp}");
 }
 
 /// CTRL-12, TST-4, TST-10, TST-11: both copies of the assertion have the

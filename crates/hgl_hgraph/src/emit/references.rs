@@ -23,7 +23,7 @@
 //! | `return items[idx]`, `pair.left`, `book[key]` of a `ref` parameter | as of an input that is no `ref` parameter: the connection given to the node again, the child followed through it. Returning the whole parameter is the sample above |
 //! | `out = ...` of a `ref` result | as the `return`, and the evaluation goes on |
 //! | `invalidate(out)` of a `ref` result that follows an input | the result follows none, then is invalidated |
-//! | `prices[key]` of a dictionary connection in a graph (EXPR-7), the key a connection or a value | a node of its own, `selected_00_`, written in the graph's struct as a lifted call's is, whose `REF` result designates the entry the key names (`::hglrt::select_entry`, hgraph's own form of an entry by key: the dictionary observed for its membership), given as a connection of the entry |
+//! | `prices[key]` of a dictionary connection in a graph (EXPR-7), the key a connection or a value | the library's node `::hglrt::SelectedEntry`, whose `REF` result designates the entry the key names (`::hglrt::select_entry`, hgraph's own form of an entry by key: the dictionary observed for its membership), given as a connection of the entry |
 //! | A captured connection of a `switch_` that flows to a `ref` parameter or whole-parameter designation follower (CTRL-2, TIME-10, FN-16) | passed to `compiled::switch_` as `.as<::hgraph::REF<S>>().erased()`, so the branch boundary preserves the original designation (`hgl_lower::references::preserved_inputs`) |
 //!
 //! Not written yet, and reported: a designation of any other child; an input
@@ -120,7 +120,10 @@ impl Family for References {
                     ..
                 },
             ) if matches!(inputs.as_slice(), [only] if is_out(&body.locals, *only))
-                && !followed(follow::candidates(&signature, body)).is_empty() =>
+                && emitter
+                    .temporal
+                    .as_ref()
+                    .is_some_and(|context| !context.followers.is_empty()) =>
             {
                 let written = emitter.expression(scope, value);
                 text.push_str(&format!("{indent}{DESIGNATES} = -1;\n{indent}{written};\n"));
@@ -132,8 +135,8 @@ impl Family for References {
 }
 
 /// One physical follower input. A fixed list has one per position (FN-16).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Place {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Place {
     /// The input, by its place among the body's locals.
     local: usize,
     /// How this follower projects the input.
@@ -141,7 +144,7 @@ struct Place {
 }
 
 /// A follower's view of its input (FN-16).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Projection {
     Whole,
     Position(i64),
@@ -198,6 +201,9 @@ fn followed(found: Vec<Designation>) -> Vec<Place> {
 /// hgraph cannot follow the same input whole and by position (FN-16).
 /// A sample of a whole reference parameter has no follower to conflict with.
 fn mixed(item: &Designation, found: &[Designation]) -> bool {
+    if !matches!(item.path, Path::Whole | Path::Position { .. }) {
+        return false;
+    }
     found.iter().any(|other| {
         other.local == item.local
             && matches!(
@@ -214,7 +220,19 @@ pub(super) struct Designations {
     followed: Vec<(Place, String)>,
 }
 
+/// FN-16: reverse lookup for writes, using the same order as the wiring.
+pub(super) type Followers = std::collections::HashMap<Place, usize>;
+
 impl Designations {
+    /// Number the physical inputs after expanding fixed list positions.
+    pub(super) fn slots(&self) -> Followers {
+        self.followed
+            .iter()
+            .enumerate()
+            .map(|(slot, (place, _))| (place.clone(), slot))
+            .collect()
+    }
+
     /// The inputs the node requires valid itself, of `valid`, those its
     /// handlers ask together (TIME-4). A node that follows an input is
     /// evaluated where that input's `REF` ticks, whatever else is valid,
@@ -514,11 +532,12 @@ impl Emitter<'_> {
             .collect()
     }
 
-    /// EXPR-7, TIME-10: emit the node following a dictionary entry.
-    /// Keep the key active and unchecked so losing it wakes the selector
+    /// EXPR-7, TIME-10: the library's node following a dictionary entry.
+    /// It keeps the key active and unchecked so losing it wakes the selector
     /// to publish the empty designation (IDX-6). `key` is the type of the
     /// connection the key is given as: the dictionary's key, or an atomic of it.
-    /// Return its name and the schema a reader sees (FN-16).
+    /// Return the node and the schema a reader sees (FN-16). Equal selections
+    /// name one node type (FN-3).
     pub(super) fn selected_entry(
         &mut self,
         at: Location,
@@ -531,33 +550,11 @@ impl Emitter<'_> {
         let dictionary = self.temporal_schema_of(parent)?;
         let entry = self.temporal_schema(value, at)?;
         let keyed = self.temporal_schema(key, key_at)?;
-        let namespace = runtime::NAMESPACE;
-        // A node of an eval's entry is written ahead of the test, at the
-        // scope of the test's namespace, and named by where it is, as a
-        // lifted call's is (`lifting`).
-        let name = if self.kind() == Some(Kind::Entry) {
-            self.entry_name("selected", at)
-        } else {
-            names::temporary("selected", self.temporary())
-        };
-        let line = self.line_of(at);
-        let graph = &self.program.modules[self.module].path;
-        let text = format!(
-            "// The entry of a dictionary its key selects, on line {line}: a\n\
-             // designation of it (EXPR-7, TIME-10).\n\
-             struct {name}\n{{\n\
-             {INDENT}static constexpr auto name = {};\n\
-             {INDENT}static void start(::hgraph::State<::{namespace}::EntryWatch> {STATE}) {{ {STATE}.set(::{namespace}::EntryWatch{{}}); }}\n\
-             {INDENT}static void eval(::hgraph::In<\"dictionary\", {dictionary}, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_, ::hgraph::In<\"key\", {keyed}, ::hgraph::InputValidity::Unchecked> key_, ::hgraph::State<::{namespace}::EntryWatch> {STATE}, ::hgraph::Out<::hgraph::REF<{entry}>> {OUT})\n\
-             {INDENT}{{\n\
-             {INDENT}{INDENT}::{namespace}::select_entry(dictionary_, key_, {STATE}.modify(), {OUT});\n\
-             {INDENT}}}\n}};\n",
-            names::string(&format!("{graph}:entry"))
+        let node = format!(
+            "::{}::SelectedEntry<{dictionary}, {keyed}, {entry}>",
+            runtime::NAMESPACE
         );
-        if let Some(context) = self.temporal.as_mut() {
-            context.lifted.push(text);
-        }
-        Some((name, entry))
+        Some((node, entry))
     }
 
     /// `called`, what a wiring function gives of the node of `signature`,
@@ -593,7 +590,7 @@ impl Emitter<'_> {
     ) -> Option<String> {
         let body = scope.body;
         let indent = INDENT.repeat(depth);
-        let following = followed(follow::candidates(signature, body));
+        let following = &self.temporal.as_ref()?.followers;
         let namespace = runtime::NAMESPACE;
         let admitted = self.admitted_designation(&indent);
         let Some(Designation { local, path, .. }) = follow::write(signature, body, value) else {
@@ -613,14 +610,15 @@ impl Emitter<'_> {
                 Some(text)
             }
             Path::Whole | Path::Field(_) => {
-                let Some((place, endpoint)) = following.iter().enumerate().find(|(_, item)| {
-                    item.local == local
-                        && match (&path, &item.projection) {
-                            (Path::Whole, Projection::Whole) => true,
-                            (Path::Field(members), Projection::Field(other)) => members == other,
-                            _ => false,
-                        }
-                }) else {
+                let endpoint = Place {
+                    local,
+                    projection: if let Path::Field(members) = path {
+                        Projection::Field(members)
+                    } else {
+                        Projection::Whole
+                    },
+                };
+                let Some(place) = following.get(&endpoint) else {
                     self.unsupported(value.at, "this designation");
                     return None;
                 };
@@ -639,7 +637,7 @@ impl Emitter<'_> {
                     local,
                     projection: Projection::Position(0),
                 };
-                let Some(base) = following.iter().position(|followed| followed == &first) else {
+                let Some(base) = following.get(&first).copied() else {
                     self.unsupported(value.at, "this designation");
                     return None;
                 };
@@ -671,7 +669,7 @@ impl Emitter<'_> {
                     local,
                     projection: Projection::Element,
                 };
-                let place = following.iter().position(|item| item == &endpoint)?;
+                let place = *following.get(&endpoint)?;
                 let view = endpoint.follower();
                 let position = self.expression(scope, index);
                 let (held, position) = self.held_selector(&indent, admitted, position);
@@ -685,7 +683,7 @@ impl Emitter<'_> {
                     local,
                     projection: Projection::Key,
                 };
-                let place = following.iter().position(|item| item == &endpoint)?;
+                let place = *following.get(&endpoint)?;
                 let view = endpoint.follower();
                 let key = self.expression(scope, index);
                 let (held, key) = self.held_selector(&indent, admitted, key);

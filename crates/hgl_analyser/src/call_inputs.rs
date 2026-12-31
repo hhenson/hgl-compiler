@@ -6,7 +6,8 @@
 //! ([`crate::monomorphise`]) finds the instances these ask for, and a
 //! transpiler writes each call with them (`hgl_lower::calls`).
 
-use crate::instance::{InstanceDefaults, InstanceReads};
+use crate::const_inputs::{collection_callback, map_bindings};
+use crate::instance::{DefaultInputs, InstanceDefaults, InstanceReads};
 use crate::layout_queries::LayoutChecks;
 use crate::values::FieldDefaultInstances;
 use crate::values::FieldDefaults;
@@ -15,7 +16,7 @@ use std::borrow::Cow;
 use std::ops::Deref;
 
 use crate::hir::{
-    Argument, Body, Callee, DefaultExpr, Expr, ExprKind, Form, Local, PackKey, Value, ValueCategory,
+    Argument, Body, Callee, DefaultExpr, Expr, ExprKind, Form, Local, Value, ValueCategory,
 };
 use crate::{
     Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, FieldRef, LocalKind,
@@ -91,37 +92,6 @@ pub(crate) fn native_collection_callback<'p, 'a>(
         return None;
     }
     collection_callback(program, (module, declaration), arguments, name)
-}
-
-fn collection_callback<'p, 'a>(
-    program: &'p Program,
-    (module, declaration): (usize, usize),
-    arguments: &'a [Argument],
-    name: &str,
-) -> Option<(&'p Signature, &'a Expr, &'a Callee)> {
-    if Some(module) != program.core() {
-        return None;
-    }
-    let owner = &program.modules[module];
-    let declared = &owner.declarations[declaration];
-    if declared.name != name {
-        return None;
-    }
-    let Detail::Callable(signature) = &owner.details[declaration] else {
-        return None;
-    };
-    let slot = signature
-        .parameters
-        .iter()
-        .position(|item| item.name == "f")?;
-    let callback = &arguments
-        .iter()
-        .find(|arg| arg.parameter == Some(slot))?
-        .value;
-    let ExprKind::StaticCallable(target) = &callback.kind else {
-        return None;
-    };
-    Some((signature, callback, target))
 }
 
 /// A growing-list reduction grouped from the left (RED-2, RED-3, RED-5).
@@ -236,8 +206,7 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     })
 }
 
-/// A checked map over split dictionaries and sets, or over one split growing
-/// list (MAP-1, MAP-2).
+/// A checked map over split dictionaries and sets, or growing lists (MAP-1, MAP-2).
 pub struct KeyedMap<'e> {
     /// Whether the map gives a result. MAP-10: "Where `f` gives no result,
     /// `map` gives none".
@@ -252,11 +221,14 @@ pub struct KeyedMap<'e> {
     /// The callback as the checked call names it. It lives as long as that
     /// call; [`Self::callback`] holds a copy.
     pub target: &'e Callee,
-    /// The callback applied to this child's bindings.
+    /// The callback applied to this child's bindings. A function given whole
+    /// (MAP-2, FN-17) is an argument with no source, after the others.
     pub callback: Expr,
     /// Each bound argument's source, in the callback call's argument order. The
     /// `path` of a service and the options of a mesh follow with none.
     pub inputs: Vec<KeyedMapInput>,
+    /// MAP-2, TIME-10: written positions passed whole to a ref parameter.
+    pub whole_refs: Vec<usize>,
 }
 
 /// How a checked map argument is delivered to one child.
@@ -278,8 +250,12 @@ pub enum KeyedMapInput {
 pub enum KeyedMapProblem {
     /// The key is a connection, but this callback takes a constant.
     ConstantKey(Location),
-    /// A dependent argument supplies the child with a static callable.
+    /// A dependent argument supplies a function to an anonymous child, which
+    /// has no instance to take it.
     FunctionArgument(Location),
+    /// A dependent argument is a function that the checker still defers, so it
+    /// is not known here which one the child is given.
+    DeferredFunction(Location),
 }
 
 // MAP-4: an untyped graph local has no result place to reveal the
@@ -330,37 +306,17 @@ fn set_member(ty: &Type, key: &Type) -> Option<Type> {
     [member, whole].into_iter().find(|given| takes(ty, given))
 }
 
-// MAP-2: the same dependent pack keys select fixed and dynamic children.
-fn map_parameters(
-    parameters: &[crate::FunctionParameter],
-) -> impl Iterator<Item = (usize, &crate::FunctionParameter, PackKey)> {
-    parameters
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| {
-            item.declared()
-                .is_none_or(|declared| !declared.configuration)
-        })
-        .enumerate()
-        .map(|(ordinal, (parameter, item))| {
-            let arg_key = item.name().map_or(PackKey::Position(ordinal), |name| {
-                PackKey::Name(name.to_string())
-            });
-            (parameter, item, arg_key)
-        })
-}
-
-/// MAP-2, MAP-7: the split inputs of an anonymous fixed-position callback.
-pub(crate) struct FixedSplits<'a> {
+/// MAP-2, MAP-7: the inputs of an anonymous fixed-position callback.
+pub(crate) struct FixedInputs<'a> {
     /// The anonymous function supplied to core's map.
     pub function: &'a crate::hir::AnonymousFunction,
-    /// Each child parameter and the list supplying its position.
-    pub inputs: Vec<(usize, &'a Expr)>,
+    /// Each child parameter and how its argument reaches the child.
+    pub inputs: Vec<(usize, KeyedMapInput)>,
 }
 
 /// GEN-39g.1: fixed-size map is written in HGL. Follow the choice made by
-/// core's at_position, leaving whole arguments and the position key alone.
-pub(crate) fn fixed_map_splits<'a>(program: &Program, expr: &'a Expr) -> Option<FixedSplits<'a>> {
+/// core's at_position. The position key has no source argument.
+pub(crate) fn fixed_map_inputs<'a>(program: &Program, expr: &'a Expr) -> Option<FixedInputs<'a>> {
     let ExprKind::Call {
         callee, arguments, ..
     } = &expr.kind
@@ -379,26 +335,27 @@ pub(crate) fn fixed_map_splits<'a>(program: &Program, expr: &'a Expr) -> Option<
     else {
         return None;
     };
-    let pack = signature
-        .parameters
-        .iter()
-        .position(|parameter| parameter.name == "args")?;
     let mut inputs = Vec::new();
-    for (slot, item, key) in map_parameters(&function.template.parameters) {
-        if let Some(arg) = arguments
-            .iter()
-            .find(|arg| arg.parameter == Some(pack) && arg.pack.as_ref() == Some(&key))
-            && let Type::List {
-                element,
-                size: Some(_),
-            } = &arg.value.ty
-            && !takes(item.ty(), &arg.value.ty)
+    for binding in map_bindings(signature, &function.template.parameters, arguments)? {
+        let item = binding.item;
+        let Some((source, arg)) = binding.given else {
+            continue;
+        };
+        let input = if takes(item.ty(), &arg.value.ty) {
+            KeyedMapInput::Whole(source)
+        } else if let Type::List {
+            element,
+            size: Some(_),
+        } = &arg.value.ty
             && takes(item.ty(), element)
         {
-            inputs.push((slot, &arg.value));
-        }
+            KeyedMapInput::Split(source)
+        } else {
+            continue;
+        };
+        inputs.push((binding.parameter, input));
     }
-    Some(FixedSplits { function, inputs })
+    Some(FixedInputs { function, inputs })
 }
 
 /// Bind the checked dependent pack to the selected callback's own slots.
@@ -436,7 +393,7 @@ pub fn keyed_map_call<'e>(
     {
         // The checker can defer a forwarded function argument before the
         // native candidate and its dependent pack slots are recorded.
-        return Some(Err(KeyedMapProblem::FunctionArgument(callback.value.at)));
+        return Some(Err(KeyedMapProblem::DeferredFunction(callback.value.at)));
     }
     let (signature, callback, target) =
         native_collection_callback(program, callee, arguments, "map")?;
@@ -486,19 +443,20 @@ pub fn keyed_map_call<'e>(
         .enumerate()
         .filter(|(_, arg)| arg.parameter == Some(pack_parameter))
         .collect();
-    if let Some((_, argument)) = supplied
-        .iter()
-        .find(|(_, argument)| matches!(argument.value.ty, Type::Function(_)))
-    {
-        return Some(Err(KeyedMapProblem::FunctionArgument(argument.value.at)));
+    // FN-14, FN-17: an anonymous child has no instance to put a function in.
+    if let Some((_, argument)) = supplied.iter().find(|(_, argument)| {
+        matches!(argument.value.ty, Type::Function(_))
+            && (matches!(target, Callee::Anonymous(_))
+                || !matches!(argument.value.kind, ExprKind::StaticCallable(_)))
+    }) {
+        let at = argument.value.at;
+        return Some(Err(if matches!(target, Callee::Anonymous(_)) {
+            KeyedMapProblem::FunctionArgument(at)
+        } else {
+            KeyedMapProblem::DeferredFunction(at)
+        }));
     }
-    let parameters: Vec<_> = map_parameters(&function.parameters).collect();
-    let given = |arg_key: &PackKey| {
-        supplied
-            .iter()
-            .find(|(_, arg)| arg.pack.as_ref() == Some(arg_key))
-            .copied()
-    };
+    let bindings = map_bindings(signature, &function.parameters, arguments)?;
     // MAP-4: the selected result carries the key type of what is split.
     // MAP-1: a growing list result is by position, which has no key type.
     // MAP-10: a map with no result has the key type of its first split.
@@ -513,13 +471,12 @@ pub fn keyed_map_call<'e>(
             None,
         ) if has_result => (None, element.as_ref()),
         (none, Some(_)) if !has_result => {
-            let key = parameters.iter().find_map(|(_, item, arg_key)| {
-                if item.name() == Some(key_name.as_str())
-                    || item.declared().is_some_and(|parameter| parameter.constant)
-                {
+            let key = bindings.iter().find_map(|binding| {
+                let item = binding.item;
+                if item.name() == Some(key_name.as_str()) || binding.is_constant() {
                     return None;
                 }
-                let whole = &given(arg_key)?.1.value.ty;
+                let whole = &binding.given?.1.value.ty;
                 match whole {
                     Type::Dict { key, value }
                         if !takes(item.ty(), whole) && takes(item.ty(), value) =>
@@ -541,82 +498,127 @@ pub fn keyed_map_call<'e>(
     };
     let mut inputs = Vec::new();
     let mut bound = Vec::new();
+    // MAP-2: the functions given whole, each with the values it carries.
+    let mut functions: Vec<(usize, usize)> = Vec::new();
     let mut matched = 0;
     let mut splits = 0;
-    for (parameter, item, arg_key) in parameters {
+    let mut whole_refs = Vec::new();
+    for binding in bindings {
+        let item = binding.item;
         // TYPE-12, TYPE-14: a struct's fields can say that a `?` marks omission.
         let ty = omission_removed(program, item.ty());
         let name = item.name();
         let mut widened = None;
-        let (input, expr) = if name == Some(key_name.as_str()) {
-            if item.declared().is_some_and(|parameter| parameter.constant) {
+        let input = if name == Some(key_name.as_str()) {
+            if binding.is_constant() {
                 return Some(Err(KeyedMapProblem::ConstantKey(callback.at)));
             }
-            (KeyedMapInput::Key, None)
+            KeyedMapInput::Key
         } else {
-            let Some((source, arg)) = given(&arg_key) else {
+            let Some((source, arg)) = binding.given else {
                 continue;
             };
             matched += 1;
-            if item.declared().is_some_and(|parameter| parameter.constant) {
-                (
-                    KeyedMapInput::Configuration(source),
-                    Some(arg.value.clone()),
-                )
-            } else {
-                let of_set;
-                let member = match (&arg.value.ty, key) {
-                    (Type::Dict { key: actual, value }, Some(key)) if actual.as_ref() == key => {
-                        Some(value.as_ref())
-                    }
-                    (Type::Set(actual), Some(key)) if actual.as_ref() == key => {
-                        of_set = set_member(ty, key);
-                        of_set.as_ref()
-                    }
-                    // MAP-6: a growing list is split by position.
-                    (
-                        Type::List {
-                            element,
-                            size: None,
-                        },
-                        None,
-                    ) => Some(element.as_ref()),
-                    _ => None,
-                };
-                // MAP-2: "A parameter of `T?` also takes a `T` whole, and
-                // splits a `dict<K, T>`, a `list<T>`". A non-ordinary
-                // `T?` binds as `T`; only an ordinary `T` widens (TYPE-14).
-                let whole = omission_removed(program, &arg.value.ty);
-                let member = member.map(|member| omission_removed(program, member));
-                if whole == ty {
-                    (KeyedMapInput::Whole(source), None)
-                } else if member == Some(ty) {
-                    splits += 1;
-                    (KeyedMapInput::Split(source), None)
-                } else if takes(ty, whole) {
-                    widened = Some(whole.clone());
-                    (KeyedMapInput::Whole(source), None)
-                } else {
-                    let member = member.filter(|member| takes(ty, member))?;
-                    widened = Some(member.clone());
-                    splits += 1;
-                    (KeyedMapInput::Split(source), None)
+            if matches!(arg.value.kind, ExprKind::StaticCallable(_)) {
+                functions.push((binding.parameter, source));
+                continue;
+            }
+            if let Some((source, argument)) = binding.configuration() {
+                inputs.push(KeyedMapInput::Configuration(source));
+                bound.push(argument);
+                continue;
+            }
+            let of_set;
+            let member = match (&arg.value.ty, key) {
+                (Type::Dict { key: actual, value }, Some(key)) if actual.as_ref() == key => {
+                    Some(value.as_ref())
                 }
+                (Type::Set(actual), Some(key)) if actual.as_ref() == key => {
+                    of_set = set_member(ty, key);
+                    of_set.as_ref()
+                }
+                // MAP-6: a growing list is split by position.
+                (
+                    Type::List {
+                        element,
+                        size: None,
+                    },
+                    None,
+                ) => Some(element.as_ref()),
+                _ => None,
+            };
+            // MAP-2: "A parameter of `T?` also takes a `T` whole, and
+            // splits a `dict<K, T>`, a `list<T>`". A non-ordinary
+            // `T?` binds as `T`; only an ordinary `T` widens (TYPE-14).
+            let whole = omission_removed(program, &arg.value.ty);
+            let member = member.map(|member| omission_removed(program, member));
+            if whole == ty {
+                KeyedMapInput::Whole(source)
+            } else if member == Some(ty) {
+                splits += 1;
+                KeyedMapInput::Split(source)
+            } else if takes(ty, whole) {
+                widened = Some(whole.clone());
+                KeyedMapInput::Whole(source)
+            } else {
+                let member = member.filter(|member| takes(ty, member))?;
+                widened = Some(member.clone());
+                splits += 1;
+                KeyedMapInput::Split(source)
             }
         };
+        if let KeyedMapInput::Whole(source) = input
+            && item.declared().is_some_and(|parameter| parameter.reference)
+        {
+            whole_refs.push(source);
+        }
         let local = inputs.len();
         inputs.push(input);
         bound.push(Argument {
-            parameter: Some(parameter),
+            parameter: Some(binding.parameter),
             pack: None,
-            value: expr.unwrap_or_else(|| Expr {
+            value: Expr {
                 kind: ExprKind::Local(local),
                 widened: widened.is_some(),
                 ty: widened.unwrap_or_else(|| ty.clone()),
                 at: callback.at,
                 category: ValueCategory::Connection,
-            }),
+            },
         });
+    }
+    // FN-14, FN-17: the map's call holds what a function carries right after
+    // it. Each child is given the same values, in the parameters that its
+    // instance adds after its own, in the order of the functions.
+    if !functions.is_empty() {
+        let (module, declaration) = target.declaration()?;
+        let Detail::Callable(own) = &program.modules[module].details[declaration] else {
+            return None;
+        };
+        let carried = functions.iter().flat_map(|(_, source)| {
+            let after = arguments.iter().enumerate().skip(source + 1);
+            after.take_while(|(_, arg)| {
+                (arg.parameter).is_some_and(|slot| slot >= signature.parameters.len())
+            })
+        });
+        for (hidden, (source, arg)) in carried.enumerate() {
+            let value = if arg.value.is_connection() {
+                let local = inputs.len();
+                inputs.push(KeyedMapInput::Whole(source));
+                Expr {
+                    kind: ExprKind::Local(local),
+                    at: callback.at,
+                    ..arg.value.clone()
+                }
+            } else {
+                inputs.push(KeyedMapInput::Configuration(source));
+                arg.value.clone()
+            };
+            bound.push(Argument {
+                parameter: Some(own.parameters.len() + hidden),
+                pack: None,
+                value,
+            });
+        }
     }
     // SVC-3a items 2 and 3: each child's call is a client, with the
     // options the service was given with. The `timeout` is evaluated where
@@ -639,8 +641,15 @@ pub fn keyed_map_call<'e>(
             bound.push(option);
         }
     }
-    // MAP-6: the join of several growing lists' lengths awaits #370.
-    if splits == 0 || (key.is_none() && splits > 1) || supplied.len() != matched {
+    // A function is no input of a child: it follows those that `inputs` has a
+    // source for, and the `path` and options of a service or a mesh.
+    bound.extend(functions.into_iter().map(|(parameter, source)| Argument {
+        parameter: Some(parameter),
+        pack: None,
+        value: arguments[source].value.clone(),
+    }));
+    // MAP-3, MAP-6: keep every split in parameter order for the length join.
+    if splits == 0 || supplied.len() != matched {
         return None;
     }
     let callback = Expr {
@@ -665,6 +674,7 @@ pub fn keyed_map_call<'e>(
         target,
         callback,
         inputs,
+        whole_refs,
     }))
 }
 
@@ -853,8 +863,11 @@ fn default_for_parameter<'p>(
         let default = program.specialize_operator_default(
             default,
             *operator,
-            operator_generics,
-            operator_type_packs,
+            DefaultInputs {
+                generics: operator_generics,
+                type_packs: operator_type_packs,
+                test_candidates: callee.test_candidates(),
+            },
             parameter,
             &mut diagnostics,
         );
@@ -886,16 +899,23 @@ fn default_for_parameter<'p>(
                 default.names_generic_parameter(&own)
             })
         };
-        if !callee.generics().is_empty()
-            && (default.needs_contextual_specialization(&parameter.ty) || names_generics())
+        let given = DefaultInputs {
+            generics: callee.generics(),
+            type_packs: callee.type_packs(),
+            test_candidates: callee.test_candidates(),
+        };
+        // TST-1: the default is part of the function a test calls, so its
+        // calls select among the candidates of the module's tests too.
+        if (given.tests_view(default).is_some()
+            || !callee.generics().is_empty()
+                && (default.needs_contextual_specialization(&parameter.ty) || names_generics()))
             && let Some(owner) = callee.declaration()
         {
             let mut diagnostics = hgl_diagnostics::Diagnostics::new();
             let default = program.specialize_parameter_default(
                 default,
                 owner,
-                callee.generics(),
-                callee.type_packs(),
+                given,
                 parameter,
                 &mut diagnostics,
             );

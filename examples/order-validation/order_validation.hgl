@@ -88,6 +88,20 @@ export fn tickets(order: atomic<Order>) -> str => ticket(order)
 # expect-error(constraint, "order.minimum")
 const fn trial_size() -> i64 => at_least(50, 100)
 
+const fn valid_sizes(book: dict<str, i64>) -> bool {
+    for instrument, size in book {
+        if size <= 0 { return false }
+    }
+    return true
+}
+
+const fn lot_for(book: dict<str, i64>, instrument: str) -> i64
+    expect valid_sizes(book) raises "order.lot"
+=> book[instrument]
+
+# expect-error(constraint, "order.lot")
+const fn trial_book() -> i64 => lot_for({"AAPL": 0}, "AAPL")
+
 /** Both checks must pass, or one is enough where `lenient` is set. */
 impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool =>
     if lenient { lhs || rhs } else { lhs && rhs }
@@ -95,6 +109,15 @@ impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool =>
 /** Whether an order is worth the desk's time: its size and its price, by the desk's policy. */
 export const fn worthwhile{lenient: bool = false}(order: Order) -> bool =>
     order.quantity >= 100 &&{lenient: lenient} order.limit >= 0.5
+
+# CTRL-6, UNIT-13: classify the result against the desk's one-check policy.
+const ONE_CHECK: bool = true &&{lenient: true} false
+const fn decision(passed: bool) -> str {
+    switch passed {
+        case ONE_CHECK: return "accept"
+        case false: return "review"
+    }
+}
 
 # EXPR-6, ERR-12: compare a lot count in the branch where it is present.
 export fn fills_batch(count: i64?) -> bool => count != null && ({
@@ -294,6 +317,28 @@ test an_unknown_instrument_fails_the_run {
     }
 }
 
+# FN-18, FN-20, UNIT-8. An optional desk limit can be absent. A desk that
+# supplies one must supply a number.
+fn capped{cap: i64?}(count: i64) -> i64
+    expect cap != null raises "order.limit"
+{
+    when modified(count) && valid(count) {
+        if valid(cap) {
+            if cap != null {
+                if count > cap { return cap }
+            }
+        }
+        return count
+    }
+}
+fn uncapped(count: i64) -> i64 => capped(count)
+fn capped_at_two(count: i64) -> i64 => capped{cap: 2}(count)
+
+test an_optional_desk_limit {
+    assert eval uncapped([3, 2]) == [3, 2]
+    assert eval capped_at_two([3, 2]) == [2, 2]
+}
+
 test an_expect_line_fails_the_call {
     assert eval sized(order: [
         Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
@@ -319,6 +364,8 @@ test each_instance_checks_its_line {
 test a_policy_combines_two_checks {
     let small = Order(id: "a6", instrument: "MSFT", quantity: 50, limit: 2.5)
     let small_and_cheap = Order(id: "a8", instrument: "MSFT", quantity: 50, limit: 0.25)
+    assert decision(worthwhile(small)) == "review"
+    assert decision(worthwhile{lenient: true}(small)) == "accept"
     assert !worthwhile(small)
     assert worthwhile{lenient: true}(small)
     assert !worthwhile{lenient: true}(small_and_cheap)

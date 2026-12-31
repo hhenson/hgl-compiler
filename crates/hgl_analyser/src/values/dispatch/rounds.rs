@@ -2,9 +2,9 @@
 //! Only a dispatch edge inside a strongly connected component needs a part.
 
 use super::{Call, Cover, name_at, selector, signature_of};
-use crate::call_inputs::{KeyedMapInput, fixed_map_splits, keyed_map_call};
+use crate::call_inputs::{KeyedMapInput, fixed_map_inputs, keyed_map_call};
 use crate::hir::{Body, Callee, Expr, ExprKind, Node, Stmt, walk_block_nodes_if};
-use crate::instance_set::{called_or_referenced, walk_nested_calls};
+use crate::instance_set::{InstanceInputs, called_or_referenced, walk_nested_calls};
 use crate::{DeclarationKind, InstanceKey, LocalKind, Program, Role};
 use hgl_diagnostics::Location;
 use petgraph::algo::kosaraju_scc;
@@ -158,6 +158,7 @@ fn origin(program: &Program, locals: &[Origin], expr: &Expr) -> Origin {
         }
         ExprKind::NullRead { value, .. }
         | ExprKind::NullableValue(value)
+        | ExprKind::StructCast { value, .. } // EXPR-34.9 preserves the selected object.
         | ExprKind::ProvedStruct(value)
         | ExprKind::PresentChild(value) => origin(program, locals, value),
         ExprKind::Call {
@@ -180,7 +181,7 @@ fn origin(program: &Program, locals: &[Origin], expr: &Expr) -> Origin {
 pub(super) fn calls(
     program: &Program,
     caller: &InstanceKey,
-    functions: &[(usize, Callee)],
+    inputs: &InstanceInputs<'_>,
     parameter_sites: &[Location],
     body: &Body,
     pending: &mut Vec<Call>,
@@ -205,7 +206,10 @@ pub(super) fn calls(
     let mut placed: HashSet<_> = parameter_sites.iter().copied().collect();
     // Pack expansion can introduce calls absent from the unplaced tree.
     // An anonymous argument retains its source site even after capture remapping.
-    for (_, target) in functions {
+    let entries = inputs.pack_inputs.into_iter().flatten();
+    let packed = entries.filter_map(|entry| entry.function.as_deref());
+    let fixed = inputs.functions.iter().map(|(_, target)| target);
+    for target in fixed.chain(packed) {
         if let Callee::Anonymous(function) = target {
             placed.insert(function.at);
         }
@@ -277,31 +281,39 @@ fn scan(
                     }
                     pending.push(next);
                 }
-                if let ExprKind::Call { arguments, .. } = &expr.kind
-                    && let Some(Ok(map)) = keyed_map_call(program, expr)
-                    && let Callee::Anonymous(function) = map.target
-                    && let ExprKind::Call {
-                        arguments: bound, ..
-                    } = &map.callback.kind
-                {
-                    let mut inner = vec![Origin::Other; function.body.locals.len()];
-                    for (arg, input) in bound.iter().zip(map.inputs) {
-                        if let Some(slot) = arg.parameter
-                            && let KeyedMapInput::Split(source) = input
-                        {
-                            let value = &arguments[source].value;
-                            inner[slot] = origin(program, &locals, value).child();
+                if let ExprKind::Call { arguments, .. } = &expr.kind {
+                    // MAP-2, GEN-39g.1: only a split takes a further part.
+                    let input_origin = |input| match input {
+                        KeyedMapInput::Split(source) => {
+                            origin(program, &locals, &arguments[source].value).child()
                         }
+                        KeyedMapInput::Whole(source) => {
+                            origin(program, &locals, &arguments[source].value)
+                        }
+                        KeyedMapInput::Configuration(_) | KeyedMapInput::Key => Origin::Other,
+                    };
+                    if let Some(Ok(map)) = keyed_map_call(program, expr)
+                        && let Callee::Anonymous(function) = map.target
+                        && let ExprKind::Call {
+                            arguments: bound, ..
+                        } = &map.callback.kind
+                    {
+                        let mut inner = vec![Origin::Other; function.body.locals.len()];
+                        for (arg, input) in bound.iter().zip(map.inputs) {
+                            if let Some(slot) = arg.parameter {
+                                inner[slot] = input_origin(input);
+                            }
+                        }
+                        children.insert(function.at, inner);
                     }
-                    children.insert(function.at, inner);
-                }
-                if let Some(splits) = fixed_map_splits(program, expr) {
-                    let function = splits.function;
-                    let mut inner = vec![Origin::Other; function.body.locals.len()];
-                    for (slot, value) in splits.inputs {
-                        inner[slot] = origin(program, &locals, value).child();
+                    if let Some(map) = fixed_map_inputs(program, expr) {
+                        let function = map.function;
+                        let mut inner = vec![Origin::Other; function.body.locals.len()];
+                        for (slot, input) in map.inputs {
+                            inner[slot] = input_origin(input);
+                        }
+                        children.insert(function.at, inner);
                     }
-                    children.insert(function.at, inner);
                 }
                 if let Some(Callee::Anonymous(function)) = called_or_referenced(expr) {
                     // GEN-39g.2–3: the invocation reaches the closure's calls.
@@ -314,9 +326,18 @@ fn scan(
                         });
                         return true;
                     }
-                    let mut inner = children
-                        .remove(&function.at)
-                        .unwrap_or_else(|| vec![Origin::Other; function.body.locals.len()]);
+                    let mut inner = children.remove(&function.at).unwrap_or_else(|| {
+                        // FN-7: a direct call binds its parameters in this scope.
+                        let mut inner = vec![Origin::Other; function.body.locals.len()];
+                        if let ExprKind::Call { arguments, .. } = &expr.kind {
+                            for arg in arguments {
+                                if let Some(slot) = arg.parameter {
+                                    inner[slot] = origin(program, &locals, &arg.value);
+                                }
+                            }
+                        }
+                        inner
+                    });
                     let start = function.template.parameters.len();
                     for (offset, outer) in function.captures.iter().enumerate() {
                         inner[start + offset] = locals[*outer];

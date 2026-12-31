@@ -161,8 +161,8 @@ fn an_operator_given_as_a_function_is_settled_by_the_requires() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:12:65 type/type.mismatch FN-17",
-            "m.hgl:13:38 type/type.mismatch FN-17",
+            "m.hgl:12:65 operator/operator.no_candidate FN-17",
+            "m.hgl:13:38 operator/operator.no_candidate FN-17",
         ],
         "{}",
         checked.report
@@ -434,12 +434,12 @@ fn a_forwarded_callback_is_specialized_in_each_trial() {
 #[test]
 fn a_listed_call_keeps_the_public_collection_context() {
     for (ty, literal) in [
-        ("set<i64>", "[1, 2]"),
-        ("set<i64>", "[]"),
+        ("set<i64>", "{1, 2}"),
+        ("set<i64>", "{,}"),
         ("list<f64>", "[1, 2]"),
         ("list<i64>", "[]"),
-        ("dict<str, i64>", "[]"),
-        ("set<i64>", "[true]"),
+        ("dict<str, i64>", "{:}"),
+        ("set<i64>", "{true,}"),
     ] {
         for form in ["const fn", "fn"] {
             let checked = module(&format!(
@@ -450,11 +450,11 @@ fn a_listed_call_keeps_the_public_collection_context() {
                  {form} first(t: i64) -> i64 => wrap(t)\n\
                  {form} second(t: str) -> i64 => wrap(t)\n"
             ));
-            if literal == "[true]" {
+            if literal == "{true,}" {
                 assert!(
                     checked
                         .judging()
-                        .any(|finding| finding.code == "operator/operator.no_candidate"),
+                        .any(|finding| finding.code == "type/type.mismatch"),
                     "{}",
                     checked.report
                 );

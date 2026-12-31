@@ -50,6 +50,14 @@ impl<K> Default for SetDelta<K> {
     }
 }
 
+/// OPS-2. Two changes are equal where the same members came and the same left. Neither
+/// has an order.
+impl<K: Eq + Hash> PartialEq for SetDelta<K> {
+    fn eq(&self, other: &Self) -> bool {
+        same_members(&self.added, &other.added) && same_members(&self.removed, &other.removed)
+    }
+}
+
 /// `delta<dict<K, V>>`, for a V that publishes whole (TYPE-16c). Of one whose entries
 /// have parts, V is the change of an entry.
 #[derive(Clone, Debug)]
@@ -63,6 +71,13 @@ pub struct DictDelta<K, V> {
 registered! {
     [K: 'static + Send + Sync, V: 'static + Send + Sync] DictDelta<K, V> {
         Self { updated, removed }
+    }
+}
+
+/// OPS-2. As two changes of a set are, with an equal value for each key.
+impl<K: Eq + Hash, V: PartialEq> PartialEq for DictDelta<K, V> {
+    fn eq(&self, other: &Self) -> bool {
+        same_entries(&self.updated, &other.updated) && same_members(&self.removed, &other.removed)
     }
 }
 
@@ -94,6 +109,21 @@ pub fn dict<K: Eq + Hash + Clone, V>(written: Vec<(K, V)>) -> Vec<(K, V)> {
         }
     }
     entries
+}
+
+/// Gives the entry of `key` in `entries` the value `value`, or adds one (EXPR-3).
+pub fn put<K: PartialEq, V>(entries: &mut Vec<(K, V)>, key: K, value: V) {
+    match entries.iter_mut().find(|(held, _)| *held == key) {
+        Some(entry) => entry.1 = value,
+        None => entries.push((key, value)),
+    }
+}
+
+/// The value of the entry of `key` in `entries`, or `fallback` where there is none
+/// (IDX-4).
+pub fn get<K: PartialEq, V>(entries: Vec<(K, V)>, key: K, fallback: V) -> V {
+    let found = entries.into_iter().find(|(held, _)| *held == key);
+    found.map_or(fallback, |(_, value)| value)
 }
 
 /// What one cell of the trace of a set publishes, or expects of a result (TST-5).
@@ -181,10 +211,7 @@ impl<K: Key> SetRecord<K> {
                 let held = self.held.as_ref();
                 held.is_some_and(|held| same_members(held, members))
             }
-            SetEdit::Delta(delta) => {
-                same_members(&self.change.added, &delta.added)
-                    && same_members(&self.change.removed, &delta.removed)
-            }
+            SetEdit::Delta(delta) => self.change == *delta,
         }
     }
 
@@ -300,19 +327,35 @@ impl Held {
     }
 }
 
-fn same_members<K: Eq + Hash>(one: &[K], other: &[K]) -> bool {
+/// Whether two sets have the same members (OPS-2).
+pub fn same_members<K: Eq + Hash>(one: &[K], other: &[K]) -> bool {
     one.iter().collect::<HashSet<_>>() == other.iter().collect::<HashSet<_>>()
 }
 
-fn same_entries<K: Eq + Hash, V: PartialEq>(one: &[(K, V)], other: &[(K, V)]) -> bool {
+/// Whether two dictionaries have the same keys, each with an equal value (OPS-2).
+pub fn same_entries<K: Eq + Hash, V: PartialEq>(one: &[(K, V)], other: &[(K, V)]) -> bool {
     fn by_key<K: Eq + Hash, V>(entries: &[(K, V)]) -> HashMap<&K, &V> {
         entries.iter().map(|(key, value)| (key, value)).collect()
     }
     by_key(one) == by_key(other)
 }
 
+/// The two values of each key, where two dictionaries have the same keys: for values that
+/// Rust's `==` does not compare as the language does (OPS-2). `None` for other keys.
+pub fn by_key<'a, K: Eq + Hash, V>(
+    one: &'a [(K, V)],
+    other: &'a [(K, V)],
+) -> Option<Vec<(&'a V, &'a V)>> {
+    if one.len() != other.len() {
+        return None;
+    }
+    let found: HashMap<&K, &V> = other.iter().map(|(key, value)| (key, value)).collect();
+    let pair = |(key, value): &'a (K, V)| Some((value, *found.get(key)?));
+    one.iter().map(pair).collect()
+}
+
 /// The text of a change, then `, holding ` and that of what is held, if it is there.
-fn holding(change: String, held: Option<String>) -> String {
+pub(crate) fn holding(change: String, held: Option<String>) -> String {
     match held {
         Some(held) => format!("{change}, holding {held}"),
         None => change,
@@ -626,6 +669,24 @@ mod tests {
             dict(vec![(1, 'a'), (2, 'b'), (1, 'c')]),
             [(1, 'c'), (2, 'b')]
         );
+    }
+
+    /// OPS-2. Neither a set nor a dictionary has an order.
+    #[test]
+    fn members_and_entries_are_compared_without_an_order() {
+        assert!(same_members(&[1, 2], &[2, 1]));
+        assert!(!same_members(&[1, 2], &[1, 3]));
+        assert!(same_entries(&[(1, 'a'), (2, 'b')], &[(2, 'b'), (1, 'a')]));
+        assert!(!same_entries(&[(1, 'a')], &[(1, 'b')]));
+        assert_eq!(
+            by_key(&[(1, 'a'), (2, 'b')], &[(2, 'c'), (1, 'd')]),
+            Some(vec![(&'a', &'d'), (&'b', &'c')])
+        );
+        let whole = change(&[(1, 10), (2, 20)], &[3, 4]);
+        assert_eq!(whole, change(&[(2, 20), (1, 10)], &[4, 3]));
+        assert_ne!(whole, change(&[(1, 10), (2, 20)], &[3]));
+        assert_eq!(by_key(&[(1, 'a')], &[(2, 'a')]), None);
+        assert_eq!(by_key(&[(1, 'a')], &[(1, 'a'), (2, 'b')]), None);
     }
 
     /// TST-5. A whole cell is held to what the result holds, and a delta to its change.

@@ -191,9 +191,13 @@ impl Flow<'_, '_> {
                     selector,
                     cases,
                     default,
+                    covered,
                     ..
                 } => {
-                    self.switch(selector, cases, default.as_deref(), controlled)?;
+                    // CTRL-6: only a selector value left out by the cases
+                    // can reach the default or fall through without one.
+                    let otherwise = (!*covered).then(|| default.as_deref().unwrap_or_default());
+                    self.switch(selector, cases, otherwise, controlled)?;
                 }
                 Stmt::While {
                     condition: Some(condition),
@@ -273,7 +277,9 @@ impl Flow<'_, '_> {
                         self.call_categories.insert(value.at, category);
                     }
                 }
-                ExprKind::Block { statements, value } => {
+                ExprKind::Block {
+                    statements, value, ..
+                } => {
                     self.statements(statements, controlled)?;
                     self.maybe_expression(value.as_deref(), controlled)?;
                 }
@@ -415,13 +421,6 @@ impl Flow<'_, '_> {
         }
         // CTRL-15: the live selector chooses a case's return or assignment.
         let controlled = controlled || self.reads_live(selector);
-        let exhaustive = self.typer.enum_members(&selector.ty) == Some(cases.len())
-            || (selector.ty == Type::Scalar(Scalar::Bool)
-                && [true, false].iter().all(|side| {
-                    cases
-                        .iter()
-                        .any(|case| case.value == Some(LabelValue::Bool(*side)))
-                }));
         let bounds = self.known().range_bounds(selector);
         let bodies = cases
             .iter()
@@ -430,8 +429,7 @@ impl Flow<'_, '_> {
                 _ => true,
             })
             .map(|case| case.body.as_slice());
-        let otherwise = default.or_else(|| (!exhaustive).then_some(&[][..]));
-        self.alternatives(bodies.chain(otherwise), |flow, body| {
+        self.alternatives(bodies.chain(default), |flow, body| {
             flow.statements(body, controlled)
         })
     }

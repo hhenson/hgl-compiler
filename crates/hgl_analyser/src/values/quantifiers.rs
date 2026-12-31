@@ -609,7 +609,7 @@ impl Witnesses<'_, '_> {
         for (element, argument) in elements.iter().enumerate() {
             let keys = [(at, argument)];
             let (matches, checked) = if let Some(typer) = self.typer
-                && let Some((index, value)) =
+                && let Some((index, value, _)) =
                     typer.value_equality(self.declaration, self.generics, &body, state, &keys)
             {
                 let Some(value) = value else {
@@ -744,7 +744,7 @@ impl Witnesses<'_, '_> {
     ) {
         let Some(typer) = self.typer else { return };
         for term in terms.iter().filter(|term| term.relation()) {
-            if let Some((slot, Some(value))) =
+            if let Some((slot, Some(value), _)) =
                 typer.value_equality(self.declaration, self.generics, term, state, &[])
                 && state[slot].is_none()
                 && !self.held.contains(&self.generics[slot].at)
@@ -1090,7 +1090,7 @@ pub(super) fn view_elements_with_completeness(
         ));
     }
     let keys: Vec<_> = pack
-        .keys
+        .known_keys()
         .iter()
         .filter_map(|key| {
             let value = match key {
@@ -1103,8 +1103,10 @@ pub(super) fn view_elements_with_completeness(
             }))
         })
         .collect();
-    let complete =
-        keys.len() == pack.keys.len() && !pack.infer_from_arguments && pack.types.iter().all(whole);
+    let complete = !pack.keys_pending()
+        && keys.len() == pack.keys.len()
+        && !pack.infer_from_arguments
+        && pack.types.iter().all(whole);
     Some((keys, complete))
 }
 
@@ -1281,7 +1283,7 @@ fn first_possible_alternative(
         .zip(found)
         .filter_map(|(generic, value)| value.is_none().then_some(generic.at))
         .collect();
-    let written = |node: &SourceUse| -> Option<Type> {
+    let projected = |node: &SourceUse| -> Option<Type> {
         let ty = &program.written_of(node.owner, node.used)?.ty;
         let mut map: Vec<_> = generics
             .iter()
@@ -1289,7 +1291,10 @@ fn first_possible_alternative(
             .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
             .collect();
         map.extend_from_slice(keys);
-        let projected = super::requirements::strip_null(packs.project(ty, &map).ok()?)?;
+        super::requirements::strip_null(packs.project(ty, &map).ok()?)
+    };
+    let written = |node: &SourceUse| {
+        let projected = projected(node)?;
         (!names_parameter(&projected)
             && !super::inference::mentions(&projected, &own)
             && whole(&projected))
@@ -1310,7 +1315,9 @@ fn first_possible_alternative(
                 return Some(0);
             };
             right.parts().position(|part| {
-                written(&part).is_none_or(|alt| same_type(&l, &alt) != Some(false))
+                // GEN-10b.5: same_type opens type parameters, so a
+                // list<K> can still be ruled out for an integer.
+                projected(&part).is_none_or(|alt| same_type(&l, &alt) != Some(false))
             })
         }
         _ => Some(0),
@@ -1900,6 +1907,39 @@ fn eval_exhaustion_cannot_select_defaults() {
     assert_eq!(seen.ty, Type::Unknown);
     assert!(matches!(seen.kind, crate::hir::ExprKind::Unread));
     assert!(matches!(later.kind, crate::hir::ExprKind::Eval { .. }));
+}
+
+/// GEN-5, GEN-10b (#2902): the note on a missing setting judges each candidate
+/// with an allowance of its own, so the order they are declared in, and what
+/// an earlier one costs, do not decide which are named.
+#[test]
+fn a_costly_candidate_hides_no_missing_setting() {
+    let costly = "impl const fn op<T>{costly: i64}(x: T) -> i64 requires helper(T) -> i64 => 1";
+    let cheap = "impl const fn op<A, ...Ts>{size: i64}(x: tuple<...Ts>) -> i64
+            requires any X in types(Ts) { X == A } => 1";
+    for (first, second) in [(costly, cheap), (cheap, costly)] {
+        let source = format!(
+            "module m
+        operator helper<T>(x: T) -> i64
+        impl const fn helper<A, B, ...Ts>(x: tuple<...Ts>) -> i64
+            requires any X in types(Ts) {{ X == A }} && any Y in types(Ts) {{ Y == B }} => 1
+        operator op<T>(x: T) -> i64
+        {first}
+        {second}
+        const fn lacks(x: tuple<i64, bool>) -> i64 => op(x)"
+        );
+        let (_, diagnostics, _) = read_at_two_paths(&source, None, false);
+        let missing: Vec<_> = (diagnostics.as_slice().iter())
+            .filter(|report| report.code.as_str() == crate::codes::OPERATOR_NO_CANDIDATE)
+            .collect();
+        let [report] = missing.as_slice() else {
+            panic!("{diagnostics:?}")
+        };
+        assert!(
+            (report.related.iter()).any(|place| place.message.contains("`size`")),
+            "{first}: {diagnostics:?}"
+        );
+    }
 }
 
 /// GEN-10b: charge before a complete trial can reach a sibling filter.

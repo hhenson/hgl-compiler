@@ -77,8 +77,11 @@ const fn prefix() -> Type => suffix(cb)"#,
         let placed = checked.program.specialize_operator_default(
             default,
             *operator,
-            operator_generics,
-            operator_type_packs,
+            hgl_analyser::DefaultInputs {
+                generics: operator_generics,
+                type_packs: operator_type_packs,
+                ..Default::default()
+            },
             &candidate.parameters[0],
             &mut diagnostics,
         );
@@ -416,8 +419,11 @@ const fn use_default() -> bool => pick(false)",
     let specialized = checked.program.specialize_operator_default(
         default,
         *operator,
-        operator_generics,
-        operator_type_packs,
+        hgl_analyser::DefaultInputs {
+            generics: operator_generics,
+            type_packs: operator_type_packs,
+            ..Default::default()
+        },
         &signature.parameters[0],
         &mut diagnostics,
     );

@@ -320,10 +320,28 @@ enum Provider {
     Unknown,
 }
 
-/// What the program says of the calls a condition makes.
+/// UNIT-13: evaluate a constant argument with the selected value functions
+/// and their defaults for FN-20 conditions, CAP-9 pool settings and TST-7 keys.
+pub(crate) fn evaluated_argument(program: &Program, value: &Expr) -> Evaluated<Expr> {
+    constant_argument(program, &Calls(program), value)
+}
+
+/// What the program says of the calls a constant makes.
 struct Calls<'a>(&'a Program);
 
 impl ValueCalls for Calls<'_> {
+    fn stable_key(&self, ty: &Type) -> Option<bool> {
+        use crate::key_types::UnstableFloats;
+
+        self.0.holds_unstable_float(ty).ok().map(|holds| !holds)
+    }
+
+    fn key_fields(&self, ty: &Type) -> Option<Vec<Type>> {
+        use crate::layout_queries::LayoutChecks;
+
+        self.0.field_types(ty)
+    }
+
     fn instance(&self, call: &Expr) -> Option<Arc<Instance>> {
         let callee = called_or_referenced(call)?;
         let varies = !callee.generics().is_empty() || callee.test_candidates().is_some();
@@ -468,8 +486,8 @@ impl Check<'_> {
             .enumerate()
             .take(own)
             .map(|(slot, parameter)| {
-                let input =
-                    role == Some(Role::Temporal) && !parameter.constant && !parameter.configuration;
+                // FN-18, FN-20. Braces name inputs too, unless marked const.
+                let input = role == Some(Role::Temporal) && !parameter.constant;
                 self.given((callee, arguments), slot, parameter, input)
             })
             .collect();
@@ -685,7 +703,7 @@ impl Check<'_> {
     /// `value`, what a call gives or leaves a parameter to, as a compile-time
     /// constant whose value needs no provider (NATIVE-7).
     fn constant(&self, value: &Expr) -> Given {
-        match constant_argument(self.program, &Calls(self.program), value) {
+        match evaluated_argument(self.program, value) {
             Evaluated::None => Given::Open,
             // Asked of what is written: a call that the evaluation skips
             // needs one all the same.
@@ -877,7 +895,7 @@ impl Check<'_> {
 
 /// The instance that `call`, a call or a function given, makes where it
 /// gives every generic argument.
-fn instance_of(program: &Program, call: &Expr) -> Option<(InstanceKey, Arc<Instance>)> {
+pub(crate) fn instance_of(program: &Program, call: &Expr) -> Option<(InstanceKey, Arc<Instance>)> {
     let (callee, constants) = program.made_const_inputs(call)?;
     let called = callee.declaration()?;
     let (generics, answers) = (callee.generics(), callee.requirements());

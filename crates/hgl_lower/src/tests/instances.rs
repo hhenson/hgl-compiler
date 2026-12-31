@@ -757,6 +757,64 @@ const fn first() -> i64 => outer(identity, 1)
     ));
 }
 
+/// FN-8, FN-17: which function a pack's entry is tells two instances apart,
+/// and a call with the same one shares its instance. The function takes no
+/// slot, and what it captures follows the declaration's parameters (FN-14).
+#[test]
+fn a_packs_function_identifies_the_instance_and_takes_no_slot() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+const fn both(f: const fn(i64) -> i64, g: const fn(i64) -> i64, x: i64) -> i64 => f(x) + g(x)
+const fn picked<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => g(...args)
+const fn add_one(x: i64) -> i64 => x + 1
+const fn add_two(x: i64) -> i64 => x + 2
+const fn one() -> i64 => picked(apply, add_one, 1)
+const fn again() -> i64 => picked(apply, add_one, 2)
+const fn other() -> i64 => picked(apply, add_two, 1)
+const fn carried(j: i64, k: i64) -> i64 => picked(both, fn(x) => x + j, fn(x) => x * j + k, 1)
+"#,
+    )]);
+    let limits = CallableLimits {
+        size: 1000,
+        total: usize::MAX,
+        depth: 64,
+        growth: 4,
+    };
+    let instances = crate::tests::typed(&program, limits);
+    let instance = |name: &str| {
+        let (callee, arguments) = call(body(&program, "m", name));
+        instances
+            .find_call(&program, callee, arguments)
+            .expect(name)
+    };
+    let names = |name: &str| -> Vec<String> {
+        let parameters = &instance(name).signature.parameters;
+        parameters.iter().map(|given| given.name.clone()).collect()
+    };
+    assert!(ptr::eq(instance("one"), instance("again")));
+    assert!(!ptr::eq(instance("one"), instance("other")));
+    assert_eq!(names("one"), ["pack_1_0_x"]);
+    // The first function carries `j`, the second `j` and `k`.
+    assert_eq!(
+        names("carried"),
+        [
+            "pack_1_0_x",
+            "fn_capture_1_0",
+            "fn_capture_1_1",
+            "fn_capture_1_2"
+        ]
+    );
+    // Each argument of the call reaches a parameter of its own.
+    let (_, arguments) = call(body(&program, "m", "carried"));
+    let slots: Vec<_> = arguments
+        .iter()
+        .filter_map(|argument| instance("carried").parameter(argument))
+        .collect();
+    assert_eq!(slots, [1, 2, 3, 0]);
+}
+
 /// FN-8: the slot, key and type of each entry the instance's packs hold,
 /// as its key has them.
 fn pack_entries(instance: &crate::instances::Instance) -> Vec<String> {

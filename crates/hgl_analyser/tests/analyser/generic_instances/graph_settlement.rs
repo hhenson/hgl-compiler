@@ -557,6 +557,58 @@ fn graph_instances_fit_aggregate_members() {
     );
 }
 
+/// GEN-7, CTRL-13, CTRL-15, CTRL-16: only the selected temporal predicate
+/// gives the expression a struct layout. Neither pass selects the bad arm.
+#[test]
+fn graph_instance_expands_a_late_struct_loop() {
+    let checked = late(
+        "struct Quote { bid: i64\n    ask: i64 }
+fn inspect<T>(const input: T) -> i64 {
+    for name in (if predicate(input) { Quote(bid: 1, ask: 2) }) {
+        if name == \"missing\" { let bad: i64 = \"text\" }
+    }
+    return 0
+}
+fn run_it() -> i64 => inspect(1)
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let mut names = Vec::new();
+    walk_statements(&instance.statements, &mut |expr| {
+        if let ExprKind::Literal(hgl_analyser::hir::Value::Str(name)) = &expr.kind {
+            names.push(name.clone());
+        }
+    });
+    assert_eq!(names, ["bid", "ask"]);
+}
+
+/// CTRL-15, CTRL-16, GEN-7: the instance checks a selected field arm
+/// and both arms of a runtime guard on a fixed list element.
+#[test]
+fn late_loop_guards_still_check_reachable_arms() {
+    for sequence in ["Quote(bid: 1)", "labels()"] {
+        let checked = late(&format!(
+            r#"struct Quote {{ bid: i64 }}
+const fn labels() -> list<str, 2> => ["ask", "last"]
+fn inspect<T>(const input: T) -> i64 {{
+    for name in (if predicate(input) {{ {sequence} }}) {{
+        if name == "bid" {{ let bad: i64 = "text" }}
+    }}
+    return 0
+}}
+fn run_it() -> i64 => inspect(1)
+"#
+        ));
+        let reports = checked.summary();
+        assert!(
+            matches!(reports.as_slice(), [error] if error.contains("type.mismatch EXPR-5")),
+            "{sequence}: {}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-7 and CTRL-15: a specialized sequence decides each loop binding's
 /// category before FN-3 consumers are checked. A sequence whose members
 /// change rejects, and its body adds no report.
@@ -983,6 +1035,7 @@ fn wrong_element() -> f64 => nonliteral(1)"#,
                     ExprKind::Block {
                         statements,
                         value: Some(tail),
+                        ..
                     } => {
                         assert!(matches!(statements.as_slice(), [Stmt::Declare { .. }]));
                         let ExprKind::Block {
@@ -1058,6 +1111,7 @@ fn invalid() -> i64 => bad(3)"#,
                 if let ExprKind::Block {
                     statements,
                     value: Some(tail),
+                    ..
                 } = &entries[1].kind
                 {
                     assert!(matches!(statements.as_slice(), [Stmt::Declare { .. }]));
@@ -1321,6 +1375,56 @@ fn graph_instances_propagate_indexed_types_and_reads() {
         assert_eq!(projections, 1, "{name}");
         assert_eq!(null_reads, reads, "{name}");
     }
+}
+
+/// GEN-7, CTRL-13, ERR-12, TYPE-9: a connection may become known
+/// after its guard, or only its atomic payload may need completion.
+#[test]
+fn graph_instances_keep_proved_connection_reads() {
+    let checked = module(
+        r#"operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+const fn maybe() -> i64? => 1
+fn items<U>(value: U) -> atomic<list<U>?> { when { return [value] } }
+
+fn late<T>(const input: T) -> i64 {
+    let chosen = if predicate(input) { maybe() }
+    if chosen != null {
+        let copied = chosen
+        return copied
+    }
+    return 0
+}
+fn guarded<T>(const input: T) -> atomic<list<i64?>> {
+    let chosen = if predicate(input) { 1 }
+    let values = items(chosen)
+    if values != null {
+        let copied = values
+        return copied
+    }
+    return []
+}
+fn connection() -> i64 => late(1)
+fn composite() -> atomic<list<i64?>> => guarded("s")"#,
+    );
+    for (name, expected) in [("connection", "i64"), ("composite", "atomic<list<i64?>>")] {
+        let instance = instance_called_by(&checked, body(&checked, name));
+        let copied = instance
+            .locals
+            .iter()
+            .find(|local| local.name == "copied")
+            .unwrap();
+        assert_eq!(copied.ty.to_string(), expected, "{name}");
+        let mut proofs = Vec::new();
+        walk_statements(&instance.statements, &mut |expr| {
+            if expr.is_narrowed() {
+                proofs.push(expr.ty.to_string());
+            }
+        });
+        assert_eq!(proofs, [expected], "{name}");
+    }
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// GEN-7 and ERR-12: incomplete payloads settle through both a proved

@@ -25,7 +25,7 @@ fn directory_suffix(path: &Path) -> Option<&'static str> {
 /// Resolve each link before processing the next component. The caller
 /// decides which lookup errors can be ignored, including at `..` and
 /// where a link's target must be a directory.
-pub(crate) fn resolve_path(
+pub fn resolve_path(
     path: &Path,
     lookup: fn(&Path) -> io::Result<Option<PathBuf>>,
 ) -> io::Result<PathBuf> {
@@ -70,7 +70,13 @@ pub(crate) fn resolve_path(
         Ok(())
     }
 
+    let mut whole = std::path::absolute(path)?;
+    // `absolute` keeps a last slash and drops a last dot, which asks for
+    // more: search permission inside the directory.
+    if directory_suffix(path) == Some(".") {
+        whole.push(".");
+    }
     let mut resolved = PathBuf::new();
-    follow(&mut resolved, &std::path::absolute(path)?, lookup, &mut 0)?;
+    follow(&mut resolved, &whole, lookup, &mut 0)?;
     Ok(resolved)
 }

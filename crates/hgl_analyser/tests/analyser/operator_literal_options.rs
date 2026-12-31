@@ -465,6 +465,8 @@ fn a_viable_alternate_set_warns_at_the_selected_literal() {
         [
             "m.hgl:8:33 local:warning/operator.sequence_reading GEN-5",
             "m.hgl:8:50 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:9:47 local:warning/sequence.braces_expected EXPR-9",
+            "m.hgl:10:36 local:warning/sequence.braces_expected EXPR-9",
             "m.hgl:11:19 name/warning.unknown ERR-10",
             "m.hgl:12:38 local:warning/operator.sequence_reading GEN-5",
         ],
@@ -472,7 +474,7 @@ fn a_viable_alternate_set_warns_at_the_selected_literal() {
         checked.report
     );
     assert!(
-        checked.report.contains("let members: set<i64> = [3,4]"),
+        checked.report.contains("let members: set<i64> = {3,4}"),
         "{}",
         checked.report
     );
@@ -613,7 +615,12 @@ fn a_whole_result_precedes_a_competing_list_reading() {
         "impl const fn pick(xs:set<i64>,b:result<i64,error>)->i64 => 2\n",
         "const fn kept(input:result<i64,error>)->i64 => pick([5],input)\n",
     ));
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:53 local:warning/sequence.braces_expected EXPR-9"],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-5, EXPR-9: a dictionary's key and value each supply context to
@@ -634,8 +641,12 @@ fn dictionary_keys_and_values_warn_at_the_inner_literal() {
     assert_eq!(
         checked.summary(),
         [
+            "m.hgl:8:31 local:warning/sequence.braces_expected EXPR-9",
             "m.hgl:8:37 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:9:30 local:warning/sequence.braces_expected EXPR-9",
             "m.hgl:9:31 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:10:53 local:warning/sequence.braces_expected EXPR-9",
+            "m.hgl:10:59 local:warning/sequence.braces_expected EXPR-9",
         ],
         "{}",
         checked.report
@@ -669,7 +680,12 @@ fn a_written_tuple_member_leaves_its_any_sibling_open() {
         "impl const fn pick(xs:tuple<list<i64>,set<i64>>)->i64=>1\n",
         "const fn chosen()->i64 => pick<tuple<list<i64>,any>>(([1],[2]))\n",
     ));
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:59 local:warning/sequence.braces_expected EXPR-9"],
+        "{}",
+        checked.report
+    );
 }
 
 /// EXPR-9, GEN-5g: an `any` expects no collection, so brackets given to it
@@ -772,11 +788,20 @@ fn an_any_reads_no_list_where_the_entries_make_none_or_the_set_is_given() {
         "const fn empty()->i64=>pick([])\n",
         "const fn public()->i64=>pick<set<i64>>([1,2])\n",
         "const fn bound()->i64 {\n",
-        "    let members: set<i64> = [1,2]\n",
+        "    let members: set<i64> = {1,2}\n",
         "    return pick(members)\n",
         "}\n",
     ));
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:29 local:warning/sequence.braces_expected EXPR-9",
+            "m.hgl:6:29 local:warning/sequence.braces_expected EXPR-9",
+            "m.hgl:7:40 local:warning/sequence.braces_expected EXPR-9"
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-5g, condition 3: an `any` beside a set at each of two arguments
@@ -816,6 +841,7 @@ fn tagged_payload_choices_follow_the_candidate_result_type() {
             "m.hgl:5:26 operator/operator.ambiguous GEN-5",
             "m.hgl:6:26 operator/operator.ambiguous GEN-5",
             "m.hgl:7:26 operator/operator.ambiguous GEN-5",
+            "m.hgl:8:59 local:warning/sequence.braces_expected EXPR-9",
         ],
         "{}",
         checked.report

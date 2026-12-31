@@ -7,7 +7,7 @@
 # root with its private children.
 
 # Files that hold their private children: one unit each.
-families = ["hgl_program", "values/candidates", "values/forwarded_packs", "values/inference", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "written", "ordinary"]
+families = ["hgl_program", "values/calls", "values/candidates", "values/forwarded_packs", "values/inference", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "written", "ordinary"]
 
 # Doors: the calls to a higher layer that the language's three recursions need (R1, R2,
 # R3 of #1951), one by one: the function that calls, what it calls, how often, and why.
@@ -105,9 +105,9 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 # units as the change adds.
 [counts]
 flow_writers = 1
-functions_over_150 = 80
+functions_over_150 = 84
 functions_over_400 = 0
-largest_cycle = 106
+largest_cycle = 108
 largest_cycle_without_doors = 57
 modes_writers = 1
 program_writers = 21
@@ -119,14 +119,17 @@ results_writers = 1
 "hgl_program" = 4
 "lib" = 1
 # 5 Constants
+"brackets" = 5
 "constant" = 5
 "constant/computed" = 5
+"constant/configuration" = 5
 "constant/left_out" = 5
 "constant/operator_calls" = 5
 "constant/parts" = 5
 "constant_terms" = 5
 "known_constants" = 5
 "substitution" = 5
+"written_use" = 5
 # 6 Declarations
 "forms" = 6
 "phases" = 6
@@ -146,6 +149,7 @@ results_writers = 1
 "channels" = 6
 # 7 Typing: state
 "values/env" = 7
+"values/equal_types" = 7
 "values/modes" = 7
 "values/read_flow" = 7
 "values/read_results" = 7
@@ -268,6 +272,7 @@ results_writers = 1
 "channel_sites" = 15
 "pools" = 15
 "service_instances" = 15
+"trace_order" = 15
 # 16 Output
 "open_calls" = 16
 "monomorphise" = 16

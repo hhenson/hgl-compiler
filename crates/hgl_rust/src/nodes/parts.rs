@@ -17,7 +17,7 @@ use hgl_lower::code::{Constant, Make, Part, Step, Value, ValueKind};
 use hgl_lower::nodes::{Input, Role};
 
 use super::Writer;
-use super::values::Repr;
+use super::repr::Repr;
 use crate::collections::Keyed;
 use crate::composites::{PATH, Shape, member, together};
 use crate::graphs;
@@ -148,7 +148,7 @@ impl Writer<'_> {
                     _ => return self.missing(at, "a read of a part that has parts itself"),
                 };
                 return match shape {
-                    _ if composite => read,
+                    _ if composite || self.one_form(&value.ty) => read,
                     Shape::List(element, _) if matches!(*element, Shape::Leaf(_)) => {
                         format!("({read}).0.to_vec()")
                     }
@@ -179,7 +179,7 @@ impl Writer<'_> {
         let (held, mut place, mut shape, path) =
             if let ([Step::Key(key), path @ ..], Some(entries)) = (of.path.as_slice(), entries) {
                 // END-8. The parts of a key that is not there have no value.
-                let key = self.fitted(key, Some(Repr::Scalar(entries.key)), depth);
+                let key = self.fitted(key, Some(&Repr::Scalar(entries.key)), depth);
                 let place = if binding.role == Role::Out {
                     format!("{view}.parts(&({key}))")
                 } else {
@@ -195,7 +195,7 @@ impl Writer<'_> {
                 };
                 let shape = self.shape(whole);
                 // A list of scalars in a local is an ordinary one.
-                let shape = shape.filter(|_| held != Held::Plain || Repr::of(ty).is_none());
+                let shape = shape.filter(|_| held != Held::Plain || self.through_engine(of));
                 let Some(shape) = shape else {
                     let role = if held == Held::Plain {
                         "local"
@@ -270,6 +270,9 @@ impl Writer<'_> {
         let output = self.node.and_then(|node| node.output.as_ref());
         output.is_some_and(|output| match &output.ty {
             Type::Atomic(whole) => self.shape(whole).is_some(),
+            Type::RollingWindow { value, .. } => {
+                matches!(self.shape(value), Some(Shape::Members(_)))
+            }
             ty => self.shape(ty).is_some(),
         })
     }
@@ -280,27 +283,49 @@ impl Writer<'_> {
         match &value.kind {
             ValueKind::If(arms, _) => arms.otherwise.is_some(),
             ValueKind::Do(..) | ValueKind::Read(_) => true,
-            ValueKind::Typed(_) => value.make.is_some() || value.part.is_some(),
+            // EXPR-7, FN-1. A part of a local and what a function gives.
+            ValueKind::Call(_) => self.one_form(&value.ty),
+            ValueKind::Typed(_) if value.make.is_some() || value.part.is_some() => true,
+            ValueKind::Typed(_) => value.member.is_some() && self.one_form(&value.ty),
             _ => false,
         }
     }
 
-    /// TYPE-9. The whole of `local` in the engine's form, for a result. Only an
-    /// `atomic` holds that, and a local.
+    /// Whether an ordinary value of `ty` has the engine's form of the composite. One
+    /// that holds a fixed list has not: that is a `Vec` in value code.
+    pub(super) fn one_form(&self, ty: &Type) -> bool {
+        let engines = self.shape(ty).map(|shape| shape.value());
+        engines.is_some() && engines == self.repr(ty).map(|repr| repr.text())
+    }
+
+    /// Whether the part `of` is read through the engine's form of what it is a part of:
+    /// of an endpoint, and of a local that a node holds so.
+    pub(super) fn through_engine(&self, of: &Part) -> bool {
+        let root = &self.bindings[of.root];
+        root.role != Role::Plain || self.repr(&root.ty).is_none() || self.one_form(&root.ty)
+    }
+
+    /// TYPE-9. The whole of `local` in the engine's form, for a result. An `atomic`
+    /// holds that, and so does a local.
     pub(super) fn whole(&mut self, local: LocalId, at: Location) -> String {
         let binding = &self.bindings[local];
         if binding.role == Role::Plain {
             let name = &self.locals[local];
-            match (Repr::of(&binding.ty), self.shape(&binding.ty)) {
+            match (self.repr(&binding.ty), self.shape(&binding.ty)) {
                 (None, _) => return format!("{name}.clone()"),
                 // TYPE-10. A list of a fixed length is an ordinary one in a local.
-                (Some(Repr::Elements(ty)), Some(Shape::List(_, length))) => {
-                    return format!("{PATH}::row::<{ty}, {length}>(&{name})");
+                (Some(Repr::Elements(ty)), Some(Shape::List(element, length)))
+                    if matches!(*element, Shape::Leaf(_)) =>
+                {
+                    return format!("{PATH}::row::<{}, {length}>(&{name})", ty.text());
                 }
                 _ => {}
             }
         }
         if !matches!(binding.role, Role::Input | Role::Out) {
+            if matches!(binding.role, Role::Plain | Role::Setting) && self.one_form(&binding.ty) {
+                return self.read(local, at);
+            }
             let what = format!("the local `{}` as a result with parts", binding.name);
             return self.missing(at, what);
         }
@@ -312,8 +337,9 @@ impl Writer<'_> {
     }
 
     /// TIME-1, TYPE-9. A read of the whole of `local`, an input or the result, as an
-    /// ordinary value. An `atomic` list of scalars gives a list, as a window does. No
-    /// other composite has a form in a local. `None` where it has no parts.
+    /// ordinary value. An `atomic` list of scalars gives a list, as a window does, and an
+    /// `atomic` struct or tuple the value it holds. A whole that is read from its parts
+    /// is not written yet. `None` where it has no parts.
     pub(super) fn read_composite(&mut self, local: LocalId, at: Location) -> Option<String> {
         let binding = &self.bindings[local];
         let shape = match &binding.ty {
@@ -326,34 +352,17 @@ impl Writer<'_> {
             let read = format!("{}.value().map(|temp3| temp3.0.to_vec())", self.view(local));
             return Some(self.take(read, "value.unset_read", at));
         }
+        if let Type::Atomic(whole) = &binding.ty
+            && self.one_form(whole)
+        {
+            let read = format!("{}.value().cloned()", self.view(local));
+            return Some(self.take(read, "value.unset_read", at));
+        }
         let what = match binding.role {
             Role::Out => "a read of the whole of the result".to_owned(),
             _ => format!("a read of the whole of the input `{}`", binding.name),
         };
         Some(self.missing(at, what))
-    }
-
-    /// EXPR-9. A list of scalars put together as an ordinary value. No other
-    /// composite has a form outside a result.
-    pub(super) fn make_list(&mut self, make: &Make, value: &Value, depth: usize) -> String {
-        let element = match self.shape(&value.ty) {
-            Some(Shape::List(element, _)) => match *element {
-                Shape::Leaf(ty) => Some(ty),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some(ty) = element else {
-            let what = format!("a value of the type `{}` outside a result", value.ty);
-            return self.missing(value.at, what);
-        };
-        // EXPR-2. The entries of a list are written in the order of its positions.
-        let entries: Vec<_> = make
-            .parts
-            .iter()
-            .map(|(_, part)| self.fitted(part, Some(Repr::Scalar(ty)), depth))
-            .collect();
-        format!("::std::vec::Vec::<{ty}>::from([{}])", entries.join(", "))
     }
 
     /// TYPE-5, EXPR-2. A composite put together for a result, its parts evaluated
@@ -367,26 +376,44 @@ impl Writer<'_> {
                 return self.missing(value.at, what);
             }
         };
+        let forms: Vec<_> = parts
+            .iter()
+            .map(|shape| match shape {
+                Shape::Leaf(ty) => (Repr::Scalar(ty), shape.value()),
+                _ => (Repr::Composite, shape.value()),
+            })
+            .collect();
+        let row = matches!(value.ty, Type::List { .. });
+        let assemble = |parts: Vec<String>| {
+            if row {
+                format!("{PATH}::Row([{}])", parts.join(", "))
+            } else {
+                together(parts.into_iter())
+            }
+        };
+        self.assembled(make, &forms, assemble, depth)
+    }
+
+    /// EXPR-2. The parts of `make`, each evaluated once in the order written and bound by
+    /// its place, and then put together by `assemble` in the order of the type. `forms` has
+    /// what is expected of each place and its Rust type.
+    pub(super) fn assembled(
+        &mut self,
+        make: &Make,
+        forms: &[(Repr, String)],
+        assemble: impl FnOnce(Vec<String>) -> String,
+        depth: usize,
+    ) -> String {
         let mut text = String::from("{ ");
         for (place, part) in &make.parts {
-            let Some(shape) = parts.get(*place) else {
+            let Some((repr, ty)) = forms.get(*place) else {
                 return self.missing(part.at, "this part of a value");
             };
-            let repr = match shape {
-                Shape::Leaf(ty) => Repr::Scalar(ty),
-                _ => Repr::Composite,
-            };
             let from = self.fitted(part, Some(repr), depth);
-            let _ = write!(text, "let temp{}: {} = {from}; ", place + 3, shape.value());
+            let _ = write!(text, "let temp{}: {ty} = {from}; ", place + 3);
         }
-        let parts = (0..parts.len()).map(|place| format!("temp{}", place + 3));
-        let made = match value.ty {
-            Type::List { .. } => {
-                format!("{PATH}::Row([{}])", parts.collect::<Vec<_>>().join(", "))
-            }
-            _ => together(parts),
-        };
-        text + &made + " }"
+        let parts = (0..forms.len()).map(|place| format!("temp{}", place + 3));
+        text + &assemble(parts.collect()) + " }"
     }
 
     /// TIME-7. What the output is written with, for the value `written` that is

@@ -35,7 +35,7 @@ use super::graphs::WIRING;
 use super::names;
 use super::nodes::{Kind, Role};
 use super::statements::Scope;
-use super::structs::{abstract_atomic, bundled, carried};
+use super::structs::{abstract_atomic, bundled, carried, recursive_whole};
 use crate::runtime;
 
 /// The family of whole collections and distinct delta values.
@@ -63,7 +63,9 @@ fn held(emitter: &mut Emitter, ty: &Type) -> Option<String> {
                 kind: NamedKind::Struct,
                 ..
             } => {
-                if bundled(emitter.program, inner).is_none()
+                // TYPE-6: that of a struct that holds itself is one opaque value.
+                if !recursive_whole(emitter.program, inner)
+                    && bundled(emitter.program, inner).is_none()
                     && !abstract_atomic(emitter.program, inner)
                     && !carried(emitter.program, inner)
                 {

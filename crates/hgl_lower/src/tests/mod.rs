@@ -17,6 +17,7 @@ mod check;
 mod conditions;
 mod copies;
 mod dispatch;
+mod equality;
 mod flow;
 mod golden;
 mod graph_bodies;
@@ -24,6 +25,7 @@ mod growth;
 mod instances;
 mod meshes;
 mod nodes;
+mod reasons;
 mod runs;
 mod selection;
 mod service_bodies;
@@ -51,6 +53,15 @@ pub(super) fn program(files: &[(&str, &str)]) -> Program {
 
 /// [`program`], with its sources.
 fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
+    analysed_with(files, true)
+}
+
+/// [`program`], given without core.
+fn program_without_core(files: &[(&str, &str)]) -> Program {
+    analysed_with(files, false).1
+}
+
+fn analysed_with(files: &[(&str, &str)], core: bool) -> (SourceMap, Program) {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -69,14 +80,16 @@ fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
         );
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
     }
-    let core = if CORE_FILES.iter().any(|(_, text)| text.contains("\r\n")) {
+    let supplied = if !core {
+        Ok(Vec::new())
+    } else if CORE_FILES.iter().any(|(_, text)| text.contains("\r\n")) {
         let core = CORE_FILES.map(|(name, text)| (name, text.replace("\r\n", "\n")));
         let core = core.each_ref().map(|(name, text)| (*name, text.as_str()));
         read_core(&core, &mut sources, &mut diagnostics)
     } else {
         supply_core(&mut sources, &mut diagnostics)
     };
-    parsed.extend(core.expect("core fits in the map"));
+    parsed.extend(supplied.expect("core fits in the map"));
     let program = analyse(&parsed, &mut diagnostics);
     assert!(
         !diagnostics.has_errors(),

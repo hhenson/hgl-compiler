@@ -26,7 +26,7 @@
 # macOS, as the SDK's is (scripts/provision-hgraph-sdk.sh).
 #
 # What it gives: the shared library `libhglrt.so` (`libhglrt.dylib` on
-# macOS; target `hglrt`), whose one header for generated code is
+# macOS; target `hglrt`), whose common header for generated code is
 # <hglrt/hglrt.h>, in the build tree and where it is installed. It exports
 # no CMake package: `hgl` links the installed files.
 cmake_minimum_required(VERSION 3.25)
@@ -310,6 +310,10 @@ install(DIRECTORY include/ TYPE INCLUDE)
 
 include(CTest)
 if(BUILD_TESTING)
+    # Count positions examined by the runtime for the sparse map copy test.
+    target_compile_definitions(hglrt PUBLIC HGLRT_COUNT_COPY_VISITS)
+    set_source_files_properties(src/services.cpp tests/services_tests.cpp
+        PROPERTIES COMPILE_DEFINITIONS HGLRT_COUNT_WITHDRAWALS)
     # The macOS runtime CTest jobs run this case with CMake 3.27 or newer,
     # which added support for linking shared libraries through text stubs.
     if(APPLE AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)
@@ -361,6 +365,7 @@ if(BUILD_TESTING)
         tests/failure_tests.cpp
         tests/formatting_tests.cpp
         tests/generator_tests.cpp
+        tests/host_entry.cpp
         tests/host_tests.cpp
         tests/keyed_dictionary_replay_tests.cpp
         tests/keyed_entries_tests.cpp
@@ -420,6 +425,8 @@ if(BUILD_TESTING)
     endif()
     # What Abseil's headers define inline is hidden as its files are.
     set_source_files_properties(tests/abseil_tests.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
+    # A generated test entry needs no C++ standard library headers (#4745).
+    set_source_files_properties(tests/host_entry.cpp PROPERTIES COMPILE_OPTIONS -nostdinc++)
     target_compile_options(hglrt_tests PRIVATE ${HGLRT_WARNINGS})
     add_test(NAME hglrt_tests COMMAND hglrt_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 

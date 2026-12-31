@@ -687,6 +687,18 @@ impl Type {
         self.any_part_within(test, constant, &|_| true)
     }
 
+    /// TYPE-8, TYPE-11, TYPE-16b: a delta keeps the window bounds in
+    /// its identity even when nested inside another value.
+    pub fn contains_window_delta(&self) -> bool {
+        let window = |ty: &Type| matches!(ty, Type::RollingWindow { .. });
+        // The inner search already visits every type inside a delta.
+        self.any_part_within(
+            &|ty| matches!(ty, Type::Delta(of) if of.any_part(&window, &|_| false)),
+            &|_| false,
+            &|ty| !matches!(ty, Type::Delta(_)),
+        )
+    }
+
     /// True when `test` holds of a declaration, by its module and position, that
     /// this type names at any depth: a struct's or an enum's, in a type argument
     /// or a constant that is a type too, and the enum of a constant member.
@@ -953,7 +965,9 @@ fn is_settled_own_delta(of: &Type) -> bool {
     match of {
         Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => false,
         Type::Atomic(inner) => matches!(**inner, Type::Nullable(_)),
-        Type::RollingWindow { .. } => false,
+        // GEN-3d, TYPE-16a: stripping can expose an atomic or a window
+        // whose delta is its payload. Keep outer delta and atomic until then.
+        Type::StripNull(_) | Type::RollingWindow { .. } => false,
         _ => true,
     }
 }

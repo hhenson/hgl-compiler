@@ -1225,6 +1225,7 @@ fn block(
                     exits |= block(code, arm, evaluating)?;
                 }
             }
+            StatementKind::SetPart { .. } => return Err("an assignment to a part has no plan"),
             StatementKind::Typed(stmt) => {
                 hgl_analyser::hir::walk_statement_nodes(
                     std::slice::from_ref(stmt.as_ref()),
@@ -1406,20 +1407,17 @@ fn expression(
             let Some(local) = code.locals.get(*id) else {
                 return Err("missing read local");
             };
+            let declared = code::declared_read(&local.ty);
             if matches!(value.kind, K::Proved(_)) {
                 // ERR-12. A proof reads the payload of the binding as declared.
-                if !open_type(&local.ty)
-                    && !matches!(&local.ty, Type::Nullable(payload) if agrees(&value.ty, payload))
+                if !open_type(declared)
+                    && !matches!(declared, Type::Nullable(payload) if agrees(&value.ty, payload))
                 {
                     return Err("invalid proved read");
                 }
             } else {
                 // ERR-5, ERR-12. Retargeting a read must not change the
                 // container under a take. Atomic inputs expose their payload.
-                let declared = match local.ty.omission_removed() {
-                    Type::Atomic(inner) => inner.as_ref(),
-                    ty => ty,
-                };
                 let wrong = match value.ty {
                     Type::Nullable(_) => !matches!(declared, Type::Nullable(_)),
                     Type::Result { .. } => !matches!(declared, Type::Result { .. }),
@@ -1579,6 +1577,36 @@ fn expression(
             // FN-17: a call that was not bound keeps only this of its arguments.
             exits |= call.exits;
             arguments(call)?;
+        }
+        K::Element(of) => {
+            // EXPR-7, TYPE-11. A window supplies its held list.
+            if !matches!(of.list.ty, Type::List { .. }) {
+                return Err("invalid element container");
+            }
+            exits |= child(&of.list)?;
+            exits |= child(&of.index)?;
+        }
+        K::Format(Err(failure)) => exits = failure.exits,
+        K::Format(Ok(plan)) => {
+            // FMT-2, FMT-9. Every reference is to a held argument. The
+            // pattern and omitted options take no positions in this list.
+            let missing = |index: usize| index >= plan.arguments.len();
+            if plan.clock.is_some_and(missing) {
+                return Err("missing format clock");
+            }
+            for option in [&plan.not_valid, &plan.ticked] {
+                if matches!(option, code::FormatOption::Given(index) if missing(*index)) {
+                    return Err("missing format option");
+                }
+            }
+            for part in &plan.parts {
+                if matches!(part, code::FormatPart::Field { argument, .. } if missing(*argument)) {
+                    return Err("missing format argument");
+                }
+            }
+            for argument in &plan.arguments {
+                exits |= child(&argument.value)?;
+            }
         }
         K::Typed(expr) => {
             exits = returning(Some(expr));

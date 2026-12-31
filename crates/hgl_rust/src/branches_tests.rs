@@ -70,7 +70,7 @@ fn by_number(n: i64, x: i64) -> i64 {
 }
 ",
     );
-    assert_eq!(said, ["4: the constant `next`"]);
+    assert_eq!(said, [""; 0]);
     let parts = [
         "    wiring.switch(const { &::hgl_engine::NodeDesc { name: \"switch\", at: crate::at(6) } }, side, |cases| {\n",
         "        cases.case(::hgl_engine::types::Str::from(\"buy\"), |wiring| {\n",
@@ -153,7 +153,13 @@ fn copied(n: i64, ended: bool, x: i64) -> i64 {
     assert!(!early.contains("continues("), "{early}");
     holds(early, &["let twice = crate::doubled(wiring, x);"]);
     assert_eq!(copied.matches("let twice = ").count(), 2, "{copied}");
-    holds(copied, &["wiring.continues(1);", "wiring.continues(2);"]);
+    holds(
+        copied,
+        &[
+            "if !wiring.continues(1) { return ",
+            "if !wiring.continues(2) { return ",
+        ],
+    );
 }
 
 /// Each form that is not written is named where it stands.
@@ -179,5 +185,27 @@ fn given(on: bool, book: dict<str, i64>) -> dict<str, i64> => if on { book }
             "11: an `if` with a branch that takes a connection of `dict<str, i64>`",
             "12: an `if` that gives a connection of `dict<str, i64>`",
         ]
+    );
+}
+
+/// CTRL-5, CTRL-6, FN-3: the default wires a return of its own, while
+/// the selection has no result and the graph continues outside it.
+#[test]
+fn a_covered_return_stays_inside_the_default() {
+    let (text, said) = written(
+        "fn pick(b: bool, x: i64) -> i64 {
+    switch b {
+        case true: {}
+        case false: {}
+        default: return x
+    }
+    return doubled(x)
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &["wiring.switch::<_, ()>(", "cases.default(", "let _ = (|| {"],
     );
 }

@@ -1090,3 +1090,76 @@ fn a_field_takes_the_struct_an_earlier_field_decided() {
         assert_eq!(codes, expected, "{held} {given}: {}", checked.report);
     }
 }
+
+/// GEN-2b.6–7, TYPE-3, TYPE-10: widening T still checks each whole list.
+#[test]
+fn a_nested_parent_can_widen_an_argument_binding() {
+    let declarations = "abstract struct Shape { id: i64 }
+struct Round : Shape { r: f64 }
+const fn pick<T>(one: T, many: list<T>) -> i64 => 1
+const fn pair<T>(a: list<T>, b: list<T>) -> i64 => 1
+const fn first<T>(one: T, many: list<T>) -> T => one
+";
+    for (call, result, fits) in [
+        ("pick(x, xs)", "i64", true),
+        ("pick<Round>(x, xs)", "i64", false),
+        ("first(x, xs)", "Round", false),
+        ("pair(rs, xs)", "i64", false),
+        ("pair(xs, rs)", "i64", false),
+    ] {
+        let checked = module(&format!(
+            "{declarations}const fn use_it(x: Round, xs: list<Shape>, rs: list<Round>) -> {result} => {call}\n"
+        ));
+        if fits {
+            assert_eq!(checked.summary(), NONE, "{call}: {}", checked.report);
+        } else {
+            assert!(
+                checked.report.contains("type.mismatch"),
+                "{call}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// CTRL-5, CTRL-10, GEN-2d, TYPE-10: only a branch giving a value decides N.
+#[test]
+fn written_sizes_follow_the_surviving_branch() {
+    for branches in [
+        "{ return 0 } else { [1, 2] }",
+        "{ [1, 2] } else { return 0 }",
+        "{ return 0\n [1] } else { [1, 2] }",
+    ] {
+        let checked = module(&format!(
+            "const fn width<const N: i64 = 3>(xs: list<i64, N>) -> i64 => N\n\
+             const fn f(c: bool) -> i64 => width(if c {branches})\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{branches}: {}", checked.report);
+    }
+}
+
+/// CTRL-10, EXPR-9, TYPE-10, GEN-2d: a written row supplies the count.
+/// Every row must then fit, including those reached on another path.
+#[test]
+fn written_sizes_inside_conditional_rows() {
+    for (rows, fits) in [
+        ("[if c { [1, 2] } else { [3, 4] }]", true),
+        ("[if c { [1, 2] } else { [3] }]", false),
+        ("[if c { [1, 2] } else { [3, 4] }, [5]]", false),
+        ("[xs]", false),
+    ] {
+        let checked = module(&format!(
+            "const fn cols<const N: i64 = 3>(rows: list<list<i64, N>>) -> i64 => N\n\
+             const fn f(c: bool, xs: list<i64>) -> i64 => cols({rows})\n"
+        ));
+        if fits {
+            assert_eq!(checked.summary(), NONE, "{rows}: {}", checked.report);
+        } else {
+            assert!(
+                checked.report.contains("type.mismatch"),
+                "{rows}: {}",
+                checked.report
+            );
+        }
+    }
+}

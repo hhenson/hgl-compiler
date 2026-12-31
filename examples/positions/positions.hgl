@@ -73,6 +73,11 @@ test a_position_nets_its_fills {
 }
 
 test a_fill_changes_one_entry {
+    # TST-4, TST-7, TST-16: the book and its explicit change publish
+    # the same update at the first tick.
+    assert eval positions(fill: [
+        Fill(instrument: "AAPL", quantity: 100),
+    ]) == eval position_change(book: [0s: {"AAPL": 100}])
     assert eval positions(fill: [
         Fill(instrument: "AAPL", quantity: 100),
         Fill(instrument: "MSFT", quantity: 50),
@@ -136,6 +141,20 @@ test the_instruments_change_only_when_one_arrives {
     ]) == [{"AAPL",}, {"AAPL", "MSFT"}, _]
 }
 
+/** The first `limit` instruments filled. One past the limit is taken back. */
+fn watch_list(instrument: str, const limit: i64) -> set<str> {
+    inject out
+    when {
+        out = delta<set<str>>(added: {instrument,})
+        if len(out) > limit { out = delta<set<str>>(removed: {instrument,}) }
+    }
+}
+
+test a_full_watch_list_admits_no_other {
+    assert eval watch_list(instrument: ["AAPL", "MSFT", "VOD", "AAPL"], limit: 2) ==
+        [{"AAPL",}, {"AAPL", "MSFT"}, _, _]
+}
+
 /** The last fill of each instrument, each entry the whole fill. */
 export fn last_fills(fill: atomic<Fill>) -> dict<str, atomic<Fill>> {
     when { return delta<dict<str, atomic<Fill>>>(updated: {fill.instrument: fill}) }
@@ -176,6 +195,24 @@ test each_last_fill_uses_the_same_reference {
         fill: [Fill(instrument: "AAPL", quantity: 100), Fill(instrument: "MSFT", quantity: 50)],
         reference: [Fill(instrument: "reference", quantity: 40)],
     ) == [{"AAPL": 60}, {"AAPL": 60, "MSFT": 10}]
+}
+
+/** The size that a limit counts for one position, as `measure` works it out. */
+fn measured(position: i64, measure: fn(i64) -> i64) -> i64 => measure(position)
+
+/** A short position counts as much as a long one. */
+const fn gross(position: i64) -> i64 => if position < 0 { -position } else { position }
+
+/** The gross size in each instrument filled. */
+export fn gross_sizes(fill: atomic<Fill>) -> dict<str, i64> =>
+    map(measured, positions(fill), gross)
+
+# MAP-2, FN-17: every child is given the function whole.
+test a_limit_counts_each_position_by_its_measure {
+    assert eval gross_sizes(fill: [
+        Fill(instrument: "AAPL", quantity: 100),
+        Fill(instrument: "MSFT", quantity: -50),
+    ]) == [{"AAPL": 100}, {"AAPL": 100, "MSFT": 50}]
 }
 
 /** The side of the market a fill is on. */
@@ -413,4 +450,12 @@ test a_contract_quote_prices_the_whole_lot {
     assert eval lot_value(quote: [
         ShareQuote(price: 3.0), ContractQuote(price: 4.0, lot: 50.0),
     ]) == [3.0, 200.0]
+}
+
+# GEN-39d–f. The desk has no fee schedules yet.
+abstract struct Fee { venue: str }
+dispatch charge(fee: atomic<Fee>, quantity: i64) -> i64
+
+test no_fees_yet {
+    assert eval charge(fee: [_], quantity: [100]) == []
 }

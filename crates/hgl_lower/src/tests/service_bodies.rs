@@ -9,7 +9,7 @@ use hgl_analyser::{Detail, Program, Scalar, Type};
 use hgl_diagnostics::Diagnostics;
 
 use super::service_plans::LIMITS;
-use super::{PASSES, body, declaration, program};
+use super::{PASSES, body, declaration, on_sized_stack, program};
 use crate::selection::Step;
 use crate::services::{AdaptorBody, BodyId, ChannelSite, ChannelWiring, Received, Sites};
 use crate::statement::Statement;
@@ -349,6 +349,29 @@ run m::read()
     assert_eq!(call.types.result, types.result);
 }
 
+/// SVC-17, SVC-33: keep the existing member parameters when all
+/// written calls are skipped, pending the zero-site ruling (#4862).
+#[test]
+fn skipped_calls_keep_existing_member_inputs() {
+    for skipped in [
+        "while false { let unused = wire(1) }",
+        "for i in 0..<0 { let unused = wire(i) }",
+        "let unused = [for i in 0..<0: wire(i)]",
+    ] {
+        let adaptor = calling(&format!(
+            "{skipped}\n    let status = wire.status\n    let reason = wire.error\n    heard = 5"
+        ));
+        assert_eq!(adaptor.calls.len(), 1, "{skipped}");
+        assert_eq!(
+            adaptor.calls[0].members,
+            [ServiceMember::Status, ServiceMember::Error]
+        );
+        walk_statements(&adaptor.body.statements, &mut |value| {
+            assert!(!matches!(value.kind, ExprKind::ServiceMember { .. }));
+        });
+    }
+}
+
 /// SVC-12, SVC-17, SVC-33: the graph of an adaptor that calls a channel is
 /// given its instance: its name, its wake, and the members the body reads.
 #[test]
@@ -654,10 +677,14 @@ fn many_channels_of_an_adaptor_are_named_in_one_pass() {
             sum.join(" + ")
         )
     };
+    // The sum nests a call for each channel, so its analysis needs the sized
+    // stack. The work is counted on that thread too.
     let units = |work: Work| {
-        [32, 64].map(|channels| {
-            let program = program(&[("m.hgl", &source(channels))]);
-            counted(work, || graph(&program, "all").expect("a graph")).1
+        on_sized_stack(|| {
+            [32, 64].map(|channels| {
+                let program = program(&[("m.hgl", &source(channels))]);
+                counted(work, || graph(&program, "all").expect("a graph")).1
+            })
         })
     };
     assert_eq!(units(Work::Alternative), [0, 0]);

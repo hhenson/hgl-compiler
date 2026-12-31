@@ -54,7 +54,7 @@ const TABLE_READERS: &[&str] = &[
 const WRITTEN_FORMS: &[(&str, usize)] = &[
     // EXPR-9: braces with pairs are a dictionary where its type,
     // `dict<K, V>`, is expected (#2266).
-    ("constant.rs", 51),
+    ("constant.rs", 49),
     // TYPE-18: `type(e)` does not evaluate `e`. TYPE-5: a constructor
     // evaluates the defaults it leaves out.
     ("constant/left_out.rs", 2),
@@ -66,8 +66,10 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("forms.rs", 1),
     ("hgl_program/assemble.rs", 1),
     ("hgl_program/declare.rs", 6),
-    ("hgl_program/resolve.rs", 30),
-    ("phases.rs", 3),
+    // FN-15, UNIT-12 (#4878): a written var parameter stays mutable and
+    // does not trigger the local-declaration hiding warning.
+    ("hgl_program/resolve.rs", 31),
+    ("phases.rs", 2),
     // GEN-17: the synthetic domain call shares the origin of a pack-key test.
     // UNIT-13: a size admits no written `if`, and other forms select too.
     ("read.rs", 3),
@@ -117,7 +119,6 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("src/values/endpoints.rs", 1),
     ("src/values/evals.rs", 2),
     ("src/values/expectations.rs", 1),
-    ("src/values/expressions.rs", 1),
     ("src/values/operands.rs", 1),
     ("src/values/results.rs", 1),
     ("src/values/written.rs", 3),
@@ -225,7 +226,7 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("values.rs", [0, 2, 0, 0]),
     ("values/attribute_reads.rs", [3, 0, 0, 0]),
     ("values/call_checks.rs", [3, 0, 0, 0]),
-    ("values/calls.rs", [3, 0, 0, 0]),
+    ("values/calls/settling.rs", [3, 0, 0, 0]),
     ("values/children.rs", [4, 0, 0, 0]),
     ("values/constants.rs", [2, 0, 0, 0]),
     ("values/format_calls.rs", [0, 1, 0, 0]),
@@ -295,6 +296,7 @@ const ENTRIES: &[&str] = &[
     "use crate::ParsedFile;",
     "pub fn analyse(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {",
     "pub fn analyse_production(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {",
+    "pub fn analyse_errors(files: &[ParsedFile], diagnostics: &mut Diagnostics) {",
     "files: &[ParsedFile],",
     "files: &'a [ParsedFile],",
 ];
@@ -321,7 +323,7 @@ const CORE_PARSING: &[&str] = &[
 /// `ParsedFile::new`, the SDOC-9 example parser, and TST-12/13 test metadata.
 const PARSING: &[&str] = &[
     "use hgl_analyser::{Detail, ParsedFile, Program, analyse};",
-    "use hgl_parser::documentation::{documented_lines, owner_line_spans, parse_examples};",
+    "use hgl_parser::documentation::{documented_comment_spans, owner_line_spans, parse_examples};",
     "use hgl_parser::{Entry, Limits, parse};",
     ") -> ParsedFile {",
     ") -> Vec<ParsedFile> {",
@@ -335,7 +337,7 @@ const PARSING: &[&str] = &[
     "let examples = parse_examples(&sources, file, &parsed_root, limits, &mut diagnostics);",
     "let mut parsed = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());",
     "parsed.examples = examples;",
-    "documented_lines(sources.file(file), &parsed_root)",
+    "documented_comment_spans(source, &parsed_root)",
     "owner_line_spans(sources.file(file), &parsed_root)",
 ];
 

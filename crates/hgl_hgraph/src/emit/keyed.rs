@@ -13,6 +13,7 @@
 //! | `all_valid(book)` (TIME-9) | `::hglrt::fn_all_valid(book)` |
 //! | `book[key]` read in a hook, as a value or into a `result` (TIME-1, EXPR-7, ERR-14) | `::hglrt::checked_whole(::hglrt::keyed_child(book, key))`, with `read_as::result` for a result: an entry the dictionary does not hold, or that is not valid, fails with `value.unset_read` or gives an `err` of it |
 //! | `valid(book[key])`, `modified`, `last_modified`, `delta_value` of an entry (TIME-9) | `::hglrt::keyed_entry_valid(book, key)` and the like: an entry the dictionary does not hold is not valid |
+//! | Handlers that can write `out` more than once in one evaluation (TIME-7, END-5) | `::hglrt::KeyedEvaluation`, which stands for `out_` in them: it holds the writes, gives a read of `out` what they have made, and publishes their net change once |
 //! | `invalidate(out)` (END-4) | the endpoints' `::hglrt::fn_invalidate(out_)`, which the library writes for these forms; no write follows it in one evaluation (TIME-7) |
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Whole<T>{value}` for a value written whole; the delta itself for a delta |
 //!
@@ -40,19 +41,17 @@ use hgl_analyser::{NamedKind, Program, Scalar, Type};
 use hgl_lower::endpoints::{Root, path};
 use hgl_lower::nodes::When;
 use hgl_lower::types::fields_of;
-use hgl_lower::writes::stages_writes;
 
 use super::Emitter;
 use super::configuration::holds_result;
-use super::endpoints::{capability_type, declared_child, is_id, optional_child, part_of_payload};
+use super::endpoints::{capability_type, checked_reader, declared_child, is_id, part_of_payload};
 use super::forms::Family;
 use super::graphs::WIRING;
 use super::natives::is_native_value;
-use super::nodes::{Kind, OUT, Role};
+use super::nodes::{Kind, Role};
 use super::statements::Scope;
 use super::structs::{abstract_atomic, bundled};
 use super::types::cpp_type;
-use super::values::INDENT;
 use crate::runtime;
 
 /// The family of sets and dictionaries.
@@ -232,10 +231,9 @@ fn schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     }
 }
 
-// Keyed deltas can cancel inside a keyed child. A tuple, struct or list child
-// publishes each write through its own form, and is not staged.
-// A child that is one endpoint, an atomic, an enum, a result, an error or a
-// nullable, stages as a scalar's does (TIME-7).
+// The results whose writes one evaluation holds (TIME-7). A dictionary of
+// tuples, structs, lists or windows, at any depth, still publishes each write
+// through its entry's own form (#2026).
 fn staged_shape(ty: &Type) -> bool {
     match ty {
         Type::Dict { value, .. } => staged_shape(value),
@@ -250,6 +248,20 @@ fn staged_shape(ty: &Type) -> bool {
         } => true,
         _ => super::nullables::entry(ty),
     }
+}
+
+/// Whether `value` is an entry, at any depth, of a dictionary `out` whose
+/// writes an evaluation can hold: `out["a"]`, `out["a"]["b"]` (TIME-1, TIME-7).
+pub(super) fn out_entry(emitter: &Emitter, value: &Expr) -> bool {
+    path(value).is_some_and(|path| {
+        path.steps
+            .iter()
+            .all(|step| matches!(step.base.ty, Type::Dict { .. }))
+    }) && emitter
+        .temporal
+        .as_ref()
+        .and_then(|context| context.result.as_ref())
+        .is_some_and(staged_shape)
 }
 
 impl Family for Keyed {
@@ -273,43 +285,15 @@ impl Family for Keyed {
         &self,
         emitter: &mut Emitter<'_>,
         ty: &Type,
-        selected: &[When<'_>],
+        _selected: &[When<'_>],
         handlers: &str,
     ) -> Option<String> {
         schema(emitter, ty)?;
-        let context = emitter.temporal.as_ref()?;
-        let out = context.roles.iter().position(|role| *role == Role::Out)?;
-        // TIME-7, END-5, SET-1: keep direct replay for top-level scalar
-        // dictionaries, whose add/remove deltas cancel quietly (hgraph#2009).
-        // Restoring an empty nested entry can tick (#1070). Sets and atomic
-        // dictionaries needed staging up to hgraph 0.9.36 (hgraph#2188,
-        // hgraph#2198, hgraph#2199) and keep it.
-        let direct = matches!(ty, Type::Dict { value, .. } if matches!(**value, Type::Scalar(_)));
-        if direct
-            || !staged_shape(ty)
-            || context
-                .signature
-                .as_ref()
-                .is_some_and(|signature| signature.reference)
-            || !stages_writes(
-                selected
-                    .iter()
-                    .map(|handler| (handler.body, handler.conditions.iter().copied())),
-                out,
-            )
-        {
-            return None;
-        }
-        let indent = INDENT.repeat(2);
-        let inner: String = handlers
-            .lines()
-            .map(|line| format!("{INDENT}{line}\n"))
-            .collect();
-        let library = runtime::NAMESPACE;
-        Some(format!(
-            "{indent}::{library}::KeyedEvaluation<decltype({OUT})> keyed_evaluation_{{{OUT}}};\n\
-             {indent}keyed_evaluation_.run([&](auto& {OUT}) {{\n{inner}{indent}}});\n"
-        ))
+        staged_shape(ty).then_some(())?;
+        emitter
+            .temporal
+            .as_ref()?
+            .staged_handlers("Keyed", "keyed", handlers)
     }
 
     // END-3, TYPE-16: a set's delta "with the properties `added` and
@@ -468,11 +452,7 @@ impl Family for Keyed {
                 scope.acted = true;
                 // TIME-9: an optional field or position that is not valid is null.
                 // The library keeps the check of an entry (`Child::entry`).
-                let native = if optional_child(emitter, scope, value) {
-                    "checked_whole<::hglrt::read_as::admitted_value>"
-                } else {
-                    "checked_whole"
-                };
+                let native = checked_reader(emitter, scope, value, true, false);
                 Some(format!("::{library}::{native}({view}, {at})"))
             }
             ExprKind::Index { .. } => {

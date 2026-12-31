@@ -10,6 +10,15 @@ struct Quote {
 /** The price halfway between the bid and the ask. */
 const fn mid_of(quote: Quote) -> f64 => (quote.bid + quote.ask) / 2.0
 
+/** A quote `half_spread` either side of `mid`. */
+const fn around(mid: f64, half_spread: f64) -> Quote => Quote(bid: mid - half_spread, ask: mid + half_spread)
+
+/** The quote a session opens with. */
+const OPENING: Quote = around(100.0, half_spread: 1.0)
+
+/** Whether the market has left the opening quote on either side. */
+const fn has_moved(quote: Quote) -> bool => quote != OPENING
+
 /** The spread of a quote in basis points of its mid. */
 const fn spread_bps_of(quote: Quote) -> f64 => (quote.ask - quote.bid) / mid_of(quote) * 10000.0
 
@@ -65,6 +74,11 @@ test a_value_function_is_called_with_values {
     const expected_mid: f64 = 100.0
     assert mid_of(Quote(bid: 99.0, ask: 101.0)) == expected_mid
     assert shifted(100.0, bps: 50.0) == 100.5
+}
+
+test a_quote_is_compared_with_the_opening {
+    assert !has_moved(Quote(bid: 99.0, ask: 101.0))
+    assert has_moved(around(100.0, half_spread: 0.5))
 }
 
 test the_price_waits_for_both_sides {
@@ -137,6 +151,20 @@ export fn has_reference(reference: tuple<f64, str>?) -> bool => reference != nul
 test an_unknown_reference_is_told_from_a_known_one {
     let known: tuple<f64, str>? = (100.0, "XNYS")
     assert eval has_reference(reference: [null, known, null]) == [false, true, false]
+}
+
+# MAP-2, TYPE-14: each child gets the whole pair where it takes a `T?`.
+/** How far a mark is from the previous close, or zero while there is none. */
+const fn moved_from(mark: f64, reference: tuple<f64, str>?) -> f64 =>
+    if reference == null { 0.0 } else { mark - reference[0] }
+
+/** How far each of two marks is from the close that a session opens with. */
+export fn opening_moves(marks: list<f64, 2>, const previous_close: f64, const venue: str) -> list<f64, 2> =>
+    map(moved_from, marks, opening_reference(previous_close, venue))
+
+test each_mark_is_measured_from_the_opening_reference {
+    assert eval opening_moves(marks: [[101.0, 98.0], [100.5, 100.0]], previous_close: 100.0, venue: "XNYS") ==
+        [[1.0, -2.0], [0.5, 0.0]]
 }
 
 # TYPE-16, OPS-2: the pair of a struct's delta is the pair it was given.
@@ -246,9 +274,48 @@ fn marked_price(mark: atomic<Mark>) -> f64 {
     when { return mark.price }
 }
 
+# TIME-9a, CTRL-7: every entry is a trade, so each call of `notional` has its size.
+fn notional(mark: Mark) -> f64 {
+    let trade = mark as Trade
+    if trade == null { return 0.0 }
+    return trade.price * convert<f64>(trade.size)
+}
+
+/** What the last trade of each venue was worth. */
+export fn traded_value(new_york: Trade, london: Trade) -> dict<str, f64> {
+    let marks: dict<str, Mark> = {"XNYS": new_york, "XLON": london}
+    return map(notional, marks)
+}
+
+test each_venue_values_its_own_trade {
+    assert eval traded_value(new_york: [Trade(price: 100.0, size: 50)], london: [Trade(price: 99.0, size: 10)]) ==
+        [{"XNYS": 5000.0, "XLON": 990.0}]
+}
+
 test trades_and_indications_share_a_feed {
     let trade = Trade(price: 100.0, size: 50)
     let quote = Indication(price: 100.5, venue: "XLON")
     assert eval marked_price(mark: [trade, quote]) == [100.0, 100.5]
     assert [trade_size(trade), trade_size(quote)] == [50, null]
+}
+
+/** The fair price of each instrument: its own mid, moved by the skew that all of them share. */
+export fn fair_prices(mids: dict<str, f64>, skew_bps: f64) -> dict<str, f64> => map(shifted, mids, skew_bps)
+
+# MAP-2, MAP-7: a new mid moves one price, a new skew moves all, and a price goes with its instrument.
+test one_skew_moves_every_instrument {
+    assert eval fair_prices(
+        mids:     [{"VOD": 100.0, "BP": 200.0}, delta<dict<str, f64>>(updated: {"VOD": 300.0}), _,
+                   delta<dict<str, f64>>(removed: {"BP",})],
+        skew_bps: [50.0, _, 100.0, _],
+    ) == [{"VOD": 100.5, "BP": 201.0}, delta<dict<str, f64>>(updated: {"VOD": 301.5}),
+          {"VOD": 303.0, "BP": 202.0}, delta<dict<str, f64>>(removed: {"BP",})]
+}
+
+# TST-5, TYPE-16. Check the first bid alone, then both sides, then only the new ask.
+fn live_quote(bid: f64, ask: f64) -> Quote => Quote(bid: bid, ask: ask)
+
+test the_quote_keeps_the_bid_when_the_ask_moves {
+    assert eval live_quote([99.0, _, _], [_, 101.0, 102.0]) ==
+        [delta<Quote>(bid: 99.0), Quote(bid: 99.0, ask: 101.0), delta<Quote>(ask: 102.0)]
 }

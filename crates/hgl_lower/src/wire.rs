@@ -19,12 +19,13 @@ mod written;
 
 pub use capture::{Capture, CaptureInput, CaptureSource};
 pub use children::{Follow, Member, Parts, Position, Replacement, SavedParents, Selector};
+pub(crate) use comprehension::extent as comprehension_extent;
 pub(crate) use dispatch::programs;
 pub use dispatch::{Arm, ArmInput, Dispatched, LAYOUTS, Plan, ProgramId};
 pub(crate) use lifting::lifted;
 pub use lifting::{Admits, Lifted, binary_symbol};
 pub(crate) use mapping::split_set;
-pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
+pub use mapping::{Binding, Join, KeyedMap, MapInput, MapSource, Parent, Reduction};
 pub use reads::property;
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
@@ -35,15 +36,16 @@ pub use inputs::{Reading, reader_inner, reader_operand};
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use crate::body::Lowering;
+use crate::body::{GraphBody, Lowering};
 use crate::reasons::{self, Reason, SELECTION};
 use crate::selection::{self, Output, Site, Step};
 use crate::statement::{self, Ordinary};
+use hgl_analyser::hir::Local;
 use hgl_analyser::hir::{
     Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, ReceivingForm, Stmt,
 };
 use hgl_analyser::monomorphise::Chosen;
-use hgl_analyser::{Injectable, LocalKind, NamedKind, Program, Role, Type};
+use hgl_analyser::{Injectable, LocalKind, NamedKind, Program, Role, Signature, Type};
 use hgl_diagnostics::Location;
 
 /// One step gives this connection and one later operand takes it.
@@ -287,6 +289,20 @@ pub struct Call {
 }
 
 impl Call {
+    /// FN-17: what this wires where its callee is an anonymous graph, or why that has
+    /// no lowered form. `None` for any other callee.
+    pub fn anonymous(&self) -> Option<Result<AnonymousGraph<'_>, &selection::Unwritten>> {
+        let (Callee::Anonymous(function), Some(lowering)) = (&self.callee, &self.graph) else {
+            return None;
+        };
+        Some(lowering.as_ref().as_ref().map(|graph| AnonymousGraph {
+            at: function.at,
+            signature: anonymous_signature(function),
+            locals: &graph.body(&function.body).locals,
+            graph,
+        }))
+    }
+
     /// EXPR-2: written arguments first, then defaults in parameter order.
     /// Each index addresses the corresponding slot of the runtime call.
     pub fn evaluation_order(&self) -> Vec<(usize, &Input)> {
@@ -295,6 +311,19 @@ impl Call {
         order.sort_by_key(|(_, input)| input.written.unwrap_or(usize::MAX));
         order
     }
+}
+
+/// The function that a call of an anonymous graph wires (FN-14, FN-17).
+#[derive(Debug)]
+pub struct AnonymousGraph<'a> {
+    /// Where the function is written.
+    pub at: Location,
+    /// Its parameters, and after them what it captures.
+    pub signature: Signature,
+    /// The locals that the graph names.
+    pub locals: &'a [Local],
+    /// The graph.
+    pub graph: &'a GraphBody,
 }
 
 /// An ask of a mesh, as the graph that it stands in has it. One graph can be
@@ -380,7 +409,7 @@ pub struct Unwritten {
     pub at: Location,
     /// The catalogued form.
     pub reason: &'static Reason,
-    /// The missing parameter (UNIT-8) or a guarded operator (OPS-5).
+    /// What the reason's text names: a rule, a type or a guarded operator (OPS-5).
     pub parameter: Option<String>,
     /// A specialization whose limit the target can report (FN-17).
     pub instance: Option<Box<(Callee, Vec<Argument>)>>,
@@ -393,6 +422,17 @@ impl Unwritten {
             reason,
             parameter: None,
             instance: None,
+        }
+    }
+
+    /// A form that a check of `rule` rejects before lowering, so that no
+    /// checked program has it ([`reasons::RULED_OUT`]). It is a refusal and no
+    /// panic: lowering also reads the body of an instance that is rejected as
+    /// it is made (GEN-7), and that rejection is still to be shown.
+    pub(crate) fn ruled_out(at: Location, rule: &str) -> Self {
+        Self {
+            parameter: Some(rule.to_string()),
+            ..Self::new(at, &reasons::RULED_OUT)
         }
     }
 }
@@ -528,7 +568,7 @@ pub(crate) fn statement(
         } if !in_value => {
             let result = site
                 .result
-                .ok_or_else(|| Unwritten::new(*at, &reasons::WIRE_RETURN))?;
+                .ok_or_else(|| Unwritten::ruled_out(*at, "FN-7"))?;
             (
                 *at,
                 builder.connection(value, result)?,
@@ -564,7 +604,7 @@ pub(crate) fn statement(
         Stmt::Inject { local, at, .. }
             if site.locals[*local].kind != LocalKind::Inject(Injectable::GlobalState) =>
         {
-            return Err(Unwritten::new(*at, &reasons::WIRE_INJECT));
+            return Err(Unwritten::ruled_out(*at, "FN-9"));
         }
         _ => return Ok(None),
     };
@@ -904,7 +944,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             | ExprKind::Sequence(_)
             | ExprKind::Pairs(_) => self
                 .made(expr)
-                .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_SEQUENCE)),
+                .ok_or_else(|| Unwritten::ruled_out(expr.at, "EXPR-9")),
             ExprKind::Capture {
                 call,
                 named,
@@ -917,7 +957,7 @@ impl<'a, 'p> Builder<'a, 'p> {
                         Operand::Local { local: id }
                     }
                     ExprKind::Capture { .. } => self.port(capture)?,
-                    _ => return Err(Unwritten::new(capture.at, &reasons::CAPTURE_READ)),
+                    _ => return Err(Unwritten::ruled_out(capture.at, "ERR-7")),
                 };
                 Ok(self.push(
                     expr.at,
@@ -932,6 +972,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             ExprKind::Block {
                 statements,
                 value: Some(tail),
+                ..
             } if statements.is_empty() => self.connection(tail, &expr.ty),
             ExprKind::Call { callee, .. } if temporal(site.program, callee) => {
                 self.call(expr, Held::default())
@@ -957,9 +998,18 @@ impl<'a, 'p> Builder<'a, 'p> {
                     ExprKind::Block {
                         statements,
                         value: Some(tail),
+                        ..
                     } => return Ok(self.block(expr, statements, tail)),
-                    ExprKind::Block { .. } => &reasons::WIRE_BLOCK,
-                    ExprKind::Call { .. } => &reasons::WIRE_NATIVE,
+                    ExprKind::Block { .. } => {
+                        return Ok(self.refused(expr, Unwritten::ruled_out(expr.at, "CTRL-10")));
+                    }
+                    ExprKind::Call {
+                        callee: Callee::Unread | Callee::UnreadWithConnection,
+                        ..
+                    } => &reasons::UNREAD_CALL,
+                    ExprKind::Call { .. } => {
+                        return Ok(self.refused(expr, Unwritten::ruled_out(expr.at, "FN-6")));
+                    }
                     ExprKind::Widen(_) => &reasons::WIRE_WIDEN,
                     _ => &reasons::WIRE_CONNECTION,
                 };

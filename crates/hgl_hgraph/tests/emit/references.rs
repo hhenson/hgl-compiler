@@ -55,11 +55,10 @@ fn references_are_written() {
         "::hgraph::In<\"designated:items[1]\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_1_",
         "= ::hglrt::designated_position(::hglrt::checked_whole(idx_hgl), 2);",
         "out_.set(::hglrt::designation_of(position_00_, designated_01_0_, designated_01_1_));",
-        // EXPR-7: a dictionary's entry selected in a graph, a node of its
-        // own whose result designates it, given as a connection of the
+        // EXPR-7: a dictionary's entry selected in a graph, the library's
+        // node whose result designates it, given as a connection of the
         // entry; a value key a constant connection.
-        "::hgraph::In<\"dictionary\", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_",
-        "::hglrt::select_entry(dictionary_, key_, state_.modify(), out_);",
+        "::hglrt::shared_node<::hglrt::SelectedEntry<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::TS<::hgraph::Str>, ::hgraph::TS<::hgraph::Int>>>(wiring_, ",
         ".as<::hgraph::TS<::hgraph::Int>>();",
         "::hglrt::constant<::hgraph::Str>(wiring_, ::hgraph::Str{\"A\"})",
     ] {
@@ -219,8 +218,7 @@ fn a_live_index_selects_a_lists_child() {
         "const auto port_01_ = ::hgl::m_hgl::m_::w_::pick_hgl(wiring_, index_hgl);",
         "return ::hglrt::element_port(port_00_, port_01_);",
         // The growing list's child, by a node on the list and the index.
-        "::hglrt::select_element(list_, index_, out_);",
-        "(wiring_, values_hgl, index_hgl).as<::hgraph::TS<::hgraph::Int>>();",
+        "::hglrt::shared_node<::hglrt::SelectedElement<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>>>(wiring_, values_hgl, index_hgl).as<::hgraph::TS<::hgraph::Int>>();",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
@@ -273,4 +271,40 @@ fn struct_field_reference_designations_are_written() {
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
+}
+
+/// FN-16: the follower slot of every field follows first use, even on a wide node.
+#[test]
+fn wide_reference_selector_keeps_field_slots() {
+    use hgl_lower::references::follow::CANDIDATE_WALKS;
+
+    let mut source = String::from("module m\nstruct Row {\n");
+    for i in 0..200 {
+        source.push_str(&format!("f{i}: i64\n"));
+    }
+    source.push_str("}\nfn pick(i: i64, input: Row) -> ref i64 {\nwhen valid(i) {\n");
+    for i in (1..200).rev() {
+        source.push_str(&format!("if i == {i} {{ return input.f{i} }}\n"));
+    }
+    source.push_str("return input.f0\n}\n}\n");
+    CANDIDATE_WALKS.set(0);
+    let unit = super::module(&source);
+    // FN-16: one walk for the inputs and one for wiring. Rebuilding at
+    // each return used to add another 200 walks of the same body.
+    assert_eq!(CANDIDATE_WALKS.get(), 2);
+    let mut lines = unit.lines().map(str::trim);
+    let mut slots = 0;
+    while let Some(line) = lines.next() {
+        if line == format!("designates_ = {slots};") {
+            assert_eq!(
+                lines.next().unwrap(),
+                format!(
+                    "out_.set(::hglrt::designation(designated_01_f{}_));",
+                    199 - slots
+                )
+            );
+            slots += 1;
+        }
+    }
+    assert_eq!(slots, 200);
 }

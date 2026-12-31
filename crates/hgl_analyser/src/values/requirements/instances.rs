@@ -11,6 +11,7 @@ use std::borrow::Cow;
 
 use super::*;
 use crate::body::TermKey;
+use crate::values::part_equalities::{PartEqualities, compared_by_parts};
 use crate::values::{self, lifting};
 
 /// A call, in a typed body, of a function or a struct with generic
@@ -322,34 +323,41 @@ impl InstanceChain<'_> {
         rejects
     }
 
-    /// Checks inherited field agreement (TYPE-4), deltas (TYPE-16) of the
-    /// terms that `judged` admits, and other written types in this instance.
+    /// Checks inherited field agreement (TYPE-4), the pack members that the
+    /// fields select (GEN-17), deltas (TYPE-16) of the
+    /// terms that `branches` admits, and other written types in this instance.
     /// Returns true if any check rejects the instance.
     pub(in crate::values) fn rejects_types(
         &self,
         program: &Program,
-        judged: impl Fn(TermKey) -> bool,
+        branches: &branch_types::InstanceBranches,
         project: impl Fn(&Type) -> Option<Type>,
         diagnostics: &mut Diagnostics,
     ) -> bool {
         let callee = self.made.callee;
-        if let Detail::Struct(read) = &program.modules[callee.0].details[callee.1]
-            && !read.field_agreements.is_empty()
-        {
-            let mut reports = Diagnostics::new();
-            crate::declared::instance_field_agreements(
-                program,
-                read,
-                &self.made.generics,
-                read.pack_widths(&self.made.type_packs).as_deref(),
-                &mut reports,
-            );
-            if self.rejects(program, &reports, diagnostics) {
-                return true;
+        if let Detail::Struct(read) = &program.modules[callee.0].details[callee.1] {
+            let widths = read.pack_widths(&self.made.type_packs);
+            // ERR-9: a field that disagrees with its parent's is told first.
+            for check in [
+                crate::declared::instance_field_agreements,
+                crate::declared::instance_pack_members,
+            ] {
+                let mut reports = Diagnostics::new();
+                let generics = &self.made.generics;
+                check(program, read, generics, widths.as_deref(), &mut reports);
+                if self.rejects(program, &reports, diagnostics) {
+                    return true;
+                }
             }
         }
         let mut deltas = Diagnostics::new();
-        crate::type_values::instance_deltas(program, callee, judged, &project, &mut deltas);
+        crate::type_values::instance_deltas(
+            program,
+            callee,
+            |key| branches.leave_to_each_instance(program, key),
+            &project,
+            &mut deltas,
+        );
         if deltas.has_errors() {
             let paths = self.paths(program, self.from);
             for report in deltas.as_slice() {
@@ -357,7 +365,7 @@ impl InstanceChain<'_> {
             }
             return true;
         }
-        let reports = written_type_reports(program, self.made, project);
+        let reports = written_type_reports(program, self.made, branches, project);
         if reports.has_errors() {
             emit_type_reports(&reports, &self.paths(program, self.from), diagnostics);
         }
@@ -408,7 +416,14 @@ impl InstanceChain<'_> {
         diagnostics: &mut Diagnostics,
     ) -> bool {
         if reports.has_errors() {
-            let paths = self.paths(program, self.from);
+            let mut paths = self.paths(program, self.from);
+            // ERR-9: a construction and the type that it writes start at one
+            // place and make one instance, told there once.
+            let mut direct = HashSet::new();
+            paths.retain(|path| match &path[..] {
+                [call] => direct.insert((call.at.file, call.at.span.start)),
+                _ => true,
+            });
             for report in reports.as_slice() {
                 let untold = |path: &&Vec<_>| !told_on(diagnostics, report, path);
                 let untold: Vec<_> = paths.iter().filter(untold).cloned().collect();
@@ -493,6 +508,7 @@ pub(in crate::values) fn body_already_reported(
 fn written_type_reports(
     program: &Program,
     made: &Made,
+    branches: &branch_types::InstanceBranches,
     project: impl Fn(&Type) -> Option<Type>,
 ) -> Diagnostics {
     let mut reports = Diagnostics::new();
@@ -503,6 +519,7 @@ fn written_type_reports(
             program,
             made.callee,
             (&made.generics, &made.type_packs),
+            |at| branches.composes(at),
             project,
             &mut reports,
         );
@@ -1063,7 +1080,12 @@ pub(in crate::values) fn argument_fails(
     for (index, argument) in call.generics.iter().enumerate() {
         for constant in computed(argument, declared) {
             let known = (program, constants);
-            let unvalued = crate::constant::unvalued_when_given(&constant.value, &given, known);
+            let unvalued = crate::constant::unvalued_when_given(
+                &constant.value,
+                &given,
+                known,
+                Some(crate::values::part_equalities::core_equality),
+            );
             let Some(unvalued) = unvalued else {
                 continue;
             };
@@ -1232,13 +1254,13 @@ pub(super) fn forwarded_parameter(argument: &Argument) -> Option<Location> {
     }
 }
 
-/// GEN-7c: a trial may use the value's own type. It proves no
-/// conversions into the receiving slot (EXPR-5).
+/// GEN-7c, GEN-13b: check the forwarded types and record the type
+/// each marked slot gives its value after nullable promotion (EXPR-5).
 pub(super) fn plain_forwarding(
     program: &Program,
     callee: (usize, usize),
     original: &[Argument],
-    value_types: &[(usize, Type)],
+    value_types: &mut [(usize, Type)],
     own: &[Location],
 ) -> bool {
     let Some((parameters, _)) = required(program, callee) else {
@@ -1262,7 +1284,7 @@ pub(super) fn plain_forwarding(
             let GenericKind::Value(mark) = &parameter.kind else {
                 return false;
             };
-            let Some((_, actual)) = value_types.iter().find(|(index, _)| *index == slot) else {
+            let Some((_, actual)) = value_types.iter_mut().find(|(index, _)| *index == slot) else {
                 return *mark == Type::Unknown && forwarded_parameter(argument).is_none();
             };
             // GEN-7c.2, GEN-13b: an unmarked struct slot keeps the
@@ -1277,6 +1299,12 @@ pub(super) fn plain_forwarding(
             plain_value_type(actual)
                 && (*mark == Type::Unknown
                     || declared_value_type(program, parameter, &given).is_some_and(|expected| {
+                        if let Type::Nullable(inner) = &expected
+                            && same_type(actual, inner) == Some(true)
+                        {
+                            *actual = expected;
+                            return true;
+                        }
                         plain_value_type(&expected) && same_type(actual, &expected) == Some(true)
                     }))
         })
@@ -1569,7 +1597,7 @@ fn spread_types(
 /// `argument`, a generic argument a call in a generic body gives, with
 /// what a call of that body gives its parameters, `map`, in place.
 pub(in crate::values) fn given_in(
-    program: &Program,
+    (program, constants): (&Program, &crate::constant::Constants),
     argument: &Argument,
     map: &[(Location, &Argument)],
     declared: &[Location],
@@ -1577,7 +1605,12 @@ pub(in crate::values) fn given_in(
     match argument {
         Argument::Constant(constant) => Argument::Constant(Constant {
             text: constant.text.clone(),
-            value: program.specialize_constant(&constant.value, map),
+            value: program.specialize_constant(
+                Some(crate::values::part_equalities::core_equality),
+                constants,
+                &constant.value,
+                map,
+            ),
         }),
         Argument::Type(ty) => Argument::Type(placed(program.specialize_type(ty, map), declared)),
         Argument::NoResult => Argument::NoResult,
@@ -1772,16 +1805,26 @@ fn applies_arguments(program: &Program, callee: (usize, usize), arguments: &[Arg
 
 /// The instance a call, function reference, or struct construction makes.
 pub(in crate::values) fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
-    if let Some((callee, constants)) = program.made_const_inputs(expression) {
+    for (at, callee, constants) in program.all_made_const_inputs(expression) {
         // EXPR-5, CTRL-12: two readings of one site can supply
         // different argument types. Ask before grouping by instance.
         make_call(
             callee,
-            expression.at,
+            at,
             constants,
             rejected_call(program, expression),
             made,
         );
+    }
+    // OPS-2, GEN-7: core's structural `==` calls the equality a program
+    // declares for a part's type. A part that names a generic parameter is
+    // compared by the instance, which reads the comparison again.
+    if let Some((compared, scope)) = compared_by_parts(program, expression)
+        && !crate::type_facts::mentions_any(&compared)
+    {
+        for call in program.part_calls(&compared, scope, expression.at) {
+            made_at(program, &call, made);
+        }
     }
     match &expression.kind {
         ExprKind::Construct {
@@ -1912,13 +1955,14 @@ pub(in crate::values) fn made_forwarded_callee(
 /// the instance's caller answers the body's own requirements with,
 /// `answers`, in place of each it states (`Answer::Stated`).
 pub(in crate::values) fn answered_in(
-    program: &Program,
+    known: (&Program, &crate::constant::Constants),
     answer: &hir::Answer,
     map: &[(Location, &Argument)],
     declared: &[Location],
     enclosing_packs: &PackTypes<'_>,
     answers: &[hir::Answer],
 ) -> hir::Answer {
+    let program = known.0;
     match answer {
         hir::Answer::Candidate {
             operator,
@@ -1946,14 +1990,14 @@ pub(in crate::values) fn answered_in(
                                 placed(program.specialize_type(ty, map), declared)
                             }))
                         }
-                        _ => given_in(program, argument, map, declared),
+                        _ => given_in(known, argument, map, declared),
                     })
                     .collect(),
                 type_packs,
                 requirements: requirements
                     .iter()
                     .map(|answer| {
-                        answered_in(program, answer, map, declared, enclosing_packs, answers)
+                        answered_in(known, answer, map, declared, enclosing_packs, answers)
                     })
                     .collect(),
             }

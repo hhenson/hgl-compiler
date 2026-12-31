@@ -1993,7 +1993,7 @@ const fn named() -> result<i64, error> => apply_fallible(parse_lots, 5)";
     let plain = module(&source.replacen("result<i64, error>", "i64", 1));
     assert_eq!(
         plain.summary(),
-        ["m.hgl:8:58 type/type.mismatch FN-17"],
+        ["m.hgl:8:58 operator/operator.no_candidate FN-17"],
         "{}",
         plain.report
     );

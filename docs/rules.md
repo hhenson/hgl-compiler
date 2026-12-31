@@ -24,7 +24,7 @@ own manifest's tree. The driver implements the
 [project root and compiler checks](architecture/cli.md#project-roots)
 and [release selection for add and update](architecture/cli.md#fetching-libraries)
 of LIB-12 and LIB-13. [Libraries that use libraries](architecture/cli.md#fetching-libraries)
-(LIB-3, LIB-9, LIB-10), a locked tree that is missing (LIB-11),
+(LIB-3, LIB-9, LIB-10), a missing or damaged locked tree (LIB-11),
 [`hgl libraries`](architecture/cli.md#listing-libraries) (LIB-12), the
 [libraries a `use` may name](architecture/cli.md#project-roots) (LIB-12) and the
 module names of a library (LIB-16) are implemented. LIB-15 is partial: `hgl prepare`
@@ -71,17 +71,19 @@ runtime library does, which another engine implements again. A rule with an
 `hgraph` entry and no `lowering` entry is one for which `hgl_lower` decides
 nothing of its own: another engine implements what the `hgraph` entry says,
 beside what the analyser records. A `lowering` entry names lowering's own
-refusals; one marked defensive is met by no program the analyser is known
-to accept. A `partial` entry says what is left, or points to the other stage's
+refusals. What a check has already rejected is no such form: lowering reports
+it as `RULED_OUT`, with the rule and the code `compiler.fault`. A `partial` entry says what is left, or points to the other stage's
 entry where that one does.
 `rule_table.rs` counts a `done` or `partial` `hgraph` entry's rule as cited
 where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it. For `hgl-rust`
 it checks the two crates and the Rust sources and tests in `runtime/rust`.
 The control-flow chapter records the separate selection outputs for CTRL-4,
 CTRL-13 and CTRL-14. `hgl_lower::reasons` lists lowering's refusals: selection,
-composition loops, graph wiring and runs. `hgl_hgraph::emit::reasons` lists the target's selection
+composition loops and continuation copies (CTRL-5, CTRL-14), graph wiring
+and runs. `hgl_hgraph::emit::reasons` lists the target's selection
 capability refusal and refusals from its value writer and type forms.
-The catalogues record the rule and tracking issue where they apply.
+The catalogues record the rule and tracking issue where they apply, and
+`every_reason_names_its_issue_or_says_why_not` has lowering's say why one has none.
 `catalogues_match_their_refusal_sites` checks the catalogues against the
 source. `refusal_reasons_track_open_issues` takes current open issue numbers
 in `HGL_OPEN_COMPILER_ISSUES` (space-separated).
@@ -95,14 +97,19 @@ Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
 no compiler stage implements them.
 
-The Rust test host compares literal scalar traces and checks escaping
+The Rust test host compares literal traces of scalars, nullable scalars,
+fixed lists, tuples, structs and supported collections. It checks escaping
 execution failures. See [Tests and eval](rules/tests-and-eval.md) for the
 supported forms and [Core](rules/core.md) for simulation bounds.
 
 The Rust target tests sharing of lifted scalar natives and the first call's
-failure location in generated graphs (FN-3, FN-6, ERR-17). Generated scalar
+failure location in generated graphs (FN-3, FN-6, ERR-17). It also tests
+the wiring depth and stack bounds, repeated forwarding of large lists
+directly, by index or through a choice, failure order in copied
+continuations and the condition reported by a failed lifted `expect` (FN-3, RUN-4, CTRL-5, FN-20). Generated scalar
 nodes exercise ordered handlers, passive inputs, validity and whole
-publication (TIME-3, TIME-4, TIME-7).
+publication (TIME-3, TIME-4, TIME-7). Generated dictionary tests check that
+a forwarded loss can cancel a temporary field without waking a reader (END-5, TIME-7).
 The [experimental Rust engine](design/hgl-rust/DESIGN.md) also tests hand-wired
 graphs. Its coverage here is partial. Sections 8, 10 and 13 record the run
 bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary
@@ -122,8 +129,11 @@ on a change of endpoint remain open (4e).
 Hand-wired count and duration windows support checked reads, withdrawals
 and exit wakes in graphs and map members (TYPE-11, TYPE-16, TIME-7, TIME-9,
 END-3 to END-6, END-9, ERR-14, CRUN-3). A new member samples an outer
-window without an arrival or departure (CTRL-2). Capture and window
-emission remain open.
+window without an arrival or departure (CTRL-2). Generated nodes read
+their own windows and test scalar arrivals and departures. Lifted list
+readers wait for the minimum and scalar traces record arrivals only
+(FN-11, FN-12, TST-16, #4524). Dictionary map members can maintain
+their own windows or sample a shared window (MAP-2, END-9).
 Section 14 covers the hand-wired real-time loop and socket inputs (CRUN-5, CSVC-1).
 
 ## Grammar
@@ -151,7 +161,8 @@ The parser reads `value_type` and its variants as `type`. Which types are
 value types is the analyser's to check (TYPE-12, TYPE-14). Both tuple
 productions accept type expansions, as do generic argument lists (GEN-10).
 When both readings of `name<…>(…)` parse, the parser retains both trees
-and the analyser selects one by name binding (GEN-14). Overlapping
+and the analyser selects one by name binding (GEN-14). The name inside an argument can decide whether
+a later `>` compares the call result (GEN-14c, #5004). Overlapping
 choices are subject to the local `generic.choice_limit` during lowering.
 
 ## Chapters
@@ -163,7 +174,9 @@ rule, made apart, then merge as long as they change different lines.
 
 The units and names chapter records nearest lexical binding and callable
 shadowing (UNIT-10, UNIT-12), including switch bindings read by a later
-anonymous capture (CTRL-6, FN-14).
+anonymous capture (CTRL-6, FN-14). The control flow chapter covers
+configured switch labels reached through module constants and field
+defaults (CTRL-6, UNIT-13, TYPE-5).
 
 - [Source text](rules/source-text.md)
 - [Units and names](rules/units-and-names.md)
@@ -202,7 +215,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | Arguments evaluated in the order written | EXPR-2, EXPR-13 |
 | `ok`, `err`, `is_ok`, `is_err`, `.value`, `.error`, `error(...)`, `?` in a value function, including tag proofs where paths meet | ERR-2, ERR-3, ERR-4, ERR-5 |
 | A failure with its code, reported at the statement of the test that ran | ERR-1, EXPR-3 |
-| `assert`; `assert raises` | TST-4, TST-10, TST-11 |
+| `assert`; `assert raises` with the full decoded code | TST-4, TST-10, TST-11, ERR-16 |
 | A call of core's native candidates and functions, the library's | NATIVE-7, OPS-4 |
 | A struct, a generic one and an abstract one, with `==` of each field; its construction by named fields, defaults and nulls, in the order written; its fields read and assigned; structs in lists, tuples, optionals, sets and dictionaries; a candidate of an operator over one | TYPE-3, TYPE-4, TYPE-5, OPS-2, GEN-4 |
 | A set and a dictionary, in no order, equal whatever the order; their literals; a strict read that fails with `value.missing_key`, an assignment that adds a key, core's `get`; `for` over each | TYPE-14, EXPR-3, EXPR-9, ERR-6, CTRL-12, OPS-2 |
@@ -237,7 +250,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | An application: its statements setting the run's store before its run statement, in the order written; its run statement, `eval` in simulation and `run` in real time, with the entry's arguments held in the order written and the bounds of its `run_config`; its entry unit and executable | UNIT-14, RUN-1, RUN-3, RUN-6, EXPR-2 |
 | `if` and `switch` over a connection in a graph: each branch a child graph of hgraph's `switch_`, taking what it reads whole; the ordinary values and store calls of every branch evaluated once, in wiring; its value, the `var` it assigns, or a `return` and what follows; no `else`, no `default` | CTRL-2, CTRL-3, CTRL-5, CTRL-6, CTRL-13, CTRL-14, CTRL-15, FN-9, ERR-5 |
 | A `var` of a connection; an `if` over an ordinary value that gives a connection | CTRL-1, CTRL-13, CTRL-14 |
-| Graph lowering describes unrolled `for` passes over positions of a fixed connection wired once, ordinary ranges and ordinary collections. Temporal returns in fixed positions and constant ranges select the rest of the passes and the graph tail as their continuation. A loop over changing members rejects in the analyser | CTRL-5, CTRL-7, CTRL-15 |
+| The analyser expands graph statements over struct and atomic struct fields into blocks with one held receiver. Graph lowering describes unrolled `for` passes over positions of a fixed connection wired once, ordinary ranges and ordinary collections. Temporal returns in fixed positions and constant ranges select the rest of the passes and the graph tail as their continuation. A loop over changing members rejects in the analyser | CTRL-5, CTRL-7, CTRL-15, CTRL-17 |
 | Core `map` wires its function once, before the run, with its store calls and other ordinary work, and starts each live dictionary or growing-list child from that wiring on entry. Removal stops the child. Results include local field and growing-list element projections and nullable widening. Fixed positions compose at wiring | FN-9, CTRL-7, MAP-7, MAP-10, CRUN-7, ERR-5, TYPE-14 |
 | A temporal struct, tuple and atomic struct: a field and a position a child of its own, read, given to an endpoint operation and written in a `when` (`out.bid = value`), and its connection in a graph; a whole read, `all_valid` one level deep with an optional child aside, a publication whole and by a delta, `delta_value`, trace cells | TYPE-9, TYPE-15, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-5 |
 | An abstract struct held whole in HGraph's polymorphic bundle, including a dictionary entry or a field of an atomic struct, and an atomic connection widened to its parent | TYPE-3, TYPE-9 |
@@ -257,7 +270,7 @@ unsupported case blocks only the pieces that depend on it.
 
 | Rule | Remaining work |
 | --- | --- |
-| CTRL-7, CTRL-12, CTRL-15, CTRL-2 | Unroll graph statements over fields and fixed structure (the analyser expands struct list comprehensions), and move dynamic child startup to core mapping. The dictionary conformance case stays passing. [#373](https://github.com/hhenson/hgl-compiler/issues/373), [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
+| CTRL-7, CTRL-12, CTRL-15, CTRL-2 | Move dynamic child startup to core mapping. The dictionary conformance case stays passing. [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
 | IDX-4 | Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283), once Core declares one. |
 | FN-17, GEN-17, FN-8 | Parameter reflection and packs declared for a function, including `pack.name`. [#366](https://github.com/hhenson/hgl-compiler/issues/366) |
 | FN-18 | Configuration with a pack declared for a function and compatibility with function types. [#366](https://github.com/hhenson/hgl-compiler/issues/366) |
@@ -283,7 +296,7 @@ the runtime case counts.
 | A keyed map preserves each window's held samples and reports only arrivals in the dictionary delta, including when a child publishes again | TYPE-11, END-3, MAP-10 | `keyed.h`, `windows.h` | `mapped_window_tests.cpp`, `demo.mapped_windows.hgl` |
 | A keyed child clearing its window discards the published history and pending exits while siblings still deliver their exits and arrivals | END-4, END-5, END-9, TYPE-11 | `keyed.h` | `demo.mapped_windows.hgl` |
 | A set split by a map reads as the dictionary that has each member under its own key, whose entry ticks as the member enters | MAP-2, MAP-5, MAP-7, MAP-8 | `keyed.h` | `keyed_tests.cpp`, `demo.map_over_sets.hgl` |
-| A map's key enters as its child starts and leaves as it stops, with a value only while the child has one, through nested maps, second maps, references and switches | MAP-7, MAP-10, SET-1, END-4, TIME-3, TIME-7, TIME-9, CTRL-2 | `key_sets.h`, `key_ticks.h`, `key_forwards.h`, `keyed.h`, `map_entries.cpp` | `map_entries_tests.cpp`, `demo.key_wakes.hgl`, `demo.map_child_start.hgl`, `demo.map_child_routes.hgl`, `demo.map_child_clear.hgl`, `demo.map_child_clear_routes.hgl` |
+| A map's key enters as its child starts and leaves as it stops, with a value only while the child has one, through nested maps, second maps, references and switches. A vacant list entry retains its positions | MAP-6, MAP-7, MAP-10, SET-1, END-4, TIME-3, TIME-7, TIME-9, TIME-10, CTRL-2 | `key_sets.h`, `key_ticks.h`, `key_forwards.h`, `keyed.h`, `map_entries.cpp`, `made.h` | `map_entries_tests.cpp`, `map_entries_run_tests.cpp`, `demo.key_wakes.hgl`, `demo.map_child_start.hgl`, `demo.map_child_routes.hgl`, `demo.map_child_clear.hgl`, `demo.map_child_clear_routes.hgl` |
 | A dictionary's delta names as removed the keys that lost a value, whether or not the key stays, and none that had no value, also as a reader switches to another dictionary or an entry keeps only the size of a list. A copy of a map's result that changes its source keeps neither a value nor a key of the one before, nor a value in a position or a member of a set | TIME-7, END-5, MAP-8, MAP-10, SET-1, TIME-10, CTRL-2 | `keyed.h`, `map_entries.cpp`, `timing.cpp`, `key_sets.cpp` | `demo.map_child_changes.hgl`, `demo.map_switches.hgl`, `demo.sized_entries.hgl` |
 | A live map key switching to a fresh window publishes its first arrival without the previous window's samples or exit | CTRL-2, TYPE-11, END-9, MAP-10 | `map_entries.cpp` | `demo.mapped_windows.hgl` |
 | Invalidating a composite output or removing a list position discards descendant window samples and cancels their expiry | END-4, END-9, TYPE-11 | `endpoints.h`, `list_endpoints.h`, `windows.cpp` | `demo.window_invalidation.hgl` |
@@ -319,25 +332,26 @@ the runtime case counts.
 | The first failure reports its HGL operation, including through capture and a later raise | ERR-4, ERR-17 | `failure.cpp`, `capture.cpp`, `testing.cpp` | `capture_tests.cpp`, `audit.failure_places.hgl` |
 | A capture starts with its parent, stops the failed part and restarts on input unless disabled. It exposes its value, and its error ticked with each failure and where it failed; a failure of `start` escaping it; a child's key-set projection forwarded by hgraph; a `result` published whole | ERR-2, ERR-4, ERR-7, ERR-8, SET-1 | `capture.h`, `capture.cpp`, `key_sets.h` | `capture_tests.cpp` |
 | What a `ref` parameter designates: the reference its `REF` input holds, present from the start where it is given a connection, one made of separate connections included, or none, which an ordinary reader of the result it is published to observes; a position of a fixed list designated, the index checked, `value.index_out_of_range` outside it; a dictionary's entry selected by key, what its reader observes as the key and the membership change, including reuse of a watched slot; the child of a growing list an index names, one below zero counted from the end the list has; an endpoint operation on a child of a reference, which observes the reference | FN-16, TIME-10, IDX-6, END-10, EXPR-3, EXPR-7 | `references.h` | `references_tests.cpp`; the index below zero in `hgl_cli`'s `tests/hgraph/list_indices.rs`, the child of a reference in its `demo.ref_children.hgl` |
-| The services an adaptor of HGL serves, a `feed`, a `subscribe` and a `request`, with clients in the root graph and in children at any depth: ids, `keys` and `requests`, replies, time-outs, removal of a client, and what crosses a feedback, at core's times | CSVC-5 to CSVC-7, CSVC-14 to CSVC-17, CSVC-23 to CSVC-27, CSVC-29, CSVC-32, CSVC-35, CSVC-36 | `services.h` | `services_tests.cpp`, `services_streams_tests.cpp`, `services_integration_tests.cpp` |
-| A `publish`: a client's id and entry, joins, leaves and removals alone, an argument that changes its source, a key that comes or goes with no value, and the dictionary one smallest step later through a feedback, windows included, over the forms an argument has | SVC-50 to SVC-53, SVC-55, CSVC-5, CSVC-43 to CSVC-47, TYPE-11, END-5, SET-1 | `services.h`, `crossing.cpp`, `map_entries.cpp` | `publish_tests.cpp`, the `publish_crossing` tests, `services_integration_tests.cpp`, `demo.publishes.hgl`, `demo.publish_types.hgl`, `demo.publish_windows.hgl` |
+| The services an adaptor of HGL serves, a `feed`, a `subscribe` and a `request`, with clients in the root graph and in children at any depth: ids, `keys` and `requests`, replies, time-outs, removal of a client, and what crosses a feedback, at core's times | SVC-9, CSVC-5 to CSVC-7, CSVC-14 to CSVC-17, CSVC-23 to CSVC-27, CSVC-29, CSVC-32, CSVC-35, CSVC-36 | `services.h` | `services_tests.cpp`, `services_streams_tests.cpp`, `services_integration_tests.cpp`, `demo.service_replies.hgl` (crossed client and request IDs) |
+| A `publish`: a client's id and entry, joins, leaves and removals alone, an argument that changes its source, a key that comes or goes with no value, and the dictionary one smallest step later through a feedback, windows included, over the forms an argument has | SVC-50 to SVC-53, SVC-55, CSVC-5, CSVC-43 to CSVC-47, TYPE-11, END-5, SET-1 | `services.h`, `crossing.cpp`, `map_entries.cpp` | `publish_tests.cpp`, the `publish_crossing` tests, `services_integration_tests.cpp`, `demo.publishes.hgl`, `demo.publish_types.hgl`, `demo.publish_windows.hgl`, `demo.service_choice.hgl` |
+| A native channel carrying a delta value in either direction, including the removal of a struct field | CSVC-9, CSVC-20, TYPE-16a, TYPE-16i | `channel_calls.h` | `demo.channels/shapes.hgl`, `shapes.cpp` |
 | The arrivals of a native adaptor's channel as deltas of its result type: which join and which are arrivals of their own, and what `conflate` publishes of any, held against the offers published one by one | CSVC-2, CSVC-3, CSVC-11, CSVC-20, END-5, TYPE-16e, TYPE-16f | `arrivals.h`, `channels.h` | `arrivals_tests.cpp`, the `arrivals_merge` tests, `connector_tests.cpp`, `connector_dict_run_tests.cpp` |
-| The channels an adaptor of HGL serves: what is sent, the three takes, a call in a child, the status, and an instance that nothing calls, at core's times | CSVC-1, CSVC-3, CSVC-4, CSVC-11 to CSVC-13, CSVC-19, CSVC-20, CSVC-33, CSVC-38, CSVC-39 | `service_channels.h` | the `service_channels` tests, `services_integration_tests.cpp` |
+| The channels an adaptor of HGL serves: what is sent, the three takes, a call in a child, the status, and an instance that nothing calls, at core's times | CSVC-1, CSVC-3, CSVC-4, CSVC-11 to CSVC-13, CSVC-19, CSVC-20, CSVC-33, CSVC-38, CSVC-39 | `service_channels.h` | the `service_channels` tests, `services_integration_tests.cpp`, `demo.channels.hgl` |
 | The branch of no `else`, a connection that never ticks; the branch of no `default`, which fails with the selector's value; a child's result given a terminal of its own | CTRL-3, CTRL-6, CTRL-13, FN-9 | `control.h` | `control_tests.cpp` |
 | Stopping a child on selector loss and sampling a newly selected result once, including through an outer selection or the same connection | CTRL-2, CTRL-13, CTRL-14, CTRL-15, EXPR-7, TIME-3, TIME-10, TYPE-11 | `control.h`, `control.cpp` | `control_tests.cpp`, `demo.branch_samples.hgl` |
 | A nullable scalar's temporal form: its payload read checked, a published null; a nullable value held by hgraph as an atomic; `==` and `!=` of two connections of one nullable type compared whole, by a program's selected equality where one is given; a nullable struct or tuple held whole, a tuple's delta published only where it gives every position or none | TYPE-14, TYPE-15, TYPE-16, TIME-1, TIME-7, OPS-2 | `nullables.h`, `structs.h` | `structs_nullable_tests.cpp` |
 | A struct's, a tuple's and an atomic struct's temporal forms: a child's view and connection, a whole read checked, `all_valid`, a publication whole and by a delta, the delta read, a field of an atomic struct, what a whole cell publishes and the text of a struct; one as a part of a list, and a list as a part of one, a list field carried whole across hgraph's value layer | TYPE-9, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-9 | `structs.h` | `structs_tests.cpp` |
 | A set's and a dictionary's temporal forms, hgraph's `TSS` and `TSD`: published whole and by a delta, an empty delta and a removal of what is not held no tick but where it makes one valid, two deltas in a cycle one change, a pair that cancels no tick where direct replay ticks an empty one, an invalidation emptying it; read whole checked; an entry of a dictionary an endpoint whether or not it is held; a nullable value's entry, a held null among them; an entry that is a struct, a tuple or a list published through its own form; whole trace cells published as their change; their names and text | TYPE-9, TYPE-14, TYPE-16, TIME-1, TIME-2, TIME-7, TIME-9, END-3, END-4, END-5, END-6, SET-1, ERR-14, TST-5, TST-9 | `keyed.h`, `key_sets.h` | the `keyed` tests |
 | An enum as a value of the library and of the test host: its HGL name, its members' text, its schema with hgraph; core's `CmpResult`, `ZeroPolicy`, `Rounding`, `ByteOrder`, `InvalidPolicy`, `LogLevel`, `ClosedEnds` | TYPE-7, TST-4, TST-5, OPS-3 | `values.h`, `traces.h` | `traces_tests.cpp` |
-| The timing of a source's `yield`, and its completion | SOURCE-2, SOURCE-3, SOURCE-4 | `sources.h` | `sources_tests.cpp` |
+| The timing of a source's `yield`, and its completion | SOURCE-2, SOURCE-3, SOURCE-4 | `sources.h` | `sources_tests.cpp`, `demo.yield_order.hgl` |
 | Whether an input ticked in an evaluation, published or lost its value, by which a node with a timer tells its wakes apart; a capability lent to a source's body for one resumption | TIME-3, TIME-9, END-4, SOURCE-1, TIME-8 | `timing.h` | `timing_tests.cpp` |
 | A source's body as a coroutine, `generator<T>`: run on to each `yield` as it is resumed, in loops and branches, giving what it yields; what it lets out thrown again where it was resumed; its frame and the locals in it destroyed wherever it stopped | SOURCE-1 | `generator.h` | `generator_tests.cpp` |
-| Tests registered by name and run as named, from an entry unit that includes no hgraph header; `assert`; `assert raises`; a test held to a time limit, failed once past it and its runs stopped | TST-2, TST-10, TST-11, TST-15, TST-17 | `host.h`, `testing.h` | `testing_tests.cpp` |
+| Tests registered by name and run as named, from an entry unit that includes no hgraph or C++ standard library header; `assert`; `assert raises`; a test held to a time limit, failed once past it and its runs stopped | TST-2, TST-10, TST-11, TST-15, TST-17 | `host.h`, `testing.h` | `host_entry.cpp`, `host_tests.cpp`, `testing_tests.cpp` |
 | Traces of scalars, nullables, tuples and lists, written dense and timed, each cell whole or a delta; their comparison with an eval's recording and the values its result held, and where two first differ; what one written out replays to an input and gives a `const fn`, a cell written whole published from what each position of a list or a tuple held, a list of lists among them | TST-4, TST-5, TST-6, TST-7, TST-9, TST-16, CEVAL-2, TYPE-16 | `traces.h`, `testing.h` | `traces_tests.cpp`, `testing_tests.cpp` |
 | A dictionary of windows given to a `const fn` as a trace preserves arrivals and empty changes on expiry | TYPE-11, TYPE-16, TST-16, CEVAL-4 | `traces.h`, `testing.h` | `traces_window_tests.cpp`, `demo.window_trace.hgl` in `fixtures::windows` |
 | A list, a fixed list or a tuple of windows keeps each arrival as its delta through its recording, its written traces and their replay; an empty one written whole, `[]`, `{:}` or `([], 3)`, removes what each position or key held, and a window written whole fails as an internal fault | TYPE-11, TYPE-16, TST-5, TST-9, TST-16, TIME-7, CEVAL-2, CEVAL-4 | `traces.h`, `testing.h` | `traces_window_tests.cpp`, `demo.window_trace.hgl` in `fixtures::windows` |
 | A struct written whole in a trace keeps each window field's state from earlier cells, the struct nested in a struct, a list, a tuple or a dictionary among them: a whole `xs: []` after an arrival removes each position; a recursive nullable beside a window is no window | TYPE-6, TYPE-11, TYPE-16, TST-5, TST-9, TST-16, TIME-7 | `structs.h`, `traces.h` | `structs_window_tests.cpp`, `demo.struct_window_trace.hgl` in `fixtures::windows` |
-| A run's bounds, the run in simulation and in real time, its store and its recording; an eval and its failure | CRUN-1, CRUN-2, CRUN-3, CRUN-7, CRUN-8, CEVAL-1, CEVAL-4, CEVAL-5, CEVAL-6, RUN-3 | `testing.h` | `testing_tests.cpp`, `sources_tests.cpp` |
+| A run's bounds, the run in simulation and in real time, its store and its recording; an eval and its failure | CRUN-1, CRUN-2, CRUN-3, CRUN-7, CRUN-8, CEVAL-1, CEVAL-4, CEVAL-5, CEVAL-6, RUN-3 | `run.h`, `testing.h` | `testing_tests.cpp`, `sources_tests.cpp` |
 | What each run of a test published and how it ended, recorded for the comparison of two targets (#3001), a run that failed with what it had published | TST-5, CEVAL-4, CEVAL-6 | `record.h`, `testing.h` | `record_tests.cpp`, `two_records_of_a_program_are_the_same_on_the_sdk` |
 | A window of a tick count and of a duration, hgraph's `TSW` and `TSWDuration`: a publication to one; `all_valid`; its value read checked, where hgraph reads the values held below the minimum (`hgraph_window_read.cpp`, hgraph alone); its delta, absent at branch entry or an exit alone, in plain, result and nullable reads; `removed_value` where a `result` is taken; values leaving by age, and `last_modified` at an exit | CTRL-2, TYPE-11, END-3, END-9, ERR-14 | `windows.h` | `window_tests.cpp`, `hgraph_window_read.cpp` |
 | Whether an input holds what a lifted call reads, as a node's `expect` line reads it: valid, all valid where a struct, a tuple, a fixed list or a window, and no child however deep valid and not all valid; a position of an unsized list that holds no value read as TIME-1's table has it, NaN for an `f64`, null for a `T?`, and a failed read, `value.unset_read`, for any other | FN-11, FN-12, FN-20, LIFT-11 | `admitted.h` | `hgl_cli`'s `hgraph/fixtures/calls_and_types/audit.expect_guards.hgl` |

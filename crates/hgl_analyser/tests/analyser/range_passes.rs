@@ -167,6 +167,33 @@ fn an_operator_that_is_hgl_code_keeps_the_range_and_its_index() {
     );
 }
 
+/// GEN-4a, CTRL-16, GEN-17: such a bound is not known to give no pass, so what
+/// the loop's body applies is checked, in a graph and in value code (#3924).
+#[test]
+fn a_bound_that_is_hgl_code_leaves_out_no_struct() {
+    let program = concat!(
+        "module m\n",
+        "const SECOND: i64 = 1\n",
+        "struct Pick<...Ts> { value: Ts[SECOND] }\n",
+        "fn graph(x: i64) -> i64 {\n",
+        "    for i in 0..<(0 + 0) { let held: Pick<i64>? = null }\n",
+        "    return x\n",
+        "}\n",
+        "const fn value() -> i64 {\n",
+        "    for i in 0..<(0 + 0) { let held: Pick<i64>? = null }\n",
+        "    return 0\n",
+        "}\n",
+    );
+    let checked = with_hgl_addition(program);
+    let reports = [
+        "m.hgl:5:38 type/pack.name GEN-17",
+        "m.hgl:9:38 type/pack.name GEN-17",
+    ];
+    assert_eq!(checked.summary(), reports, "{}", checked.report);
+    let native = check(&[("m.hgl", program)]);
+    assert!(native.findings.is_empty(), "{}", native.report);
+}
+
 /// CTRL-16, EXPR-7 (#4491): the ordinary reading keeps the guard and its
 /// index together in one loop.
 #[test]
@@ -185,6 +212,97 @@ fn a_guarded_index_past_the_limit_uses_an_ordinary_loop() {
     ));
 }
 
+/// CTRL-16, EXPR-7, EXPR-17 (#4491): a field guard protects only
+/// its own arm, even when the struct is first bound inside the loop.
+#[test]
+fn a_field_guard_past_the_limit_keeps_the_index_in_its_arm() {
+    for domain in ["q", "row"] {
+        for tail in ["ys[0]", "xs[i]"] {
+            let checked = module(&format!(
+                r#"struct Q {{ bid: f64 }}
+fn prefix(q: Q, xs: list<f64, 2>) -> f64 {{
+    var sum = xs[0]
+    for i in 0..<4097 {{
+        let row = q
+        let ys = [for name in {domain}: if i < 2 && name == "bid" {{ xs[i] }} else {{ xs[0] }}]
+        sum = sum + {tail}
+    }}
+    return sum
+}}
+"#,
+            ));
+            let expected = if tail == "xs[i]" {
+                vec!["type/list.index"]
+            } else {
+                Vec::new()
+            };
+            let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+            assert_eq!(codes, expected, "{domain}, {tail}: {}", checked.report);
+        }
+    }
+}
+
+/// CTRL-16, EXPR-7, EXPR-17: i limits j, so the field guard on i
+/// also protects xs[j]. The same index after the guard is still checked.
+#[test]
+fn a_field_guard_protects_an_index_bounded_by_the_guarded_range() {
+    for (tail, expected) in [("ys[0]", None), ("xs[j]", Some("type/list.index"))] {
+        let checked = module(&format!(
+            r#"struct Q {{ bid: f64 }}
+fn prefix(q: Q, xs: list<f64, 2>) -> f64 {{
+    var sum = xs[0]
+    for i in 0..<4097 {{
+        let row = q
+        for j in 0..<i {{
+            let ys = [for name in row: if i <= 2 && name == "bid" {{ xs[j] }} else {{ xs[0] }}]
+            sum = sum + {tail}
+        }}
+    }}
+    return sum
+}}
+"#,
+        ));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(codes, expected.as_slice(), "{tail}: {}", checked.report);
+    }
+}
+
+/// CTRL-16, EXPR-7, EXPR-17: the guard on i reaches k through
+/// j only when j actually bounds k. With 0..<3, k = 2 is reachable.
+#[test]
+fn a_field_guard_follows_only_bounds_that_determine_the_index() {
+    for bound in ["j", "3"] {
+        let checked = module(&format!(
+            r#"struct Q {{ bid: f64 }}
+fn prefix(q: Q, xs: list<f64, 2>) -> f64 {{
+    var sum = xs[0]
+    for i in 0..<4097 {{
+        for j in 0..<i {{
+            for k in 0..<{bound} {{
+                let ys = [for name in q: if i <= 2 && name == "bid" {{ xs[k] }} else {{ xs[0] }}]
+                sum = sum + ys[0]
+            }}
+        }}
+    }}
+    return sum
+}}
+"#,
+        ));
+        if bound == "j" {
+            assert!(checked.findings.is_empty(), "{}", checked.report);
+        } else {
+            assert!(
+                checked
+                    .findings
+                    .iter()
+                    .any(|finding| finding.code == "type/list.index"),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// CTRL-16, EXPR-7: an ordinary reading that rejects reports the limit.
 /// A loop needing only index checks still judges the index in every pass.
 #[test]
@@ -197,9 +315,16 @@ fn a_loop_of_too_many_passes_tells_the_limit() {
         "    }\n",
         "    return sum\n",
         "}\n",
-        "fn last(xs: list<f64, 4096>) -> f64 {\n",
+        // CTRL-16, EXPR-17: the list element cannot select an arm.
+        // Requesting separate passes here would lose the index error.
+        "fn last(xs: list<f64, 4096>, names: list<str, 1>) -> f64 {\n",
         "    var sum = xs[0]\n",
-        "    for i in 0..<4097 { sum = sum + xs[i] }\n",
+        "    for i in 0..<4097 {\n",
+        "        let ys = [for n in names: if i == 0 && n == \"bid\" { xs[0] } else { xs[1] }]\n",
+        "        let local_names = names\n",
+        "        let zs = [for n in local_names: if i == 0 && n == \"bid\" { xs[0] } else { xs[1] }]\n",
+        "        sum = sum + xs[i]\n",
+        "    }\n",
         "    return sum\n",
         "}\n",
     ));
@@ -333,4 +458,85 @@ fn a_type_written_in_a_pass_is_held_to_its_sizes() {
             assert_eq!(codes, Vec::from_iter(code), "{text}{}", checked.report);
         }
     }
+}
+
+/// CTRL-16, EXPR-17: the else arm is invalid if checked.
+fn field_pick(end: usize, condition: &str) -> String {
+    format!(
+        r#"struct Q {{ bid: f64 }}
+fn pick(q: Q, x: f64) -> f64 {{
+    var y = x
+    for i in 0..<{end} {{
+        let xs = [for name in q: if {condition} && name == "bid" {{ x }} else {{ x + "bad" }}]
+        y = xs[0]
+    }}
+    return y
+}}
+"#,
+    )
+}
+
+/// CTRL-16, EXPR-17: when the pass limit prevents selection by a
+/// range and field guard, explain why the dead arm was checked.
+#[test]
+fn a_rejected_field_arm_reports_the_range_limit() {
+    let checked = module(&field_pick(4097, "i < 4097"));
+    let mut codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    codes.sort_unstable();
+    assert_eq!(
+        codes,
+        ["local:type/range.passes", "operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
+}
+
+/// CTRL-16, EXPR-17: a temporal input forces both arms to be read
+/// even if the range is short enough to unroll.
+#[test]
+fn a_runtime_field_guard_does_not_report_the_range_limit() {
+    for end in [1, 4097] {
+        let checked = module(&field_pick(end, "x > 0.0 && i < 4097"));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(
+            codes,
+            ["operator/operator.no_candidate"],
+            "{end}: {}",
+            checked.report
+        );
+    }
+}
+
+/// CTRL-16, EXPR-17: the range index and field name are both constant
+/// in the inner pass, so only the selected arm is checked.
+#[test]
+fn a_guard_can_combine_a_range_index_and_a_field_name() {
+    let mut source = field_pick(1, "i == 0");
+    source.push_str("test one { assert eval pick(q: [Q(bid: 1.0)], x: [5.0]) == [5.0] }\n");
+    let checked = module(&source);
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// CTRL-16, EXPR-17: an ordinary list element cannot select an arm,
+/// even when the outer range index is constant.
+#[test]
+fn a_range_pass_does_not_make_a_list_element_constant() {
+    let checked = module(
+        r#"fn pick(names: list<str, 1>, x: f64) -> f64 {
+    var y = x
+    for i in 0..<1 {
+        let xs = [for name in names: if i == 0 && name == "bid" { x } else { x + "bad" }]
+        y = xs[0]
+    }
+    return y
+}
+"#,
+    );
+    let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
 }

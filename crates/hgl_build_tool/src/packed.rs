@@ -100,6 +100,13 @@ fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
     plan
 }
 
+/// The survey spans all jobs, including tests that replace the object store.
+struct GateFiles {
+    timings: tempfile::TempDir,
+    store: Option<tempfile::TempDir>,
+    survey: Option<tempfile::NamedTempFile>,
+}
+
 /// Run each group in the selected plan. A standalone SDK harness has the full grant.
 pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Result<u8> {
     if standalone.is_some() && matches!(suite, Suite::GateCore) {
@@ -112,23 +119,18 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
     let report = programs::Report::from_env()?;
     let plan = sdk_plan(suite, standalone.is_some(), report.enabled);
     children::watch()?;
-    let timings = tempfile::tempdir()?;
-    // Full (nightly) bypasses sharing.
+    // Full (nightly) bypasses sharing. Selective retries still share
+    // objects, but cannot supply a complete inventory for comparison.
     let share = matches!(suite, Suite::Gate | Suite::GateCore | Suite::GateSdk) && shares_objects();
-    let store = share.then(tempfile::tempdir).transpose()?;
+    let survey = share && matches!(suite, Suite::GateCore | Suite::GateSdk) && !report.is_retry();
+    let files = GateFiles {
+        timings: tempfile::tempdir()?,
+        store: share.then(tempfile::tempdir).transpose()?,
+        survey: survey.then(tempfile::NamedTempFile::new).transpose()?,
+    };
     let clock = Instant::now();
     let start = timing::now();
-    let run = |job| {
-        run_job(
-            job,
-            jobs,
-            root,
-            standalone,
-            &report,
-            timings.path(),
-            store.as_ref().map(tempfile::TempDir::path),
-        )
-    };
+    let run = |job| run_job(job, jobs, root, standalone, &report, &files);
     let result = report.run(
         io::stdout(),
         &plan,
@@ -143,7 +145,13 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
         run,
     );
     let wall = clock.elapsed();
-    timing::report(timings.path(), start, wall, io::stdout().lock())?;
+    #[cfg(unix)]
+    if let Some(survey) = &files.survey
+        && matches!(result, Ok(0))
+    {
+        objects::report(survey.path(), io::stdout().lock())?;
+    }
+    timing::report(files.timings.path(), start, wall, io::stdout().lock())?;
     result
 }
 
@@ -164,8 +172,7 @@ fn run_job(
     root: &Path,
     standalone: Option<&Path>,
     report: &programs::Report,
-    timings: &Path,
-    store: Option<&Path>,
+    files: &GateFiles,
 ) -> Result<u8> {
     let hgl = root.join("target/debug/hgl");
     let core = root.join("spec/hgl_core");
@@ -217,15 +224,19 @@ fn run_job(
     };
     command
         .env_remove("HGL_PACKED_CXX")
-        .env_remove("HGL_PACKED_OBJECTS");
-    if let Some(store) = store {
+        .env_remove("HGL_PACKED_OBJECTS")
+        .env_remove("HGL_PACKED_OBJECT_SURVEY");
+    if let Some(survey) = &files.survey {
+        command.env("HGL_PACKED_OBJECT_SURVEY", survey.path());
+    }
+    if let Some(store) = &files.store {
         command
             .env("HGL_PACKED_CXX", env::current_exe()?)
-            .env("HGL_PACKED_OBJECTS", store);
+            .env("HGL_PACKED_OBJECTS", store.path());
     }
     command
         .env("HGL_TEST_ROOT", root)
-        .env("HGL_PACKED_SDK_TIMING", timings)
+        .env("HGL_PACKED_SDK_TIMING", files.timings.path())
         .env("TMPDIR", work.path())
         .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string());
     let mut log = programs::Report::capture(&mut command)?;
@@ -357,7 +368,7 @@ fn split_steps_cover_the_packed_gate() {
             assert_eq!(platforms.len(), 1, "{name} platforms");
             assert_eq!(platforms[0].as_str(), Some(platform), "{name} platform");
             let triggers = step["on"].as_array().unwrap();
-            for trigger in ["main", "train", "workflow-dispatch"] {
+            for trigger in ["main", "workflow-dispatch"] {
                 assert!(
                     triggers.iter().any(|on| on.as_str() == Some(trigger)),
                     "{name} does not run on {trigger}"
@@ -407,6 +418,27 @@ fn integration_waits_for_the_core_half_alone() {
                 "{prefix}sdk-integration has a larger {grant} than the Core half"
             );
         }
+    }
+}
+
+/// #4676: the tester runs one step of a cargo group at a time, so the
+/// workspace tests and the pins' check share theirs with no other step.
+#[test]
+fn the_workspace_tests_and_the_pins_have_cargo_groups_of_their_own() {
+    let steps = TesterSteps::read();
+    for (group, members) in [
+        ("workspace-tests", &["test", "test-full"][..]),
+        ("pins", &["check-lists-pins"]),
+    ] {
+        let mut found: Vec<_> = steps
+            .0
+            .iter()
+            .filter(|step| step.get("cargo_group").and_then(toml::Value::as_str) == Some(group))
+            .filter_map(|step| step["name"].as_str())
+            .collect();
+        // Sorted, so the order in the file is free and a duplicate still fails.
+        found.sort_unstable();
+        assert_eq!(found, members, "{group}");
     }
 }
 
