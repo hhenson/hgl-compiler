@@ -34,8 +34,18 @@ fn answered(one: atomic<Answer>) -> dict<tuple<requestor_id, request_id>, result
     when modified(one) {
         let reply = one.value
         if is_ok(reply) {
-            let absent = reply.value == 100
-            if (one.last == null) == absent && (one.control == null) == absent {
+            let last = one.last
+            let control = one.control
+            let matches = if reply.value == 100 {
+                last == null && control == null
+            } else if last == null {
+                false
+            } else if control == null {
+                false
+            } else {
+                last == one.request && control * 10 == reply.value
+            }
+            if matches {
                 return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(
                     updated: {(one.client, one.request): reply},
                 )
