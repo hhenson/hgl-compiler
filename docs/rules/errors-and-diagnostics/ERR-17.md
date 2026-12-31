@@ -8,6 +8,7 @@ lowering: partial
 
 hgraph: partial
 
+- An operation in a callback emitted with core’s `map` retains its own line for a failed `expect` (ERR-17.3, FN-20). Tests in `checked_calls`.
 - A captured hook failure keeps its HGL raise site when it escapes during
   teardown or restart, including through an enclosing capture (ERR-8).
 - Value operations, hooks, yields and writes report their HGL places. A false

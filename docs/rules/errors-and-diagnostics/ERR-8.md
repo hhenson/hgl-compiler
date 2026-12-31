@@ -10,6 +10,7 @@ analyser: done
 
 lowering: done
 
+- ERR-8.3, MAP-2, TIME-10: a captured map watches value ticks of free connections and designation changes of whole arguments passed by reference (#4148).
 - The enclosing graph evaluates the option before the arguments of the covered call.
   Admission and cycle checks include its service calls (SVC-11, SVC-39).
   Its writes and possible failures count in argument order (EXPR-2, EXPR-3).

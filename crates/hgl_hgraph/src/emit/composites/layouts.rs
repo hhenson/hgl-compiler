@@ -305,6 +305,25 @@ fn template_arguments(
         return Some(String::new());
     }
     let shape = pack_shape(read);
+    // GEN-10c: Pair<...Ts> can name a fixed-arity field inside a
+    // variadic template. The analyser checks the width at application,
+    // where template_keeps also sees each argument of the nested field.
+    if within.is_some()
+        && let [GenericArgument::Type(ty @ Type::Parameter { .. })] = arguments
+        && names_pack(program, ty)
+        && read
+            .generics
+            .iter()
+            .all(|parameter| matches!(parameter.kind, GenericKind::Type | GenericKind::Plain))
+        && layout_queries(program, struct_of).is_empty()
+    {
+        let pack = if delta {
+            delta_argument(program, ty, within, keeps)
+        } else {
+            cpp_type_in_with(program, ty, within, keeps)
+        }?;
+        return Some(format!("<{pack}...>"));
+    }
     let fixed = read.generics.len() - usize::from(shape == PackShape::One);
     if shape == PackShape::Unsupported
         || (shape == PackShape::One && arguments.len() < fixed)
@@ -982,8 +1001,8 @@ enum PackShape {
     /// No pack: each parameter takes one argument.
     Plain,
     /// One pack, C++'s `class... Ts_`, written after the other parameters
-    /// (`template_order`), which the struct's fields name only as a position
-    /// of a tuple, and its parents so or as an argument passed on whole.
+    /// (`template_order`). A tuple can expand it in place, and a field
+    /// or a parent can take it as a whole argument list.
     One,
     /// Any other use of a pack, which the target does not write yet.
     Unsupported,
@@ -1009,12 +1028,19 @@ fn pack_shape(read: &hgl_analyser::StructType) -> PackShape {
             }
         }))
     };
+    // GEN-10c: a field can forward the entire pack as its argument list.
+    let field = |ty: &Type| {
+        if let Type::Named { arguments, .. } = ty
+            && let [GenericArgument::Type(Type::Parameter { at, .. })] = arguments.as_slice()
+            && *at == pack.at
+        {
+            return true;
+        }
+        pack_only_in_tuples(ty, pack.at)
+    };
     if packs.len() > 1
         || !read.parents.iter().all(passed_on)
-        || !read
-            .members
-            .iter()
-            .all(|member| pack_only_in_tuples(&member.ty, pack.at))
+        || !read.members.iter().all(|member| field(&member.ty))
     {
         return PackShape::Unsupported;
     }

@@ -10,8 +10,8 @@ analyser: partial
 - An ordinary value of V is taken wherever composition expects an `atomic<V>`: an argument, a result, a binding, a branch, a keyed literal or a written collection, and a candidate's parameter, a generic one among them, ranked below a candidate that takes it as V (GEN-5, #2374). A connection of a structural struct is not
 - What each expression is, a connection or an ordinary value, is recorded on it for the stages after the analyser, and on an instance's body with its candidates in place: a symbol, `&&`, `||` and `!` among them, and a construction, a result form, an element or a field of a connection is one
 - The `graph.recursive` check excludes dispatch calls. The program checks dispatch rounds separately, including calls through function parameters (GEN-39g, tests in `dispatch.rs`).
-- A graph that always calls itself, directly or through other graphs, is `graph.recursive`, whether or not anything calls it (hgl_spec#551, #2439). A call counts unless it stands in a branch of an ordinary `if`, a case of an ordinary `switch`, a loop's body, an anonymous function's body or an operand of `type`, or after a `return` that can skip it; every branch and case of a temporal choice counts, and a `return` there ends that arm alone. No condition's value is looked at. An operator's call counts where the declaration fixes a graph candidate: the one selected where the call is written, so a test's candidate closes no round through a graph of its module (TST-1). Graphs that reach one another have one report, in the first by declaration. A round never crosses a module: one that another module's or an application's candidate closes is accepted here and is wiring's to bound (#2383). A module's calls are those it selects as it is released, so no application's candidate hides a round of its own (#2514).
-- A round that an ordinary value never ends is accepted here; wiring bounds it, with `graph.depth_limit` (#2383, hgraph below).
+- A graph that always calls itself, directly or through other graphs, is `graph.recursive`, whether or not anything calls it (hgl_spec#551, #2439). Arguments are scanned before the enclosing call (EXPR-2), so a return there can skip the call. A call counts unless it stands in a branch of an ordinary `if`, a case of an ordinary `switch`, a loop's body, an anonymous function's body or an operand of `type`, or after a `return` that can skip it; every branch and case of a temporal choice counts, and a `return` there ends that arm alone. No condition's value is looked at. An operator's call counts where the declaration fixes a graph candidate: the one selected where the call is written, so a test's candidate closes no round through a graph of its module (TST-1). Graphs that reach one another have one report, in the first by declaration. A round never crosses a module: one that another module's or an application's candidate closes is accepted here and is wiring's to bound (#2383). A module's calls are those it selects as it is released, so no application's candidate hides a round of its own (#2514).
+- A round that an ordinary value never ends is accepted here; wiring bounds it, with `graph.depth_limit` (#2383, targets below).
 - Left: A graph accepts a connection as the size of a local fixed list (#929, TYPE-10).
 
 lowering: partial
@@ -65,6 +65,21 @@ hgraph: partial
 
 hgl-rust: partial
 
+- Before each graph call, wiring reports `graph.depth_limit` if 64 calls are
+  active or the stack has grown by 1 MiB from the first active call (RUN-4).
+  Child wiring shares both bounds. A completed call releases its slot.
+  The generated test host reserves a 16 MiB stack. Tested in
+  `wiring_bounds_active_graph_calls`, `large_graph_frames_stop_before_the_call_limit`
+  and `a_child_shares_the_graph_call_bound`.
+- Graphs borrow fixed-list and tuple inputs and their parts (EXPR-7).
+  Forwarding the same row many times, directly or by index, uses one
+  array. Named list and tuple bindings and newly built temporaries use
+  heap storage. An ordinary choice or block (CTRL-1, CTRL-10) gives its
+  enclosing graph a box so the array survives its scope. Graph results
+  remain owned. Tested in `graphs_borrow_composite_arguments`,
+  `choices_and_blocks_store_composite_arguments`,
+  `composite_arguments_outlive_their_scopes` and
+  `one_call_can_forward_a_large_input_many_times`.
 - Within one graph, equal lifted scalar calls share the first call's output
   before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,
   policy, endpoints in parameter order and scalar binding. The sign of zero

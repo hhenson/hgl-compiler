@@ -237,3 +237,94 @@ fn condition_option_names_ignores_member_tokens_spelled_like_parameters() {
     let collected = super::condition_option_names(&program, &condition, &signature.parameters);
     assert_eq!(collected, ["chosen"]);
 }
+
+// Each analysis runs on its own thread, so concurrent tests count only their work.
+thread_local! {
+    /// GEN-17: unread pack entries marked while resolving member sets.
+    pub(super) static PACK_MARKERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// GEN-5g: expressions inspected for sequences that take a type from the call.
+    pub(super) static SEQUENCE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn selection_work(body: &str) -> (usize, usize) {
+    let (diagnostics, work) = crate::tests::analyse_with_core(
+        body,
+        || {
+            PACK_MARKERS.set(0);
+            SEQUENCE_VISITS.set(0);
+        },
+        || (PACK_MARKERS.get(), SEQUENCE_VISITS.get()),
+    );
+    assert!(diagnostics.as_slice().is_empty(), "{body}\n{diagnostics:?}");
+    work
+}
+
+/// OPS-1, GEN-5g: inspect the operands of each addition without descending
+/// through the sum to its left. Subtract the fixed cost of checking Core.
+#[test]
+fn long_scalar_sum() {
+    let base = selection_work("").1;
+    for count in [100, 200] {
+        let sum = vec!["x"; count].join(" + ");
+        let visits = selection_work(&format!("const fn total(x: i64) -> i64 => {sum}")).1 - base;
+        // Allow a second pass over the two operands of each link.
+        assert!(
+            visits > 0 && visits <= 4 * (count - 1),
+            "{count} terms, {visits} visits"
+        );
+    }
+}
+
+/// GEN-17: give every named input the same literal and vary the set
+/// that can give it a reading. Return the number of marker writes.
+fn wide_pack(count: usize, constants: &str, alternatives: &[String], reverse: bool) -> usize {
+    let parameters = (0..count).map(|i| format!("p{i}: i64")).collect::<Vec<_>>();
+    let mut arguments = (0..count).map(|i| format!("p{i}: [3]")).collect::<Vec<_>>();
+    if reverse {
+        arguments.reverse();
+    }
+    let mut choices = vec!["list<i64>".to_string()];
+    choices.extend_from_slice(alternatives);
+    selection_work(&format!(
+        "{constants}fn wide({}) -> i64 => p0
+operator chain<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
+impl fn chain<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
+    requires each k in arg_keys(As) {{ As[k] in {{{}}} }} => 1
+fn call() -> i64 => chain(wide, {})",
+        parameters.join(", "),
+        choices.join(", "),
+        arguments.join(", ")
+    ))
+    .0
+}
+
+/// GEN-17: one round marks every independent singleton exactly once.
+#[test]
+fn wide_singleton_pack() {
+    let base = selection_work("").0;
+    for count in [64, 128] {
+        assert_eq!(wide_pack(count, "", &[], false) - base, count);
+    }
+}
+
+/// EXPR-9, GEN-17: a list cannot be a dictionary. A list of sibling
+/// types can require waiting, but each literal still has one reading.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
+#[test]
+fn literals_waiting_on_siblings_are_read_once_each() {
+    let shapes: [fn(usize) -> String; 2] = [
+        |index| format!("dict<str, As[k{index}]>"),
+        |index| format!("list<As[k{index}]>"),
+    ];
+    for shape in shapes {
+        for count in [6, 9, 10] {
+            let constants: String = (0..count)
+                .map(|i| format!("const k{i}: str = \"p{i}\"\n"))
+                .collect();
+            let alternatives: Vec<_> = (0..count).map(shape).collect();
+            for reverse in [false, true] {
+                wide_pack(count, &constants, &alternatives, reverse);
+            }
+        }
+    }
+}

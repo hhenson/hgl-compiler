@@ -114,6 +114,8 @@ hgraph: partial
 - A direct scalar dictionary input in `stop` sees the current entry,
   including a first arrival before gather. A continuing binding keeps
   the child's own sample time (MAP-8, TIME-5, END-6, #2151).
+  A switch to another dictionary in that cycle changes the designation
+  even when the price is equal (END-10, `probe.engine_order::equal_switch`).
 - Left: checking first arrivals of composite entries in `stop`, and sampling a list position that first arrives before a failure prevents the map from gathering (#4998).
 
 hgl-rust: partial

@@ -2,6 +2,7 @@
 
 analyser: partial
 
+- A required value call (GEN-16b) and a result constructor (ERR-2) take fixed arguments to a fixed value. Tests in `constant_parts`.
 - A value function's parameters and result, and a `const` parameter, are ordinary value types; each signature recorded; a value function holds no `state`, `cache`, `inject`, `start`, `when` or `stop`
 - A named parameter or result with a window in an instantiated own, inherited or nested field outside a `delta` argument rejects with `type.not_ordinary` (TYPE-12).
 - A value function cannot `yield` (FN-2, SOURCE-1), with `yield.outside_source`.
