@@ -68,7 +68,8 @@ pub(super) use solving::{
     PredicateReads, strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
 };
 pub(super) use stated::{
-    abstract_struct, declared_condition, matching_condition, matching_requirement,
+    ArmTerm, abstract_struct, condition_arms, declared_condition, matching_condition,
+    matching_requirement,
 };
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;

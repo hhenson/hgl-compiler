@@ -976,7 +976,7 @@ hgl-rust: partial
 analyser: done
 
 - `all_valid` takes a list, tuple, struct, dictionary or window. A set rejects with `endpoint.argument` (TIME-9).
-- For an input or a child whose type is a type parameter, `all_valid` rejects with `endpoint.argument` where the body is declared, unless the `requires` makes the parameter one of these types (TIME-9, GEN-7q, #1227). An entry of a type pack is judged in the instance.
+- For an input or a child whose type is a type parameter, `all_valid` rejects with `endpoint.argument` where the body is declared, unless the `requires` makes the parameter one of these types (TIME-9, GEN-7q, #1227). A child of a type parameter is judged there in each type that the `requires` lists for the parameter and does not rule out. A child of a parameter with no such list (`T in struct`) and an entry of a type pack are judged in the instance.
 
 hgraph: partial
 

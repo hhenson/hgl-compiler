@@ -300,26 +300,35 @@ impl<'a> Typer<'a> {
                 instance_name: None,
                 ..
             } if dependent_projection(value) => {
-                let ty = self.declaration_child_type(base);
-                self.field_at(&ty, name)
-                    .and_then(|member| self.stepped_type(&ty, &Step::Field(member)))
-                    .unwrap_or(Type::Unknown)
+                self.member_type(&self.declaration_child_type(base), name)
             }
             ExprKind::Index { base, index } if dependent_projection(base) => {
-                let ty = self.declaration_child_type(base);
-                match &ty {
-                    Type::List { element, .. } | Type::Dict { value: element, .. } => {
-                        element.as_ref().clone()
-                    }
-                    _ => self
-                        .step(&ty, index)
-                        .and_then(|step| self.stepped_type(&ty, &step))
-                        .unwrap_or(Type::Unknown),
-                }
+                self.indexed_type(&self.declaration_child_type(base), index)
             }
             _ => value.ty.clone(),
         };
         self.singleton_type_bound(&ty).unwrap_or(ty)
+    }
+
+    /// The type of the field `name` of `receiver`, unknown where it has none.
+    pub(super) fn member_type(&self, receiver: &Type, name: &str) -> Type {
+        self.field_at(receiver, name)
+            .and_then(|member| self.stepped_type(receiver, &Step::Field(member)))
+            .unwrap_or(Type::Unknown)
+    }
+
+    /// The type of the child of `receiver` at `index`, unknown where it has
+    /// none.
+    pub(super) fn indexed_type(&self, receiver: &Type, index: &Expr) -> Type {
+        match receiver {
+            Type::List { element, .. } | Type::Dict { value: element, .. } => {
+                element.as_ref().clone()
+            }
+            _ => self
+                .step(receiver, index)
+                .and_then(|step| self.stepped_type(receiver, &step))
+                .unwrap_or(Type::Unknown),
+        }
     }
 
     /// TIME-9: a dependent dot needs a struct in at least one permitted
@@ -1694,16 +1703,6 @@ impl<'a> Typer<'a> {
             },
             ty,
         )
-    }
-
-    /// TIME-9: the type an operation judges `child` by, recovered without
-    /// settling the child HIR.
-    pub(super) fn judged_child_type(&self, child: &Expr) -> Type {
-        if dependent_projection(child) {
-            self.declaration_child_type(child)
-        } else {
-            child.ty.clone()
-        }
     }
 
     /// `invalidate` of `argument`, where that is written as a place in the
