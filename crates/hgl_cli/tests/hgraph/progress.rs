@@ -269,8 +269,8 @@ fn child_output_leaves_the_running_end_on_its_own_json_line() {
     super::executable::publish_executable(
         &child,
         r#"#!/bin/sh
-printf '%s' tail
-if [ "$HGL_TEST_TAIL_LF" = 1 ]; then printf '\n'; fi
+printf '%s' tail >&2
+if [ "$HGL_TEST_TAIL_LF" = 1 ]; then printf '\n' >&2; fi
 printf 'start\nstopped none\n' > "$1"
 "#
         .as_bytes(),

@@ -17,6 +17,7 @@ use crate::sched::InstanceId;
 use crate::stored::registered;
 use crate::views::{NEVER, News};
 use crate::whole::{self, Whole, find, up};
+use crate::wiring::Selector;
 
 /// One fully linked child. A default has no label.
 pub(crate) struct Branch<K, V> {
@@ -45,7 +46,7 @@ pub(crate) fn nested<T: Stored, S: Send + Sync + 'static>(
 }
 
 /// Leave the selector and wakes in the frame (CTRL-2).
-pub(crate) fn nested_switch<V: Stored>(at: Off<Node<V, State>>) -> Nested {
+pub(crate) fn nested_switch<K: Stored, V: Stored>(at: Off<Node<V, State<K>>>) -> Nested {
     nested(at, Storage::new, |node, saved| {
         std::mem::swap(&mut node.own.storage, saved)
     })
@@ -54,7 +55,7 @@ pub(crate) fn nested_switch<V: Stored>(at: Off<Node<V, State>>) -> Nested {
 /// The record of a switch. All instances share the plans and their links.
 pub(crate) struct Host<K, V> {
     pub(crate) desc: &'static NodeDesc,
-    pub(crate) at: Off<Node<V, State>>,
+    pub(crate) at: Off<Node<V, State<K>>>,
     pub(crate) selector: Link<K>,
     pub(crate) branches: Box<[Branch<K, V>]>,
     pub(crate) omitted_else: bool,
@@ -113,11 +114,11 @@ impl Storage {
 }
 
 /// What one live switch keeps.
-pub(crate) struct State {
+pub(crate) struct State<K> {
     storage: Storage,
     /// Selector value and branch index. Two different values can choose
     /// the same default but still require a fresh start (CTRL-2).
-    active: Option<(i64, usize)>,
+    active: Option<(K, usize)>,
     started_walk: u64,
     walking: bool,
     wakes: Wakes,
@@ -126,10 +127,10 @@ pub(crate) struct State {
 }
 
 registered! {
-    [] State { Self { storage, active, started_walk, walking, wakes, unstopped } }
+    [K: Stored] State<K> { Self { storage, active, started_walk, walking, wakes, unstopped } }
 }
 
-impl State {
+impl<K> State<K> {
     fn new() -> Self {
         Self {
             storage: Storage::new(),
@@ -142,20 +143,20 @@ impl State {
     }
 }
 
-impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
+impl<K: Selector, V: Stored + Clone + Default> Host<K, V> {
     /// ERR-4. Preserve the inner node and prepend this selection.
-    fn inside(&self, mut failure: Box<Failure>, key: i64) -> Box<Failure> {
+    fn inside(&self, mut failure: Box<Failure>, key: &K) -> Box<Failure> {
         failure.path.steps.insert(
             0,
             Step {
                 node: self.desc,
-                key: key.to_string().into(),
+                key: key.name(),
             },
         );
         failure
     }
 
-    fn stop(&self, host: Lower<'_>, own: &mut State, cx: &Cx<'_>) -> Result<(), Box<Failure>> {
+    fn stop(&self, host: Lower<'_>, own: &mut State<K>, cx: &Cx<'_>) -> Result<(), Box<Failure>> {
         let Some((key, index)) = own.active.take() else {
             return own.unstopped.take().map_or(Ok(()), Err);
         };
@@ -181,23 +182,23 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
         while own.storage.hints.len() != 0 {
             own.storage.hints.drop_first();
         }
-        stopped.map_err(|failure| self.inside(Box::new(failure), key))
+        stopped.map_err(|failure| self.inside(Box::new(failure), &key))
     }
 
     /// Stops before starting, even where the same default is chosen again.
-    fn select(&self, host: Lower<'_>, own: &mut State, cx: &Cx<'_>) -> Result<(), Box<Failure>> {
-        let value = host.input(self.selector, cx.now()).value().copied();
-        if value.map(Into::into) == own.active.map(|(key, _)| key) {
+    fn select(&self, host: Lower<'_>, own: &mut State<K>, cx: &Cx<'_>) -> Result<(), Box<Failure>> {
+        let value = host.input(self.selector, cx.now()).value();
+        if value == own.active.as_ref().map(|(key, _)| key) {
             return Ok(());
         }
         self.stop(host, own, cx)?;
-        let Some(value) = value else {
+        let Some(key) = value else {
             return Ok(());
         };
         let index = self
             .branches
             .iter()
-            .position(|b| b.key == Some(value))
+            .position(|b| b.key.as_ref() == Some(key))
             .or_else(|| self.branches.iter().position(|b| b.key.is_none()));
         let Some(index) = index else {
             if self.omitted_else {
@@ -207,7 +208,6 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             let fault = Fault::new("switch.unmatched", self.desc.at);
             return Err(Box::new(Failure::new(fault, self.desc, Phase::Run)));
         };
-        let key = value.into();
         let branch = &self.branches[index];
         let plan = &branch.plan;
         // CTRL-2, CTRL-13. Stops and the scalar copy release every reader
@@ -238,7 +238,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             own.unstopped = failed.stop.map(|failure| self.inside(failure, key));
             return Err(self.inside(Box::new(failed.first), key));
         }
-        own.active = Some((key, index));
+        own.active = Some((key.clone(), index));
         own.started_walk = cx.walk;
         Ok(())
     }
@@ -249,7 +249,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
     fn walk(
         &self,
         host: Lower<'_>,
-        own: &mut State,
+        own: &mut State<K>,
         out: &mut Out<'_, V>,
         cx: &Cx<'_>,
     ) -> Result<Walked, Box<Failure>> {
@@ -258,7 +258,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             own.wakes.before(now);
             self.select(host, own, cx)?;
         }
-        let Some((key, index)) = own.active else {
+        let Some((key, index)) = &own.active else {
             out.invalidate();
             own.wakes.pending = NEVER;
             return Ok(Walked::Done);
@@ -268,7 +268,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
             ports,
             result,
             ..
-        } = &self.branches[index];
+        } = &self.branches[*index];
         let Storage {
             frame,
             unseen,
@@ -295,7 +295,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
                 // CTRL-13. Entry and a simultaneous publication are one tick.
                 if first || news == News::Value {
                     match input.value() {
-                        Some(value) => out.write(*value),
+                        Some(value) => out.write(value.clone()),
                         None => out.invalidate(),
                     }
                 }
@@ -310,7 +310,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
     }
 }
 
-impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Called for Host<K, V> {
+impl<K: Selector, V: Stored + Clone + Default> Called for Host<K, V> {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
         match job {
             Job::Init(start) => start.make(
@@ -347,9 +347,9 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Called for H
             }
             Job::Mesh(frame, path) => {
                 let own = &mut frame.split(self.at).1.own;
-                let (_, index) = own.active.expect("a live selection");
+                let (_, index) = own.active.as_ref().expect("a live selection");
                 let region = own.storage.frame.as_mut().expect("live branch");
-                crate::mesh::wake(&self.branches[index].plan, region.write(), &path[1..]);
+                crate::mesh::wake(&self.branches[*index].plan, region.write(), &path[1..]);
             }
             Job::Find(frame, hint, found) => {
                 *found = frame.split(self.at).1.own.wakes.find(hint);
