@@ -62,6 +62,30 @@ test a_constructor { assert fixed(1) == 1 }
 test a_call { assert called() == 3 && called<three()>() == 3 }
 test arithmetic { assert summed() == 3 }
 
+# FN-17d.3–4, GEN-2d.1: the template cannot decide x on a bare reference.
+const fn run_callback(f: const fn() -> i64) -> i64 => f()
+const fn wrapped_default() -> i64 => called()
+
+# expect-error(type, "generic.unresolved")
+const fn unresolved_callback() -> i64 => run_callback(called)
+
+test explicit_callback_arguments {
+    assert run_callback(called<three()>) == 3
+    assert run_callback(wrapped_default) == 3
+}
+
+# FN-17d.3–5: the same requirement applies to an operator's public arguments.
+operator callback_pick<const n: i64 = 3>(v: i64) -> i64
+impl const fn callback_pick<const n: i64>(v: i64) -> i64 => n
+const fn run_picker(f: const fn(i64) -> i64) -> i64 => f(1)
+
+# expect-error(type, "generic.unresolved")
+const fn unresolved_picker() -> i64 => run_picker(callback_pick)
+
+test explicit_operator_callback_arguments {
+    assert run_picker(callback_pick<3>) == 3
+}
+
 # GEN-6g, GEN-2d: the operator supplies the implementation's default.
 operator pick<const x: i64 = three()>(v: i64) -> i64
 impl const fn pick<const x: i64>(v: i64) -> i64 => x
