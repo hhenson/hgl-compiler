@@ -10,6 +10,15 @@ struct Quote {
 /** The price halfway between the bid and the ask. */
 const fn mid_of(quote: Quote) -> f64 => (quote.bid + quote.ask) / 2.0
 
+/** A quote `half_spread` either side of `mid`. */
+const fn around(mid: f64, half_spread: f64) -> Quote => Quote(bid: mid - half_spread, ask: mid + half_spread)
+
+/** The quote a session opens with. */
+const OPENING: Quote = around(100.0, half_spread: 1.0)
+
+/** Whether the market has left the opening quote on either side. */
+const fn has_moved(quote: Quote) -> bool => quote != OPENING
+
 /** The spread of a quote in basis points of its mid. */
 const fn spread_bps_of(quote: Quote) -> f64 => (quote.ask - quote.bid) / mid_of(quote) * 10000.0
 
@@ -65,6 +74,11 @@ test a_value_function_is_called_with_values {
     const expected_mid: f64 = 100.0
     assert mid_of(Quote(bid: 99.0, ask: 101.0)) == expected_mid
     assert shifted(100.0, bps: 50.0) == 100.5
+}
+
+test a_quote_is_compared_with_the_opening {
+    assert !has_moved(Quote(bid: 99.0, ask: 101.0))
+    assert has_moved(around(100.0, half_spread: 0.5))
 }
 
 test the_price_waits_for_both_sides {
