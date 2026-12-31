@@ -5,6 +5,10 @@ use sheet.nodes as nodes
 use sheet.values as values
 
 # An operator, its laws, a candidate for each type, and one made in advance.
+/** Combine two values.
+Properties:
+    associative: Integer sums can be regrouped.
+*/
 operator combined<T>(a: T, b: T) -> T properties<i64> { associative, commutative, identity = 0 }
 impl const fn combined(a: i64, b: i64) -> i64 => a + b
 impl const fn combined(a: str, b: str) -> str => a + b
@@ -26,6 +30,11 @@ test uncovered {
     # expect-error(operator, "impl.missing")
     assert eval label(what: [Share(id: "a")]) == ["a"]
 }
+
+# GEN-39d–f. No concrete descendant and no selector value.
+abstract struct Item { id: str }
+dispatch amount(x: atomic<Item>, tick: i64) -> i64
+test no_items { assert eval amount(x: [_], tick: [1]) == [] }
 
 # TYPE-6. A field holds its own struct by way of another module's parent.
 struct Frame : values::Shape { inner: atomic<values::Shape?> = null }
@@ -53,6 +62,20 @@ fn worth_of(future: atomic<Future>) -> result<f64, error> => worth(future)
 dispatch depth(what: atomic<Contract>) -> i64 => 0
 impl fn depth(what: atomic<Warrant>) -> i64 => depth(not_null(what.on)) + 1
 fn contract_depth(what: atomic<Contract>) -> i64 => depth(what)
+# GEN-39g, TYPE-11. Follow the underlying contract's price window.
+dispatch recent(what: atomic<Contract>, price: i64) -> rolling_window<i64, 2> {
+    when { return price }
+}
+impl fn recent(what: atomic<Warrant>, price: i64) -> rolling_window<i64, 2> =>
+    recent(not_null(what.on), price)
+fn oldest(w: rolling_window<i64, 2>) -> i64 {
+    when all_valid(w) { return w[0] }
+}
+fn first_price(what: atomic<Contract>, price: i64) -> i64 => oldest(recent(what, price))
+test contract_prices {
+    assert eval first_price([Warrant(id: "b", on: Future(id: "a"))], [3, 4]) == [_, 3]
+}
+
 # TYPE-12. Such a call can give a `signal` on.
 dispatch ticked(what: atomic<Contract>, tick: signal) -> bool {
     when modified(tick) { return true }
@@ -78,6 +101,16 @@ test no_text {
     assert eval latest_text(id: ["a"]) == [_, ok("a")]
 }
 
+# LEX-10, GEN-14a
+const one: i64 = 1
+const fn strip_null(x: i64) -> i64 => x
+struct Tag<const N: i64> { v: i64 }
+const fn tag_value(x: Tag<strip_null(one)>) -> i64 => x.v
+
+/** Return the input.
+Requires:
+    T == i64: Only integers.
+*/
 const fn same<T>(value: T) -> T requires T == i64 => value
 instantiate same<i64>
 instantiate same<_>
@@ -87,6 +120,8 @@ instantiate same<str>
 operator without_candidate<T>(value: T) -> i64
 # expect-error(operator, "operator.no_candidate")
 instantiate without_candidate<i64>
+# expect-error(operator, "operator.no_candidate")
+instantiate without_candidate<any>
 
 # GEN-3b, GEN-7b, GEN-13b. Every remaining type must support the operator.
 const fn smaller<T>(a: T, b: T) -> bool
@@ -334,6 +369,11 @@ const fn quiet(size: i64) -> i64 {
     let moved = size
     return moved
 }
+
+# A warning that is the compiler's own is none that can be suppressed.
+# expect-error(name, "warning.unknown")
+@suppress_warning("sequence.braces_expected")
+const fn loud(size: i64) -> i64 => size
 
 # What the tests of the module share: in no program.
 test {

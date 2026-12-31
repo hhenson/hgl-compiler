@@ -1,6 +1,13 @@
 module sheet.failures
 
-errors { "lots.negative" }
+errors { "lots.negative", "lots\u{0}zero" }
+
+# FN-20, ERR-16, TST-10: the zero byte is part of the code.
+fn nonzero(lots: i64) -> i64
+    expect lots != 0 raises "lots\u{0}zero"
+{
+    when { return lots }
+}
 
 # ERR-16, GEN-42, TIME-9a, MESH-10: catalogue codes need no declaration.
 test execution_codes {
@@ -239,6 +246,7 @@ const fn split(cost: i64, lots: i64) -> i64 => per_lot(cost, lots)
 const fn no_lots() -> i64 => per_lot(10, -5)
 
 test raised {
+    assert raises("lots\u{0}zero") { eval nonzero(lots: [0]) }
     assert is_err(checked(-1, 0))
     assert raises("lots.negative") { doubled(-1) }
     assert per_lot(10, 5) == 2

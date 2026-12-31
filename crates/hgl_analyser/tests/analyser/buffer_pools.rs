@@ -215,6 +215,20 @@ fn a_pool_with_settings_that_none_has_fails_as_a_constant_does() {
         r#"module m
 channel wire() -> bytes
 const SIZE: i64 = 1_024
+# CTRL-11: a local may be assigned after its declaration.
+const fn zero() -> i64 {
+    var n: i64
+    n = 0
+    return n
+}
+const fn from_null() -> i64 {
+    var n: i64?
+    return if n == null { 0 } else { 1 }
+}
+const fn size(n: i64) -> i64 => n
+const UNUSED: BufferPool = make_buffer_pool{buffer_size: zero()}() #! type/constant.failure UNIT-13
+const NULL_SIZE: BufferPool = make_buffer_pool{buffer_size: from_null()}() #! type/constant.failure UNIT-13
+const VALID: BufferPool = make_buffer_pool{buffer_size: size(1)}()
 const SMALL: BufferPool = make_buffer_pool{buffer_size: 0}() #! type/constant.failure UNIT-13
 const LOW: BufferPool = make_buffer_pool{low_water_mark: -1}() #! type/constant.failure UNIT-13
 const HIGH: BufferPool = make_buffer_pool{high_water_mark: -SIZE}() #! type/constant.failure UNIT-13
@@ -222,9 +236,14 @@ const CROSSED: BufferPool = make_buffer_pool{low_water_mark: SIZE, high_water_ma
 const UNDER_THE_DEFAULT: BufferPool = make_buffer_pool{high_water_mark: SIZE}() #! type/constant.failure UNIT-13
 const NONE_KEPT: BufferPool = make_buffer_pool{low_water_mark: 0, high_water_mark: 0}()
 const LEVEL: BufferPool = make_buffer_pool{low_water_mark: SIZE * 4, high_water_mark: SIZE * 4}()
+native adaptor computed{pool: BufferPool = make_buffer_pool{buffer_size: zero()}()} serves wire #! type/constant.failure UNIT-8
 native adaptor link{pool: BufferPool = make_buffer_pool{buffer_size: -1}()} serves wire #! type/constant.failure UNIT-8
 native adaptor plain{pool: BufferPool} serves wire
 test a_bind {
+    bind plain{pool: make_buffer_pool{low_water_mark: size(2), high_water_mark: 1}()} #! type/constant.failure ERR-9
+    assert true
+}
+test a_literal_bind {
     bind plain{pool: make_buffer_pool{buffer_size: 0}()} #! type/constant.failure ERR-9
     assert true
 }

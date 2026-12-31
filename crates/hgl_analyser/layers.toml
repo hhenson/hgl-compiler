@@ -119,6 +119,7 @@ results_writers = 1
 "hgl_program" = 4
 "lib" = 1
 # 5 Constants
+"brackets" = 5
 "constant" = 5
 "constant/computed" = 5
 "constant/left_out" = 5
@@ -127,6 +128,7 @@ results_writers = 1
 "constant_terms" = 5
 "known_constants" = 5
 "substitution" = 5
+"written_use" = 5
 # 6 Declarations
 "forms" = 6
 "phases" = 6
@@ -269,6 +271,7 @@ results_writers = 1
 "channel_sites" = 15
 "pools" = 15
 "service_instances" = 15
+"trace_order" = 15
 # 16 Output
 "open_calls" = 16
 "monomorphise" = 16

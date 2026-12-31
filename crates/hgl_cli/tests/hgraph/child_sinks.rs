@@ -71,6 +71,11 @@ fn mapped(d: dict<str, i64>) -> dict<str, i64> {
     return d
 }
 
+# DBG-7, MAP-12: both members tick in the same cycle.
+fn tell(id: str) { when { debug_print("<{}:{}>", id, id) } }
+fn show(ids: set<str>) { map(tell, ids) }
+test member_lines { eval show([{"A", "B"}]) }
+
 # Branch in a branch.
 fn nested_arm(x: i64) -> i64 {
     let ignored = if x >= 0 {
@@ -189,6 +194,12 @@ fn reduced(xs: list<i64>) -> list<i64> {
     return xs
 }
 
+# RED-9, FN-3: each fixed step owns its receipt even when both read x.
+fn reduced_twice(x: i64) -> i64 {
+    let xs: list<i64, 2> = [x, x]
+    return reduce(combine, xs, 0)
+}
+
 test plain_case {
     assert eval plain(x: [1, 2]) == [1, 2]
 }
@@ -246,6 +257,9 @@ test service_publish_in_unread_branch {
 }
 test switched_case {
     assert eval switched(x: [1, 2]) == [1, 2]
+}
+test separate_steps {
+    assert eval reduced_twice(x: [7]) == [14]
 }
 test reduced_case {
     assert eval reduced(xs: [[1, 2]]) == [[1, 2]]
@@ -331,7 +345,7 @@ fn child_sinks_run_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let run = printed_cases("child_sinks", "probe.sinks", SOURCE, 24);
+    let run = printed_cases("child_sinks", "probe.sinks", SOURCE, 25);
 
     // FN-3: neither an unused configuration nor an empty recording
     // changes the number of readers. Each eval starts a fresh graph.
@@ -358,6 +372,13 @@ fn child_sinks_run_on_the_sdk() {
     assert_eq!(run("cap_restart_case"), "paid a\n");
     assert_eq!(run("mapped_case"), "paid 1\npaid 2\n");
 
+    // DBG-7, MAP-12: independent members can print in either order.
+    let lines = run("member_lines");
+    assert!(
+        matches!(lines.as_str(), "<A:A>\n<B:B>\n" | "<B:B>\n<A:A>\n"),
+        "{lines:?}"
+    );
+
     // Branch in a branch, `let b = a + 1`, generic children, unread no-sink `if`.
     assert_paid_and_charge("nested_arm_case", &run("nested_arm_case"), &[1, 2]);
     assert_paid_and_charge("unread_chain_case", &run("unread_chain_case"), &[1, 2]);
@@ -373,6 +394,9 @@ fn child_sinks_run_on_the_sdk() {
     // Unread `switch` and `reduce` with sinks.
     assert_paid_and_charge("switched_case", &run("switched_case"), &[1]);
     assert_eq!(run("reduced_case"), "paid 1\npaid 2\n");
+
+    // RED-9, FN-3: the sum alone would miss a shared sink.
+    assert_eq!(run("separate_steps"), "paid 7\npaid 7\n");
 }
 
 /// FN-3, hgl_spec#643, hgl-compiler#3016: verifies `SOURCE` emits cleanly on

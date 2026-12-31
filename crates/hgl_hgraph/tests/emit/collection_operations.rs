@@ -373,3 +373,21 @@ fn shifted{offset: i64, const width: i64 = 10}(value: i64) -> i64 {
         ],
     );
 }
+
+/// COLL-2, TIME-9a.3, ERR-14: each probe checks the dictionary and
+/// looks up just one child, even inside a comprehension.
+#[test]
+fn structural_has_looks_up_one_entry() {
+    let unit = written(
+        "module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+fn hits(book: dict<str, Shape>, probes: list<str>) -> list<bool> {
+    when { return [for k in probes: has(book, k)] }
+}
+",
+    );
+    has(&unit, "::hglrt::checked_structure_view(book_hgl, ", 1);
+    has(&unit, "::hglrt::structural_has(", 1);
+    has(&unit, "::hglrt::structure(", 0);
+}
