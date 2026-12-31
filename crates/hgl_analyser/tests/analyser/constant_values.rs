@@ -617,6 +617,9 @@ fn a_composite_constant_is_its_elements_in_an_instance() {
         "const fn fee<const X: Amount<\"GBP\">>() -> Amount<\"GBP\"> => X\n",
         "const fn inline_fee() -> Amount<\"GBP\"> => fee<Amount<\"GBP\">(minor: 25)>()\n",
         "const fn named_fee() -> Amount<\"GBP\"> => fee<FEE>()\n",
+        "struct Bill { fee: Amount<\"GBP\"> }\n",
+        "const fn take<const B: Bill>() -> Bill => B\n",
+        "const fn billed() -> Bill => take<Bill(fee: FEE)>()\n",
         "const fn values<const X: list<i64>>() -> list<i64> => X\n",
         "const fn pair<const P: tuple<f64, str>>() -> tuple<f64, str> => P\n",
         "const fn listed() -> list<i64> => values<[1, 0x2]>()\n",
@@ -660,6 +663,11 @@ fn a_composite_constant_is_its_elements_in_an_instance() {
             }
         });
         let (module, declaration, generics, requirements) = called.expect("a call");
+        // GEN-13, UNIT-13: a named field leaves the call key whole.
+        if name == "billed" {
+            let key = hgl_analyser::instance_set::GenericArg::of(&checked.program, &generics[0]);
+            assert_eq!(key.text().as_deref(), Some("m::Bill(fee: m::FEE)"));
+        }
         let (_, instance) = crate::common::instance(
             &checked.program,
             (module, declaration),
@@ -684,6 +692,10 @@ fn a_composite_constant_is_its_elements_in_an_instance() {
     assert_eq!(arguments[0].parameter, Some(0));
     assert_eq!(arguments[0].value.kind, ExprKind::Literal(Value::Int(25)));
     assert!(matches!(returned("named_fee"), ExprKind::Constant { .. }));
+    let ExprKind::Construct { arguments, .. } = returned("billed") else {
+        panic!("the bill must construct its named fee");
+    };
+    assert!(matches!(arguments[0].value.kind, ExprKind::Constant { .. }));
     let literals = |kind: ExprKind| -> Vec<ExprKind> {
         match kind {
             ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
@@ -3734,6 +3746,22 @@ fn repeated_struct_fields_share_a_named_constant() {
     }
     source.push_str(
         "const fn take<const X: S24>() -> i64 => 1\nconst fn use_tree() -> i64 => take<V24>()\n",
+    );
+    expect(&source, &[]);
+}
+
+/// UNIT-13, TYPE-8: boxing a struct still shares each prior declaration.
+#[test]
+fn boxed_struct_fields_share_a_named_constant() {
+    let mut source = String::from("struct Pair { left: any\nright: any }\nconst V0: any = 1\n");
+    for i in 1..=24 {
+        let prior = i - 1;
+        source.push_str(&format!(
+            "const V{i}: any = Pair(left: V{prior}, right: V{prior})\n"
+        ));
+    }
+    source.push_str(
+        "const fn take<const X: any>() -> any => X\nconst fn use_tree() -> any => take<V24>()\n",
     );
     expect(&source, &[]);
 }

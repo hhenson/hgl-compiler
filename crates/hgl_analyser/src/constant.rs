@@ -2276,7 +2276,13 @@ fn constant_expression(
             // UNIT-13: keep a reference at each declaration boundary.
             // Two fields sharing a prior constant must not double its tree.
             // This also preserves its declared parent or nullable type.
-            Ok(ConstantValue::Struct(..)) => Ok(named(ty)),
+            // A box or collection can hide the same shared struct.
+            Ok(value)
+                if computed::copied_parts(&value)
+                    .any(|part| matches!(part, ConstantValue::Struct(..))) =>
+            {
+                Ok(named(ty))
+            }
             // A dictionary that is not worked out is held by its name
             // (UNIT-13): its entries are of its type.
             Ok(value)

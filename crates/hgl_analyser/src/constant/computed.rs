@@ -82,13 +82,22 @@ pub(super) fn copies(value: &ConstantValue, scope: &Scope) -> Result<(), Fault> 
     let Some(calls) = &scope.constants.followed else {
         return Ok(());
     };
-    let mut waiting = vec![value];
-    while let Some(value) = waiting.pop() {
+    for value in copied_parts(value) {
         let own = match value {
             ConstantValue::Str(text) => 1 + text.len(),
             _ => 1,
         };
         Calls::spend(&calls.copied, own, COPIED)?;
+    }
+    Ok(())
+}
+
+/// The payloads copied with a constant, including the outer value.
+/// The iterator keeps the pending children between calls to `next`.
+pub(super) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+    let mut waiting = vec![value];
+    std::iter::from_fn(move || {
+        let value = waiting.pop()?;
         match value {
             ConstantValue::Unary(_, of)
             | ConstantValue::Boxed(_, of, _)
@@ -109,8 +118,8 @@ pub(super) fn copies(value: &ConstantValue, scope: &Scope) -> Result<(), Fault> 
             | ConstantValue::Dict(values, _) => waiting.extend(values),
             _ => {}
         }
-    }
-    Ok(())
+        Some(value)
+    })
 }
 
 /// What the constant expression `used` comes to, as [`super::typed`] reads
