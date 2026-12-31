@@ -621,6 +621,7 @@ fn all_valid_takes_what_the_declaration_makes_a_type_with_children() {
         ("T", "T", " requires T in abstract struct"),
         ("T", "T", " requires T in struct || T in abstract struct"),
         ("T", "T", " requires T == Quote"),
+        ("T", "T", " requires T == rolling_window<i64, 3, 2>"),
         ("T", "T", " requires T is Shape"),
         ("T", "T", " requires T in {Quote, dict<str, i64>}"),
         ("T", "T", " requires T in struct || T == Quote"),
