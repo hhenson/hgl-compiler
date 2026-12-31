@@ -1270,17 +1270,41 @@ fn a_candidate_that_misses_an_option_is_not_selected() {
         says_to_write_the_offset(&reads, "m.hgl:7:34 type/generic.argument_constant GEN-8");
         let checked = checked(&skips);
         assert_eq!(checked.summary(), NONE, "{skips}{}", checked.report);
-    } // GEN-6g.3: `list<i64>` does not admit the default. That both are lists
-    // does not say it does, so the second candidate is still read.
-    let lists = source(
-        "<T, E>{mode: T, extra: E = XS}",
-        ("mode: i64, extra: list<i64>", "1"),
-        ("mode: f64, extra: list<str>", &hour),
-    );
-    says_to_write_the_offset(
-        &format!("{lists}const XS: list<str> = [\"a\"]\n"),
-        "m.hgl:7:34 type/generic.argument_constant GEN-8",
-    );
+    }
+}
+
+/// GEN-6f, GEN-6g.3, LEX-12: only the second candidate admits XS.
+/// Move the literal between them so both a missed read and an extra read fail.
+#[test]
+fn an_inherited_option_checks_the_type_of_the_whole_constant() {
+    for (other, actual, value) in [
+        ("list<i64>", "list<str>", "[\"a\"]"),
+        ("set<i64>", "set<str>", "{\"a\"}"),
+        ("dict<str, i64>", "dict<str, str>", "{\"k\": \"a\"}"),
+        ("tuple<i64, i64>", "tuple<i64, str>", "(1, \"a\")"),
+        ("Box<i64>", "Box<str>", "Box<str>(v: \"a\")"),
+    ] {
+        let source = |first: &str, second: &str| {
+            format!(
+                "operator op<T, E>{{mode: T, extra: E = XS}}(x: i64) -> i64\n\
+             impl const fn op{{mode: i64, extra: {other}}}(x: i64) -> i64 => {first}\n\
+             impl const fn op{{mode: f64, extra: {actual}}}(x: i64) -> i64 => {second}\n\
+             const H: i64 = op{{mode: 1}}(1)\n\
+             const fn pick<const n: i64>() -> i64 => n\n\
+             const fn use_it() -> i64 => pick<H>()\n\
+             const XS: {actual} = {value}\n\
+             struct Box<T> {{ v: T }}\n"
+            )
+        };
+        let hour = format!("{AT}.hour");
+        let skipped = source(&hour, "1");
+        let result = checked(&skipped);
+        assert_eq!(result.summary(), NONE, "{skipped}{}", result.report);
+        says_to_write_the_offset(
+            &source("1", &hour),
+            "m.hgl:7:34 type/generic.argument_constant GEN-8",
+        );
+    }
 }
 
 /// EXPR-6, GEN-2d.8: the side that a default skips may be a call.
@@ -1311,4 +1335,57 @@ fn a_default_may_skip_a_call_that_reads_the_literal() {
             "m.hgl:3:29 type/generic.argument_constant GEN-8",
         );
     }
+}
+
+/// EXPR-6, GEN-2d, LEX-12: a skipped call needs a type, even where the
+/// constant reader cannot follow the function or compute a property.
+#[test]
+fn skipped_calls_in_arguments_and_defaults_keep_their_boolean_type() {
+    for (declared, call) in [
+        (
+            "const fn plain(at: i64) -> bool => true\n",
+            format!("plain({AT}.hour)"),
+        ),
+        (
+            "const fn wide<T>(at: T) -> bool => true\n",
+            format!("wide({AT})"),
+        ),
+        (
+            "operator asked<T>(at: T) -> bool\nimpl const fn asked<T>(at: T) -> bool => true\n",
+            format!("asked({AT})"),
+        ),
+    ] {
+        for expression in [format!("true || {call}"), format!("false && {call}")] {
+            for source in [
+                defaulted(declared, &expression),
+                given(declared, &expression),
+            ] {
+                let result = checked(&source);
+                assert_eq!(result.summary(), NONE, "{source}{}", result.report);
+            }
+        }
+        let line = declared.lines().count() + 2;
+        says_to_write_the_offset(
+            &defaulted(declared, &format!("false || {call}")),
+            &format!("m.hgl:{line}:29 type/generic.argument_constant GEN-8"),
+        );
+    }
+}
+
+/// GEN-2d, EXPR-6: substituting g decides whether x reads the literal.
+#[test]
+fn a_struct_default_may_skip_a_call_after_substitution() {
+    let source = |guard: bool| {
+        format!(
+            "const fn late(at: zoned_datetime) -> bool => true\n\
+         struct H<const g: bool = {guard}, const x: bool = g || late({AT})> {{ v: i64 }}\n\
+         const fn read(h: H) -> i64 => h.v\n"
+        )
+    };
+    let skipped = checked(&source(true));
+    assert_eq!(skipped.summary(), NONE, "{}", skipped.report);
+    says_to_write_the_offset(
+        &source(false),
+        "m.hgl:4:18 type/generic.argument_constant GEN-8",
+    );
 }

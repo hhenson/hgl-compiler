@@ -3344,7 +3344,6 @@ fn operand_hint(operator: BinaryOperator, expected: Option<&Type>) -> Option<&Ty
 fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
     let (left_node, right_node, operator) = operands(at)?;
     let mut left = left;
-    let mut right = value(right_node, operand_hint(operator, expected), scope)?;
     // EXPR-6: "Boolean connectives short-circuit left to right": the
     // right operand of `false &&` and of `true ||` is not evaluated, so
     // a failure of its evaluation is none, and the connective is the
@@ -3355,6 +3354,15 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         (BinaryOperator::And, ConstantValue::Bool(false))
             | (BinaryOperator::Or, ConstantValue::Bool(true))
     );
+    let may_skip = skipped || skipping(operator).is_some() && awaits_left(&left.value);
+    let mut right = match value(right_node, operand_hint(operator, expected), scope) {
+        // EXPR-6, GEN-2d: the call's type can be known without running it.
+        // Keep the guard for substitution in a dependent default.
+        Err(Fault::NotConstant) if may_skip && computed::boolean_call(right_node, scope) => {
+            Typed::unevaluated(Some(Type::Scalar(Scalar::Bool)))
+        }
+        read => read?,
+    };
     if skipped && right.failed {
         right.value = left.value.clone();
         right.failed = false;
@@ -3452,7 +3460,6 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     // LEX-12, EXPR-6: a checked `bool` that reads a literal with no offset has
     // no value, and none is needed where the left operand skips it, now or
     // once that is known.
-    let may_skip = skipped || skipping(operator).is_some() && awaits_left(&left.value);
     let left_out = may_skip
         && !worked_out(&right.value)
         && right.ty.as_ref() == Some(&boolean)

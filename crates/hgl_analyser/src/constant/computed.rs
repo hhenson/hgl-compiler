@@ -486,7 +486,7 @@ fn dropped(end: End, scope: &Scope) -> Result<ConstantValue, Fault> {
     }
 }
 
-/// The value function a call names, where it is one that is followed.
+/// A function or operator whose signature the constant reader can inspect.
 struct Function<'b> {
     owner: OwnerId,
     body: &'b OwnerBody,
@@ -494,6 +494,18 @@ struct Function<'b> {
 }
 
 impl<'b> Function<'b> {
+    /// The signature and source file of one declaration.
+    fn of(scope: &Scope<'b>, (module, index): (usize, usize)) -> Option<Self> {
+        let unit = &scope.program.modules[module];
+        let declared = &unit.declarations[index];
+        let owner = declared.owner?;
+        Some(Self {
+            owner,
+            body: body_of(scope.program, owner)?,
+            file: unit.files[declared.file].file,
+        })
+    }
+
     /// The function the call `at` names, and what the call gives it.
     fn called(at: At<'b>, scope: &Scope<'b>) -> Option<(Self, &'b [Input])> {
         let program = scope.program;
@@ -522,17 +534,14 @@ impl<'b> Function<'b> {
         if declared.kind != DeclarationKind::Function(FunctionRole::Value) {
             return None;
         }
-        let owner = declared.owner?;
-        let body = body_of(program, owner)?;
+        let function = Self::of(scope, (*module, *declaration))?;
+        let body = function.body;
         let conditional =
             |(slot, _): &(Slot, Use)| matches!(slot, Slot::Requires | Slot::Expect(_));
         let followed = body.declaration.generics.is_empty()
             && body.declaration.configuration.is_empty()
             && !body.roots.iter().any(conditional);
-        followed.then(|| {
-            let file = unit.files[declared.file].file;
-            (Self { owner, body, file }, inputs.as_slice())
-        })
+        followed.then_some((function, inputs.as_slice()))
     }
 
     /// The type written at `written` of the declaration.
@@ -572,6 +581,105 @@ impl<'b> Function<'b> {
         }
         Ok(given)
     }
+}
+
+/// EXPR-6, LEX-12: prove the type of a call that a guard may skip even
+/// where we cannot compute its argument or follow its body. For an operator
+/// require a single visible implementation with a matching signature.
+pub(super) fn boolean_call(at: At, scope: &Scope) -> bool {
+    let at = at.to(walk::ungrouped(at.body, at.used));
+    let Term::Apply {
+        head: Head::Callable(callee),
+        inputs,
+    } = at.term()
+    else {
+        return false;
+    };
+    let [input] = inputs.as_slice() else {
+        return false;
+    };
+    if input.role != Role::Positional || !matches!(at.to(*callee).term(), Term::Ref(_)) {
+        return false;
+    }
+    let Some(argument) = temporal_argument(at.to(input.value)) else {
+        return false;
+    };
+    let program = scope.program;
+    let Some(Binding::Declarations {
+        module,
+        declarations,
+    }) = program.binding_of(at.owner, *callee)
+    else {
+        return false;
+    };
+    let [index] = declarations.as_slice() else {
+        return false;
+    };
+    let accepts = |id| {
+        let Some(function) = Function::of(scope, id) else {
+            return false;
+        };
+        let body = function.body;
+        let [parameter] = body.declaration.parameters.as_slice() else {
+            return false;
+        };
+        if parameter.policy != Policy::Parameter
+            || !matches!(parameter.passing, Passing::Ordinary | Passing::Const)
+            || !body.declaration.configuration.is_empty()
+            || body.root(Slot::Requires).is_some()
+            || function.type_of(body.root(Slot::Result), scope) != Some(Type::Scalar(Scalar::Bool))
+        {
+            return false;
+        }
+        // GEN-8: a lone type parameter is fixed by this argument.
+        match (
+            body.declaration.generics.as_slice(),
+            function.type_of(parameter.annotation, scope),
+        ) {
+            ([], Some(Type::Scalar(ty))) => ty == argument,
+            ([generic], Some(Type::Parameter { .. })) => generic.policy == Policy::GenericType,
+            _ => false,
+        }
+    };
+    let id = (*module, *index);
+    match program.modules[*module].declarations[*index].kind {
+        DeclarationKind::Function(FunctionRole::Value) => accepts(id),
+        DeclarationKind::Operator if accepts(id) => {
+            let candidates = scope.constants.left_out.borrow();
+            let choices = super::operator_calls::selectable(
+                program,
+                (at.owner, at.used),
+                id,
+                candidates.candidates(),
+            );
+            matches!(choices.as_slice(), [only] if accepts(*only))
+        }
+        _ => false,
+    }
+}
+
+/// TYPE-2: a date or clock property has type i64 even where the literal
+/// has no compile-time value. Check the property on its actual scalar.
+fn temporal_argument(at: At) -> Option<Scalar> {
+    let at = at.to(walk::ungrouped(at.body, at.used));
+    let member = at.form() == super::WrittenForm::Member;
+    let base = if member {
+        at.to(super::operand(at, super::Operand::Base)?.value)
+    } else {
+        at
+    };
+    let Term::Atom(super::Literal::Temporal(text)) = base.term() else {
+        return None;
+    };
+    let (parts, scalar) = super::temporal(text)?;
+    if !parts.leaves_out_offset() {
+        return None;
+    }
+    if member {
+        scalar.property(&walk::tokens(at.body, at.used).last()?.text)?;
+        return Some(Scalar::I64);
+    }
+    Some(scalar)
 }
 
 /// A parameter's value, by where it is declared.
