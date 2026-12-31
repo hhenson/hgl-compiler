@@ -347,3 +347,41 @@ const fn m<P, Q, T>(x: T) -> P requires P == T? && Q == list<T> && P == Q => nul
 ",
     );
 }
+
+/// TYPE-3, GEN-3b.5, GEN-7d.1: equal applications have equal arguments, and
+/// a condition that denies it leaves nothing (#4395).
+#[test]
+fn equal_applications_have_equal_arguments() {
+    cases(
+        "const fn a<P, T, U>(x: T, y: U) -> P requires P == list<T> && P == list<U> && T != U => [x] #! type/type.mismatch EXPR-5
+const fn b<P, T, U>(x: T, y: U) -> P requires T != U && P == list<U> && P == list<T> => [x] #! type/type.mismatch EXPR-5
+const fn c<P, T, U>(x: T, y: U) -> U requires P == list<T> && P == list<U> => x
+const fn d<P, T, U>(x: T, y: U) -> U requires P == Stamp<T> && P == Stamp<U> => x
+const fn e<P, T, U, V>(x: T, y: U, z: V) -> U requires P == tuple<T, V> && P == tuple<U, i64> => x
+const fn f<P, T, U, V>(x: T, y: U, z: V) -> i64 requires P == tuple<T, V> && P == tuple<U, i64> => z
+const fn g<P, T, U>(x: T, y: U) -> U requires P == T? && P == U? => x #! type/type.mismatch EXPR-5
+const fn h<P, T, U>(x: T, y: U) -> P requires P == T? && P == U? && T != U => x
+const fn i<P, T, U>(x: T, y: U) -> P requires P == T? && P == U? && T? != U? => x #! type/type.mismatch EXPR-5
+const fn j<P, T, U>(x: T, y: U) -> P requires P == list<T> && P == list<U> && T in {i64} && U in {str} => [x] #! type/type.mismatch EXPR-5
+const fn k<P, T>(x: T) -> P requires P == list<T> && P == list<i64> && T != i64 => [x] #! type/type.mismatch EXPR-5
+const fn l<P, T, U>(x: T, y: U) -> P requires P == list<list<T>> && P == list<list<U>> && T != U => [[x]] #! type/type.mismatch EXPR-5
+const fn m<P, T, U, V>(x: T, y: U, z: V) -> P requires P == list<T> && P == list<U> && T != V => [x]
+",
+    );
+}
+
+/// GEN-7d.1: the limit on what is tried counts the equalities that a
+/// conversion rests on, and no others (#4395).
+#[test]
+fn unrelated_equalities_do_not_take_a_proof_away() {
+    let names = |of: &dyn Fn(usize) -> String| (0..13).map(of).collect::<Vec<_>>();
+    let declared = names(&|i| format!("P{i}, T{i}, U{i}")).join(", ");
+    let taken = names(&|i| format!("t{i}: T{i}, u{i}: U{i}")).join(", ");
+    let equal = names(&|i| format!("P{i} == T{i}? && P{i} == U{i}?")).join(" && ");
+    cases(&format!(
+        "const fn a<R, V, {declared}>(x: V, {taken}) -> R requires R == V? && {equal} => x
+const fn b<R, V, {declared}>(x: V, {taken}) -> R requires {equal} && R == V? => x
+const fn c<R, V, {declared}>(x: V, {taken}) -> R requires {equal} && R == T0? => x #! type/type.mismatch EXPR-5
+"
+    ));
+}

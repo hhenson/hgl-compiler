@@ -9,9 +9,9 @@
 use super::fields::FieldCondition;
 use super::options::written_options;
 use super::{
-    Categories, FiniteDomains, StatedPack, Told, category_holds, conjoined_terms, field_view,
-    forwarded_parameter, guaranteed_member, identity, named_operator, pack_view, required,
-    requires_holds, strip_null_where_resolved,
+    Categories, FiniteDomains, StatedPack, Told, category_holds, conjoined_terms,
+    equal_types::EqualTypes, field_view, forwarded_parameter, guaranteed_member, identity,
+    named_operator, pack_view, required, requires_holds, strip_null_where_resolved,
 };
 use crate::body::terms::{CollectionMode, Operand, Predicate};
 use crate::body::{Site, TokenSite};
@@ -31,7 +31,7 @@ use crate::values::inference::unsaid;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::pack_lengths::{keyed_by_name, normalize_pack_members, pack_lengths};
-use crate::values::read_flow::{ConversionTypes, StatedOf, Trial};
+use crate::values::read_flow::{StatedOf, Trial};
 use crate::values::requirements::RequirementSource;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -996,12 +996,12 @@ impl Typer<'_> {
     pub(super) fn trials_stated(
         &self,
         domains: &FiniteDomains,
-        symbolic: &[ConversionTypes],
+        equal: &EqualTypes,
     ) -> Option<Vec<Vec<Trial>>> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Some(Vec::new());
         };
-        if domains.contradictory() || self.denies_symbolic_relation(&condition, true, symbolic) {
+        if domains.contradictory() || self.denies_equal_types(&condition, equal) {
             return None;
         }
         let generics = &self.env.signature.generics;
@@ -1028,47 +1028,29 @@ impl Typer<'_> {
         Some(if too_many { Vec::new() } else { groups })
     }
 
-    /// GEN-3b.5, GEN-7d.1: whether the known type equalities `symbolic` make
-    /// `condition` false, or true where `positive` is false. That rules out
-    /// every combination, even without a finite domain.
-    fn denies_symbolic_relation(
-        &self,
-        condition: &SourceUse,
-        positive: bool,
-        symbolic: &[ConversionTypes],
-    ) -> bool {
-        let node = &condition.condition_term();
-        let denies =
-            |side: &SourceUse, positive| self.denies_symbolic_relation(side, positive, symbolic);
-        match node.predicate() {
-            Some(Predicate::Not) => node
-                .operand(Operand::Sole)
-                .is_some_and(|inner| denies(&inner, !positive)),
-            Some(kind @ (Predicate::And | Predicate::Or)) => {
-                let Some((left, right)) = node.predicate_pair() else {
-                    return false;
-                };
-                // A true `&&` needs both sides true, and a false `||` both
-                // false: one side denied is then enough.
-                if (kind == Predicate::And) == positive {
-                    denies(&left, positive) || denies(&right, positive)
-                } else {
-                    denies(&left, positive) && denies(&right, positive)
-                }
-            }
-            Some(Predicate::Equal | Predicate::NotEqual | Predicate::Membership) => {
-                symbolic.iter().any(|types| {
-                    let map: Vec<_> = types.iter().map(|(at, given)| (*at, given)).collect();
+    /// GEN-3b.5, GEN-7d.1: whether the types in `equal` make `condition`
+    /// false. That rules out every combination, even without a finite domain.
+    fn denies_equal_types(&self, condition: &SourceUse, equal: &EqualTypes) -> bool {
+        let denied = |node: &SourceUse, positive: bool| {
+            let written = |node: &SourceUse| {
+                let ty = self.env.written_of(node.owner, node.used)?;
+                whole(ty).then(|| ty.clone())
+            };
+            let same = |left: &Type, right: &Type| equal.equates(left, right);
+            let told = |answer: Option<bool>| answer == Some(!positive);
+            let named: Vec<_> = node.generic_reads(self.env.program).collect();
+            let denied = told(identity::one_type(node, written, same))
+                || equal.readings(&named).iter().any(|reading| {
+                    let map: Vec<_> = reading.iter().map(|(at, given)| (*at, given)).collect();
                     let project = |node: &SourceUse| {
-                        let ty = self.env.written_of(node.owner, node.used)?;
-                        let ty = strip_null_where_resolved(substitute_within(ty, &map));
-                        whole(&ty).then_some(ty)
+                        let ty = substitute_within(&written(node)?, &map);
+                        Some(strip_null_where_resolved(ty))
                     };
-                    identity::one_type(node, project) == Some(!positive)
-                })
-            }
-            _ => false,
-        }
+                    told(identity::one_type(node, project, same))
+                });
+            denied.then_some(())
+        };
+        said_by_sides(condition, true, &denied).is_some()
     }
 
     /// GEN-3e, GEN-7d: the structs that the `requires` of the declaration
@@ -1504,6 +1486,30 @@ fn parameter_named(ty: &Type) -> Option<Location> {
     }
 }
 
+/// What holds wherever `node` does, or, with `positive` false, wherever it
+/// does not, by what `leaf` says of each term that is no `!`, `&&` or `||`.
+/// GEN-15: a conjunction says what either side does; a disjunction only what
+/// both say.
+fn said_by_sides<T: PartialEq>(
+    node: &SourceUse,
+    positive: bool,
+    leaf: &dyn Fn(&SourceUse, bool) -> Option<T>,
+) -> Option<T> {
+    let node = &node.condition_term();
+    match node.predicate() {
+        Some(Predicate::Not) => said_by_sides(&node.operand(Operand::Sole)?, !positive, leaf),
+        Some(kind @ (Predicate::And | Predicate::Or)) => {
+            let (left, right) = node.predicate_pair()?;
+            let left = said_by_sides(&left, positive, leaf);
+            if (kind == Predicate::And) == positive {
+                return left.or_else(|| said_by_sides(&right, positive, leaf));
+            }
+            left.filter(|left| said_by_sides(&right, positive, leaf).as_ref() == Some(left))
+        }
+        _ => leaf(node, positive),
+    }
+}
+
 /// A type that a `requires` may speak of, and what is asked of it.
 #[derive(Clone, Copy)]
 struct Subject<'a> {
@@ -1525,20 +1531,9 @@ struct Subject<'a> {
 
 impl Subject<'_> {
     /// The answer that holds wherever `node` does, or, with `positive`
-    /// false, wherever it does not. GEN-15: a conjunction says what either
-    /// side does; a disjunction only what both say.
+    /// false, wherever it does not ([`said_by_sides`]).
     fn said_by(&self, node: &SourceUse, positive: bool) -> Option<bool> {
-        let node = &node.condition_term();
-        match node.predicate() {
-            Some(Predicate::Not) => self.said_by(&node.operand(Operand::Sole)?, !positive),
-            Some(Predicate::And | Predicate::Or) => {
-                let (left, right) = node.predicate_pair()?;
-                let left = self.said_by(&left, positive);
-                if (node.predicate() == Some(Predicate::And)) == positive {
-                    return left.or_else(|| self.said_by(&right, positive));
-                }
-                left.filter(|_| left == self.said_by(&right, positive))
-            }
+        said_by_sides(node, positive, &|node, positive| match node.predicate() {
             Some(
                 relation @ (Predicate::Is
                 | Predicate::Equal
@@ -1549,7 +1544,7 @@ impl Subject<'_> {
                 self.said_by_each(node)
             }
             _ => None,
-        }
+        })
     }
 
     fn said_by_relation(

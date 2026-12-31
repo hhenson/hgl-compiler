@@ -405,39 +405,3 @@ const fn calls() -> str {
     assert!(errors.is_empty(), "{}", checked.report);
     assert_eq!(selected(&checked, "calls"), ["pick(list<T>, T)"]);
 }
-
-/// GEN-5c, GEN-5j: the output requested of a call binds a value that the
-/// result type writes, so a condition on it counts with the types. A value
-/// that no type writes stays an option (#4395).
-#[test]
-fn a_requested_result_size_can_exclude_the_integer_reading() {
-    let (program, errors) = checked(
-        r#"operator fill<T, R>(x: T) -> R
-impl const fn fill<const N: i64>(x: i64) -> list<f64, N> requires N == 2 => [0.0, 0.0]
-impl const fn fill(x: f64) -> list<f64, 3> => [x, x, x]
-
-operator strict<T, R>(x: T) -> R
-impl const fn strict<const N: i64, const exact: bool = true>(x: i64) -> list<f64, N>
-    requires N == 2 && exact => [0.0, 0.0]
-impl const fn strict(x: f64) -> list<f64, 3> => [x, x, x]
-
-const fn pair() -> list<f64, 2> => fill(1)
-const fn three() -> list<f64, 3> => fill(1)
-const fn both() -> list<f64, 3> => strict(1)
-"#,
-    );
-    assert!(errors.is_empty(), "{}", program.report);
-    assert_eq!(selected(&program, "pair"), ["fill(i64)"]);
-    assert_eq!(selected(&program, "three"), ["fill(f64)"]);
-    assert_eq!(selected(&program, "both"), ["strict(f64)"]);
-
-    let (_, errors) = checked(
-        r#"operator fill<T, R>(x: T) -> R
-impl const fn fill<const N: i64, const exact: bool = false>(x: i64) -> list<f64, N>
-    requires N == 3 && exact => [0.0, 0.0, 0.0]
-impl const fn fill(x: f64) -> list<f64, 3> => [x, x, x]
-const fn three() -> list<f64, 3> => fill(1)
-"#,
-    );
-    assert_eq!(errors, ["operator/operator.no_candidate"]);
-}

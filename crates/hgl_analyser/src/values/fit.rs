@@ -867,16 +867,15 @@ impl<'a> Typer<'a> {
     /// (GEN-7d.1), both sides of a conversion under the same reading.
     fn symbolic_readings<const N: usize>(&self, types: [&Type; N]) -> Vec<[Type; N]> {
         let mut readings: Vec<[Type; N]> = Vec::new();
-        for bindings in self.flow.conversion_types() {
-            let map: Vec<_> = (bindings.iter())
-                .filter(|(at, _)| types.iter().any(|ty| mentions(ty, &[*at])))
-                .map(|(at, argument)| (*at, argument))
-                .collect();
-            if map.is_empty() {
-                continue;
-            }
+        let Some(equal) = self.flow.equal_types() else {
+            return readings;
+        };
+        let named: Vec<_> = (equal.names())
+            .filter(|at| types.iter().any(|ty| mentions(ty, &[*at])))
+            .collect();
+        for reading in equal.readings(&named) {
+            let map: Vec<_> = reading.iter().map(|(at, given)| (*at, given)).collect();
             let read = types.map(|ty| substitute_within(ty, &map));
-            // Readings that differ only in other parameters are one here.
             if !readings.contains(&read) {
                 readings.push(read);
             }
@@ -1597,16 +1596,20 @@ fn reads_delta(value: &Expr) -> bool {
 /// FN-17c, CTRL-10: a nullable place with an unknown payload supplies
 /// no evidence for T. TYPE-14: point to the literal when one is written.
 pub(super) fn null_site(value: &Expr, implicit: bool) -> Option<Location> {
-    /// A returning branch contributes no value. Stop at any other value.
+    /// A returning branch contributes no value. Stop at any other value,
+    /// and at a branch that ends with none, which is reported (CTRL-10).
     fn only_null(value: &Expr, implicit: bool, at: &mut Option<Location>) -> bool {
         match &value.kind {
             ExprKind::Literal(Value::Null) => {
                 at.get_or_insert(value.at);
                 true
             }
-            ExprKind::Block { value, .. } => value
-                .as_deref()
-                .is_none_or(|tail| only_null(tail, implicit, at)),
+            // CTRL-5: a tail after a `return` is not the block's value.
+            ExprKind::Block { returns: true, .. } => true,
+            ExprKind::Block {
+                value: Some(tail), ..
+            } => only_null(tail, implicit, at),
+            ExprKind::Block { value: None, .. } => false,
             ExprKind::If {
                 then, otherwise, ..
             } => {
@@ -1635,6 +1638,20 @@ pub(super) fn null_site(value: &Expr, implicit: bool) -> Option<Location> {
 /// no value and the missing else gives null on the false path.
 pub(super) fn null_alone(value: &Expr) -> Option<Location> {
     null_site(value, true)
+}
+
+/// CTRL-5, CTRL-10: whether every path through `value` returns from the
+/// function, so that it gives no value and says nothing of a type.
+pub(super) fn only_returns(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Block { returns, .. } => *returns,
+        ExprKind::If {
+            then,
+            otherwise: Some(otherwise),
+            ..
+        } => only_returns(then) && only_returns(otherwise),
+        _ => false,
+    }
 }
 
 /// FN-17c, TYPE-14: the null returns of one callback. The walk visits
@@ -2344,9 +2361,11 @@ fn widened_branch(program: &Program, branch: &Expr) -> Expr {
         ExprKind::Block {
             statements,
             value: Some(value),
+            returns,
         } => ExprKind::Block {
             statements: statements.clone(),
             value: Some(Box::new(widened_branch(program, value))),
+            returns: *returns,
         },
         ExprKind::If {
             condition,
@@ -2652,6 +2671,22 @@ pub(super) fn missing_reference_configuration<'a>(
                 .configuration()
                 .any(|(name, _)| name.text.as_ref() == parameter.name.as_str())
     })
+}
+
+/// FN-17, GEN-5: true where `report` says that an operator given as a
+/// function has no one candidate for the function type.
+pub(super) fn callback_refused(report: &Diagnostic) -> bool {
+    report.rule == Some("FN-17")
+        && matches!(
+            report.code.as_str(),
+            codes::OPERATOR_NO_CANDIDATE | codes::OPERATOR_AMBIGUOUS
+        )
+}
+
+/// FN-17, EXPR-5: true where `report` says that a value or a function does
+/// not fit its place, an operator with no one candidate for it among them.
+pub(super) fn misfit(report: &Diagnostic) -> bool {
+    report.code.as_str() == codes::TYPE_MISMATCH || callback_refused(report)
 }
 
 /// A candidate can take its operator's configuration default (GEN-6).

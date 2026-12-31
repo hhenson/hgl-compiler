@@ -498,12 +498,11 @@ impl Typer<'_> {
             let mut generics = self.env.signature.generics.iter();
             generics.any(|slot| slot.at == at && matches!(slot.kind, GenericKind::Pack { .. }))
         };
-        let symbolic = domains.symbolic_types(&slots, &is_pack);
+        let equal = domains.equal_types(&slots, &is_pack);
         // GEN-3b.5: equalities that exclude each other leave no combination.
-        let trials = (symbolic.as_ref()).and_then(|types| self.trials_stated(&domains, types));
+        let trials = (equal.as_ref()).and_then(|equal| self.trials_stated(&domains, equal));
         self.flow.state_trials(trials);
-        self.flow
-            .state_conversion_types(symbolic.unwrap_or_default());
+        self.flow.state_equal_types(equal.unwrap_or_default());
     }
 
     /// The constants that the `requires` says are the same: a generic value

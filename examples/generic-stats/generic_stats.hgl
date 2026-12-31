@@ -540,8 +540,13 @@ const fn bin_edges<const Edges: i64, const Bins: i64>(
 /** Start a batch of the same type as its first reading (GEN-7d). */
 const fn start_batch<Batch, T>(reading: T) -> Batch requires Batch == list<T> => [reading]
 
+/** Start a batch that the backup feed's readings can join (GEN-7d). */
+const fn start_shared_batch<Batch, Primary, Backup>(reading: Primary, backup: Backup) -> Batch
+    requires Batch == list<Backup> && Batch == list<Primary> => [reading, backup]
+
 test begins_batches_with_the_first_reading {
     assert start_batch<list<f64>, f64>(2.5) == [2.5]
+    assert start_shared_batch<list<f64>, f64, f64>(2.5, 2.75) == [2.5, 2.75]
 }
 
 /** The width of the first batch that has more than one reading. */

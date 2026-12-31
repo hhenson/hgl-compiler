@@ -5,9 +5,9 @@
 //! ([`types_may_meet`]).
 
 use crate::body::terms::Predicate;
+use crate::declared::names_parameter;
 pub(crate) use crate::declared::types_may_meet;
 pub(super) use crate::declared::types_meet_under;
-use crate::declared::{names_parameter, same_type};
 use crate::hir::TypePackArgument;
 use crate::types::{Argument, ConstantValue, GenericKind, GenericParameter, Type};
 use crate::values::SourceUse;
@@ -51,18 +51,17 @@ pub(super) fn symbolic(ty: &Type) -> bool {
 }
 
 /// What the relation `node` comes to where its left operand is one type
-/// with the right, or with a member of the set. `None` for any other: two
+/// by `equal` with the right, or with a member of the set. `None` for any other: two
 /// that differ here may be one type in an instance, and
 /// [`super::stated::stated_equality`] says where none can.
 pub(super) fn one_type(
     node: &SourceUse,
     project: impl Fn(&SourceUse) -> Option<Type>,
+    equal: impl Fn(&Type, &Type) -> bool,
 ) -> Option<bool> {
     let (left, right) = node.predicate_pair()?;
     let subject = project(&left)?;
-    let same = |operand: &SourceUse| {
-        project(operand).is_some_and(|ty| same_type(&ty, &subject) == Some(true))
-    };
+    let same = |operand: &SourceUse| project(operand).is_some_and(|ty| equal(&ty, &subject));
     match node.predicate()? {
         Predicate::Equal => same(&right).then_some(true),
         Predicate::NotEqual => same(&right).then_some(false),

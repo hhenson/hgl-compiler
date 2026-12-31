@@ -8,6 +8,7 @@ use std::rc::Rc;
 use hgl_diagnostics::Location;
 
 use super::read_state::{BoundPack, ChildOrigin};
+use super::requirements::equal_types::EqualTypes;
 use super::{CapturedOutput, Fact, SourceUse};
 use crate::{
     declared::same_type,
@@ -131,9 +132,8 @@ pub(super) struct Flow {
     /// each group of related parameters (GEN-3b.5, GEN-7d). `Rc` shares one
     /// list between the copies of this state.
     stated_trials: Rc<[Vec<Trial>]>,
-    /// Exact type relationships used in declaration-time conversions (GEN-7d),
-    /// one entry for each way of reading the equalities.
-    conversion_types: Rc<[ConversionTypes]>,
+    /// Exact type relationships used in declaration-time conversions (GEN-7d).
+    equal_types: Rc<EqualTypes>,
     /// Whether it rules out every combination, so that what it lists
     /// authorizes nothing (GEN-3b.5).
     nothing_left: bool,
@@ -142,11 +142,6 @@ pub(super) struct Flow {
 /// One combination of what a `requires` leaves for the parameters it bounds,
 /// each where it is declared.
 pub(super) type Trial = Vec<(Location, Argument)>;
-
-/// GEN-7d.1: one type that the `requires` equates with each parameter, still
-/// written with other parameters. `P == T? && P == U?` has two of these, and
-/// both hold of every instance.
-pub(super) type ConversionTypes = Vec<(Location, Argument)>;
 
 /// GEN-17: a written member and the guard assumptions when it was read.
 #[derive(Clone, PartialEq)]
@@ -209,7 +204,7 @@ pub(super) struct LoopMark {
     pending_ranges: usize,
     fields: usize,
     stated_trials: Rc<[Vec<Trial>]>,
-    conversion_types: Rc<[ConversionTypes]>,
+    equal_types: Rc<EqualTypes>,
     nothing_left: bool,
 }
 
@@ -396,11 +391,8 @@ impl Flow {
     }
 
     /// Symbolic types for conversion checking, unless the bounds rule out every trial.
-    pub(super) fn conversion_types(&self) -> &[ConversionTypes] {
-        if self.nothing_left {
-            return &[];
-        }
-        &self.conversion_types
+    pub(super) fn equal_types(&self) -> Option<&EqualTypes> {
+        (!self.nothing_left).then_some(&self.equal_types)
     }
 
     /// Whether the `requires` rules out all that it lists (GEN-3b.5).
@@ -815,8 +807,8 @@ impl Flow {
     }
 
     /// Sets the exact relationships used to check conversions (GEN-7d).
-    pub(super) fn state_conversion_types(&mut self, types: Vec<ConversionTypes>) {
-        self.conversion_types = types.into();
+    pub(super) fn state_equal_types(&mut self, types: EqualTypes) {
+        self.equal_types = Rc::new(types);
     }
 
     /// Enters the pass of a pack's `key`, which `name` reads as `bound`
@@ -859,7 +851,7 @@ impl Flow {
             fields: self.fields.len(),
             // Share the outer conversion bounds until a field loop replaces them.
             stated_trials: Rc::clone(&self.stated_trials),
-            conversion_types: Rc::clone(&self.conversion_types),
+            equal_types: Rc::clone(&self.equal_types),
             nothing_left: self.nothing_left,
         }
     }
@@ -912,7 +904,7 @@ impl Flow {
         self.pending_ranges.truncate(outer.pending_ranges);
         self.fields.truncate(outer.fields);
         self.stated_trials = outer.stated_trials;
-        self.conversion_types = outer.conversion_types;
+        self.equal_types = outer.equal_types;
         self.nothing_left = outer.nothing_left;
     }
 }

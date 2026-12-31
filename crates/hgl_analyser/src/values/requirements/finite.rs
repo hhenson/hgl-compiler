@@ -4,12 +4,13 @@
 
 use super::{
     Categories, MemberChoices, RequirementSource, StatedMemberTypes, StatedPackKey,
-    StatedPackMember, category_holds, conjoined_relations, conjoined_terms, implied_terms,
-    pack_view, solving::resolved_argument, strip_null_where_resolved, type_tests,
+    StatedPackMember, category_holds, conjoined_relations, conjoined_terms,
+    equal_types::EqualTypes, implied_terms, pack_view, solving::resolved_argument,
+    strip_null_where_resolved, type_tests,
 };
 use crate::body::terms::{CollectionMode, Predicate};
 use crate::constant::{ConstantSubstitution, QueryType};
-use crate::declared::{names_parameter, same_type, substitute_within, types_may_meet};
+use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::hir::{Expr, LocalId};
 use crate::program::Binding;
 use crate::type_facts::stays_atomic;
@@ -19,7 +20,7 @@ use crate::values::fit::whole;
 use crate::values::inference::mentions;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use crate::values::read_flow::{ConversionTypes, nullable_payload};
+use crate::values::read_flow::nullable_payload;
 use crate::values::{Fact, SourceUse, Written, operands::ungrouped};
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
@@ -885,13 +886,6 @@ fn with_bound(ty: &Type, given: &[(Location, &Argument)]) -> Argument {
     Argument::Type(strip_null_where_resolved(substitute_within(ty, given)))
 }
 
-/// Adds `argument` unless `known` has the same type already.
-fn add_distinct(known: &mut Vec<Argument>, argument: Argument) {
-    if !(known.iter()).any(|other| equal_members(other, &argument) == Some(true)) {
-        known.push(argument);
-    }
-}
-
 /// A conjunction's finite bounds on ordinary parameters and named members.
 /// Absence of a finite bound differs from an empty intersection (GEN-3, GEN-7).
 #[derive(Clone, Default)]
@@ -903,91 +897,43 @@ pub(in crate::values) struct FiniteDomains {
 impl FiniteDomains {
     /// GEN-7d.1, GEN-10h.1: keep exact type relationships for parameters
     /// and selected fields even when there are no finite choices to enumerate.
-    ///
-    /// Every written equality holds, so `P == T? && P == U?` gives two
-    /// readings: one with `T?` for P and one with `U?`. A conversion that one
-    /// reading proves is proved. No readings where nothing is equated, or
-    /// where there are more than can be tried. `None` where no type satisfies
-    /// all that is equated with one parameter (GEN-3b.5).
-    pub(super) fn symbolic_types(
+    /// `None` where no types satisfy all of them (GEN-3b.5).
+    pub(super) fn equal_types(
         &self,
         slots: &[(Location, &str)],
         is_pack: &dyn Fn(Location) -> bool,
-    ) -> Option<Vec<ConversionTypes>> {
-        let mut representatives = vec![None; self.groups.len()];
-        let mut shapes: Vec<Vec<Argument>> = vec![Vec::new(); slots.len()];
-        for (slot, &(at, _)) in slots.iter().enumerate() {
-            if let Some(group) = self.group(&FiniteSlot::Parameter(at)) {
-                let first = *representatives[group].get_or_insert(slot);
-                let (representative, name) = slots[first];
-                if at != representative {
-                    shapes[slot].push(Argument::Type(Type::Parameter {
-                        name: name.to_owned(),
-                        at: representative,
-                    }));
-                }
+    ) -> Option<EqualTypes> {
+        let parameter = |at: Location| {
+            let (_, name) = slots.iter().find(|(slot, _)| *slot == at)?;
+            let name = (*name).to_owned();
+            Some(Type::Parameter { name, at })
+        };
+        let mut equal = Vec::new();
+        for group in &self.groups {
+            let mut own = group.slots.iter().filter_map(|slot| match slot {
+                FiniteSlot::Parameter(at) => parameter(*at),
+                FiniteSlot::Member(..) => None,
+            });
+            if let Some(first) = own.next() {
+                equal.extend(own.map(|other| (first.clone(), other)));
             }
         }
         for (at, alternatives) in &self.dependent {
-            let [TypeAlternative::Written(ty, _)] = alternatives.as_slice() else {
-                continue;
-            };
-            let Some(slot) = slots.iter().position(|(location, _)| location == at) else {
-                continue;
-            };
-            let slot = self
-                .group(&FiniteSlot::Parameter(*at))
-                .and_then(|group| representatives[group])
-                .unwrap_or(slot);
-            add_distinct(&mut shapes[slot], Argument::Type(ty.clone()));
-        }
-        // One choice for each parameter with a shape: a reading.
-        let stated: Vec<_> = shapes
-            .into_iter()
-            .enumerate()
-            .filter(|(_, shapes)| !shapes.is_empty())
-            .collect();
-        let chosen = combinations(&stated);
-        if chosen.len() > crate::INSTANCES {
-            return Some(Vec::new());
-        }
-        let locations: Vec<_> = slots.iter().map(|&(at, _)| at).collect();
-        let mut equal: Vec<Vec<Argument>> = vec![Vec::new(); slots.len()];
-        let mut readings = Vec::new();
-        for choice in chosen {
-            let mut shapes = vec![None; slots.len()];
-            for (slot, shape) in choice {
-                shapes[slot] = Some(shape);
-            }
-            super::equated::resolve_nested_shapes(&locations, &mut shapes);
-            let mut reading = Vec::new();
-            for (slot, shape) in shapes.into_iter().enumerate() {
-                if let Some(Argument::Type(ty)) = shape
-                    && whole(&ty)
-                {
-                    let shape = Argument::Type(ty);
-                    add_distinct(&mut equal[slot], shape.clone());
-                    reading.push((locations[slot], shape));
+            if let [TypeAlternative::Written(ty, _)] = alternatives.as_slice()
+                && whole(ty)
+                && let Some(subject) = parameter(*at)
+            {
+                // `P == list<T> && P == list<i64>`: the one type listed for P
+                // is equal to what is written for it as well.
+                if let Some([Argument::Type(only)]) = self.parameter_choices(*at) {
+                    equal.push((subject.clone(), only.clone()));
                 }
-            }
-            if !reading.is_empty() {
-                readings.push(reading);
+                equal.push((subject, ty.clone()));
             }
         }
-        let meet = |left: &Argument, right: &Argument| match (left, right) {
-            (Argument::Type(left), Argument::Type(right)) => types_may_meet(left, right, is_pack),
-            _ => true,
-        };
-        let satisfiable = equal.iter().zip(&locations).all(|(equal, at)| {
-            let apart = (equal.iter().enumerate())
-                .any(|(index, left)| equal[..index].iter().any(|right| !meet(left, right)));
-            // `P == T? && P == list<i64>`: a listed type has to be each too.
-            let listed = self.parameter_choices(*at).is_none_or(|choices| {
-                (choices.iter()).any(|choice| equal.iter().all(|shape| meet(choice, shape)))
-            });
-            !apart && (equal.is_empty() || listed)
-        });
-        satisfiable.then_some(readings)
+        let known = EqualTypes::of(equal, slots, is_pack)?;
+        let listed = |at| self.parameter_choices(at).map(<[_]>::to_vec);
+        known.admit(listed, is_pack).then_some(known)
     }
 
     fn group(&self, slot: &FiniteSlot) -> Option<usize> {
