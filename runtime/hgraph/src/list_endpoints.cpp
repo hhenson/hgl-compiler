@@ -696,7 +696,7 @@ bool detail::keeps_size(const hgraph::TSOutputView& part) {
 }
 
 void detail::refused_delta(std::string message, std::source_location where) {
-    fail_uncoded(std::move(message), where);
+    fail(codes::size_mismatch, std::move(message), where);
 }
 
 } // namespace hglrt

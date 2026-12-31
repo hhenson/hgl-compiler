@@ -231,7 +231,13 @@ fn resize_entry(shrink: bool) -> dict<i64, list<i64>> {
     }
 }
 
+# TYPE-10, TYPE-16e, ERR-18
+fn resize_pair(n: i64) -> list<i64, 2> {
+    when { return delta<list<i64, 2>>(size_modified: n) }
+}
+
 test resize_one_entry {
+    assert raises("value.size_mismatch") { eval resize_pair([1]) }
     assert eval resize_entry(shrink: [false, true]) ==
         [{0: [1, 2, 3], 1: [4]}, {0: [1, 2], 1: [4]}]
 }

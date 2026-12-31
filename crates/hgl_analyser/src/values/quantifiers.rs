@@ -360,6 +360,8 @@ enum Trial {
     },
 }
 
+/// GEN-3c, GEN-13c: with equalities alone every rank vector is empty,
+/// so only identical slots survive across the satisfying offers.
 /// GEN-10b.5: retain the minima and the slots common to tied winners
 /// as trials arrive. A new minimum disqualifies every previous winner.
 #[derive(Default)]
@@ -1086,6 +1088,7 @@ impl Witnesses<'_, '_> {
         let mut work = vec![(Rc::new(base.to_vec()), None, false, false)];
         let mut exhaustive = true;
         let mut progress = false;
+        let mut unranked_offers = false;
         let mut bounds = RankBounds {
             sole: self.sole_sources(terms, base),
             first_ranks: vec![(0, 0); anys.len()],
@@ -1147,6 +1150,10 @@ impl Witnesses<'_, '_> {
                 if anys.is_empty() {
                     self.select_zero_sources(terms, &state, &mut other);
                 }
+                // GEN-3c.3, GEN-13c: a rank vector cannot distinguish
+                // offers from plain equalities. Even an optimal rank
+                // needs the remaining trials to establish uniqueness.
+                unranked_offers |= other.len() > before;
                 unchanged &= other.len() == before;
             }
             let visited = strict.is_none() && unchanged;
@@ -1162,7 +1169,7 @@ impl Witnesses<'_, '_> {
                             .iter()
                             .zip(&bounds.fixed)
                             .all(|(need, set)| !need || *set));
-                if visit(&state, ranks) && best {
+                if visit(&state, ranks) && best && !unranked_offers {
                     break;
                 }
             }
