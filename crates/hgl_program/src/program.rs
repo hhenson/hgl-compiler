@@ -259,7 +259,8 @@ impl Program {
 
 /// GEN-39c, GEN-40: the implementation selected for a concrete struct or a
 /// mesh's key. The public declaration itself denotes its default block.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "test_hooks"), derive(PartialEq))]
 pub struct DispatchTarget {
     /// Module and declaration of the implementation.
     pub declaration: (usize, usize),
@@ -272,6 +273,45 @@ pub struct DispatchTarget {
     pub requirements: Vec<crate::hir::Answer>,
 }
 
+/// GEN-39c,e, GEN-40: count full equality checks for one dispatch type.
+/// Each invocation names its own thread-local counter and all its fields.
+#[cfg(feature = "test_hooks")]
+#[macro_export]
+macro_rules! count_dispatch_comparisons {
+    ($ty:ident, $counter:ident, $($field:ident),+ $(,)?) => {
+        std::thread_local! {
+            static $counter: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+
+        impl $ty {
+            /// Take the number of full comparisons on this test thread.
+            pub fn take_comparisons() -> usize {
+                $counter.replace(0)
+            }
+        }
+
+        impl PartialEq for $ty {
+            fn eq(&self, other: &Self) -> bool {
+                $counter.set($counter.get() + 1);
+                // Destructuring without `..` makes a new field a compile error
+                // until the comparison includes it. Both tuples borrow the fields.
+                let Self { $($field),+ } = self;
+                ($($field,)+) == ($(&other.$field,)+)
+            }
+        }
+    };
+}
+
+#[cfg(feature = "test_hooks")]
+count_dispatch_comparisons!(
+    DispatchTarget,
+    TARGET_COMPARISONS,
+    declaration,
+    generics,
+    type_packs,
+    requirements,
+);
+
 /// GEN-39c/d, GEN-40: one choice table per program and application of a
 /// dispatch or a mesh. A struct takes its entry in `choices`, and anything
 /// else takes `default`.
@@ -283,6 +323,9 @@ pub struct DispatchTable {
     pub dispatch: DispatchTarget,
     /// Concrete descendants and their unique implementations.
     pub choices: Vec<(Type, DispatchTarget)>,
+    /// GEN-39c,e, GEN-40: implementation slots for choices in order,
+    /// followed by the default slot when present. Filled after GEN-16.
+    pub slots: Vec<usize>,
     /// The block for an unknown struct, if one is declared. Where a mesh's
     /// key chooses nothing by its type, `choices` is empty and this is the
     /// one implementation of every key: a candidate or the block (GEN-40).
@@ -299,17 +342,44 @@ pub struct DispatchTable {
 }
 
 impl DispatchTable {
-    /// Each implementation that the table can choose, once: those of
-    /// `choices` in their order, then `default`.
-    pub fn implementations(&self) -> Vec<&DispatchTarget> {
-        let mut found: Vec<&DispatchTarget> = Vec::new();
+    /// GEN-39c,e, GEN-40: number canonical instances once per table.
+    /// Bindings, type packs and requirement answers all contribute.
+    pub fn index_implementations(&mut self, program: &Program) {
+        let mut numbers = HashMap::new();
         let chosen = self.choices.iter().map(|(_, target)| target);
-        for target in chosen.chain(&self.default) {
-            if !found.contains(&target) {
+        self.slots = chosen
+            .chain(&self.default)
+            .map(|target| {
+                let key = program.instance_key(
+                    target.declaration,
+                    &target.generics,
+                    &target.requirements,
+                    crate::instance_set::InstanceInputs {
+                        type_packs: &target.type_packs,
+                        ..Default::default()
+                    },
+                );
+                let next = numbers.len();
+                *numbers.entry(key).or_insert(next)
+            })
+            .collect();
+    }
+
+    /// Each implementation once in first-use order, including the block.
+    pub fn implementations(&self) -> Vec<&DispatchTarget> {
+        let mut found = Vec::new();
+        let chosen = self.choices.iter().map(|(_, target)| target);
+        for (target, &slot) in chosen.chain(&self.default).zip(&self.slots) {
+            if slot == found.len() {
                 found.push(target);
             }
         }
         found
+    }
+
+    /// GEN-39f: the block may already serve a known struct.
+    pub fn default_slot(&self) -> Option<usize> {
+        self.slots.get(self.choices.len()).copied()
     }
 }
 
