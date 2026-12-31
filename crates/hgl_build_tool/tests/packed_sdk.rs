@@ -214,6 +214,50 @@ fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
     assert!(log.contains("broken example"), "{log}");
 }
 
+/// A stop addressed to the job leader alone must reach the waiting SDK.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_direct_stop_reaches_the_sdk() {
+    let tree = tempfile::tempdir().unwrap();
+    let (mut link, input) = Link::new();
+    let scripts = [
+        r#"trap 'echo stopped; exit 0' TERM
+           echo "$PPID $$" >&0
+           read -r hold"#,
+        "exit 0",
+        r#"printf '%s\n' "$DOC_PASS" > "$6""#,
+    ];
+    let mut child = gate_with(input, tree.path(), 2, scripts, "");
+    let pids = link.line(&mut child);
+    // The gate launches the SDK itself. The installed trap is ready
+    // before the script sends its PID, regardless of when the gate waits.
+    let gate = child.id().to_string();
+    let Some((parent, sdk)) = pids.split_once(' ') else {
+        link.give_up(
+            &mut child,
+            &format!("expected parent and SDK PIDs, got {pids:?}"),
+        );
+    };
+    if parent != gate {
+        link.give_up(
+            &mut child,
+            &format!("expected SDK parent {gate}, got {parent}"),
+        );
+    }
+    let Some(pid) = sdk.parse().ok().and_then(Pid::from_raw) else {
+        link.give_up(&mut child, &format!("invalid SDK PID {sdk:?}"));
+    };
+    if let Err(error) = kill_process(pid, Signal::TERM) {
+        link.give_up(&mut child, &format!("cannot stop SDK {sdk}: {error}"));
+    }
+    link.ended(&mut child);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("stopped"),
+        "{output:?}"
+    );
+}
+
 #[test]
 fn packed_compile_preserves_signal_status() {
     let status = Command::new(packed_tool())

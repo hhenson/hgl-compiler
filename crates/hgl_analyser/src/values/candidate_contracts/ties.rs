@@ -32,7 +32,7 @@ use crate::values::operands::written_null;
 use crate::values::operands::{default_at, generic_default};
 use crate::values::requests::{from_place, public_inputs};
 use crate::values::requirements::{
-    ArmTerm, condition_arms, intersect_results, named_operator, trial_arguments,
+    ArmTerm, intersect_results, named_operator, proposal_arms, trial_arguments,
 };
 use crate::values::tables::BareReaders;
 use crate::values::unification::infer;
@@ -1519,7 +1519,7 @@ fn record_tied_call<'t>(
         {
             // GEN-6h.2: one call can need an override from each of
             // several disjunctions. Keep compatible choices together.
-            let arms = condition_arms(&condition, true);
+            let arms = proposal_arms(&condition);
             let branches = arms.iter().filter(|_| arms.len() > 1).map(Vec::as_slice);
             for arm in std::iter::once(None).chain(branches.map(Some)) {
                 if let Some(probes) = guarded_options(

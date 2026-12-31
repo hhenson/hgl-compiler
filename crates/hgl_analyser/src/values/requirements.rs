@@ -4,6 +4,8 @@
 //! GEN-15, GEN-16). Part of the typing pass ([`super`]).
 
 mod applied;
+mod arm_facts;
+pub(super) use arm_facts::ArmFacts;
 pub(super) mod branch_types;
 mod categories;
 mod constants;
@@ -77,7 +79,7 @@ pub(super) use part_reads::{HasPart, PartUse};
 pub(super) use solving::{PredicateReads, strip_null, trial_arguments, unjudged_candidate};
 pub(super) use stated::{
     ArmTerm, abstract_struct, condition_arms, declared_condition, matching_condition,
-    matching_requirement,
+    matching_requirement, non_null_payload, proposal_arms,
 };
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;
@@ -1110,6 +1112,12 @@ impl<'a> Typer<'a> {
                 untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN)
             }
             None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
+            // GEN-7a.1, GEN-17a: a tuple equality may leave only the
+            // callback keys unproved. Use the call site's rejection, so
+            // a failed public requirement still reports no candidate.
+            None if type_packs.iter().any(|pack| pack.pending_keys.is_some()) => {
+                rejected(self, unmet(program, callee, at, &condition))
+            }
             None => self
                 .unresolved_reflected_result(at, callee, generics)
                 .unwrap_or_else(|| {

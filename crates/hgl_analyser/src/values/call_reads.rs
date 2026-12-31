@@ -16,7 +16,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::calls::{function_pair, unread_call_kind};
 use super::expressions::ExpressionFit;
-use super::fit::{no_context, not_null, removes, whole};
+use super::fit::{named_place, no_context, removes, whole};
 use super::lifting::{join_categories, preferred_call_role};
 use super::pack_entries::spread_operands;
 use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
@@ -661,7 +661,7 @@ impl<'a> Typer<'a> {
         if let Some(declaration) = structure {
             // GEN-2: a generic struct "infers them from constructor
             // fields and expected type".
-            let given = match not_null(expected) {
+            let given = match expected.map(named_place) {
                 Some(Type::Named {
                     module: expected_module,
                     declaration: expected_declaration,
