@@ -267,6 +267,42 @@ fn prefix(q: Q, xs: list<f64, 2>) -> f64 {{
     }
 }
 
+/// CTRL-16, EXPR-7, EXPR-17: the guard on i reaches k through
+/// j only when j actually bounds k. With 0..<3, k = 2 is reachable.
+#[test]
+fn a_field_guard_follows_only_bounds_that_determine_the_index() {
+    for bound in ["j", "3"] {
+        let checked = module(&format!(
+            r#"struct Q {{ bid: f64 }}
+fn prefix(q: Q, xs: list<f64, 2>) -> f64 {{
+    var sum = xs[0]
+    for i in 0..<4097 {{
+        for j in 0..<i {{
+            for k in 0..<{bound} {{
+                let ys = [for name in q: if i <= 2 && name == "bid" {{ xs[k] }} else {{ xs[0] }}]
+                sum = sum + ys[0]
+            }}
+        }}
+    }}
+    return sum
+}}
+"#,
+        ));
+        if bound == "j" {
+            assert!(checked.findings.is_empty(), "{}", checked.report);
+        } else {
+            assert!(
+                checked
+                    .findings
+                    .iter()
+                    .any(|finding| finding.code == "type/list.index"),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// CTRL-16, EXPR-7: an ordinary reading that rejects reports the limit.
 /// A loop needing only index checks still judges the index in every pass.
 #[test]
@@ -424,7 +460,7 @@ fn a_type_written_in_a_pass_is_held_to_its_sizes() {
     }
 }
 
-/// CTRL-16, EXPR-17: the else arm is invalid but never selected.
+/// CTRL-16, EXPR-17: the else arm is invalid if checked.
 fn field_pick(end: usize, condition: &str) -> String {
     format!(
         r#"struct Q {{ bid: f64 }}
@@ -453,6 +489,22 @@ fn a_rejected_field_arm_reports_the_range_limit() {
         "{}",
         checked.report
     );
+}
+
+/// CTRL-16, EXPR-17: a temporal input forces both arms to be read
+/// even if the range is short enough to unroll.
+#[test]
+fn a_runtime_field_guard_does_not_report_the_range_limit() {
+    for end in [1, 4097] {
+        let checked = module(&field_pick(end, "x > 0.0 && i < 4097"));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(
+            codes,
+            ["operator/operator.no_candidate"],
+            "{end}: {}",
+            checked.report
+        );
+    }
 }
 
 /// CTRL-16, EXPR-17: the range index and field name are both constant

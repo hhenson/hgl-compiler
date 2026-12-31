@@ -248,6 +248,24 @@ impl Typer<'_> {
             .any(|part| self.needs_constant(part, name, &names, &fields, speculate))
     }
 
+    /// CTRL-16: every local must be constant in a pass. Planning
+    /// allows possible field names, while a diagnostic uses actual passes.
+    fn pass_constant(&self, node: &SourceUse, iteration: impl Fn(Location) -> bool) -> bool {
+        walk::references(node.body(), node.used).all(|used| {
+            let Some(Binding::Local { at, kind }) = self.env.program.binding_of(node.owner, used)
+            else {
+                return true;
+            };
+            match kind {
+                LocalKind::GenericParameter | LocalKind::PackKey | LocalKind::PackIterationKey => {
+                    true
+                }
+                LocalKind::Iteration => iteration(*at),
+                _ => false,
+            }
+        })
+    }
+
     /// Whether `part` itself asks for the name at `name` as a constant.
     /// Possible field names matter only for a guard that uses this range.
     fn needs_constant(
@@ -259,22 +277,14 @@ impl Typer<'_> {
         speculate: bool,
     ) -> bool {
         let program = self.env.program;
-        let bindings = |node: &SourceUse| -> Vec<(Location, LocalKind)> {
-            walk::references(node.body(), node.used)
-                .filter_map(|used| match program.binding_of(node.owner, used)? {
-                    Binding::Local { at, kind } => Some((*at, *kind)),
-                    Binding::Declarations { .. } => None,
-                })
-                .collect()
+        let uses = |node: &SourceUse| {
+            walk::references(node.body(), node.used).any(|used| {
+                matches!(program.binding_of(node.owner, used), Some(Binding::Local { at, .. }) if *at == name)
+            })
         };
-        let uses = |node: &SourceUse| bindings(node).iter().any(|(at, _)| *at == name);
         let constant = |node: &SourceUse, possible_fields: &[Location]| {
-            bindings(node).iter().all(|(at, kind)| match kind {
-                LocalKind::GenericParameter | LocalKind::PackKey | LocalKind::PackIterationKey => {
-                    true
-                }
-                LocalKind::Iteration => names.contains(at) || possible_fields.contains(at),
-                _ => false,
+            self.pass_constant(node, |at| {
+                names.contains(&at) || possible_fields.contains(&at)
             })
         };
         if let Some(guard) = part.guard() {
@@ -503,7 +513,16 @@ impl Typer<'_> {
     /// field name. An ordinary collection element supplies no such name.
     fn field_guard_names(&self, guard: &SourceUse) -> Vec<LocalId> {
         let passes = self.flow.field_passes();
-        if passes.is_empty() {
+        if passes.is_empty()
+            || !self.pass_constant(guard, |at| {
+                passes.iter().any(|(pass, _)| *pass == at)
+                    || self
+                        .flow
+                        .unrolled_range_bindings()
+                        .iter()
+                        .any(|&local| self.flow.locals()[local].at == at)
+            })
+        {
             return Vec::new();
         }
         // Range passes share this stack with fields, but carry integers.
@@ -545,10 +564,28 @@ impl Typer<'_> {
         None
     }
 
-    /// CTRL-16, EXPR-7: only indexes inside the arms of a mixed guard
-    /// on this range take the ordinary runtime reading.
-    fn field_guarded_index(&self, node: &SourceUse, range: LocalId) -> bool {
-        !self.flow.field_passes().is_empty()
+    /// CTRL-16, EXPR-7: a guard protects only an index that depends
+    /// on the guarded name, directly or through inner range bounds.
+    fn field_guarded_index(
+        &self,
+        node: &SourceUse,
+        range: LocalId,
+        inner: &[(LocalId, Option<SourceUse>)],
+    ) -> bool {
+        if self.flow.field_passes().is_empty() {
+            return false;
+        }
+        // Walk from the subscript outwards. A bound can only name
+        // earlier binders, so a single reverse pass finds the whole chain.
+        let mut dependencies = self.locals_named(node);
+        for (local, domain) in inner.iter().rev() {
+            if dependencies.contains(local)
+                && let Some(domain) = domain
+            {
+                dependencies.extend(self.locals_named(domain));
+            }
+        }
+        dependencies.contains(&range)
             && std::iter::successors(node.parent_edge(), |(part, _)| part.parent_edge())
                 .filter(|(_, edge)| matches!(edge, walk::Edge::ArmBody(_)))
                 .filter_map(|(part, _)| part.guard())
@@ -587,7 +624,8 @@ impl Typer<'_> {
                 .any(|domain| self.locals_named(domain).contains(local));
         // CTRL-16: the guard also limits an index through the bounds
         // of an inner range, as in j over 0..<i under a guard on i.
-        if decides && self.past_pass_limit(&values) && self.field_guarded_index(node, *local) {
+        if decides && self.past_pass_limit(&values) && self.field_guarded_index(node, *local, inner)
+        {
             return RangeIndex::Within;
         }
         if !decides && !values.is_empty() {
