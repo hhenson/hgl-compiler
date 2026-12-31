@@ -85,7 +85,21 @@ fn cases(stdout: &[u8]) -> Result<Vec<Case>> {
     Ok(cases)
 }
 
-fn comparison_base() -> Result<Option<String>> {
+pub(super) fn comparison_base(pull_request: bool) -> Result<Option<String>> {
+    usable_base(pull_request, resolve_base())
+}
+
+fn usable_base(pull_request: bool, result: Result<Option<String>>) -> Result<Option<String>> {
+    match result {
+        Err(error) if pull_request => {
+            eprintln!("Using full test pack without a comparison base: {error}");
+            Ok(None)
+        }
+        result => result,
+    }
+}
+
+fn resolve_base() -> Result<Option<String>> {
     let base = env::var_os("HGL_AI_BASE_SHA");
     let Some(base) = base.filter(|base| !base.is_empty() && base != "none") else {
         return Ok(None);
@@ -394,8 +408,13 @@ fn content_paths(raw: &[u8]) -> Result<Vec<u8>> {
 
 /// Pack the changed paths and corresponding cases while Git and the
 /// unrelocated harnesses are available.
-pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> {
-    let Some(base) = comparison_base()? else {
+pub(super) fn pack_cases(
+    tree: &Path,
+    source: &Path,
+    pack: &Pack,
+    base: Option<&str>,
+) -> Result<()> {
+    let Some(base) = base else {
         return Plan::NoBase.write(tree);
     };
     let diff = crate::output(Command::new("git").args([
@@ -405,7 +424,7 @@ pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> 
         "-z",
         "--no-renames",
         "--diff-filter=AMT",
-        &base,
+        base,
         "HEAD",
     ]))?;
     let diff = content_paths(&diff.stdout)?;
@@ -421,7 +440,7 @@ pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> 
                     "--no-color",
                     "--unified=0",
                     "--inter-hunk-context=0",
-                    &base,
+                    base,
                     "HEAD",
                     "--",
                 ])
@@ -679,6 +698,7 @@ mod tests {
 
     fn pack_without_harnesses() -> Pack {
         Pack {
+            kind: crate::test_pack::Kind::Full,
             programs: Vec::new(),
         }
     }
@@ -689,7 +709,11 @@ mod tests {
         let tree = root.path().join("tree");
         fs::create_dir_all(tree.join("target/debug"))?;
         let pack = pack_without_harnesses();
-        Plan::NoBase.write(&tree)?;
+        let missing = || Err("git merge-base failed".into());
+        assert!(usable_base(false, missing()).is_err());
+        let base = usable_base(true, missing())?;
+        assert!(base.is_none());
+        pack_cases(&tree, root.path(), &pack, base.as_deref())?;
         assert_eq!(Plan::read(&tree)?, Plan::NoBase);
         assert_eq!(super::super::fixtures::run(&tree)?, 0);
         assert_eq!(run(root.path(), &pack)?, 0);
@@ -732,6 +756,7 @@ mod tests {
         let binary = PathBuf::from("target/debug/fixture-harness");
         std::os::unix::fs::symlink(env::current_exe()?, tree.join(&binary))?;
         let pack = Pack {
+            kind: crate::test_pack::Kind::Full,
             programs: vec![Program {
                 crate_dir: crate_dir.clone(),
                 kind: "bin".into(),

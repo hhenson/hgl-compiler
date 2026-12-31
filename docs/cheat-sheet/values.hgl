@@ -1,11 +1,19 @@
 module sheet.values
 
 struct Quote {
+    /** Best bid. */
     bid: i64
     ask: i64
 }
 
 struct Order { lots: i64 }
+
+# LEX-5, LEX-9
+struct Flags {
+    x: i64 = 1
+    is
+    : i64 = 2
+}
 
 # GEN-2d: each default uses the value of the parameter it names.
 struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }
@@ -720,11 +728,24 @@ fn tested_radius(shape: Shape) -> f64 => if shape is Round { shape.radius } else
 fn round_radius(circle: Round) -> f64 => radius(circle)
 fn round_tested(circle: Round) -> f64 => tested_radius(circle)
 fn square_radius(square: Square) -> f64 => radius(square)
+fn round_or_null(shape: Shape) -> Round? => shape as Round
+fn cast_round(circle: Round) -> Round? => round_or_null(circle)
+fn cast_square(square: Square) -> Round? => round_or_null(square)
+fn both_radii(left: Round, right: Round) -> dict<str, f64> {
+    let rounds: dict<str, Shape> = {"left": left, "right": right}
+    return map(radius, rounds)
+}
+fn fixed_radius(const shape: Shape) -> f64 => radius(shape)
 
 test the_struct_a_graph_is_given {
     assert eval round_radius(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
     assert eval round_tested(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
     assert eval square_radius(square: [Square(area: 9.0, side: 3.0)]) == [0.0]
+    let circle = Round(area: 12.5, radius: 2.0)
+    assert eval cast_round(circle: [circle]) == [circle]
+    assert eval cast_square(square: [Square(area: 9.0, side: 3.0)]) == [null]
+    assert eval both_radii(left: [circle], right: [Round(area: 3.0, radius: 1.0)]) == [{"left": 2.0, "right": 1.0}]
+    assert eval fixed_radius(shape: circle) == [2.0]
 }
 
 const BID: str = "bid"

@@ -101,7 +101,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | A temporal struct, tuple and atomic struct (TYPE-9) | `hgraph::NativeTSB<S>`, through `hgraph::native_bundle<S>`, its nominal schema and members, which `structs` writes beside the aggregate where each field has a form there, and `hglrt::type_named` of it and its delta, whether or not it has that bundle, and an `hgraph::scalar_descriptor` where it has none; a `NominalTSB` of each field's own form where a field is optional; of a generic struct applied to an atomic, `Box<atomic<S>>`, and a struct that holds one, a `NominalTSB` of hgraph's `HeldNominalBundle` (its RFC 0046) of the struct, as hgraph has one form for the struct's own name and `Box<S>` has that (#2593); `UnNamedTSB<Field<"0", ...>, ...>`; `TS<S>`, an optional field at any depth among it, which hgraph maps to its `Optional`; an atomic optional or collection field of a struct with a parent, `on: atomic<Instrument?>`, is one opaque value there (`hglrt::configured`), and such a struct has no form but the atomic |
 | A whole abstract struct, `atomic<Shape>` (TYPE-3, TYPE-9) | `TS<Shape>` uses HGraph’s polymorphic nominal bundle. Ordinary and held schemas name the nearest representable parent on each inheritance path. Before wiring, the types header registers concrete leaves. The module header registers generic leaves inferred by `hgl_analyser::infer_struct_from_parent` after checking the substituted parent, pack bounds, sizes and requirements (GEN-10). The emitter follows substituted fields even under null. `hglrt::atomic_parent` uses the SDK’s `copy_value_from` between TS views and forwards invalidation (END-4). Collection, tuple and optional builders use `value_type_for_wiring` for nested fields. On an ordinary read the concrete schema selects the C++ constructor for the leaf. |
 | A plain abstract struct, `shape: Shape` (TIME-9a) | `NominalTSB<Shape, Field<...>...>` of the fields it declares: what a node reads and publishes, with no whole value. `return shape` passes on what the input published, `::hglrt::pass_on(out_, shape)`; a loop binds each child's own view, `::hglrt::child_entries(book)`; `len(book)` reads `::hglrt::structure(book)` |
-| The same in a graph (TIME-9a.1, EXPR-34) | `hgraph::Port` of that schema is a specialization (`<hglrt/given.h>`) that holds the connection given beside the declared view: `own()`, a source whose schemas are the structs' own, and `facts()`, what no schema says: the struct that a moving key selects, a connection that stands for none, the same of each child, and `parts()` of a dictionary or a growing list that the graph makes. A `GivenSource` is both, and is what a parent's type, a part and a branch are given. `erased()` is the declared view, so any node takes it as it takes another port. `graph_is` and `graph_cast` ask it, and `whole_port` wires its whole value for a lifted call. A selection that takes or gives one is `GivenBranches<S>`: it composes every branch, joins the structs they give, and then closes each on the one they share. A returning selection of this kind is rehearsed as others are. A copy of what follows one takes each binding of its branches through `SettledContinuation`, which joins them as `GivenBranches` joins results (`JoinedStruct`): the rehearsals reach every branch that goes on before the first copy is wired. A branch captures the source around for a connection it is given, and a part of one as it is read. Other inputs made of separate connections have an input at each position (`branch_inputs`). `SelectedStruct` is the one join, `Shape::selected` of `hgl_lower`, and `IndexSource` carries lowering's decision on what a key or an index selects from. `held_back_port` tells a lifted call that a struct is incomplete (FN-11). For a structure query, `structure_held_back_port` checks the declared collection and the concrete fields of its active parts only when the graph can supply a whole value (TIME-9a.3) |
+| The same in a graph (TIME-9a.1, EXPR-34) | `hgraph::Port` of that schema is a specialization (`<hglrt/given.h>`) that holds the connection given beside the declared view: `own()`, a source whose schemas are the structs' own, and `facts()`, what no schema says: the struct that a moving key selects, a connection that stands for none, the same of each child, and `parts()` of a dictionary or a growing list that the graph makes. A `GivenSource` is both, and is what a parent's type, a part and a branch are given. `erased()` is the declared view, so any node takes it as it takes another port. `graph_is` and `graph_cast` ask it, `cast_port` publishes the cast as a connection of `S?`, and `whole_port` wires its whole value for a lifted call. A selection that takes or gives one is `GivenBranches<S>`: it composes every branch, joins the structs they give, and then closes each on the one they share. A returning selection of this kind is rehearsed as others are. A copy of what follows one takes each binding of its branches through `SettledContinuation`, which joins them as `GivenBranches` joins results (`JoinedStruct`): the rehearsals reach every branch that goes on before the first copy is wired. A branch captures the source around for a connection it is given, and a part of one as it is read. The child graph of a map is given the connection around it beside its input (`Around`): `given_member` reads its entry there by the child's key as `given_entry` reads one at a key that moves, and `given_whole` is what a branch has. `given_constant` wires an ordinary value of an abstract struct as the constant of the struct that it holds, which it finds by type: each unit that makes such a struct calls `register_constant` with its schema as the program starts, where some module wires a parent of it so (`emit/struct_constants.rs`). Other inputs made of separate connections have an input at each position (`branch_inputs`). `SelectedStruct` is the one join, `Shape::selected` of `hgl_lower`, and `IndexSource` carries lowering's decision on what a key or an index selects from. `held_back_port` tells a lifted call that a struct is incomplete (FN-11). For a structure query, `structure_held_back_port` checks the declared collection and the concrete fields of its active parts only when the graph can supply a whole value (TIME-9a.3) |
 | A read of one whole, a field read in a hook, `out.bid = value`, a field in a graph (TIME-1, TIME-7, EXPR-7) | `::hglrt::checked_whole(quote)`, checked; the child's view `::hglrt::child<0>(quote)` read as its form reads; the child's publication; `::hglrt::field_port<0>(port)`, and for an atomic struct `::hglrt::atomic_field<0, S>(wiring_, port)` |
 | `all_valid`, a publication, `delta_value` of one (TIME-9, TYPE-16) | `::hglrt::fn_all_valid`, one level deep, an optional field aside; `::hglrt::publish(out_, value);` of a whole value or a delta; `::hglrt::fn_delta_value`, each field that published |
 | A temporal nullable scalar or enum (TYPE-14, TYPE-15) | A null test on `out` reads the latest write through `checked_whole(out_)` (TIME-1, TIME-7). `TS<Optional<T>>`; read `::hglrt::checked_whole(view)`, an optional, `::hglrt::nullable_payload` where a test has proved it holds a value; published `::hglrt::publish(out_, value);` |
@@ -117,7 +117,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | `book.prices`, a field `rolling_window<T, N>?` or `atomic<V>?` read whole (TYPE-14, TIME-9, ERR-14) | `::hglrt::optional_whole(child)`: the nullable of what `checked_whole` gives, which fails as that does; `::hglrt::optional_whole<::hglrt::read_as::admitted_value>(child)` where `all_valid` of the struct admits it, null where the child is not valid |
 | `pair[0]`, a child of a connection in a graph (TIME-9) | `::hglrt::element_port(pair, 0)` checks the position and calls `hgraph::tsl_element`. A growing list's reader follows the position as the list grows, shrinks or rebinds (TIME-1, TIME-10) |
 | A cell of a trace of one (TST-5, TST-9) | `::hglrt::testing::Cell<T>`, of a `Whole<T>` or of the delta |
-| Everything else | Reported: `the hgraph target does not write ... yet`: a window of a nullable composite, or a tuple, a list or a dictionary in a struct field that holds a window of a nullable, a collection or a tuple; a plain abstract struct crossing into or out of the child of a map, a fold or an error boundary, or of a selection whose branches hold a service client (#4055), a child of a list of structs or tuples named in a hook, a struct or a tuple with a part that is no scalar, enum, nullable, list, struct or tuple, a nullable list, set or dictionary; a set's element or a dictionary's key that is a dictionary, a fixed list or a nullable, or a tuple or list of one or of a set, or a struct that holds a `result`; a list, a tuple or a struct with a part that is a set of sets or a dictionary keyed by a set; a nullable put in the run's store (hgl_spec issue 165); `all_valid` of a set, a change of an input's activity in `stop`; a `for` over a connection of a set, a `return` under a branch selected at runtime in a loop over ordinary values or a range with unresolved bounds |
+| Everything else | Reported: `the hgraph target does not write ... yet`: a window of a nullable composite, or a tuple, a list or a dictionary in a struct field that holds a window of a nullable, a collection or a tuple; a plain abstract struct crossing into or out of the child of a fold or an error boundary, or of a selection whose branches hold a service client (#4746), a child of a list of structs or tuples named in a hook, a struct or a tuple with a part that is no scalar, enum, nullable, list, struct or tuple, a nullable list, set or dictionary; a set's element or a dictionary's key that is a dictionary, a fixed list or a nullable, or a tuple or list of one or of a set, or a struct that holds a `result`; a list, a tuple or a struct with a part that is a set of sets or a dictionary keyed by a set; a nullable put in the run's store (hgl_spec issue 165); `all_valid` of a set, a change of an input's activity in `stop`; a `for` over a connection of a set, a `return` under a branch selected at runtime in a loop over ordinary values or a range with unresolved bounds |
 
 Where the driver gives the program's files' names (`hgl_hgraph::transpile`,
 its `file_name`), each statement written outside a test, a constant's
@@ -701,7 +701,11 @@ it. Write the hgl version on a single line in `DIR/hgl-debug.txt`.
 A toolchain is prepared once and kept under the cache in
 `toolchains/<hash>`, the hash of which build of hgraph's libraries it
 links and whether it is a debug build's, the SDK's headers and libraries,
-and the dependency libraries. It also includes the compiler's contents,
+and the dependency headers, CMake packages and libraries. Both local and
+shared keys follow dependency links and stop at directories already on
+the current path. Both scans use the resolved toolchain cache directory
+to exclude generated files even when a link leads to the cache.
+The toolchain hash also includes the compiler's contents,
 family and version, the build banner from the same predefined-macro probe,
 the selected `ld.lld` version, the flags, the runtime library's sources,
 the [precompiled header setting](cli.md#precompiled-c-header)
@@ -715,6 +719,11 @@ is the description every generated unit is built with
 header and checks for both `hgl_pch.h` and its compiled form on reuse
 (`hgl_pch.h.gch` for GCC or `hgl_pch.h.pch` for clang). With `--no-pch`,
 it skips that step and requires an explicit `null` header in the description.
+The driver checks the installed runtime against `runtime.digest` before
+reusing a program or toolchain. A mismatch triggers a fresh installation
+under the toolchain lock and invalidates descriptions for every optimisation
+level so their precompiled headers are rebuilt on demand. Repair skips
+linked level directories and the driver refuses to use them for a PCH.
 The toolchain key is part of the program stamp, so switching modes also
 updates the workspace's Ninja commands.
 
@@ -981,7 +990,8 @@ After Ninja succeeds, the driver records a stamp with the BLAKE3 digest of
 each built object and executable. The key includes the source contents,
 core, every file under `native/hgraph/` of each tree the sources are in and
 where each link to a directory there leads, where each source's providers
-are kept or why it has none, the libraries each source's manifest names, the checks `--deny` asked for, the HGL compiler version and executable
+are kept or why it has none, the libraries each source's manifest names,
+its module owner and reserved library prefixes (LIB-16), the checks `--deny` asked for, the HGL compiler version and executable
 contents, the prepared toolchain and flags, and any application
 replacements. Provider scans skip the selected toolchain's cache entry during
 preparation and recovery. Other entries need a local cache marker or a valid
@@ -1142,6 +1152,29 @@ step also checks the Core documentation on Linux. The SDK step runs
 `macos-sdk-integration` runs `integration.txt` beside the rest of the SDK
 step. To run both gate selections together from a relocated pack, use
 `hgl_build_tool packed-sdk gate`.
+
+With object sharing enabled, each passing initial gate run prints a row per
+distinct key and totals for launcher requests, distinct keys and bypasses
+(#4905). Save one complete log per gate and group. Compare consecutive groups
+on the same platform and gate with
+`hgl_build_tool compare-packed-objects PREVIOUS CURRENT`, or point
+`HGL_PACKED_PREVIOUS_LOG` at the previous step log when running the gate.
+To include the other gate from the previous group, pass its log with
+`--other-gate FILE` or set `HGL_PACKED_OTHER_GATE_LOG` alongside
+`HGL_PACKED_PREVIOUS_LOG`. Each request matches at most once, even if both
+gates had the key. The distinct count excludes repeat requests.
+For equal generated source bytes, misses list
+the fewest differing components among previous candidates, breaking ties
+by key. Paths include arguments containing a slash. The step-root digest
+covers both the relocated tree and the pack directory containing its sibling
+SDK. Both paths remain in the key. A recording error fails the launcher.
+The gate passes one `HGL_PACKED_OBJECT_SURVEY` file to all jobs, including
+those that use private object stores. Failed runs and selective retries
+omit the survey. Comparison requires version 2 logs because earlier surveys
+could omit private stores or cover only a retry.
+
+These are run-local keys. They assume fixed SDK and system headers within
+the step. No log authorizes reuse across runs. Full runs bypass the launcher.
 
 The target's progress is counted in cases: core's runtime cases, and
 later the fixture programs' tests. Each case the target does not run is
@@ -1317,6 +1350,7 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `key_forwards.h` | The nodes that copy a dictionary, or what holds one, to a result of a child graph's own and pass its keys on; `map_rows_split`, a map's split of a dictionary whose values hold dictionaries | SET-1, FN-9, MAP-2, MAP-8, MAP-10 |
 | `key_ticks.h` | `KeyTicks`, a connection that ticks as the keys of a dictionary in another change, at any depth, which a key with no value does with no other tick | SET-1 |
 | `made.h` | A connection made of connections: `made` of a struct or a tuple, `replaced_element` of a fixed list, `made_list`, `made_dictionary`; `left_out`, a default's constant or, where it is null, a connection that is never valid | TYPE-5, UNIT-8, EXPR-8, EXPR-9, EXPR-15, EXPR-17 |
+| `given_children.h` | `Around`, a connection of the graph around the child of a map, `given_member`, the child's entry of it with the struct that every entry has, and `given_whole`, an argument given whole or captured | TIME-9a.1, CTRL-7 |
 | `ordered_reduce.h` | An ordered growing-list fold built from a required seed, a compiled combiner and a member-validity guard | RED-2, RED-5 |
 | `collections.h` | `set<K>`, `dict<K, V>`; `key_hash`, alike for keys that are `==` through `hash_of`; `entry_at`, `entry`, core's `get`; `set_delta`, `dict_delta`, a list's delta's properties as HGL's; `fields<S>`, `held_value`, `held_as`, `shared_held`, `parents<S>`, `inherits`; `enum_member`; the name, hash and text of sets, dictionaries, their deltas and structs (`value_form`) | TYPE-3, TYPE-5, TYPE-7, TYPE-8, TYPE-14, TYPE-16, EXPR-3, ERR-6, OPS-2 |
 | `nullables.h` | A nullable scalar's temporal form, `TS<Optional<T>>`: its payload read checked, `nullable_payload`; a `std::optional<T>` registered with hgraph as an atomic, the form of an atomic of a nullable composite, read and published whole | TYPE-14, TYPE-15, TIME-1, TIME-7 |

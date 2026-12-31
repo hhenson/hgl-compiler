@@ -220,11 +220,14 @@ analyser: partial
 - Matching, coverage and duplicate checks use a configured label when the reader can evaluate the selected implementation's single return with all arguments supplied (EXPR-13, GEN-5). Other unresolved labels remain possible matches.
 - For an unknown choice the analyser checks each possible branch and carries forward only calls common to all. Choices that depend on adaptor configuration, mutable locals or expressions beyond the reader can leave a second call to graph construction (RUN-4).
 - A site in a loop counts once for each pass where the source writes the number of passes, a literal range or a list of a written size.
+- A `while` counts the first test and, when that is known true, the first pass. Construction counts uncertain or repeated passes (CTRL-15).
 - A loop whose passes a generic argument of the adaptor gives is counted in the instance.
 
 lowering: done
 
 - Item 2: marks a call in a loop, or in a branch over an ordinary value, as counted when the graph is built (`Composed::CountedAtConstruction`).
+- Planning and wiring keep the source or test of a known empty loop and omit its body, including a zero-size comprehension entry (CTRL-15, EXPR-17, SVC-11 item 7). A guard uses the results of nested blocks while retaining their calls (CTRL-10).
+- A required pass guarantees a channel call only if every path through the enclosing choices calls it. When no call is guaranteed, a skipped first site keeps its existing fallback member input without registering a caller, pending clarification (#4862).
 - Item 4: two adaptor graphs that call one instance fail admission (local `admission.channel_callers`).
 
 hgraph: partial
@@ -266,14 +269,14 @@ analyser: partial
 
 lowering: done
 
-- Item 2: a `max_burst` of zero or less that an option of a `bind` decides is the local `channel.receiving`.
+- Item 2: a `max_burst` of zero or less that an option of a `bind` decides is the local `channel.receiving`. A zero-pass loop still checks positivity even if its path is unresolved. A member input or a possible comparison with a written queue limit needs the instance and reports an unresolved path (SVC-3).
 - Item 4: a `max_burst` above the `max_pending` written for its channel fails admission (local `admission.max_burst`). With none written nothing is compared.
 - Two values of which one is known only when the options are evaluated are the target's to compare (`Send::compared_at_start`).
 
 hgraph: done
 
 - Takes one arrival, a `burst` or a `conflate` in a cycle, each published as the deltas it holds. `burst`'s list is one endpoint, `TS<list<D>>` (TYPE-9).
-- Items 2 and 4: a `max_burst` known only as the run starts is judged as its graph is built, wherever the call stands.
+- Items 2 and 4: a `max_burst` known only as the run starts is judged as its graph is built, wherever the call stands. A skipped call checks its limit without setting a receiving form.
 
 ## SVC-17
 
@@ -565,7 +568,7 @@ analyser: done
 hgraph: done
 
 - Each tick of `reset` starts a native adaptor that a terminal `failed` ended, and does nothing at any other time.
-- Item 2: a reset of a channel that an HGL adaptor serves does nothing.
+- Item 2: a reset of a channel that an HGL adaptor serves does nothing. A passive reader keeps its producer running (FN-3 item 4).
 
 ## SVC-48
 
