@@ -84,6 +84,7 @@ pub(super) fn equal_operands(
         parameter: &|at| given_value_type(generics, given, at),
         arguments: given,
         type_packs: &[],
+        present: &[],
         constants,
     };
     crate::constant::equal((left.owner, left.used), (right.owner, right.used), &scope)
@@ -275,6 +276,46 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-2d, GEN-13: [`Self::typed_value`] of `default`, the default of
+    /// one of `generics`, in the scope of the declaration that writes it.
+    /// Each parameter it names stays itself, of the type that `given`, what
+    /// the call resolved so far, makes of its declared one. Nothing of the
+    /// caller is in scope, which can be an instance of the same declaration.
+    pub(super) fn typed_default(
+        &self,
+        default: &SourceUse,
+        expected: Option<&Type>,
+        (generics, given): (&[GenericParameter], &[(Location, &Argument)]),
+    ) -> Result<Typed, Fault> {
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        let parameter = |at| match given_value_type(generics, given, at)? {
+            // GEN-13b: one written without a type is of its argument's.
+            Type::Unknown => bound_constant_type(self.env.program, at, given.iter().copied()),
+            // The call has yet to say what a part of the type is.
+            ty if !whole(&ty) || mentions(&ty, &own) => None,
+            // ERR-12: the typing pass selects an operator that reads a `T?`.
+            Type::Nullable(_) if default.has_value_operator() => None,
+            ty => Some(ty),
+        };
+        // ERR-12: each name of a `T?` is read for its own place, unless the
+        // call gives it a null.
+        let null = |at: &Location| {
+            given.iter().any(|(given, argument)| {
+                given == at
+                    && matches!(argument, Argument::Constant(constant)
+                        if matches!(constant.value, ConstantValue::Null))
+            })
+        };
+        let present: Vec<_> = own.iter().copied().filter(|at| !null(at)).collect();
+        self.in_constant_scope(default.view(), &parameter, &[], |scope| {
+            let scope = Scope {
+                present: &present,
+                ..*scope
+            };
+            crate::constant::typed((default.owner, default.used), expected, &scope)
+        })
+    }
+
     /// [`Self::typed_value`] as the declaration writes it: a generic
     /// value parameter stays itself, and the caller substitutes what its
     /// instance gives it.
@@ -440,6 +481,7 @@ impl<'a> Typer<'a> {
             parameter,
             arguments,
             type_packs: &[],
+            present: &[],
             constants: &self.constants,
         })
     }
@@ -627,8 +669,11 @@ impl<'a> Typer<'a> {
             GenericKind::Value(ty) if !names_parameter(ty) => Some(ty),
             _ => None,
         };
+        // GEN-2d: nothing that the caller is given is in the default's scope.
+        let expected = expected.filter(|expected| whole(expected));
         let value = self
-            .read_value(default, expected)
+            .typed_in_scope(default, expected, &|_| None, &[])
+            .and_then(|read| crate::constant::fit(read, expected, self.env.program))
             .unwrap_or(ConstantValue::Unknown);
         Some(Constant {
             text: default.text().trim().to_owned(),
@@ -1438,6 +1483,63 @@ impl Program {
         })
     }
 
+    /// EXPR-6, GEN-8: the negation, the connective or the comparison of two
+    /// boxes that `value` leaves to the run, as [`Self::constant`] gives it.
+    pub(crate) fn boolean_constant(&self, value: &ConstantValue, at: Location) -> Option<ExprKind> {
+        use crate::hir::{BinaryOperator, UnaryOperator};
+        let written = |kind: ExprKind, ty: Type| Expr {
+            kind,
+            ty,
+            at,
+            category: ValueCategory::Unsettled,
+            widened: false,
+        };
+        let part = |value: &ConstantValue| {
+            let ty = Type::Scalar(Scalar::Bool);
+            Some(Box::new(written(self.constant(value, &ty, at)?, ty)))
+        };
+        match value {
+            // Read the Boolean operand before negating it. TYPE-14: the
+            // comparison may depend on both boxes being absent.
+            ConstantValue::Unary(operator @ UnaryOperator::Not, operand) => Some(ExprKind::Unary {
+                operator: *operator,
+                operand: part(operand)?,
+            }),
+            // A connective keeps the order of its operands, and evaluates the
+            // right one only where the left does not settle it.
+            ConstantValue::Binary(
+                operator @ (BinaryOperator::And | BinaryOperator::Or),
+                left,
+                right,
+            ) => Some(ExprKind::Binary {
+                operator: *operator,
+                left: part(left)?,
+                right: part(right)?,
+                test_candidates: None,
+            }),
+            _ => {
+                let (operator, left, right) = value.boxed_comparison(self)?;
+                let mut left = self.box_operand(left, at)?;
+                let right = self.box_operand(right, at)?;
+                // TYPE-8, OPS-2: a comparison of two `any?` stays one where
+                // each operand is a required read forwarded to it.
+                let any = Type::Scalar(Scalar::Any);
+                if value.required_boxes().is_none() && left.ty == any && right.ty == any {
+                    left = written(
+                        ExprKind::NullableValue(Box::new(left)),
+                        Type::Nullable(Box::new(any)),
+                    );
+                }
+                Some(ExprKind::Binary {
+                    operator,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                    test_candidates: None,
+                })
+            }
+        }
+    }
+
     /// A constant a generic value parameter is given, `value` of type
     /// `ty`, as the expression that reads it, written at `at`: `None`
     /// for one whose value is not held. A list, string set and tuple
@@ -1505,24 +1607,10 @@ impl Program {
             })
         };
         match value {
-            // EXPR-6, GEN-8: read the Boolean operand before negating it.
-            // TYPE-14: the comparison may depend on both boxes being absent.
-            ConstantValue::Unary(operator @ crate::hir::UnaryOperator::Not, operand)
+            ConstantValue::Unary(crate::hir::UnaryOperator::Not, _) | ConstantValue::Binary(..)
                 if *ty == Type::Scalar(Scalar::Bool) =>
             {
-                Some(ExprKind::Unary {
-                    operator: *operator,
-                    operand: Box::new(element(operand, ty)?),
-                })
-            }
-            ConstantValue::Binary(..) if *ty == Type::Scalar(Scalar::Bool) => {
-                let (operator, left, right) = value.boxed_comparison(self)?;
-                Some(ExprKind::Binary {
-                    operator,
-                    left: Box::new(self.box_operand(left, at)?),
-                    right: Box::new(self.box_operand(right, at)?),
-                    test_candidates: None,
-                })
+                self.boolean_constant(value, at)
             }
             // TYPE-8, GEN-5k: reconstruct the typed payload before boxing
             // it. In particular a nullable needs its own NullableValue.

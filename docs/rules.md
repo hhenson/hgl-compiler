@@ -31,6 +31,20 @@ writes [a provider's header](architecture/cli.md#preparing-providers)
 LIB-15g), for value functions and native adaptors. External packages (LIB-15c, #2355) and the
 digest in `hgl.lock` (LIB-15d, #2356) are left.
 
+## What an entry holds
+
+Keep the stage, the state and what is left. An entry does not have to say
+what the rule means: a reading of the rule is best an issue of the repository
+that owns the rule, `hgl_spec` or `hgl_core`, one for each rule. Until the
+rule says it, the entry can name the issue in a line of its own:
+
+```text
+- Reading: hgl_spec#N
+```
+
+An entry longer than its rule often repeats the rule or another entry. This
+is advice: no check measures an entry.
+
 ## Stages
 
 | Stage | Crates | Its part |
@@ -265,6 +279,7 @@ the runtime case counts.
 | --- | --- | --- | --- |
 | A keyed map preserves each window's held samples and reports only arrivals in the dictionary delta, including when a child publishes again | TYPE-11, END-3, MAP-10 | `keyed.h`, `windows.h` | `mapped_window_tests.cpp`, `demo.mapped_windows.hgl` |
 | A keyed child clearing its window discards the published history and pending exits while siblings still deliver their exits and arrivals | END-4, END-5, END-9, TYPE-11 | `keyed.h` | `demo.mapped_windows.hgl` |
+| A set split by a map reads as the dictionary that has each member under its own key, whose entry ticks as the member enters | MAP-2, MAP-5, MAP-7, MAP-8 | `keyed.h` | `keyed_tests.cpp`, `demo.map_over_sets.hgl` |
 | A map's key enters as its child starts and leaves as it stops, with a value only while the child has one, through nested maps, second maps, references and switches | MAP-7, MAP-10, SET-1, END-4, TIME-3, TIME-7, TIME-9, CTRL-2 | `key_sets.h`, `key_ticks.h`, `key_forwards.h`, `keyed.h`, `map_entries.cpp` | `map_entries_tests.cpp`, `demo.key_wakes.hgl`, `demo.map_child_start.hgl`, `demo.map_child_routes.hgl`, `demo.map_child_clear.hgl`, `demo.map_child_clear_routes.hgl` |
 | A dictionary's delta names as removed the keys that lost a value, whether or not the key stays, and none that had no value, also as a reader switches to another dictionary. A copy of a map's result that changes its source keeps neither a value nor a key of the one before, nor a value in a position or a member of a set | TIME-7, END-5, MAP-8, MAP-10, SET-1, TIME-10, CTRL-2 | `keyed.h`, `map_entries.cpp`, `key_sets.cpp` | `demo.map_child_changes.hgl`, `demo.map_switches.hgl` |
 | A live map key switching to a fresh window publishes its first arrival without the previous window's samples or exit | CTRL-2, TYPE-11, END-9, MAP-10 | `map_entries.cpp` | `demo.mapped_windows.hgl` |

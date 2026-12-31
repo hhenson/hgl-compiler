@@ -119,9 +119,12 @@ impl Emitter<'_> {
     /// TYPE-8, OPS-2: a box erases the selection for its whole value
     /// and every part. Copying an existing box erases nothing further.
     pub(super) fn check_boxed_equality(&mut self, ty: &Type, at: Location) -> bool {
-        if *ty == Type::Scalar(hgl_analyser::Scalar::Any) {
-            return true;
-        }
+        *ty == Type::Scalar(hgl_analyser::Scalar::Any) || self.check_erased_equality(ty, at)
+    }
+
+    /// [`Self::check_boxed_equality`], asked of an `any` too: one that is
+    /// compared, and not one that is copied.
+    fn check_erased_equality(&mut self, ty: &Type, at: Location) -> bool {
         let view = View {
             scope: if self.program.modules[self.module].application || self.test.is_some() {
                 self.candidate_scope
@@ -153,11 +156,18 @@ impl Emitter<'_> {
     }
 
     /// OPS-2, TST-1, UNIT-14: whether such a comparison may be the box's own
-    /// `==`: no candidate in view is declared for `any?` or `any`. Each entry
-    /// that reaches it asks again in its own view, as it does for a box.
-    pub(super) fn check_argument_boxes(&mut self, at: Location) -> bool {
+    /// `==`: no candidate in view is declared for the type compared. That is
+    /// `any` for two required boxes. Otherwise it is `any?`, whose payload is
+    /// compared by the `==` of `any`. Each entry that reaches it asks again
+    /// in its own view, as it does for a box.
+    pub(super) fn check_argument_boxes(&mut self, left: &Expr, right: &Expr) -> bool {
         let any = Type::Scalar(hgl_analyser::Scalar::Any);
-        self.check_boxed_equality(&Type::Nullable(Box::new(any)), at)
+        let compared = if left.ty == any && right.ty == any {
+            any
+        } else {
+            Type::Nullable(Box::new(any))
+        };
+        self.check_erased_equality(&compared, left.at)
     }
 }
 
@@ -269,9 +279,11 @@ impl<'a> Boxes<'a> {
                 continue;
             }
             if self.lookup.needs_equality_check(&part, view.scope) {
-                // An `any?` is never boxed whole: it is compared
-                // (`check_argument_boxes`).
-                if hgl_lower::types::is_nullable_any(ty) {
+                // An `any` or an `any?` is never boxed whole: it is
+                // compared (`check_argument_boxes`).
+                if *ty == Type::Scalar(hgl_analyser::Scalar::Any)
+                    || hgl_lower::types::is_nullable_any(ty)
+                {
                     return Some(reasons::with(&reasons::COMPARED_BOXES, &[&part]).to_string());
                 }
                 return Some(reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]).to_string());

@@ -4,6 +4,7 @@ use super::{LIMITS, PASSES, graph, program};
 use crate::runs::Given;
 use crate::selection::Step;
 use crate::services::BodyId;
+use crate::tests::lifted;
 use crate::wire::{Lifted, Operand, Wired};
 use hgl_analyser::hir::ExprKind;
 use hgl_analyser::{Argument, Scalar, Type};
@@ -19,16 +20,6 @@ fn lower(program: &hgl_analyser::Program) -> crate::Lowered<'_> {
 fn lifted_graph<'a>(lowered: &'a crate::Lowered, name: &str) -> &'a Lifted {
     let body = graph(lowered, name).unwrap().as_ref().unwrap();
     lifted(&body.graph.body[0].steps)
-}
-
-fn lifted(steps: &[Step]) -> &Lifted {
-    let [Step::Wire(wire)] = steps else {
-        panic!("expected one wire")
-    };
-    let Wired::Lifted { lifted } = &wire.what else {
-        panic!("expected a lift")
-    };
-    lifted
 }
 
 fn list(scalar: Scalar) -> Type {

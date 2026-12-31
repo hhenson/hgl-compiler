@@ -11,6 +11,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | A lifted call, `scaled(value, factor: 2)` (FN-6) | a node of its own, a struct `lifted_00_` in the graph's struct, wired with `::hglrt::shared_node<lifted_00_>(wiring_, value, ::hgraph::Int{2})`: each argument that is a connection an input, and each other configuration, an `hgraph::Scalar`; its `eval` calls the function and publishes what it gives, each time it is evaluated; one that gives nothing is a sink |
+//! | One that gives a `result<T, error>`, taken whole or as a `T?` (FN-3, ERR-15) | one node whose output is a bundle of both, and `::hglrt::field_port<0>` or `<1>` of it: the calls that take either share the node |
 //! | An input that must be valid (FN-11) | `hgraph::In<"value", S>`, which hgraph evaluates the node only once valid, and read checked (TIME-1) |
 //! | An input whose parameter has a default, or admits null (FN-11) | `hgraph::In<"factor", S, InputValidity::Unchecked>` under a name of its own, `input_00_`, and the value bound to the parameter's name at the top of `eval`: `::hglrt::fn_valid(input_00_) ? T{read} : T{default}`; T the parameter's `T?` where the input is a connection of T (TYPE-14) |
 //! | A dictionary given to one, whose entries can have a size and no value (TIME-3, END-7) | the call runs only for a wake: `if (!(::hglrt::ticked(view) \|\| ...)) return;`, with a `::hglrt::LossWatch` of each input that has a default or admits null, kept in the node's state |
@@ -36,7 +37,7 @@ use super::forms::Family;
 use super::given::{Given, HeldBack};
 use super::graphs::{Printer, WIRING};
 use super::names;
-use super::nodes::{Context, Kind, OUT, Role, START_NOW, STATE};
+use super::nodes::{Context, Kind, OUT, ResultForm, ResultForms, Role, START_NOW, STATE};
 use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
@@ -172,7 +173,10 @@ impl Emitter<'_> {
             input = format!("*::std::move({WHOLE})");
         }
         let value = self.apply_reader_chain(reads, &input);
-        Some(self.read_node(last, port, input_schema, output_schema, &value))
+        // FN-3: two uses of one result as its nullable are one endpoint.
+        // This read cannot fail, so no place of a failure tells two apart.
+        let shared = reads.len() == 1 && first.kind == ReadKind::OrNull;
+        Some(self.read_node(last, port, input_schema, output_schema, &value, shared))
     }
 
     /// The node that reads the connection on `port` and publishes what
@@ -189,6 +193,9 @@ impl Emitter<'_> {
     /// "the conversion raises no failure": the node that makes a T a success
     /// does the same while its input is not whole. It reads the T once, and
     /// publishes what that read gave (`whole_if_held`).
+    ///
+    /// Where the read is `shared`, two of these nodes with one input and the
+    /// same schemas are one, wherever each is written (FN-3).
     fn read_node(
         &mut self,
         form: &Read,
@@ -196,6 +203,7 @@ impl Emitter<'_> {
         input_schema: String,
         output_schema: String,
         value: &str,
+        shared: bool,
     ) -> String {
         let publish = self.temporal_publish(&form.ty, OUT, value, form.at);
         let name = if self.kind() == Some(Kind::Entry) {
@@ -234,8 +242,19 @@ impl Emitter<'_> {
         } else {
             ("", String::new())
         };
+        let (wire, specialization) = if shared {
+            let key = format!("nullable of a result {input_schema} {output_schema}");
+            let next = self.lifts.len();
+            let number = names::string(&self.lifts.entry(key).or_insert(next).to_string());
+            (
+                "::hglrt::shared_node",
+                format!("{INDENT}static constexpr auto specialization = {number};\n"),
+            )
+        } else {
+            ("::hgraph::wire", String::new())
+        };
         let text = format!(
-            "struct {name}\n{{\n\
+            "struct {name}\n{{\n{specialization}\
              {INDENT}static constexpr auto name = {label};\n\
              {INDENT}static void eval(::hgraph::In<\"value\", {input_schema}{policy}> input_, ::hgraph::Out<{output_schema}> {OUT})\n\
              {INDENT}{{\n{withdraw}{INDENT}{INDENT}{publish}\n{INDENT}}}\n}};\n",
@@ -244,7 +263,7 @@ impl Emitter<'_> {
             return self.missing_reason(form.at, &reasons::READ_OUTSIDE);
         };
         context.lifted.push(text);
-        format!("::hgraph::wire<{name}>({WIRING}, {port})")
+        format!("{wire}<{name}>({WIRING}, {port})")
     }
 
     /// Apply a lowered sequence of reads to one payload, innermost first.
@@ -500,15 +519,40 @@ impl Emitter<'_> {
             );
             parameters.push(state);
         }
-        if let Some(result) = result {
+        // FN-3, ERR-15: a result given as data is published whole and as its
+        // nullable by one node, whichever of the two this call takes.
+        let (taken, raises) = match lifted.call.publishes.first() {
+            None => (ResultForm::Whole, false),
+            Some(Read {
+                kind: ReadKind::Raised(_),
+                ..
+            }) => (ResultForm::Value, true),
+            Some(read) => {
+                // Reported at the read where the nullable has no connection.
+                self.temporal_schema(&read.ty, read.at)?;
+                (ResultForm::Nullable, false)
+            }
+        };
+        let forms = match result {
+            Some(result) if !raises => ResultForms::of_lifted(self, result),
+            _ => None,
+        };
+        let mut declared = String::new();
+        if let Some(forms) = &forms {
+            parameters.push(forms.output_parameter());
+            let whole = ResultForms::view(ResultForm::Whole);
+            declared = format!("{indent}[[maybe_unused]] const auto {OUT} = {whole};\n");
+        } else if let Some(result) = result {
             let schema = self.temporal_schema(result, at)?;
             parameters.push(format!("::hgraph::Out<{schema}> {OUT}"));
         }
         let mut context = Context::new(Kind::Lifted, roles.len(), lifted_scope.local_names.clone());
         context.roles = roles;
         context.result = result.cloned();
+        context.result_forms = forms.clone();
         // The wake is asked before `admission`, which can walk a dictionary.
-        let mut statements = watches.concat();
+        let mut statements = declared;
+        statements.push_str(&watches.concat());
         if asks_wake {
             statements.push_str(&format!("{indent}if (!({})) return;\n", wakes.join(" || ")));
         }
@@ -564,10 +608,11 @@ impl Emitter<'_> {
         if let Some(context) = self.temporal.as_mut() {
             context.lifted.push(text);
         }
-        Some(format!(
-            "::hglrt::shared_node<{name}>({})",
-            wired.join(", ")
-        ))
+        let called = format!("::hglrt::shared_node<{name}>({})", wired.join(", "));
+        Some(match &forms {
+            Some(forms) => forms.port(taken, &called),
+            None => called,
+        })
     }
 
     /// `capture(callable, args...)` of the call `call` (ERR-7: "In

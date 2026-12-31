@@ -746,6 +746,7 @@ impl<'a> Shape<'a> {
             parameter: &|_| None,
             arguments: &[],
             type_packs: &[],
+            present: &[],
             constants: &constants,
         };
         let at = self.at(default);

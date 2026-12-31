@@ -2893,7 +2893,7 @@ impl<'a> Typer<'a> {
                     sequence_readings::compatible(self.env.program, given, public, ty)
                 }) && self.fits_argument_place(given, ty, widening)
             }
-            _ if !widening && adapting::widened(given, ty) => false,
+            _ if !widening && adapting::widened(self.env.program, given, ty) => false,
             _ if undecided(given) => self.adapted_argument_admits(given, ty, widening),
             _ => {
                 self.typed_argument_admits(
@@ -3364,15 +3364,16 @@ impl<'a> Typer<'a> {
         // GEN-17: a reflected member supplies its concrete type before
         // the requested result and operands are matched against candidates.
         let in_place = |ty: &Type| placed(packs.project(ty, &map).unwrap_or(Type::Unknown), &own);
-        self.select_with_types(selecting, arguments, values, &in_place)
+        self.select_with_types(selecting, (arguments, packs), values, &in_place)
     }
 
     /// Select against a concrete instance or against one combination of
-    /// the declaration's stated requirements (GEN-5, GEN-7).
+    /// the declaration's stated requirements (GEN-5, GEN-7). `project` puts
+    /// `arguments` and `packs` in place.
     pub(super) fn select_with_types(
         &mut self,
         selecting: &Selecting,
-        arguments: &[(Location, Argument)],
+        (arguments, packs): (&[(Location, Argument)], &PackTypes<'_>),
         values: Option<Vec<Expr>>,
         project: &impl Fn(&Type) -> Type,
     ) -> AtInstance<'a> {
@@ -3402,9 +3403,12 @@ impl<'a> Typer<'a> {
         let in_place = |ty: &Type| resolve(project(ty));
         let mut values = values.map(Vec::into_iter);
         let instance: Vec<_> = arguments.iter().map(|(at, value)| (*at, value)).collect();
-        let argument_in_place = |value: &Argument| match crate::instance::placed(value, &instance) {
-            Argument::Type(ty) => Argument::Type(in_place(&ty)),
-            value => value,
+        // TYPE-25.7: a type argument can stand in a key of the candidate.
+        let argument_in_place = |value: &Argument| match value {
+            Argument::Type(ty) => Argument::Type(packs.place_argument(ty, &instance, |ty| {
+                in_place(&substitute_within(ty, &instance))
+            })),
+            value => crate::instance::placed(value, &instance),
         };
         let mut given: Vec<Given> = selecting
             .arguments

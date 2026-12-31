@@ -166,6 +166,34 @@ impl<'p> PackTypes<'p> {
         faults.into_iter().next().map_or(Ok(ty), Err)
     }
 
+    /// TYPE-25.7: `ty`, a generic argument or a type of a pack, as `place`
+    /// gives it. The parameter that takes it can stand in a key, so it keeps
+    /// the parts that an argument in `map` or a pack of the instance brings.
+    pub(crate) fn place_argument(
+        &self,
+        ty: &Type,
+        map: &[(Location, &GenericArgument)],
+        place: impl FnOnce(&Type) -> Type,
+    ) -> Type {
+        if !self.brings_key_parts(map) {
+            return place(ty);
+        }
+        match place(&Type::Set(Box::new(ty.clone()))) {
+            Type::Set(argument) => *argument,
+            _ => Type::Unknown,
+        }
+    }
+
+    /// TYPE-25.7: whether an argument in `map` or a pack has the parts of a key.
+    pub(crate) fn brings_key_parts(&self, map: &[(Location, &GenericArgument)]) -> bool {
+        let keyed = |ty: &Type| ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false);
+        map.iter()
+            .any(|(_, argument)| matches!(argument, GenericArgument::Type(ty) if keyed(ty)))
+            || (self.packs.iter())
+                .flat_map(|(_, pack)| pack.types_with_prefix())
+                .any(keyed)
+    }
+
     /// Specialize a written type as [`PackTypes::project`] does, with
     /// each member its pack has not left unknown, and every such fault,
     /// in written order (GEN-17). A member of a pack in `unresolved` is

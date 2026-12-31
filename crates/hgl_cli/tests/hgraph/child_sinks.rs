@@ -6,7 +6,7 @@
 //! ERR-8 boundary: none of these tests place a sink ranked after a failing
 //! node inside a `capture`.
 
-use super::formatting::run_test_case;
+use super::formatting::printed_cases;
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 const SOURCE: &str = r#"module probe.sinks
@@ -331,29 +331,7 @@ fn child_sinks_run_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let root = scratch("child_sinks");
-    let file = write(&root, "probe.sinks.hgl", SOURCE);
-    let kept = root.join("build");
-    let kept_at = argument(&kept);
-    let output = hgl_in(
-        &["test", &file, "--target", "hgraph", "--keep", &kept_at],
-        &[],
-        &[],
-    );
-    let stdout = text(&output.stdout);
-    let stderr = text(&output.stderr);
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(
-        stdout.contains("executable cases: 24 passed, 0 failed, 0 not run\n"),
-        "{stdout}{stderr}"
-    );
-
-    let results = root.join("results");
-    let run = |case: &str| {
-        let out = run_test_case(&kept, &results, "probe.sinks", case);
-        assert!(out.status.success(), "{case}: {}", text(&out.stderr));
-        text(&out.stdout)
-    };
+    let run = printed_cases("child_sinks", "probe.sinks", SOURCE, 24);
 
     // FN-3: neither an unused configuration nor an empty recording
     // changes the number of readers. Each eval starts a fresh graph.

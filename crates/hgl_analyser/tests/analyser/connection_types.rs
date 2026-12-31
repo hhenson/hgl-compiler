@@ -1,7 +1,7 @@
 //! ERR-12, ERR-15: what a place in a graph takes of a connection. A place
 //! reads no connection: it takes one as ERR-15's table has it, or rejects.
 
-use crate::common::{as_annotated, module, selected};
+use crate::common::{as_annotated, marked, module, selected};
 
 /// What is found in a program with nothing to report.
 const NONE: [&str; 0] = [];
@@ -204,6 +204,52 @@ fn of_a_result(leg: result<Leg, error>) -> i64 {
 }
 "#,
     );
+}
+
+/// ERR-9, GEN-19e, ERR-15: a read of an element, a property, a field or a
+/// position of a connection that has none gets one report, where it is
+/// written and at the call whose instance makes the base a connection
+/// (GEN-7). The element and the property keep the report of their own read.
+#[test]
+fn a_read_of_a_part_of_a_connection_gets_one_report() {
+    for (wrapper, value, read, result, rule) in [
+        ("str?", "\"ab\"", "[0]", "str", "GEN-19"),
+        ("result<str, error>", "ok(\"ab\")", "[0]", "str", "GEN-19"),
+        ("date?", "@2026-01-02", ".month", "i64", "GEN-19"),
+        (
+            "result<Leg, error>",
+            "ok(Leg(price: 1))",
+            ".price",
+            "i64",
+            "ERR-15",
+        ),
+        (
+            "result<tuple<i64, str>, error>",
+            "ok((1, \"a\"))",
+            "[0]",
+            "i64",
+            "ERR-15",
+        ),
+    ] {
+        let source = format!(
+            r#"module m
+struct Leg {{ price: i64 }}
+operator pick<T>(items: T) -> {wrapper}
+impl const fn pick(items: list<i64>) -> {wrapper} => {value}
+impl fn pick(items: list<f64>) -> {wrapper} {{ when valid(items) {{ return {value} }} }}
+
+fn part<T>() -> {result} requires pick(list<T>) -> {wrapper} {{
+    let items: list<T> = []
+    let picked = pick(items)
+    return picked{read}
+}}
+fn ordinary() -> {result} => part<i64>()
+fn temporal() -> {result} => part<f64>() #! type/type.mismatch {rule}
+fn direct(given: {wrapper}) -> {result} => given{read} #! type/type.mismatch {rule}
+"#
+        );
+        marked(&[("m.hgl", &source)]);
+    }
 }
 
 /// GEN-5c, GEN-5d: a connection that does not fit rules the candidate out,

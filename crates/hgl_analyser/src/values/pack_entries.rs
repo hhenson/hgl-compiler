@@ -380,6 +380,7 @@ impl<'a> Typer<'a> {
             },
             arguments: &arguments,
             type_packs: packs.bindings(),
+            present: &[],
             constants: &self.constants,
         };
         let read = crate::constant::typed((node.owner, node.used), Some(expected), &scope)?;

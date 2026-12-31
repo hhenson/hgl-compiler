@@ -1071,6 +1071,15 @@ struct MappedArgument {
     observed: bool,
 }
 
+/// MAP-2: whether the argument at `index` of `call`, a map, is a set that it
+/// splits, whose members the map's own dictionary holds for its children.
+fn splits_set(call: &Expr, index: usize) -> bool {
+    let ExprKind::Call { arguments, .. } = &call.kind else {
+        return false;
+    };
+    wire::split_set(&arguments[index].value.ty).is_some()
+}
+
 /// Key identifying a callable whose [`CalleeRefSummary`] is memoized.
 #[derive(Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 enum CalleeKey {
@@ -1194,7 +1203,9 @@ impl<'a> RefUseAnalysis<'a> {
                 continue;
             };
             match source {
-                KeyedMapInput::Split(index) if self.split_entries && !map.positional => {
+                KeyedMapInput::Split(index)
+                    if self.split_entries && !map.positional && !splits_set(expr, *index) =>
+                {
                     let reference = summary.ref_params.contains(&param);
                     uses.insert(
                         *index,
@@ -1732,7 +1743,9 @@ impl<'a> RefUseAnalysis<'a> {
                 // A nested split needs its parent's original collection
                 // to preserve the selected element's designation.
                 MapSource::Split(parent) => {
-                    let routed = self.split_entries && !map.positional;
+                    // MAP-2: a split set has no entries to designate.
+                    let routed =
+                        self.split_entries && !map.positional && input.source.split_set().is_none();
                     written.push((parent, routed.then_some(slot)));
                 }
                 MapSource::Whole(parent) => written.push((parent, Some(slot))),

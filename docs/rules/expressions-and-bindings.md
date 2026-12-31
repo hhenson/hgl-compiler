@@ -149,6 +149,7 @@ analyser: partial
 - Composition selects core's Boolean operators, with unparenthesized chains selecting `all_` or `any_` over their operands. A graph instance selects after any deferred operands settle (FN-6, GEN-7, OPS-5).
 - Boolean category probes defer nested scalar-flow retries to the real read, so 24 nested guards can each read the binding they refine without exponential rereading. Scalar subtrees retain their own short-circuit facts inside a temporal outer form (ERR-12, FN-6).
 - A compile-time constant short-circuits (`constant`): the right operand of `false &&` and `true ||` is not needed where it is a parameter, a constant held by its name, or one whose evaluation fails, which is then no failure (`const NO: bool = false && (1 // 0 == 0)` is `false`); one of no type is held to a `bool` still
+- A generic value argument keeps each `!`, `&&` and `||` around comparisons of boxes that wait for the run, in its instance key and in the instance, which short-circuits as it runs (GEN-8, GEN-13, #4571). Left: a connective with an operand of another kind that waits for the run, as `COUNT == 3` with `COUNT` held by its name.
 - In a handler with manual validity, a leading `valid(input)` guards a read of
   that input on the right of `&&`. The reversed order reports `payload.unguarded`.
 - A configured `&&` or `||` is the call of its candidate in value code and a graph. Its left operand guards nothing in its right one, and what either tests is not proved after it (EXPR-20, ERR-12). Tests: `is_tests`, `selections`.
@@ -222,6 +223,9 @@ hgraph: partial
   emitted node counts negative positions from the current end and follows the child
   as the list changes. It designates no child while the list does not reach the
   position (GEN-21, TIME-10, TIME-1) (`emit/graphs/children.rs`).
+- Reads of one fixed list at one live index share the node that selects the element,
+  also in a child graph that is given the list twice (FN-3, #4372). Tested in
+  `demo.shared_calls`.
 - Writes ordinary checked list and dictionary indexing, tuple and struct projection,
   temporal child access, atomic struct projection, and keyed graph references.
 - Writes a position of an atomic tuple, and an element of an atomic list, as a node
@@ -231,8 +235,8 @@ hgraph: partial
 - Writes an entry of an atomic dictionary, or a part of one, as a node that reads it as
   the dictionary or the key ticks (`hglrt::atomic_entry`, #4514). A key that is not there
   fails with `value.missing_key` (ERR-6). Left: an entry kept as a connection, as by a
-  `let`, where its struct has no temporal form: one with no parent and a field of type
-  `atomic<S?>` (#4542); an entry with a plain abstract struct in it (TIME-9a); a key
+  `let`, where its struct has no temporal form: one with an optional atomic field,
+  `atomic<S>?`, among them (#2871); an entry with a plain abstract struct in it (TIME-9a); a key
   with one inside it, as in a tuple, where a key that is one is read whole
   (`hglrt::whole_port`, TIME-9a.2); and a part whose `?` only says that it may be left
   out, `atomic<Quote>?` (TYPE-14). Tests: `demo.atomic_entries`, `emit/elements.rs`.

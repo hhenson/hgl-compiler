@@ -273,4 +273,25 @@ test callback_pair_in_selected_pack_arm {
     assert eval selected_price(t: [2]) == [4]
     assert eval omitted_price(t: [2]) == [22]
 }
-# eval-run: compiler, 17 tests: baseline 2026-12-06
+
+# GEN-5, FN-17: the operator call in the constructor gives an i64 alone and
+# the callback's input type in its place. Writing that type changes nothing.
+struct Boxed<A> { value: A }
+operator picked<X, P, R>(x: X, tag: P) -> R
+impl const fn picked<X>(x: X, tag: str) -> i64 => 0
+impl const fn picked<X>(x: X, tag: str?) -> X => x
+operator boxed_role<U, B>(a: U, b: B) -> i64
+impl const fn boxed_role<U>(a: U, b: any) -> i64 => 1
+impl fn boxed_role<U>(a: U, b: Boxed<U>) -> i64 => 2
+const fn role_of<T>(f: const fn(T) -> i64, x: T) -> i64 => f(x)
+fn role_of<T>(f: fn(T) -> i64, x: T) -> i64 => f(x)
+fn written_input(tick: i64) -> i64 =>
+    tick + role_of(fn(n: f64) => boxed_role(n, Boxed(value: picked(n, "a"))), 2.5)
+fn inferred_input(tick: i64) -> i64 =>
+    tick + role_of(fn(n) => boxed_role(n, Boxed(value: picked(n, "a"))), 2.5)
+
+test a_written_callback_type_changes_no_selection {
+    assert eval written_input(tick: [10]) == [12]
+    assert eval inferred_input(tick: [10]) == [12]
+}
+# eval-run: compiler, 18 tests: baseline 2026-12-06, and which candidate a probed callback selects (#4579)

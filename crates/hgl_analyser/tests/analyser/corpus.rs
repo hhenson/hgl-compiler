@@ -157,14 +157,9 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "EXPR-21: `x in c` (#1339); SET-3: `difference`, which Core does not declare yet (hgl_core#282)",
     ),
     (
-        "hgl_core/spec/collection-operations.md",
-        "examples.keys_by_part",
-        "COLL-11: a key that goes by a part, in a helper called by an operator's implementation (#4552)",
-    ),
-    (
         "hgl_core/spec/mapping.md",
         "examples.keys_from_two_inputs",
-        "COLL-11: a key that goes by a part, in a helper called by an operator's implementation (#4552); SET-2: `union`, which Core does not declare yet (hgl_core#238)",
+        "SET-2: `union`, which Core does not declare yet (hgl_core#238)",
     ),
     (
         "hgl_core/spec/tenor-operations.md",

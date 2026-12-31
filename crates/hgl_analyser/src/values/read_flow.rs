@@ -498,6 +498,22 @@ impl Flow {
         self.assigned = vec![true; self.locals.len()];
     }
 
+    /// What [`Flow::index_locals`] replaces, for a call settled while its
+    /// body is still being read. [`Flow::leave_settled`] puts it back.
+    pub(super) fn settled_path(&self) -> (HashMap<Location, LocalId>, Vec<bool>) {
+        (self.declared.clone(), self.assigned.clone())
+    }
+
+    /// Goes back to the path that [`Flow::settled_path`] kept. A local
+    /// declared since is in scope no more.
+    pub(super) fn leave_settled(
+        &mut self,
+        (declared, assigned): (HashMap<Location, LocalId>, Vec<bool>),
+    ) {
+        self.declared = declared;
+        self.assigned = restored(&assigned, self.locals.len(), true);
+    }
+
     /// ERR-14: a written type makes this binding a whole read.
     pub(super) fn record_typed_let(&mut self, at: Location) {
         self.typed_lets.insert(at);

@@ -570,8 +570,13 @@ fn check_const_arguments(
 /// GEN-7: a selected temporal candidate can make a formerly unsettled
 /// argument or a loop condition a connection. Check the graph's
 /// constant places after recording the instance, and those that read a
-/// value they are now given a connection of (ERR-12, ERR-15).
-pub(super) fn instance_constants(program: &Program, body: &Body) -> Diagnostics {
+/// value they are now given a connection of (ERR-12, ERR-15). ERR-9: a read
+/// that `told`, what fitting the body found, has a report of gets no other.
+pub(super) fn instance_constants(
+    program: &Program,
+    body: &Body,
+    told: &Diagnostics,
+) -> Diagnostics {
     let mut reports = Diagnostics::new();
     walk_statement_nodes(&body.statements, &mut |node| match node {
         Node::Expression(value) => {
@@ -587,7 +592,13 @@ pub(super) fn instance_constants(program: &Program, body: &Body) -> Diagnostics 
         }
         _ => {}
     });
-    connection_reads(program, body, &mut reports);
+    let mut reads = Diagnostics::new();
+    connection_reads(program, body, &mut reads);
+    for report in reads.as_slice() {
+        if !type_told(told, report.primary) && !type_told(&reports, report.primary) {
+            reports.emit(report.clone());
+        }
+    }
     reports
 }
 

@@ -150,6 +150,7 @@ fn plain_scope<'s>(program: &'s Program, file: FileId, constants: &'s Constants)
         parameter: &none,
         arguments: &[],
         type_packs: &[],
+        present: &[],
         constants,
     }
 }
@@ -499,7 +500,12 @@ pub(super) fn read_out(
         }
         ConstantValue::Unary(operator, of) => return ConstantValue::Unary(*operator, boxed(of)),
         ConstantValue::Binary(operator, left, right) => {
-            return ConstantValue::Binary(*operator, boxed(left), boxed(right));
+            let read = ConstantValue::Binary(*operator, boxed(left), boxed(right));
+            // TYPE-8, OPS-2: reading an operand drops its mark.
+            return match value.required_boxes() {
+                Some(_) => read.with_required_boxes(),
+                None => read,
+            };
         }
         ConstantValue::Choice(parts) => {
             let [guard, then, otherwise] = &**parts;
@@ -575,6 +581,7 @@ fn read_from_its_name(
         parameter: &|_| None,
         arguments: &[],
         type_packs: &[],
+        present: &[],
         constants,
     };
     let (ty, _) = type_of_read(Some(place), &mut steps, &scope)?;

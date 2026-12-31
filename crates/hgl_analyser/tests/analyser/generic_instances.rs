@@ -5847,8 +5847,8 @@ fn settled_pack_does_not_hide_an_unrelated_empty_argument() {
     }
 }
 
-/// GEN-10b, ERR-9: if known values supply no witness for the
-/// contextual argument, the requirement still rejects the call.
+/// GEN-10b, GEN-7a (D1), ERR-9: if known values supply no witness for the
+/// contextual argument, the requirement rejects the call where it is written.
 #[test]
 fn settled_pack_checks_the_witness_from_an_already_typed_value() {
     let checked = late_pack_call(
@@ -5858,13 +5858,13 @@ fn settled_pack_checks_the_witness_from_an_already_typed_value() {
     );
     assert_eq!(
         checked.summary(),
-        ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+        ["m.hgl:8:8 constraint/requires.unmet GEN-3"],
         "{}",
         checked.report
     );
 }
 
-/// GEN-3, FN-8: the value arguments may already be typed.
+/// GEN-3, FN-8, GEN-7a (D1): the value arguments may already be typed.
 #[test]
 fn settled_pack_checks_a_known_value_beside_an_empty_argument() {
     let checked = late_pack_call(
@@ -5874,7 +5874,7 @@ fn settled_pack_checks_a_known_value_beside_an_empty_argument() {
     );
     assert_eq!(
         checked.summary(),
-        ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+        ["m.hgl:8:8 constraint/requires.unmet GEN-3"],
         "{}",
         checked.report
     );

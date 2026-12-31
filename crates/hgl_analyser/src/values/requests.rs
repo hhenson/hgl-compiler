@@ -12,7 +12,9 @@ use super::fit::{
 };
 use super::forms::Taken;
 use super::held::held_type;
-use super::inference::{Misfit, defaulted_argument, infer_from_place, mentions, widening_input};
+use super::inference::{
+    Misfit, defaulted_argument, infer_from_place, known_arguments, mentions, widening_input,
+};
 use super::operands::argument_place;
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
@@ -629,13 +631,15 @@ impl<'a> Typer<'a> {
         // as the call resolves it. One that is not of the type as it is
         // declared is reported where it is declared, and is none of the
         // call's.
+        let given = known_arguments(&public.generics, &found, None);
+        let scope = (public.generics.as_slice(), given.as_slice());
         for (index, default) in defaulted {
             let GenericKind::Value(declared) = &public.generics[index].kind else {
                 continue;
             };
             let resolved = placed(substitute_within(declared, &map), &own_generics);
             if let Some(Err(Misfit::Type(described))) =
-                self.unfit_default(&default, &resolved, declared)
+                self.unfit_default(&default, &resolved, declared, scope)
             {
                 return Requested::rejected(Unfit::Mismatch {
                     generic: index,

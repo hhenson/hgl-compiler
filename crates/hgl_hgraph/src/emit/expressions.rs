@@ -1133,7 +1133,8 @@ impl Emitter<'_> {
             || self.written_type(&right.ty, right.at).is_none()
             || !self.check_boxed_equality(&left.ty, left.at)
             || !self.check_boxed_equality(&right.ty, right.at)
-            || (Self::compares_argument_boxes(left, right) && !self.check_argument_boxes(left.at))
+            || (Self::compares_argument_boxes(left, right)
+                && !self.check_argument_boxes(left, right))
         {
             return Some("0".to_string());
         }

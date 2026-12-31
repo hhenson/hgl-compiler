@@ -39,7 +39,7 @@ pub struct Parent {
 pub enum MapSource {
     /// The current key or position.
     Key,
-    /// One entry of this connection.
+    /// One entry of this connection, or one member of it where it is a set.
     Split(Parent),
     /// The entire connection.
     Whole(Parent),
@@ -128,6 +128,26 @@ pub(super) fn names_path(program: &Program, callee: &Callee, argument: &Argument
         signature.parameters.get(argument.parameter?)
     };
     parameter().is_some_and(|item| item.configuration && item.name == INTERFACE_PATH)
+}
+
+impl MapSource {
+    /// The member type of the set that this splits. MAP-2: it "reads as the
+    /// dictionary that has each member as the entry of its own key". That
+    /// dictionary is the map's own, so no child designates a part of the set.
+    pub fn split_set(&self) -> Option<&Type> {
+        match self {
+            Self::Split(parent) => split_set(&parent.binding.ty),
+            _ => None,
+        }
+    }
+}
+
+/// The member type of `ty`, the type of a split argument, where it is a set.
+pub(crate) fn split_set(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::Set(member) => Some(member),
+        _ => None,
+    }
 }
 
 impl Builder<'_, '_> {

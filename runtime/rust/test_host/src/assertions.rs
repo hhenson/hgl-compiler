@@ -6,7 +6,7 @@ use std::fmt;
 use hgl_engine::{Failure, Failures, Fault, Phase, Time};
 use hgl_value_rules::{temporal::Duration, text::duration_text};
 
-use super::{Recorded, Running};
+use super::{Cell, Recorded, Running};
 
 /// A test or a block of one stops at its first failure (TST-3).
 pub type TestResult = Result<(), TestFailure>;
@@ -87,25 +87,26 @@ impl Running<'_> {
 
 /// A literal trace compared with one eval (TST-4, TST-6, TST-7).
 /// Keep only the unconsumed publications, so a long silence costs no space.
-pub struct Expected<'a, T> {
-    /// Each publication's offset in microseconds and its value.
-    pub cells: &'a [(Time, T)],
+pub struct Expected<'a, C> {
+    /// Each publication's offset in microseconds and what is expected of it.
+    pub cells: &'a [(Time, C)],
     /// Whether the comparison is `!=`.
     pub negated: bool,
     /// Whether the trace was written to the left of the eval.
     pub left: bool,
 }
 
-impl<T: Recorded> Expected<'_, T> {
+impl<C: Cell> Expected<'_, C> {
     /// The first mismatch wins, but the eval must still run to completion.
-    pub(super) fn compare(&mut self, time: Time, value: &T) -> Option<String> {
+    pub(super) fn compare(&mut self, time: Time, value: &C::Of) -> Option<String> {
         match self.cells.split_first() {
             Some(((at, expected), _)) if *at < time => {
                 Some(self.difference(*at, None, Some(expected)))
             }
             Some(((at, expected), rest)) if *at == time => {
                 self.cells = rest;
-                (value != expected).then(|| self.difference(time, Some(value), Some(expected)))
+                (!expected.met_by(value))
+                    .then(|| self.difference(time, Some(value), Some(expected)))
             }
             _ => Some(self.difference(time, Some(value), None)),
         }
@@ -123,12 +124,14 @@ impl<T: Recorded> Expected<'_, T> {
         }
     }
 
-    fn difference(&self, time: Time, actual: Option<&T>, expected: Option<&T>) -> String {
-        let text = |value: Option<&T>| value.map_or_else(|| "nothing".into(), T::text);
+    fn difference(&self, time: Time, actual: Option<&C::Of>, expected: Option<&C>) -> String {
+        let nothing = || "nothing".to_owned();
+        let actual = actual.map_or_else(nothing, <C::Of as Recorded>::text);
+        let expected = expected.map_or_else(nothing, C::cell_text);
         let mut at = String::new();
         duration_text(&mut at, Duration::from_micros(time));
-        let eval = format!("the eval has {}", text(actual));
-        let written = format!("the trace written out has {}", text(expected));
+        let eval = format!("the eval has {actual}");
+        let written = format!("the trace written out has {expected}");
         let (left, right) = if self.left {
             (written, eval)
         } else {

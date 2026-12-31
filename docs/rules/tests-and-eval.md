@@ -82,7 +82,7 @@ runner: planned
 
 hgl-rust: partial
 
-- Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. Other results, comparisons between runs and tolerances remain unsupported.
+- Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599). Other results, comparisons between runs and tolerances remain unsupported.
 
 ## TST-5
 
@@ -306,7 +306,7 @@ hgraph: done
 analyser: done
 
 - A trace given to a `const fn`, an eval or a `let` bound to one, is a `list<tuple<datetime, delta<T>>>` there: it is held to the parameter's type and says what a generic parameter is; an `atomic<W?>` trace holds `delta<atomic<W?>>` and a window's holds its arrivals (`delta<atomic<V>>` for nullable V)
-- When an argument selects a trace through blocks or conditionals of type `any`, the selected trace becomes its publication list before boxing (CTRL-10, TYPE-8). A checked read still fails on a missing arm (ERR-12).
+- A trace that an argument selects through blocks or conditionals of type `any` becomes its publication list before boxing (CTRL-10, TYPE-8). A checked read still fails on a missing arm (ERR-12).
 - A sequence written as a `const fn`'s argument is the list it is written as
 - A trace nested in a value such as `[seen]` reports `trace.escape` at the entry (TST-3).
 
@@ -321,7 +321,7 @@ hgraph: partial
   of that scalar type (TYPE-11). A list and its delta require different storage.
   A dictionary of windows passes the arrival for each updated key and an empty
   dictionary delta when a child only expires (TYPE-11, TYPE-16, CEVAL-4).
-  A list, a fixed list and a tuple of windows pass each position's arrival
+  Lists, fixed lists and tuples of windows pass each position's arrival
   (#2072).
   A struct written whole passes each window field's change from what the
   field held (#2139).

@@ -1115,8 +1115,9 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let domains = self.finite_domains();
-        let memberships = self.call_memberships(&domains, &relevant, &member_dependencies, &[]);
-        let mut ordinary_trials = self.admitted_trials(&domains, &memberships);
+        let choices = self.call_trials(&domains, &relevant, &member_dependencies, &[]);
+        let (memberships, past_limit) = (choices.memberships, choices.past_limit);
+        let mut ordinary_trials = choices.trials;
         // GEN-3b.5: an empty domain supplies no evidence. A candidate
         // already known to take the generic operands needs none.
         let admits_without_membership = ordinary_trials.is_empty()
@@ -1205,10 +1206,10 @@ impl<'a> Typer<'a> {
                     .with_note("no combination satisfies the stated finite requirements (GEN-3b)"),
             );
         }
-        if !can_try || ordinary_trials.is_empty() {
+        if !can_try || (ordinary_trials.is_empty() && !past_limit) {
             return Settled::Rejected(unsettled(self));
         }
-        if ordinary_trials.len() > crate::INSTANCES {
+        if ordinary_trials.is_empty() || ordinary_trials.len() > crate::INSTANCES {
             return Settled::Rejected(proof_limit(self));
         }
         // Each combination of members, as an instance would have it.
@@ -1279,12 +1280,17 @@ impl<'a> Typer<'a> {
                             };
                             let bound = members.iter().map(|(_, ty)| weight(ty)).max().unwrap_or(1);
                             let declared: Vec<_> = bindings.iter().map(|(at, _)| *at).collect();
-                            typer.select_with_types(&record, combination, None, &|ty| {
-                                placed(
-                                    substitute_with_members(ty, &bindings, &known, bound),
-                                    &declared,
-                                )
-                            })
+                            typer.select_with_types(
+                                &record,
+                                (combination, &no_packs),
+                                None,
+                                &|ty| {
+                                    placed(
+                                        substitute_with_members(ty, &bindings, &known, bound),
+                                        &declared,
+                                    )
+                                },
+                            )
                         };
                         let member = typer.listed_decision(&record, &selected);
                         let outcome = match selected {
@@ -1323,6 +1329,9 @@ impl<'a> Typer<'a> {
         });
         if waiting_for_member {
             return Settled::Deferred(Type::Unknown);
+        }
+        if past_limit && failed.is_some() {
+            return Settled::Rejected(proof_limit(self));
         }
         if let Some((combination, pack_members, report)) = failed {
             let mut members = self.members_named(&combination);
