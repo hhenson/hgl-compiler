@@ -219,6 +219,7 @@ add_library(hglrt SHARED
     src/testing.cpp
     src/text.cpp
     src/timing.cpp
+    src/unique_nodes.cpp
     src/value_text.cpp
     src/windows.cpp
 )

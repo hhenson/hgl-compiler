@@ -40,17 +40,6 @@ inline constexpr bool holds_key_parts =
     trait_reach<true>(&trait_node_holder<key_parts_tag, std::remove_cvref_t<T>>::value);
 } // namespace detail
 
-/// The comparison of a `configured` that no two nodes share (values.h), of a
-/// value whose `==` leaves out what a node would publish.
-struct never_shared {
-    static constexpr std::string_view prefix = "hgl.unshared.";
-
-    template <class T>
-    static bool same(const T&, const T&) {
-        return false;
-    }
-};
-
 /// A key that goes by parts of its value: the whole value, of the type without
 /// the key's parts, and `By`, which says how two are compared (`key_by`). `==`
 /// and the hash are the key's. A value converts to a key where one is expected.

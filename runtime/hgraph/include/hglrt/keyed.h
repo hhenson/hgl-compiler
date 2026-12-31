@@ -57,6 +57,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <source_location>
 #include <string>
@@ -568,8 +569,9 @@ struct NormalizeUnsetDictRemovals<hgraph::TSD<K, hgraph::TSD<K2, V2>>> {
 
 /// END-5, TYPE-25.5: `key` has just been added to the dictionary `out`. hgraph
 /// gives a key that left in the cycle its slot back, with the value that it held
-/// then. That is right of a key held before the evaluation. Of any other, the
-/// value that brings it now is held.
+/// then. That is right of a key held before the evaluation, which is no addition
+/// to the members of the cycle. Of any other, the value that brings it now is
+/// held. The entry need not have a value yet.
 template <class O>
 void hold_brought_key(const O& out, const typename O::key_type& key) {
     using K = typename O::key_type;
@@ -580,7 +582,7 @@ void hold_brought_key(const O& out, const typename O::key_type& key) {
         }
         const hgraph::Value wanted{key};
         const auto slot = data.find_slot(wanted.view());
-        if (slot == hgraph::TS_DATA_NO_CHILD_ID || !data.slot_added(slot)) {
+        if (slot == hgraph::TS_DATA_NO_CHILD_ID || !data.membership_slot_added(slot)) {
             return;
         }
         const auto held = data.key_at_slot(slot);
@@ -592,25 +594,60 @@ void hold_brought_key(const O& out, const typename O::key_type& key) {
     }
 }
 
-/// What is left to do once hgraph has written `value` whole to the dictionary
-/// `out`: [`hold_brought_key`] of each key that `out` has not now, at any depth.
-template <class O, class Value>
-std::vector<std::function<void(const O&)>> brought_keys(const O& out, const Value& value) {
+/// The entries that `written` gives a dictionary: a dictionary's own, or those
+/// that its delta updates.
+template <class Written>
+const auto& entries_written(const Written& written) {
+    if constexpr (requires { written.updated; }) {
+        return written.updated;
+    } else {
+        return written;
+    }
+}
+
+/// [`hold_brought_key`] of every key in `written`, at any depth, in the
+/// dictionary `out`, which has just been added to the one around it.
+template <class O, class Written>
+void hold_brought_keys(const O& out, const Written& written) {
+    for (const auto& [key, entry] : entries_written(written)) {
+        hold_brought_key(out, key);
+        if constexpr (is_dictionary_form<typename O::value_schema>::value) {
+            hold_brought_keys(out.at(key), entry);
+        }
+    }
+}
+
+/// What is left to do once hgraph itself has written `written`, a whole value or
+/// a delta that outlives the write, to the dictionary `out`:
+/// [`hold_brought_key`] of each key that `out` has not now, at any depth. A key
+/// that it has stays the one held (TYPE-25.4).
+template <class O, class Written>
+std::vector<std::function<void(const O&)>> brought_keys(const O& out, const Written& written) {
     std::vector<std::function<void(const O&)>> after;
-    for (const auto& [key, entry] : value) {
-        if (!out.contains(key)) {
-            if constexpr (is_keyed<typename O::key_type>::value) {
-                after.push_back([held = key](const O& written) { hold_brought_key(written, held); });
-            }
-        } else if constexpr (detail::is_dict<std::remove_cvref_t<decltype(entry)>>::value) {
-            const auto child = out.at(key);
-            if (auto inner = brought_keys(child, entry); !inner.empty()) {
-                after.push_back([held = key, inner = std::move(inner)](const O& written) {
-                    const auto row = written.at(held);
-                    for (const auto& each : inner) {
-                        each(row);
+    if constexpr (detail::holds_key_parts<Written>) {
+        constexpr bool nested = is_dictionary_form<typename O::value_schema>::value;
+        for (const auto& [key, entry] : entries_written(written)) {
+            const auto* named = std::addressof(key);
+            const auto* given = std::addressof(entry);
+            if (!out.contains(key)) {
+                after.push_back([named, given](const O& now) {
+                    hold_brought_key(now, *named);
+                    if constexpr (nested) {
+                        hold_brought_keys(now.at(*named), *given);
+                    } else {
+                        static_cast<void>(given);
                     }
                 });
+            } else if constexpr (nested) {
+                const auto row = out.at(key);
+                if (auto inner = brought_keys(row, entry); !inner.empty()) {
+                    after.push_back([named, inner = std::move(inner)](const O& now) {
+                        const auto changed = now.at(*named);
+                        for (const auto& hold : inner) {
+                            hold(changed);
+                        }
+                    });
+                }
             }
         }
     }
@@ -661,9 +698,6 @@ struct ClearRestoredEntries<hgraph::TSD<K, V>> {
                 continue;
             }
             const auto child = out.at(key);
-            if (!held) {
-                hold_brought_key(out, key);
-            }
             if (!held && holds(child)) {
                 detail::renewed_child(child);
                 detail::invalidated(child);
@@ -1062,6 +1096,13 @@ void write_keyed(const E& out, const endpoint_delta_t<E>& delta,
         keyed_detail::publish_entries(out, delta, where);
         return;
     } else if constexpr (detail::is_dict<typename Form::type>::value) {
+        const auto brought = keyed_detail::brought_keys(out, delta);
+        const auto apply = [&](const auto& change) {
+            hgraph::apply_delta(out.base(), Form::change(change).view());
+            for (const auto& hold : brought) {
+                hold(out);
+            }
+        };
         keyed_detail::LeavingEntries<Schema>::withdraw(out.base(), delta);
         // TIME-7, TYPE-16: ignored removals name no change, but make an
         // unset dictionary valid and empty. hgraph's removal-only delta
@@ -1077,11 +1118,11 @@ void write_keyed(const E& out, const endpoint_delta_t<E>& delta,
             auto normalized = delta;
             const auto base = out.valid() ? out.base().data_view().borrowed_ref() : hgraph::TSDataView{};
             keyed_detail::NormalizeUnsetDictRemovals<Schema>::apply(base, normalized);
-            hgraph::apply_delta(out.base(), Form::change(normalized).view());
-            return;
+            apply(normalized);
+        } else {
+            apply(delta);
         }
-    }
-    if constexpr (!keyed_detail::published_by_parts<Schema>::value) {
+    } else {
         hgraph::apply_delta(out.base(), Form::change(delta).view());
     }
 }
@@ -1113,15 +1154,13 @@ void write_keyed(const E& out, const typename keyed_form<schema_of<E>>::type& va
     }
     if constexpr (!keyed_detail::published_by_parts<Schema>::value) {
         if constexpr (detail::is_dict<typename keyed_form<Schema>::type>::value) {
+            const auto brought = keyed_detail::brought_keys(out, value);
             keyed_detail::withdraw_left_out(out.base(), value);
-            if constexpr (detail::holds_key_parts<typename keyed_form<Schema>::type>) {
-                const auto after = keyed_detail::brought_keys(out, value);
-                hgraph::apply_current_value(out.base(), keyed_form<Schema>::whole(value).view());
-                for (const auto& each : after) {
-                    each(out);
-                }
-                return;
+            hgraph::apply_current_value(out.base(), keyed_form<Schema>::whole(value).view());
+            for (const auto& hold : brought) {
+                hold(out);
             }
+            return;
         }
         hgraph::apply_current_value(out.base(), keyed_form<Schema>::whole(value).view());
     }

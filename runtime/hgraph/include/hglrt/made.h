@@ -20,6 +20,7 @@
 #include <hglrt/references.h>
 #include <hglrt/sources.h>
 #include <hglrt/structs.h>
+#include <hglrt/unique_nodes.h>
 #include <hglrt/values.h>
 
 #include <hgraph/types/generated.h>
@@ -73,12 +74,6 @@ hgraph::WiringPortRef grown_list(hgraph::Wiring& wiring, const hgraph::WiringPor
 hgraph::WiringPortRef copied_positions(hgraph::Wiring& wiring, const hgraph::WiringPortRef& children,
                                        const hgraph::WiringPortRef* keys);
 
-/// The keys of a dictionary that a graph writes out, as its node is configured
-/// with them. Equal keys with parts can hold other values (TYPE-25.4), and a
-/// node shared between two such literals would publish those of the first.
-template <class K>
-using made_keys = std::conditional_t<holds_key_parts<K>, configured<list<K>, never_shared>, configured<list<K>>>;
-
 /// The node of a dictionary made of connections ([`made_dictionary`]).
 template <class K, class V, std::size_t N>
 struct MadeDictionary {
@@ -90,7 +85,7 @@ struct MadeDictionary {
     static void start(hgraph::Out<Schema> out) { keyed_detail::drop_left_keys(out.base()); }
 
     static void eval(hgraph::In<"parts", hgraph::TSL<V, N>, hgraph::InputValidity::Unchecked> parts,
-                     hgraph::Scalar<"keys", made_keys<K>> keys, hgraph::Out<Schema> out) {
+                     hgraph::Scalar<"keys", configured<list<K>>> keys, hgraph::Out<Schema> out) {
         std::vector<hgraph::Value> held;
         for (const auto& key : keys.value().held) {
             held.emplace_back(K(key));
@@ -110,7 +105,7 @@ struct MadeDictionaryKeyed {
     static void start(hgraph::Out<typename Made::Schema> out) { Made::start(std::move(out)); }
 
     static void eval(hgraph::In<"parts", hgraph::TSL<V, N>, hgraph::InputValidity::Unchecked> parts,
-                     hgraph::Scalar<"keys", made_keys<K>> keys,
+                     hgraph::Scalar<"keys", configured<list<K>>> keys,
                      hgraph::In<"moved", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
                      hgraph::Out<typename Made::Schema> out) {
         Made::eval(std::move(parts), std::move(keys), std::move(out));
@@ -305,13 +300,22 @@ hgraph::Port<hgraph::TSD<K, V>> made_dictionary(hgraph::Wiring& wiring, const K 
     // key written twice, only fills the input.
     parts.resize(N, parts.front());
     const auto whole = detail::structural<hgraph::TSL<V, N>>(wiring, std::move(parts));
+    const configured<list<K>> named{std::move(held)};
+    // TYPE-25.4: equal keys with parts can hold other values, and a node shared
+    // between two such literals would publish those of the first.
+    const auto wired = [&]<class Node>(std::type_identity<Node>,
+                                       const auto&... inputs) -> hgraph::Port<hgraph::TSD<K, V>> {
+        if constexpr (detail::holds_key_parts<K>) {
+            return hgraph::Port<hgraph::TSD<K, V>>{wiring, detail::unique_node<Node>(wiring, whole, named, inputs...)};
+        } else {
+            return hgraph::wire<Node>(wiring, whole, named, inputs...);
+        }
+    };
     if constexpr (key_ticks::KeyTicks<V>::any) {
-        return with_given(
-            hgraph::wire<detail::MadeDictionaryKeyed<K, V, N>>(wiring, whole, detail::made_keys<K>{std::move(held)},
-                                                               key_ticks::KeyTicks<hgraph::TSL<V, N>>::of(wiring, whole)));
+        return with_given(wired(std::type_identity<detail::MadeDictionaryKeyed<K, V, N>>{},
+                                key_ticks::KeyTicks<hgraph::TSL<V, N>>::of(wiring, whole)));
     } else {
-        return with_given(
-            hgraph::wire<detail::MadeDictionary<K, V, N>>(wiring, whole, detail::made_keys<K>{std::move(held)}));
+        return with_given(wired(std::type_identity<detail::MadeDictionary<K, V, N>>{}));
     }
 }
 

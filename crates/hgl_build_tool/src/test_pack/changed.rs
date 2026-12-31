@@ -281,12 +281,18 @@ fn discover(
     Ok(Some(selected))
 }
 
-fn discovery_output(command: &mut Command, deadline: Instant) -> Result<Option<Vec<u8>>> {
+/// The output of a listing command, or None where `deadline` stopped it.
+pub(super) fn discovery_output(
+    command: &mut Command,
+    deadline: Instant,
+) -> Result<Option<Vec<u8>>> {
     if Instant::now() >= deadline {
         return Ok(None);
     }
     let mut log = Report::capture(command)?;
-    let child = command.process_group(0).spawn()?;
+    // The build's own listing is not watched, and `spawn` gives a group only
+    // to a watched command. `wait_until` needs one in both.
+    let child = children::spawn(command.process_group(0))?;
     let Some(status) = children::wait_until(child, deadline)? else {
         return Ok(None);
     };
@@ -337,6 +343,26 @@ fn filename_filter(
     )?))
 }
 
+/// The NUL-delimited paths of a raw diff, without those whose mode alone changed.
+fn content_paths(raw: &[u8]) -> Result<Vec<u8>> {
+    let mut paths = Vec::new();
+    let mut fields = raw
+        .split(|&byte| byte == 0)
+        .filter(|field| !field.is_empty());
+    while let Some(entry) = fields.next() {
+        let path = fields.next().ok_or("raw diff entry has no path")?;
+        let entry: Vec<_> = entry.split(|&byte| byte == b' ').collect();
+        let &[_, _, old, new, status] = entry.as_slice() else {
+            return Err("unread raw diff entry".into());
+        };
+        if old != new || status == b"T" {
+            paths.extend_from_slice(path);
+            paths.push(0);
+        }
+    }
+    Ok(paths)
+}
+
 /// Pack the changed paths and corresponding cases while Git and the
 /// unrelocated harnesses are available.
 pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> {
@@ -345,14 +371,16 @@ pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> 
     };
     let diff = crate::output(Command::new("git").args([
         "diff",
-        "--name-only",
+        "--raw",
+        "--no-abbrev",
         "-z",
         "--no-renames",
         "--diff-filter=AMT",
         &base,
         "HEAD",
     ]))?;
-    let files = changed_files(&diff.stdout, source, |path| {
+    let diff = content_paths(&diff.stdout)?;
+    let files = changed_files(&diff, source, |path| {
         let patch = crate::output(
             Command::new("git")
                 .args([
@@ -372,7 +400,7 @@ pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> 
         )?;
         Ok(patch.stdout)
     })?;
-    pack_cases_for_diff(tree, source, pack, &diff.stdout, &files)
+    pack_cases_for_diff(tree, source, pack, &diff, &files)
 }
 
 fn pack_cases_for_diff(
@@ -566,6 +594,21 @@ mod tests {
         next.args(["-c", "printf listed"]);
         let deadline = Instant::now() + Duration::from_secs(5);
         assert_eq!(discovery_output(&mut next, deadline)?.unwrap(), b"listed");
+        Ok(())
+    }
+
+    #[test]
+    fn a_mode_change_is_no_changed_content() -> Result<()> {
+        let raw = b":100644 100755 aa aa M\0crates/mode.hgl\0\
+                    :100644 100755 aa bb M\0crates/both.hgl\0\
+                    :000000 100644 00 cc A\0crates/a new.hgl\0\
+                    :100644 120000 dd dd T\0crates/link.hgl\0";
+        assert_eq!(
+            content_paths(raw)?,
+            b"crates/both.hgl\0crates/a new.hgl\0crates/link.hgl\0"
+        );
+        assert!(content_paths(b"")?.is_empty());
+        assert!(content_paths(b":100644 100644 aa bb M\0").is_err());
         Ok(())
     }
 

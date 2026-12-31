@@ -305,8 +305,28 @@ fn relisted(step: i64) -> dict<Option with key {.id}, list<i64>> {
 }
 fn relisted_strikes(step: i64) -> f64 => listed_strikes(relisted(step))
 
+# TYPE-25.5: and where a write of one entry keeps the node from staging.
+fn placed(step: i64) -> dict<Option with key {.id}, f64> {
+    inject out
+    when {
+        let low = Option(id: "a", strike: 1.0)
+        let high = Option(id: "a", strike: 2.0)
+        let last = Option(id: "a", strike: 3.0)
+        out[high] = 1.0
+        if step == 0 { return }
+        out = delta<dict<Option with key {.id}, f64>>(removed: {low,})
+        out = delta<dict<Option with key {.id}, f64>>(updated: {last: 2.0})
+    }
+}
+fn placed_strikes(step: i64) -> f64 => key_strikes(placed(step))
+
+test a_write_of_one_entry_keeps_the_same_keys {
+    assert eval placed_strikes(step: [1]) == [3.0]
+    assert eval placed_strikes(step: [0, 1]) == [2.0, 2.0]
+}
+
 test entries_published_by_parts_keep_the_same_keys {
     assert eval relisted_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
 }
 
-# eval-run: compiler, 13 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)
+# eval-run: compiler, 14 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)

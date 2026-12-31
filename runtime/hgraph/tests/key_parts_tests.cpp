@@ -1,5 +1,8 @@
 // Unit tests of a key that goes by parts of its value (key_parts.h, TYPE-25): what is one
-// key, which value is held, the failure of an unstable part, and the key's names.
+// key, which value is held, in values and in a dictionary that hgraph writes, the failure of
+// an unstable part, and the key's names.
+#include "core_nodes.h"
+
 #include <hglrt/collection_operations.h>
 #include <hglrt/key_parts.h>
 #include <hglrt/keyed.h>
@@ -13,6 +16,7 @@
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <vector>
 
 namespace hglrt_key_parts_test {
 
@@ -134,8 +138,6 @@ TEST_CASE("a configuration is told apart by the value a key holds (TYPE-25.4, FN
     CHECK_FALSE(hglrt::same_identity(hglrt::set<Key>{low}, hglrt::set<Key>{high}));
     static_assert(hglrt::detail::holds_key_parts<std::tuple<i64, hglrt::set<Key>>>);
     static_assert(!hglrt::detail::holds_key_parts<hglrt::set<str>>);
-    using Unshared = hglrt::configured<hglrt::list<Key>, hglrt::never_shared>;
-    CHECK_FALSE(Unshared{{low}} == Unshared{{high}});
 }
 
 TEST_CASE("a trace's change names the value held of a key (TYPE-25.4, TST-9)") {
@@ -155,6 +157,118 @@ TEST_CASE("a trace's change names the value held of a key (TYPE-25.4, TST-9)") {
     REQUIRE(changed.updated.size() == 1);
     CHECK(changed.updated.begin()->first.value == low);
     CHECK(changed.updated.begin()->second == 2);
+}
+
+// ---- A dictionary written straight to hgraph, more than once in an evaluation ----
+
+/// The forms of a dictionary keyed by parts: `value` holds one entry under `key`, and
+/// `removal` takes it out.
+struct Scalars {
+    using Schema = hgraph::TSD<Key, hgraph::TS<i64>>;
+    using Value = hglrt::dict<Key, i64>;
+    using Delta = hglrt::dict_delta<Key, i64>;
+    static Value value(const Option& key) { return {{key, 1}}; }
+    static Delta removal(const Option& key) { return {{}, {key}}; }
+    static Delta update(const Option& key) { return {{{key, 1}}, {}}; }
+};
+struct Lists {
+    using Schema = hgraph::TSD<Key, hgraph::TSL<hgraph::TS<i64>>>;
+    using Value = hglrt::dict<Key, hglrt::list<i64>>;
+    using Delta = hglrt::dict_delta<Key, hglrt::list<i64>>;
+    static Value value(const Option& key) { return {{key, hglrt::list<i64>{1}}}; }
+    static Delta removal(const Option& key) { return {{}, {key}}; }
+    static Delta update(const Option& key) {
+        hglrt::list_delta<hglrt::list<i64>> change;
+        change.updated.emplace(0, 1);
+        Delta made;
+        made.updated.emplace(key, change);
+        return made;
+    }
+};
+struct Nested {
+    using Schema = hgraph::TSD<str, Scalars::Schema>;
+    using Value = hglrt::dict<str, Scalars::Value>;
+    using Delta = hglrt::dict_delta<str, Scalars::Value>;
+    static Value value(const Option& key) { return {{"x", Scalars::value(key)}}; }
+    static Delta removal(const Option&) { return {{}, {"x"}}; }
+    static Delta update(const Option& key) { return {{{"x", Scalars::update(key)}}, {}}; }
+};
+
+f64 strike_of(const auto& book) {
+    f64 total = 0;
+    for (const auto& [key, entry] : book) {
+        if constexpr (hglrt::is_keyed<std::remove_cvref_t<decltype(key)>>::value) {
+            total += key.value.strike;
+        } else {
+            total += strike_of(entry);
+        }
+    }
+    return total;
+}
+
+const Option last{"a", 4.0};
+
+template <class Form>
+struct Rewrites {
+    static constexpr auto name = "test::key_parts_rewrites";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<typename Form::Schema> out) {
+        switch (step.value()) {
+        case 0:
+            hglrt::publish(out, Form::value(low));
+            break;
+        case 1:
+            // Held before the evaluation, so it has not gone.
+            hglrt::publish(out, Form::removal(high));
+            hglrt::publish(out, Form::value(high));
+            break;
+        case 2:
+        case 4:
+            hglrt::publish(out, Form::removal(high));
+            break;
+        case 3:
+            hglrt::publish(out, Form::value(high));
+            hglrt::publish(out, Form::removal(low));
+            hglrt::publish(out, Form::value(last));
+            break;
+        default:
+            hglrt::publish(out, Form::update(high));
+            hglrt::publish(out, Form::removal(low));
+            hglrt::publish(out, Form::update(last));
+            // There now, so another value changes the entry alone.
+            hglrt::publish(out, Form::update(low));
+        }
+    }
+};
+
+std::vector<f64> strikes_seen;
+
+template <class Form>
+struct Strikes {
+    static constexpr auto name = "test::key_parts_strikes";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>>,
+                     hgraph::In<"book", typename Form::Schema, hgraph::InputValidity::Unchecked> book) {
+        strikes_seen.push_back(hglrt::fn_valid(book) ? strike_of(hglrt::checked_whole(book)) : 0.0);
+    }
+};
+
+template <class Form>
+std::vector<f64> rewritten(const hglrt::testing::Dense<i64>& steps) {
+    strikes_seen.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
+        const auto step = hglrt_test::replayed(wiring, steps);
+        hgraph::wire<Strikes<Form>>(wiring, step, hgraph::wire<Rewrites<Form>>(wiring, step));
+    });
+    return strikes_seen;
+}
+
+TEST_CASE("an evaluation that takes a key out and back holds the right value (TYPE-25.5, END-5)") {
+    using Steps = hglrt::testing::Dense<i64>;
+    CHECK(rewritten<Scalars>(Steps{0, 1, 2, 3, 4, 5}) == std::vector<f64>{1.0, 1.0, 0.0, 4.0, 0.0, 4.0});
+    CHECK(rewritten<Lists>(Steps{0, 1, 2, 3, 4, 5}) == std::vector<f64>{1.0, 1.0, 0.0, 4.0, 0.0, 4.0});
+    // The row around the key leaves and comes back too.
+    CHECK(rewritten<Nested>(Steps{0, 2, 3, 4, 5}) == std::vector<f64>{1.0, 0.0, 4.0, 0.0, 4.0});
 }
 
 TEST_CASE("a part that is not compared can hold an f64 (TYPE-25.3)") {
