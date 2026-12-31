@@ -310,13 +310,15 @@ class Calls {
                                    port(entries[Readers::index], &detail::MapEntry::previous)...);
     }
 
-    // As for shared_node, only nodes with an output return a typed port.
+    // MAP-7: use argument-dependent lookup at instantiation. Only the
+    // reader's unit includes graph_wiring.h, whose wire overload resolves
+    // the generic private inputs. The public header has only generated.h.
     template <class Mapped, class... Args>
     static detail::PortRef wire_reader(hgraph::Wiring& wiring, const Args&... args) {
-        if constexpr (requires { hgraph::wire<Mapped>(wiring, args...).erased(); }) {
-            return hgraph::wire<Mapped>(wiring, args...).erased();
+        if constexpr (requires { wire<Mapped>(wiring, args...).erased(); }) {
+            return wire<Mapped>(wiring, args...).erased();
         } else {
-            hgraph::wire<Mapped>(wiring, args...);
+            wire<Mapped>(wiring, args...);
             return {};
         }
     }

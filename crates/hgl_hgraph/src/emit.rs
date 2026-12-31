@@ -140,6 +140,8 @@ pub(crate) struct Piece {
     pub(crate) text: String,
     /// Whether this piece wires a fixed child for capture (ERR-8).
     pub(crate) capture: bool,
+    /// MAP-7: the SDK resolves private stop inputs from the actual map ports.
+    pub(crate) stop_readers: bool,
     /// Whether the piece uses the Core value-formatting header.
     pub(crate) formatting: bool,
     /// Whether the piece uses the library's header of services (SVC-4 to

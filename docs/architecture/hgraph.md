@@ -1264,13 +1264,15 @@ and wiring libraries (`hgraph::runtime`, `hgraph::wiring`) and the SDK's fmt:
 `hgraph::core` would bring hgraph's standard library, which no generated
 code uses. Its headers take hgraph's front end for generated code,
 `<hgraph/types/generated.h>` (static nodes, `wire<Node>` with complete
-positional arguments, compiled children and their error capture), and
-not `graph_wiring.h`, whose operator dispatch, named arguments and type
-resolution generated code does not use: the test `hglrt_takes_no_stdlib`
-fails where a public header brings it in. It fails as well where one brings in
+positional arguments, compiled children and their error capture).
+The test `hglrt_takes_no_stdlib` fails where a public header brings in
+`graph_wiring.h`. It fails as well where one brings in
 Abseil, or where the library exports a name of Abseil's: an adaptor that has an
 Abseil of its own shares nothing with the library's.
 
+Implementation units that wire scalar stop readers include
+`<hgraph/types/graph_wiring.h>` to resolve the private key, dictionary
+and designation inputs from the map's actual ports (MAP-7, TIME-5).
 Only implementation units that instantiate `capture` include
 `<hgraph/types/subgraph_wiring.h>` for the typed `nested_<G>` call.
 It starts the initial child with the parent and lets teardown failures

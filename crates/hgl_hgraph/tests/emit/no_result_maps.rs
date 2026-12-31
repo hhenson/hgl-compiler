@@ -36,6 +36,7 @@ fn unit(more: &str) -> String {
 #[test]
 fn a_map_with_no_result_is_a_sink() {
     let text = unit("");
+    assert!(!text.contains("#include <hgraph/types/graph_wiring.h>"));
     assert_eq!(
         text.matches("::hgraph::compiled::map_sink_(").count(),
         2,
@@ -182,6 +183,10 @@ fn forward(x: i64, y: i64) {
 fn together(a: dict<str, i64>, b: dict<str, i64>) { map(forward, a, b) }
 test stop_reads { eval together([], []) }
 "#,
+    );
+    assert!(
+        text.contains("#include <hgraph/types/graph_wiring.h>"),
+        "{text}"
     );
     assert_eq!(
         text.matches("::hglrt::Calls::map_entry(").count(),

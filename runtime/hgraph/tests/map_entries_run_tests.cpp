@@ -5,8 +5,10 @@
 #include <hglrt/keyed.h>
 
 #include <doctest/doctest.h>
-#include <hgraph/types/generated.h>
+#include <hgraph/types/graph_wiring.h>
 
+#include <optional>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -14,6 +16,36 @@ namespace {
 using namespace hglrt_map_entries_test;
 using hglrt::testing::Dense;
 using hglrt_test::replayed;
+
+// MAP-7, TIME-5. Stand in for a child whose split has not gathered
+// the first publication. Only the private book and key receive ticks.
+struct ClosingReader {
+    static constexpr auto name = "test::closing_reader";
+    using Input = hgraph::In<"price", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>;
+    using Reader = hglrt::detail::StopReader<0, "book", "prior">;
+    using stop_readers = std::tuple<Reader>;
+    static inline std::vector<i64> observations;
+
+    static void eval(Input) { observations.push_back(-1); }
+    static void stop(Input) { observations.push_back(-2); }
+    static void map_stop(Input input, hglrt::detail::StopKey key, Reader::Collection book, Reader::Binding prior) {
+        const auto price = hglrt::stop_sample<false>(input, key, book, prior);
+        observations.push_back(price.valid() ? price.value() : -3);
+    }
+};
+
+TEST_CASE("a passive dictionary supplies the first split value in stop (MAP-7, TIME-5)") {
+    ClosingReader::observations.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+        hglrt::Calls calls;
+        const auto split = replayed(wiring, Dense<i64>{std::nullopt});
+        const auto key = replayed(wiring, Dense<i64>{1});
+        const auto book = hgraph::wire<Clears>(wiring, replayed(wiring, Dense<i64>{0}));
+        hglrt::Calls::map_entry(split.erased(), book.erased(), key.erased(), false);
+        hglrt::shared_node<ClosingReader>(wiring, split);
+    });
+    CHECK(ClosingReader::observations == std::vector<i64>{7});
+}
 
 TEST_CASE("a child that clears its value keeps its key until it stops (MAP-10, SET-1, TIME-7, TIME-9, END-4)") {
     seen.clear();

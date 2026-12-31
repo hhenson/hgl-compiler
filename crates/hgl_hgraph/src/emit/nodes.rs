@@ -1332,7 +1332,8 @@ impl Emitter<'_> {
                 closing = self.debug_end(at, at.span.end, closing);
             }
             let code = format!("{core_site}{written}{closing}");
-            stop_hooks(&mut text, &physical, statements, &scope, &hook, &code);
+            self.piece.stop_readers |=
+                stop_hooks(&mut text, &physical, statements, &scope, &hook, &code);
         }
         text.push_str("};\n");
         let mut whole = nested(&placed.structs, &text);
@@ -2412,7 +2413,8 @@ fn held_declarations(observed: &[usize], indent: &str) -> String {
 
 /// TIME-5, MAP-7, MAP-8: emit the ordinary stop hook and, for scalar
 /// readers, a mapped variant that binds one view per input before running
-/// the same code. Only the mapped variant takes passive lookup inputs.
+/// the same code. Returns whether the unit needs SDK type resolution
+/// for the mapped variant's passive lookup inputs.
 fn stop_hooks(
     text: &mut String,
     physical: &Signature,
@@ -2420,7 +2422,7 @@ fn stop_hooks(
     scope: &Scope,
     hook: &[String],
     code: &str,
-) {
+) -> bool {
     let indent = INDENT.repeat(2);
     let readers: Vec<_> = hgl_lower::references::stop_inputs(physical, statements)
         .into_iter()
@@ -2457,6 +2459,7 @@ fn stop_hooks(
         "\n{INDENT}static void stop({})\n{INDENT}{{\n{code}",
         maybe_unused(hook)
     ));
+    !readers.is_empty()
 }
 
 /// The parameters of a hook, each `[[maybe_unused]]`: a hook need not
