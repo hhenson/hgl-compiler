@@ -575,6 +575,22 @@ test a_feed_can_report_unknown_sizes {
 }
 ```
 
+A feed that always reports every bid can send an empty list to clear the
+book. Each update replaces all levels ([TYPE-9][types], [TYPE-16][types]).
+
+```hgl
+struct Bids<T> { levels: atomic<list<T>> }
+fn bid_levels(bids: Bids<i64>) -> atomic<list<i64>> {
+    when modified(bids.levels) { return delta_value(bids.levels) }
+}
+
+test an_empty_book_replaces_all_bids {
+    let full = Bids<i64>(levels: [102, 101])
+    let empty = Bids<i64>(levels: [])
+    assert eval bid_levels([full, empty]) == [[102, 101], []]
+}
+```
+
 A `Quote` declares its own `==`: two quotes match on their price,
 whichever venue sent them. A tuple, a list, a dictionary or a nullable
 that holds quotes compares each one by that candidate, not field by

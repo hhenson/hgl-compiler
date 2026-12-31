@@ -367,12 +367,24 @@ struct Step {
     lots: i64
     next: atomic<Step?> = null
 }
-struct Desks { parts: atomic<list<Desks>> = [] }
+# TYPE-5, TYPE-6, TYPE-9: both lists travel whole.
+struct Bids<T> { levels: atomic<list<T>> }
+fn copy_bids(bids: Bids<i64>) -> Bids<i64> => bids
+struct Desks<T> {
+    name: T
+    parts: atomic<list<Desks<T>>> = []
+}
+fn copy_desks(desks: Desks<str>) -> Desks<str> => desks
 
 test a_struct_of_its_own_kind {
     let next = Step(lots: 1, next: Step(lots: 2)).next
     assert next != null && next.lots == 2
-    assert len(Desks(parts: [Desks(), Desks()]).parts) == 2
+    let empty = Bids<i64>(levels: [])
+    let full = Bids<i64>(levels: [102, 101])
+    assert eval copy_bids([empty, full]) == [empty, full]
+    let desk = Desks<str>(name: "rates")
+    let group = Desks<str>(name: "London", parts: [desk])
+    assert eval copy_desks([desk, group]) == [desk, group]
 }
 
 test an_entry_of_an_atomic {

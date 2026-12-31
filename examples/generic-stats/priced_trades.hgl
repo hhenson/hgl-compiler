@@ -165,3 +165,15 @@ test a_feed_can_report_unknown_sizes {
     assert eval price_only([1.0]) == [false]
     assert eval with_sizes(bid: [1.0, 2.0, 3.0], sizes: [_, null, [10]]) == [false, true, true]
 }
+
+# TYPE-9, TYPE-16: a bid update carries the entire list.
+struct Bids<T> { levels: atomic<list<T>> }
+fn bid_levels(bids: Bids<i64>) -> atomic<list<i64>> {
+    when modified(bids.levels) { return delta_value(bids.levels) }
+}
+
+test an_empty_book_replaces_all_bids {
+    let full = Bids<i64>(levels: [102, 101])
+    let empty = Bids<i64>(levels: [])
+    assert eval bid_levels([full, empty]) == [[102, 101], []]
+}

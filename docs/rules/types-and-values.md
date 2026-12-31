@@ -160,8 +160,7 @@ hgraph: partial
   valid, where the default is null once evaluated too (`hglrt::left_out`). A connection of another type that the field takes (ERR-15) is adapted
   to it before the port is made (#1328).
 - Left: Reports defaults whose specialization cannot be emitted (#2871), and a
-  constructor whose struct has no temporal form here (TYPE-9): for example, an atomic
-  collection field without an outer `?` on a generic struct (#2871). Cold evaluation
+  constructor whose struct has no temporal form here (TYPE-9). Cold evaluation
   of failures is tracked separately (#240).
 
 hgl-rust: partial
@@ -225,6 +224,9 @@ hgraph: partial
   entry delta. An atomic tuple takes a position `Link?` (#1357). Another struct
   takes an `atomic<Node>?` or an `atomic<Node?>?` field of such a `Node`.
   Fixture `demo.recursive_atomics`.
+- A generic `Tree<T>` holds `children: atomic<list<Tree<T>>> = []` as one
+  endpoint. A trace carries a leaf with its default empty list and a parent
+  with a child through the same connection. Fixture `demo.atomic_lists`.
 - Left: Reports uses of the missing delta or bundle, recursive atomic links
   through generic or inherited layouts, and layouts that
   need the struct complete, such as `atomic<dict<str, Node>>` and
@@ -450,8 +452,10 @@ hgraph: partial
   a connection too (#4542). `S` may be a leaf that only its abstract parent holds.
   An atomic collection or tuple field is held so too. Fields declared as
   `atomic<V>?` or optional windows keep their child form in generic and
-  inherited bundles too (#2871). Left: atomic collection, tuple or nullable
-  fields without the outer mark on generic or inherited structs.
+  inherited bundles too (#2871). A declared `atomic<list<T>>` also holds
+  the whole list without an outer `?` in both forms. Fixture `demo.atomic_lists`.
+  Left: atomic set, dictionary, tuple or nullable fields without the outer
+  mark on generic or inherited structs.
 - Takes a type argument with a list of tuples in it where each field that uses it
   is a window, which holds each sample whole (TYPE-11, #4607). Fixture
   `demo.window_elements`.
