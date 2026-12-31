@@ -1808,6 +1808,7 @@ const fn call() -> i64 => pick([1])
     );
 }
 
+/// LEX-9: run is reserved and cannot name the test function.
 /// TIME-1: guard the child read itself.
 /// GEN-5f, GEN-5k, ERR-12, ERR-14, ERR-15: count each implicit
 /// read at its own round, including a nullable success.
@@ -1823,7 +1824,7 @@ fn probe(d: dict<str, i64>) -> str {
 operator take<X>(x: X) -> str
 impl const fn take<T>(x: T?) -> str => "whole"
 impl const fn take(x: i64) -> str => "read"
-const fn run(r: result<i64?, error>) -> result<str, error> => ok(take(r))
+const fn probe_success(r: result<i64?, error>) -> result<str, error> => ok(take(r))
 "#,
     );
     assert!(!checked.rejected, "{}", checked.report);
@@ -1834,7 +1835,7 @@ const fn run(r: result<i64?, error>) -> result<str, error> => ok(take(r))
         "{}",
         checked.report
     );
-    assert_eq!(selected(&checked, "run"), ["take(T?)"]);
+    assert_eq!(selected(&checked, "probe_success"), ["take(T?)"]);
 }
 
 /// GEN-5l.6, TYPE-7, CTRL-10: only an enum supplies a member's

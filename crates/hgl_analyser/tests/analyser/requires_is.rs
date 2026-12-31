@@ -332,6 +332,9 @@ fn a_recursive_candidate_is_requires_keeps_substituted_compound_types() {
 
 /// GEN-2b, GEN-2e, GEN-7b, GEN-7d: a stated parent widens an earlier
 /// argument, but taking T itself is exact at R5.
+/// GEN-5e, GEN-5l, GEN-5n, GEN-6h: (Shape, i64) ties at R6 because
+/// each candidate has one concrete parameter. In ranked, T is a
+/// concrete child, so the exact match wins at R5.
 /// LEX-5: separate the two fields with a line break.
 #[test]
 fn a_stated_parent_widens_in_either_order() {
@@ -348,8 +351,8 @@ const fn pair<T>(x: T, s: Shape) -> Pair<Shape> requires T is Shape {
 fn both_atomic<U>(a: atomic<U>, b: atomic<U>) -> i64 => 1
 fn wired<T>(x: atomic<T>, s: atomic<Shape>) -> i64 requires T is Shape => both_atomic(x, s)
 operator both<A, B>(a: A, b: B) -> str
-impl const fn both<U>(a: U, b: i64) -> str => \"exact\"
-impl const fn both<V>(a: Shape, b: V) -> str => \"parent\"
+impl const fn both<U>(a: U, b: i64) -> str => \"exact\" #! warning/operator.candidates_tie GEN-6
+impl const fn both<V>(a: Shape, b: V) -> str => \"parent\" #! warning/operator.candidates_tie GEN-6
 const fn ranked<T>(x: T) -> str requires T is Shape && T in struct => both(x, 1)
 ",
     );

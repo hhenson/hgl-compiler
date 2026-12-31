@@ -3976,3 +3976,22 @@ test constant { assert eval select_side(input:"x") == [.buy] }
         checked.report
     );
 }
+
+/// GEN-7, FN-3: the ordinary branch result settles in the instance.
+/// Its nullable mark belongs to the payload of the constant connection.
+#[test]
+fn a_settled_ordinary_value_decides_the_atomic_payload() {
+    let sheet = include_str!("../../../../../docs/cheat-sheet/language.hgl");
+    let (_, excerpt) = sheet
+        .split_once("# begin nullable_payload")
+        .expect("fixture start");
+    let (source, _) = excerpt
+        .split_once("# end nullable_payload")
+        .expect("fixture end");
+    let checked = module(source.trim());
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        common::call_generics_in_instances(&checked, "wide", "hold"),
+        [["Child?"]]
+    );
+}
