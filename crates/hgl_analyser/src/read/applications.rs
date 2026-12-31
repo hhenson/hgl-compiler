@@ -2244,7 +2244,12 @@ impl Reader<'_> {
             // does not work out cannot be told from another, and is
             // rejected as that.
             Ok(value) if place.is_some() && !crate::constant::worked_out(&value) => {
-                if let Some(place) = place {
+                // GEN-14, condition 3: a rejected application has already
+                // been diagnosed by the resolver.
+                if let Some(place) = place
+                    && !(self.argument_of_a_call(node)
+                        && self.program.is_rejected_application(self.owner, node))
+                {
                     let used = (self.owner, node);
                     let why = Refused::unvalued(self.program, used, failed, &self.constants);
                     let report = why.report(self.location(node), place);
