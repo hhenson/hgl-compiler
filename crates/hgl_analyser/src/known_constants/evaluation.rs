@@ -15,7 +15,7 @@ use crate::constant::ConstantSubstitution;
 use crate::hir::{
     Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value, selected_case,
 };
-use crate::instance_set::Instance;
+use crate::instance_set::{Instance, called_or_referenced};
 use crate::program_tables::ConstInputFault;
 use crate::types::Parameter;
 use crate::{
@@ -263,26 +263,6 @@ impl<'a> Reader<'a> {
         if builtin_operation(self.program, expression) {
             return self.operation(expression, depth, generics);
         }
-        // GEN-2d: instance lookup and the frame's generic bindings must
-        // see the same call. Copy only a call whose arguments changed.
-        let mut resolved;
-        let expression = if let Some(resolve) = self.defaults
-            && let ExprKind::Call { callee, .. } = &expression.kind
-            && let Some(arguments) = resolve(callee)
-        {
-            resolved = expression.clone();
-            let ExprKind::Call {
-                callee: Callee::Function { generics, .. } | Callee::Candidate { generics, .. },
-                ..
-            } = &mut resolved.kind
-            else {
-                return Err(Unread);
-            };
-            *generics = arguments;
-            &resolved
-        } else {
-            expression
-        };
         let ExprKind::Call {
             callee, arguments, ..
         } = &expression.kind
@@ -334,6 +314,29 @@ impl<'a> Reader<'a> {
             )
         } else {
             (expression, callee, arguments.as_slice())
+        };
+        // GEN-2d, FN-17: resolve the actual target so instance lookup and the
+        // frame's bindings see the same generic arguments for either call form.
+        let resolved;
+        let (reference, callee) = if let Some(resolve) = self.defaults
+            && let Some(arguments) = resolve(callee)
+        {
+            let mut updated = reference.clone();
+            let target = match &mut updated.kind {
+                ExprKind::Call { callee, .. } => callee,
+                // Copy the shared target before changing this reference.
+                ExprKind::StaticCallable(callee) => Arc::make_mut(callee),
+                _ => return Err(Unread),
+            };
+            let (Callee::Function { generics, .. } | Callee::Candidate { generics, .. }) = target
+            else {
+                return Err(Unread);
+            };
+            *generics = arguments;
+            resolved = updated;
+            (&resolved, called_or_referenced(&resolved).ok_or(Unread)?)
+        } else {
+            (reference, callee)
         };
         let (module, declaration) = callee.declaration().ok_or(Unread)?;
         let id = (module, declaration);

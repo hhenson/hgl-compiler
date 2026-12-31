@@ -189,3 +189,13 @@ const fn combine_once<R, ...Ps, ...As>(combine: const fn(...{Ps}) -> R, counts: 
 test combine_two_fill_counts {
     assert combine_once(add_<i64>, 2, 3) == 5
 }
+
+# GEN-2d, FN-17. Counting a batch can use a callback's usual batch size.
+const fn usual_batch_size() -> i64 => 3
+const fn fill_count<const N: i64 = usual_batch_size()>() -> i64 => N
+const fn count_batch(count: const fn() -> i64) -> i64 => count()
+const fn fills_per_batch<const N: i64 = count_batch(fill_count)>() -> i64 => N
+
+test a_batch_uses_the_callback_default {
+    assert fills_per_batch() == 3
+}

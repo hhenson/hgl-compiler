@@ -66,6 +66,17 @@ test calls_in_generic_defaults {
     assert outer() == 3
 }
 
+# GEN-2d, FN-17: a parameter call takes the supplied callback's default.
+const fn apply(f: const fn() -> i64) -> i64 => f()
+const fn callback_default<const y: i64 = apply(called)>() -> i64 => y
+const fn written_callback_default<const y: i64 = apply(called<3>)>() -> i64 => y
+
+test callback_generic_defaults {
+    assert callback_default() == 3
+    assert written_callback_default() == 3
+    assert outer() == 3
+}
+
 # GEN-2d, TYPE-7, TYPE-8, EXPR-9: keep enum fields, boxes and dictionary entries.
 const fn default_tag<const tag: any = three()>() -> any => tag
 const fn default_side<const x: Boxed<Side> = Boxed(value: .buy)>() -> Side => x.value
