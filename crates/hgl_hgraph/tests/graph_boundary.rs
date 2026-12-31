@@ -21,8 +21,8 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("lists.rs", 20, 10),
     ("structs.rs", 24, 13),
     ("nullables.rs", 8, 0),
-    // TST-5: the test writer recognizes the typed null literal of a delta result.
-    ("tests.rs", 12, 5),
+    // TST-4: an assert can compare traces. TST-5: recognize typed null in a delta result.
+    ("tests.rs", 12, 6),
     ("apps.rs", 1, 0),
     ("control.rs", 4, 1),
     ("each.rs", 1, 0),

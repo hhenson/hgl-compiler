@@ -39,4 +39,4 @@ test ordinary {
     assert eval sum(a:[1,2,3],b:[4,5,6],)==[5,7,9,]
 }
 
-# eval-run: compiler, 1 test: the layout of an `eval`, which is parsed and not run
+# eval-run: compiler, 5 tests: trace layouts for `eval` assertions parsed by the formatter

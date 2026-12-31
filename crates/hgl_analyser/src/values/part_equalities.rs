@@ -196,7 +196,7 @@ impl Program {
         test_candidates: Option<crate::TestCandidateScope>,
         at: Location,
     ) -> Vec<crate::hir::Expr> {
-        part_calls(self, ty, test_candidates, at).calls
+        part_calls(self, ty, test_candidates, at).equality_calls
     }
 
     /// OPS-2: the types of the parts of a value of `ty` that core's
@@ -316,7 +316,7 @@ impl Typer<'_> {
             self.note_equality((**value).clone());
         }
         let collection_comparison = if matches!(ty, Type::List { .. } | Type::Tuple(_)) {
-            self.independent_selection(|typer| typer.collection_comparison(&answer))
+            self.collection_comparison(&answer)
         } else {
             CollectionComparison::Plain
         };
@@ -332,29 +332,26 @@ impl Typer<'_> {
         }
     }
 
-    /// OPS-14, GEN-16. Follow the orders of list and tuple members. A
-    /// tuple's member answers are separate from the scalar requirements
-    /// used to identify the call's instance. Keep the call for a program's
-    /// candidate, a held struct or a nested structural value comparison.
-    fn collection_comparison(&mut self, answer: &Answer) -> CollectionComparison {
+    /// OPS-14, GEN-16: core's tuple `compare_` already records each member
+    /// answer in `requirements`. Follow those answers once, even for nested tuples.
+    fn collection_comparison(&self, answer: &Answer) -> CollectionComparison {
         let mut comparison = CollectionComparison::Plain;
         let program = self.env.program;
         let structural = structural_equality(program);
-        let mut pending = vec![answer.clone()];
+        let mut pending = vec![answer];
         while let Some(next) = pending.pop() {
             let Answer::Candidate {
                 module,
                 declaration,
                 generics,
-                type_packs,
                 requirements,
                 ..
             } = next
             else {
                 continue;
             };
-            let callee = (module, declaration);
-            if Some(module) != program.core() {
+            let callee = (*module, *declaration);
+            if Some(*module) != program.core() {
                 return CollectionComparison::Declared;
             }
             if Some(callee) == structural
@@ -365,7 +362,6 @@ impl Typer<'_> {
                 comparison = CollectionComparison::Core;
             }
             pending.extend(requirements);
-            pending.extend(self.member_answers(callee, &generics, &type_packs));
         }
         comparison
     }
@@ -1047,7 +1043,7 @@ fn candidate_call(
 #[derive(Default)]
 pub(super) struct PartCalls {
     /// All calls needed by the instance pass.
-    pub(super) calls: Vec<Expr>,
+    equality_calls: Vec<Expr>,
     /// Whether any call uses a candidate the program declares.
     pub(super) declared: bool,
     /// Abstract parts whose held fields may need such a candidate.
@@ -1080,14 +1076,14 @@ pub(super) fn part_calls(
                     seen.push(part.clone());
                     if let Some(call) = part_call(program, &answer, &part, scope, at) {
                         found.declared = true;
-                        found.calls.push(call);
+                        found.equality_calls.push(call);
                     }
                 }
                 PartEquality::Plain if !seen.contains(&part) => {
                     seen.push(part.clone());
                     if let Some(call) = program.parent_equality_call(&part, scope, at) {
                         found.parents.push(part);
-                        found.calls.push(call);
+                        found.equality_calls.push(call);
                     }
                 }
                 PartEquality::Structural => walk(program, &part, (scope, at), seen, found),

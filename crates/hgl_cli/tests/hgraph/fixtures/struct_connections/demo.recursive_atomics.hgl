@@ -190,10 +190,10 @@ fn next_link(c: Chain) -> atomic<Chain> => link(echo(c))
 test chain_connections {
     let end = Chain(value: 3)
     let middle = Chain(value: 2, next: end)
-    let start = Chain(value: 1, next: middle)
-    assert eval echo([end, start, end]) == [end, start, end]
-    assert eval has_link([end, start, end]) == [false, true, false]
-    assert eval next_link([end, start]) == [_, middle]
+    let head = Chain(value: 1, next: middle)
+    assert eval echo([end, head, end]) == [end, head, end]
+    assert eval has_link([end, head, end]) == [false, true, false]
+    assert eval next_link([end, head]) == [_, middle]
 }
 
 # TYPE-6, TYPE-9, TYPE-16: an external dictionary holds each chain whole.

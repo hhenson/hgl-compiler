@@ -21,7 +21,7 @@ use crate::values::requirements::{
     abstract_struct, asks_as_graph, conjoined_terms, declared_condition, matching_condition,
     matching_requirement,
 };
-use crate::values::unification::infer;
+use crate::values::unification::{infer, infer_candidate_result};
 use crate::values::written::same_operand;
 use crate::values::{SourceUse, law_calls};
 use crate::{codes, error, laws, warning};
@@ -468,7 +468,7 @@ pub(super) fn replaces_block(
     }
     if let (Some(pattern), Some(own)) = (&public.result, &signature.result) {
         let mut reading = vec![None; public.generics.len()];
-        infer_result(pattern, own, public, &mut reading);
+        infer_candidate_result(pattern, own, public, &mut reading);
         readings.push(reading);
     }
     for (slot, next) in readings
@@ -544,20 +544,6 @@ pub(super) fn replaces_block(
         ),
         choice.rule,
     ))
-}
-
-/// GEN-6: a candidate can give the plain value of a fallible or nullable
-/// result. Read what it binds of the public result through those.
-fn infer_result(pattern: &Type, own: &Type, public: &Signature, given: &mut [Option<Argument>]) {
-    match (pattern, own) {
-        (Type::Result { .. }, Type::Result { .. }) | (Type::Nullable(_), Type::Nullable(_)) => {
-            infer(pattern, own, &public.generics, given);
-        }
-        (Type::Result { value: inner, .. } | Type::Nullable(inner), _) => {
-            infer_result(inner, own, public, given);
-        }
-        _ => infer(pattern, own, &public.generics, given),
-    }
 }
 
 /// Whether `own` is `expected` with the candidate's parameters in place, or
@@ -1246,7 +1232,7 @@ fn parameter_types(
     if choice.mesh
         && let (Some(pattern), Some(own)) = (&public.result, &signature.result)
     {
-        infer_result(pattern, own, public, &mut result);
+        infer_candidate_result(pattern, own, public, &mut result);
     }
     for option in &signature.generics {
         let GenericKind::Value(ty) = &option.kind else {

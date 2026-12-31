@@ -485,17 +485,27 @@ impl<'a> Typer<'a> {
     /// True where `value` names the node's `out`, whose type has children,
     /// or a place in it that is an endpoint of its own (TIME-9): a field, a
     /// position or an entry, and none of a value an atomic or a window
-    /// holds.
-    pub(super) fn own_place(&self, value: &Expr) -> bool {
+    /// holds. A tick query can name a child through a nullable parent.
+    fn own_place(&self, value: &Expr, through_nullable: bool) -> bool {
         match &value.kind {
             ExprKind::Local(local) => {
-                Some(*local) == self.flow.out() && collection(&self.flow.locals()[*local].ty)
+                let ty = &self.flow.locals()[*local].ty;
+                Some(*local) == self.flow.out()
+                    && (collection(ty)
+                        || through_nullable && not_null(Some(ty)).is_some_and(collection))
             }
             ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => {
                 collection(&base.ty)
                     && !self.reads_window(base)
                     && !self.reads_atomic(base)
-                    && self.own_place(base)
+                    && self.own_place(base, through_nullable)
+            }
+            // TIME-9: a nullable collection has its payload's children.
+            ExprKind::NullRead { value: parent, .. } if through_nullable => {
+                collection(&value.ty)
+                    && !self.reads_window(parent)
+                    && !self.reads_atomic(parent)
+                    && self.own_place(parent, through_nullable)
             }
             _ => false,
         }
@@ -1707,6 +1717,10 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, ty);
         };
         self.child_in_start(at, &child);
+        // TIME-5: a rejected read has no delta for TYPE-11 to check.
+        if operation == EndpointOperation::DeltaValue && self.modes.hook() == Some(Hook::Start) {
+            return (ExprKind::Unread, Type::Unknown);
+        }
         // FN-16: a child of a `ref` parameter is an endpoint, and "the
         // endpoint operations take them (TIME-9), `delta_value` aside".
         let reference = self
@@ -1717,13 +1731,7 @@ impl<'a> Typer<'a> {
         {
             let written = given.ungrouped().text().to_string();
             self.ref_read(input, Some(&written), RefRead::Delta, child.at);
-            return (
-                ExprKind::ChildEndpoint {
-                    operation,
-                    child: Box::new(child),
-                },
-                Type::Unknown,
-            );
+            return (ExprKind::Unread, Type::Unknown);
         }
         // TIME-1: "a read of a child's value, or of its `delta_value`,
         // requires that child's admission". One known only when it runs
@@ -1739,7 +1747,6 @@ impl<'a> Typer<'a> {
                 deferred: Some(path),
                 ..
             }) = self.deferred_child_origin(&child)
-                && self.modes.hook() != Some(Hook::Start)
                 && !(sliced && self.admit_sliced_path(input, &path, named, DeferredRead::Delta))
             {
                 self.admit_deferred_path(input, entry.as_ref(), path, named, DeferredRead::Delta);
@@ -1809,7 +1816,7 @@ impl<'a> Typer<'a> {
             );
             return rejected;
         }
-        if !self.own_place(&place) {
+        if !self.own_place(&place, false) {
             self.results.diagnostics.emit(
                 error(
                     Category::Phase,
@@ -2343,14 +2350,6 @@ impl OwnTick {
             Self::Removed => "removed_value",
         }
     }
-
-    /// The type it has where it is rejected.
-    pub(super) fn ty(self) -> Type {
-        match self {
-            Self::Modified => BOOL,
-            Self::Delta | Self::Removed => Type::Unknown,
-        }
-    }
 }
 
 impl Typer<'_> {
@@ -2418,7 +2417,7 @@ impl Typer<'_> {
                 self.ref_read(out, child.as_deref(), read, named.at());
                 return true;
             }
-            if !self.own_place(&place) || !removes {
+            if !self.own_place(&place, true) || !removes {
                 self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::ENDPOINT_ARGUMENT,

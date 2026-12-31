@@ -1016,6 +1016,66 @@ fn an_operators_equality_decides_a_parameter_only_its_result_names() {
     }
 }
 
+/// GEN-3, GEN-5 A6: the candidate's equality takes the output element
+/// type from the argument, and the operator's condition checks that type.
+#[test]
+fn an_operators_condition_checks_a_type_resolved_by_its_candidate() {
+    let check = |result, arguments| {
+        module(&format!(
+            "operator empty<U, T>(x: U) -> {result} requires T == str\n\
+             impl const fn empty<U, T>(x: U) -> list<T> requires T == U => []\n\
+             const fn use_empty() -> i64 {{\n    let found = empty({arguments})\n    return 1\n}}\n"
+        ))
+    };
+    let condition = "the operator's requires condition";
+    // GEN-6d.4: the plain candidate result can also supply the success of
+    // a public fallible result.
+    for result in ["list<T>", "result<list<T>, error>"] {
+        let refused = check(result, "1");
+        assert_eq!(
+            refused.summary(),
+            ["m.hgl:5:17 operator/operator.no_candidate GEN-5"],
+            "{result}: {}",
+            refused.report
+        );
+        assert!(refused.report.contains(condition), "{}", refused.report);
+
+        let admitted = check(result, "\"sample\"");
+        assert!(
+            admitted.findings.is_empty(),
+            "{result}: {}",
+            admitted.report
+        );
+    }
+
+    // GEN-5c.5, GEN-5 A6: listed results come from the public condition.
+    let membership = module(concat!(
+        "operator empty<U, R>(x: U) -> R requires R in {list<str>, list<bool>}\n",
+        "impl const fn empty<U, T>(x: U) -> list<T> requires T == U => []\n",
+        "const fn use_empty() -> i64 {\n    let found = empty(1)\n    return 1\n}\n",
+    ));
+    assert_eq!(
+        membership.summary(),
+        ["m.hgl:5:17 operator/operator.no_candidate GEN-5"],
+        "{}",
+        membership.report
+    );
+    assert!(
+        membership.report.contains(condition),
+        "{}",
+        membership.report
+    );
+
+    // GEN-5 A3: an extra argument prevents admission before A6 matters.
+    let wrong_arity = check("list<T>", "1, 2");
+    assert!(wrong_arity.rejected, "{}", wrong_arity.report);
+    assert!(
+        !wrong_arity.report.contains(condition),
+        "{}",
+        wrong_arity.report
+    );
+}
+
 /// GEN-6f, GEN-16: the same of a temporal candidate and of a requirement;
 /// a result place that asks another type, and a condition that names no one
 /// type, select nothing.
@@ -1363,5 +1423,178 @@ fn a_type_condition_can_exclude_the_boxed_integer_reading() {
         let checked = module(&source("requires T != i64"));
         assert!(checked.findings.is_empty(), "{}", checked.report);
         assert_eq!(selected(&checked, "u"), ["q(Box<f64>)"]);
+    }
+}
+
+/// GEN-6d.1. Check the declaration alone, including its front-end diagnostics.
+fn check_candidate_result(text: &str, valid: bool) {
+    let checked = module(text);
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(
+        checked.findings.len(),
+        usize::from(!valid),
+        "{}",
+        checked.report
+    );
+    if !valid {
+        assert_eq!(checked.findings[0].code, "operator/impl.result");
+    }
+}
+
+/// GEN-1.2, GEN-6d.1. A result-only parameter still has one identity.
+#[test]
+fn repeated_output_parameters_agree_without_a_call() {
+    for (ty, value, valid) in [("i64", "x", true), ("str", "\"a\"", false)] {
+        check_candidate_result(
+            &format!(
+                "operator pair<R>(x: i64) -> tuple<R, R>\n\
+                 impl const fn pair(x: i64) -> tuple<i64, {ty}> => (x, {value})\n"
+            ),
+            valid,
+        );
+    }
+}
+
+/// TYPE-14, GEN-1.2, GEN-6d.1. The bare occurrence fixes R even
+/// when the nullable occurrence precedes it.
+#[test]
+fn repeated_nullable_output_uses_the_bare_occurrence() {
+    for pattern in ["R?, R", "R, R?"] {
+        check_candidate_result(
+            &format!(
+                "operator pair<R>(x: i64?) -> tuple<{pattern}>\n\
+                 impl const fn pair(x: i64?) -> tuple<i64?, i64?> => (x, x)\n"
+            ),
+            true,
+        );
+        for (bound, valid) in [("i64", true), ("str", false)] {
+            check_candidate_result(
+                &format!(
+                    "operator pair<T, R>(x: T) -> tuple<{pattern}>\n\
+                     impl const fn pair<A>(x: A) -> tuple<A?, i64?> requires A == {bound} => (null, null)\n"
+                ),
+                valid,
+            );
+        }
+    }
+}
+
+/// GEN-3c, GEN-6d.1. The element type can stay open while the list
+/// already rules out a scalar result.
+#[test]
+fn dependent_equalities_constrain_the_candidate_result_shape() {
+    for (ty, value, valid) in [("A", "x", true), ("i64", "0", false)] {
+        check_candidate_result(
+            &format!(
+                "operator keep<T, U>(x: T, y: U) -> T\n\
+                 impl const fn keep<A, B>(x: A, y: B) -> {ty} requires A == list<B> => {value}\n"
+            ),
+            valid,
+        );
+    }
+}
+
+/// GEN-6d.1. Compose dependencies on both sides before comparing the results.
+#[test]
+fn dependent_result_equalities_apply_transitively() {
+    for guard in [
+        "A == list<B> && B == list<C>",
+        "B == list<C> && A == list<B>",
+    ] {
+        for (result, value, valid) in [
+            ("list<B>", "x", true),
+            ("list<list<C>>", "[]", true),
+            ("list<i64>", "[]", false),
+        ] {
+            check_keep_result("T", guard, result, value, valid);
+        }
+    }
+}
+
+/// GEN-3c, GEN-6d.1, TYPE-14. B and C can both be `i64?`. Their
+/// cycle leaves the payload open, but A must have nullable elements.
+#[test]
+fn nullable_cycle_preserves_dependent_result_shape() {
+    for guard in [
+        "A == list<B> && B == C? && C == B?",
+        "C == B? && B == C? && A == list<B>",
+    ] {
+        check_keep_result("T", guard, "i64", "0", false);
+        check_keep_result("T", guard, "list<i64>", "[]", false);
+        check_keep_result("T", guard, "list<B>", "[]", true);
+        check_keep_result("T", guard, "A", "x", true);
+    }
+}
+
+/// GEN-3c, GEN-6d.1. Two shapes for A also equate their elements.
+#[test]
+fn repeated_shapes_constrain_nested_result_parameters() {
+    for guard in [
+        "A == list<B> && A == list<C>",
+        "A == list<C> && A == list<B>",
+    ] {
+        for (result, valid) in [("list<B>", true), ("list<C>", true), ("list<i64>", false)] {
+            check_keep_result("T", guard, result, "[]", valid);
+        }
+    }
+}
+
+fn check_keep_result(expected: &str, guard: &str, result: &str, value: &str, valid: bool) {
+    check_candidate_result(
+        &format!(
+            "operator keep<T, U, V>(x: T, y: U, z: V) -> {expected}\n\
+             impl const fn keep<A, B, C>(x: A, y: B, z: C) -> {result} requires {guard} => {value}\n"
+        ),
+        valid,
+    );
+}
+
+/// GEN-6d.1. Equality preserves the nullable wrapper when it binds C.
+#[test]
+fn nested_shape_equality_does_not_adapt_a_nullable_parameter() {
+    for guard in [
+        "A == list<B?> && A == list<C>",
+        "A == list<C> && A == list<B?>",
+    ] {
+        for (result, valid) in [("list<i64>", false), ("list<B?>", true)] {
+            check_keep_result("list<V>", guard, result, "[]", valid);
+        }
+    }
+}
+
+/// TYPE-14, GEN-6d.1. B and C can differ by nullability even when
+/// B? and C? are the same type.
+#[test]
+fn equal_nullable_shapes_do_not_equate_their_payloads() {
+    for guard in [
+        "A == list<B?> && A == list<C?>",
+        "A == list<C?> && A == list<B?>",
+    ] {
+        check_keep_result("list<U>", guard, "list<C>", "[]", false);
+        check_keep_result("list<U?>", guard, "list<C?>", "[]", true);
+        check_keep_result("T", guard, "list<C?>", "[]", true);
+    }
+}
+
+/// TYPE-14, GEN-6d.1. The inner B? == C? also holds under the
+/// enclosing list and nullable wrappers, in either declaration order.
+#[test]
+fn nested_nullable_equalities_normalize_from_the_inside_out() {
+    let inner = "A == list<B?> && A == list<C?>";
+    let outer = "D == list<list<B?>?> && D == list<E?>";
+    for guard in [
+        format!("{inner} && {outer}"),
+        format!("{outer} && {inner}"),
+        "D == list<E?> && D == list<list<B?>?> && A == list<C?> && A == list<B?>".to_string(),
+    ] {
+        for (expected, valid) in [("list<list<V?>?>", true), ("list<list<V>?>", false)] {
+            check_candidate_result(
+                &format!(
+                    "operator keep<T, U, V, W, X>(x: T, y: U, z: V, d: W, e: X) -> {expected}\n\
+                     impl const fn keep<A, B, C, D, E>(x: A, y: B, z: C, d: D, e: E) -> list<E?> requires {guard} => []\n"
+                ),
+                valid,
+            );
+        }
     }
 }

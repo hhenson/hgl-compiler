@@ -1015,8 +1015,8 @@ impl fn worth(x: atomic<Basket>) -> i64 {
     let legs = x.groups["pair"]
     let values = map(fn(leg: Leg) => worth(not_null(leg.on)), legs)
     let bad = map(fn(leg: Leg, root: atomic<Basket>) => worth(root), legs, x) #! operator/dispatch.recursive GEN-39g
-    let parts = map(fn(leg: Leg, part: atomic<Item>) => worth(part), legs, not_null(legs[0].on))
-    let keyed = map(fn(n: i64, part: atomic<Item>) => worth(part), quiet<dict<str, i64>>(1), not_null(legs[0].on))
+    let parts = map(fn(leg: Leg, child: atomic<Item>) => worth(child), legs, not_null(legs[0].on))
+    let keyed = map(fn(n: i64, child: atomic<Item>) => worth(child), quiet<dict<str, i64>>(1), not_null(legs[0].on))
     return values[0] + bad[1] + parts[0] + keyed["pair"]
 }
 fn value(x: atomic<Item>) -> i64 => worth(x)
@@ -1041,8 +1041,8 @@ struct Leaf : Item {}
 struct Link : Item { next: atomic<Item?> = null }
 dispatch worth(x: atomic<Item>) -> i64 => 1
 impl fn worth(x: atomic<Link>) -> i64 {
-    let part = not_null(x.next) as Leaf
-    let a = worth(not_null(part))
+    let child = not_null(x.next) as Leaf
+    let a = worth(not_null(child))
     return a + (fn(y: atomic<Item>) => worth(y))(x) #! operator/dispatch.recursive GEN-39g
 }
 fn value(x: atomic<Item>) -> i64 => worth(x)

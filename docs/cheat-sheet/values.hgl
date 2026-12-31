@@ -904,6 +904,16 @@ fn current_area(shape: atomic<Shape>) -> f64 {
     when { return shape.area }
 }
 
+# GEN-1c, GEN-2e. Both fields carry a whole shape.
+struct ShapePair<T> {
+    a: atomic<T>
+    b: atomic<T>
+}
+fn paired_area(circle: atomic<Round>, shape: atomic<Shape>) -> f64 {
+    let pair = ShapePair(a: circle, b: shape)
+    return current_area(pair.a)
+}
+
 fn round_area(circle: atomic<Round>) -> f64 => current_area(circle)
 
 # TYPE-3, EXPR-9, FN-12

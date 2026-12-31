@@ -19,8 +19,29 @@ impl fn batch_width<T, const N: i64>(items: atomic<list<T, N>>) -> i64 {
     when valid(items) { return N }
 }
 fn pair_width() -> i64 => batch_width([8, 13])
+# FN-3, TYPE-10. A direct call infers the same length.
+fn fixed_count<const N: i64>(items: atomic<list<i64, N>>) -> i64 => N
+fn counted_pair() -> i64 => fixed_count([8, 13])
 test fixed_width {
+    assert eval counted_pair() == [2]
     assert eval pair_width() == [2]
+}
+
+# GEN-7, FN-3. The string instance chooses the ordinary predicate.
+# begin nullable_payload
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => false
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+struct Child { count: i64 }
+fn hold<U>(x: atomic<U>) -> i64 => 1
+fn wide<T>(const input: T) -> i64 {
+    let chosen = if predicate(input) { Child(count: 1) }
+    return hold(chosen)
+}
+fn widened() -> i64 => wide("x")
+# end nullable_payload
+test nullable_payload {
+    assert eval widened() == [1]
 }
 
 # GEN-39a–d. A new descendant needs a candidate or a default.
@@ -94,7 +115,7 @@ dispatch adjusted_depth(what: atomic<Contract>, offsets: list<i64, 2>) -> i64 =>
 impl fn adjusted_depth(what: atomic<Warrant>, offsets: list<i64, 2>) -> i64 {
     let future = not_null(what.on) as Future
     let depths = map(
-        fn(offset: i64, contract: atomic<Future>) => adjusted_depth(contract, offsets) + offset,
+        fn(offset: i64, underlying: atomic<Future>) => adjusted_depth(underlying, offsets) + offset,
         offsets,
         not_null(future),
     )
@@ -423,6 +444,15 @@ impl const fn empty_like<A, P>(value: A) -> list<P> => []
 
 const fn from_pair(pair: list<i64, 2>) -> list<i64> {
     let items = empty_like(pair)
+    return items
+}
+
+# GEN-3, GEN-5. The operator checks the element type the candidate infers.
+operator empty_text<U, T>(sample: U) -> list<T> requires T == str
+impl const fn empty_text<U, T>(sample: U) -> list<T> requires T == U => []
+
+const fn text_buffer() -> list<str> {
+    let items = empty_text("sample")
     return items
 }
 
