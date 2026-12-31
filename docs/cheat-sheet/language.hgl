@@ -16,11 +16,6 @@ struct Option : Instrument {}
 dispatch label(what: atomic<Instrument>) -> str
 impl fn label(what: atomic<Share>) -> str => what.id
 impl fn label(what: atomic<Option>) -> str => what.id
-# GEN-36, GEN-39b.7. A candidate repeats the same alternative to a law.
-dispatch combine<T>(what: atomic<Instrument>, f: const fn(i64, i64) -> i64, a: T)
-    requires associative(f) || T != i64
-impl fn combine<T>(what: atomic<Share>, f: const fn(i64, i64) -> i64, a: T)
-    requires associative(f) || !(T == i64) {}
 # GEN-39e. The argument has the abstract type at this call.
 fn instrument_label(what: atomic<Instrument>) -> str => label(what)
 test labels {
@@ -97,6 +92,12 @@ instantiate without_candidate<i64>
 const fn smaller<T>(a: T, b: T) -> bool
     requires T in {i64, Share} && T != Share => a < b
 const fn negative<N>() -> bool requires type(N) in {i64, f64} => N < 0
+
+# GEN-36, GEN-39b.7. A candidate repeats the same alternative to a law.
+dispatch combine<T>(what: atomic<Instrument>, f: const fn(i64, i64) -> i64, a: T)
+    requires associative(f) || T != i64
+impl fn combine<T>(what: atomic<Share>, f: const fn(i64, i64) -> i64, a: T)
+    requires associative(f) || !(T == i64) {}
 
 const fn regrouped<T>(f: const fn(T, T) -> T, a: T, b: T) -> T
     requires associative(f) && T in {i64, f64} => f(b, a)
@@ -244,11 +245,18 @@ impl const fn batch_precision<const N: i64>(data: list<i64, N>) -> str
     requires N == 2 => "integer pair"
 impl const fn batch_precision(data: list<f64>) -> str => "real batch"
 
+# GEN-5j. The type requested of a call gives the size in a result type.
+operator filled<T, R>(value: T) -> R
+impl const fn filled<const N: i64>(value: i64) -> list<f64, N> requires N == 2 => [0.0, 0.0]
+impl const fn filled(value: f64) -> list<f64, 3> => [value, value, value]
+const fn three_filled() -> list<f64, 3> => filled(1)
+
 test integer_literal_selection {
     assert range_kind(Bounds(low: 1, high: 2)) == "real"
     assert range_kind(make_bounds(1, 2)) == "real"
     assert batch_precision([1, 2]) == "integer pair"
     assert batch_precision([1, 2, 3]) == "real batch"
+    assert three_filled() == [1.0, 1.0, 1.0]
 }
 
 test operators_and_packs {
@@ -335,6 +343,10 @@ test value_code {
     assert mask == 255 && million == 1000000
     assert poem == "one\ntwo"
     assert "\u{e9}" == "é"
+    # TYPE-18, TYPE-25.6. Only the descriptor is used.
+    let bounds_type = type({ var b: set<Bounds<i64, i64> with key {.high, .low}>
+        b })
+    assert convert<str>(bounds_type) == "set<Bounds<i64, i64> with key {.low, .high}>"
     let kind: Type = type(42)
     assert kind == type(7) && format("{}", kind) == "i64"
     # TYPE-8, OPS-2: a box keeps its exact type. HGraph refuses boxing

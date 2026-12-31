@@ -378,6 +378,16 @@ fn an_import_after_a_declaration_is_rejected() {
     // It is bound all the same.
     let app = checked.program.module("app").unwrap();
     assert_eq!(app.files[0].imports.len(), 3);
+
+    // UNIT-2: either kind of test alone ends the imports.
+    for first in ["test {}", "test t { assert true }"] {
+        let app = format!("module app\n{first}\nuse lib as dep\n");
+        let checked = check(&[("lib.hgl", "module lib\n"), ("app.hgl", &app)]);
+        assert_eq!(
+            checked.summary(),
+            ["app.hgl:3:1 module/import.misplaced UNIT-2"]
+        );
+    }
 }
 
 /// UNIT-12: a `use` binds no name already bound in its file. UNIT-2:
