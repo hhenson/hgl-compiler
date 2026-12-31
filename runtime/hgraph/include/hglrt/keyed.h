@@ -1691,7 +1691,7 @@ using entry_schema_t = typename std::remove_cvref_t<E>::value_schema;
 
 /// Whether `E` is hgraph's view of an output.
 template <class E>
-concept output_view = requires(const E& view) {
+concept is_output_view = requires(const E& view) {
     { view.base() } -> std::convertible_to<const hgraph::TSOutputView&>;
 };
 
@@ -1699,7 +1699,7 @@ concept output_view = requires(const E& view) {
 /// one that a write takes, `at`, which adds nothing for a key that is there.
 template <class E>
 auto held_entry(const E& book, const key_of_t<E>& key) {
-    if constexpr (output_view<E>) {
+    if constexpr (is_output_view<E>) {
         return book.at(key);
     } else {
         return book.at_slot(book.find_slot(key));
