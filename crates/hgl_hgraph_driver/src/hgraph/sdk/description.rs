@@ -17,6 +17,8 @@ pub(super) const DESCRIPTION: &str = "description.json";
 /// The shared settings before a program's precompiled header is built.
 pub(super) const BASE_DESCRIPTION: &str = "base-description.json";
 
+/// Whether `path` is itself a regular file. A symlink is not, even one that
+/// leads to a regular file.
 pub(super) fn local_regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
 }

@@ -122,6 +122,8 @@ pub(super) fn cmake_ninja(ninja: &Path, directory: &Path) -> Result<PathBuf, Str
     Ok(launcher)
 }
 
+/// Elsewhere Ninja needs no launcher: this gives the path of the selected
+/// `ninja` as it is.
 #[cfg(not(target_os = "macos"))]
 pub(super) fn cmake_ninja(ninja: &Path, _: &Path) -> Result<PathBuf, String> {
     Ok(ninja.to_path_buf())

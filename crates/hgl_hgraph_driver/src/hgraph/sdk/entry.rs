@@ -7,10 +7,14 @@ use std::path::{Path, PathBuf};
 
 use super::description::{cached_description, local_regular_file};
 
+/// The directory of the cache that holds an entry for each toolchain.
 pub(super) const TOOLCHAINS: &str = "toolchains";
 
+/// The file in an entry that marks it as this driver's. It is written before
+/// preparation writes its files there.
 pub(super) const TOOLCHAIN_MARKER: &str = ".hgl-toolchain";
 
+/// What [`TOOLCHAIN_MARKER`] holds. A file with other text is not the driver's.
 const TOOLCHAIN_MARK: &str = "HGL hgraph toolchain cache\n";
 
 /// The entry reserved for the toolchain selected for this build.
