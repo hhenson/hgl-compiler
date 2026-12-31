@@ -66,7 +66,9 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `sizes: atomic<list<i64>?>?`, `Depth<i64>(bid: bid, sizes: null)` | A generic struct field with no value if left out or written `null`. A connected null is a value | [TYPE-5][types], [TYPE-14][types] |
 | `next: atomic<Chain>? = null`, `fn echo(c: Chain) -> Chain => c` | The next link is invalid by default. A supplied link carries the whole remaining chain | [TYPE-5][types], [TYPE-6][types], [TYPE-9][types] |
 | `book: dict<str, atomic<Chain>>` | Each updated key carries a whole chain. An omitted link defaults to `null` | [TYPE-6][types], [TYPE-9][types], [TYPE-16][types] |
-| `next: atomic<Step?> = null`, `struct Desks { parts: atomic<list<Desks>> = [] }` | A struct that holds its own kind; `null` or `[]` by default | [TYPE-6][types], [TYPE-9][types] |
+| `struct BidLevels<T> { levels: atomic<list<T>> }` | Each update supplies the whole list, even when empty. The field is required | [TYPE-5][types], [TYPE-9][types] |
+| `next: atomic<Step?> = null` | A link to another step defaults to `null` | [TYPE-6][types], [TYPE-9][types] |
+| `parts: atomic<list<Desks<T>>> = []` | One update carries all child desks. A leaf defaults to an empty list | [TYPE-5][types], [TYPE-6][types], [TYPE-9][types] |
 | `side.is_buy`, `getattr_(side, "is_buy")` | On an enum value, both spellings can select a program's member candidate | [GEN-19][gen] |
 | `getitem_<list<i64>, i64, i64>(sizes, 0)`, `getattr_<Quote, i64>(quote, "bid")` | The reads `sizes[0]` and `quote.bid` check the types you write. The first type guides inference for literals, constructors and nested calls. The last type names the result of the read | [GEN-8][gen], [GEN-19][gen] |
 | `const fn second<C>(xs: C) -> i64 => getitem_(xs, 1)` | A generic candidate can admit this call. When `C` is a list, the instance reads `xs[1]` even if that candidate would return zero. The same holds in a graph | [GEN-7][gen], [GEN-19][gen] |
