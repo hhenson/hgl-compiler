@@ -69,6 +69,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - An operator, `booking_desk`, that sends a `ForwardTrade` to the forwards
   desk because `DeferredTrade` is its nearer parent. The same choice holds
   for `batch_desk([trade])` when both candidates take sets ([GEN-41][generics]).
+- An operator, `reference_queue`, that uses a written type argument to
+  send a missing text reference to the general queue ([GEN-1c][generics],
+  [GEN-5][generics], [TYPE-14][types]).
 - A test that tries another desk for the argument a call leaves out, by
   declaring its own `booking_desk` candidate ([TST-1][tests],
   [UNIT-8][units]).
@@ -128,6 +131,19 @@ body; each concrete instance then selects its own candidate
 ```hgl
 export const fn larger<T>(a: T, b: T) -> T requires lt_(T, T) -> bool =>
     if a < b { b } else { a }
+```
+
+A desk can start a new batch from a sample amount or a pair of amounts.
+For a pair, the list pattern gives `P` as `Money`, so the new batch holds
+individual amounts (proposed [GEN-34][generics]).
+
+```hgl
+const fn pending_for<A, P>(sample: A) -> list<P> requires A in {P, list<P, 2>} => []
+
+const fn pending_amounts(pair: list<Money, 2>) -> list<Money> {
+    let pending = pending_for(pair)
+    return pending
+}
 ```
 
 `Summary<T>` is a generic struct ([TYPE-3][types]); different arguments
@@ -240,6 +256,10 @@ For `Money`, `summary<Money>` supplies the generic argument explicitly
 `compare_` candidates. In `is_one_pound`, the comparison takes the field names
 from the `Money` held by the atomic input ([FN-12][functions], [TYPE-5][types]).
 
+The last `eval` starts a new summary with the largest amount from a
+two-payment summary. In the trace cell, `Summary<atomic<Money>>`
+takes ordinary `Money` values ([TYPE-9][types], [TST-5][tests]).
+
 ```hgl
 fn is_one_pound(value: atomic<Money>) -> bool => value == ({currency: "GBP", minor: 100})
 
@@ -253,6 +273,10 @@ test summary_runs_for_money {
         Summary(count: 2, total: Money(currency: "GBP", minor: 250), largest: a),
         Summary(count: 3, total: Money(currency: "GBP", minor: 500), largest: c),
     ]
+    # TYPE-9, TST-5. Start a new summary with the largest previous amount.
+    assert eval summary<Money>(value: [
+        Summary<atomic<Money>>(count: 2, total: c, largest: a).largest
+    ]) == [Summary(count: 1, total: a, largest: a)]
 }
 ```
 
@@ -278,10 +302,22 @@ export const fn add_amounts<const Currency: str>(
 ) -> Amount<Currency> => Amount<Currency>(minor: a.minor + b.minor)
 ```
 
+The sterling report reads minor units from either a `Money` value or an
+`Amount<"GBP">`. The requirement excludes a type that differs from both.
+Each remaining type has a `minor` field ([GEN-7b][generics], [GEN-19][generics]).
+For a `Money` value, check its currency before including it in the report.
+
+```hgl
+const fn minor_units<T>(amount: T) -> i64
+    requires !(T != Money && T != Amount<"GBP">) => amount.minor
+```
+
 ```hgl
 test amounts_carry_their_currency {
     let pounds = add_amounts(Amount<"GBP">(minor: 150), Amount<"GBP">(minor: 250))
     assert pounds.minor == 400
+    assert minor_units(pounds) == 400
+    assert minor_units(Money(currency: "GBP", minor: 150)) == 150
     assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
     assert type(pounds) != type(Amount<"EUR">(minor: 400))
     # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.
@@ -595,6 +631,20 @@ test changed_fields_compares_each_field_by_name {
 
 This part is in `priced_trades.hgl`.
 
+A missing text reference still has type `str?` when the call writes
+`str`. The candidate for numbered references takes `i64?` and is excluded.
+
+```hgl
+operator reference_queue<T>(reference: T?) -> str
+impl const fn reference_queue<T>(reference: T?) -> str => "general"
+impl const fn reference_queue(reference: i64?) -> str => "numbered"
+
+# GEN-1c, GEN-5, TYPE-14: a missing text reference still belongs to the text type.
+test a_missing_text_reference_goes_to_the_general_queue {
+    assert reference_queue<str>(null) == "general"
+}
+```
+
 A feed can quote a bid without reporting sizes. The outer `?` lets the
 feed omit the field. The inner `?` lets it publish `null` when sizes are
 unknown. That publication makes the field valid ([TYPE-5][types]).
@@ -612,6 +662,22 @@ fn with_sizes(bid: f64, sizes: atomic<list<i64>?>) -> bool =>
 test a_feed_can_report_unknown_sizes {
     assert eval price_only([1.0]) == [false]
     assert eval with_sizes(bid: [1.0, 2.0, 3.0], sizes: [_, null, [10]]) == [false, true, true]
+}
+```
+
+A feed that always reports every bid can send an empty list to clear the
+book. Each update replaces all levels ([TYPE-9][types], [TYPE-16][types]).
+
+```hgl
+struct Bids<T> { levels: atomic<list<T>> }
+fn bid_levels(bids: Bids<i64>) -> atomic<list<i64>> {
+    when modified(bids.levels) { return delta_value(bids.levels) }
+}
+
+test an_empty_book_replaces_all_bids {
+    let full = Bids<i64>(levels: [102, 101])
+    let empty = Bids<i64>(levels: [])
+    assert eval bid_levels([full, empty]) == [[102, 101], []]
 }
 ```
 

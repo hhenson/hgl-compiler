@@ -1765,6 +1765,10 @@ hgraph: done
 
 ## MAP-7
 
+analyser: done
+
+- Fixed-size calls preserve ordinary arguments for the callback's `const` parameters and reject connections there. Known values reach the child instance when specialization needs them (MAP-2, FN-1, FN-3, #4712). Tests: `position_selection`.
+
 hgraph: partial
 
 - A fixed-size map composes each position in the caller’s graph. Equal calls share one node (FN-3, #4818). A live map wires its function once, before the run, with its store calls and other ordinary work, also where no child is ever made (FN-3, FN-9, #2429). A child starts from that wiring on entry. Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle starts a fresh child.
@@ -2283,13 +2287,13 @@ hgraph: done
 
 ## COLL-6
 
-analyser: planned
+analyser: done
 
 - Binds `entry in values` to `in_(entry, values)` for lists, sets, dictionary keys and dictionary entries (#1339).
 
-hgraph: planned
+hgraph: done
 
-- Emits `in_` over lists, sets and dictionaries.
+- Uses the selected core function in value code and lifted calls (EXPR-21, FN-6). The values cheat sheet tests collection membership and ticks from either operand.
 
 ## COLL-7
 

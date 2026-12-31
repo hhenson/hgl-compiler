@@ -1,0 +1,99 @@
+target hgraph
+test demo.branch_parts::struct_through_a_part
+eval 122
+cell 0 9.75
+cell 1 9.0
+cell 2 19.0
+ended
+eval 123
+cell 0 0.5
+cell 1 2.0
+cell 2 2.0
+ended
+passed
+test demo.branch_parts::enum_selector
+eval 127
+cell 0 1.0
+cell 1 2.0
+ended
+eval 128
+cell 0 2.0
+cell 1 3.0
+ended
+passed
+test demo.branch_parts::a_field_with_no_value_in_the_new_branch
+eval 133
+cell 0 2
+cell 1 1
+cell 2 2
+ended
+eval 134
+cell 0 3
+cell 1 1
+cell 2 2
+cell 3 3
+ended
+eval 135
+cell 0 9.0
+cell 2 3.0
+ended
+passed
+test demo.branch_parts::a_branch_in_a_branch
+eval 139
+cell 0 9.0
+cell 1 9.75
+cell 2 5.0
+cell 3 9.75
+ended
+passed
+test demo.branch_parts::the_other_composites
+eval 143
+cell 0 2.0
+cell 1 2.25
+ended
+eval 144
+cell 0 1.5
+cell 1 2.5
+ended
+eval 145
+cell 0 1
+cell 1 2
+ended
+passed
+test demo.branch_parts::a_dictionary_left_and_entered_again
+eval 149
+cell 0 delta<dict<str, f64>>(updated: {"a": 1.0, "b": 2.0}), holding {"a": 1.0, "b": 2.0}
+cell 1 delta<dict<str, f64>>(updated: {"a": 5.0}, removed: {"b",}), holding {"a": 5.0}
+cell 2 delta<dict<str, f64>>(updated: {"a": 1.0, "c": 3.0}), holding {"a": 1.0, "c": 3.0}
+cell 3 delta<dict<str, f64>>(updated: {"a": 4.0}), holding {"a": 4.0, "c": 3.0}
+ended
+eval 151
+cell 0 delta<dict<str, f64>>(updated: {"a": 1.0}), holding {"a": 1.0}
+cell 2 delta<dict<str, f64>>(updated: {"a": 1.0, "b": 2.0}), holding {"a": 1.0, "b": 2.0}
+ended
+eval 152
+cell 0 1.0
+cell 1 2.0
+cell 2 0.0
+cell 3 2.0
+ended
+passed
+test demo.branch_parts::a_set
+eval 156
+cell 0 delta<set<str>>(added: {"a", "b"}), holding {"a", "b"}
+cell 1 delta<set<str>>(added: {"c",}, removed: {"a",}), holding {"b", "c"}
+cell 2 delta<set<str>>(added: {"d",}), holding {"b", "c", "d"}
+cell 3 delta<set<str>>(added: {"a",}, removed: {"c", "d"}), holding {"a", "b"}
+cell 4 delta<set<str>>(added: {"c", "d"}, removed: {"a",}), holding {"b", "c", "d"}
+ended
+eval 157
+cell 0 delta<set<str>>(added: {"a",}), holding {"a",}
+cell 1 delta<set<str>>(), holding {"a",}
+ended
+passed
+test demo.branch_parts::struct_result
+eval 161
+cell 0 delta<demo.branch_parts::Quote>(bid: 9.75, ask: 10.25), holding demo.branch_parts::Quote(bid: 9.75, ask: 10.25)
+cell 1 delta<demo.branch_parts::Quote>(bid: 9.0, ask: 11.0), holding demo.branch_parts::Quote(bid: 9.0, ask: 11.0)
+ended
+passed

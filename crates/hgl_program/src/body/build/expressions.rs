@@ -980,9 +980,15 @@ impl Lower<'_> {
     /// right operand of `&&` and `||` is conditional (EXPR-6).
     fn binary(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
-        let Some((operator, identity)) = tokens(node)
-            .find_map(|token| binary_identity(token.kind()).map(|identity| (token, identity)))
-        else {
+        let Some((operator, identity)) = tokens(node).find_map(|token| {
+            // EXPR-21: the parser leaves the contextual word as an identifier.
+            let identity = if token.kind() == SyntaxKind::Ident && token.text() == "in" {
+                CoreName::Binary(BinaryOperator::Membership)
+            } else {
+                binary_identity(token.kind())?
+            };
+            Some((token, identity))
+        }) else {
             return self.gap(node);
         };
         let id = self.reserve(site);

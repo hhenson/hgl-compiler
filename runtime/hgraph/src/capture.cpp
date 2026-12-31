@@ -687,6 +687,11 @@ static bool evaluate_part(const void*, const hgraph::NodeView& view, hgraph::Dat
         return true;
     }
     const auto nested = view.as<hgraph::SingleNestedGraphNodeView>();
+    // ERR-8: EndCapture stops only the part. The initial host can still
+    // wake on the same input tick that starts its successor in the switch.
+    if (!nested.child_graph().started()) {
+        return true;
+    }
     const auto interrupting = failures_interrupting_evaluation();
     bool completed = true;
     try {

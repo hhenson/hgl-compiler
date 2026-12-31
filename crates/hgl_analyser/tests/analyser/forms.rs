@@ -510,11 +510,28 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
             "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\nimpl const fn p(f: const fn(i64) -> bool, g: const fn(str) -> bool) -> i64 => 1\n",
             "3:43",
         ),
-        // GEN-17: a callback that is written whole decides the pack, also
-        // beside one that reflects a pack of the candidate, or a tuple.
+        // GEN-17: a callback that is written whole decides the pack. A pack of
+        // the candidate beside it is another type, as `U` beside `i64` is, in a
+        // callback, with bounds or without, and in a tuple.
         (
-            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool, x: Ps[1]) -> i64\nimpl const fn p<...Qs>(f: const fn(i64) -> bool, g: const fn(...{Qs}) -> bool, x: any) -> i64 => 1\n",
-            "3:80",
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\nimpl const fn p<...Qs>(f: const fn(i64) -> bool, g: const fn(...{Qs}) -> bool) -> i64 => 1\n",
+            "3:50",
+        ),
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\nimpl const fn p<...Qs>(f: const fn(i64) -> bool, g: const fn(...{Qs}{2}) -> bool) -> i64 => 1\n",
+            "3:50",
+        ),
+        (
+            "operator p<...Ps>(x: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> i64 requires Ps[0] == i64\nimpl const fn p<...Qs>(x: tuple<...Qs>, f: const fn(str) -> bool) -> i64 => 1\n",
+            "3:24",
+        ),
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\nimpl const fn p<...Qs>(f: const fn(i64, ...{Qs}) -> bool, g: const fn(...{Qs}) -> bool) -> i64 => 1\n",
+            "3:59",
+        ),
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[1]) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: any) -> i64 => 1\n",
+            "3:43",
         ),
         (
             "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: tuple<...Ps>) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: tuple<str>) -> i64 => 1\n",
@@ -538,6 +555,15 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
         (
             "operator p<...As, ...Bs>(x: tuple<...As, bool, ...Bs, ...As>) -> i64\nimpl const fn p(x: tuple<str, bool, i64, f64>) -> i64 => 1\n",
             "3:17",
+        ),
+        // GEN-6b.1: one binding of both packs has to fit all the inputs.
+        (
+            "operator p<...As, ...Bs>(x: tuple<...As, ...Bs>, y: tuple<...As, ...Bs>) -> i64\nimpl const fn p(x: tuple<i64>, y: tuple<str>) -> i64 => 1\n",
+            "3:32",
+        ),
+        (
+            "operator p<...As, ...Bs>(x: tuple<...As, ...Bs>, y: list<tuple<...Bs, ...As>>) -> i64\nimpl const fn p(x: tuple<i64, str>, y: list<tuple<i64, i64>>) -> i64 => 1\n",
+            "3:37",
         ),
         // A parameter that the candidate leaves out.
         (
@@ -591,6 +617,13 @@ fn a_candidate_binds_the_operators_generic_parameters() {
         "impl const fn named(f: const fn(str) -> bool, g: const fn(str) -> bool, x: str) -> i64 => 1\n",
         "operator split<...As, ...Bs>(x: tuple<...As, i64, ...Bs>) -> i64\n",
         "impl const fn split(x: tuple<str, i64, bool>) -> i64 => 1\n",
+        "operator turned<...As, ...Bs>(x: tuple<...As, ...Bs>, y: list<tuple<...Bs, ...As>>) -> i64\n",
+        "impl const fn turned(x: tuple<i64, str>, y: list<tuple<str, i64>>) -> i64 => 1\n",
+        // One pack of the candidate, in a tuple and in a callback.
+        "operator passed<...Ps>(x: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> tuple<...Ps>\n",
+        "impl const fn passed<...Qs>(x: tuple<...Qs>, f: const fn(...{Qs}) -> bool) -> tuple<...Qs> => x\n",
+        "operator passed_on<...Ps>(x: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> tuple<...Ps>\n",
+        "impl const fn passed_on<...Qs>(x: tuple<i64, ...Qs>, f: const fn(i64, ...{Qs}) -> bool) -> tuple<i64, ...Qs> => x\n",
         "operator repeat<...As, ...Bs>(x: tuple<...As, bool, ...Bs, ...As>) -> i64\n",
         "impl const fn repeat(x: tuple<str, bool, i64, str>) -> i64 => 1\n",
         "operator single(values: ...i64) -> i64\n",

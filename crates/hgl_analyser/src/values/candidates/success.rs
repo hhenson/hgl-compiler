@@ -35,6 +35,7 @@ fn result_in_candidate(
             return Some(vec![pack.element.clone(); pack.count]);
         }
         captured_types(public, &parameters.captured, at)
+            .or_else(|| parameters.reflected_sequence(public, at))
     };
     // Bound the expansion before allocating it. A pack the result does
     // not refer to cannot affect the weight of the result.
@@ -612,13 +613,14 @@ fn written_packs(public: &Signature, inputs: &[Input<'_>]) -> Vec<hir::TypePackA
 }
 
 /// GEN-2, GEN-17: one binding for each pack that callbacks reflect. A tuple or
-/// a callback that is written whole decides its types; such a binding is among
-/// `captured` too, as every pack whose sequence is known. Otherwise it has the
-/// longest list that a callback writes, and is open after that.
+/// a callback that is written whole decides its types, in place of one that
+/// holds a pack of the candidate. Such a binding is among `captured` too, as
+/// every pack whose sequence is known. Otherwise it is what the tuple or the
+/// first callback writes, with the candidate's pack after it.
 ///
 /// The first callback names the entries (GEN-17a). A `Position` key is of an
 /// entry that it leaves unnamed: the function given is free to name it
-/// (FN-17b.2).
+/// (FN-17b.2). An entry after a pack of the candidate has no key.
 fn reflected_packs(
     written: &[hir::TypePackArgument],
     captured: &mut Vec<hir::TypePackArgument>,
@@ -629,16 +631,31 @@ fn reflected_packs(
         if reflected.iter().any(|pack| pack.parameter == index) {
             continue;
         }
-        let of_pack = || written.iter().filter(|pack| pack.parameter == index);
         let tuple = captured.iter().position(|pack| pack.parameter == index);
-        let decided = tuple
+        let callbacks = written.iter().filter(|pack| pack.parameter == index);
+        let mut pack = tuple
             .map(|at| &captured[at])
             .into_iter()
-            .chain(of_pack())
-            .find(|pack| pack.forwarded_from.is_none());
-        let longest = of_pack().rev().max_by_key(|pack| pack.types.len());
-        let mut pack = decided.or(longest).unwrap_or(first).clone();
-        pack.keys = (0..pack.types.len())
+            .chain(callbacks)
+            .find(|pack| pack.forwarded_from.is_none())
+            .or(tuple.map(|at| &captured[at]))
+            .unwrap_or(first)
+            .clone();
+        // `tuple<i64, ...Us>` has the inputs of `fn(i64, ...{Us})`.
+        if let [source] = pack.tuple_sources[..]
+            && let Some((last, before)) = pack.types.split_last()
+            && matches!(last, Type::Parameter { at, .. } if *at == source)
+            && before.iter().all(|ty| pack.element_source(ty).0.is_none())
+        {
+            pack.types.pop();
+            pack.tuple_sources.clear();
+        }
+        let keyed = pack
+            .types
+            .iter()
+            .position(|ty| pack.element_source(ty).0.is_some())
+            .unwrap_or(pack.types.len());
+        pack.keys = (0..keyed)
             .map(|at| match first.keys.get(at) {
                 Some(name @ hir::PackKey::Name(_)) => name.clone(),
                 _ => hir::PackKey::Position(at),
@@ -646,15 +663,26 @@ fn reflected_packs(
             .collect();
         if pack.forwarded_from.is_none() {
             match tuple {
+                Some(at) => captured[at] = pack.clone(),
                 None => captured.push(pack.clone()),
-                Some(at) if captured[at].forwarded_from.is_none() => captured[at] = pack.clone(),
-                // The candidate's own pack stands in the tuple.
-                Some(_) => {}
             }
         }
         reflected.push(pack);
     }
     reflected
+}
+
+/// GEN-10c: whether a pack that the candidate reflects as `own` can hold
+/// `count` inputs, wherever its bounds are written.
+fn admits_width(candidate: &Signature, own: &ReflectedPack, count: usize) -> bool {
+    let declared = candidate
+        .generics
+        .iter()
+        .find(|generic| generic.at == own.at)
+        .map_or(own.bounds, |generic| reflected_bounds(own, generic));
+    let (low, high) = reflected_widths(candidate, own.at, declared);
+    let count = count as u64;
+    low <= count && high.is_none_or(|high| count <= high)
 }
 
 /// Whether an entry of a pack that callbacks reflect has no name yet.
@@ -717,6 +745,7 @@ impl ParameterTypes<'_> {
         public: &Signature,
         candidate: &Signature,
         input: &Input<'_>,
+        fixed: &[Location],
     ) -> Type {
         let decided: Vec<_> = public
             .generics
@@ -745,7 +774,7 @@ impl ParameterTypes<'_> {
             (&mut bound, &input.parameter.ty, &input.given.ty)
             && let Some(pack) = &template.named_pack
         {
-            self.share_reflected(public, pack.at, bound, given);
+            self.share_reflected((public, candidate), pack.at, bound, given, fixed);
         }
         bound
     }
@@ -775,7 +804,7 @@ impl ParameterTypes<'_> {
         let whole = pack.forwarded_from.is_none();
         let missing = match &key.value {
             ConstantValue::Int(position) => {
-                whole || usize::try_from(*position).map_or(true, |at| at < pack.types.len())
+                whole || usize::try_from(*position).map_or(true, |at| at < pack.keys.len())
             }
             // An entry without a name can have this one.
             ConstantValue::Str(_) => whole && !has_free_name(pack),
@@ -801,16 +830,34 @@ impl ParameterTypes<'_> {
         self.captured.iter().chain(open).cloned().collect()
     }
 
+    /// GEN-10, GEN-17: what the callbacks make of the pack `at`, as it stands
+    /// where the operator expands it: their inputs, and then the candidate's
+    /// own pack where they reflect one.
+    fn reflected_sequence(&self, public: &Signature, at: Location) -> Option<Vec<Type>> {
+        let pack = self.reflected_pack(public, at)?;
+        let source = pack.forwarded_from?;
+        let name = pack.reflected.as_ref()?.forwarded.clone()?;
+        let mut types = pack.types.clone();
+        types.push(Type::Expansion {
+            pack: source,
+            pattern: Box::new(Type::Parameter { name, at: source }),
+        });
+        Some(types)
+    }
+
     /// GEN-17a, FN-17b.2: the packs whose sequence is known, for a requirement
     /// that reads their keys. The name of an entry that the first callback
-    /// leaves unnamed is still to come.
+    /// leaves unnamed is still to come, and so are the keys of a pack that goes
+    /// on with the candidate's own.
     pub(in crate::values) fn keyed_packs(&self) -> Vec<hir::TypePackArgument> {
+        let reflects = |pack: &hir::TypePackArgument| {
+            self.reflected
+                .iter()
+                .any(|own| own.parameter == pack.parameter)
+        };
         let mut packs = self.captured.clone();
-        for pack in &mut packs {
-            let reflects = |own: &hir::TypePackArgument| own.parameter == pack.parameter;
-            if !self.reflected.iter().any(reflects) {
-                continue;
-            }
+        packs.retain(|pack| pack.forwarded_from.is_none() || !reflects(pack));
+        for pack in packs.iter_mut().filter(|pack| reflects(pack)) {
             let unnamed = |key: &hir::PackKey| matches!(key, hir::PackKey::Position(_));
             if let Some(start) = pack.keys.iter().position(unnamed) {
                 let named = pack.keys[start..].iter().filter(|key| !unnamed(key));
@@ -828,12 +875,17 @@ impl ParameterTypes<'_> {
     /// takes the inputs that the pack has. `bound` is the operator's type for
     /// the callback that the candidate writes as `given`. Names are not
     /// compared: the first callback gives the pack its keys (GEN-17a).
+    ///
+    /// A pack of the candidate is a sequence of its own, as each in `fixed` is.
+    /// Of any other a condition of the candidate says more, so it can have the
+    /// rest of the inputs where its bounds admit their number (GEN-10c).
     fn share_reflected(
         &self,
-        public: &Signature,
+        (public, candidate): (&Signature, &Signature),
         at: Location,
         bound: &mut FunctionType,
         given: &FunctionType,
+        fixed: &[Location],
     ) {
         let Some(pack) = self.reflected_pack(public, at) else {
             return;
@@ -842,14 +894,22 @@ impl ParameterTypes<'_> {
             .ordinary_parameters()
             .count()
             .saturating_sub(bound.ordinary_parameters().count());
-        // A callback that reflects a pack of its own after what it writes can
-        // still take the rest, but no fewer inputs than it writes.
-        let closed = pack.forwarded_from.is_none()
-            && (given.named_pack.is_none() || written > pack.types.len());
-        let count = if closed {
-            pack.types.len()
-        } else {
+        let limited = |at: &Location| !fixed.contains(at);
+        let open = match (&given.named_pack, &pack.forwarded_from) {
+            (Some(own), None) => {
+                limited(&own.at)
+                    && (pack.types.len().checked_sub(written))
+                        .is_some_and(|rest| admits_width(candidate, own, rest))
+            }
+            (own, Some(source)) => {
+                limited(source) || own.as_ref().is_some_and(|own| limited(&own.at))
+            }
+            (None, None) => false,
+        };
+        let count = if open {
             written.min(pack.types.len())
+        } else {
+            pack.types.len()
         };
         bound.parameters.extend(
             pack.types[..count]
@@ -859,8 +919,22 @@ impl ParameterTypes<'_> {
                     ty: ty.clone(),
                 }),
         );
-        if closed {
-            bound.named_pack = None;
+        if open {
+            return;
+        }
+        // A tuple that goes on after the candidate's pack is no callback's.
+        match pack
+            .forwarded_from
+            .filter(|_| pack.tuple_sources.is_empty())
+        {
+            Some(source) => {
+                let own = candidate.generics.iter().find(|own| own.at == source);
+                if let (Some(named), Some(own)) = (&mut bound.named_pack, own) {
+                    named.at = source;
+                    named.name.clone_from(&own.name);
+                }
+            }
+            None => bound.named_pack = None,
         }
     }
 
