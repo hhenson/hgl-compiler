@@ -150,7 +150,7 @@ pub(super) struct TrialFacts<'a> {
     /// GEN-7c: the parts of the condition the caller's `requires` states.
     pub(super) stated: &'a [crate::body::Site],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
-    pub(super) deferred: &'a [ReflectedAnswer],
+    pub(super) deferred: &'a [PredicateAnswer],
     /// GEN-7c evidence for a forwarded value parameter's type.
     pub(super) value_types: &'a [(usize, Type)],
     /// GEN-7c: records that the tested condition used a stated type.

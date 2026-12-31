@@ -58,6 +58,29 @@ pub(super) fn type_pass(
     holds_with_packs(body, &here, Some(scope), &nested)
 }
 
+/// GEN-7c, GEN-10a: an unknown pack may supply an entry, but the
+/// conditions independent of that entry must still permit a witness.
+/// Test one symbolic entry, leaving only what needs it to the instance.
+pub(super) fn reflected_witness(
+    node: &SourceUse,
+    of: &Condition,
+    scope: &PackScope<'_>,
+    keys: &[ConstraintKey<'_>],
+) -> Option<bool> {
+    let bound = node.quantifier_name()?;
+    let at = Location::new(scope.file, bound.span);
+    let body = node.iteration_body()?;
+    let (view, _) = pack_view(node.iteration_domain()?)?;
+    if view.bare_name() == Some("arg_keys") {
+        return holds_with_packs(&body, of, Some(scope), keys);
+    }
+    let ty = Type::Parameter {
+        at,
+        name: bound.text.to_string(),
+    };
+    type_pass(&body, of, scope, keys, (bound, &ty), None)
+}
+
 /// GEN-10: test every selected type, with the quantifier's name bound
 /// to that member. One false test settles the verdict even where
 /// another is untold. An empty pack has no false or untold test.

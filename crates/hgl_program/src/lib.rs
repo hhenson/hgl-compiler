@@ -74,6 +74,10 @@ pub use types::{
 /// runs without end.
 pub const INSTANCES: usize = 4096;
 
+/// The most a type may weigh once arguments stand for its parameters
+/// (GEN-13). A type weighs one for itself and for each type inside it.
+pub const WEIGHT: usize = 10_000;
+
 /// The time limit of an integration test that writes none: one minute.
 /// TST-17: an integration test "is time-bound: it runs within a time
 /// limit by the host clock, the duration `@timeout(5s)` gives on the line

@@ -157,7 +157,7 @@ pub(super) struct Told<'t> {
     /// GEN-7c: the parts of the condition the caller states too.
     pub(super) stated: &'t [crate::body::Site],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
-    pub(super) deferred: &'t [ReflectedAnswer],
+    pub(super) deferred: &'t [PredicateAnswer],
     /// GEN-7c: the stated type of each forwarded value by callee slot.
     pub(super) value_types: &'t [(usize, Type)],
     /// GEN-7c: whether the proof used any of those types.
@@ -482,21 +482,21 @@ pub(super) fn requires_holds(
 
 /// What a requirement's GEN-18 predicate, by its site, says of the
 /// function a call gives: `None` where that is not known.
-pub(in crate::values) type LawAnswer = (crate::body::Site, Option<bool>);
+pub(in crate::values) type LawAnswer = PredicateAnswer;
 
-/// `laws` with what is `chosen` for the laws asked at `sites`, in their order.
+/// Apply each choice to every site asking the same predicate (GEN-3).
 pub(super) fn answered(
-    laws: &[LawAnswer],
+    favourable: &[PredicateAnswer],
     sites: &[Vec<crate::body::Site>],
     chosen: &[Option<bool>],
-) -> Vec<LawAnswer> {
-    let mut laws = laws.to_vec();
+) -> Vec<PredicateAnswer> {
+    let mut answers = favourable.to_vec();
     for (sites, choice) in sites.iter().zip(chosen) {
-        for (_, answer) in laws.iter_mut().filter(|(site, _)| sites.contains(site)) {
+        for (_, answer) in answers.iter_mut().filter(|(site, _)| sites.contains(site)) {
             *answer = choice.or(*answer);
         }
     }
-    laws
+    answers
 }
 
 /// Why a condition is not told for want of a law (GEN-18b).
@@ -648,7 +648,7 @@ pub(super) struct PackScope<'a> {
     /// See [`Told::stated`].
     pub(super) stated: &'a [crate::body::Site],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
-    pub(super) deferred: &'a [ReflectedAnswer],
+    pub(super) deferred: &'a [PredicateAnswer],
     /// Whether a requirement inside a quantifier holds.
     pub(super) callable: &'a KeyedCall<'a>,
     /// See [`Told::constant`].
@@ -764,11 +764,19 @@ pub(super) fn holds_with_packs(
             if deferred.is_empty() {
                 return None;
             }
-            let site = node.condition_term().site();
-            deferred
+            let term = node.condition_term();
+            let answer = deferred
                 .iter()
-                .find(|(at, _)| *at == site)
-                .map(|(_, answer)| *answer)
+                .find(|(at, _)| *at == term.site())
+                .and_then(|(_, answer)| *answer)?;
+            // GEN-10a: a true any or a false each needs a witness.
+            if let Some(mode) = term.quantifier()
+                && (mode == CollectionMode::Any) == answer
+            {
+                return type_pass::reflected_witness(&term, of, scope?, keys)
+                    .filter(|held| *held == answer);
+            }
+            Some(answer)
         })
     };
     let Some(member) = scope.and_then(|scope| scope.nested_member) else {

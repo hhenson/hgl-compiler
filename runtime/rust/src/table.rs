@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::numbers::{ByNumber, NumberHasher};
 use crate::stored::registered;
-use crate::views::News;
+use crate::views::{News, Stamp};
 use crate::{NEVER, Stored, Time};
 use blocks::Blocks;
 use index::{Index, NONE};
@@ -182,6 +182,8 @@ struct Visit {
     cycle: u32,
     walk: u32,
     marks: u32,
+    // CTRL-13. Initial stamps of leaves edited on this walk.
+    parts: Vec<Option<Stamp>>,
 }
 
 impl Default for Visit {
@@ -190,6 +192,7 @@ impl Default for Visit {
             cycle: NONE,
             walk: NONE,
             marks: 0,
+            parts: Vec::new(),
         }
     }
 }
@@ -428,6 +431,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
                 let visit = self.later.visits.get_mut(at).unwrap();
                 visit.walk = NONE;
                 visit.marks = 0;
+                visit.parts.clear();
             }
             self.later.touched.clear();
         }

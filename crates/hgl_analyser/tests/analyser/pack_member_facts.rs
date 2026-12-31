@@ -1267,6 +1267,38 @@ const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R
     accepts(&source.replace("R in {i64, str}", "R == i64"));
 }
 
+/// GEN-3, GEN-7c, GEN-10a: when R is str, no reflected input pack
+/// can meet these conditions. Each admits a callback returning i64 (#4213).
+#[test]
+fn reflected_answers_and_witnesses_must_be_consistent_for_each_result() {
+    let source = "module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires CONDITION => f(...args)
+const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R
+    requires R in {i64, str} => need(f, 1, 2)
+";
+    for condition in [
+        "(R == i64 || any P in types(Ps) { P != i64 }) && (R == i64 || !(any P in types(Ps) { P != i64 }))",
+        "(R == i64 || any P in types(Ps) { P != i64 }) && (R == i64 || !(any T in types(Ps) { T != i64 }))",
+        "any P in types(Ps) { R == i64 && P == i64 }",
+        "any P in types(Ps) { P == i64 && R == i64 }",
+        "!(each P in types(Ps) { R != i64 || P != i64 })",
+        "R == i64 || any P in types(Ps) { P == i64 && !(P == i64) }",
+    ] {
+        let call = source.replace("CONDITION", condition);
+        rejects(&call, "constraint/requires.unmet");
+        accepts(&call.replace("{i64, str}", "{i64}"));
+    }
+    // Either answer works for the tautology. Separate witnesses can differ.
+    for condition in [
+        "any P in types(Ps) { P != i64 } || !(any P in types(Ps) { P != i64 })",
+        "any P in types(Ps) { P == i64 } && any P in types(Ps) { !(P == i64) }",
+        "any P in types(Ps) { R == i64 || P == i64 }",
+    ] {
+        accepts(&source.replace("CONDITION", condition));
+    }
+}
+
 /// GEN-7c, GEN-10d, GEN-17a: the sequence in a written tuple has the
 /// same length as the types view. Its keys are still names (#4384).
 #[test]

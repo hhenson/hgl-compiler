@@ -167,9 +167,16 @@ pub(super) use named_operators::{
 };
 use stated_types::{MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember};
 
-/// GEN-7c: a reflected predicate and the truth value that lets it pass
-/// under its enclosing negations, used only while its answer is unknown.
-type ReflectedAnswer = (crate::body::Site, bool);
+/// GEN-3: a predicate site and its trial answer, if known.
+type PredicateAnswer = (crate::body::Site, Option<bool>);
+
+/// GEN-3, GEN-7c: occurrences under opposite negations need a single
+/// consistent answer for each binding of the caller.
+#[derive(Default)]
+struct Reflection {
+    favourable: Vec<PredicateAnswer>,
+    both_ways: Vec<Vec<crate::body::Site>>,
+}
 
 /// The operands of a `requires`.
 #[ext(RequirementSource)]
@@ -665,7 +672,7 @@ impl<'a> Typer<'a> {
                         (generics, &[]),
                         &condition,
                         laws,
-                        &[],
+                        &Reflection::default(),
                     );
                     self.results.drop_diagnostics(before);
                 } else if self.solver.past_requiring() == past_requiring {
@@ -714,7 +721,7 @@ impl<'a> Typer<'a> {
                     (generics, &[]),
                     &condition,
                     laws,
-                    &[],
+                    &Reflection::default(),
                 );
             }
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
@@ -820,64 +827,63 @@ impl<'a> Typer<'a> {
             callee,
             generics,
             type_packs,
-            both_ways,
             judge: &judge,
             open: None,
         };
-        let laws = match self.answer_laws(&mut search, &mut Vec::new(), &laws) {
-            LawsFound::Met(laws) => laws,
-            // One that is refused is reported with the first answers that
-            // what the body states does not settle, if there are any.
-            LawsFound::Unmet(_) => search.open.unwrap_or_else(|| {
-                let each = vec![Some(true); search.both_ways.len()];
-                answered(&laws, &search.both_ways, &each)
-            }),
-        };
+        let laws =
+            match Self::consistent_answers(&both_ways, &mut Vec::new(), &laws, &mut |answers| {
+                self.met_with_answers(&mut search, answers)
+            }) {
+                AnswersFound::Met(laws) => laws,
+                // One that is refused is reported with the first answers that
+                // what the body states does not settle, if there are any.
+                AnswersFound::Unmet(_) => search.open.unwrap_or_else(|| {
+                    let each = vec![Some(true); both_ways.len()];
+                    answered(&laws, &both_ways, &each)
+                }),
+            };
         judge(self, &laws);
     }
 
-    /// Answers the laws of `search` after those `chosen`, until the call is
-    /// met with one answer for each. `favourable` has the answer at each site
-    /// that lets the condition hold: a condition refused with those at the
-    /// sites not yet chosen is refused whatever they are chosen to be. So a
-    /// law is tried the other way only where a refusal turns on it, and laws
-    /// that a condition joins by `&&` are not tried in every combination.
-    fn answer_laws(
-        &mut self,
-        search: &mut LawSearch<'_, 'a>,
+    /// GEN-3, GEN-18: try one answer per repeated predicate. If the
+    /// favourable answers fail, find which choices caused the refusal
+    /// so the search can skip choices that cannot change the result.
+    fn consistent_answers(
+        both_ways: &[Vec<crate::body::Site>],
         chosen: &mut Vec<Option<bool>>,
-        favourable: &[LawAnswer],
-    ) -> LawsFound {
-        let laws = answered(favourable, &search.both_ways, chosen);
-        if !self.met_with_answers(search, &laws) {
+        favourable: &[PredicateAnswer],
+        met: &mut dyn FnMut(&[PredicateAnswer]) -> bool,
+    ) -> AnswersFound {
+        let answers = answered(favourable, both_ways, chosen);
+        if !met(&answers) {
             // The choices that make it so whatever the others are.
             let mut needed = chosen.clone();
             for asked in 0..needed.len() {
                 let choice = needed[asked].take();
-                let without = answered(favourable, &search.both_ways, &needed);
-                if self.met_with_answers(search, &without) {
+                let without = answered(favourable, both_ways, &needed);
+                if met(&without) {
                     needed[asked] = choice;
                 }
             }
             let turns_on = (0..needed.len()).filter(|asked| needed[*asked].is_some());
-            return LawsFound::Unmet(turns_on.collect());
+            return AnswersFound::Unmet(turns_on.collect());
         }
         let next = chosen.len();
-        if next == search.both_ways.len() {
-            return LawsFound::Met(laws);
+        if next == both_ways.len() {
+            return AnswersFound::Met(answers);
         }
         let mut turns_on = BTreeSet::new();
         for answer in [true, false] {
             chosen.push(Some(answer));
-            let found = self.answer_laws(search, chosen, favourable);
+            let found = Self::consistent_answers(both_ways, chosen, favourable, met);
             chosen.pop();
             match found {
-                LawsFound::Unmet(other) if other.contains(&next) => turns_on.extend(other),
+                AnswersFound::Unmet(other) if other.contains(&next) => turns_on.extend(other),
                 found => return found,
             }
         }
         turns_on.remove(&next);
-        LawsFound::Unmet(turns_on)
+        AnswersFound::Unmet(turns_on)
     }
 
     /// Whether the call that `search` is for is met with `laws`. Nothing is
@@ -1015,7 +1021,7 @@ impl<'a> Typer<'a> {
                     (generics, type_packs),
                     &condition,
                     laws,
-                    &[],
+                    &Reflection::default(),
                 );
             }
             // GEN-13: a requirement tested past [`REQUIRING`] is why.
@@ -1244,7 +1250,7 @@ impl<'a> Typer<'a> {
         arguments: (&[Argument], &[hir::TypePackArgument]),
         condition: &SourceUse,
         laws: &[LawAnswer],
-        pending: &[ReflectedAnswer],
+        pending: &Reflection,
     ) -> bool {
         let before = self.results.diagnostics.len();
         let ordinary =
@@ -1285,7 +1291,7 @@ impl<'a> Typer<'a> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         condition: &SourceUse,
         laws: &[LawAnswer],
-        pending: &[ReflectedAnswer],
+        pending: &Reflection,
     ) -> bool {
         let program = self.env.program;
         let own = self.stated_for();
@@ -1460,15 +1466,16 @@ impl<'a> Typer<'a> {
                 let reports = self.results.diagnostics.len();
                 // GEN-7c.2: when a value type still has choices, leave
                 // reflection open until each of those choices is tried.
-                let wait_for_types = !pending.is_empty()
+                let wait_for_types = !pending.favourable.is_empty()
                     && value_trials
                         .get_or_init(|| self.stated_type_trials(generics))
                         .is_some();
+                let empty = Reflection::default();
                 let held = self.binding_holds(
                     callee,
                     (&placed_generics, &placed_packs),
                     laws,
-                    (&stated, if wait_for_types { &[] } else { pending }),
+                    (&stated, if wait_for_types { &empty } else { pending }),
                     (&[], None),
                 );
                 if held == Some(Some(true)) {
@@ -1597,28 +1604,47 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         given: (&[Argument], &[hir::TypePackArgument]),
         laws: &[LawAnswer],
-        (stated, pending): (&[crate::body::Site], &[ReflectedAnswer]),
+        (stated, pending): (&[crate::body::Site], &Reflection),
         (value_types, used_value_type): (&[(usize, Type)], Option<&Cell<bool>>),
     ) -> Option<Option<bool>> {
-        let mut judge = |deferred: &[ReflectedAnswer]| {
-            self.requires_for_trial(
-                callee,
-                given,
-                None,
-                TrialFacts {
-                    laws,
-                    stated,
-                    deferred,
-                    value_types,
-                    used_value_type,
-                    ..TrialFacts::default()
-                },
-            )
-            .map(|(_, held, _)| held)
+        let judge = |typer: &mut Self, deferred: &[PredicateAnswer]| {
+            typer
+                .requires_for_trial(
+                    callee,
+                    given,
+                    None,
+                    TrialFacts {
+                        laws,
+                        stated,
+                        deferred,
+                        value_types,
+                        used_value_type,
+                        ..TrialFacts::default()
+                    },
+                )
+                .map(|(_, held, _)| held)
         };
-        match judge(&[]) {
-            Some(None) if !pending.is_empty() => judge(pending),
-            held => held,
+        let held = judge(self, &[]);
+        if held != Some(None) || pending.favourable.is_empty() {
+            return held;
+        }
+        if pending.both_ways.is_empty() {
+            return judge(self, &pending.favourable);
+        }
+        let found = Self::consistent_answers(
+            &pending.both_ways,
+            &mut Vec::new(),
+            &pending.favourable,
+            &mut |answers| {
+                let mark = self.mark();
+                let met = judge(self, answers) == Some(Some(true));
+                self.take_back(mark, false);
+                met
+            },
+        );
+        match found {
+            AnswersFound::Met(answers) => judge(self, &answers),
+            AnswersFound::Unmet(_) => held,
         }
     }
 
@@ -1630,7 +1656,7 @@ impl<'a> Typer<'a> {
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
         trials: &[Vec<(usize, Type)>],
         laws: &[LawAnswer],
-        (stated, pending): (&[crate::body::Site], &[ReflectedAnswer]),
+        (stated, pending): (&[crate::body::Site], &Reflection),
     ) -> bool {
         let program = self.env.program;
         let own = self.env.generic_locations();
@@ -1645,7 +1671,7 @@ impl<'a> Typer<'a> {
                     (stated, pending),
                     (&types, Some(&used_value_type)),
                 ) == Some(Some(true))
-        }) && (used_value_type.get() || !pending.is_empty())
+        }) && (used_value_type.get() || !pending.favourable.is_empty())
     }
 
     /// Reports a `requires` that does not hold, or is not told for a
@@ -1777,12 +1803,63 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-        let both_ways = sites
-            .iter()
-            .filter(|sites| sites.iter().any(|(_, wanted)| *wanted != sites[0].1))
-            .map(|sites| sites.iter().map(|(site, _)| *site).collect())
-            .collect();
-        (laws, both_ways)
+        (laws, opposite_sites(&sites))
+    }
+
+    /// GEN-3: as for laws, only predicates asked both ways need a choice.
+    fn reflection_answers(&self, leaves: Vec<(SourceUse, bool)>) -> Reflection {
+        let mut pending = Reflection::default();
+        // GEN-10a: each existential can use a different witness. Within
+        // one witness, repeated questions about the entry must agree.
+        let mut work = vec![leaves];
+        while let Some(leaves) = work.pop() {
+            let mut predicates = Vec::new();
+            let mut groups: Vec<Vec<(crate::body::Site, bool)>> = Vec::new();
+            for (node, wanted) in leaves {
+                if let Some(body) = self.witness_predicates(&node) {
+                    work.push(body);
+                }
+                let site = (node.site(), wanted);
+                pending.favourable.push((node.site(), Some(wanted)));
+                match predicates
+                    .iter()
+                    .position(|other| self.same_reflected_predicate(&node, other))
+                {
+                    Some(index) => groups[index].push(site),
+                    None => {
+                        predicates.push(node);
+                        groups.push(vec![site]);
+                    }
+                }
+            }
+            pending.both_ways.extend(opposite_sites(&groups));
+        }
+        pending
+    }
+
+    /// GEN-10a: a witness makes an any body true or an each body false.
+    /// Keep predicates independent of the unknown entry out of the choices.
+    fn witness_predicates(&self, node: &SourceUse) -> Option<Vec<(SourceUse, bool)>> {
+        let existential = node.quantifier()? == CollectionMode::Any;
+        let bound = Location::new(node.view().at().file, node.quantifier_name()?.span);
+        let (_, pack) = pack_view(node.iteration_domain()?)?;
+        let Binding::Local { at: source, .. } = self.binding(&pack)? else {
+            return None;
+        };
+        let leaves = super::law_calls::wanted_leaves(&node.iteration_body()?, &|part| {
+            let domain = part.iteration_domain();
+            let read = domain.as_ref().unwrap_or(part);
+            crate::body::walk::references(read.body(), read.used).any(|name| {
+                matches!(self.env.program.binding_of(read.owner, name), Some(Binding::Local { at, .. })
+                    if *at == bound || at == source)
+            })
+        });
+        Some(
+            leaves
+                .into_iter()
+                .map(|(leaf, positive)| (leaf, positive == existential))
+                .collect(),
+        )
     }
 
     /// GEN-7c, GEN-18b: check independent conditions and laws while
@@ -1862,11 +1939,7 @@ impl<'a> Typer<'a> {
                         .generic_reads(program)
                         .any(reflected)
                 });
-                pending.extend(
-                    leaves
-                        .into_iter()
-                        .map(|(node, wanted)| (node.site(), wanted)),
-                );
+                pending.extend(leaves);
             }
             prove = true;
             false
@@ -1889,6 +1962,7 @@ impl<'a> Typer<'a> {
             return;
         }
         if prove {
+            let pending = self.reflection_answers(pending);
             self.check_stated_requirements(at, callee, given, &condition, laws, &pending);
         }
     }
@@ -2089,6 +2163,15 @@ fn declaration_index(program: &Program, target: &Declaration) -> Option<(usize, 
     })
 }
 
+/// GEN-3: group sites that cannot all take their preferred answers.
+fn opposite_sites(groups: &[Vec<(crate::body::Site, bool)>]) -> Vec<Vec<crate::body::Site>> {
+    groups
+        .iter()
+        .filter(|sites| sites.iter().any(|(_, wanted)| *wanted != sites[0].1))
+        .map(|sites| sites.iter().map(|(site, _)| *site).collect())
+        .collect()
+}
+
 /// The laws of parameters that a call binds no function to, which have
 /// either answer there (GEN-18, FN-8d).
 struct LawSearch<'s, 'a> {
@@ -2097,9 +2180,6 @@ struct LawSearch<'s, 'a> {
     callee: (usize, usize),
     generics: &'s [Argument],
     type_packs: &'s [hir::TypePackArgument],
-    /// The sites of each law asked both plainly and under a `!`: it has one
-    /// answer at all of them.
-    both_ways: Vec<Vec<crate::body::Site>>,
     /// Judges the call with these answers, and reports it where refused.
     judge: &'s dyn Fn(&mut Typer<'a>, &[LawAnswer]),
     /// The first answers that leave the condition open and that the body's
@@ -2107,11 +2187,11 @@ struct LawSearch<'s, 'a> {
     open: Option<Vec<LawAnswer>>,
 }
 
-/// What [`Typer::answer_laws`] comes to.
-enum LawsFound {
+/// What [`Typer::consistent_answers`] comes to.
+enum AnswersFound {
     /// The call is met with these answers.
-    Met(Vec<LawAnswer>),
-    /// It is met with none, for the choices made of these laws.
+    Met(Vec<PredicateAnswer>),
+    /// It is met with none, for the choices made for these predicates.
     Unmet(BTreeSet<usize>),
 }
 
