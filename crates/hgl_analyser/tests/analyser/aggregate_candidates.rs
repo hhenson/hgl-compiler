@@ -928,6 +928,117 @@ const fn calls() {
     );
 }
 
+/// GEN-5h.2, GEN-8 (#4570): a call that writes the first of its generic
+/// arguments leaves the rest to its place, so a literal given to one of
+/// those counts at R3, in a nested call too. A literal whose type the call
+/// writes is no candidate's widening, and a pack takes every type from its
+/// place on (GEN-8b).
+#[test]
+fn r3_counts_the_literals_a_written_prefix_leaves_to_the_place() {
+    let checked = module(
+        r#"struct Pair<A, B> {
+    left: A
+    right: B
+}
+struct Box<T> { value: T }
+const fn make_pair<A, B>(left: A, right: B) -> Pair<A, B> =>
+    Pair(left: left, right: right)
+const fn boxed<T>(value: T) -> Box<T> => Box(value: value)
+const fn packed<A, ...Ts>(left: A, rest: ...Ts) -> Pair<A, tuple<...Ts>?> =>
+    Pair(left: left, right: null)
+
+operator label<A, B>(p: list<Pair<A, B>>, tag: str?) -> str
+impl const fn label(p: list<Pair<i64, i64>>, tag: str?) -> str => "ints"
+impl const fn label(p: list<Pair<i64, f64>>, tag: str) -> str => "widened_float"
+
+operator nested<T>(p: Box<T>, tag: str?) -> str
+impl const fn nested(p: Box<Pair<i64, i64>>, tag: str?) -> str => "ints"
+impl const fn nested(p: Box<Pair<i64, f64>>, tag: str) -> str => "widened_float"
+
+operator fixed<A, B>(p: Pair<A, B>, tag: str?) -> str
+impl const fn fixed(p: Pair<f64, i64>, tag: str?) -> str => "written"
+impl const fn fixed(p: Pair<f64, f64>, tag: str) -> str => "widened_float"
+
+operator many<T>(p: T, tag: str?) -> str
+impl const fn many(p: Pair<f64, tuple<i64, i64>?>, tag: str?) -> str => "written"
+impl const fn many(p: Pair<f64, tuple<i64, f64>?>, tag: str) -> str => "widened_float"
+
+const fn labels() {
+    let a = label([make_pair(1, 2)], "ok")
+    let b = label([make_pair<i64>(1, 2)], "ok")
+    let c = label([make_pair<i64, i64>(1, 2)], "ok")
+    let d = label([make_pair<i64>(1, 2.0)], "ok")
+}
+const fn nests() {
+    let a = nested(boxed(make_pair<i64>(1, 2)), "ok")
+    let b = nested(Box(value: make_pair<i64>(1, 2)), "ok")
+}
+const fn fixes() {
+    let a = fixed(make_pair<f64>(1, 2), "ok")
+    let b = fixed(make_pair<f64, f64>(1, 2), "ok")
+}
+const fn packs() {
+    let a = many(packed<f64>(1, 2, 3), "ok")
+    let b = many(packed<f64, i64, f64>(1, 2, 3), "ok")
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let ints = "label(list<Pair<i64, i64>>, str?)";
+    assert_eq!(
+        selected(&checked, "labels"),
+        [ints, ints, ints, "label(list<Pair<i64, f64>>, str)"]
+    );
+    assert_eq!(
+        selected(&checked, "nests"),
+        ["nested(Box<Pair<i64, i64>>, str?)"; 2]
+    );
+    assert_eq!(
+        selected(&checked, "fixes"),
+        ["fixed(Pair<f64, i64>, str?)", "fixed(Pair<f64, f64>, str)"]
+    );
+    assert_eq!(
+        selected(&checked, "packs"),
+        [
+            "many(Pair<f64, tuple<i64, i64>?>, str?)",
+            "many(Pair<f64, tuple<i64, f64>?>, str)"
+        ]
+    );
+}
+
+/// GEN-8 condition 3, GEN-5h.2 (#4570): a constructor writes all of its
+/// generic arguments or none, so a written prefix rejects. Written whole, the
+/// literals of its fields are fixed.
+#[test]
+fn a_constructor_with_a_written_prefix_rejects() {
+    let label = |written: &str| {
+        module(&format!(
+            r#"struct Pair<A, B> {{
+    left: A
+    right: B
+}}
+operator label<A, B>(p: list<Pair<A, B>>, tag: str?) -> str
+impl const fn label(p: list<Pair<i64, i64>>, tag: str?) -> str => "ints"
+impl const fn label(p: list<Pair<i64, f64>>, tag: str) -> str => "widened_float"
+const fn call() -> str => label([Pair<{written}>(left: 1, right: 2)], "ok")
+"#
+        ))
+    };
+    let checked = label("i64");
+    assert!(checked.rejected);
+    assert!(
+        (checked.findings.iter()).any(|found| found.code == "type/generic.argument_count"),
+        "{}",
+        checked.report
+    );
+    let checked = label("i64, i64");
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "call"),
+        ["label(list<Pair<i64, i64>>, str?)"]
+    );
+}
+
 /// GEN-5h.2, CTRL-10, ERR-12 (#4394): the float candidate would have
 /// to widen the fields of the constructor in each of these positions.
 #[test]
