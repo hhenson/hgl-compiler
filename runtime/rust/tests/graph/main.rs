@@ -19,6 +19,7 @@ mod hooks;
 mod keys;
 mod map_ends;
 mod maps;
+mod mesh;
 mod misuse;
 mod nodes;
 mod order;

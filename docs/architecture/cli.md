@@ -71,8 +71,21 @@ ignoring case.
 
 `--target hgl-rust` is accepted, and neither the help nor the list of possible
 values names it. Its transpiler writes nodes with `when` handlers over scalars,
-sets and dictionaries of scalars, windows and fixed composites, and graphs with
-core's native arithmetic between connections. Tests can run an
+sets and dictionaries of scalars, windows, fixed composites and dictionaries whose
+entries are such composites, and graphs with core's native arithmetic between
+connections. Of a dictionary of structs, tuples or fixed lists:
+
+- A node reads a part of an entry, an entry, each one whole in a loop or the whole
+  dictionary into a local, and asks whether a part
+  is valid or ticked. It writes an entry or a part of one, a whole dictionary or a
+  change, passes on an input, and removes or invalidates an entry.
+- A graph reads an entry by its key. Each part is a connection of its own.
+- Not written: an entry as the result of a node, an `invalidate` of one part, a change
+  that names what a struct lost, a read of a change's properties, a compound write of a
+  part, and an entry that is a set, a dictionary or a list that grows. The test is
+  `not run`, and the report names the type or the form.
+
+Tests can run an
 `eval`, compare its result with a literal
 [trace](runner.md#a-trace-on-the-hgl-rust-target) or check an escaping failure.
 The [plan](../design/hgl-rust/PLAN.md) tracks further forms.

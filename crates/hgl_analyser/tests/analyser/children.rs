@@ -2550,3 +2550,115 @@ fn by_name<T, const f: str>(q: T) -> i64 requires T in struct {
         rejected.report
     );
 }
+
+/// GEN-7q (I12), TIME-1: "`all_valid(rows)`, one level deep, does not give"
+/// the `all_valid` a whole read of a composite child needs. A generic hook
+/// cannot say what its child is, so each instance is judged as the node
+/// written with that type is, whichever way the child is read.
+#[test]
+fn a_generic_child_read_whole_is_judged_in_each_instance() {
+    let entry = "d: dict<str, T>";
+    // The inputs, the guard, the read, and whether it takes a value (ERR-14).
+    for (inputs, guard, read, value) in [
+        (entry, "all_valid(d)", "var held: T? = d[\"a\"]", true),
+        (
+            entry,
+            "all_valid(d)",
+            "let child = d[\"a\"]\n var held: T? = child",
+            true,
+        ),
+        (
+            entry,
+            "all_valid(d)",
+            "var held = (fn() -> T? { return d[\"a\"] })()",
+            true,
+        ),
+        (entry, "valid(d[\"a\"])", "var held: T? = d[\"a\"]", true),
+        ("d: list<T>", "all_valid(d)", "var held: T? = d[0]", true),
+        ("d: list<T, 2>", "all_valid(d)", "var held: T? = d[0]", true),
+        (
+            "d: tuple<T, i64>",
+            "all_valid(d)",
+            "var held: T? = d[0]",
+            true,
+        ),
+        (
+            "d: Holder<T>",
+            "all_valid(d)",
+            "var held: T? = d.item",
+            true,
+        ),
+        // The reproducers of #2923. TIME-7 has such a `return` pass its child
+        // on (#2417): only that the instance and the plain node agree is held.
+        (entry, "all_valid(d)", "return d[\"a\"]", false),
+        ("d: list<T>", "all_valid(d)", "return d[0]", false),
+        // The same through an inferred `let`.
+        (
+            entry,
+            "all_valid(d)",
+            "let held = d[\"a\"]\n return held",
+            false,
+        ),
+        (
+            "d: list<T>",
+            "all_valid(d)",
+            "let held = d[0]\n return held",
+            false,
+        ),
+    ] {
+        let end = if value { "\n return held" } else { "" };
+        let body = format!("({inputs}) -> T? {{\n when {guard} {{\n {read}{end}\n }}\n}}\n");
+        let structs = "struct Quote { bid: f64\n ask: f64 }\nstruct Holder<T> { item: T }\n";
+        for (ty, composite) in [
+            ("Quote", true),
+            ("tuple<i64, i64>", true),
+            ("list<i64, 2>", true),
+            ("i64", false),
+            ("dict<str, i64>", false),
+        ] {
+            let given = inputs.replace('T', ty);
+            let plain = module(&format!("{structs}fn take{}", body.replace('T', ty)));
+            let generic = module(&format!(
+                "{structs}fn take<T>{body}fn used({given}) -> {ty}? => take(d)\n"
+            ));
+            let case = format!(
+                "{inputs} {guard} {read} {ty}:\n{}\n{}",
+                plain.report, generic.report
+            );
+            for checked in [&plain, &generic] {
+                for report in checked.summary() {
+                    assert!(report.ends_with("phase/payload.unguarded TIME-1"), "{case}");
+                }
+                if value || !composite {
+                    assert_eq!(!checked.summary().is_empty(), composite, "{case}");
+                }
+            }
+            assert_eq!(
+                plain.summary().is_empty(),
+                generic.summary().is_empty(),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// GEN-7q, TIME-9, TIME-1: a hook that only names a generic child reads
+/// none, and a read at an index known when it runs is checked then.
+#[test]
+fn a_generic_child_that_is_named_or_checked_when_it_runs_is_accepted() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64\n ask: f64 }\n",
+        "fn seen<T>(d: dict<str, T>) -> bool {\n",
+        "    when {\n",
+        "        let held = d[\"a\"]\n",
+        "        return valid(held) && modified(d[\"a\"])\n",
+        "    }\n",
+        "}\n",
+        "fn at<T>(xs: list<T>, i: i64) -> T? {\n",
+        "    when all_valid(xs) && valid(i) { return xs[i] }\n",
+        "}\n",
+        "fn seen_quote(d: dict<str, Quote>) -> bool => seen(d)\n",
+        "fn quote_at(xs: list<Quote>, i: i64) -> Quote? => at(xs, i)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
