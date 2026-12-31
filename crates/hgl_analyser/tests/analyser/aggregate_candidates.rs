@@ -1594,3 +1594,44 @@ const fn control() -> str => nearer({call})
         }
     }
 }
+
+/// CTRL-10, GEN-2b, GEN-2e (#4199): a block that holds a value alone, and each
+/// arm of an `if`, passes the candidate's type to the constructor it comes to,
+/// as a direct argument has it. An arm that has a type of its own keeps it.
+#[test]
+fn a_constructor_in_an_arm_takes_the_candidates_type() {
+    let source = |calls: &str| {
+        format!(
+            "struct Box<T> {{ value: T }}\n\
+             const fn make<T>(a: T) -> Box<T> => Box<T>(value: a)\n\
+             operator wide<T>(a: T) -> i64\n\
+             impl const fn wide(a: Box<i64?>) -> i64 => 1\n\
+             {calls}"
+        )
+    };
+    for given in [
+        "Box(value: 1)",
+        "{ Box(value: 1) }",
+        "if b { Box(value: 1) } else { Box(value: 2) }",
+        "(if b { Box(value: v) } else { Box(value: 2) })",
+        "if b { make(1) } else { Box(value: 2) }",
+        "if b { Box(value: 1) } else { if b { Box(value: 2) } else { Box(value: 3) } }",
+    ] {
+        let checked = module(&source(&format!(
+            "const fn call(b: bool, v: i64) -> i64 => wide({given})\n"
+        )));
+        assert!(checked.findings.is_empty(), "{given}: {}", checked.report);
+        assert_eq!(selected(&checked, "call"), ["wide(Box<i64?>)"], "{given}");
+    }
+    let checked = module(&source(
+        "const fn call(b: bool, held: Box<i64>) -> i64 =>\n    \
+             wide(if b { Box(value: 1) } else { held })\n",
+    ));
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
+}

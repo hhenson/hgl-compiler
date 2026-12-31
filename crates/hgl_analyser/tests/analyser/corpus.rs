@@ -199,7 +199,7 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_spec/spec/language/errors-and-diagnostics.md",
         "examples.held_endpoints",
-        "ERR-14, FN-16: a `let` that holds a whole input or a child (#2380, #2463)",
+        "ERR-14, FN-16, TYPE-12: a `let` that holds a whole `ref` parameter or a `signal` (#2463)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",

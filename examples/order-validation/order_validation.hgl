@@ -12,6 +12,9 @@ export struct Order {
 /** The size of one lot of each instrument we trade. */
 const lots: dict<str, i64> = {"AAPL": 100, "MSFT": 50}
 
+/** The lot size of each instrument we trade, in no promised order. */
+export const fn lot_sizes() -> list<i64, 2> => [for instrument, lot in lots: lot]
+
 errors {
     /** The quantity is not positive. */
     "order.quantity",
@@ -231,6 +234,11 @@ test a_refusal_is_a_value {
     assert describe(reply.request, reply.outcome) == "a2: refused: quantity must be whole lots"
     assert describe(bad_limit, checked(bad_limit)) == "a3: refused: limit must be positive"
     assert code_of(error(message: "no code")) == "uncoded"
+}
+
+test every_instrument_has_a_lot_size {
+    let sizes = lot_sizes()
+    assert sizes[0] + sizes[1] == 150
 }
 
 test outcomes_are_published_as_data {
