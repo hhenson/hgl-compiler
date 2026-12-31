@@ -95,7 +95,7 @@ impl Builder<'_, '_> {
             // A call that the analyser still defers has no declaration.
             let (module, declaration) = origin.ok_or_else(|| {
                 let reason = match core_collection(site.program, callee) {
-                    Some(_) => &reasons::CAPTURE_FORM,
+                    Some(_) => &reasons::CAPTURE_COLLECTION,
                     None => &reasons::CAPTURE_CALL,
                 };
                 Unwritten::new(value.at, reason)
@@ -156,7 +156,7 @@ impl Builder<'_, '_> {
                         ..Unwritten::new(
                             value.at,
                             match core_collection(site.program, callee) {
-                                Some(_) => &reasons::CAPTURE_FORM,
+                                Some(_) => &reasons::CAPTURE_COLLECTION,
                                 None => &reasons::CAPTURE_INSTANCE,
                             },
                         )

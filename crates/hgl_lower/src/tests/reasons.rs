@@ -22,7 +22,7 @@ fn g(x: i64) -> i64 => applied(same, x)",
     ),
     // ERR-7, RED-5.
     (
-        "CAPTURE_FORM",
+        "CAPTURE_COLLECTION",
         "fn sum(a: i64, b: i64) -> i64 => a + b
 fn g(xs: list<i64>) -> i64 => capture(reduce, sum, xs, 0).value",
     ),

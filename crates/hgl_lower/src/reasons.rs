@@ -202,9 +202,9 @@ pub const CAPTURE_CALL: Reason = Reason {
 };
 
 /// ERR-7: a `capture` of core's `map` or `reduce`, of a form with no wiring.
-pub const CAPTURE_FORM: Reason = Reason {
-    name: "CAPTURE_FORM",
-    text: "a `capture` of this",
+pub const CAPTURE_COLLECTION: Reason = Reason {
+    name: "CAPTURE_COLLECTION",
+    text: "a `capture` of this form of core's `map` or `reduce`",
     rule: Some("ERR-7"),
     issue: Some(370),
     untracked: None,
@@ -357,8 +357,8 @@ pub const PLACE_ASSIGNMENT: Reason = Reason {
     name: "PLACE_ASSIGNMENT",
     text: "an assignment to this place",
     rule: Some("EXPR-3"),
-    issue: None,
-    untracked: Some("no issue known: a place in a connection of a `T?` (GEN-21c)"),
+    issue: Some(2598),
+    untracked: None,
 };
 
 /// What a check before lowering rejects. A site gives the rule: see
@@ -386,7 +386,7 @@ pub const RUNS: &[&Reason] = &[&EVAL_CORE];
 /// Refusals for wiring a graph in lowering.
 pub const WIRE: &[&Reason] = &[
     &LIFT_INSTANCE,
-    &CAPTURE_FORM,
+    &CAPTURE_COLLECTION,
     &CAPTURE_CALL,
     &CAPTURE_SERVICE,
     &CAPTURE_INSTANCE,

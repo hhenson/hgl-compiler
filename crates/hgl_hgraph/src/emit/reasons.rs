@@ -62,7 +62,7 @@ catalogue! {
     TEMPORAL_READ = "a read of a temporal value of `{}`", Some("TIME-1"), None;
     TEMPORAL_PUBLICATION = "a publication of `{}`", Some("TIME-7"), None;
     TEMPORAL_DELTA = "the delta of `{}`", Some("END-3"), None;
-    CONSTANT_CONNECTION = "a constant connection of `{}`", Some("FN-3"), Some(449);
+    CONSTANT_CONNECTION = "a constant connection of `{}`", Some("FN-3"), None;
     TRACE_CELL = "a trace of `{}`", Some("TST-5"), None;
     ENUM_MEMBER = "this member", Some("TYPE-7"), None;
     VALUE_EXPRESSION = "this expression", None, None;
