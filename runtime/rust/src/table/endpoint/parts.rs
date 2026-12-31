@@ -8,27 +8,36 @@
 use super::{Dict, Key, Store};
 use crate::collections::DictDelta;
 use crate::composite::{EntryParts, InPlace};
+use crate::memory::Stored;
 use crate::piece::{Fault, Place};
 use crate::table::EntryId;
 use crate::table::reads::walked;
-use crate::views::{In, Out};
+use crate::views::{In, News, Out};
 
 impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
     /// TIME-3. Did the latest evaluation touch this leaf of a published entry?
     pub(crate) fn touched_leaf(&self, entry: EntryId, nth: u32) -> bool {
-        if self.slots().look(entry.slot).news != crate::views::News::Value {
+        if self.slots().look(entry.slot).news != News::Value {
             return false;
         }
-        // CTRL-13. On a later walk an edited leaf has a saved initial
-        // stamp, even for an equal write. Map members write whole results.
-        if let Store::Own(dict) = &self.store
-            && dict.table.again
-            && let Some(visit) = dict.table.later.visits.get(&entry.slot)
-            && !visit.parts.is_empty()
-        {
-            return visit.parts[nth as usize].is_some();
+        match &self.store {
+            // CTRL-13. Even an equal write saves the edited leaf's initial stamp.
+            Store::Own(dict) if dict.table.again => dict
+                .table
+                .later
+                .visits
+                .get(&entry.slot)
+                .is_none_or(|visit| visit.parts.is_empty() || visit.parts[nth as usize].is_some()),
+            // TIME-3, TIME-10. A member can publish just a sibling at the same time.
+            Store::Members(keys, _, result, Some(all)) if keys.again => {
+                let mut touched = false;
+                InPlace::<P>::parts(*result, Some(nth), &mut |offset, _| {
+                    touched = all.frame(entry.slot).part(offset) == News::Value;
+                });
+                touched
+            }
+            _ => true,
         }
-        true
     }
 
     /// Its entries, each whole, for a reader who sees it as `view`. `None` where one

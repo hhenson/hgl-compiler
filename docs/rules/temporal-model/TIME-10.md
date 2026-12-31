@@ -99,7 +99,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- On further engine walks at the same time, a selected field publishes for its own writes or a move. In the root graph, a chain forwarding only whole endpoint names leaves value notifications to the value reader (#4825).
+- On further engine walks at the same time, a selected field of an owned or mapped dictionary publishes for its own writes or a move. In the root graph, a chain forwarding only whole endpoint names leaves value notifications to the value reader (#4825).
 - A hand-wired key selection starts with a designation even for an absent
   key. Ordinary readers wake once on loss and sample the entry on recovery.
   See `graph::refs` and `graph::selections` (#3860).

@@ -19,6 +19,7 @@ use super::{EntryId, HELD, Table, VALID, WAS_VALID, dict};
 use crate::memory::{Link, Slab, Stamped, Stored};
 use crate::mesh::SnapshotField;
 use crate::outer::Divided;
+use crate::publications::Publications;
 use crate::stored::registered;
 use crate::types::Value;
 use crate::views::{In, News, Out, Time};
@@ -57,12 +58,13 @@ pub struct Dict<K, V> {
 enum Store<K, V> {
     Own(dict::Dict<K, V>),
     /// The keys, the frames of a `map`'s members, and where the result lies in
-    /// each.
-    Members(Table<K>, Slab, Link<V>),
+    /// each. On repeated walks retain the notifications alongside the frames
+    /// so a reader can distinguish edits to individual leaves (TIME-3).
+    Members(Table<K>, Slab, Link<V>, Option<Box<Publications>>),
 }
 
 registered! {
-    [K: Key, V: Stored] Store<K, V> { Self::Own(dict), Self::Members(keys, slab, result) }
+    [K: Key, V: Stored] Store<K, V> { Self::Own(dict), Self::Members(keys, slab, result, publications) }
 }
 registered! {
     @checked [K: Key, V: Stored] Dict<K, V> { Self { store } }
@@ -140,16 +142,16 @@ impl<K: Key, V: Stored> Dict<K, V> {
     pub(crate) fn of_members(slab: Slab, result: Link<V>) -> Self {
         const { assert!(K::KEY, "not a dictionary key") };
         Dict {
-            store: Store::Members(Table::empty(), slab, result),
+            store: Store::Members(Table::empty(), slab, result, None),
         }
     }
 
-    /// The keys and the frames of a `map`'s result, for its host.
-    pub(crate) fn members(&mut self) -> (&mut Table<K>, &mut Slab) {
-        let Store::Members(keys, slab, _) = &mut self.store else {
+    /// The keys, frames and publications of a `map` for its host.
+    pub(crate) fn members(&mut self) -> (&mut Table<K>, &mut Slab, &mut Option<Box<Publications>>) {
+        let Store::Members(keys, slab, _, publications) = &mut self.store else {
             unreachable!("nothing replaces the result of a `map`");
         };
-        (keys, slab)
+        (keys, slab, publications)
     }
 
     fn own(&mut self) -> &mut dict::Dict<K, V> {
@@ -169,7 +171,7 @@ impl<K: Key, V: Stored> Dict<K, V> {
     fn place(&self, at: u32) -> Option<&Stamped<V>> {
         match &self.store {
             Store::Own(dict) => dict.table.slots[at].entry.place(),
-            Store::Members(_, slab, result) => Some(slab.read(at).output(*result)),
+            Store::Members(_, slab, result, _) => Some(slab.read(at).output(*result)),
         }
     }
 

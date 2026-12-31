@@ -482,3 +482,35 @@ fn selected_price_hears_only_its_own_writes() {
     assert_eq!(said(), ["3"]);
     run.stop().unwrap();
 }
+
+/// TIME-3, TIME-10. A bid-only member edit leaves the selected ask quiet.
+/// Publishing the same ask again still wakes its reader.
+#[test]
+fn selected_member_price_hears_only_its_own_writes() {
+    use crate::common::composites::PartialQuote;
+
+    let mut graph = Wiring::new();
+    let source = dict(
+        &mut graph,
+        vec![
+            (1, vec![Set(1, 2)]),
+            (2, vec![Set(1, 3)]),
+            (3, vec![Set(1, 2)]),
+        ],
+    );
+    let quotes = graph.map(MAP, Join::Inner, (source,), |inner, (x,)| {
+        inner.node::<PartialQuote>((), (x,))
+    });
+    let key = crate::common::members::value(&mut graph, vec![(1, 1)]);
+    let ask = graph.select_parts(quotes, key).rest.first;
+    graph.node::<PriceSink>((), (ask,));
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    said();
+    run.wake(key.node());
+    for expected in [vec!["3"], vec![], vec!["3"]] {
+        run.wake(source.node());
+        run.cycle(10).unwrap();
+        assert_eq!(said(), expected);
+    }
+    run.stop().unwrap();
+}
