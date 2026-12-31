@@ -163,3 +163,23 @@ fn main() {
 "#,
     );
 }
+
+/// OPS-14, COLL-11. Set insertion order inside a dictionary value is immaterial.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn sets_inside_dictionary_values_compare_by_membership() {
+    let source = r#"module m
+struct Group { members: set<i64> }
+struct Book { entries: dict<str, Group> }
+test nested_sets {
+    let a = Book(entries: {"x": Group(members: {1, 2})})
+    let b = Book(entries: {"x": Group(members: {2, 1})})
+    let c = Book(entries: {"x": Group(members: {2, 3})})
+    assert a == b
+    assert !(a == c)
+}
+"#;
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(made, "target hgl-rust\ntest m::nested_sets\npassed\n");
+}

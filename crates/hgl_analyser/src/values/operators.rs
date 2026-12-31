@@ -393,8 +393,8 @@ impl<'a> Typer<'a> {
         if call.before_spread || (request.dependent.is_some() && request.named_spread.is_some()) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
-        self.constants_given(&given, public);
-        if self.results.diagnostics.len() == request.reported {
+        let failed_option = self.constants_given(&given, public);
+        if !failed_option && self.results.diagnostics.len() == request.reported {
             self.missing_configuration(
                 public,
                 &given,
@@ -405,7 +405,7 @@ impl<'a> Typer<'a> {
         // An argument given to no parameter, or rejected itself, has
         // been reported, and one whose type is not known says nothing
         // of the candidates: the call is then not judged (ERR-9).
-        let faulty = self.results.diagnostics.len() != request.reported;
+        let faulty = failed_option || self.results.diagnostics.len() != request.reported;
         // A function in a pack declared for a callback is read once the
         // callback's parameters are matched (FN-8, FN-17), below.
         let unknown = given.iter().any(|given| {
@@ -558,17 +558,8 @@ impl<'a> Typer<'a> {
             public,
             ..
         } = call;
-        // GEN-8: the generic arguments the call writes are the
-        // operator's: with `operator convert<T, V>(value: V) -> T`,
-        // "`convert<f64>(count)` supplies T". With them in place the
-        // operator's result is the output requested, when nothing of it
-        // is left to resolve: `convert<f64>(count)` asks for an `f64`.
-        // They can also fix types of the operator's public parameters.
-        // GEN-8: "A generic value parameter the call does not give takes
-        // its default, when it has one. An operator's takes part in the
-        // output requested, in GEN-2's order: what the call writes, then
-        // what its place expects, then its arguments, and the default
-        // where none of them says."
+        // GEN-8, GEN-2: written arguments fix public types first, then
+        // the place, operands and defaults settle the remaining parameters.
         // `explicit` is what the call writes, before its place says anything.
         let ExplicitGenerics {
             fixed: mut explicit,
