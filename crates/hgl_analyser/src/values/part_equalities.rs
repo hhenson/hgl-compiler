@@ -144,7 +144,7 @@ impl Program {
         test_candidates: Option<crate::TestCandidateScope>,
         at: Location,
     ) -> Vec<crate::hir::Expr> {
-        part_calls(self, ty, test_candidates, at)
+        part_calls(self, ty, test_candidates, at).calls
     }
 
     /// OPS-2: the types of the parts of a value of `ty` that core's
@@ -906,21 +906,33 @@ fn candidate_call(
     })
 }
 
+/// OPS-2, OPS-14: core's parent calls request instances even when no
+/// field needs a program candidate. Keep those dependencies separate.
+#[derive(Default)]
+pub(super) struct PartCalls {
+    /// All calls needed by the instance pass.
+    pub(super) calls: Vec<Expr>,
+    /// Whether any call uses a candidate the program declares.
+    pub(super) declared: bool,
+    /// Abstract parts whose held fields may need such a candidate.
+    pub(super) parents: Vec<Type>,
+}
+
 /// The calls of each part equality that `==` of two values of `ty`
 /// reaches through its parts ([`Program::part_calls`]).
-pub(crate) fn part_calls(
+pub(super) fn part_calls(
     program: &Program,
     ty: &Type,
     scope: Option<TestCandidateScope>,
     at: Location,
-) -> Vec<Expr> {
+) -> PartCalls {
     // `seen` holds the types already walked, each walked once.
     fn walk(
         program: &Program,
         ty: &Type,
         (scope, at): (Option<TestCandidateScope>, Location),
         seen: &mut Vec<Type>,
-        found: &mut Vec<Expr>,
+        found: &mut PartCalls,
     ) {
         if seen.contains(ty) {
             return;
@@ -930,18 +942,24 @@ pub(crate) fn part_calls(
             match part_equality(program, &part, scope) {
                 PartEquality::Declared(answer) if !seen.contains(&part) => {
                     seen.push(part.clone());
-                    found.extend(part_call(program, &answer, &part, scope, at));
+                    if let Some(call) = part_call(program, &answer, &part, scope, at) {
+                        found.declared = true;
+                        found.calls.push(call);
+                    }
                 }
                 PartEquality::Plain if !seen.contains(&part) => {
                     seen.push(part.clone());
-                    found.extend(program.parent_equality_call(&part, scope, at));
+                    if let Some(call) = program.parent_equality_call(&part, scope, at) {
+                        found.parents.push(part);
+                        found.calls.push(call);
+                    }
                 }
                 PartEquality::Structural => walk(program, &part, (scope, at), seen, found),
                 PartEquality::Declared(_) | PartEquality::Plain | PartEquality::Unselected => {}
             }
         }
     }
-    let mut found = Vec::new();
+    let mut found = PartCalls::default();
     walk(program, ty, (scope, at), &mut Vec::new(), &mut found);
     found
 }

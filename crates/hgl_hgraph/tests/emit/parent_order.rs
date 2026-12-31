@@ -420,3 +420,57 @@ fn a_tuple_requests_the_parent_order_without_a_direct_comparison() {
         }
     }
 }
+
+/// OPS-2, OPS-14, TYPE-6: requesting core's equality for the payload of
+/// Chain? does not by itself require a helper for the recursive Link.
+#[test]
+fn a_cycle_of_core_equalities_needs_no_declared_order() {
+    let output = emitted(
+        "m.hgl",
+        r#"module m
+abstract struct Chain { next: Chain? = null }
+struct Ended : Chain {}
+struct Link {
+    tail: Link? = null
+    chain: Chain
+}
+const fn same(a: Link, b: Link) -> bool => a == b
+test recursive_links {
+    let link = Link(chain: Ended())
+    assert same(link, link)
+}
+"#,
+    );
+    assert_eq!(output.blocked("recursive_links"), None);
+    assert!(tables(&output).is_empty());
+    assert!(!output.module_cpp("m").contains("const auto equal_0 ="));
+}
+
+/// OPS-2, OPS-14: a nullable field can be the only path to another
+/// parent whose held value does need a declared comparison.
+#[test]
+fn a_nullable_parent_field_propagates_its_held_candidate() {
+    let output = emitted(
+        "m.hgl",
+        r#"module m
+struct Money { amount: i64 }
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult => lhs.amount <=> rhs.amount
+abstract struct Leg { cost: Money }
+struct Fee : Leg {}
+abstract struct Entry { leg: Leg? }
+struct Line : Entry {}
+const fn paired(a: Entry, b: Entry) -> bool => (a, 1) == (b, 1)
+"#,
+    );
+    let orders = tables(&output);
+    assert!(
+        orders.iter().any(|table| table.contains("Money_hgl>([](")),
+        "{orders:#?}"
+    );
+    assert!(
+        orders
+            .iter()
+            .any(|table| table.contains("::hglrt::equal_by<") && table.contains("Leg_hgl")),
+        "{orders:#?}"
+    );
+}
