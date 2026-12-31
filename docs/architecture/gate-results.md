@@ -122,15 +122,17 @@ done | xargs awk 'FNR == 1 { files++ } /^test / { tests++ } END { print files, t
    once per wholly matching job. Label this gross job CPU, including
    checks and emission that still run. For a mixed job report only its
    total as an upper bound and leave matching CPU unknown unless the
-   report times the matching work separately. With reporting enabled,
-   each Core root has a separate job and Linux adds `core:docs`.
+   report times the matching work separately. Parallel runs give one
+   `SDK job pool` total because the child CPU counter includes all
+   overlapping groups. On serial runs with reporting enabled, each
+   Core root has a separate job and Linux adds `core:docs`.
    The two SDK groups `sdk:gate-runtime` and `sdk:gate-rest` each
    span harness entries. Without reporting the jobs collapse to
    `core:all` (plus Linux docs) and `sdk:gate`.
    Never prorate CPU by case count or add Ninja edge seconds to it.
 
 Use the final passing attempt for each job. The [packed runner](../../crates/hgl_build_tool/src/packed.rs)
-prints `SDK job` before validating the documentation report, so a timing
+can print `SDK job` before validating the documentation report, so a timing
 line alone cannot establish success. Record missing CPU readings as unknown.
 The [build driver's object counts](hgraph.md#the-build-driver) measure
 sharing within a run. Neither a restored object nor a ready-made runtime

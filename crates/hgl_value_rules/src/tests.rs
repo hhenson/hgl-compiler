@@ -113,6 +113,12 @@ fn the_shared_cases_hold() {
                     written(apply(whole(left), whole(right)))
                 };
                 let found = match operation {
+                    "add_if" => written_f64(mixed::add(whole(left), real(right))),
+                    "sub_if" => written_f64(mixed::subtract(whole(left), real(right))),
+                    "sub_fi" => written_f64(mixed::subtract_from(real(left), whole(right))),
+                    "mul_if" => written_f64(mixed::multiply(whole(left), real(right))),
+                    "div_if" => written_f64(mixed::divide(whole(left), real(right))),
+                    "div_fi" => written_f64(mixed::divide_by(real(left), whole(right))),
                     "add" => of_whole(add),
                     "subtract" => of_whole(subtract),
                     "multiply" => of_whole(multiply),
