@@ -555,8 +555,9 @@ fn jobs(text: &str) -> Result<NonZeroUsize, String> {
 #[derive(Args)]
 struct DenyArgs {
     /// Reject what the check NAME finds, and build and run nothing then.
-    /// `debug-print` finds each call of core's `debug_print`. May be
-    /// repeated.
+    /// `debug-print` finds each call of core's `debug_print`, and
+    /// `missing-docs` each exported declaration, field, enum member and
+    /// native property with no documentation comment. May be repeated.
     #[arg(long = "deny", value_name = "NAME", value_parser = denied_name())]
     denied: Vec<Denied>,
 }
