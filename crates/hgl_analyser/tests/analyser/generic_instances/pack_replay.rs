@@ -536,6 +536,7 @@ fn check_both_codes(declaration: &str, cases: &[(&str, &str, &[&str])]) {
 const NULL: &str = "type/null.context_type";
 const EMPTY: &str = "type/sequence.context_type";
 const MISMATCH: &str = "type/type.mismatch";
+const NO_CANDIDATE: &str = "operator/operator.no_candidate";
 
 /// GEN-2b (item 4), GEN-10, TYPE-5: the fields that share a pack settle
 /// together, and each is then held to it, a contextual entry included.
@@ -860,7 +861,8 @@ fn callback_result_decides_a_pack_its_input_leaves_open() {
 
 /// GEN-2, GEN-7, GEN-17, FN-17: the instance holds a callback to the pack
 /// that a graph value settles, as the direct call does, and selects a generic
-/// function or an operator by it (#2103).
+/// function or an operator by it (#2103). An operator that no candidate fits
+/// has none (GEN-5).
 #[test]
 fn settled_pack_checks_a_named_callback() {
     let declaration = format!(
@@ -882,7 +884,7 @@ fn settled_pack_checks_a_named_callback() {
             ("\"a\"", "f((1.5, chosen), text)", &[]),
             ("1.5", "f((1.5, chosen), second)", &[]),
             ("1.5", "f((1.5, chosen), judged)", &[]),
-            ("\"a\"", "f((1.5, chosen), judged)", &[MISMATCH]),
+            ("\"a\"", "f((1.5, chosen), judged)", &[NO_CANDIDATE]),
         ],
     );
 }

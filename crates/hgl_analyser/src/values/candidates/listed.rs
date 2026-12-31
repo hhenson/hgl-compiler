@@ -141,6 +141,7 @@ impl<'a> Typer<'a> {
             &type_packs,
             (&tried.given, &tried.bound, &wanted),
             (reading.widening, reading.converting(), false),
+            reading.options.lacking,
         ) == Ok(false);
     }
 }

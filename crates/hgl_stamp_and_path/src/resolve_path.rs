@@ -70,7 +70,13 @@ pub fn resolve_path(
         Ok(())
     }
 
+    let mut whole = std::path::absolute(path)?;
+    // `absolute` keeps a last slash and drops a last dot, which asks for
+    // more: search permission inside the directory.
+    if directory_suffix(path) == Some(".") {
+        whole.push(".");
+    }
     let mut resolved = PathBuf::new();
-    follow(&mut resolved, &std::path::absolute(path)?, lookup, &mut 0)?;
+    follow(&mut resolved, &whole, lookup, &mut 0)?;
     Ok(resolved)
 }
