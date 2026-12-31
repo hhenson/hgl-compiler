@@ -166,11 +166,12 @@ bool keys_behind_within(const hgraph::TSInputView& near, Far far) {
 
 /// `clients`: this is the whole dictionary. Each of its entries has a value
 /// (CSVC-45), so its keys change with a tick alone.
-std::optional<Crossing> capture_dictionary(const hgraph::TSInputView& near, Far far, bool sampled, bool clients) {
+std::optional<Crossing> capture_dictionary(const hgraph::TSInputView& near, Far far, bool sampled,
+                                           const std::set<std::uint64_t>* clients) {
     const bool ticked = sampled || near.modified();
-    const bool rows = keyed_detail::holds_dictionary(*near.schema()->element_ts());
+    const bool rows = !clients && keyed_detail::holds_dictionary(*near.schema()->element_ts());
     const bool behind = !clients && (far == nullptr || keys_behind(near, far));
-    if (!ticked && !behind && !rows) {
+    if (!ticked && !behind && !rows && (!clients || clients->empty())) {
         return std::nullopt;
     }
     Crossing change{.kind = Kind::keyed};
@@ -191,7 +192,9 @@ std::optional<Crossing> capture_dictionary(const hgraph::TSInputView& near, Far 
             left_by_age = left_by_age || child.modified();
         }
     };
-    if (sampled || behind || rows) {
+    if (clients != nullptr) {
+        visit_clients(near, sampled, *clients, take);
+    } else if (sampled || behind || rows) {
         // A row can change with no tick of the dictionary around it (SET-1).
         for (const auto& [key, child] : entries.items()) {
             take(key, child);
@@ -200,6 +203,8 @@ std::optional<Crossing> capture_dictionary(const hgraph::TSInputView& near, Far 
         for (const auto& [key, child] : entries.modified_items()) {
             take(key, child);
         }
+    }
+    if (!sampled && !behind && !rows) {
         // END-5: an entry can lose its value and keep its key, which is no
         // tick of the entry.
         const auto data = near.data_view().as_dict();
@@ -280,7 +285,7 @@ std::optional<Crossing> capture(const hgraph::TSInputView& near, Far far, bool s
     switch (near.schema()->kind) {
     case TSTypeKind::TSW: return capture_window(near, far, sampled);
     case TSTypeKind::TSS: return capture_set(near, far, sampled);
-    case TSTypeKind::TSD: return capture_dictionary(near, far, sampled, false);
+    case TSTypeKind::TSD: return capture_dictionary(near, far, sampled, nullptr);
     case TSTypeKind::TSB:
     case TSTypeKind::TSL: return capture_indexed(near, far, sampled);
     default: break;
@@ -371,8 +376,9 @@ void deliver_entries(const hgraph::TSOutputView& far, const Crossing& crossing) 
 
 } // namespace
 
-std::optional<Crossing> captured(const hgraph::TSInputView& near, const hgraph::TSInputView& far) {
-    return near.valid() ? capture_dictionary(near, &far, near.delta_is_sampled_rebind(), true) : std::nullopt;
+std::optional<Crossing> captured(const hgraph::TSInputView& near, const hgraph::TSInputView& far,
+                                 const std::set<std::uint64_t>& rekeyed) {
+    return near.valid() ? capture_dictionary(near, &far, near.delta_is_sampled_rebind(), &rekeyed) : std::nullopt;
 }
 
 void deliver(const hgraph::TSOutputView& far, const Crossing& crossing) {

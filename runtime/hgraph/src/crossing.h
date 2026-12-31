@@ -6,12 +6,16 @@
 // lost its value, and it does not sample a window inside an entry that joins.
 #pragma once
 
+#include <hglrt/service_ids.h>
+
 #include <hgraph/types/time_series/ts_input.h>
 #include <hgraph/types/time_series/ts_output.h>
 #include <hgraph/types/value/value.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -58,10 +62,39 @@ struct Crossing {
     std::optional<std::size_t> size{};
 };
 
+/// SVC-53, CSVC-46: visit the whole dictionary on a sample. Otherwise
+/// include clients whose keys changed silently (SET-1) once, even if they
+/// ticked too. Only the outer dictionary has client ids.
+template <class Take>
+void visit_clients(const hgraph::TSInputView& near, bool sampled, const std::set<std::uint64_t>& rekeyed,
+                   Take take) {
+    const auto entries = near.as_dict();
+    if (sampled) {
+        for (const auto& [key, child] : entries.items()) {
+            take(key, child);
+        }
+        return;
+    }
+    if (near.modified()) {
+        for (const auto& [key, child] : entries.modified_items()) {
+            if (rekeyed.empty() || !rekeyed.contains(key.checked_as<requestor_id>().number)) {
+                take(key, child);
+            }
+        }
+    }
+    for (const auto number : rekeyed) {
+        const hgraph::Value key{requestor_id{number}};
+        if (entries.contains(key.view())) {
+            take(key.view(), entries.at(key.view()));
+        }
+    }
+}
+
 /// What `far`, which holds what `near` held one step before, changes by, or
 /// none where it changes by nothing: where values only left a window by their
 /// age, which leave the far one of themselves.
-std::optional<Crossing> captured(const hgraph::TSInputView& near, const hgraph::TSInputView& far);
+std::optional<Crossing> captured(const hgraph::TSInputView& near, const hgraph::TSInputView& far,
+                                 const std::set<std::uint64_t>& rekeyed);
 
 /// Changes `far` by `crossing`.
 void deliver(const hgraph::TSOutputView& far, const Crossing& crossing);
