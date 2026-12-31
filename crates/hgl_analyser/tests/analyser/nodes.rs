@@ -1445,3 +1445,27 @@ fn a_second_field_binding_requires_the_whole_generic_child() {
     );
     assert_eq!(read("all_valid(rows[0])"), NONE);
 }
+
+/// TIME-3, TIME-4, TIME-9: a pulse admits a validity probe even when
+/// the selected row from a map has no valid children.
+#[test]
+fn a_row_validity_probe_requires_only_its_pulse() {
+    let checked = module(
+        "fn row_valid(xs: list<i64>, pulse: i64) -> bool {
+    when modified(pulse) && valid(pulse) { return valid(xs) }
+}
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let [
+        Stmt::Hook {
+            header: Some(header),
+            ..
+        },
+    ] = body(&checked, "row_valid").statements.as_slice()
+    else {
+        panic!("expected one when handler");
+    };
+    assert_eq!(header.subscribed, [1]);
+    assert_eq!(header.required, [1]);
+}

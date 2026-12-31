@@ -97,6 +97,14 @@ pub fn set<K: Eq + Hash + Clone>(written: Vec<K>) -> Vec<K> {
     written.into_iter().filter(fresh).collect()
 }
 
+/// COLL-8, COLL-11. Insert into an owned ordinary set, keeping the first equal
+/// member. A snapshot has its own vector, and the caller keeps its allocation.
+pub fn insert_set_member<K: PartialEq>(members: &mut Vec<K>, member: K) {
+    if !members.contains(&member) {
+        members.push(member);
+    }
+}
+
 /// The entries `written`, one for each key, with the value written last (COLL-7).
 pub fn dict<K: Eq + Hash + Clone, V>(written: Vec<(K, V)>) -> Vec<(K, V)> {
     let mut places = HashMap::new();
@@ -488,6 +496,41 @@ mod tests {
             updated: updated.to_vec(),
             removed: removed.to_vec(),
         }
+    }
+
+    /// COLL-8, COLL-11. Insertion keeps the first equal value and an older snapshot.
+    #[test]
+    fn insertion_keeps_the_first_member_and_its_snapshot() {
+        #[derive(Clone)]
+        struct Quote {
+            id: i64,
+            price: i64,
+        }
+        impl PartialEq for Quote {
+            fn eq(&self, other: &Self) -> bool {
+                self.id == other.id
+            }
+        }
+
+        let mut values = Vec::with_capacity(2);
+        values.push(Quote { id: 1, price: 10 });
+        let snapshot = values.clone();
+        let storage = values.as_ptr();
+        insert_set_member(&mut values, Quote { id: 1, price: 20 });
+        insert_set_member(&mut values, Quote { id: 2, price: 30 });
+        assert_eq!(
+            values.iter().map(|quote| quote.price).collect::<Vec<_>>(),
+            [10, 30]
+        );
+        assert_eq!(values.as_ptr(), storage);
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].price, 10);
+
+        // An atomic list is held as its ordinary payload.
+        let mut whole = vec![vec![1, 2]];
+        insert_set_member(&mut whole, vec![1, 2]);
+        insert_set_member(&mut whole, vec![3]);
+        assert_eq!(whole, [vec![1, 2], vec![3]]);
     }
 
     /// S1 to S4, TIME-7, END-5: a whole write, a change, a removal and a write after

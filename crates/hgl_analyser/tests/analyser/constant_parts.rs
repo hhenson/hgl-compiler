@@ -1887,3 +1887,24 @@ const fn bad() -> bool => divide_by<0>()
         ]
     );
 }
+
+/// GEN-8c, ERR-12, TST-11: raises cannot catch a required constant
+/// read. Passing the optional field to an optional slot is valid.
+#[test]
+fn a_failed_generic_argument_rejects_even_inside_raises() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Fields { maybe: i64? }
+const fn fields() -> Fields => Fields(maybe: null)
+const ROW: Fields = fields()
+const ABSENT: any? = ROW.maybe
+const fn optional_value<const X: any?>() -> any? => X
+const fn relay_value<const X: any>() -> any? => optional_value<X>()
+test projected {
+    assert optional_value<ABSENT>() == null
+    assert raises("value.null") { relay_value<ABSENT>() } #! type/constant.failure GEN-8
+}
+"#,
+    )]);
+}
