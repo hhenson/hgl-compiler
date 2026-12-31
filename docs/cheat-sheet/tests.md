@@ -16,10 +16,13 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick. On `hgl-rust`, compare literal numeric, Boolean, text and calendar traces | [TST-6][tst] |
 | `assert eval fee() == [7]` | On hgraph, evaluate the feed directly against the adaptor bound at the default path | [TST-5][tst], [SVC-3][svc] |
 | `eval doubled([keep(1us): 7, 1us: 9])` | The generic function `keep(1us)` returns `1us`, so the second key gives `trace.key_order`. Constant keys must increase in both inputs and expectations | [TST-7][tst] |
+| `assert eval doubled([7]) == eval doubled([0s: 7])` | On hgraph both runs publish 14 at the first tick. Runs compare exact deltas by default, even when one returns the delta itself. A written expectation shares its run's notation | [TST-4][tst], [TST-7][tst], [TST-16][tst] |
 | `assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]` | Times count from the start. The end is exclusive | [TST-7][tst], [TST-8][tst] |
 | `assert eval doubled(value: [0us: 7]) != [@1970-01-01T00:00Z: 14]` | A timed expectation can name an absolute time before the run starts. This assertion passes because the timestamps differ | [TST-4][tst], [TST-7][tst] |
 | `let seen = eval doubled(value: [7, _, 9])` | Compare the trace or pass it to a `const fn`, including a selected operator candidate such as `ticks(seen)`. Storing it in a collection reports `trace.escape`. Binding it with `var` reports `trace.variable` | [TST-3][tst] |
 | `assert raises("numeric.division_by_zero") { eval divides([1, 0]) }` | The run fails with this code and cleanup succeeds on both targets | [TST-10][tst] |
+| `assert raises({ "value.missing_key" }) { assert true }` | The code must be a string literal. A block gives `test.raises_code` | [TST-10][tst] |
+| `assert eval item_seen([stock]) == { [stock] }` | A concrete input can supply an abstract parameter. Expecting its whole value gives `type.mismatch` even in a block. Use a delta or a placeholder | [TST-5][tst] |
 | `run{length: 500ms} prices()` | Real time, in an `integration_test` only | [TST-17][tst] |
 | `eval beats()` | An application's run, simulated; `run` is in real time | [RUN-3][run] |
 | `eval paced(square, 3)` | An entry may take a function, named or written there. `--arg` replaces its other arguments only | [RUN-1][run], [FN-1][fn] |

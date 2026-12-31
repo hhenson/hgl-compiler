@@ -2,6 +2,10 @@ module sheet.nodes part capabilities
 
 # What a node may inject, beside `out`. A second file of `sheet.nodes`.
 
+# UNIT-10, TIME-9. Only a call selects a wake.
+# expect-error(name, "name.unknown")
+const fn wake() -> bool => scheduled
+
 fn polled(price: i64) -> str {
     inject scheduler
     when scheduled() { return "woken" }

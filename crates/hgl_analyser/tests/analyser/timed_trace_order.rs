@@ -84,6 +84,22 @@ test order {
     );
 }
 
+/// TST-7, EXPR-1: a flat sum can have more links than the constant
+/// reader allows nested calls. Compare the result on both sides of eval.
+#[test]
+fn long_duration_sums_are_constant_trace_keys() {
+    let sum = ["1us"; 65].join(" + ");
+    let trace = format!("[{sum}: 7, 65us: 9]");
+    for expectation in [false, true] {
+        let summary = findings(&trace, expectation);
+        assert_eq!(summary.len(), 1, "{summary:?}");
+        assert!(
+            summary[0].ends_with(" type/trace.key_order TST-7"),
+            "{summary:?}"
+        );
+    }
+}
+
 /// TST-7: keys strictly increase in inputs and expectations, using
 /// instant ordering for datetimes rather than their written local time.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]

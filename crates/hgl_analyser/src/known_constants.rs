@@ -1424,22 +1424,8 @@ impl<'a> Reader<'a> {
                 }
                 _ => return Err(Unread),
             }
-        } else if let Some((operator, left, right)) = value.kind.binary() {
-            let left = self.scalar(left, depth, generics)?;
-            match (&left, operator) {
-                (ConstantValue::Bool(false), BinaryOperator::And)
-                | (ConstantValue::Bool(true), BinaryOperator::Or) => left,
-                _ => {
-                    let right = self.scalar(right, depth, generics)?;
-                    let value = crate::constant::combined(operator, &left, &right);
-                    if matches!(value, ConstantValue::Unevaluated)
-                        && crate::constant::fails(operator, &left, &right)
-                    {
-                        return Err(self.fails());
-                    }
-                    value
-                }
-            }
+        } else if let Some(binary) = value.kind.binary() {
+            self.scalar_chain(binary, depth, generics)?
         } else if let Some((operator, operand)) = value.kind.unary() {
             let operand = self.scalar(operand, depth, generics)?;
             let value = crate::constant::negated_or_not(operator, &operand);
@@ -1460,6 +1446,52 @@ impl<'a> Reader<'a> {
             category: ValueCategory::Value,
             widened: false,
         })
+    }
+
+    /// EXPR-1, UNIT-13: fold left-associated builtin operations in source
+    /// order. Each inner link spends a step without nesting another read.
+    fn scalar_chain(
+        &mut self,
+        (operator, mut left, right): (BinaryOperator, &Expr, &Expr),
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<ConstantValue, ConstInputFault> {
+        let mut links = Vec::new();
+        // Only value-call frames use this shortcut. Other reads can replace
+        // an inner expression with a composed result or a configured label.
+        while self.frame.is_some()
+            && let Some((op, first, second)) = left.kind.binary()
+            && builtin_operation(self.program, left)
+            // Leave string concatenation and boxed equality to operation.
+            && left.ty != Type::Scalar(Scalar::Str)
+            && !matches!(op, BinaryOperator::Equal | BinaryOperator::NotEqual)
+        {
+            self.step()?;
+            links.push((op, second));
+            left = first;
+        }
+        let mut result = self.scalar(left, depth, generics)?;
+        for (op, operand) in links.into_iter().rev().chain([(operator, right)]) {
+            // EXPR-6: skip the right operand only for this link.
+            if matches!(
+                (&result, op),
+                (ConstantValue::Bool(false), BinaryOperator::And)
+                    | (ConstantValue::Bool(true), BinaryOperator::Or)
+            ) {
+                continue;
+            }
+            let right = self.scalar(operand, depth, generics)?;
+            let value = crate::constant::combined(op, &result, &right);
+            if matches!(value, ConstantValue::Unevaluated) {
+                return Err(if crate::constant::fails(op, &result, &right) {
+                    self.fails()
+                } else {
+                    ConstInputFault::Unread
+                });
+            }
+            result = value;
+        }
+        Ok(result)
     }
 
     /// The components of one joined pattern share the same depth budget.
