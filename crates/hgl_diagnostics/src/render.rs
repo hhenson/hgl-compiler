@@ -19,8 +19,8 @@
 //! ```
 //!
 //! The heading is the diagnostic's category and code. The notes begin with
-//! the specification rule it cites. A code the specification has not
-//! catalogued gets a further note that says it is local to this compiler.
+//! the specification rule it cites. An error's code that the specification has
+//! not catalogued gets a further note that says it is local to this compiler.
 
 use std::io::{self, IsTerminal};
 use std::ops::Range;
@@ -144,7 +144,7 @@ fn translate(diagnostic: &Diagnostic) -> cs::Diagnostic<FileId> {
     if let Some(rule) = diagnostic.rule {
         notes.push(format!("rule {rule}"));
     }
-    if !diagnostic.code.is_catalogued() {
+    if !diagnostic.code.is_catalogued() && diagnostic.severity == Severity::Error {
         notes.push(format!(
             "{} is a compiler-local code; the specification has not catalogued this rejection",
             diagnostic.code.as_str()

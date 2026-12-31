@@ -12,7 +12,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `and_(market_open, venue_ready)`, `not_(market_open)` | Lifted Boolean calls on hgraph and `hgl-rust`; `or_` also lifts | `and_`, `not_` | [OPS-5][ops], [FN-6][fn] |
 | `const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()` | A pool of memory for each run, which `bind link{pool: FEEDS} at "a"` gives a native adaptor and a hook reads, `FEEDS.used_bytes`; `inject buffer_pool` is the run's own | none | [TIME-13][time], [CAP-9][cap] |
 | `null_sink(charge(x))` | Pass a result to a sink to keep the node. A bare `charge(x)` with no effect warns in a graph | none | [ERR-10][err], [FN-3][fn] |
-| `@suppress_warning("name.hides_declaration")` | No such warning for this function | none | [ERR-10][err] |
+| `@suppress_warning("name.hides_declaration")` | No such warning for this function. Refused for the compiler's own `sequence.braces_expected` and `operator.sequence_reading` | none | [ERR-10][err] |
 | `# format: off` | `hgl format` leaves the next statement, member or declaration as it is written | none | [SDOC-5][sdoc] |
 
 [cap]: https://github.com/hhenson/hgl_core/blob/main/spec/capabilities.md

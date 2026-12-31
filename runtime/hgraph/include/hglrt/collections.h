@@ -210,6 +210,14 @@ HGLRT_NO_DANGLING const V& entry_at(const dict<K, V>& book, const std::type_iden
     return found->second;
 }
 
+/// EXPR-7, ERR-6, TIME-7: a temporary book dies before a held right-hand
+/// side is published. Copy just the selected entry, including for const books.
+template <class K, class V>
+V entry_at(const dict<K, V>&& book, const std::type_identity_t<K>& key,
+           std::source_location where = std::source_location::current()) {
+    return entry_at(book, key, where);
+}
+
 /// `book[key]` as a place that a compound assignment reads first, or that is
 /// part of a larger place (EXPR-3, TYPE-1, ERR-1): the key must be stable and
 /// present.

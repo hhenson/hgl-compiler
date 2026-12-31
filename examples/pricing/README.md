@@ -413,6 +413,10 @@ fn approved_tick(price: i64, open: bool, const adjustment: i64) -> i64 {
 }
 ```
 
+On hgraph, `checked_tick` in the same file withdraws the quote when the
+adjusted price falls to zero or below. A second rejected tick leaves
+readers asleep ([TIME-7][temporal]).
+
 The same price rule works for a single tick and for every tick in a trace
 ([FN-6][functions]). The test checks both forms on a price at the threshold.
 
