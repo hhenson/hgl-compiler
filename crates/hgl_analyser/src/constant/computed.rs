@@ -265,8 +265,8 @@ pub(crate) fn fails_in_part(
         && let Some(input) = super::operand(at, Operand::Sole)
     {
         if *operator == UnaryOperator::Negate
-            && !super::configured(at)
-            && super::is_least_magnitude(at.body, input.value)
+            && !walk::configured(at.body, at.used)
+            && walk::is_least_magnitude(at.body, input.value)
         {
             return false;
         }
