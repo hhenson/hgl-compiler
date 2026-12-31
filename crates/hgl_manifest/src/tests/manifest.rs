@@ -572,3 +572,38 @@ fn warnings_come_in_key_order() {
     let keys: Vec<&str> = parsed.warnings.iter().map(|w| w.key.as_str()).collect();
     assert_eq!(keys, ["a", "z"]);
 }
+
+#[test]
+fn a_librarys_name_is_an_identifier() {
+    // LIB-16, LEX-1: its modules begin with it, the project's own too.
+    for good in ["rates_2", "_rates", "native"] {
+        assert!(super::parse(&format!("[library]\nname = \"{good}\"\n")).is_ok());
+    }
+    for bad in ["2rates", "my-rates", "a.b", "_", "fn", "i64"] {
+        let text = format!("[library]\nname = \"{bad}\"\n");
+        for message in [refused(&text), refused_project(&text)] {
+            assert!(
+                message.contains("`library.name`") && message.contains(&format!("`{bad}`")),
+                "{message}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_two_tables_may_name_one_directory_by_two_paths() {
+    // LIB-9: as two libraries may.
+    let (_held, dir) = real_temp();
+    std::fs::create_dir(dir.join("a")).unwrap();
+    std::os::unix::fs::symlink("a", dir.join("link")).unwrap();
+    let read = |other: &str| {
+        let text = format!(
+            "[dependencies]\na = {{ path = \"a\" }}\n\
+             [test-dependencies]\na = {{ path = \"{other}\" }}\n"
+        );
+        Manifest::parse_project(&dir.join("hgl.toml"), &text)
+    };
+    assert!(read("link").is_ok());
+    assert!(read("elsewhere").is_err());
+}

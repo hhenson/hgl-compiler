@@ -46,11 +46,11 @@ Rules for every stage:
 | `hgl_value_rules` | The arithmetic of `i64` and `f64` (NUM-1 to NUM-3, NUM-12); `date`, `time`, `datetime`, `civil_datetime` and `duration`, and their arithmetic (OPS-1, OPS-4, OPS-10, OPS-13), but no zone; the text of these, of `i64`, `f64`, `bool` and `str`, with a specifier and with none (FMT-4, FMT-5, OPS-6); `write` (OUT-1, OUT-2). It also defines `tenor`, its arithmetic, order, text and calendar primitives (TYPE-17, TEN-1 to TEN-5, TEN-8, TEN-9), and which struct is held (EXPR-34.8), which `hgl_lower` and the Rust engine ask. It has no dependency. The analyser's constant evaluator calls the arithmetic. `hgl_rust` reads the specifiers of a format string with it. The Rust engine uses the temporal values and scalar text (#2929). `scalar_cases.inc`, `temporal_cases.inc`, `tenor_cases.inc` and `text_cases.inc` in `runtime/hgraph/tests` check it and the hgraph runtime library by the same cases | implemented |
 | `hgl_doc` | Analysed interfaces and their attached SDOC comments to an HTML reference or JSON API model | [documentation.md](documentation.md) |
 | `hgl_runner` | The cases of a program and the outcome of each | rejection cases (`# expect-error`); executable cases handed to a target to run; see [Test runner](architecture/runner.md). The `hgl_hgraph` tests use it to omit rejection cases before comparing emitted fixtures. |
-| `hgl_cli` | The `hgl` command | `hgl tokens`, `hgl tree`, `hgl check`, `hgl doc`, `hgl test`, `hgl emit`, `hgl prepare`, `hgl build`, `hgl run`, `hgl fetch`, `hgl add`, `hgl update`. See [CLI](architecture/cli.md) |
+| `hgl_cli` | The `hgl` command | `hgl tokens`, `hgl tree`, `hgl check`, `hgl doc`, `hgl test`, `hgl emit`, `hgl prepare`, `hgl build`, `hgl run`, `hgl fetch`, `hgl add`, `hgl update`, `hgl libraries`. See [CLI](architecture/cli.md) |
 | `hgl_driver` | Shared source discovery, program preparation, reports, and target interface | [Bundled core](architecture/analyser.md#body-tree) also serves analyser tests. Reports ask `hgl_lower` for the warnings of a program that no target writes; driver tests use it to compare both input paths. See [Target commands](architecture/cli.md#target-commands) |
 | `hgl_targets` | Registers target drivers, their command-line names, and the default target's version text | see [Target commands](architecture/cli.md#target-commands) |
-| `hgl_manifest` | Reads and edits `hgl.toml`, resolves requirements and checks and writes `hgl.lock` (LIB-6 to LIB-10, LIB-12, FND-12). Used by `hgl_fetch` and [CLI project roots](architecture/cli.md#project-roots) | implemented |
-| `hgl_fetch` | Chooses releases for `hgl add` and `hgl update`. All three library commands use `git` to fetch trees into `libraries/NAME/COMMIT/` and write `hgl.lock` (LIB-10 to LIB-14). See [Fetching libraries](architecture/cli.md#fetching-libraries) | implemented |
+| `hgl_manifest` | Reads and edits `hgl.toml`, resolves requirements and checks and writes `hgl.lock` (LIB-3, LIB-6 to LIB-10, LIB-12, FND-12). Asks `hgl_lexer` whether a library's name is an identifier (LIB-16). Used by `hgl_fetch` and [CLI project roots](architecture/cli.md#project-roots) | implemented |
+| `hgl_fetch` | Chooses releases for `hgl add` and `hgl update`. All three library commands use `git` to fetch trees into `libraries/NAME/COMMIT/` and write `hgl.lock` (LIB-10 to LIB-14). Also gives the locked libraries to the build commands and `hgl libraries`. See [Fetching libraries](architecture/cli.md#fetching-libraries) | implemented |
 | `hgl_release_notes` | Decodes the Cargo workspace version and checks release files against the merge base | implemented |
 | `hgl_test_paths` | Resolves paths for tests and the build tool from the unpacked tree or Cargo | implemented |
 | `hgl_build_tool` | Checks Core case results against the parser inventory via `hgl_driver` and `hgl_runner`, packages releases and Cargo test programs, and runs workspace checks | implemented |
@@ -102,7 +102,8 @@ under `constraint` (TST-12). Every lexical code is catalogued. The parser
 reports the catalogue's one code for the grammar, `syntax.expected_token`,
 and its two for documentation comments, `doc.unattached` and
 `doc.repeated` (SDOC-1). Its one local code is `syntax.nesting_limit`:
-the compiler bounds nesting. The analyser lists its local codes in
+the compiler bounds nesting. Source loading has `module.owner` (LIB-16),
+the [module names of a library](architecture/cli.md#project-roots). The analyser lists its local codes in
 `hgl_analyser::codes::local`. They are `schemas.form` (GEN-10), `requirement.callee` (GEN-3, GEN-16),
 `generic.choice_limit` (GEN-14),
 `generic.length_limit` (GEN-10), `range.passes` (CTRL-16), those of

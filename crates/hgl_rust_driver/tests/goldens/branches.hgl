@@ -60,3 +60,5 @@ test the_same_value_again {
 test an_input_without_a_value {
     assert eval chosen([false, _, true, _], [_, 3, _, 4]) == [_, 1, 6, 8]
 }
+
+# eval-run: compiler, 7 tests: if and switch over a connection, by one record for both targets
