@@ -21,6 +21,7 @@ use crate::values::dependent_packs::{
 use crate::values::fit::whole;
 use crate::values::inference::{mentions, unsaid};
 use crate::values::law_calls::{unstated_note, verdicts};
+use crate::values::modes::Modes;
 use crate::values::operands::{DeclarationOperands, SourceOperands, generic_default};
 use crate::values::pack_entries::spread_operands;
 use crate::values::quantifiers::positive_anys;
@@ -399,7 +400,13 @@ impl Typer<'_> {
         }
         let mark = self.mark();
         let before = self.deferred_key_mark();
-        let read = self.read_source(value, None);
+        // EXPR-34, CTRL-16: this trial judges no test, and no branch that one
+        // selects. Where the call leaves its arguments unread, an instance does.
+        let tests = (value.operations())
+            .any(|part| matches!(part.predicate(), Some(Predicate::Is | Predicate::Cast)));
+        let read = self.with_position(Modes::JUDGING_NOTHING, tests, |typer| {
+            typer.read_source(value, None)
+        });
         let keys = (self.env.declaration.owner).map_or_else(KeyReadings::new, |owner| {
             self.env.program.deferred_keys_since(owner, before)
         });

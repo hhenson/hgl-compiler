@@ -102,6 +102,9 @@ pub(super) struct Modes {
     /// Reads a branch that is left to the instances for what the types of its
     /// tests of a value name (EXPR-34, GEN-7j).
     naming_tests: bool,
+    /// Reads an argument of a call that waits for a pack only for its type:
+    /// it judges no test and no branch for the instances (EXPR-34, CTRL-16).
+    judging_nothing: bool,
     /// The parameter locations with finite choices while reading a deferred
     /// arm for D2–D4. An empty list still enables admission (GEN-7b to GEN-7d).
     branch_memberships: Option<Rc<[Location]>>,
@@ -182,6 +185,8 @@ impl Modes {
     pub(super) const DEFER_PARTS: Position<bool> = Position(|modes| &mut modes.defer_parts);
     /// A trial of a branch for what its tests name (EXPR-34, GEN-7j).
     pub(super) const NAMING_TESTS: Position<bool> = Position(|modes| &mut modes.naming_tests);
+    /// A trial of an argument for its type alone (EXPR-34, CTRL-16).
+    pub(super) const JUDGING_NOTHING: Position<bool> = Position(|modes| &mut modes.judging_nothing);
     /// Declaration admission in a deferred arm (GEN-7j).
     pub(super) const BRANCH_MEMBERSHIPS: Position<Option<Rc<[Location]>>> =
         Position(|modes| &mut modes.branch_memberships);
@@ -322,6 +327,12 @@ impl Modes {
     /// Whether a branch is read for what its tests name (EXPR-34, GEN-7j).
     pub(super) fn naming_tests(&self) -> bool {
         self.naming_tests
+    }
+
+    /// Whether what the declaration reads here is judged for its instances:
+    /// no trial that leaves its tests and branches to them (EXPR-34, CTRL-16).
+    pub(super) fn judges_for_instances(&self) -> bool {
+        !self.naming_tests && !self.judging_nothing
     }
 
     /// Whether the current arm read keeps declaration admission reports.

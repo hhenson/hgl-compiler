@@ -76,7 +76,7 @@ impl Typer<'_> {
     /// CTRL-16: notes that the declaration's own reading does not select
     /// `branch`, so that what is written there is no dependency (UNIT-13).
     pub(in crate::values) fn skip_branch(&mut self, branch: &SourceUse) {
-        if self.env.instance().is_empty() && !self.modes.naming_tests() {
+        if self.env.instance().is_empty() && self.modes.judges_for_instances() {
             let program = self.env.program;
             let site = tables::branch_site(program, branch.owner, branch.used);
             program.skipped_branches.borrow_mut().insert(site);

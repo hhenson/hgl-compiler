@@ -283,7 +283,7 @@ impl<'a> Typer<'a> {
         let given: Vec<_> = given.iter().map(|(at, given)| (*at, given)).collect();
         // The sizes of a branch that the declaration reads are held with the
         // rest of its body's ([`Program::judged_branches`]).
-        if !instance && !self.modes.naming_tests() {
+        if !instance && self.modes.judges_for_instances() {
             program.judged_branches.borrow_mut().insert(site);
         }
         let sized = !program.judged_branches.borrow().contains(&site);
