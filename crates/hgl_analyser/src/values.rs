@@ -384,6 +384,59 @@ fn label_candidates(program: &Program) -> std::collections::BTreeMap<usize, Hash
     candidates
 }
 
+/// UNIT-13, FMT-9: a module constant can get its pattern through a chain
+/// of value functions. Publish their typed bodies before a graph decides
+/// whether the result is a connection (FN-3, GEN-5). The constant reader
+/// still decides which calls it can evaluate.
+fn pattern_helpers(program: &Program) -> std::collections::BTreeMap<usize, HashSet<usize>> {
+    let mut pending = Vec::new();
+    for module in &program.modules {
+        for constant in module.constants.iter().flatten() {
+            constant.value.walk(&mut |value| {
+                if let ExprKind::Call { callee, .. } = &value.kind
+                    && let Some(target) = callee.declaration()
+                {
+                    pending.push(target);
+                }
+            });
+        }
+    }
+    let mut helpers = std::collections::BTreeMap::<usize, HashSet<usize>>::new();
+    // Index each reached module once. A helper may call another helper
+    // declared in a later module, or refer back to itself.
+    let mut dependencies = HashMap::new();
+    while let Some((index, position)) = pending.pop() {
+        let module = &program.modules[index];
+        let declaration = &module.declarations[position];
+        if declaration.kind != DeclarationKind::Function(Role::Value)
+            || !matches!(&module.details[position], Detail::Callable(s) if s.generics.is_empty())
+            || !helpers.entry(index).or_default().insert(position)
+        {
+            continue;
+        }
+        let edges = dependencies.entry(index).or_insert_with(|| {
+            let mut edges = HashMap::<OwnerId, Vec<_>>::new();
+            for (owner, _, usage) in module.resolved_names() {
+                if let crate::Binding::Declarations {
+                    module,
+                    declarations,
+                } = &usage.binding
+                {
+                    edges
+                        .entry(owner)
+                        .or_default()
+                        .extend(declarations.iter().map(|&target| (*module, target)));
+                }
+            }
+            edges
+        });
+        if let Some(called) = edges.remove(&declaration.typing_owner()) {
+            pending.extend(called);
+        }
+    }
+    helpers
+}
+
 /// TYPE-3, GEN-2: infer a concrete struct from one of its ancestor
 /// patterns and the requested parent. A missing binding or an invalid
 /// application rules out this candidate without reporting a source error.
@@ -475,13 +528,18 @@ pub(crate) fn check(
         reference: false,
     };
     read_constants(program, &empty, diagnostics, reports);
-    // CTRL-6: publish configured implementations before judging switch
-    // flow. Each declaration keeps its original slot and is typed once.
+    // CTRL-6, FMT-9: helpers may use configured switch labels, and
+    // graphs may use helpers. Publish in that order, typing each body once.
     let candidates = label_candidates(program);
-    let early_modules = candidates.keys().map(|&index| (index, true));
-    let modules = (0..program.modules.len()).map(|index| (index, false));
+    let helpers = pattern_helpers(program);
+    let early_modules = candidates
+        .iter()
+        .chain(&helpers)
+        .map(|(&i, set)| (i, Some(set)));
+    let modules = (0..program.modules.len()).map(|index| (index, None));
+    let mut published = HashMap::<usize, HashSet<usize>>::new();
     for (index, early) in early_modules.chain(modules) {
-        let published = candidates.get(&index);
+        let positions = early.or_else(|| published.get(&index));
         let selected = std::mem::take(&mut program.modules[index].selecting);
         let module = &program.modules[index];
         let (written, calls) = tables(module);
@@ -504,13 +562,20 @@ pub(crate) fn check(
             direct: &direct,
             resolved_written: &resolved_written,
         };
-        let mut declarations = read.read_declarations(early, published, selected, &mut headers);
-        if early {
+        let mut declarations =
+            read.read_declarations(early.is_some(), positions, selected, &mut headers);
+        if let Some(positions) = early {
             for body in declarations.bodies.iter_mut().flatten() {
                 lifting::record(program, body, false);
             }
             let module = &mut program.modules[index];
-            module.bodies = declarations.bodies;
+            module
+                .bodies
+                .resize_with(module.declarations.len(), || None);
+            for &position in positions {
+                module.bodies[position] = declarations.bodies[position].take();
+            }
+            published.entry(index).or_default().extend(positions);
             module.selecting = declarations.selected;
             module.direct_anonymous.extend(direct.into_inner());
             apply_resolved_written(module, resolved_written.into_inner());
@@ -527,7 +592,7 @@ pub(crate) fn check(
         declarations.lift_bodies(program, module);
         other.lift(program);
         declarations.lift_conditions_and_defaults(program);
-        if let Some(positions) = published {
+        if let Some(positions) = positions {
             for &position in positions {
                 declarations.bodies[position] = program.modules[index].bodies[position].take();
             }
@@ -634,7 +699,7 @@ struct ModuleRead<'a> {
 }
 
 /// Results kept by declaration slot until the module can be updated.
-/// The early pass publishes just the candidate bodies and their calls.
+/// Each early pass publishes just its selected bodies and their calls.
 struct DeclarationBodies {
     bodies: Vec<Option<Body>>,
     selected: Vec<Vec<Selecting>>,

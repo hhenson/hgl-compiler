@@ -544,8 +544,18 @@ pub(super) fn template_parameter(written: &str) -> String {
     format!("{}_p_", written.replace('_', "_1"))
 }
 
-/// A string as a C++ narrow string literal, for text the target writes
-/// itself: a test's identity.
+/// ERR-16, LEX-24: a decoded code for a C++ string view or string.
+/// A literal alone would end at the first zero byte.
+pub(super) fn error_code(code: &str) -> String {
+    let literal = string(code);
+    if code.contains('\0') {
+        format!("::std::string_view{{{literal}, {}}}", code.len())
+    } else {
+        literal
+    }
+}
+
+/// A string as a C++ narrow string literal.
 pub(crate) fn string(text: &str) -> String {
     let mut out = String::from("\"");
     for character in text.chars() {
@@ -678,6 +688,15 @@ mod tests {
     fn a_string_is_a_literal() {
         assert_eq!(string("demo.calc::sums"), "\"demo.calc::sums\"");
         assert_eq!(string("a\"b\\c\né"), "\"a\\\"b\\\\c\\n\\303\\251\"");
+    }
+
+    /// ERR-16, LEX-24: count decoded UTF-8 bytes, including U+0000.
+    #[test]
+    fn a_code_with_a_zero_byte_has_an_explicit_length() {
+        assert_eq!(
+            super::error_code("a\0é"),
+            r#"::std::string_view{"a\000\303\251", 4}"#
+        );
     }
 
     /// NATIVE-7: a named operator takes one `_` before its parameter types

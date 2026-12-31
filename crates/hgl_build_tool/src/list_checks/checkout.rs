@@ -51,11 +51,8 @@ pub(super) fn base_file(root: &Path, base: &str, path: &str) -> Result<(String, 
     })
 }
 
-/// Whether a path of the `check-lists-pins` step differs from `commit` in what is committed,
-/// in what is staged or in the working tree. Each counts: a pin that is
-/// committed and not checked out is no difference of the working tree. Where
-/// Git cannot tell, it differs.
-pub(super) fn pins_differ(root: &Path, commit: &str) -> crate::Result<bool> {
+/// Inputs of the pin checks, shared by local checks and pack selection.
+pub(crate) fn pin_paths() -> crate::Result<Vec<String>> {
     #[derive(serde::Deserialize)]
     struct Recipe {
         step: Vec<Step>,
@@ -66,13 +63,21 @@ pub(super) fn pins_differ(root: &Path, commit: &str) -> crate::Result<bool> {
         paths: Option<Vec<String>>,
     }
     let recipe: Recipe = toml::from_str(include_str!("../../../../tests.toml"))?;
-    let paths = recipe
+    recipe
         .step
         .into_iter()
         .find(|step| step.name == "check-lists-pins")
         .and_then(|step| step.paths)
         .filter(|paths| !paths.is_empty())
-        .ok_or("missing check-lists-pins paths in tests.toml")?;
+        .ok_or_else(|| "missing check-lists-pins paths in tests.toml".into())
+}
+
+/// Whether a path of the `check-lists-pins` step differs from `commit` in what is committed,
+/// in what is staged or in the working tree. Each counts: a pin that is
+/// committed and not checked out is no difference of the working tree. Where
+/// Git cannot tell, it differs.
+pub(super) fn pins_differ(root: &Path, commit: &str) -> crate::Result<bool> {
+    let paths = pin_paths()?;
     let comparisons: [&[&str]; 3] = [&[commit, "HEAD"], &["--cached", commit], &[commit]];
     Ok(comparisons.iter().any(|compared| {
         // A submodule's uncommitted files are not a change of its pin.
