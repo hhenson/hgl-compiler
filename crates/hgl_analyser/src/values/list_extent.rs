@@ -2,6 +2,7 @@
 //! `invalidate` of it or of a part of it (TYPE-16e), place by place: what `super::invalidated`
 //! must know to say whether an empty delta gives the result a value.
 
+use crate::types::ConstantValue;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A constant written in a list's delta, as `super::invalidated` reads it.
@@ -34,15 +35,12 @@ pub(super) struct Extent {
 }
 
 /// A step from a place to a part of it.
-#[derive(Clone, Copy)]
-pub(super) struct Step {
-    /// The position or the field; none where only the run says which.
-    pub(super) part: Option<i64>,
-    /// Whether it is a position of a list that grows to hold it
-    /// (TYPE-16e).
-    pub(super) grows: bool,
-    /// A dictionary key, whose entry is left to the run.
-    pub(super) dictionary: bool,
+#[derive(Clone)]
+pub(super) enum Step {
+    /// A position or field, and whether a list grows to hold it (TYPE-16e).
+    Position { part: Option<i64>, grows: bool },
+    /// END-11: a dictionary entry, by its collection key where known.
+    Dictionary(Option<ConstantValue>),
 }
 
 impl Extent {
@@ -225,14 +223,18 @@ impl Extent {
             *self = written;
             return;
         };
-        let Some(at) = step.part.filter(|at| *at >= 0) else {
+        let Step::Position {
+            part: Some(at @ 0..),
+            grows,
+        } = *step
+        else {
             *self = Extent::unknown();
             return;
         };
         let mut part = self.part(Some(at));
         part.set(rest, written);
         self.may_hold_value = true;
-        if step.grows {
+        if grows {
             self.grow(Some(at));
         }
         self.put(at, part);
@@ -246,11 +248,15 @@ impl Extent {
             *self = Extent::empty();
             return;
         };
-        let Some(at) = step.part.filter(|at| *at >= 0) else {
+        let Step::Position {
+            part: Some(at @ 0..),
+            grows,
+        } = *step
+        else {
             *self = Extent::unknown();
             return;
         };
-        if step.grows && self.size.is_some_and(|size| at >= size) {
+        if grows && self.size.is_some_and(|size| at >= size) {
             return;
         }
         let mut part = self.part(Some(at));
@@ -260,12 +266,9 @@ impl Extent {
 
     /// What is known of the place that `steps` lead to from here.
     pub(super) fn at(&self, steps: &[Step]) -> Extent {
-        steps.iter().fold(self.clone(), |here, step| {
-            if step.dictionary {
-                Extent::unknown()
-            } else {
-                here.part(step.part)
-            }
+        steps.iter().fold(self.clone(), |here, step| match step {
+            Step::Dictionary(_) => Extent::unknown(),
+            Step::Position { part, .. } => here.part(*part),
         })
     }
 }

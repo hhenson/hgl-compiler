@@ -1179,3 +1179,53 @@ fn a_part_that_the_program_does_not_show_invalidated_is_left_to_the_run() {
         [6]
     );
 }
+
+/// TIME-7, END-4, END-11: a constant key identifies the same entry in
+/// a direct write and in an explicit update. EXPR-9 keeps the last entry.
+#[test]
+fn a_constant_dictionary_key_identifies_the_invalidated_entry() {
+    let check = |body: &str| in_handler("x: i64", "dict<i64, i64>", body);
+    assert_eq!(check("invalidate(out[0])\nout[0] = x"), [6]);
+    assert_eq!(
+        check("invalidate(out[-1])\nreturn delta<dict<i64, i64>>(updated: {(0 - 1): x})"),
+        [6]
+    );
+    assert_eq!(
+        in_handler(
+            "x: i64",
+            "dict<str, i64>",
+            "invalidate(out[\"a\"])\nout = delta<dict<str, i64>>(updated: {\"a\": x})"
+        ),
+        [6]
+    );
+    // Different duration spellings denote one collection key.
+    assert_eq!(
+        in_handler(
+            "x: i64",
+            "dict<duration, i64>",
+            "invalidate(out[60s])\nout[1m] = x"
+        ),
+        [6]
+    );
+    assert_eq!(
+        in_handler(
+            "x: f64",
+            "dict<i64, Quote>",
+            "invalidate(out[0].bid)\nreturn delta<dict<i64, Quote>>(updated: {0: delta<Quote>(bid: x)})"
+        ),
+        [6]
+    );
+    for write in [
+        "out[1] = x",
+        "out[x] = x",
+        "return {1: x}",
+        "return delta<dict<i64, i64>>(updated: {x: x})",
+        "return delta<dict<i64, i64>>(removed: {0,})",
+    ] {
+        assert!(
+            check(&format!("invalidate(out[0])\n{write}")).is_empty(),
+            "{write}"
+        );
+    }
+    assert!(check("invalidate(out[x])\nout[0] = x").is_empty());
+}

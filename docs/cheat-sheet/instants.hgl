@@ -246,3 +246,12 @@ fn own_change(price: f64) -> f64 {
 test follows_another {
     assert eval follows(price: [1.0, 2.0, 3.0]) == [false, true, true]
 }
+
+fn cleared_entry(price: f64) -> dict<i64, f64> {
+    inject out
+    when {
+        invalidate(out[0])
+        # expect-error(phase, "out.write_after_invalidate")
+        out[0] = price
+    }
+}

@@ -80,3 +80,30 @@ test runs {
     );
     assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
+
+/// END-3, END-4, TIME-3: losing a field publishes a removal while a
+/// sibling still holds a value. Losing the last field only wakes the reader.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_removal_ticks_a_still_valid_struct() {
+    let source = "module m
+struct Pair {
+    a: i64
+    b: i64
+}
+fn tick(p: Pair) -> i64 { when modified(p) { return 1 } }
+fn watch(d: dict<i64, i64>, b: i64) -> i64 => tick(Pair(a: d[0], b: b))
+test loss {
+    assert eval watch([{0: 7}, delta<dict<i64, i64>>(removed: {0,})], [8, _]) == [1, 1]
+    assert eval watch([{0: 7}, delta<dict<i64, i64>>(removed: {0,})], [_, _]) == [1, _]
+}
+";
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(
+        made,
+        "target hgl-rust\n\
+         test m::loss\neval 9\ncell 0 1\ncell 1 1\nended\n\
+         eval 10\ncell 0 1\nended\npassed\n"
+    );
+}
