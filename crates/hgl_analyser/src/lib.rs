@@ -54,6 +54,7 @@
 //!   stages after this one;
 //! * `cycles` rejects a constant whose value depends on itself, read
 //!   from the typed program (UNIT-13);
+//! * `trace_order` checks constant keys in typed test traces (TST-7);
 //! * `store_keys` rejects a key of the global store used with two
 //!   types in one program, read from the typed program (TIME-12).
 //!
@@ -101,6 +102,7 @@ use hgl_program::{
 
 #[cfg(test)]
 mod boundary;
+mod brackets;
 pub mod call_inputs;
 mod channel_sites;
 mod channels;
@@ -141,6 +143,7 @@ mod substitution;
 pub use layout_applications::LayoutApplications;
 #[cfg(test)]
 mod tests;
+mod trace_order;
 mod type_parts;
 mod type_values;
 pub use type_values::TypeStorageLimit;
@@ -154,6 +157,7 @@ pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod values;
 mod warnings;
 pub mod written;
+mod written_use;
 
 // What later stages ask of a type of `hgl_program`, by trait: a method of its own
 // can only be written in its own crate.

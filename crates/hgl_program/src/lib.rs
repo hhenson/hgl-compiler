@@ -671,6 +671,10 @@ pub mod codes {
         /// (EXPR-9, GEN-5g, #4062, #4064).
         pub const OPERATOR_SEQUENCE_READING: &str = "operator.sequence_reading";
 
+        /// Brackets are read as a set or a dictionary, which braces write
+        /// (EXPR-9). A warning until brackets are always a list (#4062, #4064).
+        pub const SEQUENCE_BRACES_EXPECTED: &str = "sequence.braces_expected";
+
         /// `schemas` is supplied something other than one pack operand (GEN-10).
         pub const SCHEMAS_FORM: &str = "schemas.form";
 
@@ -779,11 +783,12 @@ pub mod codes {
         pub const TRACE_TOLERANCE_UNSUPPORTED: &str = "trace.tolerance_unsupported";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 30] = [
+        pub const ALL: [&str; 31] = [
             TRACE_TOLERANCE_UNSUPPORTED,
             PACK_SHARED_CAPTURE,
             NATIVE_INJECT_WITHOUT_WHEN,
             OPERATOR_SEQUENCE_READING,
+            SEQUENCE_BRACES_EXPECTED,
             SCHEMAS_FORM,
             REQUIREMENT_CALLEE,
             CHOICE_LIMIT,

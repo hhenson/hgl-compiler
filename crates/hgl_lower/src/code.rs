@@ -27,8 +27,8 @@ pub(crate) use function::locals;
 pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};
 pub use part::{Compare, Make, Member, Part, Step};
 pub use value::{
-    Constant, Flow, Propagation, Selection, Taken, Tested, Value, ValueKind, Values, null_only,
-    question, struct_operand,
+    Constant, Flow, Propagation, ResultOp, Selection, Taken, Tested, Value, ValueKind, Values,
+    null_only, question, struct_operand,
 };
 
 use crate::copies::Copies;

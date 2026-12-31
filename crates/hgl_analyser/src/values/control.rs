@@ -1743,12 +1743,16 @@ impl<'a> Typer<'a> {
         crate::body::walk::references(written.body(), written.used)
             .filter_map(|name| self.local_use(written.to(name)))
             .all(constant)
-            && [lower, upper].into_iter().all(|bound| {
-                fixed_expression(bound, &|read| {
-                    matches!(read.kind, ExprKind::Local(local) | ExprKind::Narrowed(local)
+            && [(lower, Operand::Lower), (upper, Operand::Upper)]
+                .into_iter()
+                .all(|(bound, slot)| {
+                    fixed_expression(bound, &|read| {
+                        matches!(read.kind, ExprKind::Local(local) | ExprKind::Narrowed(local)
                         if constant(local))
+                    }) || self
+                        .range_bound(node, slot)
+                        .is_some_and(|value| crate::constant::worked_out(&value))
                 })
-            })
     }
 
     /// An iterable has the ordinary collection rules (CTRL-12), or is a
@@ -2121,12 +2125,7 @@ impl<'a> Typer<'a> {
         over: ValueCategory,
     ) -> Option<Constant> {
         let size = if matches!(sequence.kind, ExprKind::Range { .. }) {
-            let read = |slot| {
-                // GEN-7: a forwarded body is checked again with the
-                // instance's sizes, including those used in range bounds.
-                self.given_constant(&node.operand(slot)?, Some(&Type::Scalar(Scalar::I64)))
-                    .ok()
-            };
+            let read = |slot| self.range_bound(node, slot);
             match (read(Operand::Lower), read(Operand::Upper)) {
                 (Some(lower), Some(upper))
                     if self.bounds_answered_by_core(sequence)

@@ -85,11 +85,17 @@ struct ScanSamples {
         const auto last = hglrt::item(values, -1).value;
         const int borrowed_copies = Sample::copies;
         Sample::copies = 0;
+        // TYPE-11, EXPR-7: a direct read owns just the selected sample.
+        const auto& first = hglrt::item(hglrt::borrow_window(window), 0);
+        const int indexed_copies = Sample::copies;
+        Sample::copies = 0;
         const auto owned = hglrt::checked_whole(window);
         const int owned_copies = Sample::copies;
         CHECK(borrowed_copies == 0);
+        CHECK(indexed_copies == 1);
         CHECK(owned_copies >= 3);
         REQUIRE(owned.size() == 3);
+        CHECK(first.value == owned.front().value);
         CHECK(last == owned.back().value);
         CHECK(squared == 2);
         ++scans;
