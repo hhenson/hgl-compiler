@@ -2604,7 +2604,7 @@ impl<'a> Typer<'a> {
             *lacking.borrow_mut() = left_out;
         }
         // Only an otherwise fitting candidate can be unjudged by this walk.
-        if requirement_probe
+        let holds_connection = requirement_probe
             && value_candidate
             && super::held::candidate_holds_connection(
                 self.env.program,
@@ -2613,11 +2613,8 @@ impl<'a> Typer<'a> {
                     Place::Pack(..) => parameter_type(signature, type_packs, place),
                     _ => None,
                 }),
-            )?
-        {
-            return Ok(false);
-        }
-        Ok(true)
+            )?;
+        Ok(!holds_connection)
     }
 
     /// True when the candidate `signature`, of an operator whose public
