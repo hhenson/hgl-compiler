@@ -1167,10 +1167,11 @@ struct Held {
 
 namespace detail {
 /// ERR-8, SVC-4: a feed in a child is an input of the part around it, also
-/// before the child starts. Keep its reader outside every enclosing part.
-inline void watch_feed(const Instance& instance) {
+/// before the child starts. Keep its reader outside every enclosing part, up to
+/// the part `until`, where one is given.
+inline void watch_feed(const Instance& instance, const hglrt::detail::CaptureWiring* until = nullptr) {
     if (instance.watch_feed) {
-        for (auto* scope = hglrt::detail::CaptureWiring::current; scope; scope = scope->outer) {
+        for (auto* scope = hglrt::detail::CaptureWiring::current; scope && scope != until; scope = scope->outer) {
             scope->watches.push_back(instance.watch_feed);
         }
     }

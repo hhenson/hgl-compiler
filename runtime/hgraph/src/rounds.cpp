@@ -1,11 +1,16 @@
 // The layouts of a round of a dispatch (rounds.h).
+#include <hglrt/capture.h>
 #include <hglrt/composing.h>
 #include <hglrt/failure.h>
 #include <hglrt/rounds.h>
+#include <hglrt/services.h>
 
 #include <format>
+#include <set>
 #include <stdexcept>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace hglrt {
 
@@ -46,8 +51,24 @@ std::size_t Layouts::refer(std::string_view arm, std::any values, Same same, Mak
 }
 
 void Layouts::lay_out(hgraph::Wiring& wiring) {
+    if (again_) {
+        again_();
+        if (made_ == laid_.size()) {
+            return;
+        }
+    }
     const WiredTable table{shared_from_this()};
     const WiredApart apart;
+    // SVC-13, ERR-8: what the layouts note is told from what is noted already.
+    // Each captured part around is given the same watches.
+    CaptureWiring* const part = CaptureWiring::current;
+    around_ = part;
+    const std::size_t watched = part == nullptr ? 0 : part->watches.size();
+    const auto run = services::detail::composing();
+    std::set<std::string, std::less<>> before;
+    if (run) {
+        before = std::exchange(run->in_children, {});
+    }
     // A layout that is made may add others, and move the ones there are.
     while (made_ < laid_.size()) {
         const CountedAfresh counted;
@@ -59,6 +80,34 @@ void Layouts::lay_out(hgraph::Wiring& wiring) {
             throw std::logic_error("hglrt: a layout of a round takes a connection of the graph around");
         }
         laid_[made_++].graph = std::move(graph);
+    }
+    std::set<std::string, std::less<>> clients;
+    if (run) {
+        clients = run->in_children;
+        run->in_children.merge(before);
+    }
+    std::vector<CaptureWiring::Watch> watches;
+    if (part != nullptr) {
+        watches.assign(part->watches.begin() + static_cast<std::ptrdiff_t>(watched), part->watches.end());
+    }
+    // CTRL-5: the graph around may be dropped and wired again, with this table. What
+    // it had noted is then taken back (`Noted`, continuation.cpp).
+    again_ = [clients = std::move(clients), watches = std::move(watches)] {
+        for (const std::string& name : clients) {
+            services::detail::note_in_child(name);
+        }
+        for (auto* scope = CaptureWiring::current; scope != nullptr; scope = scope->outer) {
+            scope->watches.insert(scope->watches.end(), watches.begin(), watches.end());
+        }
+    };
+}
+
+void Layouts::watch(std::initializer_list<std::string_view> names) const {
+    const auto run = services::detail::composing();
+    for (const std::string_view name : names) {
+        if (const auto at = run->instances.find(name); at != run->instances.end()) {
+            services::detail::watch_feed(at->second, around_);
+        }
     }
 }
 

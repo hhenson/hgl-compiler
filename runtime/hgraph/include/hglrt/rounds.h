@@ -17,7 +17,10 @@
 // however large a layout is.
 //
 // Every call of a round gives a layout the same connections, each with one source
-// of its own (`designated`, `whole_input`), as one layout serves them all.
+// of its own (`designated`, `whole_input`, `signal_source`), as one layout serves
+// them all. A client of a service in a layout takes none: it has the run's object
+// of the instance (services.h). The call into the round names those clients, as the
+// call of any child that holds one does.
 #pragma once
 
 #include <hglrt/boundary.h>
@@ -30,6 +33,7 @@
 #include <any>
 #include <cstddef>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <source_location>
@@ -42,6 +46,22 @@
 namespace hglrt {
 
 namespace detail {
+
+struct CaptureWiring;
+
+/// Ticks as `signal` does, and has a value while that has one.
+struct SignalTicks {
+    static constexpr auto name = "hgl.signal_ticks";
+
+    static void eval(hgraph::In<"signal", hgraph::SIGNAL, hgraph::InputValidity::Unchecked> signal,
+                     hgraph::DateTime now, hgraph::Out<hgraph::TS<hgraph::DateTime>> out) {
+        if (fn_modified(signal)) {
+            out.set(now);
+        } else if (!fn_valid(signal) && out.valid()) {
+            fn_invalidate(out);
+        }
+    }
+};
 
 /// GEN-39g.6: "wiring lays out all that this call and those on the round can
 /// choose, a block among it, once for each set of generic arguments, ordinary
@@ -62,8 +82,14 @@ class Layouts : public std::enable_shared_from_this<Layouts> {
     std::size_t refer(std::string_view arm, std::any values, Same same, Make make, std::source_location where);
 
     /// Makes each layout that is not made yet, as a child of `wiring`, and those
-    /// that these ask for. No layout sees what stands around the call.
+    /// that these ask for. No layout sees what stands around the call. The graphs
+    /// around are told of the clients and the feeds in the layouts, also where they
+    /// are wired again and nothing is left to make.
     void lay_out(hgraph::Wiring& wiring);
+
+    /// ERR-8, SVC-4: has each captured part between a layout and a call in it watch
+    /// the feeds among `services`, which the layouts that the call chooses may read.
+    void watch(std::initializer_list<std::string_view> services) const;
 
     /// The graph of the layout `number`, once it is laid out.
     [[nodiscard]] const hgraph::CompiledSubGraph& graph(std::size_t number) const;
@@ -85,6 +111,10 @@ class Layouts : public std::enable_shared_from_this<Layouts> {
     std::size_t bound_;
     std::vector<Layout> laid_{};
     std::size_t made_ = 0;
+    /// The innermost captured part around the call that lays them out.
+    const CaptureWiring* around_ = nullptr;
+    /// Tells the graphs around what the layouts told them as they were made.
+    std::function<void()> again_{};
 };
 
 /// The value that a configuration holds (FN-1).
@@ -114,6 +144,15 @@ bool same_values(const std::any& left, const std::any& right) {
 }
 
 } // namespace detail
+
+/// TYPE-12: `signal` with one source. What a `signal` is given may be made of
+/// separate connections, `[bid, ask]`, whose ticks it has.
+inline hgraph::Port<hgraph::SIGNAL> signal_source(hgraph::Wiring& wiring, const hgraph::Port<hgraph::SIGNAL>& signal) {
+    if (!signal.erased().is_structural_source()) {
+        return signal;
+    }
+    return hgraph::Port<hgraph::SIGNAL>{wiring, shared_node<detail::SignalTicks>(wiring, signal).erased()};
+}
 
 /// The table that one call of a dispatch takes its branches from.
 class Round {
@@ -155,6 +194,15 @@ class Round {
         };
         made.checkpoint_signature = std::string{arm};
         return made;
+    }
+
+    /// ERR-8, SVC-4: says that what this call chooses can hold a client of each of
+    /// `services`, for the captured parts that the call stands in. One that an
+    /// ordinary value leaves out (CTRL-15) is watched too.
+    void reads(std::initializer_list<std::string_view> services) const {
+        if (!enters_) {
+            layouts_->watch(services);
+        }
     }
 
     /// Lays out what the calls of the round can choose, where this one leads into

@@ -133,7 +133,8 @@ impl Holds {
         }
     }
 
-    fn list(&self) -> String {
+    /// The names, as the elements of a C++ list.
+    pub(super) fn list(&self) -> String {
         self.names.join(", ")
     }
 }
