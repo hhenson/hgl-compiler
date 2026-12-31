@@ -21,13 +21,9 @@
 
 namespace hglrt {
 
-namespace {
-
-thread_local detail::ListGrowth* list_growth = nullptr;
-
 /// Whether a value of `schema` has a growing list in it, at any depth, and so
 /// can have a size and hold no value (TYPE-16).
-bool can_hold_size(const hgraph::TSValueTypeMetaData& schema) {
+bool detail::can_hold_size(const hgraph::TSValueTypeMetaData& schema) {
     switch (schema.kind) {
     case hgraph::TSTypeKind::TSD: return can_hold_size(*schema.element_ts());
     case hgraph::TSTypeKind::TSL: return schema.is_unbounded_tsl() || can_hold_size(*schema.element_ts());
@@ -37,6 +33,12 @@ bool can_hold_size(const hgraph::TSValueTypeMetaData& schema) {
     default: return false;
     }
 }
+
+namespace {
+
+thread_local detail::ListGrowth* list_growth = nullptr;
+
+using detail::can_hold_size;
 
 /// Whether `schema` is a dictionary whose entries can have a size and no value.
 bool has_sized_entries(const hgraph::TSValueTypeMetaData& schema) {
@@ -596,9 +598,25 @@ void detail::remember_vacant_parts(const hgraph::TSOutputView& target, const hgr
         // A position the target has not yet is new to its readers too.
         const auto count =
             std::min(source.data_view().indexed_child_count(), target.data_view().indexed_child_count());
-        for (std::size_t index = 0; index < count; ++index) {
+        const auto remember = [&](std::size_t index) {
             if (const auto part = source.indexed_child_at(index); written(part)) {
                 remember_vacant_parts(target.indexed_child_at(index), part, copied);
+            }
+        };
+        // MAP-6, END-3: a continuing growing list owns its positions.
+        // Samples and fixed composites can change the source of any part.
+        if (copied == Copied::Changed && source.schema()->is_unbounded_tsl() &&
+            !source.delta_is_sampled_rebind()) {
+            const auto list = source.as_list();
+            for (const auto& [index, child] : list.modified_items()) {
+                static_cast<void>(child);
+                if (index < count) {
+                    remember(index);
+                }
+            }
+        } else {
+            for (std::size_t index = 0; index < count; ++index) {
+                remember(index);
             }
         }
         return;

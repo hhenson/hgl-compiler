@@ -25,6 +25,9 @@ fn inner(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map(su
 fn outer(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(sum, bids, asks)
 fn merged(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(first_of, bids, asks)
 fn left(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .left}(sum, bids, asks)
+# MAP-5, EXPR-2: explicit keys determine membership even with a written join.
+fn chosen_left(bids: dict<str, i64>, asks: dict<str, i64>, names: set<str>) -> dict<str, i64> =>
+    map{keys: names, join: .left}(sum, bids, asks)
 fn chosen(bids: dict<str, i64>, asks: dict<str, i64>, names: set<str>) -> dict<str, i64> => map{keys: names}(sum, bids, asks)
 fn labels(bids: dict<str, i64>) -> dict<str, str> => map{key: "name"}(label, bids)
 const fn placed(at: i64, item: i64) -> i64 => at * 10 + item
@@ -35,6 +38,7 @@ test maps {
     assert eval outer(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"a": 1, "b": 7, "c": 9}]
     assert eval merged(bids: [{"a": 1}], asks: [{"a": 3, "b": 2}]) == [{"a": 1, "b": 2}]
     assert eval left(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"a": 1, "b": 7}]
+    assert eval chosen_left(bids: [{"a": 1}], asks: [{"c": 9}], names: [{"c",}]) == [{"c": 9}]
     assert eval chosen(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}], names: [{"c",}]) == [{"c": 9}]
     assert eval labels(bids: [{"a": 1}]) == [{"a": "a=1"}]
     assert eval places(items: [[5, 7]]) == [[5, 17]]

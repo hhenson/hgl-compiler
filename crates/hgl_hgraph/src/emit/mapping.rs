@@ -290,6 +290,25 @@ impl Emitter<'_> {
             None => holds.sink_graph(&name),
         };
 
+        // EXPR-2, MAP-5: evaluate a written join even where the key set
+        // depends only on explicit keys or a single split.
+        let join = if let Some(join) = &map.join {
+            let written = &join.binding;
+            let Some(ty) = self.written_type(&written.ty, written.at) else {
+                return "0".to_string();
+            };
+            parents.push((join, ty.clone(), map.inputs.len()));
+            let join = join.position;
+            let left = names::identifier("left");
+            let outer = names::identifier("outer");
+            format!(
+                "{name}argument_{join}_ == {ty}::{left} ? ::hglrt::MapKeyJoin::Left : \
+                 {name}argument_{join}_ == {ty}::{outer} ? ::hglrt::MapKeyJoin::Outer : \
+                 ::hglrt::MapKeyJoin::Inner"
+            )
+        } else {
+            "::hglrt::MapKeyJoin::Inner".to_string()
+        };
         // MAP-5: the split ports are already in the callback's parameter order.
         let keys = if let Some(keys) = &map.keys {
             parents.push((keys, "auto".into(), map.inputs.len()));
@@ -300,23 +319,6 @@ impl Emitter<'_> {
         } else if split.len() == 1 {
             "::std::nullopt".to_string()
         } else {
-            let join = if let Some(join) = &map.join {
-                let written = &join.binding;
-                let Some(ty) = self.written_type(&written.ty, written.at) else {
-                    return "0".to_string();
-                };
-                parents.push((join, ty.clone(), map.inputs.len()));
-                let join = join.position;
-                let left = names::identifier("left");
-                let outer = names::identifier("outer");
-                format!(
-                    "{name}argument_{join}_ == {ty}::{left} ? ::hglrt::MapKeyJoin::Left : \
-                     {name}argument_{join}_ == {ty}::{outer} ? ::hglrt::MapKeyJoin::Outer : \
-                     ::hglrt::MapKeyJoin::Inner"
-                )
-            } else {
-                "::hglrt::MapKeyJoin::Inner".to_string()
-            };
             format!("::hglrt::joined_map_keys({WIRING}, {name}inputs_, {name}split_, {join})")
         };
         // EXPR-2: keys and join are held at their written positions too.
@@ -341,7 +343,15 @@ impl Emitter<'_> {
                 }
                 _ => value,
             };
-            scope.before.push(format!("const {ty} {held} = {value};"));
+            // Options follow the callback slots. A join can run for its effects alone.
+            let attribute = if position == map.inputs.len() {
+                "[[maybe_unused]] "
+            } else {
+                ""
+            };
+            scope
+                .before
+                .push(format!("{attribute}const {ty} {held} = {value};"));
             if routes.needs_dual_route(position) {
                 let reference = reference.unwrap_or(held);
                 scope.before.push(format!(

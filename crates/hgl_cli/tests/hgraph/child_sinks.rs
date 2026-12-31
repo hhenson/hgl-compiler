@@ -285,6 +285,34 @@ test nullable_default {
     eval write_both([8], 1)
 }
 
+# FN-3, MAP-7, MAP-10. Both fixed passes call the same sink on p.
+fn one(x: i64, p: i64) -> i64 {
+    receipt(p)
+    return x
+}
+fn both(xs: list<i64, 2>, p: i64) -> list<i64, 2> => map(one, xs, p)
+fn tell(x: i64, p: i64) { receipt(p) }
+fn tell_both(xs: list<i64, 2>, p: i64) { map(tell, xs, p) }
+test fixed_sinks {
+    assert eval both([[1, 2]], [7]) == [[1, 2]]
+    eval tell_both([[1, 2]], [8])
+}
+
+# EXPR-2, DBG-3, MAP-5. Even a redundant join runs at wiring time.
+const fn choose(n: i64) -> Join {
+    debug_print("join {}", n)
+    return .left
+}
+fn echo(x: i64) -> i64 => x
+fn picked(d: dict<str, i64>, const n: i64) -> dict<str, i64> =>
+    map{join: choose(n)}(echo, d)
+fn restricted(d: dict<str, i64>, only: set<str>, const n: i64) -> dict<str, i64> =>
+    map{keys: only, join: choose(n)}(echo, d)
+test written_join {
+    assert eval picked([{"a": 1}], 3) == [{"a": 1}]
+    assert eval restricted([{"a": 1, "b": 2}], [{"b",}], 4) == [{"b": 2}]
+}
+
 # MAP-7, EXPR-17. A helper used as a callback and in an ordinary loop.
 fn counted(x: i64) -> i64 {
     start { debug_print("open") }
@@ -331,7 +359,7 @@ fn child_sinks_run_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let run = printed_cases("child_sinks", "probe.sinks", SOURCE, 24);
+    let run = printed_cases("child_sinks", "probe.sinks", SOURCE, 26);
 
     // FN-3: neither an unused configuration nor an empty recording
     // changes the number of readers. Each eval starts a fresh graph.
@@ -345,10 +373,9 @@ fn child_sinks_run_on_the_sdk() {
     );
     assert_eq!(run("nullable_default"), "value 7\nvalue 8\nvalue 8\n");
     assert_eq!(run("shared_writer"), "tick 7\ntick 9\n");
-    assert_eq!(
-        run("map_and_loop"),
-        "open\nopen\nopen\nclose\nclose\nclose\n"
-    );
+    assert_eq!(run("map_and_loop"), "open\nclose\n");
+    assert_eq!(run("fixed_sinks"), "paid 7\npaid 8\n");
+    assert_eq!(run("written_join"), "join 3\njoin 4\n");
 
     // Five graphs from #3016.
     assert_eq!(run("plain_case"), "paid 1\npaid 2\n");

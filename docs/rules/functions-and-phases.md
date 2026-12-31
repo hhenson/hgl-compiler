@@ -72,7 +72,8 @@ hgraph: partial
 
 - Within a wiring lifetime, equal declared nodes, sources, sinks, lifts and constants
   share one node (#2033). Ordinary graph calls compose in that lifetime. A branch,
-  capture, fixed reduction or map position gets a table of its own. The hgraph tests exercise reference
+  capture, fixed reduction or live map child gets a table of its own. Fixed map
+  positions share the caller’s table (MAP-7, #4818). The hgraph tests exercise reference
   switches, aliasing, signed zero, replay and hook counts.
 - A result taken whole in one place and as a nullable in another is one node's, of a
   declared node, a source or a lifted call: it publishes both, and each use takes its own

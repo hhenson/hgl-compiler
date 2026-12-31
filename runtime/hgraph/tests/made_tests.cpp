@@ -63,6 +63,51 @@ struct ObserveList {
     }
 };
 
+// MAP-6, MAP-10, TYPE-16: one change per cycle after the initial sample.
+constexpr std::size_t width = 2000;
+struct Sweep {
+    static constexpr auto name = "test::sweep";
+    static void eval(hgraph::In<"step", Item> step, hgraph::Out<Grown> out) {
+        if (step.value() == 0) {
+            out.resize(width);
+            for (std::size_t i = 0; i < width; ++i) {
+                out[i].set(i64{1});
+            }
+        } else {
+            out[static_cast<std::size_t>(step.value() - 1)].set(i64{7});
+        }
+    }
+};
+
+std::vector<std::size_t> edits;
+struct ObserveSweep {
+    static constexpr auto name = "test::observe_sweep";
+    static void eval(hgraph::In<"items", Grown> items) {
+        for (const auto& [index, item] : items.modified_items()) {
+            static_cast<void>(item);
+            if (items[index].value() == 7) {
+                edits.push_back(index);
+            }
+        }
+    }
+};
+
+TEST_CASE("a positional map copies a sparse sweep in order (MAP-6, MAP-10, TYPE-16)") {
+    edits.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+        Dense<i64> steps;
+        for (std::size_t i = 0; i <= width; ++i) {
+            steps.emplace_back(static_cast<i64>(i));
+        }
+        const auto children = hgraph::wire<Sweep>(wiring, replayed(wiring, steps)).as<Grown>();
+        hgraph::wire<ObserveSweep>(wiring, hglrt::published_map_positions(wiring, children));
+    });
+    REQUIRE(edits.size() == width);
+    for (std::size_t i = 0; i < width; ++i) {
+        CHECK(edits[i] == i);
+    }
+}
+
 struct ObserveEntries {
     static constexpr auto name = "test::observe_entries";
 

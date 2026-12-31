@@ -187,7 +187,7 @@ class Calls {
     Calls& operator=(const Calls&) = delete;
     ~Calls() { current_ = outer_; }
 
-    // Fixed MAP-7 positions and RED-2 reductions use their parent's wiring.
+    // RED-2: fixed reduction steps use their parent's wiring.
     struct Position {};
     explicit Calls(Position) : connections_(current_ ? current_->connections_ : &own_) {}
 
