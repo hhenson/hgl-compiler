@@ -84,7 +84,7 @@ analyser: partial
 - A named callback's omitted configuration makes the calls in its default with the callback's generic arguments. If a helper constructs an unknown enum member, the callback reference reports `member.unknown` (FN-17, FN-18, GEN-7l, TYPE-7, #2465, `generic_defaults::a_named_callback_makes_the_calls_of_its_configuration_default`).
 - An omitted default with a pack-key guard checks the selected arm using the call's concrete keys (CTRL-16). A standalone pack-key loop in the default is reread with those keys too, composing no passes for an empty pack and one per supplied key otherwise (GEN-7, GEN-17). Cycle checks still read dependencies in both written arms.
 - An aggregate literal default is reread against that concrete context, so its list and tuple elements take their expected types, including under a nullable. A named constant retains its already established type (EXPR-5). Generic field defaults use the applied field type through the same existing contextual read.
-- A field or parameter default that needs itself through omitted arguments reports `default.cycle` at its expression, also where a module constant reads it (#2799, `constants.rs`). Its dependency path follows checked calls, the `expect` conditions a call checks (FN-20), directly invoked anonymous functions, concrete forwarded packs and the static callables those bodies or conditions invoke (FN-17) (`cycles.rs`, `cycles/callbacks.rs`, tested in `expectations.rs` and `default_callbacks.rs`).
+- A field or parameter default that needs itself through omitted arguments reports `default.cycle` at its expression, also where a module constant reads it (#2799, `constants.rs`). Its dependency path follows checked calls, the `expect` conditions a call checks (FN-20), directly invoked anonymous functions, concrete forwarded packs and the static callables those bodies or conditions invoke (FN-17) (`cycles.rs`, `cycles/callbacks.rs`, tested in `expectations.rs` and `default_callbacks.rs`). One that needs itself only through a test's candidate is reported too; whether a body invokes a function it is given is then read with the tests' candidates (TST-1, FN-17, `cycles/tests_view.rs`).
 - A call also reads an omitted parameter default inherited from its operator. A generic value default contributes its own calls only when selected, including by a callback reference (GEN-2d, GEN-6, FN-17, #2334). An omitted default that calls a required operation depends on the answer for that call. An inherited default uses the operator’s bindings (GEN-16).
 - The default and constant dependency checks follow the written branches (UNIT-13).
 - A directly invoked anonymous function's checked body counts where the call is reached, in a default, a body or a constant, including a branch that never runs. A body kept by a speculative reading is discarded with that reading, so it supplies no cycle evidence of its own. A default or body re-read for a pack-key guard does not yet (hgl-compiler#1181).
@@ -161,12 +161,14 @@ lowering: partial
 lowering: partial
 
 - Hook values identify a named constant by its module and declaration (#3556).
-- Left: initializers are still typed. The target supplies storage and evaluates the initializer on first use.
+- A constant that is computed is a function of no parameter, for a target that reads no typed tree (`Lowered::constants`, #4683).
+- Left: the hgraph target still reads the typed initializer. The target supplies storage and evaluates it on first use.
 
 parser: done
 
 - `constant_decl`: `const name: T = expression`, with `export` before it
 - `const` before a name begins a constant, and before `fn` a function
+- After a missing value, recovery keeps a following named `fn` or `const fn` declaration intact
 - The type and the value are both written, the value on the declaration's line
 
 analyser: partial
@@ -192,6 +194,11 @@ hgraph: partial
 
 - Emits one module constant value and reuses it at its reads.
 - A checked statement-block initializer runs in its own cold scope while the constant's one stored value is initialized (EXPR-5). Defensive reports remain for a constant without a typed value or whose emitted evaluation needs failure-handling statements.
+
+hgl-rust: partial
+
+- A constant that is a literal stands where it is read. One that is computed is worked out where it is first read and kept, for every module that reads it (#4683).
+- Left: a computed constant in a graph, and one of a type that value code does not hold.
 
 ## UNIT-14
 

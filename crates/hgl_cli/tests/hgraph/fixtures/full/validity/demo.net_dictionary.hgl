@@ -50,4 +50,4 @@ test a_held_key_leaves {
     assert eval passing(key: ["a", "a"], step: [0, 5]) == [{"a": 1}, {:}]
     assert eval read_book(key: ["a", "a"], step: [0, 5]) == [1, 2]
 }
-# eval-run: compiler, 4 tests: Hgraph's unstaged keyed writes around a whole read of `out` (#1505)
+# eval-run: compiler, 4 tests: Hgraph's keyed writes around a whole read of `out` (#1505)
