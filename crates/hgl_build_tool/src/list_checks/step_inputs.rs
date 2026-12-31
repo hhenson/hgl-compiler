@@ -399,6 +399,8 @@ fn crate_with(library: &str, script: &str) -> (tempfile::TempDir, Tree) {
             "const C: &str = include_str!(\"c.txt\");",
         ),
         ("extra/in.txt", ""),
+        ("extra/other.txt", ""),
+        ("in.txt", ""),
     ] {
         let path = root.path().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -421,9 +423,20 @@ fn each_way_to_name_an_input_is_found() {
         const A: &str = include_str! ("a.txt");
         const B: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/b.bin"));
         const D: &[&str] = &wrapped![include_str!("d.txt")];
+        const E: &[&str] = &wrapped![r#include_str!("e.txt")];
+        const F: &str = r#include_str!("f.txt");
+        #[cfg_attr(unix, doc = include_str!("g.txt"))]
         include!(concat!(env!("OUT_DIR"), "/made.rs"));
     "##;
-    let script = r#"fn main() { read(root().join("extra/in.txt")); }"#;
+    // The file read is the joined one, and neither `in.txt` nor all of `extra`.
+    let script = r#"
+        fn main() {
+            let here = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("set"));
+            let root = here.join("..");
+            println!("{}", root.join("extra").join("in.txt").display());
+            let ending = ".rs";
+        }
+    "#;
     let (_root, tree) = crate_with(library, script);
     let found: Vec<_> = crate_inputs(&tree, "a", false).into_iter().collect();
     assert_eq!(
@@ -436,6 +449,9 @@ fn each_way_to_name_an_input_is_found() {
             "a/shared/part.rs",
             "a/src/a.txt",
             "a/src/d.txt",
+            "a/src/e.txt",
+            "a/src/f.txt",
+            "a/src/g.txt",
             "a/src/inner/leaf.rs",
             "a/src/lib.rs",
             "extra/in.txt",
@@ -444,11 +460,28 @@ fn each_way_to_name_an_input_is_found() {
 }
 
 #[test]
-#[should_panic(expected = "joins `new` to a path")]
-fn a_build_input_made_of_parts_is_refused() {
-    let script = r#"fn main() { read(root().join("extra").join("new")); }"#;
+fn a_build_input_that_is_not_there_yet_is_found() {
+    let script = r#"fn main() { fs::read(Path::new("../extra").join("new")); }"#;
     let (_root, tree) = crate_with("", script);
-    crate_inputs(&tree, "a", false);
+    assert!(crate_inputs(&tree, "a", false).contains("extra/new"));
+}
+
+/// A path that is known only when the script runs, in each way to make one.
+#[test]
+fn a_build_input_that_cannot_be_told_is_refused() {
+    for made in [
+        r#"root.join("extra").join(name)"#,
+        r#"root.join(format!("{name}.txt"))"#,
+        r#"fs::read(format!("../extra/{name}"))"#,
+        r#"path.push(name)"#,
+        r#"println!("{}", root.join(name).display())"#,
+        r#"Path::new("../extra/in.txt").with_file_name(name)"#,
+    ] {
+        let script = format!("fn main() {{ {made}; }}");
+        let (_root, tree) = crate_with("", &script);
+        let search = std::panic::AssertUnwindSafe(|| crate_inputs(&tree, "a", false));
+        assert!(std::panic::catch_unwind(search).is_err(), "{made}");
+    }
 }
 
 #[test]

@@ -74,8 +74,11 @@ sha256 = "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72"
 
 # The tester's source pack has no merge base, so check release notes here. The check takes
 # the release paths from `[release]` of tests.toml; `paths` has each of them (#4046).
+# For builds ahead of landing, compile tells the builder how to count each step.
+# "check" verifies the source, "build" makes artifacts and "suites" packs test programs.
 [[step]]
 name = "check-release-notes"
+compile = "check"
 on = ["pull-request"]
 paths = ["Cargo.toml", "Cargo.lock", "docs/releases/**", "docs/release-note-corrections.txt", "crates/hgl_release_notes/**", "tests.toml"]
 env = { HGL_AI_REQUIRES_BASE = "1", HGL_AI_BASE_COMPARISON = "tree" }
@@ -88,6 +91,7 @@ needs = ["tool:cargo", "tool:git"]
 
 [[step]]
 name = "fmt"
+compile = "check"
 run = "scripts/check-python.sh && cargo fmt --check"
 cargo_group = "lint"
 parallel_safe = true
@@ -100,6 +104,7 @@ patterns = { error = ['^Diff in (?P<file>.+?):(?P<line>\d+):'] }
 
 [[step]]
 name = "clippy"
+compile = "check"
 run = "cargo clippy --workspace --all-targets --all-features --locked --message-format=json -- -D warnings"
 cargo_group = "lint"
 parallel_safe = true
@@ -121,8 +126,9 @@ parser = "cargo"
 # an input is missing.
 [[step]]
 name = "hgl-rust-cargo"
-# Not for a single change: this step and the runtime steps run once for each landing group
-# (owner, 31 December 2026).
+compile = "check"
+# Not for a single change or a landing group: this step and the runtime steps run on main
+# after it (owner, 31 December 2026).
 on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "recipe.toml", "Cargo.*", ".cargo/**", "rust-toolchain*", "spec/**",
@@ -250,7 +256,7 @@ memory_per_job_mib = 512
 job_budget_mib = 3072
 # On macOS six compilers held 4.9 GiB together, on Linux 3.1.
 memcap_gb = 6
-time = "20m"
+time = "40m"
 parser = "cargo"
 needs = ["tool:cargo"]
 
@@ -258,6 +264,7 @@ needs = ["tool:cargo"]
 # Only the builder has the base. The step has the `on` and `paths` of that test.
 [[step]]
 name = "analyser-layers-base"
+compile = "build"
 on = ["pull-request"]
 paths = ["crates/hgl_analyser/**", "crates/hgl_program/**"]
 # Only the base's layers.toml is read, so a pass follows the base's tree (hgl-ai#2932).
@@ -294,6 +301,7 @@ needs = ["tool:git"]
 # changes are in.
 [[step]]
 name = "test-programs"
+compile = "suites"
 on = ["main", "nightly", "release", "workflow-dispatch"]
 # Include the path list against the same base as the pull-request build.
 # Packs without a comparison base can still serve the workspace suites.
@@ -321,6 +329,7 @@ needs = ["tool:cargo", "tool:git", "tool:tar"]
 # `test` ignores the slow tests; the feature `nightly` runs them too.
 [[step]]
 name = "test-full-programs"
+compile = "suites"
 on = ["nightly", "release"]
 run = '''
 set -eu
@@ -348,6 +357,7 @@ needs = ["tool:cargo", "tool:git", "tool:tar"]
 # since a pack whose linker does not start would fail every link.
 [[step]]
 name = "hgraph-sdk"
+compile = "build"
 run = '''
 set -eu
 tag=${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}
@@ -392,6 +402,7 @@ needs = ["sdk:hgraph-sdks", "tool:cargo", "tool:tar"]
 # compiler launchers out of the environment of its CMake.
 [[step]]
 name = "kept-runtime"
+compile = "build"
 on = ["main", "nightly", "release", "workflow-dispatch"]
 run = "sh scripts/pack/keep-runtime"
 platforms = ["linux"]
@@ -418,6 +429,7 @@ needs = ["step:test-programs", "step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph
 # 3,114 (runtime-sanitize); macOS was not measured (#4713).
 [[step]]
 name = "runtime-plain"
+compile = "build"
 on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
@@ -451,6 +463,7 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15",
 
 [[step]]
 name = "runtime-sanitize"
+compile = "build"
 on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
@@ -485,6 +498,7 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15",
 
 [[step]]
 name = "macos-runtime-plain"
+compile = "build"
 on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
@@ -518,6 +532,7 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "source:doctes
 
 [[step]]
 name = "macos-runtime-sanitize"
+compile = "build"
 on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",

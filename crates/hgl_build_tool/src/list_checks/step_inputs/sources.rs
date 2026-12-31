@@ -19,16 +19,54 @@ use super::{Tree, parent, resolve};
 /// The macros that read a file when the crate is compiled.
 const EMBEDS: [&str; 3] = ["include", "include_bytes", "include_str"];
 
-/// What a build script joins to a path that names no file or folder of the
-/// repository by itself: the script, and the text or the variable.
-const ACCOUNTED: &[(&str, &str)] = &[
-    // The folders of `CARRIED` and the folder of the shared tables, each
-    // written out in full where the script gives it its name.
-    ("crates/hgl_rust/build.rs", "directory"),
-    ("crates/hgl_rust/build.rs", "cases"),
-    // Its output.
-    ("crates/hgl_rust/build.rs", "runtime_files.rs"),
+/// The functions that read what their first argument names.
+const READS: [&str; 6] = [
+    "canonicalize",
+    "copy",
+    "open",
+    "read",
+    "read_dir",
+    "read_to_string",
 ];
+
+/// The methods that change a path in a way that this check does not follow.
+const CHANGES: [&str; 5] = [
+    "extend",
+    "set_extension",
+    "set_file_name",
+    "with_extension",
+    "with_file_name",
+];
+
+/// The methods that give the path that they are called on.
+const KEEPS: [&str; 9] = [
+    "as_path",
+    "canonicalize",
+    "clone",
+    "display",
+    "expect",
+    "to_owned",
+    "to_path_buf",
+    "to_string",
+    "unwrap",
+];
+
+/// The variables of a build script that hold a path which this check cannot
+/// tell: the script and the variable. Whoever adds one sees to it that the
+/// script writes out each file or folder that it stands for, whole.
+const ACCOUNTED: &[(&str, &str)] = &[
+    // The folders of `CARRIED` and what is found below them.
+    ("crates/hgl_rust/build.rs", "directory"),
+    ("crates/hgl_rust/build.rs", "path"),
+];
+
+/// The folders of which a build script reads only the files with one ending:
+/// the script, the folder and the ending. Of any other it counts as reading all.
+const SIFTED: &[(&str, &str, &str)] = &[(
+    "crates/hgl_rust/build.rs",
+    "runtime/hgraph/tests",
+    "_cases.inc",
+)];
 
 /// The arguments of a macro or an attribute.
 type List<T> = Punctuated<T, Token![,]>;
@@ -136,7 +174,7 @@ fn left_out(attributes: &[Attribute], tests: bool) -> bool {
 /// The file that `#[path]` gives a module.
 fn given_path(attributes: &[Attribute], file: &str) -> Option<String> {
     for attribute in attributes {
-        if attribute.path().is_ident("cfg_attr")
+        if is_named(attribute.path(), "cfg_attr")
             && let Meta::List(list) = &attribute.meta
         {
             let given = list.tokens.to_string();
@@ -145,7 +183,7 @@ fn given_path(attributes: &[Attribute], file: &str) -> Option<String> {
                 "{file}: this check does not read a module's path in cfg_attr({given})"
             );
         }
-        if attribute.path().is_ident("path")
+        if is_named(attribute.path(), "path")
             && let Meta::NameValue(given) = &attribute.meta
         {
             return text_of(&given.value);
@@ -172,10 +210,20 @@ fn first_text(tokens: TokenStream) -> Option<String> {
     text_of(arguments.first()?)
 }
 
-/// A macro's own name, without the path to it.
-fn macro_name(called: &syn::Macro) -> String {
-    let last = called.path.segments.last();
-    last.map(|last| last.ident.to_string()).unwrap_or_default()
+/// A name as Rust compares it: `r#include_str` is `include_str`.
+fn plain(name: &syn::Ident) -> String {
+    let name = name.to_string();
+    name.strip_prefix("r#").unwrap_or(&name).to_owned()
+}
+
+fn is_named(path: &syn::Path, name: &str) -> bool {
+    path.get_ident().is_some_and(|given| plain(given) == name)
+}
+
+/// The own name of a macro or a function, without the path to it.
+fn last_name(path: &syn::Path) -> String {
+    let last = path.segments.last();
+    last.map(|last| plain(&last.ident)).unwrap_or_default()
 }
 
 /// A file that a macro names.
@@ -199,11 +247,10 @@ struct File<'a, 'walk> {
 
 impl File<'_, '_> {
     fn module(&mut self, item: &syn::ItemMod) {
-        let name = item.ident.to_string();
-        let name = name.trim_start_matches("r#");
+        let name = plain(&item.ident);
         let given = given_path(&item.attrs, self.path);
         if item.content.is_some() {
-            let below = format!("{}/{}", self.below, given.as_deref().unwrap_or(name));
+            let below = format!("{}/{}", self.below, given.as_deref().unwrap_or(&name));
             let below = std::mem::replace(&mut self.below, below);
             let inline = std::mem::replace(&mut self.inline, true);
             visit::visit_item_mod(self, item);
@@ -252,7 +299,7 @@ impl File<'_, '_> {
         let Expr::Macro(joined) = expression else {
             return None;
         };
-        if macro_name(&joined.mac) != "concat" {
+        if last_name(&joined.mac.path) != "concat" {
             return None;
         }
         let tokens = joined.mac.tokens.clone();
@@ -260,7 +307,7 @@ impl File<'_, '_> {
         let (mut start, mut rest) = (None, String::new());
         for (i, piece) in pieces.iter().enumerate() {
             match piece {
-                Expr::Macro(read) if i == 0 && macro_name(&read.mac) == "env" => {
+                Expr::Macro(read) if i == 0 && last_name(&read.mac.path) == "env" => {
                     start = Some(first_text(read.mac.tokens.clone())?);
                 }
                 piece => rest.push_str(&text_of(piece)?),
@@ -286,10 +333,10 @@ impl File<'_, '_> {
             Expr::Reference(inner) => self.place(&inner.expr),
             Expr::Try(inner) => self.place(&inner.expr),
             Expr::Path(name) => {
-                let name = name.path.get_ident()?.to_string();
+                let name = plain(name.path.get_ident()?);
                 self.places.get(&name).cloned()
             }
-            Expr::Macro(read) if ["env", "path"].contains(&macro_name(&read.mac).as_str()) => {
+            Expr::Macro(read) if ["env", "path"].contains(&last_name(&read.mac.path).as_str()) => {
                 let variable = first_text(read.mac.tokens.clone())?;
                 (variable == "CARGO_MANIFEST_DIR").then(|| self.walk.krate.to_owned())
             }
@@ -298,21 +345,18 @@ impl File<'_, '_> {
                 let Expr::Path(function) = &*call.func else {
                     return None;
                 };
-                let function = function.path.segments.last()?.ident.to_string();
                 ["from", "new"]
-                    .contains(&function.as_str())
+                    .contains(&last_name(&function.path).as_str())
                     .then(|| self.place(call.args.first()?))?
             }
             Expr::MethodCall(call) => {
                 let place = self.place(&call.receiver)?;
-                match call.method.to_string().as_str() {
+                match plain(&call.method).as_str() {
                     "join" => match text_of(call.args.first()?) {
                         Some(name) => resolve(&place, &name),
                         None => Some(place),
                     },
-                    "as_path" | "canonicalize" | "clone" | "expect" | "to_owned"
-                    | "to_path_buf" | "unwrap" => Some(place),
-                    _ => None,
+                    method => KEEPS.contains(&method).then_some(place),
                 }
             }
             _ => None,
@@ -344,7 +388,7 @@ impl File<'_, '_> {
         while let Some(token) = tokens.get(i) {
             match token {
                 TokenTree::Ident(name) => {
-                    let name = name.to_string();
+                    let name = plain(name);
                     let called = match (tokens.get(i + 1), tokens.get(i + 2)) {
                         (Some(TokenTree::Punct(mark)), Some(TokenTree::Group(given)))
                             if mark.as_char() == '!' =>
@@ -411,7 +455,7 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
     }
 
     fn visit_macro(&mut self, called: &'ast syn::Macro) {
-        let name = macro_name(called);
+        let name = last_name(&called.path);
         if EMBEDS.contains(&name.as_str()) {
             self.embed(&name, called.tokens.clone());
         } else {
@@ -419,10 +463,25 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
         }
     }
 
+    /// Under another name a macro that embeds would go unseen.
+    fn visit_use_rename(&mut self, renamed: &'ast syn::UseRename) {
+        let name = plain(&renamed.ident);
+        assert!(
+            !EMBEDS.contains(&name.as_str()),
+            "{}: this check does not follow {name}! under another name",
+            self.path
+        );
+    }
+
+    /// What `cfg_attr` adds, such as `doc = include_str!("…")`.
+    fn visit_meta_list(&mut self, list: &'ast syn::MetaList) {
+        self.tokens(list.tokens.clone());
+    }
+
     /// A variable that holds a path is no input. Each use of it says which is.
     fn visit_local(&mut self, local: &'ast syn::Local) {
         let name = match &local.pat {
-            Pat::Ident(name) => Some(name.ident.to_string()),
+            Pat::Ident(name) => Some(plain(&name.ident)),
             _ => None,
         };
         let place = match &local.init {
@@ -458,62 +517,264 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
     }
 }
 
-/// The files that the build script `script` of the crate in `krate` names.
-/// Where it names a folder, those are the files with an ending that it names
-/// too. Each text or variable that it joins to a path has to name something
-/// by itself or to be in [`ACCOUNTED`], so no input is only made up of parts.
+/// The files that the build script `script` of the crate in `krate` names: each
+/// path that it joins or reads, and each text that is a path from the root or
+/// from the crate's folder. A path that this check cannot tell is an error,
+/// unless [`ACCOUNTED`] has its variable.
 pub(super) fn named_by_build_script(tree: &Tree, krate: &str, script: &str) -> BTreeSet<String> {
-    let mut names = ScriptNames::default();
-    names.visit_file(&parsed(tree, script));
-    let found = |name: &str| {
-        let places = [resolve("", name), resolve(krate, name)];
-        let places = places.into_iter().flatten();
-        places
-            .filter(|place| tree.exists(place))
-            .collect::<Vec<_>>()
+    let mut names = Script {
+        krate,
+        known: BTreeMap::new(),
+        bound: Vec::new(),
+        texts: Vec::new(),
+        places: BTreeSet::new(),
+        unknown: BTreeSet::new(),
     };
-    for joined in &names.joined {
+    names.visit_file(&parsed(tree, script));
+    for unknown in &names.unknown {
         assert!(
-            joined.chars().all(|c| c == '.' || c == '/')
-                || !found(joined).is_empty()
-                || ACCOUNTED.contains(&(script, joined.as_str())),
-            "{script} joins `{joined}` to a path, which names nothing by itself: write the \
-             whole path from the repository's root, or say in ACCOUNTED what it is"
+            ACCOUNTED.contains(&(script, unknown.as_str())),
+            "{script}: cannot tell which path `{unknown}` makes. Join texts to \
+             CARGO_MANIFEST_DIR, or say in ACCOUNTED where the script writes it out"
         );
     }
-    let endings: Vec<_> = names
-        .texts
-        .iter()
-        .filter(|text| {
-            text.len() > 1
-                && text.starts_with(['.', '_'])
-                && text
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || "._".contains(c))
-                && text.contains(char::is_alphanumeric)
-        })
-        .collect();
-    let mut inputs = BTreeSet::new();
     // A text without a letter or a figure, such as "" or ".", names no place.
     let texts = names.texts.iter();
     let texts = texts.filter(|text| text.contains(char::is_alphanumeric));
-    for place in texts.flat_map(|text| found(text)) {
-        let folder = tree.is_folder(&place);
-        inputs.extend(tree.files(&place).into_iter().filter(|file| {
-            !folder || endings.is_empty() || endings.iter().any(|end| file.ends_with(*end))
-        }));
+    let places = texts.flat_map(|text| [resolve("", text), resolve(krate, text)]);
+    let places = places.flatten().filter(|place| tree.exists(place));
+    let mut inputs = BTreeSet::new();
+    for place in places.chain(names.places.iter().cloned()) {
+        if !tree.is_folder(&place) {
+            // Also a file that is not there: the script would read it if it were.
+            inputs.insert(place);
+            continue;
+        }
+        let sifted = SIFTED
+            .iter()
+            .find(|(by, folder, _)| *by == script && *folder == place);
+        let ending = sifted.map_or("", |(_, _, ending)| *ending);
+        let files = tree.files(&place).into_iter();
+        inputs.extend(files.filter(|file| file.ends_with(ending)));
     }
     inputs
 }
 
-/// The string literals of a build script, and what it joins to a path.
-#[derive(Default)]
-struct ScriptNames {
-    texts: Vec<String>,
-    joined: Vec<String>,
+/// What an expression of a build script holds.
+#[derive(Clone)]
+enum Value {
+    Text(String),
+    /// A path from the root of the repository, which itself is "".
+    Place(String),
+    /// Below Cargo's output folder.
+    Output,
 }
 
-impl ScriptNames {
+struct Script<'a> {
+    krate: &'a str,
+    /// What the variables of the function hold.
+    known: BTreeMap<String, Value>,
+    /// Each name that the function binds, as often as it does.
+    bound: Vec<String>,
+    texts: Vec<String>,
+    places: BTreeSet<String>,
+    /// The variables, or other expressions, that make a path which cannot be told.
+    unknown: BTreeSet<String>,
+}
+
+/// The names that a function binds: its parameters, and those of each pattern.
+struct Bound(Vec<String>);
+
+impl<'ast> Visit<'ast> for Bound {
+    fn visit_pat_ident(&mut self, name: &'ast syn::PatIdent) {
+        self.0.push(plain(&name.ident));
+        visit::visit_pat_ident(self, name);
+    }
+}
+
+impl Script<'_> {
+    fn value(&self, expression: &Expr) -> Option<Value> {
+        match expression {
+            Expr::Lit(_) => text_of(expression).map(Value::Text),
+            Expr::Group(inner) => self.value(&inner.expr),
+            Expr::Paren(inner) => self.value(&inner.expr),
+            Expr::Reference(inner) => self.value(&inner.expr),
+            Expr::Try(inner) => self.value(&inner.expr),
+            Expr::Path(name) => self.known.get(&plain(name.path.get_ident()?)).cloned(),
+            Expr::Macro(read) if last_name(&read.mac.path) == "env" => {
+                self.variable(&first_text(read.mac.tokens.clone())?)
+            }
+            Expr::Call(call) if call.args.len() == 1 => {
+                let Expr::Path(function) = &*call.func else {
+                    return None;
+                };
+                let given = self.value(&call.args[0])?;
+                match (last_name(&function.path).as_str(), given) {
+                    ("from" | "new", given) => Some(given),
+                    ("var" | "var_os", Value::Text(name)) => self.variable(&name),
+                    _ => None,
+                }
+            }
+            Expr::MethodCall(call) if plain(&call.method) == "join" => {
+                let Value::Text(name) = self.value(call.args.first()?)? else {
+                    return None;
+                };
+                match self.value(&call.receiver)? {
+                    // Cargo runs the script in the crate's folder.
+                    Value::Text(folder) => {
+                        let folder = joined(self.krate, &folder)?;
+                        joined(&folder, &name).map(Value::Place)
+                    }
+                    Value::Place(folder) => joined(&folder, &name).map(Value::Place),
+                    Value::Output => Some(Value::Output),
+                }
+            }
+            Expr::MethodCall(call) if KEEPS.contains(&plain(&call.method).as_str()) => {
+                self.value(&call.receiver)
+            }
+            _ => None,
+        }
+    }
+
+    fn variable(&self, name: &str) -> Option<Value> {
+        match name {
+            "CARGO_MANIFEST_DIR" => Some(Value::Place(self.krate.to_owned())),
+            "OUT_DIR" => Some(Value::Output),
+            _ => None,
+        }
+    }
+
+    /// Take what `made` holds. `false` is that this cannot be told, with
+    /// `part` as what to name in the error.
+    fn take(&mut self, made: &Expr, part: Option<&Expr>) -> bool {
+        let place = match self.value(made) {
+            Some(Value::Text(name)) => joined(self.krate, &name),
+            Some(Value::Place(place)) => Some(place),
+            Some(Value::Output) => return true,
+            None => None,
+        };
+        let Some(place) = place else {
+            self.unknown.insert(shown(part));
+            return false;
+        };
+        self.places.insert(place);
+        true
+    }
+}
+
+/// `resolve`, with "" for the root itself.
+fn joined(folder: &str, name: &str) -> Option<String> {
+    // The added folder keeps the root from being no path at all.
+    let place = resolve(&format!("root/{folder}"), name)?;
+    let place = place.strip_prefix("root")?;
+    match place.strip_prefix('/') {
+        Some(place) => Some(place.to_owned()),
+        None => place.is_empty().then(String::new),
+    }
+}
+
+/// A variable's name or a text, to name an expression in an error.
+fn shown(expression: Option<&Expr>) -> String {
+    match expression {
+        Some(Expr::Reference(inner)) => shown(Some(&inner.expr)),
+        Some(Expr::Path(name)) => last_name(&name.path),
+        Some(other) => text_of(other).unwrap_or_else(|| "an expression".into()),
+        None => "an expression".into(),
+    }
+}
+
+impl<'ast> Visit<'ast> for Script<'_> {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        let mut bound = Bound(Vec::new());
+        bound.visit_item_fn(item);
+        let known = std::mem::take(&mut self.known);
+        let bound = std::mem::replace(&mut self.bound, bound.0);
+        visit::visit_item_fn(self, item);
+        (self.known, self.bound) = (known, bound);
+    }
+
+    /// A variable is followed where its function binds the name only here and
+    /// never changes it.
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        visit::visit_local(self, local);
+        if let (Pat::Ident(name), Some(init)) = (&local.pat, &local.init)
+            && name.mutability.is_none()
+            && let Some(value) = self.value(&init.expr)
+        {
+            let name = plain(&name.ident);
+            if self.bound.iter().filter(|bound| **bound == name).count() == 1 {
+                self.known.insert(name, value);
+            }
+        }
+    }
+
+    fn visit_expr(&mut self, expression: &'ast Expr) {
+        if let Expr::MethodCall(call) = expression
+            && plain(&call.method) == "join"
+        {
+            // The root alone is only where a path begins.
+            let root =
+                matches!(self.value(expression), Some(Value::Place(place)) if place.is_empty());
+            if root || self.take(expression, call.args.first()) {
+                return;
+            }
+        }
+        visit::visit_expr(self, expression);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        let given = call.args.first();
+        let method = plain(&call.method);
+        if CHANGES.contains(&method.as_str()) {
+            self.unknown.insert(shown(given));
+        } else if method == "push" {
+            // Also a list's and a text's: a tuple or a character is no path.
+            let other = match given {
+                Some(Expr::Tuple(_)) => true,
+                Some(Expr::Lit(literal)) => !matches!(literal.lit, Lit::Str(_)),
+                _ => false,
+            };
+            if !other {
+                self.unknown.insert(shown(given));
+            }
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let Expr::Path(function) = &*call.func
+            && READS.contains(&last_name(&function.path).as_str())
+            && let Some(given) = call.args.first()
+            && self.take(given, Some(given))
+        {
+            call.args
+                .iter()
+                .skip(1)
+                .for_each(|more| self.visit_expr(more));
+            return;
+        }
+        visit::visit_expr_call(self, call);
+    }
+
+    fn visit_lit_str(&mut self, text: &'ast syn::LitStr) {
+        self.texts.push(text.value());
+    }
+
+    fn visit_macro(&mut self, called: &'ast syn::Macro) {
+        let arguments = List::<Expr>::parse_terminated.parse2(called.tokens.clone());
+        match arguments {
+            Ok(arguments) => {
+                for argument in &arguments {
+                    self.visit_expr(argument);
+                }
+            }
+            Err(_) => self.tokens(called.tokens.clone()),
+        }
+    }
+}
+
+impl Script<'_> {
+    /// A macro whose arguments are no list of expressions.
     fn tokens(&mut self, tokens: TokenStream) {
         for token in tokens {
             match token {
@@ -523,38 +784,15 @@ impl ScriptNames {
                         self.texts.push(text.value());
                     }
                 }
-                TokenTree::Ident(_) | TokenTree::Punct(_) => {}
+                TokenTree::Ident(name) => {
+                    let name = plain(&name);
+                    let made = ["join", "push"].contains(&name.as_str());
+                    if made || [&READS[..], &CHANGES[..]].concat().contains(&name.as_str()) {
+                        self.unknown.insert(name);
+                    }
+                }
+                TokenTree::Punct(_) => {}
             }
         }
-    }
-}
-
-impl<'ast> Visit<'ast> for ScriptNames {
-    fn visit_lit_str(&mut self, text: &'ast syn::LitStr) {
-        self.texts.push(text.value());
-    }
-
-    fn visit_macro(&mut self, called: &'ast syn::Macro) {
-        self.tokens(called.tokens.clone());
-    }
-
-    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        let given = call.args.first();
-        let text = given.and_then(text_of);
-        // `push` is a list's too, so there only a text is surely a path's part.
-        if call.method == "join" || (call.method == "push" && text.is_some()) {
-            let mut given = given;
-            while let Some(Expr::Reference(inner)) = given {
-                given = Some(&inner.expr);
-            }
-            let variable = match given {
-                Some(Expr::Path(name)) => name.path.get_ident().map(ToString::to_string),
-                _ => None,
-            };
-            let joined = text.or(variable);
-            self.joined
-                .push(joined.unwrap_or_else(|| "an expression".into()));
-        }
-        visit::visit_expr_method_call(self, call);
     }
 }
