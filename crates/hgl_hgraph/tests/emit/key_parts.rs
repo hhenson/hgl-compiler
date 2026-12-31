@@ -88,10 +88,27 @@ fn an_atomic_key_is_selected_as_one_endpoint() {
         "    var next = books\n    next[leg][\"a\"] = x\n    return next\n}\n",
         "fn fields(book: dict<Bond with key {.id}, i64>, leg: Bond) -> i64 => book[leg]\n",
     ));
-    let keys = |form: &str| {
-        unit.matches(&format!("::hgraph::In<\"key\", {form}<"))
-            .count()
-    };
-    assert_eq!(keys("::hgraph::TS"), 3, "{unit}");
-    assert_eq!(keys("::hgraph::NativeTSB"), 1, "{unit}");
+    // The line of each selection, and the form its node reads the key in.
+    let mut keys: Vec<_> = unit
+        .split("// The entry of a dictionary its key selects, on line ")
+        .skip(1)
+        .filter(|node| node.contains("name = \"m:entry\""))
+        .map(|node| {
+            let (line, _) = node.split_once(':').expect("a line");
+            let (_, key) = node.split_once("::hgraph::In<\"key\", ").expect("a key");
+            (line, key.split('<').next().expect("a form"))
+        })
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let one = "::hgraph::TS";
+    assert_eq!(
+        keys,
+        [
+            ("12", one),
+            ("15", "::hgraph::NativeTSB"),
+            ("8", one),
+            ("9", one)
+        ]
+    );
 }
