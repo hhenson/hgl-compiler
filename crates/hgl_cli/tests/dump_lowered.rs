@@ -84,6 +84,23 @@ const HELD: &str = include_str!("fixtures/m.part_equality.hgl");
 /// After [`HELD`], a struct that core compares by the `==` of its field.
 const PAIR: &str = "struct Pair { held: Held<Money> }\n";
 
+/// GEN-7, OPS-2: check the rejection at the call that makes the instance
+/// and return the diagnostic so callers can also check its related labels.
+fn rejected_instance(root: &std::path::Path, command: &str, at: &str) -> String {
+    let output = hgl(&[command, &argument(root)]);
+    let errors = text(&output.stderr);
+    assert!(
+        errors.contains("operator/operator.no_candidate"),
+        "{errors}"
+    );
+    assert!(errors.contains(at), "{errors}");
+    assert_ne!(output.status.code(), Some(0));
+    if command == "dump-lowered" {
+        assert_eq!(text(&output.stdout), "");
+    }
+    errors
+}
+
 /// GEN-7, GEN-8, OPS-2: the checks alone reject the instance that an
 /// `instantiate` or a structural `==` asks for, where it is asked for.
 #[test]
@@ -113,14 +130,7 @@ test compares_it {
         let root = scratch(name);
         write(&root, "m.hgl", &format!("{HELD}{body}"));
         for command in ["check", "dump-typed-bodies"] {
-            let checked = hgl(&[command, &argument(&root)]);
-            let errors = text(&checked.stderr);
-            assert!(
-                errors.contains("operator/operator.no_candidate"),
-                "{errors}"
-            );
-            assert!(errors.contains(at), "{errors}");
-            assert_ne!(checked.status.code(), Some(0));
+            rejected_instance(&root, command, at);
         }
     }
 }
@@ -136,20 +146,10 @@ const fn compares_it(pair: Pair) -> bool => same(pair, pair)
 ";
     write(&root, "m.hgl", &format!("{HELD}{PAIR}{entry}"));
     for command in ["check", "dump-typed-bodies", "dump-lowered"] {
-        let output = hgl(&[command, &argument(&root)]);
-        let errors = text(&output.stderr);
-        assert!(
-            errors.contains("operator/operator.no_candidate"),
-            "{errors}"
-        );
-        assert!(errors.contains("m.hgl:14:45"), "{errors}");
+        let errors = rejected_instance(&root, command, "m.hgl:14:45");
         assert!(
             errors.contains("the instance's body rejects here"),
             "{errors}"
         );
-        assert_ne!(output.status.code(), Some(0));
-        if command == "dump-lowered" {
-            assert_eq!(text(&output.stdout), "");
-        }
     }
 }

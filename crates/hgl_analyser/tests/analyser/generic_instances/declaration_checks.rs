@@ -806,5 +806,8 @@ fn a_required_comparison_checks_the_equalities_of_its_parts() {
     assert_eq!(fault.code, "operator/operator.no_candidate");
     assert_eq!(fault.primary, "same(pair, pair)");
     clean(&source.replace("Pair<Money>", "Pair<i64>"));
-    clean(&source.replace("=> a == b", "=> true"));
+    // GEN-16i: the unused requirement warns without calling the field's equality.
+    let unused = module(&source.replace("=> a == b", "=> true"));
+    assert_eq!(unused.findings.len(), 1, "{}", unused.report);
+    assert_eq!(unused.findings[0].code, "warning/requires.unused");
 }

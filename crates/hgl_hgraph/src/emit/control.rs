@@ -1484,7 +1484,28 @@ impl Emitter<'_> {
             if apart {
                 branch_scope.demands.clone_from(demand);
             }
-            let body = branch.body.body.as_slice();
+            let (wiring, body) = branch.split_wiring();
+            if let Some(discarded) = &branch.discarded {
+                // FN-3, CTRL-6: a return in the covered default ends only
+                // its wiring. The selection still receives silent outputs.
+                let result = discarded
+                    .result
+                    .as_ref()
+                    .and_then(|ty| emitter.temporal_schema(ty, at))
+                    .map_or_else(
+                        || "void".to_owned(),
+                        |schema| format!("::hgraph::Port<{schema}>"),
+                    );
+                let context = emitter.temporal.as_mut().expect("branch context");
+                let saved = std::mem::replace(&mut context.result, discarded.result.clone());
+                context.selection_branch = false;
+                text.push_str(&format!("{indent}(void)[&]() -> {result} {{\n"));
+                emitter.body(&mut branch_scope, wiring, 4, &mut text);
+                text.push_str(&format!("{indent}}}();\n"));
+                let context = emitter.temporal.as_mut().expect("branch context");
+                context.result = saved;
+                context.selection_branch = true;
+            }
             let (Some(schema), Some((last, statements))) = (
                 output.filter(|_| !branch.sources.is_empty()),
                 body.split_last(),
