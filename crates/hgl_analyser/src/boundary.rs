@@ -54,7 +54,7 @@ const TABLE_READERS: &[&str] = &[
 const WRITTEN_FORMS: &[(&str, usize)] = &[
     // EXPR-9: braces with pairs are a dictionary where its type,
     // `dict<K, V>`, is expected (#2266).
-    ("constant.rs", 51),
+    ("constant.rs", 49),
     // TYPE-18: `type(e)` does not evaluate `e`. TYPE-5: a constructor
     // evaluates the defaults it leaves out.
     ("constant/left_out.rs", 2),
@@ -66,8 +66,8 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("forms.rs", 1),
     ("hgl_program/assemble.rs", 1),
     ("hgl_program/declare.rs", 6),
-    ("hgl_program/resolve.rs", 30),
-    ("phases.rs", 3),
+    ("hgl_program/resolve.rs", 31),
+    ("phases.rs", 2),
     // GEN-17: the synthetic domain call shares the origin of a pack-key test.
     // UNIT-13: a size admits no written `if`, and other forms select too.
     ("read.rs", 3),
