@@ -417,6 +417,7 @@ fn cached_source_is_selected_by_name_commit_and_test_mark() {
         "hgl/math.hgl",
         "module std.math\nexport fn value() {}\n",
     );
+    hgl_fetch::Cache::new(dir.join("libraries")).index_fixture("std", COMMIT);
     write(dir, "libraries/std/other/invalid.hgl", "invalid");
     write(dir, "src/app.hgl", "module app\nuse std.math::{value}\n");
     locked(dir, false);
@@ -457,6 +458,7 @@ fn a_locked_revision_checks_the_cached_library() {
         "hgl.toml",
         "source = ['lib']\n[library]\nname = 'other'\n",
     );
+    hgl_fetch::Cache::new(dir.join("libraries")).index_fixture("pricing", COMMIT);
     let args = ["check", "--ignore-library-compiler"];
     let error = text(&run(dir, &args, 2).stderr);
     assert!(
@@ -468,8 +470,10 @@ fn a_locked_revision_checks_the_cached_library() {
         "hgl.toml",
         "source = ['lib']\n[library]\nname = 'pricing'\ncompiler = '9999.1.1'",
     );
+    hgl_fetch::Cache::new(dir.join("libraries")).index_fixture("pricing", COMMIT);
     assert!(text(&run(dir, &["check"], 2).stderr).contains("9999.1.1"));
     write(&tree, "lib/p.hgl", "module pricing\n");
+    hgl_fetch::Cache::new(dir.join("libraries")).index_fixture("pricing", COMMIT);
     write(dir, "src/app.hgl", "module app\nuse pricing as p\n");
     run(dir, &args, 0);
 }
@@ -897,8 +901,10 @@ fn invalid_locks_and_library_manifests_do_not_suggest_fetch() {
     locked(dir, false);
     let tree = dir.join("libraries/std").join(COMMIT);
     std::fs::create_dir_all(&tree).unwrap();
+    hgl_fetch::Cache::new(dir.join("libraries")).index_fixture("std", COMMIT);
     let missing = refusal(dir, "hgl.toml");
     write(&tree, "hgl.toml", "source = 42");
+    hgl_fetch::Cache::new(dir.join("libraries")).index_fixture("std", COMMIT);
     let cached = refusal(dir, "`source`");
 
     for error in [path, lock, missing, cached] {
