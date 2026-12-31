@@ -43,8 +43,10 @@ struct ForwardingCheck {
     declaration: (usize, usize),
     generics: Vec<crate::Argument>,
     requirements: Vec<crate::hir::Answer>,
-    functions: Vec<(usize, CallableCheck)>,
+    /// By slot, and in a pack by the entry's key.
+    functions: Vec<(usize, Option<PackKey>, CallableCheck)>,
     type_packs: Vec<crate::hir::TypePackArgument>,
+    /// The entries, whose functions are in `functions`.
     pack_inputs: Vec<crate::hir::PackInput>,
     constants: crate::program_tables::ReadInputs,
     test_candidates: Option<crate::TestCandidateScope>,
@@ -59,12 +61,20 @@ impl ForwardingCheck {
             generics: instance.generics.clone(),
             requirements: instance.requirements.clone(),
             functions: instance
-                .functions
-                .iter()
-                .map(|(slot, callee)| (*slot, CallableCheck::of(program, callee)))
+                .callables()
+                .map(|(slot, key, callee)| (slot, key.cloned(), CallableCheck::of(program, callee)))
                 .collect(),
             type_packs: instance.type_packs.clone(),
-            pack_inputs: instance.pack_inputs.clone(),
+            pack_inputs: instance
+                .pack_inputs
+                .iter()
+                .map(|entry| crate::hir::PackInput {
+                    parameter: entry.parameter,
+                    key: entry.key.clone(),
+                    ty: entry.ty.clone(),
+                    function: None,
+                })
+                .collect(),
             constants: instance.constants.clone(),
             test_candidates: instance.test_candidates,
             body_calls: None,
@@ -294,8 +304,10 @@ impl ForwardingInstance {
         if pack_inputs.iter().any(|entry| !known(&entry.ty)) {
             return None;
         }
+        // One given as an entry of a pack is that entry's.
         let functions = arguments
             .iter()
+            .filter(|argument| argument.pack.is_none())
             .filter_map(|argument| match &argument.value.kind {
                 ExprKind::StaticCallable(callee) => Some((argument.parameter?, (**callee).clone())),
                 _ => None,
@@ -332,6 +344,22 @@ impl ForwardingInstance {
             &std::cell::RefCell::new(Diagnostics::new()),
             &mut Diagnostics::new(),
         )
+    }
+
+    /// Each function given: its parameter's slot, its key where it is an
+    /// entry of a pack, and what it is (FN-17, FN-8).
+    fn callables(&self) -> impl Iterator<Item = (usize, Option<&PackKey>, &Callee)> {
+        let fixed = self.functions.iter().map(|(slot, of)| (*slot, None, of));
+        let packed = self.pack_inputs.iter().filter_map(|entry| {
+            let of = entry.function.as_deref()?;
+            Some((entry.parameter, Some(&entry.key), of))
+        });
+        fixed.chain(packed)
+    }
+
+    fn takes_anonymous(&self) -> bool {
+        self.callables()
+            .any(|(_, _, callee)| matches!(callee, Callee::Anonymous(_)))
     }
 
     pub(super) fn inputs(&self) -> crate::InstanceInputs<'_> {
@@ -550,12 +578,8 @@ pub(super) fn check_instances(
         ) {
             continue;
         }
-        let root_key = (diagnostics.is_empty()
-            && !initial
-                .functions
-                .iter()
-                .any(|(_, callee)| matches!(callee, Callee::Anonymous(_))))
-        .then(|| ForwardingCheck::of(program, &initial));
+        let root_key = (diagnostics.is_empty() && !initial.takes_anonymous())
+            .then(|| ForwardingCheck::of(program, &initial));
         if let Some(key) = &root_key
             && let Some((_, range)) = completed.get(&key.declaration).and_then(|walks| {
                 walks.iter().rev().find(|(checked, _)| {
@@ -580,10 +604,7 @@ pub(super) fn check_instances(
         let mut counts = HashMap::new();
         while let Some((instance, written, parent)) = waiting.pop_front() {
             let mut checking = ForwardingCheck::of(program, &instance);
-            let anonymous = instance
-                .functions
-                .iter()
-                .any(|(_, callee)| matches!(callee, Callee::Anonymous(_)));
+            let anonymous = instance.takes_anonymous();
             if !anonymous && seen.contains(&checking) {
                 continue;
             }
@@ -727,7 +748,7 @@ pub(super) fn check_instances(
                     if let Some(report) = super::requirements::given_law_unmet(
                         program,
                         value,
-                        &instance.functions,
+                        instance.callables().map(|(_, _, function)| function),
                         instance.test_candidates,
                     ) {
                         reusable = false;
@@ -1077,6 +1098,7 @@ fn live(t: i64) -> i64 => apply(fn(n) => t + n)
                 captures: Vec::new(),
                 pack_captures: Vec::new(),
                 specialization: Default::default(),
+                given: false,
             }))
         };
         let one = callback(named(0));
@@ -1139,6 +1161,7 @@ fn live(t: i64) -> i64 => apply(fn(n) => t + n)
                 parameter: 0,
                 key: PackKey::Position(0),
                 ty,
+                function: None,
             }],
             constants: Default::default(),
             test_candidates: None,

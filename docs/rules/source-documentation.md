@@ -34,7 +34,7 @@ parser: done
 analyser: partial
 
 - A mesh accepts its key and written options in `Args:`.
-- A key of an `Args:` or a `Type Args:` section, a name and a `:` four spaces in once SDOC-2's common indentation is removed, names a parameter or a generic parameter of what the comment documents; a declaration with none has none to name (`doc.unknown_key`). This includes an individual error code's attached documentation (SDOC-1)
+- A key of an `Args:` or a `Type Args:` section, a name and a `:` four spaces in once SDOC-2's common indentation is removed, names a parameter or a generic parameter of what the comment documents; a declaration with none has none to name (`doc.unknown_key`). This includes an individual error code's attached documentation and an application's (SDOC-1)
 - Left: `Requires:` and `Properties:` keys, which the chapter does not say how to write; `Args:` of a struct, whose fields are its construction's arguments
 
 docs: partial

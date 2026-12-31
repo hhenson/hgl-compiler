@@ -453,7 +453,7 @@ fn wrapped_generic_bracket_bases_check_concrete_instances() {
 }
 
 /// EXPR-7, GEN-7, FN-7: generic bracket bases inside direct anonymous calls
-/// and standalone anonymous functions are rechecked in concrete instances,
+/// and anonymous functions given to a parameter are rechecked in concrete instances,
 /// while nongeneric, uninstantiated, unrelated/concrete, and no-index controls
 /// behave identically without spurious or duplicate diagnostics.
 #[test]
@@ -461,7 +461,7 @@ fn anonymous_generic_bracket_bases_check_concrete_instances() {
     let rejected = module(concat!(
         "const fn nongeneric_close(src: bool?) -> i64 => (fn(i: i64) => src[i])(0)\n",
         "const fn nongeneric_unused(src: bool?) -> i64 {\n",
-        "    let f = fn(i: i64) => src[i]\n",
+        "    let f = apply_one(fn(i: i64) => src[i], 0)\n",
         "    return 0\n",
         "}\n",
         "const fn close_over<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} => (fn(i: i64) => src[i])(0)\n",
@@ -469,11 +469,11 @@ fn anonymous_generic_bracket_bases_check_concrete_instances() {
         "const fn forwarded_close<U>(src: U?) -> i64 requires U in {list<i64>, list<bool>} => close_over(src)\n",
         "const fn nested_close<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} => (fn(i: i64) => (fn(j: i64) => src[i + j])(0))(0)\n",
         "const fn unused_closure<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} {\n",
-        "    let f = fn(i: i64) -> i64 => src[i]\n",
+        "    let f = apply_one(fn(i: i64) -> i64 => src[i], 0)\n",
         "    return 0\n",
         "}\n",
         "const fn typed_param<T>(x: T) -> i64 requires T in {list<i64>, list<bool>} {\n",
-        "    let f = fn(p: T?) -> i64 => p[0]\n",
+        "    let f = (fn(p: T?) -> i64 => p[0])(x)\n",
         "    return 0\n",
         "}\n",
         "const fn place_close<T>(src: T?) -> T? requires T in {list<i64>, list<bool>} => (fn(i: i64) -> T? {\n",
@@ -505,12 +505,13 @@ fn anonymous_generic_bracket_bases_check_concrete_instances() {
         "    static_bad(1)\n",
         "    static_bad(\"two\")\n",
         "}\n",
+        "const fn apply_one(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
     ));
     assert_eq!(
         rejected.summary(),
         [
             "m.hgl:2:64 type/type.mismatch EXPR-7",
-            "m.hgl:4:27 type/type.mismatch EXPR-7",
+            "m.hgl:4:37 type/type.mismatch EXPR-7",
             "m.hgl:29:56 type/type.mismatch EXPR-7",
             "m.hgl:33:5 type/type.mismatch EXPR-5",
             "m.hgl:34:5 type/type.mismatch EXPR-5",
@@ -556,15 +557,15 @@ fn anonymous_generic_bracket_bases_check_concrete_instances() {
         "const fn forwarded_close<U>(src: U?) -> i64 requires U in {list<i64>} => close_over(src)\n",
         "const fn nested_close<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(i: i64) => (fn(j: i64) => src[i + j])(0))(0)\n",
         "const fn unused_closure<T>(src: T?) -> i64 requires T in {list<i64>} {\n",
-        "    let f = fn(i: i64) => src[i]\n",
+        "    let f = apply_one(fn(i: i64) => src[i], 0)\n",
         "    return 0\n",
         "}\n",
         "const fn unused_concrete<T>(x: T, xs: list<i64>) -> i64 {\n",
-        "    let f = fn(i: i64) => xs[i]\n",
+        "    let f = apply_one(fn(i: i64) => xs[i], 0)\n",
         "    return 0\n",
         "}\n",
         "const fn unused_untyped<T>(x: T) -> i64 {\n",
-        "    let f = fn(p) => p[0]\n",
+        "    let f = (fn(p) => p[0])([x])\n",
         "    return 0\n",
         "}\n",
         "const fn unrelated_concrete<T>(x: T, xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
@@ -633,7 +634,7 @@ fn multi_file_part_generic_bracket_bases_check_concrete_instances() {
                 "module m part extra\n",
                 "const fn part_close<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} => (fn(i: i64) => src[i])(0)\n",
                 "const fn part_typed_param<T>(x: T) -> i64 requires T in {list<i64>, list<bool>} {\n",
-                "    let f = fn(p: T?) -> i64 => p[0]\n",
+                "    let f = (fn(p: T?) -> i64 => p[0])(x)\n",
                 "    return 0\n",
                 "}\n",
                 "fn part_graph_close<T>(src: T?) -> i64 requires T in {list<i64>, list<bool>} => (fn(i: i64) => src[i])(0)\n",
@@ -839,13 +840,13 @@ fn explicit_generic_call_produced_bracket_bases_check_concrete_instances() {
 }
 
 /// EXPR-1, EXPR-7, GEN-7: grouping a discarded callback preserves
-/// the bracket check in a concrete instance. One that stands alone is
-/// also read as a value (FN-17).
+/// the bracket check in a concrete instance. One bound to a local or
+/// standing alone is also read as a value (FN-17).
 #[test]
 fn grouped_unused_callback_checks_its_instance() {
-    for (binding, alone) in [
-        ("let f = ", None),
-        ("", Some("m.hgl:3:2 type/function.value FN-17")),
+    for (binding, as_value) in [
+        ("let f = ", "m.hgl:3:10 type/function.value FN-17"),
+        ("", "m.hgl:3:2 type/function.value FN-17"),
     ] {
         let checked = module(&format!(
             "const fn grouped_unused<T>(src: T?) -> i64 requires T in {{list<i64>, list<bool>}} {{\n\
@@ -856,10 +857,7 @@ fn grouped_unused_callback_checks_its_instance() {
         ));
         assert_eq!(
             checked.summary(),
-            alone
-                .into_iter()
-                .chain(["m.hgl:8:5 type/type.mismatch EXPR-5"])
-                .collect::<Vec<_>>(),
+            [as_value, "m.hgl:8:5 type/type.mismatch EXPR-5"],
             "{}",
             checked.report
         );

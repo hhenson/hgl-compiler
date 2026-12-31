@@ -53,6 +53,20 @@ pub(super) fn pack_key_argument(key: &PackKey) -> Option<Argument> {
     }))
 }
 
+/// MAP-2, FN-17: a function that a pass's branch gives, `{ args[arg] }`, is
+/// known at the call, so nothing is left of the branch's block. Any other
+/// value is as it was read.
+fn given_whole(value: Expr) -> Expr {
+    match value.kind {
+        ExprKind::Block {
+            statements,
+            value: Some(inner),
+            returns: false,
+        } if statements.is_empty() && matches!(value.ty, Type::Function(_)) => given_whole(*inner),
+        kind => Expr { kind, ..value },
+    }
+}
+
 /// GEN-17: the sole pack name supplied to the type or key view.
 pub(super) fn pack_operand(iterable: &SourceUse) -> Option<SourceUse> {
     let iterable = iterable.ungrouped();
@@ -512,10 +526,7 @@ impl<'a> Typer<'a> {
                     raw: input.ty.clone(),
                 });
                 let value = Expr {
-                    kind: ExprKind::PackEntry {
-                        pack: local,
-                        key: input.key.clone(),
-                    },
+                    kind: input.read(local),
                     ty,
                     at: source.at(),
                     category,
@@ -561,7 +572,7 @@ impl<'a> Typer<'a> {
                         key.clone(),
                     );
                     self.report_pack_branch(&source);
-                    let value = self.read_source(&source, None);
+                    let value = given_whole(self.read_source(&source, None));
                     forwarded.push(ForwardedArgument {
                         key,
                         input: None,
