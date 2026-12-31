@@ -483,12 +483,12 @@ struct endpoint_read<hgraph::TSD<K, V>> {
         return change;
     }
 
-    /// TYPE-16c: whether `delta` has an update or a removal.
+    /// TYPE-16c: whether `delta` has an update or a removal, or a window was sampled.
     template <class E>
     static bool names_change(const E& endpoint) {
         for (const auto& [key, child] : detail::viewed(endpoint).modified_items()) {
             static_cast<void>(key);
-            if (detail::has_update(child)) {
+            if (detail::keeps_update(child)) {
                 return true;
             }
         }

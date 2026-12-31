@@ -463,6 +463,9 @@ hgraph: partial
   `review.moved_members`.
 - Left: a sample of the set that the reader has already gives each member as added, as at a first selection
   (`demo.branch_samples`): hgraph's link does not tell the two apart (CTRL-13.3).
+- Left: a struct, a tuple, a list or a dictionary with a sampled window in it keeps its update in what holds it after
+  a move, also where its delta is empty, as on the far side of a `publish` that crosses a feedback (`keeps_update`
+  in `endpoints.h`; CTRL-13.5, SVC-53, TYPE-16c). Test: `publish_crossing_tuples_tests.cpp`.
 - Left: a sample of the growing list that the reader has already gives its size though it did not change, and
   omits a removal of that cycle (CTRL-13.2, CTRL-13.4). A field with an output of its own that first publishes
   in the cycle in which the reader leaves it counts as held (CTRL-13.6).

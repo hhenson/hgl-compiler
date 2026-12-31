@@ -323,10 +323,20 @@ pub(crate) fn resolve(
         })
 }
 
-/// COLL-1. Whether `id` is the `len` of a list, which has no row here: a window
-/// is counted where it is held (`nodes::lists`).
-pub(crate) fn is_list_length(id: OperationId) -> bool {
-    id.get().name == "len" && id.get().parameters == ["list<T>"]
+/// COLL-1. Whether `id` is the `len` of a list, a set or a dictionary, which has no
+/// row here: an input is counted where it is held (`nodes::lists`).
+pub(crate) fn is_length(id: OperationId) -> bool {
+    let row = id.get();
+    let collections: [&[&str]; 3] = [&["list<T>"], &["set<T>"], &["dict<K, V>"]];
+    row.name == "len" && collections.contains(&row.parameters)
+}
+
+/// COLL-2, COLL-3. Whether `id` is the `has` of a set or a dictionary, which has no
+/// row here either (`nodes::keyed`).
+pub(crate) fn is_membership(id: OperationId) -> bool {
+    let row = id.get();
+    let collections: [&[&str]; 2] = [&["set<T>", "T"], &["dict<K, V>", "K"]];
+    row.name == "has" && collections.contains(&row.parameters)
 }
 
 /// NUM-11. Both signs of numeric zero are the default tolerance.

@@ -795,6 +795,15 @@ bool has_update(const E& child) {
     }
 }
 
+/// Whether the part `part` keeps the update of what holds it, for `names_change`:
+/// it has one itself, or it is a window that is sampled, which ticks with no
+/// delta. A `publish` that crosses a feedback writes such a sample to a reader
+/// that did not move, and both sides give the same (SVC-53).
+template <class E>
+bool keeps_update(const E& part) {
+    return has_update(part) || (fn_modified(part) && !has_delta(part) && !only_departures(part));
+}
+
 /// What a reader held of a child as the cycle began, where the child has no
 /// value now (END-3, CTRL-13.2, TIME-10, TYPE-16i).
 enum class Before {

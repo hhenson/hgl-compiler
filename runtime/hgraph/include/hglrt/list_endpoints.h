@@ -449,17 +449,20 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         return change;
     }
 
-    /// TYPE-16c: whether `delta` has an update, a removal or a size.
+    /// TYPE-16c: whether `delta` has an update, a removal or a size, or a window was
+    /// sampled.
     template <class E>
     static bool names_change(const E& endpoint, detail::taking mode = detail::taking::kept) {
         if (mode == detail::taking::kept) {
             const auto& view = detail::viewed(endpoint);
             for (const auto& [index, element] : view.modified_items()) {
                 static_cast<void>(element);
-                if (detail::has_update(view[index])) {
+                if (detail::keeps_update(view[index])) {
                     return true;
                 }
             }
+        } else if constexpr (detail::is_window<C>::value) {
+            return true;
         }
         const delta_type change = delta(endpoint, mode);
         return !change.updated.empty() || !change.removed.empty() || change.size_modified.has_value();
