@@ -385,6 +385,18 @@ fn member_base_shape(mut ty: &Type) -> &Type {
 }
 
 impl Typer<'_> {
+    /// CTRL-15, TYPE-14: the layout and whether its fields project
+    /// atomically. Input omission does not change the published fields.
+    pub(super) fn iteration_layout<'b>(&self, sequence: &'b Expr) -> (&'b Type, bool) {
+        if !self.modes.graph() {
+            return (&sequence.ty, false);
+        }
+        match self.omission_removed(&sequence.ty) {
+            Type::Atomic(payload) => (payload, true),
+            ty => (ty, false),
+        }
+    }
+
     /// GEN-7 D1, TIME-1: require whole admission in the declaration
     /// where every type the requirement permits needs it.
     pub(super) fn requires_whole_admission(&self, ty: &Type) -> bool {
@@ -1585,7 +1597,7 @@ impl<'a> Typer<'a> {
                 ty: read,
                 ..base.clone()
             };
-            if Self::read_only_below(&place, &base).is_some() {
+            if self.read_only_below(&place, &base).is_some() {
                 return only_read();
             }
         }

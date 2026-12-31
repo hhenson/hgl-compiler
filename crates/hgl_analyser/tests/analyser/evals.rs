@@ -2250,14 +2250,41 @@ test options {
     );
 }
 
+/// TYPE-9, TST-3, TST-5.
+#[test]
+fn explicit_atomic_types_in_trace_cells_are_ordinary() {
+    let checked = common::module(
+        r#"struct Share { id: str }
+struct Crate<T> { legs: dict<str, T> }
+struct Basket { legs: dict<str, atomic<Share>>
+    row: list<atomic<Share>> }
+fn structural(what: Crate<atomic<Share>>) -> str {
+    when { return "ok" }
+}
+fn seen(what: Basket) -> str {
+    when { return "ok" }
+}
+test eval_input_trace_ordinary_places {
+    assert eval structural(what: [Crate(legs: {"x": Share(id: "a")})]) == ["ok"]
+    assert eval structural(what: [Crate<atomic<Share>>(legs: {"x": Share(id: "a")})]) == ["ok"]
+    assert eval seen(what: [{
+        let legs: dict<str, atomic<Share>> = {"x": Share(id: "a")}
+        Basket(legs: legs, row: [])
+    }]) == ["ok"]
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// TST-3, TST-4, TST-7: notation belongs to one run and its written expectation.
 #[test]
 fn independent_runs_can_use_different_trace_styles() {
     let checked = module(
         "test styles {
     assert eval pass([7]) == eval pass([0s: 7])
-    let timed = eval pass([0s: 7])
-    assert timed == { eval pass([7]) }
+    let timed_run = eval pass([0s: 7])
+    assert timed_run == { eval pass([7]) }
     assert eval pass([7]) == { [0s: 7] }
 }",
     );

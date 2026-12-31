@@ -307,6 +307,7 @@ fn only_a_node_marks_a_parameter_or_its_result_ref() {
     );
 }
 
+/// ERR-14: a hook's `var` reads a value even without a type annotation.
 /// FN-16: "A `ref` parameter and its children, `xs[i]` and `quote.bid`,
 /// are endpoints, not values: the endpoint operations take them
 /// (TIME-9), `delta_value` aside ... A read of the value or of the
@@ -335,13 +336,13 @@ fn a_ref_parameter_is_an_endpoint_and_no_value() {
         "}\n",
         "fn read(ref price: i64, ref xs: list<i64, 3>, ref snap: atomic<Quote>) -> i64 {\n",
         "    when {\n",
-        "        let held = price\n",
+        "        var held = price\n",
         "        var total: i64 = xs[0] + doubled(price)\n",
         "        for x in xs { total += x }\n",
         "        return delta_value(price) + delta_value(xs[1]) + snap.bid + total\n",
         "    }\n",
         "    stop {\n",
-        "        if valid(price) { let last = price }\n",
+        "        if valid(price) { var last = price }\n",
         "    }\n",
         "}\n",
     ));
@@ -536,7 +537,7 @@ fn a_generic_binds_from_the_connection_at_a_ref_parameter_as_anywhere() {
 
 /// TYPE-12: "`signal` is a complete temporal input constraint with no
 /// readable payload ... A `signal` input takes no default but `null`."
-/// A hook gives it to an endpoint operation and reads it nowhere else.
+/// ERR-14: a hook's `var` requires a payload, unlike an untyped `let`.
 #[test]
 fn a_signal_has_no_payload_and_no_default_but_null() {
     let checked = module(concat!(
@@ -549,11 +550,11 @@ fn a_signal_has_no_payload_and_no_default_but_null() {
         "}\n",
         "fn read(tick: signal) -> bool {\n",
         "    when {\n",
-        "        let held = tick\n",
+        "        var held = tick\n",
         "        return true\n",
         "    }\n",
         "    stop {\n",
-        "        if valid(tick) { let again = tick }\n",
+        "        if valid(tick) { var again = tick }\n",
         "    }\n",
         "}\n",
     ));

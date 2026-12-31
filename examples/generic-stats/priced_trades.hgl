@@ -115,6 +115,15 @@ test forward_trades_go_to_the_forwards_desk {
     assert booking_desk(trade) == "forwards"
 }
 
+operator reference_queue<T>(reference: T?) -> str
+impl const fn reference_queue<T>(reference: T?) -> str => "general"
+impl const fn reference_queue(reference: i64?) -> str => "numbered"
+
+# GEN-1c, GEN-5, TYPE-14: a missing text reference still belongs to the text type.
+test a_missing_text_reference_goes_to_the_general_queue {
+    assert reference_queue<str>(null) == "general"
+}
+
 /** A one-lot trade of the kind that a new book starts with. */
 const FIRST_TRADE: SpotTrade =
     SpotTrade(book: "new", quantity: 1, price: Money(currency: "GBP", minor: 100))
@@ -170,4 +179,29 @@ fn with_sizes(bid: f64, sizes: atomic<list<i64>?>) -> bool =>
 test a_feed_can_report_unknown_sizes {
     assert eval price_only([1.0]) == [false]
     assert eval with_sizes(bid: [1.0, 2.0, 3.0], sizes: [_, null, [10]]) == [false, true, true]
+}
+
+# TYPE-5, TYPE-9, TYPE-14: levels must be supplied and can publish null.
+struct MarketDepth<T> {
+    bid: T
+    levels: atomic<list<i64>?>
+}
+fn levels_seen(d: MarketDepth<f64>) -> bool { when modified(d) { return valid(d.levels) } }
+fn live_levels(bid: f64, levels: atomic<list<i64>?>) -> bool =>
+    levels_seen(MarketDepth<f64>(bid: bid, levels: levels))
+
+test a_null_report_is_valid {
+    assert eval live_levels(bid: [1.0, 2.0, 3.0], levels: [_, null, [1]]) == [false, true, true]
+}
+
+# TYPE-9, TYPE-16: a bid update carries the entire list.
+struct Bids<T> { levels: atomic<list<T>> }
+fn bid_levels(bids: Bids<i64>) -> atomic<list<i64>> {
+    when modified(bids.levels) { return delta_value(bids.levels) }
+}
+
+test an_empty_book_replaces_all_bids {
+    let full = Bids<i64>(levels: [102, 101])
+    let empty = Bids<i64>(levels: [])
+    assert eval bid_levels([full, empty]) == [[102, 101], []]
 }

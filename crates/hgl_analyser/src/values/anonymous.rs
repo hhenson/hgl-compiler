@@ -664,7 +664,7 @@ fn close(
                     endpoints.insert(*local);
                 }
             }
-            ExprKind::PackEntry { pack, key } => capture_entry(*pack, key, &expression.ty),
+            ExprKind::PackEntry { pack, key, .. } => capture_entry(*pack, key, &expression.ty),
             ExprKind::Endpoint {
                 inputs: Some(locals),
                 ..
@@ -685,7 +685,7 @@ fn close(
                         ExprKind::EndpointOf(local) if *local < first && Some(*local) != out => {
                             endpoints.insert(*local);
                         }
-                        ExprKind::PackEntry { pack, key } => {
+                        ExprKind::PackEntry { pack, key, .. } => {
                             asks_entry = true;
                             capture_entry(*pack, key, &Type::Endpoint(Box::new(input.ty.clone())));
                         }
@@ -697,7 +697,7 @@ fn close(
                 Some(ExprKind::Local(local) | ExprKind::Narrowed(local)) if *local < first => {
                     endpoints.insert(*local);
                 }
-                Some(ExprKind::PackEntry { pack, key }) => {
+                Some(ExprKind::PackEntry { pack, key, .. }) => {
                     if let Some(ty) = packed_type(*pack, key) {
                         capture_entry(*pack, key, &Type::Endpoint(Box::new(ty)));
                     }
@@ -941,7 +941,7 @@ fn materialize_pack_captures(
     };
     walk_statements_mut(&mut body.statements, &mut |expression| {
         let callee = match &mut expression.kind {
-            ExprKind::PackEntry { pack, key } => {
+            ExprKind::PackEntry { pack, key, .. } => {
                 if let Some(local) = entry(*pack, key) {
                     let endpoint = matches!(packed[local - start].2, Type::Endpoint(_));
                     expression.kind = if endpoint {

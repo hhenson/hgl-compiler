@@ -1298,6 +1298,45 @@ const fn relay<...Us{1}>(xs: ...Us) -> i64 => need(...xs)
     accepts(&source.replace("{1}", "{2}"));
 }
 
+/// GEN-7c, GEN-10a–b, FN-19b (#4716). The second entry supplies the
+/// whole tail and a witness in the original pack.
+#[test]
+fn a_fact_about_the_second_entry_survives_a_spread() {
+    accepts(
+        r#"module m
+const fn rest<...Ts>(head: i64, tail: ...Ts) -> i64 requires each T in types(Ts) { T == str } => 1
+const fn some<...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) { T == str } => 1
+const fn keyed<const n: i64, ...Ts>(head: i64, tail: ...Ts) -> i64 requires any k in arg_keys(Ts) { n == k } => n
+
+const fn a<...Us{2}>(xs: ...Us) -> i64 requires each k in arg_keys(Us) { k == 0 || Us[k] == str } => rest(...xs)
+const fn b<...Us{2}>(xs: ...Us) -> i64 requires each k in arg_keys(Us) { k == 0 || Us[k] == str } => some(...xs)
+const fn d<...Us{2:3}>(xs: ...Us) -> i64 => keyed(...xs)
+
+test spread {
+    assert a(2, "a") == 1
+    assert b(2, "a") == 1
+    assert d(2, "a") == 0
+}
+"#,
+    );
+}
+
+/// GEN-17b, GEN-3 (#4716). Only the type under the named key decides
+/// the equality, even if another entry is text.
+#[test]
+fn a_named_constant_selects_the_first_type_in_a_requirement() {
+    let source = r#"module m
+const ZERO: i64 = 0
+const fn first<...Ts>(xs: ...Ts) -> i64 requires Ts[ZERO] == str => 1
+const fn c() -> i64 => first("a")
+"#;
+    accepts(source);
+    rejects(
+        &source.replace("first(\"a\")", "first(2, \"a\")"),
+        "constraint/requires.unmet",
+    );
+}
+
 /// GEN-7c, GEN-17: the written entries are known before reflection (#4213).
 #[test]
 fn written_entries_beside_a_reflected_pack_are_checked() {
