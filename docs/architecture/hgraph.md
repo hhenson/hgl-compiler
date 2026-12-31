@@ -701,7 +701,9 @@ it. Write the hgl version on a single line in `DIR/hgl-debug.txt`.
 A toolchain is prepared once and kept under the cache in
 `toolchains/<hash>`, the hash of which build of hgraph's libraries it
 links and whether it is a debug build's, the SDK's headers and libraries,
-and the dependency headers, CMake packages and libraries. It also includes the compiler's contents,
+and the dependency headers, CMake packages and libraries. Both local and
+shared keys follow dependency links and stop at directories already on
+the current path. The toolchain hash also includes the compiler's contents,
 family and version, the build banner from the same predefined-macro probe,
 the selected `ld.lld` version, the flags, the runtime library's sources,
 the [precompiled header setting](cli.md#precompiled-c-header)
@@ -718,7 +720,8 @@ it skips that step and requires an explicit `null` header in the description.
 The driver checks the installed runtime against `runtime.digest` before
 reusing a program or toolchain. A mismatch triggers a fresh installation
 under the toolchain lock and invalidates descriptions for every optimisation
-level so their precompiled headers are rebuilt on demand.
+level so their precompiled headers are rebuilt on demand. Repair skips
+linked level directories and the driver refuses to use them for a PCH.
 The toolchain key is part of the program stamp, so switching modes also
 updates the workspace's Ninja commands.
 

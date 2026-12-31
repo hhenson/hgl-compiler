@@ -91,7 +91,15 @@ impl Cache {
 
     /// Whether the tree of `name` at `commit` is in place.
     pub fn has(&self, name: &str, commit: &str) -> bool {
-        let Ok(expected) = fs::read(self.inventory(name).join(commit)) else {
+        let path = self.inventory(name).join(commit);
+        // A damaged entry can be a pipe, which would wait for a writer.
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() == blake3::OUT_LEN as u64)
+        {
+            return false;
+        }
+        let Ok(expected) = fs::read(path) else {
             return false;
         };
         inventory(&self.tree(name, commit))
@@ -155,11 +163,12 @@ impl Cache {
 }
 
 /// LIB-11: frame relative names, kinds and contents in deterministic order.
-/// Hash a link as a link, without walking out of the staged Git tree.
+/// Each link must resolve within this inventory before and after publication.
 fn inventory(root: &Path) -> io::Result<blake3::Hash> {
     if !root.symlink_metadata()?.is_dir() {
         return Err(io::Error::other("expected a library directory"));
     }
+    let canonical = root.canonicalize()?;
     let mut hash = blake3::Hasher::new();
     for entry in walkdir::WalkDir::new(root).sort_by_file_name().min_depth(1) {
         let entry = entry?;
@@ -175,6 +184,19 @@ fn inventory(root: &Path) -> io::Result<blake3::Hash> {
             hash.update(b"d");
         } else if kind.is_symlink() {
             let target = fs::read_link(path)?;
+            // Check each prefix so a path cannot leave the tree and return
+            // through a mutable external link. Every internal link is checked
+            // in turn, and its target file is hashed under its own name.
+            let mut current = path.parent().unwrap_or(root).to_owned();
+            for component in target.components() {
+                current.push(component);
+                if target.is_absolute() || !current.canonicalize()?.starts_with(&canonical) {
+                    return Err(io::Error::other(format!(
+                        "{} links outside the locked tree",
+                        path.display()
+                    )));
+                }
+            }
             hash.update(b"l")
                 .update(blake3::hash(target.as_os_str().as_encoded_bytes()).as_bytes());
         } else if kind.is_file() {
@@ -186,4 +208,89 @@ fn inventory(root: &Path) -> io::Result<blake3::Hash> {
         }
     }
     Ok(hash.finalize())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    /// LIB-11: neither a manifest nor a source reached through a directory
+    /// link may take its contents from outside the locked commit.
+    #[test]
+    fn external_targets_cannot_supply_locked_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = Cache::new(temp.path());
+        for link in ["hgl/answer.hgl", "hgl/sub", "hgl.toml"] {
+            let stage = cache.stage("pricing").unwrap();
+            let tree = stage.path().join("tree");
+            fs::create_dir_all(tree.join("hgl")).unwrap();
+            let outside = stage.path().join("outside");
+            fs::create_dir(&outside).unwrap();
+            let file = outside.join("answer.hgl");
+            fs::write(&file, "42").unwrap();
+            let target = match link {
+                "hgl/sub" => PathBuf::from("../../outside"),
+                "hgl.toml" => PathBuf::from("../outside/answer.hgl"),
+                _ => file.clone(),
+            };
+            symlink(&target, tree.join(link)).unwrap();
+            assert!(tree.join(link).exists());
+            assert!(cache.install(&tree, "pricing", "commit").is_err());
+            fs::write(&file, "41").unwrap();
+            assert_eq!(fs::read_link(tree.join(link)).unwrap(), target);
+            assert!(!cache.has("pricing", "commit"));
+            assert!(cache.install(&tree, "pricing", "commit").is_err());
+        }
+    }
+
+    /// LIB-11: a relative link within the checkout survives publication.
+    /// Its unchanged spelling cannot hide an edit to the file it names.
+    #[test]
+    fn internal_link_targets_are_inventoried() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = Cache::new(temp.path());
+        let stage = cache.stage("pricing").unwrap();
+        let tree = stage.path().join("tree");
+        fs::create_dir_all(tree.join("hgl")).unwrap();
+        fs::write(tree.join("source"), "42").unwrap();
+        symlink("../source", tree.join("hgl/answer.hgl")).unwrap();
+        cache.install(&tree, "pricing", "commit").unwrap();
+        assert!(cache.has("pricing", "commit"));
+        fs::write(cache.tree("pricing", "commit").join("source"), "41").unwrap();
+        assert!(!cache.has("pricing", "commit"));
+    }
+
+    /// LIB-11: never open a pipe or follow a link for the inventory.
+    #[test]
+    fn malformed_inventory_is_a_miss_and_can_be_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = Cache::new(temp.path());
+        let install = || {
+            let stage = cache.stage("pricing").unwrap();
+            let tree = stage.path().join("tree");
+            fs::create_dir(&tree).unwrap();
+            cache.install(&tree, "pricing", "commit").unwrap();
+        };
+        install();
+        let path = cache.inventory("pricing").join("commit");
+        let other = temp.path().join("saved");
+        fs::rename(&path, &other).unwrap();
+        symlink(&other, &path).unwrap();
+        assert!(!cache.has("pricing", "commit"));
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "short").unwrap();
+        assert!(!cache.has("pricing", "commit"));
+        fs::remove_file(&path).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(!cache.has("pricing", "commit"));
+        install();
+        assert!(cache.has("pricing", "commit"));
+    }
 }

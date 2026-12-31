@@ -220,21 +220,23 @@ pub(super) fn key(toolchain: &Toolchain, runtime: &[(&str, &[u8])]) -> Result<St
 
 /// Both the installed toolchain and the shared library depend on these files.
 pub(super) fn dependency_headers(hash: &mut blake3::Hasher, deps: &Path) -> Result<(), String> {
-    let include = deps.join("include");
-    if include
-        .try_exists()
-        .map_err(|error| format!("{}: {error}", include.display()))?
-    {
-        tree(hash, &include)?;
-    }
-    for package in ["fmt", "spdlog", "simdjson"] {
-        let directory = deps.join("lib/cmake").join(package);
-        field(hash, package.as_bytes());
-        if directory
+    for part in [
+        "include",
+        "lib/cmake/fmt",
+        "lib/cmake/spdlog",
+        "lib/cmake/simdjson",
+    ] {
+        field(hash, part.as_bytes());
+        let root = deps.join(part);
+        if root
             .try_exists()
-            .map_err(|error| format!("{}: {error}", directory.display()))?
+            .map_err(|error| format!("{}: {error}", root.display()))?
         {
-            tree(hash, &directory)?;
+            for (path, digest) in crate::hgraph::providers::dependency_files(deps, &root)? {
+                let relative = path.strip_prefix(&root).unwrap_or(&path);
+                field(hash, relative.as_os_str().as_encoded_bytes());
+                field(hash, digest.as_bytes());
+            }
         }
     }
     Ok(())
@@ -386,6 +388,28 @@ mod tests {
         "libexec/hgraph-deps/lib/libfmt.so.12",
         "libexec/hgraph-deps/lib/cmake/fmt/fmt-config.cmake",
     ];
+
+    #[cfg(unix)]
+    #[test]
+    fn both_keys_notice_header_edits_beside_a_back_link() {
+        let root = tempfile::tempdir().unwrap();
+        let tool = library_inputs(root.path());
+        let include = tool.hgraph.deps.join("include");
+        std::os::unix::fs::symlink(".", include.join("back")).unwrap();
+        let shared = || super::key(&tool, hgl_hgraph::runtime::FILES).unwrap();
+        let local_before = tool.key();
+        let shared_before = shared();
+        let other_root = tempfile::tempdir().unwrap();
+        let other = library_inputs(other_root.path());
+        std::os::unix::fs::symlink(".", other.hgraph.deps.join("include/back")).unwrap();
+        assert_eq!(
+            shared_before,
+            super::key(&other, hgl_hgraph::runtime::FILES).unwrap()
+        );
+        fs::write(include.join("fmt/format.h"), "second").unwrap();
+        assert_ne!(local_before, tool.key());
+        assert_ne!(shared_before, shared());
+    }
 
     /// #4136: a run with the same inputs in another directory finds the
     /// library that this one kept, and a changed input never does.

@@ -1381,7 +1381,11 @@ impl<'a> Resolver<'a> {
                 names
                     .next()
                     .and_then(|name| self.qualified(first, name, None))
-            } else if names_a_parameter_around(body, node.term, &first.text) {
+            } else if crate::hir::ReceivingForm::of(&first.text).is_some()
+                || names_a_parameter_around(body, node.term, &first.text)
+            {
+                // SVC-16 item 1, LEX-10: a bare receiving form calls
+                // no channel by that name, whatever else binds it.
                 None
             } else {
                 self.lookup(first, None)

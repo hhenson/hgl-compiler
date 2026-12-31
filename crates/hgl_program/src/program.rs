@@ -1246,12 +1246,24 @@ pub struct ModuleFile {
     pub header: usize,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// UNIT-2: binding candidates read by the resolver through the file index.
+    pub(crate) static IMPORT_CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl ModuleFile {
+    fn indexed_candidate(&self, index: usize) -> &Import {
+        #[cfg(test)]
+        IMPORT_CANDIDATES.set(IMPORT_CANDIDATES.get() + 1);
+        &self.imports[index]
+    }
+
     /// UNIT-2: keep the first occurrence even when duplicates are diagnosed.
     pub(crate) fn import(&self, name: &str) -> Option<&Import> {
         self.import_indices
             .get(name)
-            .map(|&(index, _)| &self.imports[index])
+            .map(|&(index, _)| self.indexed_candidate(index))
     }
 
     /// A qualified name searches only module aliases (UNIT-2).
@@ -1259,7 +1271,7 @@ impl ModuleFile {
         self.import_indices
             .get(name)?
             .1
-            .map(|index| &self.imports[index])
+            .map(|index| self.indexed_candidate(index))
     }
 }
 

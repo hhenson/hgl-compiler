@@ -908,5 +908,8 @@ fn a_chain_advances_one_lock_row_at_a_time() {
         known.insert(name, parsed);
         frontier.advance(&known, &[i]).unwrap();
     }
+    // Each table expands each loaded row once. Retracing every prefix
+    // would expand 2 * (1 + ... + 50) rows.
+    assert_eq!(graph.expansions.get(), 2 * 50);
     assert!(frontier.take_new().is_empty());
 }

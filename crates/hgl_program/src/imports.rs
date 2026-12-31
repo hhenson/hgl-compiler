@@ -663,7 +663,15 @@ mod tests {
             crate::declare::declare(module, &store, &[&[], &[]], &mut diagnostics);
         }
         super::resolve(&mut program, &mut diagnostics);
+        crate::program::IMPORT_CANDIDATES.set(0);
         crate::resolve::resolve(&mut program, &store, &mut diagnostics);
+        // Count only resolution, before the direct lookups below. Each
+        // wrapper must use the index. A list search would visit 20,100 entries.
+        let examined = crate::program::IMPORT_CANDIDATES.get();
+        assert!(
+            (names.len()..=4 * names.len()).contains(&examined),
+            "{examined}"
+        );
         let module = &program.modules[0];
         let calls = module
             .resolved_names()

@@ -497,6 +497,9 @@ pub fn check_in_step(
 /// A lock held to the project's own tables, and its rows by name: what stays
 /// the same while the manifests of its libraries are read.
 pub struct LockGraph<'a> {
+    /// Loaded rows expanded across all advances and both dependency tables.
+    #[cfg(test)]
+    pub(crate) expansions: std::cell::Cell<usize>,
     lock: &'a Lock,
     project: &'a Manifest,
     /// The project's own entries.
@@ -622,6 +625,8 @@ impl<'a> LockGraph<'a> {
             }
         }
         Ok(LockGraph {
+            #[cfg(test)]
+            expansions: std::cell::Cell::new(0),
             lock,
             project,
             requirements,
@@ -718,6 +723,8 @@ impl<'a> LockGraph<'a> {
                 new.insert(index);
                 continue;
             };
+            #[cfg(test)]
+            self.expansions.set(self.expansions.get() + 1);
             for (dependency, entry) in &manifest.dependencies {
                 if self.project.is_library(dependency) {
                     return Err(OutOfStep::OwnLibrary {

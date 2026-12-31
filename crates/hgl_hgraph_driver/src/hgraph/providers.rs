@@ -126,6 +126,8 @@ pub(super) struct Files {
 
 #[derive(Default, PartialEq, Eq)]
 struct ScannedFiles {
+    /// Shared library inputs use locations relative to the dependency tree.
+    relative_to: Option<PathBuf>,
     /// The digest of each file, or why it has none: an editor's dangling
     /// lock file is no reason to stop, and what cannot be opened here cannot
     /// be compiled. A provider directory and each link to a file or a
@@ -212,7 +214,29 @@ pub(super) fn sdk_headers(
     root: &Path,
     toolchains_root: Option<PathBuf>,
 ) -> Result<BTreeMap<PathBuf, String>, String> {
-    let mut scanned = ScannedFiles::default();
+    header_files(root, toolchains_root, None)
+}
+
+/// Scan dependency inputs with the same cycle pruning as SDK includes.
+/// The shared library key must survive relocation of the prefix (#4136).
+pub(super) fn dependency_files(
+    prefix: &Path,
+    root: &Path,
+) -> Result<BTreeMap<PathBuf, String>, String> {
+    let base =
+        fs::canonicalize(prefix).map_err(|error| format!("{}: {error}", prefix.display()))?;
+    header_files(root, None, Some(base))
+}
+
+fn header_files(
+    root: &Path,
+    toolchains_root: Option<PathBuf>,
+    relative_to: Option<PathBuf>,
+) -> Result<BTreeMap<PathBuf, String>, String> {
+    let mut scanned = ScannedFiles {
+        relative_to,
+        ..ScannedFiles::default()
+    };
     if !fs::symlink_metadata(root).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         read_directory(
             root,
@@ -267,7 +291,7 @@ fn read_directory(
         // A relative include can change when a link moves the whole root.
         scanned.digests.insert(
             directory.to_owned(),
-            format!("the directory {}", location(&first)),
+            format!("the directory {}", scanned.location(&first)),
         );
     }
     let mut walk = WalkDir::new(directory).into_iter();
@@ -329,7 +353,7 @@ fn read_directory(
             through.pop();
             // `link/../a.hpp` is found from where the link leads, which the
             // files under it do not say.
-            format!("a link to the directory {}", location(&target))
+            format!("a link to the directory {}", scanned.location(&target))
         } else if kind.is_file() {
             let content = |path: &Path| match file_digest(path) {
                 Ok(hash) => Ok(hash.to_string()),
@@ -348,7 +372,7 @@ fn read_directory(
                     scanned.inputs.push(SourcePath::given(path.to_path_buf()));
                     content(path)?
                 };
-                format!("a link to the file {}, {held}", location(&target))
+                format!("a link to the file {}, {held}", scanned.location(&target))
             } else {
                 scanned.inputs.push(SourcePath::given(path.to_path_buf()));
                 content(path)?
@@ -362,9 +386,16 @@ fn read_directory(
     Ok(())
 }
 
-/// Where `path` is, as a digest holds it: hashed, as a path need not be text.
-fn location(path: &Path) -> blake3::Hash {
-    blake3::hash(path.as_os_str().as_encoded_bytes())
+impl ScannedFiles {
+    /// Hash the location because a path need not be text.
+    fn location(&self, path: &Path) -> blake3::Hash {
+        let location = self
+            .relative_to
+            .as_ref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(path);
+        blake3::hash(location.as_os_str().as_encoded_bytes())
+    }
 }
 
 /// Ownership evidence read once per locked directory during an input scan.
