@@ -27,7 +27,8 @@ hgraph: done
 hgraph: partial
 
 - `not_null` of a scalar `T?` and of a `Quote?` passes on each value.
-- Left: a part of a struct published to a null `Quote?`, whose other fields read as zero (TYPE-14, #1605), and a `set<T>?`, a `dict<K, V>?` and a `list<T>?`, which the target does not write yet (#2587). Core's cases of these wait in hgl_core#785.
+- A part of a struct published to a null `Quote?` makes that part alone valid (TIME-9, #1605).
+- Left: a `set<T>?`, a `dict<K, V>?` and a `list<T>?`, which the target does not write yet (#2587). Core's cases of these wait in hgl_core#785.
 
 ## FILT-6
 

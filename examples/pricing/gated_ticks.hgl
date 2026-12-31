@@ -58,6 +58,31 @@ fn offer_available(price: i64, offering: bool) -> bool {
     return available(quote.ask)
 }
 
+# TYPE-9, TIME-9, ERR-12. A venue may answer with one side of a quote, or with
+# no quote at all. The side it left out is not valid, and never reads as zero.
+fn answered(bid: i64, closed: bool) -> Market? {
+    when modified(bid, closed) && valid(bid, closed) {
+        if closed { return null }
+        return delta<Market>(bid: bid)
+    }
+}
+fn best_bid(quote: Market?) -> i64 {
+    when valid(quote.bid) { return quote.bid }
+}
+fn best_ask(quote: Market?) -> i64 {
+    when valid(quote.ask) { return quote.ask }
+}
+fn quoted(quote: Market?) -> bool {
+    when { return quote != null }
+}
+
+test one_side_of_a_quote_is_no_whole_quote {
+    let answers = eval answered(bid: [100, 101, _, 102], closed: [false, _, true, false])
+    assert eval best_bid(answers) == [100, 101, _, 102]
+    assert eval best_ask(answers) == [_]
+    assert eval quoted(answers) == [true, true, false, true]
+}
+
 test a_bid_alone_does_not_wake_the_offer_reader {
     assert eval offer_available([100, 101, 102, 103], [true, false, false, true]) == [true, false, _, true]
 }

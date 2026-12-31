@@ -1,6 +1,7 @@
 //! An assignment to a part of `out` that a position or a key of a collection
 //! names (TIME-7, GEN-20): `out[i] = value`, `out[key] = value`, and a part
-//! below or above one, `out.rows[i].bid = value`. Part of the transpiler, the
+//! below or above one, `out.rows[i].bid = value`, or a part of a nullable
+//! with children, `out.bid = value`. Part of the transpiler, the
 //! last stage. A path of fields and tuple positions alone is `structs`'.
 //!
 //! | HGL | C++ |
@@ -40,6 +41,9 @@ struct Part {
     view: String,
     /// Where the part stands in `out`.
     reach: Reach,
+    /// The view of each nullable with children on the way to it, the outermost
+    /// first: its null goes once the write gives V a value (TIME-9).
+    nullables: Vec<String>,
 }
 
 /// Where a part stands in `out`, by which a write of it is held against the
@@ -88,6 +92,18 @@ impl Reach {
             }
             // An entry's parts are the entry's, and a part of what only the
             // run places is placed by the run.
+            reach => reach,
+        }
+    }
+
+    /// The V of this part, a nullable, which stands in the same place.
+    fn held(self, lib: &str) -> Self {
+        match self {
+            Reach::Known { path, probe, grows } => Reach::Known {
+                path,
+                probe: format!("::{lib}::held_view({probe})"),
+                grows,
+            },
             reach => reach,
         }
     }
@@ -167,7 +183,7 @@ fn known_position(emitter: &Emitter, index: &Expr, size: Option<&ConstantValue>)
 
 /// The part of `out` that `place` names, its indices and keys held before
 /// the statement. `None` for a part of what is one endpoint, an atomic, a
-/// window or a nullable among them.
+/// window or a nullable without children among them.
 fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> {
     if let Some(local) = place.local_read() {
         let out = emitter.role(local) == Role::Out;
@@ -179,10 +195,29 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                 probe: view,
                 grows: false,
             },
+            nullables: Vec::new(),
         });
     }
     let lib = runtime::NAMESPACE;
     match &place.kind {
+        // TYPE-9: V's children are the nullable's own.
+        ExprKind::NullRead { value: base, .. } => {
+            let declared = declared_child(emitter, scope, base)?;
+            if !super::nullables::with_parts(emitter, &declared) {
+                return None;
+            }
+            let Part {
+                view,
+                reach,
+                mut nullables,
+            } = part(emitter, scope, base)?;
+            nullables.push(view.clone());
+            Some(Part {
+                view: format!("::{lib}::held_view({view})"),
+                reach: reach.held(lib),
+                nullables,
+            })
+        }
         ExprKind::Field { base, member } => {
             let Type::Named {
                 kind: NamedKind::Struct,
@@ -191,14 +226,26 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
             else {
                 return None;
             };
-            let Part { view, reach } = part(emitter, scope, base)?;
+            let Part {
+                view,
+                reach,
+                nullables,
+            } = part(emitter, scope, base)?;
             let view = format!("::{lib}::child<{member}>({view})");
             let reach = reach.field(*member, lib);
-            Some(Part { view, reach })
+            Some(Part {
+                view,
+                reach,
+                nullables,
+            })
         }
         ExprKind::Index { base, index } => {
             let parent = declared_child(emitter, scope, base)?;
-            let Part { view, reach } = part(emitter, scope, base)?;
+            let Part {
+                view,
+                reach,
+                nullables,
+            } = part(emitter, scope, base)?;
             match parent {
                 Type::Tuple(_) => {
                     let ExprKind::Literal(Value::Int(position)) = index.kind else {
@@ -206,7 +253,11 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                     };
                     let view = format!("::{lib}::child<{position}>({view})");
                     let reach = reach.tuple(position, lib);
-                    Some(Part { view, reach })
+                    Some(Part {
+                        view,
+                        reach,
+                        nullables,
+                    })
                 }
                 Type::List { size, .. } => {
                     let size = fixed_list_size(size.as_ref()).map(|size| &size.value);
@@ -215,13 +266,21 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                     let index = held(emitter, scope, "index", index);
                     let view = format!("::{lib}::out_position({view}, {index}, {at})");
                     let reach = reach.list(step, size.is_none(), &index, &at, lib);
-                    Some(Part { view, reach })
+                    Some(Part {
+                        view,
+                        reach,
+                        nullables,
+                    })
                 }
                 Type::Dict { .. } => {
                     let key = held(emitter, scope, "key", index);
                     let reach = reach.entry();
                     let view = format!("::{lib}::out_entry({view}, {key})");
-                    Some(Part { view, reach })
+                    Some(Part {
+                        view,
+                        reach,
+                        nullables,
+                    })
                 }
                 _ => None,
             }
@@ -259,14 +318,16 @@ pub(super) fn assignment(
     if emitter.kind() != Some(Kind::Hook(Hook::When)) {
         return false;
     }
-    let Some(Part { view, reach }) = part(emitter, scope, place) else {
+    let Some(Part {
+        view,
+        reach,
+        nullables,
+    }) = part(emitter, scope, place)
+    else {
         return false;
     };
     let ty = child_type(emitter, scope, place);
-    if super::nullables::refuses_tuple_delta(emitter, &ty, &value.ty, value.at)
-        || super::losses::refuses_lost_field(emitter, &ty, value)
-        || super::windows::refuses_whole(emitter, value)
-    {
+    if super::windows::refuses_whole(emitter, value) {
         return true;
     }
     let written = emitter.expression(scope, value);
@@ -318,6 +379,11 @@ pub(super) fn assignment(
             let published = emitter.temporal_publish(&ty, &target, &admitted, at);
             text.push_str(&format!("{indent}{published}\n"));
         }
+    }
+    // Innermost first: a V within another gives that one its value.
+    for nullable in nullables.iter().rev() {
+        let lib = runtime::NAMESPACE;
+        text.push_str(&format!("{indent}::{lib}::settle_null({nullable});\n"));
     }
     true
 }

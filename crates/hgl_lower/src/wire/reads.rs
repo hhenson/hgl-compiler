@@ -4,6 +4,7 @@
 use super::inputs::reader_read;
 use super::{Builder, Held, Operand, Unwritten, Wired};
 use crate::selection::{Output, Step, bind_expression};
+use crate::types::has_members;
 use hgl_analyser::hir::{BinaryOperator, ErrorPart, Expr, ExprKind, Raise, Value};
 use hgl_analyser::{Detail, NamedKind, Phase, Scalar, TestCandidateScope, Type};
 use hgl_diagnostics::Location;
@@ -24,8 +25,9 @@ pub enum ReadKind {
     /// Read the property at this position, of a native value (NATIVE-6) or of
     /// a scalar (TYPE-2, TYPE-24).
     Property(usize),
-    /// ERR-12, TIME-9: project the present payload, clearing the output on
-    /// null. A guard may prove presence, or a child endpoint may need it.
+    /// ERR-12: project the payload that a guard proved present, clearing the
+    /// output on null. That of a struct or a tuple is no read
+    /// ([`super::Selector::Payload`]).
     Present,
     /// OPS-2: equality (true) or inequality, with null or a second input.
     Compare(bool),
@@ -96,6 +98,10 @@ pub(super) fn reader_chain(mut value: &Expr) -> Vec<Read> {
 impl Builder<'_, '_> {
     pub(super) fn refined(&mut self, value: &Expr, local: usize, ty: &Type) -> Operand {
         let of = Operand::Local { local };
+        // TYPE-9: V's own children are there already.
+        if has_members(&value.ty) && matches!(ty, Type::Nullable(_)) {
+            return self.payload(value.at, Ok(of), ty, &value.ty);
+        }
         let read = Read {
             kind: ReadKind::Present,
             input: ty.clone(),

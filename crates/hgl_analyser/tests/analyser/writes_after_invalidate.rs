@@ -1046,6 +1046,55 @@ fn a_write_that_gives_an_invalidated_part_a_value_rejects() {
     }
 }
 
+/// END-4, TYPE-9 (#1605): a part of a nullable result is a part of its V. A
+/// null gives none of them a value.
+#[test]
+fn a_write_that_gives_a_part_of_a_nullable_a_value_rejects() {
+    let after = |result: &str, part: &str, write: &str| {
+        let body = format!("invalidate({part})\n{write}");
+        in_handler("step: f64, at: i64, held: Quote?", result, &body) == [6]
+    };
+    for (write, rejects) in [
+        ("out.ask = step", true),
+        ("out = Quote(bid: 1.0, ask: 2.0)", true),
+        ("return Quote(bid: 1.0, ask: 2.0)", true),
+        ("out = delta<Quote>(ask: 2.0)", true),
+        ("out = delta<Quote?>(value: delta<Quote>(ask: 2.0))", true),
+        ("out.bid = step", false),
+        ("out = null", false),
+        ("out = delta<Quote?>()", false),
+        ("out = delta<Quote>(bid: 1.0)", false),
+        ("out = delta<Quote?>(value: delta<Quote>(bid: 1.0))", false),
+        (
+            "out = if at > 1 { Quote(bid: 1.0, ask: 2.0) } else { null }",
+            false,
+        ),
+        // An input passed on is left to the run.
+        ("if all_valid(held) { out = held }", false),
+    ] {
+        assert_eq!(after("Quote?", "out.ask", write), rejects, "{write}");
+    }
+    for (write, rejects) in [
+        ("out[1] = at", true),
+        ("out = (1, 2)", true),
+        ("out = delta<tuple<i64, i64>>(updated: (null, 2))", true),
+        ("out[0] = at", false),
+        ("out = null", false),
+        ("out = delta<tuple<i64, i64>>(updated: (1, null))", false),
+    ] {
+        assert_eq!(
+            after("tuple<i64, i64>?", "out[1]", write),
+            rejects,
+            "{write}"
+        );
+    }
+    // A nullable part on the way may hold a null, which leaves its parts out.
+    for (part, rejects) in [("out[0]", true), ("out[0].ask", false)] {
+        let write = "out = (Quote(bid: 1.0, ask: 2.0), 1)";
+        assert_eq!(after("tuple<Quote?, i64>", part, write), rejects, "{part}");
+    }
+}
+
 /// TIME-7: a complete value gives one "to each part its type always has ... and not
 /// to what a ... `list<V>` ... may leave out". One written out for a list that grows is
 /// left to the run, whatever it holds, and a delta that names the position is not.

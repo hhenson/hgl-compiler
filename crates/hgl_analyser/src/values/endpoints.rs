@@ -8,6 +8,7 @@ use super::SourceUse;
 use super::arguments::endpoint_argument;
 use super::children::OwnTick;
 use super::modes::Modes;
+use super::written::Written;
 use crate::body::{Slot, TokenSite};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -27,7 +28,7 @@ use crate::hir::{
 use crate::instance_set::walk_nested_calls;
 use crate::program::{DeclarationKind, Module, Phase, Role};
 use crate::types::{
-    Argument, CallArguments, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Signature, Type,
+    Argument, CallArguments, ConstantValue, Detail, GenericKind, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -49,9 +50,13 @@ impl<'a> Typer<'a> {
     /// under manual admission, as a `when` under `valid([])` does: no
     /// header stands over it, so each payload read is dominated by a
     /// guard".
-    pub(super) fn payload_read(&mut self, local: LocalId, at: Location) {
-        let whole = self.requires_whole_admission(&self.flow.locals()[local].ty);
-        self.input_read(local, at, whole);
+    ///
+    /// ERR-12: a comparison with null reads no whole value, and needs the
+    /// input's validity alone (`tested_for_null`).
+    pub(super) fn payload_read(&mut self, local: LocalId, node: Written<'_>) {
+        let whole = self.requires_whole_admission(&self.flow.locals()[local].ty)
+            && !self.tested_for_null(node);
+        self.input_read(local, node.at(), whole);
     }
 
     /// END-3: a delta read needs the input's validity, but reads no
@@ -962,7 +967,7 @@ pub(crate) fn node_endpoint_reads(
             return false;
         }
         let source = parameter.ty.omission_removed();
-        let unsettled = matches!(source, Type::Parameter { .. })
+        let unsettled = type_parameter(source).is_some()
             || delta
                 && matches!(source, Type::RollingWindow { maximum, .. }
                     if maximum.value.names_one_of(&parameters));
@@ -979,10 +984,10 @@ pub(crate) fn node_endpoint_reads(
     // GEN-7q.1: a child whose type is a type parameter, `d["a"]` of a
     // `dict<str, T>`. Its shape is the argument the instance gives.
     let child_depends_on_shape = |ty: &Type| {
-        let Type::Parameter { at, .. } = ty else {
+        let Some(at) = type_parameter(ty) else {
             return false;
         };
-        let Some(position) = parameters.iter().position(|parameter| parameter == at) else {
+        let Some(position) = parameters.iter().position(|&parameter| parameter == at) else {
             return false;
         };
         concrete.is_none_or(|(_, arguments)| {
@@ -1010,6 +1015,19 @@ pub(crate) fn node_endpoint_reads(
         }
     });
     pending || reads_child_where(&body.statements, &child_depends_on_shape)
+}
+
+/// Where the type parameter T is written that decides the children of `ty`, a T
+/// or a `T?`, which has T's (GEN-7q.1, TYPE-9); none for any other type.
+fn type_parameter(ty: &Type) -> Option<Location> {
+    let ty: &Type = match ty {
+        Type::Nullable(payload) => payload,
+        _ => ty,
+    };
+    match ty {
+        Type::Parameter { at, .. } => Some(*at),
+        _ => None,
+    }
 }
 
 /// Whether a whole read of a `ty` has an admission or a form that a scalar's
@@ -1045,6 +1063,17 @@ fn reads_child_where(statements: &[Stmt], wanted: &dyn Fn(&Type) -> bool) -> boo
 /// The shape of an endpoint.
 #[ext(EndpointShapes)]
 impl Type {
+    /// TIME-9: `all_valid` takes a window or a type with children, or a `V?` of
+    /// one (TYPE-9). An unknown type is not judged. What a type parameter is
+    /// known to be is for its declaration to say (`takes_all_valid` of the
+    /// typing pass).
+    pub fn all_valid_shape(&self) -> bool {
+        let shape = children::of_nullable(self);
+        children::collection(shape)
+            || matches!(shape, Type::RollingWindow { .. } | Type::Unknown)
+            || matches!(shape, Type::Nullable(payload) if **payload == Type::Unknown)
+    }
+
     /// TIME-9a.3: these core calls can use the structure of a list or
     /// dictionary without taking an ordinary value from its children.
     pub fn structure_only(&self, program: &crate::Program, callee: &crate::hir::Callee) -> bool {
@@ -1065,24 +1094,6 @@ impl Type {
     pub fn has_window_field(&self, program: &crate::Program) -> bool {
         !matches!(super::held::struct_with_a_window(program, self), Ok(None))
     }
-
-    /// TIME-9: `all_valid` takes a window or a type with children. An unknown
-    /// type is not judged. What a type parameter is known to be is for its
-    /// declaration to say (`takes_all_valid` of the typing pass).
-    pub fn all_valid_shape(&self) -> bool {
-        matches!(
-            self,
-            Type::List { .. }
-                | Type::Tuple(_)
-                | Type::Dict { .. }
-                | Type::Named {
-                    kind: NamedKind::Struct,
-                    ..
-                }
-                | Type::RollingWindow { .. }
-                | Type::Unknown
-        )
-    }
 }
 
 impl Typer<'_> {
@@ -1095,6 +1106,12 @@ impl Typer<'_> {
                 self.parameter_takes_all_valid(ty, *at, &self.requirement_facts())
             }
             Type::PackMember { .. } => self.requires_struct(ty),
+            // TYPE-9: a `T?` has the children of the `T`.
+            Type::Nullable(payload)
+                if matches!(**payload, Type::Parameter { .. } | Type::PackMember { .. }) =>
+            {
+                self.takes_all_valid(payload)
+            }
             _ => ty.all_valid_shape(),
         }
     }
