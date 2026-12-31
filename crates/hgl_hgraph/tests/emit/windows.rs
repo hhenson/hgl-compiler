@@ -231,11 +231,9 @@ fn a_window_given_to_a_lifted_default_is_read_as_its_list() {
     }
 }
 
-/// TYPE-11, ERR-14: a direct index of a window's value read in a hook,
-/// `readings[0]`, indexes the ordinary `list<V>` the window read gives,
-/// no child of the endpoint (#899).
+/// TYPE-11, EXPR-7, ERR-14: index the checked samples without copying the history.
 #[test]
-fn a_direct_window_value_index_reads_the_held_list() {
+fn a_direct_window_value_index_borrows_the_samples() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -266,7 +264,7 @@ fn a_direct_window_value_index_reads_the_held_list() {
         .text;
     assert!(
         unit.contains(
-            "::hglrt::publish(out_, ::hglrt::item(::hglrt::checked_whole(readings_hgl), 0));"
+            "::hglrt::publish(out_, ::hglrt::item(::hglrt::borrow_window(readings_hgl), 0));"
         ),
         "{unit}"
     );

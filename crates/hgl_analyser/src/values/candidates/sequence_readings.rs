@@ -1,6 +1,8 @@
 //! Compare the list, set and dictionary readings an operator's admitted
 //! candidates supply to the same written sequence (EXPR-9, GEN-5g,
-//! WRITE-7).
+//! WRITE-7). The conditions of GEN-5g cited here are those before
+//! hgl_spec#699, which has brackets always a list; the readings go with
+//! #4064.
 
 use super::adapting::{adapts, call_places};
 use super::exact::same_struct;
@@ -20,7 +22,6 @@ use crate::values::fit::whole;
 use crate::values::operands::SourceOperands;
 use crate::values::requirements::each_member_sets;
 use crate::values::selection::Specific;
-use crate::values::written::OperandUses;
 use crate::values::{SourceUse, Written};
 use crate::{codes, local_warning};
 use hgl_diagnostics::{Category, Diagnostic};
@@ -828,11 +829,7 @@ impl<'a> Typer<'a> {
             if others.is_empty() {
                 continue;
             }
-            let literal = self
-                .carried_site(Some(site))
-                .and_then(|outer| self.env.program.at_site(outer))
-                .map(Written::text)
-                .unwrap_or_default();
+            let source = reading.source.view();
             let kinds: Vec<_> = others.iter().map(|other| other.named().0).collect();
             let mut found = local_warning(
                 Category::Operator,
@@ -848,8 +845,9 @@ impl<'a> Typer<'a> {
             for other in others {
                 let (kind, name) = other.named();
                 found = found.with_note(format!(
-                    "to select the {kind}, bind `let {name}: {} = {literal}` and pass `{name}`",
-                    other.ty
+                    "to select the {kind}, bind `let {name}: {} = {}` and pass `{name}`",
+                    other.ty,
+                    crate::brackets::in_braces(source, &other.ty)
                 ));
             }
             warnings.push(found);

@@ -389,3 +389,28 @@ test cells {
     record(directory.path(), &[("m.hgl", source)]);
     assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
+
+/// OPS-12, GEN-5. Core equality uses the selected comparison both in a
+/// lifted call and inside a node handler.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn boolean_equality_uses_the_concrete_comparison() {
+    let source = "module m
+impl const fn compare_(lhs: bool, rhs: bool) -> CmpResult => .equivalent
+fn same(a: bool, b: bool) -> bool => a == b
+fn inside(a: bool, b: bool) -> bool { when { return a == b } }
+test lifted { assert eval same([true], [false]) == [true] }
+test handler { assert eval inside([true], [false]) == [true] }
+";
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, record) = recorded(&file, directory.path());
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [CaseOutcome::Passed, CaseOutcome::Passed]
+        ),
+        "{record}"
+    );
+}

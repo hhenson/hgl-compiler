@@ -1282,7 +1282,8 @@ pub enum ExprKind {
     },
     /// An `i64` taken as the `f64` of the same number, where an `f64`
     /// is wanted (EXPR-5, NUM-1), or a typed value boxed whole as `any`
-    /// (TYPE-8, GEN-5k). The source writes nothing for it.
+    /// (TYPE-8, GEN-5k), or a nullable whose present payload is boxed
+    /// for `any?` (TYPE-14). The source writes nothing for it.
     Widen(Box<Expr>),
     /// A nullable generic value materialized from its payload or a null
     /// literal (TYPE-14, GEN-8). The expression has the parameter's type.
@@ -2603,6 +2604,8 @@ impl Publication {
 pub struct TextCall {
     /// The compile-time pattern of `format`.
     pub pattern: String,
+    /// FMT-9: the call needs a cycle because no explicit clock supplies its engine time.
+    pub needs_cycle: bool,
     /// Selected FMT-5 conversions, indexed by arguments for `format`.
     pub conversions: Box<[Option<Expr>]>,
 }

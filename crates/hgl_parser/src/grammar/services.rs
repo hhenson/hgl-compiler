@@ -58,9 +58,10 @@ impl Parser<'_> {
         if self.service_name_at(1, top_level) {
             return true;
         }
-        // LEX-5: the target is required after the options.
+        // LEX-5, SVC-20: only a file-level bind requires a continuation
+        // before the options. The target is required after them in either scope.
         self.nth(1) == LBrace
-            && !self.nl_at(1)
+            && (top_level && !self.cut_at(1) || !self.nl_at(1))
             && self
                 .matching_brace(1)
                 .is_some_and(|close| self.nth(close + 1) == Ident && !self.cut_at(close + 1))

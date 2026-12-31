@@ -278,26 +278,30 @@ pub(crate) fn stated(
         requirement(module, (owner, body), at)
             .is_some_and(|(other, function)| other == law && function == *name)
     };
-    conjunct(body, body.root(Slot::Requires)?, &states)
+    conjunct(body, body.root(Slot::Requires)?, true, &states)
 }
 
-/// What a requirement says of the law `states` recognizes: `Some(true)`
-/// where it or a conjunct of it states the law, `Some(false)` where it
-/// or a conjunct states its negation (GEN-15: grouping is transparent).
-fn conjunct(body: &OwnerBody, at: Use, states: &dyn Fn(Use) -> bool) -> Option<bool> {
+/// GEN-15, GEN-18b: each negation reverses the truth required of its
+/// operand. Only a true conjunction guarantees both of its operands.
+fn conjunct(
+    body: &OwnerBody,
+    at: Use,
+    positive: bool,
+    states: &dyn Fn(Use) -> bool,
+) -> Option<bool> {
     let node = own(body, at);
     match body.term(node.term) {
         Term::Apply {
             head: Head::Primitive(Primitive::Predicate(Predicate::And)),
             inputs,
-        } => inputs
+        } if positive => inputs
             .iter()
-            .find_map(|input| conjunct(body, input.value, states)),
+            .find_map(|input| conjunct(body, input.value, true, states)),
         Term::Apply {
             head: Head::Primitive(Primitive::Predicate(Predicate::Not)),
             inputs,
-        } => states(inputs.first()?.value).then_some(false),
-        _ => states(node).then_some(true),
+        } => conjunct(body, inputs.first()?.value, !positive, states),
+        _ => states(node).then_some(positive),
     }
 }
 

@@ -115,6 +115,13 @@ test private_type {
 const fn tick_label(price: i64) -> str =>
     if price > 100 { "high" } else { "regular" }
 
+# TST-7
+const fn keep<T>(x: T) -> T => x
+test repeated_key {
+    # expect-error(type, "trace.key_order")
+    eval doubled([keep(1us): 7, 1us: 9])
+}
+
 test scalar_traces {
     assert tick_label(100) == "regular"
     assert eval tick_label([100, 102]) == ["regular", "high"]

@@ -773,6 +773,9 @@ fn category_with_facts(
         | ExprKind::Narrowed(local)
         | ExprKind::DeferredPresent(local)
         | ExprKind::PackEntry { pack: local, .. } => local_category(*local),
+        // FMT-6, FMT-9: the cycle clock makes the selected value call
+        // temporal even when the user supplied only scalar arguments.
+        ExprKind::Call { text: Some(plan), .. } if plan.needs_cycle => Connection,
         ExprKind::DeferredPackRead => pack_read(value.at),
         ExprKind::DeferredPackCondition => Unsettled,
         // EXPR-16: a range has ordinary bounds. Its loop variable does
