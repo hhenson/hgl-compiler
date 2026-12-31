@@ -593,15 +593,78 @@ WiringPortRef position(WiringPortRef source, std::size_t count, std::size_t at) 
     }
     return source;
 }
+
+/// TIME-9a.1: transport and whole-value admission ask about the same
+/// alternatives. Only transport needs to know whether all fields travel.
+struct Alternatives {
+    SelectedStruct selected;
+    bool carried = true;
+    const std::vector<GivenSource>& sources;
+
+    Alternatives(const SchemaMeta* declared, const std::vector<GivenSource>& inputs)
+        : selected{declared}, sources(inputs) {
+        for (const auto& source : sources) {
+            selected.take(source);
+            carried &= !source.facts || !source.facts->known;
+        }
+    }
+
+    bool all_carry(const SchemaMeta* schema) const {
+        return std::ranges::all_of(sources, [schema](const auto& source) {
+            return (source.facts && source.facts->none) || source.source.schema == schema;
+        });
+    }
+
+    std::vector<GivenSource> at_key(const hgraph::ValueView& key) const {
+        std::vector<GivenSource> parts;
+        for (const auto& source : sources) {
+            part_candidates(source.facts, key, parts);
+        }
+        return parts;
+    }
+
+    std::vector<GivenSource> at_position(const SchemaMeta* schema, std::size_t at) const {
+        std::vector<GivenSource> parts;
+        for (const auto& source : sources) {
+            if (!source.facts || !source.facts->none) {
+                parts.push_back(given_child(source, at, schema));
+            }
+        }
+        return parts;
+    }
+};
+
+bool nested_abstract(const SchemaMeta* schema) {
+    if (schema->kind == TSTypeKind::TSD || schema->is_unbounded_tsl()) {
+        const auto* element = schema->element_ts();
+        return is_abstract(element) || nested_abstract(element);
+    }
+    for (std::size_t at = 0; at < child_count(schema); ++at) {
+        const auto* child = child_schema(schema, at);
+        if (is_abstract(child) || nested_abstract(child)) {
+            return true;
+        }
+    }
+    return false;
+}
 } // namespace
 
-SelectionShape SelectionShape::join(const SchemaMeta* declared, const std::vector<GivenSource>& sources) {
-    SelectedStruct selected{declared};
-    bool carried = true;
-    for (const auto& source : sources) {
-        selected.take(source);
-        carried &= !source.facts || !source.facts->known;
+GivenFactsRef crossing_facts(const GivenSource& given) {
+    if (nested_abstract(given.source.schema)) {
+        fail_uncoded("capture or reduction of a struct with nested abstract fields is not written yet",
+                     std::source_location::current());
     }
+    const auto& facts = given.facts;
+    if (!facts || (!facts->none && !facts->known)) {
+        return {};
+    }
+    return std::make_shared<const GivenFacts>(GivenFacts{.known = facts->known, .none = facts->none});
+}
+
+SelectionShape SelectionShape::join(const SchemaMeta* declared, const std::vector<GivenSource>& sources) {
+    const Alternatives choices{declared, sources};
+    const auto& selected = choices.selected;
+    const bool carried = choices.carried;
     const auto* common = selected.common();
     const auto* own = common && carried ? common : declared;
     SelectionShape shape{declared, own, own, {}, {}};
@@ -631,22 +694,12 @@ SelectionShape SelectionShape::join(const SchemaMeta* declared, const std::vecto
         }
         shape.children.push_back({own, own, own, {}, {}});
         for (const auto& key : shape.keys) {
-            std::vector<GivenSource> parts;
-            for (const auto& source : sources) {
-                part_candidates(source.facts, key.view(), parts);
-            }
-            shape.children.push_back(join(own->element_ts(), parts));
+            shape.children.push_back(join(own->element_ts(), choices.at_key(key.view())));
         }
         shape.transport = pair_schema(shape.children);
     } else if (child_count(own)) {
         for (std::size_t at = 0; at < child_count(own); ++at) {
-            std::vector<GivenSource> parts;
-            for (const auto& source : sources) {
-                if (!source.facts || !source.facts->none) {
-                    parts.push_back(given_child(source, at, own));
-                }
-            }
-            shape.children.push_back(join(child_schema(own, at), parts));
+            shape.children.push_back(join(child_schema(own, at), choices.at_position(own, at)));
         }
         // Leave a plain selection on its original single terminal.
         if (std::ranges::all_of(shape.children, [](const auto& child) {
@@ -753,10 +806,8 @@ namespace {
 /// TIME-9a.1–3: join alternatives at the same position. Different keys
 /// can have different concrete structs, even in a nested collection.
 bool whole_selection(const SchemaMeta* declared, const std::vector<GivenSource>& sources) {
-    SelectedStruct selected{declared};
-    for (const auto& source : sources) {
-        selected.take(source);
-    }
+    const Alternatives choices{declared, sources};
+    const auto& selected = choices.selected;
     if (selected.none()) {
         return true;
     }
@@ -769,11 +820,7 @@ bool whole_selection(const SchemaMeta* declared, const std::vector<GivenSource>&
     }
     if (schema->kind == TSTypeKind::TSD || schema->is_unbounded_tsl()) {
         const auto whole_at = [&](const hgraph::ValueView& key) {
-            std::vector<GivenSource> parts;
-            for (const auto& source : sources) {
-                part_candidates(source.facts, key, parts);
-            }
-            return whole_selection(schema->element_ts(), parts);
+            return whole_selection(schema->element_ts(), choices.at_key(key));
         };
         bool checked_unnamed = false;
         for (const auto& source : sources) {
@@ -809,16 +856,10 @@ bool whole_selection(const SchemaMeta* declared, const std::vector<GivenSource>&
             return false;
         }
         if (open_schema(child)) {
-            std::vector<GivenSource> parts;
-            for (const auto& source : sources) {
-                if (!source.facts || !source.facts->none) {
-                    if (source.source.schema != schema && schema != declared) {
-                        return false;
-                    }
-                    parts.push_back(given_child(source, at, schema));
-                }
+            if (schema != declared && !choices.all_carry(schema)) {
+                return false;
             }
-            if (!whole_selection(child, parts)) {
+            if (!whole_selection(child, choices.at_position(schema, at))) {
                 return false;
             }
         }

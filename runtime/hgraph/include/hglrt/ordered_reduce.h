@@ -242,8 +242,9 @@ namespace ordered_reduce_detail {
 template <class S>
 using Slot = std::conditional_t<detail::plain_abstract<S>, detail::Delivery, S>;
 
-template <class Combiner, class A, class M, class... Captures>
+template <class Combiner, class A, class M, bool CarryMember, class... Captures>
 struct GivenStep {
+    using Member = std::conditional_t<CarryMember, Slot<M>, M>;
     inline static thread_local GivenStep* current = nullptr;
     GivenStep* outer = std::exchange(current, this);
     detail::Crossing<A> accumulator;
@@ -260,10 +261,16 @@ struct GivenStep {
     }
 
     static hgraph::Port<Slot<A>> compose(hgraph::Wiring& wiring, hgraph::Port<Slot<A>> total,
-                                         hgraph::Port<Slot<M>> part, hgraph::Scalar<"captures", Captures>... captures) {
+                                         hgraph::Port<Member> part, hgraph::Scalar<"captures", Captures>... captures) {
         auto& step = *current;
-        auto result = Combiner::compose(wiring, read(wiring, step.accumulator, total),
-                                        read(wiring, step.member, part), captures...);
+        auto value = [&] {
+            if constexpr (CarryMember) {
+                return read(wiring, step.member, part);
+            } else {
+                return part;
+            }
+        }();
+        auto result = Combiner::compose(wiring, read(wiring, step.accumulator, total), value, captures...);
         if constexpr (detail::plain_abstract<A>) {
             if (result.own().schema != step.accumulator.own) {
                 fail_uncoded("a reduction with different seed and step structs is not written yet",
@@ -294,17 +301,14 @@ struct GivenStep {
             if (!selected.common()) {
                 return std::optional<hgraph::Port<hgraph::TSL<Slot<M>>>>{};
             }
-            std::vector<hgraph::WiringPortRef> parts;
-            for (std::size_t at = 0; at < items.parts()->size(); ++at) {
-                const auto value = element_port(items, static_cast<i64>(at));
-                if (value.own().schema != selected.common()) {
+            for (const auto& [name, part] : *items.parts()) {
+                if (!name.has_value() || part.source.schema != selected.common()) {
                     return std::optional<hgraph::Port<hgraph::TSL<Slot<M>>>>{};
                 }
-                parts.push_back(member.send(wiring, value).erased());
             }
-            auto values = detail::structural_list<Slot<M>>(wiring, std::move(parts));
-            return std::optional{hgraph::Port<hgraph::TSL<Slot<M>>>{
-                wiring, detail::grown_list(wiring, values.erased(), nullptr)}};
+            return std::optional{detail::live_positions<Slot<M>>(wiring, items, [&](const auto& value) {
+                return member.send(wiring, value);
+            })};
         } else {
             return std::optional{items};
         }
@@ -317,11 +321,15 @@ struct GivenStep {
 template <class Combiner, class A, class M, class... Captures>
 hgraph::Port<A> given_list_reduce(hgraph::Wiring& wiring, hgraph::Port<hgraph::TSL<M>> items, hgraph::Port<A> zero,
                                    const Captures&... captures) {
-    using Step = ordered_reduce_detail::GivenStep<Combiner, A, M, Captures...>;
+    using Step = ordered_reduce_detail::GivenStep<Combiner, A, M, true, Captures...>;
     Step step;
     const auto positions = step.positions(wiring, items);
     if (!positions) {
-        return ordered_list_reduce<Combiner>(wiring, items, zero, captures...);
+        // RED-5: even an empty or heterogeneous list retains the seed.
+        using Declared = ordered_reduce_detail::GivenStep<Combiner, A, M, false, Captures...>;
+        Declared fallback;
+        const auto result = ordered_list_reduce<Declared>(wiring, items, fallback.seed(wiring, zero), captures...);
+        return Declared::read(wiring, fallback.accumulator, result);
     }
     const auto result = ordered_list_reduce<Step>(wiring, *positions, step.seed(wiring, zero), captures...);
     return Step::read(wiring, step.accumulator, result);

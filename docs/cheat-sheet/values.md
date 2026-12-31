@@ -25,6 +25,12 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `fn radius(shape: Shape) -> f64`, `radius(circle)` | A graph keeps the `Round` it is given for a `Shape`: `shape as Round` gives its connection back, known as the graph is built. A node has the fields of `Shape` alone | [TIME-9a][time], [EXPR-34][expr] |
 | `let rounds: dict<str, Shape> = {"left": left, "right": right}`<br>`map(radius, rounds)` | `{"left": 2.0, "right": 1.0}` for two of `Round`: each call has the struct that every entry has | [TIME-9a][time], [CTRL-7][ctrl] |
 | `fn captured_radius(shape: Shape) -> f64 => capture(radius, shape).value` | `[2.0]` for a `Round` of radius `2.0`. The captured graph sees the extra field and restarts on the next argument tick after failure by default | [TIME-9a][time] |
+| `let chosen = if side { xs } else { ys }`<br>`radius(chosen[0])` | `[2.0, 1.0]` for two lists of rounds as `side` changes from true to false | [TIME-9a][time] |
+| `if side {`<br>`x = b`<br>`y = a`<br>`}`<br>`radius(x) - radius(y)` | `[-1.0, 1.0]` for radii 2 and 1. The two bindings keep their original order when false | [CTRL-14][ctrl] |
+| `radius(reduce(take_shape, row, seed))` | `[1.0]` for rounds of radii 2 and 1. The ordered fold starts with the seed and skips gaps | [RED-5][map] |
+| `fn fixed_sample(const sample: ShapeSample) -> f64 => sample_radius(sample)` | `[2.0]` for a constant whose `shape` holds a round of radius 2 | [FN-3][fn], [TIME-9a][time] |
+| `measure(ShapeSample(label: "a", shape: circle))` | `[2.0]` for radius 2. The lifted call waits for the whole round | [FN-11][fn] |
+| `has_shape(circle as Shape)` | `[true]` for a complete round passed as `Shape?` | [EXPR-34][expr] |
 | `fn fixed_radius(const shape: Shape) -> f64 => radius(shape)` | `[2.0]` for a `Round` of radius `2.0`: a constant keeps the struct it holds | [TIME-9a][time], [FN-3][fn] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
@@ -149,6 +155,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [filt]: https://github.com/hhenson/hgl_core/blob/main/spec/value-filters.md
 [fmt]: https://github.com/hhenson/hgl_core/blob/main/spec/formatting.md
+[map]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [gen]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
 [idx]: https://github.com/hhenson/hgl_core/blob/main/spec/indexing-and-members.md

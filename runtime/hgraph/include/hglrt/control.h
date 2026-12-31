@@ -158,35 +158,24 @@ namespace detail {
 /// its first host. Send a snapshot on each publication, with the changed
 /// fields marked so that subsequent deliveries preserve sibling silence.
 /// A fresh host samples every valid field. No endpoint escapes its graph.
-struct FieldSample {
-    virtual ~FieldSample() = default;
-};
-using Delivery = hgraph::TS<configured<std::shared_ptr<const FieldSample>>>;
+struct FieldSample;
+/// A sender gets a fresh identity on every activation (RED-5, ERR-8).
+struct FieldOrigin {};
+using SampleSource = std::shared_ptr<const FieldOrigin>;
+using SampleState = hgraph::State<configured<SampleSource>>;
+using SamplePtr = std::shared_ptr<const FieldSample>;
+using Delivery = hgraph::TS<configured<SamplePtr>>;
 
-template <class S>
-struct SampleOf final : FieldSample {
-    using Writer = std::function<void(const hgraph::Out<S>&, bool)>;
-    Writer write;
-};
+/// TIME-7: crossing.cpp also handles partial collections and key changes.
+SamplePtr sample_fields(const hgraph::TSInputView& input, const SampleSource& source);
+void deliver_fields(const hgraph::TSOutputView& output, const FieldSample& sample, SampleSource& previous);
 
-template <class S, class E>
-auto sample_fields(const E& input) {
-    if constexpr (bundle<S>) {
-        return [&]<std::size_t... I>(std::index_sequence<I...>) {
-            auto fields = std::tuple{sample_fields<typename field_of<I, S>::schema>(child<I>(input))...};
-            return [fields = std::move(fields)](const auto& output, bool first) {
-                (std::get<I>(fields)(child<I>(output), first), ...);
-            };
-        }(std::make_index_sequence<field_count<S>>{});
+/// Some SDK views are themselves the untyped input, others wrap it.
+inline decltype(auto) sample_input(const auto& input) {
+    if constexpr (requires { input.base(); }) {
+        return input.base();
     } else {
-        const auto value = whole<S>::read(input);
-        return [value, changed = fn_modified(input)](const auto& output, bool first) {
-            if (value && (first || changed || !fn_valid(output))) {
-                publisher<S>::whole(output, *value, std::source_location::current());
-            } else if (!value && fn_valid(output)) {
-                invalidated(output);
-            }
-        };
+        return input;
     }
 }
 
@@ -195,16 +184,27 @@ struct SendFields {
     static constexpr auto name = "hgl.send_fields";
     static constexpr bool schedule_on_start = true;
 
-    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields, hgraph::Out<Delivery> out) {
-        if (fn_valid(fields)) {
-            auto sample = std::make_shared<SampleOf<S>>();
-            sample->write = [write = sample_fields<S>(fields), fresh = !out.valid()](const auto& output, bool first) {
-                write(output, first || fresh);
-            };
-            out.set(configured<std::shared_ptr<const FieldSample>>{std::move(sample)});
+    static void start(SampleState state) { state.set(configured<SampleSource>{std::make_shared<FieldOrigin>()}); }
+
+    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
+                     SampleState state, hgraph::Out<Delivery> out) {
+        if (fn_valid(fields) || key_ticks::KeyTicks<S>::any) {
+            out.set(configured<SamplePtr>{sample_fields(sample_input(fields), state.get().held)});
         } else if (out.valid()) {
             fn_invalidate(out);
         }
+    }
+};
+
+/// SET-1: a key may enter or leave without a value tick.
+template <class S>
+struct SendKeyedFields : SendFields<S> {
+    static constexpr auto name = "hgl.send_keyed_fields";
+
+    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
+                     hgraph::In<"keys", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
+                     SampleState state, hgraph::Out<Delivery> out) {
+        SendFields<S>::eval(std::move(fields), std::move(state), std::move(out));
     }
 };
 
@@ -213,19 +213,37 @@ struct ReceiveFields {
     static constexpr auto name = "hgl.receive_fields";
     static constexpr bool schedule_on_start = true;
 
-    static void eval(hgraph::In<"sample", Delivery, hgraph::InputValidity::Unchecked> sample, hgraph::Out<S> out) {
+    static void start(SampleState state) { state.set(configured<SampleSource>{}); }
+
+    static void eval(hgraph::In<"sample", Delivery, hgraph::InputValidity::Unchecked> sample,
+                     SampleState state, hgraph::Out<S> out) {
+        auto& previous = state.modify().held;
         if (sample.valid()) {
             const auto held = endpoint_read<Delivery>::delta(sample);
-            dynamic_cast<const SampleOf<S>&>(*held).write(out, !fn_valid(out));
-        } else if (fn_valid(out)) {
-            fn_invalidate(out);
+            if (sample_input(sample).delta_is_sampled_rebind()) {
+                previous.reset();
+            }
+            deliver_fields(keyed_detail::output_view(out), *held, previous);
+            if constexpr (key_ticks::KeyTicks<S>::any) {
+                keyed_detail::pass_keys_on(keyed_detail::output_view(out));
+            }
+        } else {
+            previous.reset();
+            if (fn_valid(out)) {
+                fn_invalidate(out);
+            }
         }
     }
 };
 
 template <class S>
 hgraph::WiringPortRef send_fields(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port) {
-    return hgraph::wire<SendFields<S>>(wiring, hgraph::Port<S>{wiring, port}).erased();
+    const hgraph::Port<S> fields{wiring, port};
+    if constexpr (key_ticks::KeyTicks<S>::any) {
+        return hgraph::wire<SendKeyedFields<S>>(wiring, fields, key_ticks::KeyTicks<S>::of(wiring, fields)).erased();
+    } else {
+        return hgraph::wire<SendFields<S>>(wiring, fields).erased();
+    }
 }
 
 template <class S>
@@ -242,7 +260,8 @@ struct Crossing {
 
     hgraph::Port<Delivery> send(hgraph::Wiring& wiring, const hgraph::Port<S>& port) {
         own = port.own().schema;
-        facts = port.facts();
+        // TIME-9a: never retain a producer or lookup from the other host.
+        facts = crossing_facts(port.given());
         auto encode = own == hgraph::schema_descriptor<S>::ts_meta() ? send_fields<S> : struct_wiring(own).send;
         return {wiring, encode(wiring, port.own())};
     }

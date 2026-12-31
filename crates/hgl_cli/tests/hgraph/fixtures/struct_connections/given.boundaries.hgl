@@ -86,12 +86,66 @@ fn folded(a: Round, b: Round) -> f64 {
     return radius(reduce(pick, row, seed))
 }
 
+# RED-5: withdrawal restores every field of the live seed.
+fn keep_total(total: Shape, next: Shape) -> Shape => total
+fn empty_fold(a: Round) -> f64 {
+    let seed: Shape = a
+    let row: list<Shape> = []
+    return radius(reduce(keep_total, row, seed))
+}
+fn available(active: bool, value: Round) -> Round {
+    inject out
+    when {
+        if active { out = value }
+        else { invalidate(out) }
+    }
+}
+fn restored(active: bool, a: Round, b: Round) -> str {
+    let seed: Shape = a
+    let member = available(active, b)
+    let row: list<Shape> = [member]
+    let chosen = reduce(pick, row, seed)
+    return chosen.name
+}
+
+# TIME-7, ERR-7: a position publishes independently of its sibling.
+struct Segment : Shape { points: list<i64, 2> }
+fn first_point(s: Shape) -> i64 {
+    let line = s as Segment
+    if line == null { return -1 }
+    return line.points[0]
+}
+fn first_caught(s: Shape) -> i64 => capture(first_point, s).value
+fn first_segment(line: Segment) -> i64 => first_caught(line)
+
+# SET-1: a captured dictionary retains its live keys.
+struct TaggedShape : Shape { tags: dict<str, i64> }
+fn tag_count(s: Shape) -> i64 {
+    let tagged = s as TaggedShape
+    if tagged == null { return -1 }
+    return len(tagged.tags)
+}
+fn count_caught(s: Shape) -> i64 => capture(tag_count, s).value
+fn tagged_count(item: TaggedShape) -> i64 => count_caught(item)
+
 test child_fields {
     let a = Round(name: "a", radius: 2.0)
     let b = Round(name: "b", radius: 5.0)
     assert eval caught(a: [a, delta<Round>(radius: 4.0)]) == [2.0, 4.0]
     assert eval read_inside(a: [a, delta<Round>(radius: 4.0)]) == [2.0, 4.0]
     assert eval restart(a: [Round(name: "a", radius: -1.0), delta<Round>(radius: 4.0)]) == [_, 4.0]
+    assert eval tagged_count(item: [
+        TaggedShape(name: "x", tags: {"a": 1}),
+        delta<TaggedShape>(tags: delta<dict<str, i64>>(updated: {"b": 2})),
+        delta<TaggedShape>(tags: delta<dict<str, i64>>(removed: {"a",})),
+    ]) == [1, 2, 1]
+    assert eval first_segment(line: [
+        delta<Segment>(points: delta<list<i64, 2>>(updated: {0: 4})),
+        delta<Segment>(points: delta<list<i64, 2>>(updated: {1: 8})),
+        delta<Segment>(points: delta<list<i64, 2>>(updated: {0: 6})),
+    ]) == [4, _, 6]
+    assert eval empty_fold(a: [a]) == [2.0]
+    assert eval restored(active: [true, _, false], a: [a, delta<Round>(radius: 4.0), _], b: [b]) == ["b", _, "a"]
     assert eval folded(a: [a], b: [b, delta<Round>(radius: 8.0)]) == [5.0, 8.0]
 }
 
@@ -105,6 +159,19 @@ fn count_row(a: Round, b: Round) -> i64 {
     return count(row)
 }
 
+# FN-11, FN-12: a whole read uses the selected extent and detects a gap
+# only after admission of the other argument.
+const fn scaled_size(row: list<Shape>, scale: f64) -> f64 {
+    if len(row) == 1 { return size(row[0]) * scale }
+    return (size(row[0]) + size(row[1])) * scale
+}
+fn sized(short: bool, a: Round, b: Round, scale: f64) -> f64 {
+    let one: list<Shape> = [a]
+    let two: list<Shape> = [a, b]
+    let row = if short { one } else { two }
+    return scaled_size(row, scale)
+}
+
 # FN-3: a constant's fields keep their own structs.
 fn left(pair: Pair) -> f64 => radius(pair.left)
 fn fixed(const pair: Pair) -> f64 => left(pair)
@@ -113,6 +180,9 @@ test whole_fields {
     let a = Round(name: "a", radius: 2.0)
     let b = Round(name: "b", radius: 5.0)
     assert eval sum_pair(a: [a], b: [delta<Round>(name: "b"), delta<Round>(radius: 5.0)]) == [_, 7.0]
+    assert eval sized(short: [true, false, true], a: [a], b: [b], scale: [1.0]) == [2.0, 7.0, 2.0]
+    assert eval sized(short: [false], a: [a], b: [_], scale: [_]) == [_]
+    assert raises("value.unset_read") { eval sized(short: [false], a: [a], b: [_], scale: [1.0]) }
     assert eval count_row(a: [a], b: [b]) == [2]
     assert eval fixed(pair: Pair(left: a, right: b)) == [2.0]
 }

@@ -636,8 +636,24 @@ struct CaptureSlot<hgraph::Port<S>> : Crossing<S> {
 template <class G, class Signature = decltype(&G::compose)>
 struct GivenCapture;
 
+/// FN-16: an unchanged result slot still returns the original designation.
+/// A delivery slot is an internal sample, never a reference to that sample.
+template <class G, class R>
+struct CaptureRoutes : named<G> {};
+
+template <class G, class R>
+    requires (std::is_same_v<typename CaptureSlot<R>::Type, R> && requires { G::returns_designation; })
+struct CaptureRoutes<G, R> : named<G> {
+    static constexpr bool returns_designation = G::returns_designation;
+    static constexpr bool passes_designation(std::size_t index)
+        requires requires { G::passes_designation(index); }
+    {
+        return G::passes_designation(index);
+    }
+};
+
 template <class G, class R, class... P>
-struct GivenCapture<G, R (*)(hgraph::Wiring&, P...)> : named<G> {
+struct GivenCapture<G, R (*)(hgraph::Wiring&, P...)> : CaptureRoutes<G, R> {
     inline static thread_local GivenCapture* current = nullptr;
     GivenCapture* outer = std::exchange(current, this);
     std::tuple<CaptureSlot<P>...> inputs;

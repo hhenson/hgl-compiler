@@ -712,6 +712,9 @@ fn plain_abstract_connections_cross_graph_boundaries() {
         "::hglrt::given_capture<",
         "::hglrt::given_list_reduce<",
         "::hglrt::composite_port(",
+        "::hglrt::structure_held_back_port(",
+        "::hglrt::check_structure_read(",
+        "::hglrt::detail::unreadable",
         "::hglrt::composite_constant<",
         "::hglrt::branch_cast(",
     ] {

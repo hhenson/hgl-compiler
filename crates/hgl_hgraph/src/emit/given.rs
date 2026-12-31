@@ -514,7 +514,7 @@ impl HeldBack {
         let lib = runtime::NAMESPACE;
         let name = super::names::temporary("held_back", emitter.temporary());
         let at = emitter.source_location(at);
-        let (native, schema, held, read) = if given == Given::Structure {
+        let (native, schema, held, read) = if matches!(given, Given::Structure | Given::Composite) {
             (
                 "structure_held_back_port",
                 "Int",

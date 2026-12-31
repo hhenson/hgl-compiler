@@ -379,6 +379,62 @@ hgraph::Port<S> composite_constant(hgraph::Wiring& wiring, const V& value) {
 }
 
 namespace detail {
+/// TIME-9a.1, IDX-7: parts name possible producers. Only the live
+/// collection determines the length, including gaps and a selected prefix.
+template <class S, class C>
+struct LivePositions {
+    static constexpr auto name = "hgl.live_positions";
+
+    static void eval(hgraph::In<"extent", S, hgraph::InputValidity::Unchecked> extent,
+                     hgraph::In<"slots", hgraph::TSL<C>, hgraph::InputValidity::Unchecked> slots,
+                     hgraph::Scalar<"indices", configured<list<i64>>> indices, hgraph::Out<hgraph::TSL<C>> out) {
+        if (!fn_valid(extent)) {
+            if (fn_valid(out)) {
+                fn_invalidate(out);
+            }
+            return;
+        }
+        const bool sample = !out.valid() || extent.base().delta_is_sampled_rebind();
+        if (out.size() != extent.size() || !out.valid()) {
+            resized(out, extent.size());
+        }
+        const auto& keys = indices.value().held;
+        for (std::size_t slot = 0; slot < keys.size(); ++slot) {
+            const auto index = static_cast<std::size_t>(keys[slot]);
+            if (index >= extent.size()) {
+                continue;
+            }
+            const auto target = out[index];
+            if (slot >= slots.size() || !fn_valid(slots[slot])) {
+                if (fn_valid(target)) {
+                    invalidated(target);
+                }
+            } else if (sample || !fn_valid(target) || fn_modified(slots[slot])) {
+                publisher<C>::whole(target, endpoint_read<C>::delta(slots[slot]), std::source_location::current());
+            }
+        }
+    }
+};
+
+/// Wire the known producers by key, independent of their enumeration order.
+/// Each slot is a scalar whole value or a field sample for an ordered step.
+template <class C, class S, class Convert>
+hgraph::Port<hgraph::TSL<C>> live_positions(hgraph::Wiring& wiring, const hgraph::Port<S>& source, Convert convert) {
+    list<i64> indices;
+    std::vector<hgraph::WiringPortRef> slots;
+    if (source.parts()) {
+        for (const auto& [name, part] : *source.parts()) {
+            if (name.has_value()) {
+                const auto index = name.view().template checked_as<i64>();
+                indices.push_back(index);
+                slots.push_back(convert(element_port(source, index)).erased());
+            }
+        }
+    }
+    auto values = made_list<C>(wiring, std::move(slots));
+    return hgraph::wire<LivePositions<S, C>>(wiring, source, values, configured<list<i64>>{std::move(indices)});
+}
+
 /// FN-11: read the children of a lifted argument after each abstract
 /// child has been wired as its concrete value. The tuple is internal to
 /// this node and never changes the declared shape seen by a user node.
@@ -435,15 +491,16 @@ hgraph::Port<detail::WholeChild<S>> composite_port(hgraph::Wiring& wiring, const
         } else if constexpr (detail::list_schema<S>::value) {
             using List = detail::list_schema<S>;
             using C = detail::WholeChild<typename List::element>;
-            std::vector<hgraph::WiringPortRef> children;
-            const auto count = List::growing && port.parts() ? port.parts()->size() : List::size;
-            for (std::size_t i = 0; i < count; ++i) {
-                children.push_back(composite_port(wiring, element_port(port, static_cast<i64>(i)), where).erased());
-            }
             if constexpr (List::growing) {
-                auto parts = made_list<C>(wiring, std::move(children));
+                auto parts = detail::live_positions<C>(wiring, port, [&](const auto& child) {
+                    return composite_port(wiring, child, where);
+                });
                 return hgraph::wire<detail::CompositeValue<S, hgraph::TSL<C>>>(wiring, parts);
             } else {
+                std::vector<hgraph::WiringPortRef> children;
+                for (std::size_t i = 0; i < List::size; ++i) {
+                    children.push_back(composite_port(wiring, element_port(port, static_cast<i64>(i)), where).erased());
+                }
                 using Parts = hgraph::TSL<C, List::size>;
                 auto parts = detail::structural<Parts>(wiring, std::move(children));
                 return hgraph::wire<detail::CompositeValue<S, Parts>>(wiring, parts);

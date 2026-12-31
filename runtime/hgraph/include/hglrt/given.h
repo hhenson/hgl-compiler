@@ -222,6 +222,9 @@ void check_whole(const hgraph::WiringPortRef& own, std::source_location where);
 /// element has a whole value.
 bool is_whole(const GivenSource& given);
 
+/// TIME-9a: the host-independent facts of a capture or fold input.
+GivenFactsRef crossing_facts(const GivenSource& given);
+
 /// SET-1: a field copied from either source must also see silent key changes.
 struct GivenChoice {
     hgraph::WiringPortRef selector;

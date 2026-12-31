@@ -3,11 +3,13 @@
 
 #include "map_entries.h"
 
+#include <hglrt/control.h>
 #include <hglrt/service_ids.h>
 #include <hglrt/windows.h>
 
 #include <hgraph/types/value/value_builder.h>
 
+#include <algorithm>
 #include <type_traits>
 #include <unordered_set>
 
@@ -464,3 +466,122 @@ void deliver(const hgraph::TSOutputView& far, const Crossing& crossing) {
 }
 
 } // namespace hglrt::services::detail
+
+namespace hglrt::detail {
+
+/// ERR-7, RED-5: a complete snapshot for a new reader, with the ticks of
+/// the current cycle for a reader that kept the same source.
+struct FieldSample {
+    SampleSource source;
+    services::detail::Crossing fields;
+};
+
+namespace {
+using Snapshot = services::detail::Crossing;
+using PartKind = Snapshot::Kind;
+
+/// TIME-7: the feedback copier samples every child. Mark the actual
+/// publications separately and undo feedback's one-step window delay.
+void mark_ticks(Snapshot& part, const hgraph::TSInputView& input, bool sampled) {
+    sampled = sampled || input.delta_is_sampled_rebind();
+    part.ticked = sampled || input.modified();
+    if (part.kind == PartKind::indexed) {
+        for (auto& [index, child] : part.parts) {
+            mark_ticks(child, input.indexed_child_at(index), sampled);
+        }
+    } else if (part.kind == PartKind::keyed) {
+        const auto entries = input.as_dict();
+        for (auto& [key, child] : part.entries) {
+            mark_ticks(child, entries.at(key.view()), sampled);
+        }
+    } else if (part.kind == PartKind::sample) {
+        const auto window = input.as_window();
+        if (!sampled && window_has_arrival(window)) {
+            part.arrival.emplace(window.delta_value());
+            part.restart = window.data_view().cleared(input.evaluation_time());
+        }
+        for (auto& time : part.times) {
+            time = time - hgraph::MIN_TD;
+        }
+    }
+}
+
+/// TYPE-9, TIME-7: validity and membership are independent of a value
+/// tick. Compare them against this reader, which may have switched away.
+void apply_fields(const hgraph::TSOutputView& out, const Snapshot& part, bool fresh) {
+    if (part.kind == PartKind::withdrawn) {
+        if (out.valid() || keyed_detail::holds_dictionary(*out.schema())) {
+            services::detail::deliver(out, part);
+        }
+        return;
+    }
+    fresh = fresh || !out.valid();
+    const auto now = out.evaluation_time();
+    if (part.kind == PartKind::indexed) {
+        remember_first_value(out);
+        if (part.size && (fresh || *part.size != out.data_view().indexed_child_count())) {
+            withdraw_tail(out, *part.size);
+            out.as_list().resize(*part.size);
+        }
+        for (const auto& [index, child] : part.parts) {
+            apply_fields(out.indexed_child_at(index), child, fresh);
+        }
+        if (!out.valid()) {
+            out.data_view().begin_mutation(now).mark_empty_delta();
+        }
+    } else if (part.kind == PartKind::keyed) {
+        remember_first_value(out);
+        std::vector<hgraph::Value> removed;
+        const auto entries = out.as_dict();
+        for (const auto& key : entries.keys()) {
+            if (std::ranges::none_of(part.entries, [&](const auto& entry) { return entry.first.equals(key); })) {
+                removed.emplace_back(key);
+            }
+        }
+        for (const auto& key : removed) {
+            keyed_detail::drop_key(out, key.view());
+        }
+        for (const auto& [key, child] : part.entries) {
+            apply_fields(keyed_detail::hold_key(out, key.view()), child, fresh);
+        }
+        if ((fresh || part.ticked) && !out.data_view().modified(now)) {
+            entries.begin_mutation(now).touch();
+        }
+    } else if (part.kind == PartKind::members && (fresh || part.ticked)) {
+        Snapshot delta{.kind = PartKind::members};
+        const auto members = out.as_set();
+        for (const auto& member : members.values()) {
+            if (std::ranges::none_of(part.added, [&](const auto& item) { return item.equals(member); })) {
+                delta.removed.emplace_back(member);
+            }
+        }
+        for (const auto& member : part.added) {
+            if (!members.begin_mutation(now).contains(member.view())) {
+                delta.added.emplace_back(member.view());
+            }
+        }
+        services::detail::deliver(out, delta);
+    } else if (!fresh && part.arrival) {
+        auto mutation = out.as_window().begin_mutation(now);
+        if (part.restart) {
+            mutation.clear();
+        }
+        mutation.push(part.arrival->view());
+    } else if (fresh || part.ticked) {
+        services::detail::deliver(out, part);
+    }
+}
+} // namespace
+
+SamplePtr sample_fields(const hgraph::TSInputView& input, const SampleSource& source) {
+    auto snapshot = services::detail::capture(input, nullptr, true);
+    mark_ticks(snapshot.value(), input, false);
+    return std::make_shared<FieldSample>(FieldSample{source, std::move(*snapshot)});
+}
+
+void deliver_fields(const hgraph::TSOutputView& output, const FieldSample& sample, SampleSource& previous) {
+    apply_fields(output, sample.fields, previous != sample.source);
+    previous = sample.source;
+}
+
+} // namespace hglrt::detail
