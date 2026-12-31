@@ -56,6 +56,7 @@
 use crate::const_inputs::ConstInputs;
 use crate::instance::InstanceDefaults;
 use crate::layout_applications::LayoutPreparation;
+use crate::layout_queries::LayoutChecks;
 use crate::substitution::Specialization;
 use crate::values::InstanceRequests;
 use crate::values::PartEqualities;
@@ -63,6 +64,7 @@ use crate::values::part_equalities::compared_by_parts;
 use crate::values::part_orders::{
     ConcreteStructs, PartOrder, PartOrdering, PartOrders, compared_parent, part_orders,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -76,12 +78,14 @@ use crate::hir::{
     Answer, Argument, Body, Callee, Expectations, Expr, ExprKind, Node, Run, Stmt, TypePackArgument,
 };
 use crate::hir::{walk_statement_nodes_at, walk_statements};
-use crate::instance_set::{Instance, InstanceId, InstanceKey, InstanceState};
+use crate::instance_set::{
+    ConstKey, FunctionKey, GenericArg, Instance, InstanceId, InstanceKey, InstanceState,
+};
 use crate::pack_slots::{Captures, Slot};
 use crate::signals::is_signal;
 use crate::{
-    Argument as GenericArgument, DeclarationKind, Detail, LayoutApplications, Program, Role,
-    Signature, Type,
+    Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, LayoutApplications,
+    Program, Role, Signature, Type,
 };
 
 /// One instance the pass made for a target, in the form lowering writes:
@@ -1166,7 +1170,7 @@ impl Monomorphised {
         Some(Asked {
             module: *module,
             declaration: *declaration,
-            generics: callee.generics().to_vec(),
+            generics: instance_generics(program, callee).into_owned(),
             type_packs: callee.type_packs().to_vec(),
             constants,
             captures: Captures::of(program, callee, signature, arguments),
@@ -1396,6 +1400,241 @@ pub enum Missing {
     Followed,
 }
 
+/// GEN-2d, UNIT-13: a cold reading can leave a call or constructor unknown.
+/// Once bodies are available, use its computed value for both the request
+/// and the lookup. Borrow unchanged arguments on the ordinary path.
+fn instance_generics<'a>(program: &Program, callee: &'a Callee) -> Cow<'a, [GenericArgument]> {
+    resolve_defaults(program, callee, &[], &DefaultReads::default())
+}
+
+/// GEN-6g: inherited defaults can also read public-only arguments that
+/// are absent from the implementation's function key.
+#[derive(PartialEq, Eq, Hash)]
+struct DefaultKey {
+    function: FunctionKey,
+    operator: Vec<GenericArg>,
+    slots: Vec<usize>,
+}
+
+/// GEN-2d: share completed bindings across sibling calls in one request.
+/// The evaluator can re-enter this table, so borrow it only at lookup
+/// and insertion, never while computing a default.
+#[derive(Default)]
+struct DefaultReads {
+    completed: std::cell::RefCell<HashMap<DefaultKey, Vec<GenericArgument>>>,
+    // Bound unsuccessful branches too, which have no bindings to reuse.
+    attempts: std::cell::Cell<usize>,
+}
+
+/// GEN-2d.3: stop a recursive chain at a repeated default slot. A call
+/// supplying that slot explicitly can still be evaluated.
+fn resolve_defaults<'a>(
+    program: &Program,
+    callee: &'a Callee,
+    active: &[(usize, usize, usize)],
+    reads: &DefaultReads,
+) -> Cow<'a, [GenericArgument]> {
+    let mut arguments = Cow::Borrowed(callee.generics());
+    let (Callee::Function {
+        module,
+        declaration,
+        defaulted,
+        ..
+    }
+    | Callee::Candidate {
+        module,
+        declaration,
+        defaulted,
+        ..
+    }) = callee
+    else {
+        return arguments;
+    };
+    if defaulted.is_empty() || active.len() >= crate::known_constants::INPUT_DEPTH {
+        return arguments;
+    }
+    let key = DefaultKey {
+        function: FunctionKey::of(program, callee),
+        operator: match callee {
+            Callee::Candidate {
+                operator_generics, ..
+            } => operator_generics
+                .iter()
+                .map(|argument| GenericArg::of(program, argument))
+                .collect(),
+            _ => Vec::new(),
+        },
+        slots: defaulted.clone(),
+    };
+    if let Some(done) = reads.completed.borrow().get(&key) {
+        return Cow::Owned(done.clone());
+    }
+    // A list, box or other composite may contain an unknown sibling.
+    // Only a whole replacement counts as progress, in either slot order.
+    loop {
+        let mut changed = false;
+        for &index in defaulted {
+            let slot = (*module, *declaration, index);
+            let Some(argument @ GenericArgument::Constant(constant)) = arguments.get(index) else {
+                continue;
+            };
+            if active.contains(&slot)
+                || !matches!(
+                    GenericArg::of(program, argument),
+                    GenericArg::Value(ConstKey::Open(_))
+                )
+            {
+                continue;
+            }
+            if reads.attempts.get() >= crate::known_constants::INPUT_BUDGET {
+                return arguments;
+            }
+            reads.attempts.set(reads.attempts.get() + 1);
+            let _apart = program.read_apart();
+            let Some((expression, expected)) =
+                crate::values::instance_default(program, callee, &arguments, index)
+            else {
+                continue;
+            };
+            let mut path = active.to_vec();
+            path.push(slot);
+            let resolve = |nested: &Callee| match resolve_defaults(program, nested, &path, reads) {
+                Cow::Owned(arguments) => Some(arguments),
+                Cow::Borrowed(_) => None,
+            };
+            let crate::known_constants::Evaluated::Value(value) =
+                crate::expected_calls::evaluated_default(program, &expression, &resolve)
+            else {
+                continue;
+            };
+            let Some(value) = default_value(program, &value, &expected) else {
+                continue;
+            };
+            let text = constant.text.clone();
+            let replacement = GenericArgument::Constant(crate::Constant { text, value });
+            if matches!(
+                GenericArg::of(program, &replacement),
+                GenericArg::Value(ConstKey::Whole(_))
+            ) {
+                arguments.to_mut()[index] = replacement;
+                changed = true;
+            }
+        }
+        if !changed {
+            if let Cow::Owned(done) = &arguments
+                && defaulted.iter().all(|&slot| {
+                    done.get(slot).is_some_and(|argument| {
+                        matches!(
+                            GenericArg::of(program, argument),
+                            GenericArg::Value(ConstKey::Whole(_))
+                        )
+                    })
+                })
+            {
+                reads.completed.borrow_mut().insert(key, done.clone());
+            }
+            return arguments;
+        }
+    }
+}
+
+/// GEN-13: the evaluated constructor has all fields in declaration order.
+/// The parameter's specialized type supplies the struct identity when the
+/// instance reads this tuple of field values.
+fn default_value(program: &Program, value: &Expr, expected: &Type) -> Option<ConstantValue> {
+    use crate::constant::{Typed, fit, non_null};
+
+    // TYPE-8, TYPE-14: a non-null argument can enter any without a Widen
+    // node. Apply the same boxing and optional lift as a written argument.
+    if expected.is_any_box() {
+        let (payload, destination) = match &value.kind {
+            // GEN-5k: Widen already boxed the whole payload. At any?
+            // the box stays present even when its nullable payload is null.
+            ExprKind::Widen(inner) => (inner.as_ref(), non_null(expected)),
+            ExprKind::Literal(crate::hir::Value::Null) if matches!(expected, Type::Nullable(_)) => {
+                return Some(ConstantValue::Null);
+            }
+            _ => (value, expected),
+        };
+        let ty = if payload.ty.is_any_box() {
+            // A scalar read through a box may retain only its literal.
+            let ExprKind::Literal(literal) = &payload.kind else {
+                return None;
+            };
+            crate::constant::given_type(program, &literal.clone().into())?
+        } else {
+            payload.ty.clone()
+        };
+        let held = default_value(program, payload, &ty)?;
+        return fit(Typed::of(held, Some(ty)), Some(destination), program).ok();
+    }
+    let part = |value: &Expr, ty: &Type| default_value(program, value, ty);
+    let expected = non_null(expected);
+    Some(match &value.kind {
+        ExprKind::Literal(value) => value.clone().into(),
+        ExprKind::EnumMember {
+            module,
+            declaration,
+            member,
+        } => crate::constant::enum_values(program, (*module, *declaration))?
+            .get(*member)?
+            .clone(),
+        ExprKind::Construct { arguments, .. } => {
+            let fields = program.field_types(non_null(&value.ty))?;
+            ConstantValue::Tuple(
+                arguments
+                    .iter()
+                    .map(|arg| part(&arg.value, fields.get(arg.parameter?)?))
+                    .collect::<Option<_>>()?,
+            )
+        }
+        ExprKind::Tuple(values) => {
+            let Type::Tuple(types) = expected else {
+                return None;
+            };
+            if values.len() != types.len() {
+                return None;
+            }
+            ConstantValue::Tuple(
+                values
+                    .iter()
+                    .zip(types)
+                    .map(|(value, ty)| part(value, ty))
+                    .collect::<Option<_>>()?,
+            )
+        }
+        ExprKind::Sequence(values) => {
+            let (Type::Set(element) | Type::List { element, .. }) = expected else {
+                return None;
+            };
+            let items = values
+                .iter()
+                .map(|value| part(value, element))
+                .collect::<Option<_>>()?;
+            if matches!(expected, Type::Set(_)) {
+                ConstantValue::set(items, values.iter().map(|item| item.at).collect())
+            } else {
+                ConstantValue::List(items)
+            }
+        }
+        // EXPR-9: preserve the key sites alongside the canonical entries.
+        ExprKind::Pairs(entries) => {
+            let Type::Dict { key, value } = expected else {
+                return None;
+            };
+            ConstantValue::dictionary(
+                entries
+                    .iter()
+                    .map(|(k, v)| Some(ConstantValue::Tuple(vec![part(k, key)?, part(v, value)?])))
+                    .collect::<Option<_>>()?,
+                entries.iter().map(|(key, _)| key.at).collect(),
+            )
+        }
+        ExprKind::NullableValue(inner) => return part(inner, expected),
+        _ => return None,
+    })
+}
+
 fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Option<InstanceKey> {
     let (module, declaration) = callee.declaration()?;
     let Detail::Callable(signature) = program.modules[module].details.get(declaration)? else {
@@ -1412,7 +1651,7 @@ fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Optio
     key(
         program,
         (module, declaration),
-        callee.generics(),
+        &instance_generics(program, callee),
         callee.type_packs(),
         &captures,
         &functions_of(arguments),
@@ -1961,6 +2200,187 @@ fn key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GEN-2d, GEN-13: an omitted call and a written call with the same
+    /// value request and find the same concrete instance.
+    #[test]
+    fn a_call_in_a_generic_default_keys_the_instance_by_value() {
+        let program = crate::tests::analyse_callback(
+            "module m\n\
+             const fn three() -> i64 => 3\n\
+             const fn called<const x: i64 = three()>() -> i64 => x\n\
+             const fn omitted() -> i64 => called()\n\
+             const fn written() -> i64 => called<three()>()\n\
+             const fn outer<const y: i64 = omitted()>() -> i64 => y\n\
+             const fn nested() -> i64 => outer()\n",
+        );
+        let mut diagnostics = Diagnostics::new();
+        let limits = CallableLimits {
+            size: 100,
+            total: 100,
+            depth: 100,
+            growth: 10,
+        };
+        let pass = monomorphise(&program, limits, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let mut positions = Vec::new();
+        for body in program.modules[0].bodies.iter().flatten() {
+            walk_statements(&body.statements, &mut |value| {
+                if let ExprKind::Call {
+                    callee, arguments, ..
+                } = &value.kind
+                {
+                    positions.push(pass.find_call(&program, callee, arguments).unwrap());
+                }
+            });
+        }
+        assert_eq!(positions.len(), 3);
+        assert_eq!(positions[0], positions[1]);
+        // GEN-2d: the nested call supplies the value of outer's own y.
+        let outer = &pass.instances()[positions[2]];
+        assert_eq!(outer.key.generics[0].text().as_deref(), Some("3"));
+        assert!(matches!(
+            outer.body.statements.as_slice(),
+            [Stmt::Return {
+                value: Some(Expr {
+                    kind: ExprKind::Literal(crate::hir::Value::Int(3)),
+                    ..
+                }),
+                ..
+            }]
+        ));
+    }
+
+    /// GEN-2d, UNIT-13: the two branches request the same bindings at
+    /// each level, including through calls inside the helper's body.
+    #[test]
+    fn branching_defaults_share_bindings() {
+        let program = crate::tests::analyse_callback(
+            "module m\n\
+             const fn first(a: i64, b: i64) -> i64 => a\n\
+             const fn zero() -> i64 => 0\n\
+             const fn leaf<const x: i64 = zero()>() -> i64 => x\n\
+             const fn pair<const x: i64 = first(leaf(), leaf())>() -> i64 => x\n\
+             const fn both() -> i64 => first(pair(), pair())\n\
+             const fn root<const x: i64 = both()>() -> i64 => x\n\
+             const fn run_root() -> i64 => root()\n",
+        );
+        let reads = DefaultReads::default();
+        let body = program.modules[0].bodies.last().unwrap().as_ref().unwrap();
+        let mut results = Vec::new();
+        walk_statements(&body.statements, &mut |value| {
+            if let ExprKind::Call { callee, .. } = &value.kind {
+                let arguments = resolve_defaults(&program, callee, &[], &reads);
+                results.push(GenericArg::of(&program, &arguments[0]));
+            }
+        });
+        assert_eq!(results, [GenericArg::Value(ConstKey::Whole("0".into()))]);
+        assert_eq!(reads.attempts.get(), 3);
+    }
+
+    /// GEN-2d, TYPE-8: implicit boxes use the same key as written
+    /// arguments, and a boxed struct retains its concrete field layout.
+    #[test]
+    fn defaults_preserve_box_payloads() {
+        use crate::values::ConstantExpressions;
+
+        let program = crate::tests::analyse_callback(
+            "module m\n\
+             struct Boxed<T> { value: T }\n\
+             const fn three() -> i64 => 3\n\
+             const fn make_box() -> Boxed<i64> => Boxed(value: 3)\n\
+             const fn tag<const x: any = three()>() -> any => x\n\
+             const fn record_tag<const x: any = make_box()>() -> any => x\n\
+             const fn omitted() -> any => tag()\n\
+             const fn written() -> any => tag<3>()\n\
+             const fn boxed_record() -> any => record_tag()\n",
+        );
+        let mut keys = Vec::new();
+        for body in program.modules[0].bodies.iter().flatten() {
+            walk_statements(&body.statements, &mut |value| {
+                if let ExprKind::Call { callee, .. } = &value.kind {
+                    let arguments = instance_generics(&program, callee);
+                    let GenericArgument::Constant(given) = &arguments[0] else {
+                        panic!()
+                    };
+                    let any = Type::Scalar(crate::Scalar::Any);
+                    let Some(ExprKind::Widen(payload)) =
+                        program.constant(&given.value, &any, value.at)
+                    else {
+                        panic!()
+                    };
+                    if keys.len() == 2 {
+                        assert!(matches!(payload.kind, ExprKind::Construct { .. }));
+                    }
+                    keys.push(GenericArg::of(&program, &arguments[0]));
+                }
+            });
+        }
+        assert_eq!(keys.len(), 3);
+        assert_eq!(keys[0], keys[1]);
+    }
+
+    /// GEN-2d, GEN-5k, TYPE-8, TYPE-14: lifting an existing box to any?
+    /// preserves both its presence and the nullable type inside it.
+    #[test]
+    fn optional_defaults_keep_whole_nullable_boxes() {
+        for initial in ["null", "7"] {
+            let program = crate::tests::analyse_callback(&format!(
+                "module m\n\
+                 const NUMBER: i64? = {initial}\n\
+                 const BOX: any = NUMBER\n\
+                 const fn maybe_number() -> i64? => {initial}\n\
+                 const fn whole_number() -> any => maybe_number()\n\
+                 const fn tag<const x: any? = whole_number()>() -> any? => x\n\
+                 const fn omitted() -> any? => tag()\n\
+                 const fn written() -> any? => tag<BOX>()\n",
+            ));
+            let module = &program.modules[0];
+            let key = |name: &str| {
+                let body = module.bodies[module.scope[name][0]].as_ref().unwrap();
+                let mut key = None;
+                walk_statements(&body.statements, &mut |value| {
+                    if let ExprKind::Call { callee, .. } = &value.kind {
+                        let arguments = instance_generics(&program, callee);
+                        let GenericArgument::Constant(given) = &arguments[0] else {
+                            panic!()
+                        };
+                        assert!(
+                            matches!(&given.value, ConstantValue::Boxed(ty, _, false)
+                            if matches!(ty.as_ref(), Type::Nullable(_))),
+                            "{initial}: {given:?}"
+                        );
+                        key = Some(GenericArg::of(&program, &arguments[0]));
+                    }
+                });
+                key.unwrap()
+            };
+            assert_eq!(key("omitted"), key("written"), "{initial}");
+        }
+    }
+
+    /// GEN-2d, TYPE-14, EXPR-9: evaluation keeps the nullable type on
+    /// the sequence of a present set. It must still reconstruct as a set.
+    #[test]
+    fn present_optional_set_default_round_trips() {
+        use crate::values::ConstantExpressions;
+
+        let program = crate::tests::analyse_callback("module m\nconst fn one() -> i64 => 1\n");
+        let at = program.modules[0].declarations[0].at;
+        let ty = Type::Nullable(Box::new(Type::Set(Box::new(Type::Scalar(
+            crate::Scalar::I64,
+        )))));
+        let set = ConstantValue::set(vec![ConstantValue::Int(1)], vec![at]);
+        let expression = Expr::unsettled(program.constant(&set, &ty, at).unwrap(), ty.clone(), at);
+        let crate::known_constants::Evaluated::Value(read) =
+            crate::expected_calls::evaluated_argument(&program, &expression)
+        else {
+            panic!()
+        };
+        let result = default_value(&program, &read, &ty).unwrap();
+        assert_eq!(result.key(), set.key());
+        assert!(program.constant(&result, &ty, at).is_some());
+    }
 
     /// FN-17: gathering a batch of requests must not copy their bodies,
     /// even when the pass has no budget for any of them.
