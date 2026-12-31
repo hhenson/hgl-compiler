@@ -4,6 +4,7 @@ use super::{LIMITS, PASSES, graph, program};
 use crate::runs::Given;
 use crate::selection::Step;
 use crate::services::BodyId;
+use crate::tests::lifted;
 use crate::wire::{Lifted, Operand, Wired};
 use hgl_analyser::hir::ExprKind;
 use hgl_analyser::{Argument, Scalar, Type};
