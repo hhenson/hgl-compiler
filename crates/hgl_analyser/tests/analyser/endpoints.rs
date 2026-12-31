@@ -553,6 +553,96 @@ fn all_valid_of_a_set_says_what_it_takes() {
     }
 }
 
+/// TIME-9, GEN-7q.2: "For `a: T` with nothing said of `T`, or with
+/// `requires T in {i64, Quote}`, `all_valid(a)` rejects where the body is
+/// declared, whatever a call gives". So does one of a child whose type is
+/// such a `T`. The report is the declaration's alone, with a scalar
+/// instance, a struct instance, both or none (#1227).
+#[test]
+fn all_valid_of_a_bare_type_parameter_rejects_where_declared() {
+    let calls = concat!(
+        "fn scalar(value: i64) -> i64 => held(value)\n",
+        "fn whole(value: Quote) -> Quote => held(value)\n",
+        "fn listed(value: list<i64, 2>) -> list<i64, 2> => held(value)\n",
+    );
+    for (parameter, requires) in [
+        ("T", ""),
+        ("T?", ""),
+        ("T", " requires T in {i64, Quote}"),
+        ("T", " requires T == i64 || T in struct"),
+        ("T", " requires !(T in struct)"),
+        ("T", " requires T in enum"),
+    ] {
+        let node = format!(
+            "struct Quote {{\n    bid: i64\n    ask: i64\n}}\n\
+             fn held<T>(value: {parameter}) -> {parameter}{requires} {{\n    \
+                 when all_valid(value) {{ return value }}\n\
+             }}\n"
+        );
+        // Only a bare `T` takes each of the calls.
+        let called = format!("{node}{calls}");
+        let sources = if requires.is_empty() && parameter == "T" {
+            vec![&node, &called]
+        } else {
+            vec![&node]
+        };
+        for source in sources {
+            let checked = module(source);
+            assert_eq!(
+                checked.summary(),
+                ["m.hgl:7:20 phase/endpoint.argument TIME-9"],
+                "{parameter}{requires}: {}",
+                checked.report
+            );
+        }
+    }
+    let child = module(concat!(
+        "fn first<T>(rows: list<T, 2>) -> bool {\n",
+        "    when valid([]) { return all_valid(rows[0]) }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        child.summary(),
+        ["m.hgl:3:39 phase/endpoint.argument TIME-9"],
+        "{}",
+        child.report
+    );
+}
+
+/// TIME-9, GEN-7q.4: an input whose type names a type parameter is a type
+/// with children "by the declared type, `list<T, 2>`, or by the
+/// `requires`": a category, an equality, `is`, or a membership whose every
+/// type is one, written with another parameter or not.
+#[test]
+fn all_valid_takes_what_the_declaration_makes_a_type_with_children() {
+    for (generics, parameter, requires) in [
+        ("T", "list<T, 2>", ""),
+        ("T", "T", " requires T in struct"),
+        ("T", "T", " requires T in abstract struct"),
+        ("T", "T", " requires T in struct || T in abstract struct"),
+        ("T", "T", " requires T == Quote"),
+        ("T", "T", " requires T is Shape"),
+        ("T", "T", " requires T in {Quote, dict<str, i64>}"),
+        ("T", "T", " requires T in struct || T == Quote"),
+        ("T, U", "T, other: U", " requires T == list<U, 2>"),
+        ("T, U", "T, other: U", " requires T == U && U == Quote"),
+    ] {
+        let checked = module(&format!(
+            "struct Quote {{\n    bid: i64\n    ask: i64\n}}\n\
+             abstract struct Shape {{\n    name: str\n}}\n\
+             fn held<{generics}>(value: {parameter}) -> bool{requires} {{\n    \
+                 when valid([]) {{ return all_valid(value) }}\n\
+             }}\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            NONE,
+            "{parameter}{requires}: {}",
+            checked.report
+        );
+    }
+}
+
 /// FN-8, FN-19, TIME-9: a borrowed pack reflects the input payloads;
 /// each receiving formal decides whether the hook reads or borrows.
 #[test]

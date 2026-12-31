@@ -1145,7 +1145,7 @@ fn a_graphs_and_a_nodes_line_fault_keeps_its_making_calls() {
             "    requires add_(T, T)\n",
             "    expect floor + floor == price raises \"order.floor\"\n",
             "{\n",
-            "    when all_valid(price) { return price }\n",
+            "    when valid(price) { return price }\n",
             "}\n",
             "test t {\n",
             "    assert eval relayed(price: [Money(cents: 1)], value: Money(cents: 1), zero: Money(cents: 0)) == [Money(cents: 1)]\n",

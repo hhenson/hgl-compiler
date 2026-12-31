@@ -21,6 +21,7 @@
 
 use super::children;
 use super::constants::INTEGER;
+use super::endpoints::invalid_all_valid_shape;
 use super::modes::Initializer;
 use super::modes::Modes;
 use super::{SourceUse, Written};
@@ -1711,29 +1712,9 @@ impl<'a> Typer<'a> {
         } else {
             &child.ty
         };
-        if !collection(ty)
-            && !matches!(
-                ty,
-                Type::RollingWindow { .. } | Type::Parameter { .. } | Type::Unknown
-            )
-        {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Phase,
-                    codes::ENDPOINT_ARGUMENT,
-                    child.at,
-                    format!(
-                        "`all_valid` takes a type with children (a list, a tuple, a struct or a \
-                         dictionary) or a window, and `{}` is neither",
-                        ty
-                    ),
-                    "TIME-9",
-                )
-                .with_note(
-                    "a type with children is a list, a tuple, a struct or a dictionary; a window \
-                     is a `rolling_window`",
-                ),
-            );
+        if !self.takes_all_valid(ty) {
+            let report = invalid_all_valid_shape(ty, child.at);
+            self.results.diagnostics.emit(report);
         }
     }
 

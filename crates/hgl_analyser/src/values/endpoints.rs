@@ -8,6 +8,7 @@ use super::SourceUse;
 use super::arguments::endpoint_argument;
 use super::children::OwnTick;
 use super::modes::Modes;
+use crate::body::terms::Predicate;
 use crate::body::{Slot, TokenSite};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -17,15 +18,16 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::fit::{nullable, reads_cycle, whole};
 use super::read_state::EntryKey;
 use super::references::RefRead;
+use super::requirements::{Categories, RequirementSource};
 use super::unification::type_pack;
 use super::{BOOL, Fact, Typer, children};
 use crate::hir::{
     EndpointOperation, Expr, ExprKind, Hook, LocalId, Node, Stmt, ValueCategory,
     walk_statement_nodes,
 };
-use crate::program::{DeclarationKind, Module, Phase, Role};
+use crate::program::{Binding, DeclarationKind, Module, Phase, Role};
 use crate::types::{
-    Argument, CallArguments, ConstantValue, Detail, NamedKind, Scalar, Signature, Type,
+    Argument, CallArguments, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -400,7 +402,7 @@ if only.sequence() && only.view().entries().next().is_none());
         {
             for (input, given) in inputs.iter().zip(&arguments) {
                 let ty = &self.flow.locals()[*input].ty;
-                if !ty.all_valid_shape() {
+                if !self.takes_all_valid(ty) {
                     self.results
                         .diagnostics
                         .emit(invalid_all_valid_shape(ty, given.at()));
@@ -557,7 +559,7 @@ if only.sequence() && only.view().entries().next().is_none());
                     .diagnostics
                     .emit(activity_in_stop(operation, at, &written));
             }
-            if operation == EndpointOperation::AllValid && !input.ty.all_valid_shape() {
+            if operation == EndpointOperation::AllValid && !self.takes_all_valid(&input.ty) {
                 self.results
                     .diagnostics
                     .emit(invalid_all_valid_shape(&input.ty, input.at));
@@ -1009,7 +1011,8 @@ impl Type {
     }
 
     /// TIME-9: `all_valid` takes a window or a type with children. An unknown
-    /// or parameterised type can be checked where the instance supplies it.
+    /// type is not judged. What a type parameter is known to be is for its
+    /// declaration to say (`takes_all_valid` of the typing pass).
     pub fn all_valid_shape(&self) -> bool {
         matches!(
             self,
@@ -1021,14 +1024,116 @@ impl Type {
                     ..
                 }
                 | Type::RollingWindow { .. }
-                | Type::Parameter { .. }
                 | Type::Unknown
         )
     }
 }
 
-fn invalid_all_valid_shape(ty: &Type, at: Location) -> Diagnostic {
-    error(
+impl Typer<'_> {
+    /// TIME-9, GEN-7q.2: whether `all_valid` takes an endpoint of `ty`. An
+    /// input whose type is a type parameter is one only where the
+    /// declaration makes it one, whatever a call gives (GEN-7 D1).
+    pub(super) fn takes_all_valid(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Parameter { .. } => self.parameter_takes_all_valid(ty, &mut Vec::new()),
+            Type::PackMember { .. } => self.requires_struct(ty),
+            _ => ty.all_valid_shape(),
+        }
+    }
+
+    /// [`Typer::takes_all_valid`] of a type parameter. `asked` holds the
+    /// parameters being asked about, so that `T == U && U == T` ends.
+    fn parameter_takes_all_valid(&self, ty: &Type, asked: &mut Vec<Location>) -> bool {
+        let Type::Parameter { at, .. } = ty else {
+            return ty.all_valid_shape();
+        };
+        if asked.contains(at) {
+            return false;
+        }
+        // Every type a finite bound leaves is one, or a category says so.
+        let bound = self.declared_type_bound(ty);
+        let bounded = bound.as_ref().is_some_and(|types| {
+            !types.is_empty() && types.iter().all(|listed| listed.all_valid_shape())
+        });
+        if bounded || self.requires_struct(ty) {
+            return true;
+        }
+        let generics = &self.env.signature.generics;
+        let Some(generic) = generics.iter().find(|generic| generic.at == *at) else {
+            // The name a loop over types binds: its choices, where they are
+            // known, are all there is to judge.
+            return bound.is_none();
+        };
+        // GEN-10, FN-19: an entry of a pack has its type in the instance.
+        if matches!(generic.kind, GenericKind::Pack { .. }) {
+            return true;
+        }
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return false;
+        };
+        asked.push(*at);
+        let states = self.states_all_valid(&condition, *at, asked);
+        asked.pop();
+        states
+    }
+
+    /// Whether `condition`, where it holds, makes `parameter` a type that
+    /// `all_valid` takes. The outer form decides, so a type written with
+    /// other parameters, `T == list<U>`, is enough (TIME-9).
+    fn states_all_valid(
+        &self,
+        condition: &SourceUse,
+        parameter: Location,
+        asked: &mut Vec<Location>,
+    ) -> bool {
+        let condition = &condition.condition_term();
+        let Some(relation) = condition.predicate() else {
+            return false;
+        };
+        let Some((left, right)) = condition.predicate_pair() else {
+            return false;
+        };
+        match relation {
+            Predicate::And => {
+                self.states_all_valid(&left, parameter, asked)
+                    || self.states_all_valid(&right, parameter, asked)
+            }
+            Predicate::Or => {
+                self.states_all_valid(&left, parameter, asked)
+                    && self.states_all_valid(&right, parameter, asked)
+            }
+            Predicate::Membership | Predicate::Equal | Predicate::Is => {
+                let named = left.named_type()
+                    && matches!(
+                        self.binding(&left),
+                        Some(Binding::Local { at, .. }) if *at == parameter
+                    );
+                if !named {
+                    return false;
+                }
+                if right.category_operand() {
+                    return Categories::written(&right).within(Categories::ANY_STRUCT);
+                }
+                let mut takes = |written: &SourceUse| {
+                    self.env
+                        .written_of(written.owner, written.used)
+                        .is_some_and(|ty| self.parameter_takes_all_valid(ty, asked))
+                };
+                if relation != Predicate::Membership {
+                    return takes(&right);
+                }
+                right.constraint_set()
+                    && right.parts().next().is_some()
+                    && right.parts().all(|member| takes(&member))
+            }
+            _ => false,
+        }
+    }
+}
+
+/// TIME-9: the report where [`Typer::takes_all_valid`] does not hold.
+pub(super) fn invalid_all_valid_shape(ty: &Type, at: Location) -> Diagnostic {
+    let report = error(
         Category::Phase,
         codes::ENDPOINT_ARGUMENT,
         at,
@@ -1041,7 +1146,14 @@ fn invalid_all_valid_shape(ty: &Type, at: Location) -> Diagnostic {
     .with_note(
         "a type with children is a list, a tuple, a struct or a dictionary; a window is a \
          `rolling_window`",
-    )
+    );
+    let Type::Parameter { .. } = ty else {
+        return report;
+    };
+    report.with_note(format!(
+        "nothing in the declaration makes `{ty}` one, whatever a call gives (GEN-7q): \
+         `requires {ty} in struct` does, and an `atomic<{ty}>` is whole for every `{ty}`"
+    ))
 }
 
 /// TIME-5: every input is passive in `stop`.
