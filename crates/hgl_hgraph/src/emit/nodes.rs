@@ -62,7 +62,8 @@ const LAST_MODIFIED: &str = "last_modified_";
 /// The bundle keeping a projected node's declared endpoint and its
 /// externally visible connection (ERR-15).
 pub(super) const RESULT_OUT: &str = "result_out_";
-/// The scalar that selects which connection the call takes (ERR-15).
+/// The scalar that says whether a failure fails the node, or is published
+/// whole and as a null (ERR-15).
 pub(super) const RESULT_FORM: &str = "result_form_";
 /// A scalar label that a source parameter name cannot match.
 const RESULT_FORM_LABEL: &str = "hgl.result.form";
@@ -251,12 +252,13 @@ impl ResultForm {
         }
     }
 
-    /// The mode held by the hgraph node's scalar configuration.
+    /// The mode held by the hgraph node's scalar configuration. FN-3: "A
+    /// result taken whole in one place and as a nullable in another (ERR-15)
+    /// is one call's", so those two forms have one mode and share one node.
     fn mode(self) -> u8 {
         match self {
-            Self::Whole => 0,
+            Self::Whole | Self::Nullable => 0,
             Self::Value => 1,
-            Self::Nullable => 2,
         }
     }
 }
@@ -274,6 +276,18 @@ pub(super) struct ResultForms {
 impl ResultForms {
     /// Build the bundle for the forms supported by this target.
     pub(super) fn of(emitter: &mut Emitter<'_>, result: &Type) -> Option<Self> {
+        Self::build(emitter, result, true)
+    }
+
+    /// The bundle of a lifted call that publishes its outcome as data, whole
+    /// and as a nullable (FN-3, FN-6). It has no mode: a lifted call that
+    /// raises instead is another node, with the success as its one output.
+    pub(super) fn of_lifted(emitter: &mut Emitter<'_>, result: &Type) -> Option<Self> {
+        Self::build(emitter, result, false)
+    }
+
+    /// Build the bundle, with a field for the success alone where `raises`.
+    fn build(emitter: &mut Emitter<'_>, result: &Type, raises: bool) -> Option<Self> {
         let Type::Result { value, error } = result else {
             return None;
         };
@@ -281,7 +295,11 @@ impl ResultForms {
             return None;
         }
         let whole = emitter.temporal_schema_of(result)?;
-        let success_schema = emitter.temporal_schema_of(value);
+        let success_schema = if raises {
+            emitter.temporal_schema_of(value)
+        } else {
+            None
+        };
         // ERR-15: "A success's value, a null included; null for a failure".
         let nullable = Some(match value.as_ref() {
             Type::Nullable(_) => (**value).clone(),
@@ -330,6 +348,13 @@ impl ResultForms {
     pub(super) fn mode_parameter() -> String {
         let label = names::string(RESULT_FORM_LABEL);
         format!("::hgraph::Scalar<{label}, ::hgraph::Int> {RESULT_FORM}")
+    }
+
+    /// The connection that a call taking `form` is given, a field of
+    /// `called`, the port of the whole bundle.
+    pub(super) fn port(&self, form: ResultForm, called: &str) -> String {
+        let index = self.index(form);
+        format!("::{}::field_port<{index}>({called})", runtime::NAMESPACE)
     }
 
     /// The wired field's position in the bundle schema.
@@ -1841,10 +1866,7 @@ impl Emitter<'_> {
         let finish_call = |arguments: &[String]| {
             let called = format!("{wired}({})", arguments.join(", "));
             let called = match form {
-                Some((forms, form)) => {
-                    let index = forms.index(form);
-                    format!("::{}::field_port<{index}>({called})", runtime::NAMESPACE)
-                }
+                Some((forms, form)) => forms.port(form, &called),
                 None => called,
             };
             // FN-16: "a `ref` result is a connection of T to whoever reads it".
@@ -1882,8 +1904,10 @@ impl Emitter<'_> {
         matches!(self.kind(), Some(Kind::Hook(Hook::When) | Kind::Lifted)) && scope.conditional == 0
     }
 
-    /// Publish one value in the form the call takes. A failure first
-    /// raises in this node, before any success output (ERR-5, ERR-15).
+    /// Publish one value in the forms its calls take. FN-3: the outcome whole
+    /// and its nullable are published together, as one node serves the calls
+    /// that take either. Where the call takes the success alone, a failure
+    /// first raises in this node, before any output (ERR-5, ERR-15).
     pub(super) fn publish_result(
         &mut self,
         ty: &Type,
@@ -1903,35 +1927,47 @@ impl Emitter<'_> {
         let raw = self.temporal_publish(ty, OUT, &held, at);
         let value = self.admitted(OUT, value);
         let mut text = format!("{indent}const auto {held} = {value};\n");
-        for (form, ty) in [
-            (ResultForm::Value, forms.success),
-            (ResultForm::Nullable, forms.nullable),
-        ] {
-            let Some(ty) = ty else {
-                continue;
-            };
-            let value = match form {
-                // ERR-17.3: a success projection reads the result at the call.
-                ResultForm::Value if self.position.is_some() => {
-                    format!("::hglrt::require_called_result({held}, caller_.value().where)")
-                }
-                ResultForm::Value => {
-                    self.result_value(hgl_analyser::hir::Raise::CallNode, &held, at)
-                }
-                ResultForm::Nullable => format!("::{}::result_or_null({held})", runtime::NAMESPACE),
-                ResultForm::Whole => unreachable!(),
+        let selects = forms.success.is_some();
+        if let Some(ty) = forms.success {
+            // ERR-17.3: a success projection reads the result at the call.
+            let value = if self.position.is_some() {
+                format!("::hglrt::require_called_result({held}, caller_.value().where)")
+            } else {
+                self.result_value(hgl_analyser::hir::Raise::CallNode, &held, at)
             };
             let saved = names::temporary("published", self.temporary());
-            let view = ResultForms::view(form);
+            let view = ResultForms::view(ResultForm::Value);
             let publish = self.temporal_publish(&ty, &view, &saved, at);
-            let mode = form.mode();
+            let mode = ResultForm::Value.mode();
             text.push_str(&format!(
                 "{indent}if ({RESULT_FORM}.value() == {mode})\n{indent}{{\n\
                  {indent}{INDENT}const auto {saved} = {value};\n\
                  {indent}{INDENT}{raw}\n{indent}{INDENT}{publish}\n{indent}}}\n{indent}else\n"
             ));
         }
-        text.push_str(&format!("{indent}{{\n{indent}{INDENT}{raw}\n{indent}}}\n"));
+        // The outcome as data is the `else` of that, or stands alone.
+        let inner = if selects {
+            format!("{indent}{INDENT}")
+        } else {
+            indent.to_string()
+        };
+        let data = if let Some(ty) = forms.nullable {
+            let saved = names::temporary("published", self.temporary());
+            let view = ResultForms::view(ResultForm::Nullable);
+            let publish = self.temporal_publish(&ty, &view, &saved, at);
+            format!(
+                "{inner}const auto {saved} = ::{}::result_or_null({held});\n\
+                 {inner}{raw}\n{inner}{publish}\n",
+                runtime::NAMESPACE
+            )
+        } else {
+            format!("{inner}{raw}\n")
+        };
+        if selects {
+            text.push_str(&format!("{indent}{{\n{data}{indent}}}\n"));
+        } else {
+            text.push_str(&data);
+        }
         text
     }
 
@@ -2036,24 +2072,23 @@ impl Emitter<'_> {
             .then(|| LAST_MODIFIED.to_string())
     }
 
-    /// Invalidate the declared output and the field exposed to the
-    /// consumer, when the output has contextual result forms (END-4).
+    /// Invalidate the declared output and each field that is published with
+    /// it, when the output has contextual result forms (END-4).
     pub(super) fn invalidate_result(&self) -> Option<String> {
         let forms = self.temporal.as_ref()?.result_forms.as_ref()?;
         let invalidate = format!("::{}::fn_invalidate", runtime::NAMESPACE);
         let mut text = format!("[&] {{ {invalidate}({OUT});");
-        for (form, projected) in [
-            (ResultForm::Value, &forms.success),
-            (ResultForm::Nullable, &forms.nullable),
-        ] {
-            if projected.is_some() {
-                let view = ResultForms::view(form);
-                let mode = form.mode();
-                text.push_str(&format!(
-                    " if ({RESULT_FORM}.value() == {mode}) {{ {invalidate}({view}); }}"
-                ));
-            }
-        }
+        let mode = ResultForm::Value.mode();
+        let success = ResultForms::view(ResultForm::Value);
+        let nullable = ResultForms::view(ResultForm::Nullable);
+        let success =
+            format!("if ({RESULT_FORM}.value() == {mode}) {{ {invalidate}({success}); }}");
+        text.push_str(&match (&forms.success, &forms.nullable) {
+            (Some(_), Some(_)) => format!(" {success} else {{ {invalidate}({nullable}); }}"),
+            (Some(_), None) => format!(" {success}"),
+            (None, Some(_)) => format!(" {invalidate}({nullable});"),
+            (None, None) => String::new(),
+        });
         text.push_str(" }()");
         Some(text)
     }

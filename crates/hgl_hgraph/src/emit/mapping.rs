@@ -1,4 +1,5 @@
-//! Writes `map` over split dictionaries, or one split growing list (MAP-1, MAP-2).
+//! Writes `map` over split dictionaries and sets, or one split growing list (MAP-1, MAP-2).
+//! A split set is first made the dictionary of its members, `::hglrt::map_members`.
 //! hgraph owns child lifetime. The keyed publisher exposes the children's publications (MAP-7, MAP-10).
 //! A map of a function with no result is a statement: hgraph's `map_sink_`.
 
@@ -104,7 +105,7 @@ impl Emitter<'_> {
                 preserved = true;
             }
             // MAP-9: hgraph gives the key on one endpoint. A key that has
-            // parts is taken as an atomic, and given on by its parts.
+            // parts or members is taken as an atomic, and given on by them.
             if matches!(input.source, MapSource::Key)
                 && let Some(whole) = super::keyed::whole_key(self.program, ty)
             {
@@ -148,6 +149,20 @@ impl Emitter<'_> {
                         (true, true) => format!("{port}.as<{refs}>().erased()"),
                         (false, _) => format!("{port}.erased()"),
                     };
+                    // MAP-2: a set "reads as the dictionary that has each
+                    // member as the entry of its own key". The joins, the keys
+                    // and a reference reader take that dictionary.
+                    let members = input.source.split_set();
+                    if let Some(member) = members {
+                        let dictionary = Type::Dict {
+                            key: Box::new(member.clone()),
+                            value: Box::new(ty.clone()),
+                        };
+                        let Some(dictionary) = self.temporal_schema(&dictionary, at) else {
+                            return "0".to_string();
+                        };
+                        port = format!("::hglrt::map_members<{dictionary}>({WIRING}, {port})");
+                    }
                     if split_source {
                         split.push(input_ports.len());
                         // MAP-2, MAP-5, TIME-10: infer keys and bind children
@@ -168,7 +183,8 @@ impl Emitter<'_> {
                             ));
                             continue;
                         }
-                        if !map.positional {
+                        // The dictionary of a set's members is a node's own.
+                        if !map.positional && members.is_none() {
                             port = if holds_dictionary(self.program, ty) {
                                 format!("::hglrt::map_rows_split<{schema}>({WIRING}, {port})")
                             } else {
@@ -409,12 +425,12 @@ impl Emitter<'_> {
 }
 
 /// The type of a map of children that each give `::hglrt::services::Nothing`, a
-/// `TS<bool>`: by position, or by the key of a split dictionary (MAP-4).
+/// `TS<bool>`: by position, or by the key of a split dictionary or set (MAP-4).
 fn nothing_of(map: &KeyedMap) -> Type {
     let nothing = Box::new(Type::Scalar(Scalar::Bool));
     let key = map.inputs.iter().find_map(|input| match &input.source {
         MapSource::Split(Parent { binding, .. }) => match &binding.ty {
-            Type::Dict { key, .. } => Some(key.clone()),
+            Type::Dict { key, .. } | Type::Set(key) => Some(key.clone()),
             _ => None,
         },
         _ => None,

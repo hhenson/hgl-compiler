@@ -721,6 +721,7 @@ fn constant_reads_use_the_retained_application() {
         parameter: &|_| None,
         arguments: &[],
         type_packs: &[],
+        present: &[],
         constants: &Constants::default(),
     };
     let value = crate::constant::read(direct, None, &scope);

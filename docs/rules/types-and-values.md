@@ -393,9 +393,9 @@ hgraph: partial
   dictionaries, each member published and read through its own form (#1396,
   #2320, #2587).
 - Writes a set's element and a dictionary's key that is an enum, a bundled struct,
-  a tuple or a growing list of supported keys, and a dictionary of enums
-  (TYPE-1) (#2248, #2320). A graph reads a key's connection whole, and a key
-  with a part that has no value yet selects no entry.
+  a tuple or a growing list of supported keys, or a set of one (#4519), and a
+  dictionary of enums (TYPE-1) (#2248, #2320). A graph reads a key's connection
+  whole, and a key with a part that has no value yet selects no entry.
 - Boolean membership reads typed SDK proxies as Boolean values, including temporal
   set inputs/results and a dictionary's Boolean key set (TIME-1, SET-1).
 - Gives concrete struct applications with supported type and value arguments (`i64`,

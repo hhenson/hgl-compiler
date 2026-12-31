@@ -410,3 +410,81 @@ instantiate choose<str, any>
     assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
     assert!(checked.modules()[0].instantiation_requests.is_empty());
 }
+
+/// GEN-7a (D1), GEN-10b, TYPE-7: a call in a generic graph whose value pack
+/// is known waits for no instance. Its faults are the declaration's, told
+/// once whether the graph is called or not (#2077).
+#[test]
+fn a_known_value_pack_is_judged_where_the_call_is_written() {
+    let head = "enum Side { buy, sell }\n\
+        native const fn f<U, ...Ps>(extra: U, tags: list<U>, xs: ...Ps) -> bool \
+        requires any T in types(Ps) { T == tuple<U, i64> }\n";
+    for (call, expected) in [
+        ("f(.buy, [], (Side.sell, 1))", None),
+        ("f(.buy, [.sell], (Side.sell, 1))", None),
+        (
+            "f(.buy, [], 1)",
+            Some("m.hgl:5:8 constraint/requires.unmet"),
+        ),
+        (
+            "f(.nope, [], (Side.sell, 1))",
+            Some("m.hgl:5:11 name/member.unknown"),
+        ),
+    ] {
+        for calls in ["", "fn run_it() -> bool => wrapper(1)\n"] {
+            let checked = module(&format!(
+                "{head}fn wrapper<T>(const input: T) -> bool {{\nreturn {call}\n}}\n{calls}"
+            ));
+            let found = checked.summary();
+            match expected {
+                None => assert!(found.is_empty(), "{call}\n{}", checked.report),
+                Some(expected) => assert!(
+                    matches!(found.as_slice(), [only] if only.starts_with(expected)),
+                    "{call}\n{}",
+                    checked.report
+                ),
+            }
+        }
+    }
+}
+
+/// GEN-7a.4, GEN-10b: nor does one given a function, or a kept argument with
+/// an operation, a block, an `if` or a call in it, where none names a generic
+/// parameter. One that reads the enclosing parameter waits (#2077).
+#[test]
+fn a_call_that_names_no_generic_parameter_is_judged_where_it_is_written() {
+    let head = "const fn twice(v: i64) -> i64 => v * 2\n\
+        native const fn f<U, ...Ps>(tags: list<U>, n: i64, cb: const fn(i64) -> i64, xs: ...Ps) -> bool \
+        requires any T in types(Ps) { T == tuple<U, i64> }\n";
+    for (tags, count, callback) in [
+        ("[]", "1", "twice"),
+        ("[]", "1", "fn(v) => v + 1"),
+        ("[]", "1 + 2", "twice"),
+        ("[]", "twice(3)", "twice"),
+        ("{ [] }", "1", "twice"),
+        ("if true { [] } else { [] }", "1", "twice"),
+    ] {
+        for calls in ["", "fn run_it() -> bool => wrapper(1)\n"] {
+            let source = |pack: &str| {
+                format!(
+                    "{head}fn wrapper<T>(const input: T) -> bool {{\n\
+                     return f({tags}, {count}, {callback}, {pack})\n}}\n{calls}"
+                )
+            };
+            let checked = module(&source("(\"a\", 1)"));
+            assert!(checked.findings.is_empty(), "{}", checked.report);
+            let checked = module(&source("1"));
+            assert!(
+                matches!(checked.summary().as_slice(), [only]
+                    if only.starts_with("m.hgl:5:8 constraint/requires.unmet")),
+                "{}",
+                checked.report
+            );
+        }
+    }
+    let waits = format!(
+        "{head}fn wrapper<T>(const input: T) -> bool {{\nreturn f([], 1, twice, input)\n}}\n"
+    );
+    let checked = module(&waits);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
