@@ -112,6 +112,25 @@ fn count_asked(asks: Asks) -> i64 {
 }
 fn asked_count(price: f64?) -> i64 => count_asked(asked(price))
 
+# TYPE-9, TYPE-11: a type argument gives the window's element.
+struct Recent<T> { fills: rolling_window<T, 3, 1> }
+fn filled(fill: atomic<list<tuple<i64, i64>>>) -> Recent<list<tuple<i64, i64>>> {
+    inject out
+    when { out.fills = fill }
+}
+fn count_filled(recent: Recent<list<tuple<i64, i64>>>) -> i64 {
+    when all_valid(recent.fills) { return len(recent.fills) }
+}
+fn filled_count(fill: atomic<list<tuple<i64, i64>>>) -> i64 => count_filled(filled(fill))
+
+# TYPE-5, TYPE-14: a window that may be left out of a struct.
+struct Quoted {
+    bid: f64
+    prices: rolling_window<f64, 3, 1>?
+}
+fn has_prices(quoted: Quoted) -> bool { when modified(quoted) { return valid(quoted.prices) } }
+fn no_prices(bid: f64) -> bool => has_prices(Quoted(bid: bid))
+
 # TYPE-11, FN-12: read each window as a list.
 const fn sum_a(prices: dict<str, list<f64>>) -> f64 => total(prices["a"])
 fn prices_by_key(price: f64) -> dict<str, rolling_window<f64, 2>> {
@@ -125,6 +144,11 @@ impl fn recent<V>(value: V) -> rolling_window<V, 3> {
     when { return value }
 }
 fn sum_recent(price: f64) -> f64 => total(recent(price))
+
+test windows_in_a_struct {
+    assert eval filled_count(fill: [[(1, 2)], [(3, 4), (5, 6)]]) == [1, 2]
+    assert eval no_prices(bid: [1.0]) == [false]
+}
 
 test windows {
     assert eval sum_prices(price: [1.0, 2.0, 4.0]) == [_, 3.0, 6.0]

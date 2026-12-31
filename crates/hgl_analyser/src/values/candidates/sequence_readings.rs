@@ -78,6 +78,8 @@ pub(super) fn may_compete(
 /// entries are read again as its own types, and a constructor there no longer
 /// tells whether it takes its type from its place.
 fn has_placed_sequence(program: &Program, value: &Expr) -> bool {
+    #[cfg(test)]
+    super::tests::SEQUENCE_VISITS.with(|count| count.set(count.get() + 1));
     // GEN-5g, OPS-1: follow only the places collect_placed can reach.
     // In particular, a selected operator owns its operands, including the
     // entire prefix on the left of a chain of additions.

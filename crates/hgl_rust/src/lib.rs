@@ -15,7 +15,8 @@
 //! - `composites`: the Rust types of structs, tuples and fixed lists.
 //! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call
 //!   an `eval` makes. A connection of a struct is written in `graphs::structs`, and
-//!   an `if` or a `switch` over a connection in `graphs::branches`.
+//!   an `if` or a `switch` over a connection in `graphs::branches`, and a `map` over
+//!   dictionaries in `graphs::maps`.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
 //! - `nodes`: a written node's interface, guards and hooks. A call of `format` is
 //!   written in `nodes::format`, a read of a list or a window in `nodes::lists`, and
@@ -40,6 +41,8 @@ mod composites_tests;
 #[cfg(test)]
 mod format_tests;
 mod graphs;
+#[cfg(test)]
+mod maps_tests;
 mod names;
 mod natives;
 mod nodes;

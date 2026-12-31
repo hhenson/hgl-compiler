@@ -37,6 +37,31 @@ const fn expected(xs: list<i64>, ys: list<i64, 1>) -> list<i64> => same(xs, ys)"
     );
 }
 
+/// GEN-2b.3: a bare T fixed by the first argument keeps the size of
+/// its nullable list. A declared unsized list still takes either extent.
+#[test]
+fn inferred_nullable_list_keeps_its_size() {
+    let checked = module(
+        "operator choose<T>(a: T, b: T) -> i64
+impl const fn choose<T>(a: T, b: T) -> i64 => 1
+const fn probe(a: list<i64>?, b: list<i64, 2>?) -> i64 => choose(a, b)
+const fn same<T>(a: T, b: T) -> i64 => 1
+const fn direct(a: list<i64>?, b: list<i64, 2>?) -> i64 => same(a, b)
+const fn declared(a: list<i64>?, b: list<i64>?) -> i64 => 1
+const fn allowed(a: list<i64>?, b: list<i64, 2>?) -> i64 => declared(a, b)",
+    );
+    let codes: Vec<_> = checked
+        .judging()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate", "type/type.mismatch"],
+        "{}",
+        checked.report
+    );
+}
+
 /// TYPE-10: "an unsized parameter pattern can accept a fixed size". An
 /// operator's candidate over `list<T>`, written, spelled `unbounded`,
 /// generic, or over fixed elements, takes a fixed-size list: as an
