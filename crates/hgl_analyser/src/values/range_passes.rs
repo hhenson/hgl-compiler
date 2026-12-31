@@ -207,29 +207,43 @@ impl Typer<'_> {
             .map(|&local| self.flow.locals()[local].at)
             .collect();
         names.push(name);
+        // CTRL-16, EXPR-17: the first binder of a nested loop may
+        // name a field. Only the actual pass knows whether it does.
+        let mut fields: Vec<_> = self.flow.field_passes().iter().map(|(at, _)| *at).collect();
         for part in &parts {
-            names.extend(self.range_name(part));
+            let Term::Iterate { binders, .. } = part.term() else {
+                continue;
+            };
+            let ([first] | [first, _]) = binders.as_slice() else {
+                continue;
+            };
+            let Some(binder) = &first.name else {
+                continue;
+            };
+            let at = Location::new(self.env.file, binder.span);
+            if part
+                .iteration_domain()
+                .is_some_and(|domain| is_range(&domain))
+            {
+                names.push(at);
+            } else {
+                fields.push(at);
+            }
         }
         parts
             .iter()
-            .any(|part| self.needs_constant(part, name, &names))
-    }
-
-    /// The name that `part` binds, where it is a loop over a range.
-    fn range_name(&self, part: &SourceUse) -> Option<Location> {
-        let Term::Iterate { binders, .. } = part.term() else {
-            return None;
-        };
-        let [binder] = binders.as_slice() else {
-            return None;
-        };
-        let name = binder.name.as_ref()?;
-        is_range(&part.iteration_domain()?).then(|| Location::new(self.env.file, name.span))
+            .any(|part| self.needs_constant(part, name, &names, &fields))
     }
 
     /// Whether `part` itself asks for the name at `name` as a constant.
-    /// `names` are all that are constants in a pass.
-    fn needs_constant(&mut self, part: &SourceUse, name: Location, names: &[Location]) -> bool {
+    /// Possible field names matter only for a guard that uses this range.
+    fn needs_constant(
+        &mut self,
+        part: &SourceUse,
+        name: Location,
+        names: &[Location],
+        fields: &[Location],
+    ) -> bool {
         let program = self.env.program;
         let bindings = |node: &SourceUse| -> Vec<(Location, LocalKind)> {
             walk::references(node.body(), node.used)
@@ -240,20 +254,22 @@ impl Typer<'_> {
                 .collect()
         };
         let uses = |node: &SourceUse| bindings(node).iter().any(|(at, _)| *at == name);
-        let constant = |node: &SourceUse| {
+        let constant = |node: &SourceUse, possible_fields: &[Location]| {
             bindings(node).iter().all(|(at, kind)| match kind {
                 LocalKind::GenericParameter | LocalKind::PackKey | LocalKind::PackIterationKey => {
                     true
                 }
-                LocalKind::Iteration => names.contains(at),
+                LocalKind::Iteration => names.contains(at) || possible_fields.contains(at),
                 _ => false,
             })
         };
-        if let Some(guard) = part.guard()
-            && constant(&guard)
-            && (uses(&guard) || self.is_constant_guard(&guard))
-        {
-            return true;
+        if let Some(guard) = part.guard() {
+            let reads_range = uses(&guard);
+            if constant(&guard, if reads_range { fields } else { &[] })
+                && (reads_range || self.is_constant_guard(&guard))
+            {
+                return true;
+            }
         }
         match part.term() {
             Term::Select { arms, .. } => arms.iter().any(|arm| match arm.test {
@@ -271,7 +287,7 @@ impl Typer<'_> {
                 let Some(domain) = part.iteration_domain() else {
                     return false;
                 };
-                if !is_range(&domain) || !uses(&domain) || !constant(&domain) {
+                if !is_range(&domain) || !uses(&domain) || !constant(&domain, &[]) {
                     return false;
                 }
                 if *collect == CollectionMode::List {

@@ -33,7 +33,7 @@ use crate::hir::{Expr, ExprKind};
 use crate::program::OperatorRef;
 use crate::program_tables::{LiftedPlace, ReflectedCall};
 use crate::substitution::Specialization;
-use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
+use crate::types::{Argument, GenericKind, GenericParameter, Pack, Signature, Type};
 use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::DeclarationOperands;
@@ -277,6 +277,47 @@ pub(super) fn public_inputs<'a>(public: &Signature, given: &'a [Given]) -> Vec<O
         }
     }
     inputs
+}
+
+/// The parameters of `public` with a homogeneous pack written out, one for
+/// each entry the call gives it, and what `type_of` says each is given, in
+/// declaration order (GEN-2b, FN-8). The first entry of `xs: ...T` then says
+/// what T is, as an argument of a fixed parameter does, whether it is written
+/// or a spread gives it (FN-19).
+pub(super) fn each_public_input<'a>(
+    public: &Signature,
+    given: &'a [Given],
+    type_of: impl Fn(usize, &'a Given) -> &'a Type,
+) -> (Signature, Vec<Option<&'a Type>>) {
+    let pack = public.parameters.iter().position(|parameter| {
+        parameter.pack == Some(Pack::Positional) && parameter.type_pack(&public.generics).is_none()
+    });
+    let input = |key: &Key| match key {
+        Key::ForwardedPosition(None) => pack,
+        key => key.input_parameter(public),
+    };
+    let mut parameters = Vec::new();
+    let mut supplied = Vec::new();
+    for (index, parameter) in public.parameters.iter().enumerate() {
+        let before = parameters.len();
+        for (position, argument) in given.iter().enumerate() {
+            if input(&argument.key) == Some(index) {
+                parameters.push(parameter.clone());
+                supplied.push(Some(type_of(position, argument)));
+            }
+        }
+        if parameters.len() == before {
+            parameters.push(parameter.clone());
+            supplied.push(None);
+        }
+    }
+    let inputs = Signature {
+        generics: public.generics.clone(),
+        parameters,
+        result: public.result.clone(),
+        reference: public.reference,
+    };
+    (inputs, supplied)
 }
 
 /// GEN-8: the same destination can occur directly or as a fallible

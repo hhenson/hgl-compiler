@@ -381,3 +381,27 @@ test one { assert eval pick(q: [Q(bid: 1.0)], x: [5.0]) == [5.0] }
     );
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }
+
+/// CTRL-16, EXPR-17: an ordinary list element cannot select an arm,
+/// even when the outer range index is constant.
+#[test]
+fn a_range_pass_does_not_make_a_list_element_constant() {
+    let checked = module(
+        r#"fn pick(names: list<str, 1>, x: f64) -> f64 {
+    var y = x
+    for i in 0..<1 {
+        let xs = [for name in names: if i == 0 && name == "bid" { x } else { x + "bad" }]
+        y = xs[0]
+    }
+    return y
+}
+"#,
+    );
+    let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
+}

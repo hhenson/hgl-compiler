@@ -354,3 +354,40 @@ fn a_yield_time_parameter_can_stand_on_the_right_of_equality() {
     let checked = module("fn later<T>(const t: T) -> i64 requires duration == T { yield t: 7 }\n");
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// SOURCE-2, GEN-3b.5: the second alternative still admits i64 when
+/// U is duration. A partial trial cannot discard that candidate.
+#[test]
+fn an_open_requirement_cannot_rule_out_a_non_time_type() {
+    let checked = module(
+        r#"fn later<T, U>(const t: T, const u: U) -> i64 requires T in {duration, i64} && (T != i64 || U == duration) {
+    yield t: 7
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:11 type/yield.time_type SOURCE-2"],
+        "{}",
+        checked.report
+    );
+}
+
+/// SOURCE-2, GEN-3b.5: an empty membership proves no time type.
+#[test]
+fn excluding_every_time_type_does_not_authorize_a_yield() {
+    let checked = module(
+        r#"fn later<T>(const t: T) -> i64 requires T in {duration, datetime} && T != duration && T != datetime {
+    yield t: 7
+}
+"#,
+    );
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/yield.time_type"),
+        "{}",
+        checked.report
+    );
+}

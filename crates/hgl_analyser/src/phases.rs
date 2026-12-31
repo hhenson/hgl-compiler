@@ -1015,10 +1015,11 @@ fn source_body(
     };
     // "A source with no declaration and no hook has a body of
     // statements, `yield` among them."
-    let structured = statements.iter().any(|statement| {
-        construct_of(body, statement.term)
-            .is_some_and(|kind| kind.is_declaration() || matches!(kind, Construct::Lifecycle(_)))
-    });
+    let outside_block =
+        |kind: Construct| kind.is_declaration() || matches!(kind, Construct::Lifecycle(_));
+    let structured = statements
+        .iter()
+        .any(|statement| construct_of(body, statement.term).is_some_and(outside_block));
     if !structured {
         return;
     }
@@ -1052,6 +1053,24 @@ fn source_body(
             }
             _ => false,
         };
+        // SOURCE-1: neither initializers nor lifecycle hooks belong to
+        // the generator block. Nested functions have their own bodies.
+        if kind.is_some_and(outside_block)
+            && let Some((word, _)) = keyword(body, statement.at, file)
+        {
+            for inner in own_constructs(body, [*statement]) {
+                if construct_of(body, inner.term) == Some(Construct::Yield) {
+                    rejected(
+                        diagnostics,
+                        span(inner.site),
+                        format!(
+                            "a source yields in its one block, and this `yield` is in `{}`",
+                            word.text
+                        ),
+                    );
+                }
+            }
+        }
         let place = if kind.is_some_and(Construct::is_declaration) {
             Place::Declarations
         } else if let Some(Construct::Lifecycle(marker)) = kind {
@@ -1074,20 +1093,6 @@ fn source_body(
                     continue;
                 }
                 None => lifecycle.push((marker, word_at)),
-            }
-            // "A `yield` in a hook" is no part of the one block.
-            for inner in own_constructs(body, [*statement]).iter().filter(|inner| {
-                inner.site != statement.at
-                    && construct_of(body, inner.term) == Some(Construct::Yield)
-            }) {
-                rejected(
-                    diagnostics,
-                    span(inner.site),
-                    format!(
-                        "a source yields in its one block, and this `yield` is in `{}`",
-                        word.text
-                    ),
-                );
             }
             if marker == Hook::Start {
                 Place::Start

@@ -198,6 +198,12 @@ lowering: partial
   pass whose arms both continue writes the later passes in each (#1503, CTRL-15).
   The report names the first loop whose range alone is past what is left of the
   budget, and with none the first whose written copies exceed it (#1591).
+- CTRL-5, CTRL-14 (#1571). In every graph, including one without loops,
+  each continuing arm after the first adds a copy of the remaining statements.
+  Two such guards in sequence add three copies, one at the first guard and
+  two at the second. Lowering counts these separately against the same target
+  budget (128 for hgraph and hgl-rust). It reports `CONTINUATION_LIMIT` at
+  the first top-level statement that takes the graph over budget.
 - In a graph with no result, a bare `return` in a branch of an `if` or a
   `switch` over a connection ends that branch. The other branches run their
   statements and then what follows, and the selection gives nothing (#1656).
@@ -522,6 +528,7 @@ lowering: partial
   In an outputless graph a bare return ends its temporal branch; the
   continuation of each other branch owns its writes, ordinary `var` copies
   included, and the selection gives nothing (#1656, CTRL-5).
+- The continuation copy limit under CTRL-5 applies with or without a result.
 - Left: Returns from a temporal branch in a loop over ordinary values or an unresolved
   range are reported (#1042, incorporating #986).
 
@@ -579,6 +586,7 @@ hgl-rust: partial
 analyser: partial
 
 - A computed pack reads only the branch selected in each concrete pack-key pass. A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
+- A written struct application in a pack-key arm or loop checks its spread count and `requires` only where an instance selects the arm or supplies a pass. Inside a selected type branch, the inner guard must hold in the same pass. A loop with no keys checks no applications, even concrete ones (GEN-10c, GEN-7a, GEN-7j, #4719).
 - A standalone `for key in arg_keys(Ps)` in a body unrolls into its passes only where the instance supplies the pack's keys, one pass per key in the pack's order. In a pass the key is a constant, a constant condition or membership selects its branch, and the loop is left unread at the declaration (GEN-7, GEN-17).
 - The current pack key can supply a generic value argument (GEN-8, GEN-17).
 - Before folding a guard in a pack-key pass, the body reader checks its
@@ -587,6 +595,7 @@ analyser: partial
   spread entry also reads the current pass's types (TYPE-18, GEN-17, FN-19, #3493).
 - A pack-key condition with a resolved module constant or generic value parameter checks only the selected branch. A generic pack supplies its keys in the making instance. Ordinary `const` and runtime parameters cannot supply the key (FN-1, GEN-17).
 - The name of a graph range is a constant in each pass only where both bounds are compile-time constants (GEN-8c). With a local or a `const` parameter in a bound it is an ordinary value, and cannot select a pack entry or its branch (#2605).
+- A guard can combine a constant range index and a struct field name in a nested comprehension. A list element remains an ordinary value (EXPR-17).
 - In a pass of such a range, in a statement and in a loop form, the name is a tuple's index, a generic value argument of a function, after its name or by name, or of a struct, whose `requires` is held in each pass (GEN-7c), a `switch` label, a pack key and the operand of a constant condition, and an `if` on it checks only the branch it selects (#1277). A body that needs this is read once for each pass. Any other stays one loop, whose constant list indexes are judged for each pass (`list.index`). A range bounded by the name of an outer pass has its passes there too. Where a bound names a generic value parameter, the passes are each instance's, and a fault in one reports at the call that makes the instance (GEN-7i, GEN-7j). Unit: `values/range_passes`. Tests: `range_passes`.
 - Left: when a `for` statement needs separate readings for more than 4096 passes, counting nested ranges together, the name is read as an ordinary `i64`. A list index using it is checked as a runtime read (#4491). If the ordinary reading rejects, the analyser also reports `range.passes`, a local code. A loop form past the limit can still check a list index across the whole range. An operator that the program adds (GEN-4a) is not worked out: in a condition both branches are checked, and in a bound the range stays one loop, whose list form is `list.size`. The name is no size of a written list, `list<f64, i>`, nor a generic argument of an operator (#3961).
 - An ordinary `if` with no selected branch and no `else` in a pass gives `null`. A nullable place supplies its type. A `let` with no type context reports `null.context_type` (CTRL-10, TYPE-14).
@@ -671,7 +680,7 @@ hgraph: partial
 analyser: done
 
 - A source's shape: no temporal parameter (`source.input`), no `when` (`source.when`), no `var`, and no `inject` of `out`, `scheduler` or `alarm` (`source.statement`)
-- One with a declaration or a hook has its declarations, `start`, one block that holds every `yield` (`{ }`, `while` or `for`), and `stop`, in that order and nothing else: a statement outside the block, a second block, a hook out of order and a `yield` in a hook are `source.statement`
+- One with a declaration or a hook has its declarations, `start`, one block that holds every `yield` (`{ }`, `while` or `for`), and `stop`, in that order and nothing else: a statement outside the block, a second block, a hook out of order and a `yield` in a hook or declaration initializer are `source.statement`
 - Its declarations and hooks stand in its body itself and each hook once, as a node's do (TIME-5)
 - Its body is read: its declarations and hooks as a node's, and its other statements as value code, with each `yield`'s value held to the result's type
 - An anonymous function has its own body (FN-14). Its `yield` is rejected with `yield.outside_source`, including where the enclosing function is a source. Only the source's own `yield` counts towards its source classification (FN-2).
@@ -693,13 +702,13 @@ hgl-rust: partial
 analyser: done
 
 - A `yield` time is a `duration` or `datetime` (`yield.time_type` for other types). A nullable or fallible time is read as its payload (ERR-12, ERR-15). Any failure is raised in the source (ERR-5).
-- Agreed. A time of a generic type is admitted when its declared type bounds prove it can only be `duration` or `datetime`, for example `T == duration` or `T in {duration, datetime}` (GEN-7). Positive conjunctions intersect known bounds. In a disjunction, every branch must provide a bound. The typed body retains the time's generic type for each instance.
+- Agreed. A time of a generic type is admitted when its declared type bounds prove it can only be `duration` or `datetime`, for example `T == duration` or `T in {duration, datetime}` (GEN-7). Equality works in either order. Conjunctions intersect known bounds. In a disjunction, every branch must provide a bound. The full requirement removes only candidates it disproves, as in `T in {duration, i64} && T != i64`. An empty set proves nothing. The typed body retains the time's generic type for each instance.
 
 hgraph: done
 
 - Evaluates each yield's time and payload once in order, then resolves relative or
   absolute time and validates it. Each generic instance uses the relative or
-  absolute form selected by its actual time type.
+  absolute form selected by its actual time type. The `demo.yield_order` fixture checks both calls across suspension (FN-15).
 
 hgl-rust: partial
 
