@@ -17,6 +17,7 @@ pulldown-cmark = { workspace = true, features = ["html"] }
 hgl_analyser.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+unicase.workspace = true
 
 [features]
 # Counts the signature work a run requests, for this crate's tests (#1521).

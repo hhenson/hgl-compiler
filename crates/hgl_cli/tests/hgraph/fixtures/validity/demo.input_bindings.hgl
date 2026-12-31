@@ -2,7 +2,7 @@
 # reads it, asks about it or designates it.
 module demo.input_bindings
 
-# eval-run: compiler, 7 tests: a `let` that holds a whole input has no C++ of its own, and each use reads the input (#2380)
+# eval-run: compiler, 9 tests: a `let` that holds a whole input has no C++ of its own, and each use reads the input (#2380)
 
 struct Quote {
     bid: i64
@@ -248,4 +248,86 @@ test read_again_in_an_instance {
     assert eval operated(a: [1, 2], b: [3, _]) == [1, 2]
     assert eval reread(a: [1, 2], b: [3, _]) == [1, 2]
     assert eval generic(a: [1, 2], b: [_, 5]) == [_, 5]
+}
+
+# ERR-14, GEN-7: a `let` that holds a child is that child where an instance
+# reads the operands of the call again.
+fn child_operated<T>(a: list<T, 2>) -> T requires T in {i64, str} {
+    when all_valid(a) {
+        let x = a[0]
+        return pick([x], null)
+    }
+}
+
+# TIME-1: a child at a key known when it runs is checked there, by either form.
+fn key_operated<T>(book: dict<str, T>, key: str) -> T requires T in {i64, str} {
+    when {
+        let x = book[key]
+        return pick([x], null)
+    }
+}
+
+fn key_operated_direct<T>(book: dict<str, T>, key: str) -> T requires T in {i64, str} {
+    when { return pick([book[key]], null) }
+}
+
+# ERR-12: a null test of the name holds where the instance reads it again.
+fn present_operated<T>(a: list<T?, 2>, i: i64) -> T requires T in {i64, str} {
+    when all_valid(a) && valid(i) {
+        let x = a[i]
+        if x != null { return pick([x], null) }
+    }
+}
+
+fn present_number(a: list<i64?, 2>, i: i64) -> i64 => present_operated(a, i)
+
+test a_held_child_read_again_in_an_instance {
+    assert eval child_operated(a: [[1, 2], _, [3, 4]]) == [1, _, 3]
+    assert eval child_operated(a: [["p", "q"]]) == ["p"]
+    assert eval key_operated(book: [{"a": 1}, {"b": 2}], key: ["a", "b"]) == [1, 2]
+    assert eval key_operated_direct(book: [{"a": 1}, {"b": 2}], key: ["a", "b"]) == [1, 2]
+    assert raises("value.unset_read") { eval key_operated(book: [{"a": 1}], key: ["b"]) }
+    assert raises("value.unset_read") { eval key_operated_direct(book: [{"a": 1}], key: ["b"]) }
+    assert eval present_number(a: [[1, null], _, _], i: [0, 1, 0]) == [1, _, 1]
+}
+
+# FN-16: the `return` samples what the `ref` parameter designates, and the
+# `let` samples nothing. `followed` moves the designation, and `guarded` reads
+# the result.
+fn resampled(ref x: i64, b: i64, first: bool) -> ref i64 {
+    when modified(first) {
+        let y = x
+        if first { return y }
+        return b
+    }
+}
+
+fn realiased(low: i64, high: i64, flag: bool, b: i64, first: bool) -> i64 =>
+    guarded(resampled(followed(low, high, flag), b, first))
+
+fn ref_asked(ref x: i64) -> bool {
+    when valid([]) {
+        let y = x
+        return valid(y)
+    }
+}
+
+# TYPE-12: a signal has no payload, and its endpoint is asked.
+fn ticked(tick: signal, a: i64) -> bool {
+    when valid(a) {
+        let s = tick
+        return modified(s)
+    }
+}
+
+test references_and_signals {
+    assert eval realiased(
+        low:   [1, _, 2, _, _, _, _],
+        high:  [10, _, 20, _, 30, _, _],
+        flag:  [true, false, _, _, _, _, _],
+        b:     [100, _, _, _, _, _, 101],
+        first: [true, _, _, true, _, false, _],
+    ) == [1, _, 2, 20, 30, 100, 101]
+    assert eval ref_asked(x: [1]) == [true]
+    assert eval ticked(tick: [true, _], a: [1, 2]) == [true, false]
 }

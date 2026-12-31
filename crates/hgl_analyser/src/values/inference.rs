@@ -10,7 +10,8 @@ mod placing;
 use self::packs::pack_bindings;
 use super::unification::{
     bare_parameter, binding_pattern, expanded_pack, infer, infer_callback_parts, infer_key_parts,
-    infer_whole_packs, key_mentions, tuple_pack_cardinality, type_pack, value_position,
+    infer_whole_packs, key_mentions, result_match, tuple_pack_cardinality, type_pack,
+    value_position,
 };
 pub(super) use super::unification::{
     has_tuple_equation, infer_equations, infer_from_place, pack_bounds, revisit_tuple_inputs,
@@ -27,7 +28,7 @@ use hgl_diagnostics::{Category, Location, Severity};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use super::candidates::{is_integer_written, reads_open_value, typed_by_place};
+use super::candidates::{is_integer_written, reads_open_value, reads_type, typed_by_place};
 use super::dependent_packs::{PackTypes, given_generic, names_pack, pack_and_callback};
 use super::fit::{collected, entry_count, fixed_list_for_unsized, not_null, open, placed, whole};
 use super::forms::Taken;
@@ -1029,6 +1030,9 @@ impl<'a> Typer<'a> {
             };
             if let Some((result, expected)) = place {
                 infer_from_place(result, expected, false, generics, &mut said);
+                // ERR-12: locate the supplying slot inside the same
+                // payload that inference matched under a ? or result.
+                let (result, expected, _) = result_match(result, expected, false);
                 if record(result, expected, at, &said) {
                     break;
                 }
@@ -1298,7 +1302,9 @@ impl<'a> Typer<'a> {
             let expected = generic_value_place(ty, &own, found);
             if whole(&expected)
                 && !names_parameter(&expected)
-                && (names_parameter(ty) || reads_open_value(self.env.program, generics, &default))
+                && (names_parameter(ty)
+                    || reads_open_value(self.env.program, generics, &default)
+                    || reads_type(self.env.program, generics, &default))
                 && default.has_value_operator()
                 && crate::laws::predicate(default.body(), default.used).is_none()
                 && let Some(mut report) =

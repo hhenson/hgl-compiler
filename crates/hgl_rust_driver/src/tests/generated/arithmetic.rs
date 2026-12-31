@@ -104,6 +104,7 @@ fn f(x: i64) -> i64 {
 test zero { eval f(x: [0]) }
 ";
     let directory = scratch();
+    shared_runtime::write_to(&directory.path().join("w"));
     let checked = Checked::from_source(directory.path(), source);
     let (_, ran) = checked.run(&checked.output).unwrap();
     assert_eq!(ran.len(), 1);
@@ -135,6 +136,7 @@ fn a_generated_chain_is_built_within_the_gate() {
     .map(String::from)
     .into();
     let directory = scratch();
+    shared_runtime::write_to(directory.path());
     let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
     let built = workspace
         .build(&output, None, hgl_driver::target::Optimisation::None)
