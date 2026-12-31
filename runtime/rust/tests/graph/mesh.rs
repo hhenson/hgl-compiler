@@ -2,17 +2,19 @@
 //! asks from outside, members that are clients of services, and `capture`.
 //! A number below zero stands for the `err` of a circle.
 
-use hgl_engine::mesh::InstanceKey;
+use std::sync::Arc;
+
+use hgl_engine::mesh::{InstanceKey, Instances};
 use hgl_engine::{
     Asks, CapturedError, Cx, Dict, Fault, Feed, In, Join, NodeDesc, Out, Piece, Set, Wire, Wiring,
     stored,
 };
 
-use crate::common::START;
 use crate::common::branches::{IF, Total};
 use crate::common::members::Act::{Remove, Set as Put};
-use crate::common::members::{Div, MAP, Pair, Row, desc, drive, gives, maybe, said, say};
+use crate::common::members::{Div, MAP, Pair, Row, Shown, desc, drive, gives, maybe, said, say};
 use crate::common::refs::{keyed, row, shows};
+use crate::common::{Alone, START};
 
 const CAP: &NodeDesc = &desc("capture", 1);
 
@@ -31,6 +33,23 @@ fn error(key: &i64) -> i64 {
 /// Asks from outside, in the graph at hand.
 fn ask(asks: Asks<'_, i64>, graph: &mut Wiring, key: Wire<i64>) -> Wire<i64> {
     asks.ask(graph, id(), key, same)
+}
+
+/// A second mesh, joined to that of [`id`].
+fn book() -> InstanceKey {
+    let mut all = Instances::new(1);
+    let (price, _) = all.intern("price", "", (), "test").unwrap();
+    assert_eq!(price, id());
+    all.intern("book", "", (), "test").unwrap().0
+}
+
+node! {
+    /// Tells of each tick of a price, also of a second one at one time.
+    Told, 14, {}, (price: i64) -> (),
+    |_own, _out, _cx| {
+        say(i64::whole(price));
+    }
+    const SINK: bool = true;
 }
 
 node! {
@@ -102,14 +121,17 @@ fn lives(
     )
 }
 
-/// The same, and a member 0 that asks for the keys of a script in line.
-fn read_by_zero(
+/// The same, and the mesh [`book`], whose members ask in line for the keys of a
+/// script. One outside asks for its member 0 as `zero` says.
+fn read_by_book<R>(
     w: &mut Wiring,
     script: Vec<(i64, i64)>,
-    askers: impl for<'s> FnOnce(&mut Wiring, Asks<'s, i64>) -> Wire<i64>,
-) -> Wire<i64> {
+    zero: &str,
+    askers: impl for<'s> FnOnce(&mut Wiring, Asks<'s, i64>) -> R,
+) -> R {
+    let (book, zero) = (book(), row(w, zero));
     w.mesh(
-        |_, key: &i64| usize::from(*key != 0),
+        move |mesh, _: &i64| usize::from(mesh != book),
         |all| {
             all.add(
                 |w, _| {
@@ -120,7 +142,11 @@ fn read_by_zero(
             );
             all.add(|w, key| w.node::<Lives>((), (key,)), error);
         },
-        askers,
+        |w, asks| {
+            // Nobody reads it, and it holds the member (MESH-3, condition 5).
+            asks.ask(w, book, zero, same);
+            askers(w, asks)
+        },
     )
 }
 
@@ -150,11 +176,8 @@ fn a_member_that_lives_is_read_at_once() {
     });
     assert_eq!(said(), ["start 3 at 1", "stop 3 at 2"]);
     shows("_ _ 50 _", |w| {
-        let (zero, late) = (row(w, "0"), row(w, "_ _ 5"));
-        read_by_zero(w, vec![(0, 5)], |w, asks| {
-            ask(asks, w, zero);
-            ask(asks, w, late)
-        })
+        let late = row(w, "_ _ 5");
+        read_by_book(w, vec![(0, 5)], "0", |w, asks| ask(asks, w, late))
     });
     assert_eq!(said().iter().filter(|s| s.starts_with("start")).count(), 1);
 }
@@ -188,11 +211,8 @@ fn two_askers_exchange_their_keys() {
 fn the_last_reader_inside_lets_go_as_one_outside_asks() {
     said();
     shows("_ _ _ _ 50", |w| {
-        let (zero, late) = (row(w, "0"), row(w, "_ _ _ 5"));
-        read_by_zero(w, vec![(0, 5), (2, 6)], |w, asks| {
-            ask(asks, w, zero);
-            ask(asks, w, late)
-        })
+        let late = row(w, "_ _ _ 5");
+        read_by_book(w, vec![(0, 5), (2, 6)], "0", |w, asks| ask(asks, w, late))
     });
     let told = said();
     assert_eq!(
@@ -212,11 +232,8 @@ fn the_last_reader_inside_lets_go_as_one_outside_asks() {
 fn a_request_that_arrives_in_time_keeps_the_member() {
     said();
     shows("_ _ 50 _", |w| {
-        let (zero, late) = (row(w, "0"), row(w, "_ _ 5"));
-        read_by_zero(w, vec![(0, 5), (2, 6)], |w, asks| {
-            ask(asks, w, zero);
-            ask(asks, w, late)
-        })
+        let late = row(w, "_ _ 5");
+        read_by_book(w, vec![(0, 5), (2, 6)], "0", |w, asks| ask(asks, w, late))
     });
     let told = said();
     assert_eq!(told[..2], ["start 5 at 1", "start 6 at 3"]);
@@ -224,8 +241,9 @@ fn a_request_that_arrives_in_time_keeps_the_member() {
 }
 
 /// MESH-2, MESH-3. Clients in a `map`, in a branch and in a `capture` share
-/// one member with a member of the mesh that asks in line. It lives until the
-/// last of the four lets go. Nobody reads three of these asks (condition 5).
+/// one member with a member of another mesh that asks in line. The part fails
+/// in 5, and the member lives until the last of the four lets go. Nobody reads
+/// three of these asks (condition 5).
 #[test]
 fn askers_everywhere_share_one_member() {
     said();
@@ -233,35 +251,21 @@ fn askers_everywhere_share_one_member() {
     let who = keyed(&mut w, &[&[Put(1, 5)], &[], &[], &[Remove(1)]]);
     let side = w.replay(vec![(0, true), (4, false)]);
     let five = row(&mut w, "5");
-    let held = row(&mut w, "5 _ _ _ _ null");
-    let zero = row(&mut w, "0 _ _ _ _ _ null");
-    let made = w.mesh(
-        |_, key: &i64| usize::from(*key != 0),
-        |all| {
-            all.add(
-                |w, _| {
-                    let key = w.replay(vec![(0, 5)]);
-                    w.ask(id(), key, same)
-                },
-                error,
-            );
-            all.add(|w, key| w.node::<Lives>((), (key,)), error);
-        },
-        |w, asks| {
-            ask(asks, w, zero);
-            w.if_then(IF, side, |b| {
-                let five = b.outer(five);
-                ask(asks.in_member(b), b, five)
-            });
-            w.capture(CAP, |p| {
-                let held = p.outer(held);
-                ask(asks.in_member(p), p, held)
-            });
-            w.map(MAP, Join::Inner, (who,), |m, (key,)| {
-                ask(asks.in_member(m), m, key)
-            })
-        },
-    );
+    let fault = row(&mut w, "1 _ _ _ _ -1");
+    let made = read_by_book(&mut w, vec![(0, 5)], "0 _ _ _ _ _ null", |w, asks| {
+        w.if_then(IF, side, |b| {
+            let five = b.outer(five);
+            ask(asks.in_member(b), b, five)
+        });
+        w.capture(CAP, |p| {
+            let (five, fault) = (p.outer(five), p.outer(fault));
+            ask(asks.in_member(p), p, five);
+            p.node::<Needed>((), (fault,))
+        });
+        w.map(MAP, Join::Inner, (who,), |m, (key,)| {
+            ask(asks.in_member(m), m, key)
+        })
+    });
     w.result(made);
     let mut first = Vec::new();
     drive(
@@ -666,4 +670,153 @@ fn a_key_from_one_mesh_asks_another() {
     w.result(second);
     gives::<i64>(w, &["2 300"]);
     said();
+}
+
+/// MESH-6, condition 6. The part of 2 asks for 2 itself. The part of 1 reads the
+/// `err` of 2 and fails too, so 2 stops and nobody of the circle is left. The
+/// cycle one step later comes all the same.
+#[test]
+fn a_broken_circle_makes_a_cycle_though_none_of_it_is_left() {
+    said();
+    let mut w = Wiring::new();
+    let key = row(&mut w, "1");
+    let price = w.mesh(
+        |_, _: &i64| 0,
+        |all| {
+            all.add(
+                |w, key| {
+                    let own = w.node::<Lives>((), (key,));
+                    let two = w.replay(vec![(0, 2)]);
+                    let none = w.replay(vec![]);
+                    let kept = w.capture(CAP, |p| {
+                        let two = p.outer(two);
+                        let price = p.ask(id(), two, same);
+                        p.node::<Needed>((), (price,))
+                    });
+                    w.node::<Based>((), (own, none, kept.value))
+                },
+                error,
+            );
+        },
+        |w, asks| ask(asks, w, key),
+    );
+    w.result(price);
+    let mut cycles = Vec::new();
+    drive(
+        w,
+        |_| {},
+        |time, price: In<'_, i64>| cycles.push((time, price.modified(), price.value().copied())),
+    )
+    .unwrap();
+    assert_eq!(
+        cycles,
+        [(0, false, None), (1, true, Some(10)), (2, false, Some(10))]
+    );
+    assert_eq!(
+        said(),
+        ["start 1 at 1", "start 2 at 1", "stop 2 at 1", "stop 1 at 2"]
+    );
+}
+
+/// TIME-2, TIME-3. The graph is walked again at one time. A second tick of a
+/// `feed` reaches the member, one that reads it in line, and both who ask, once
+/// each. So does the first one, where only the second walk brings it.
+#[test]
+fn a_mesh_has_a_turn_in_each_walk_that_reaches_it() {
+    let mut w = Wiring::new();
+    let who = keyed(&mut w, &[&[Put(1, 3)]]);
+    let zero = row(&mut w, "0");
+    let quote = row(&mut w, "10 20 30 40");
+    let feed = Feed::post(quote);
+    let price = w.mesh(
+        |_, key: &i64| usize::from(*key != 0),
+        |all| {
+            all.add(
+                |w, _| {
+                    let key = w.replay(vec![(0, 3)]);
+                    w.ask(id(), key, same)
+                },
+                error,
+            );
+            all.add(
+                |w, key| {
+                    let quote = feed.in_member(w).read();
+                    w.node::<Pair>((), (key, quote))
+                },
+                error,
+            );
+        },
+        |w, asks| {
+            w.map(MAP, Join::Inner, (who,), |m, (key,)| {
+                let price = ask(asks.in_member(m), m, key);
+                m.node::<Told>((), (price,));
+                price
+            });
+            let price = ask(asks, w, zero);
+            w.node::<Told>((), (price,));
+            price
+        },
+    );
+    w.result(price);
+    let mut run = Alone::start(&Arc::new(w.plan()), 9).unwrap();
+    run.wake(who.node());
+    run.wake(zero.node());
+    run.cycle(9).unwrap();
+    said();
+    let mut step = |now, tick: bool, expected: &[&str]| {
+        if tick {
+            run.wake(quote.node());
+        }
+        run.cycle(now).unwrap();
+        assert_eq!(said(), expected, "at {now}");
+    };
+    step(10, true, &["310", "310"]);
+    step(10, true, &["320", "320"]);
+    step(11, false, &[]);
+    step(11, true, &["330", "330"]);
+    step(12, true, &["340", "340"]);
+    step(12, false, &[]);
+    run.stop().unwrap();
+}
+
+/// MESH-6, condition 6, TIME-2. A further walk in the cycle that closes the
+/// circle leaves the `err`. The next cycle shows what the graph gives.
+#[test]
+fn a_further_walk_mends_no_broken_circle() {
+    let mut w = Wiring::new();
+    let key = row(&mut w, "1");
+    let quote = row(&mut w, "10 20 30");
+    let feed = Feed::post(quote);
+    let price = w.mesh(
+        |_, _: &i64| 0,
+        |all| {
+            all.add(
+                |w, key| {
+                    let own = feed.in_member(w).read();
+                    let none = w.replay(vec![]);
+                    let kept = w.capture(CAP, |p| {
+                        let key = p.outer(key);
+                        let price = p.ask(id(), key, same);
+                        p.node::<Needed>((), (price,))
+                    });
+                    w.node::<Based>((), (own, none, kept.value))
+                },
+                error,
+            );
+        },
+        |w, asks| ask(asks, w, key),
+    );
+    w.node::<Told>((), (price,));
+    w.result(price);
+    let mut run = Alone::start(&Arc::new(w.plan()), 9).unwrap();
+    run.wake(key.node());
+    run.cycle(9).unwrap();
+    said();
+    let steps: [(i64, &[&str]); 3] = [(10, &["-2"]), (10, &[]), (11, &["30"])];
+    for (now, expected) in steps {
+        run.wake(quote.node());
+        run.cycle(now).unwrap();
+        assert_eq!(said(), expected, "at {now}");
+    }
+    run.stop().unwrap();
 }

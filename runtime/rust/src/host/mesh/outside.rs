@@ -17,6 +17,7 @@ use super::plans::{Address, Around, Dispatch, InstanceKey, Joined, MESH, Templat
 use crate::flow::{Flow, Job};
 use crate::host::{Wanted, gather_keys};
 use crate::memory::{Called, FrameMut, Link, Lower, Node, Off, Stamped, Wakes};
+use crate::services::send;
 use crate::stored::registered;
 use crate::table::slots::Seen;
 use crate::views::News;
@@ -64,7 +65,13 @@ impl<K: Key> Host<K> {
         if let Some(book) = given.services.borrow_mut().of::<Address<K>>(self.book) {
             book.deliver(now, |address, join| joined.request(address, join));
         }
-        if let Err(failure) = joined.cycle(now, Around { host, given }) {
+        let around = Around {
+            host,
+            given,
+            walk: cx.walk,
+            report: cx.report(),
+        };
+        if let Err(failure) = joined.cycle(now, around) {
             // MESH-7. The members stop with the graph around, which ends now.
             *own = Wakes::new();
             return Flow::Fail(Box::new(failure));
@@ -103,7 +110,13 @@ impl<K: Key> Called for Host<K> {
                 *own = Wakes::new();
                 let given = cx.given();
                 let joined = &mut *out.inside_mut().0;
-                if let Err(failure) = joined.end(cx.now(), Around { host, given }) {
+                let around = Around {
+                    host,
+                    given,
+                    walk: cx.walk,
+                    report: None,
+                };
+                if let Err(failure) = joined.end(cx.now(), around) {
                     return Flow::Fail(Box::new(failure));
                 }
             }
@@ -125,25 +138,6 @@ pub(crate) struct Asker<K> {
 }
 registered! { [K: Key] Asker<K> { Self { held, found, want } } }
 
-impl<K: Key> Asker<K> {
-    /// MESH-3, condition 3. The change reaches the mesh in the next cycle.
-    /// After the run there is none, and no book.
-    fn send(&mut self, book: usize, next: Option<Address<K>>, cx: &Cx<'_>) {
-        if next == self.held {
-            return;
-        }
-        if let Some(book) = cx.given().services.borrow_mut().of::<Address<K>>(book) {
-            if let Some(old) = &self.held {
-                book.change(old, false);
-            }
-            if let Some(new) = &next {
-                book.change(new, true);
-            }
-        }
-        self.held = next;
-    }
-}
-
 /// The record of an ask from outside.
 pub(crate) struct Ask<K, V, T> {
     pub(crate) at: Off<Node<T, Asker<K>>>,
@@ -163,7 +157,8 @@ impl<K: Key, V: Stored, T: Stored + Default> Ask<K, V, T> {
         let (lower, Node { out, own }) = frame.split(self.at);
         let key = lower.input(self.key, now).value();
         let next = key.map(|key| Address(self.instance, key.clone()));
-        own.send(self.book, next, cx);
+        // MESH-3, condition 3. The change reaches the mesh in the next cycle.
+        send(self.book, &mut own.held, next, cx);
         match (&own.held, self.by_key) {
             (Some(address), Some(board)) => cx.want(&mut own.want, board, address),
             _ if own.want != Want::NONE => cx.want_none(&mut own.want),
@@ -175,17 +170,21 @@ impl<K: Key, V: Stored, T: Stored + Default> Ask<K, V, T> {
         let shown = own.held.as_ref().and_then(|held| board.0.shown(held));
         let found = shown.as_ref().map(|shown| shown.member);
         let moved = std::mem::replace(&mut own.found, found) != found;
+        // On a further walk the stamp can be of an earlier one (TIME-3).
+        let ticked = shown.as_ref().is_some_and(|shown| {
+            shown.ticked
+                && cx.report().map_or(shown.stamp == now, |report| {
+                    lower.publication(self.board, report) == News::Value
+                })
+        });
         let mut out = Out::new(out, now);
-        match shown.and_then(|shown| Some((shown.value?, shown.stamp))) {
-            // CTRL-13. One that is new here ticks with what it holds. The host
-            // has its one turn in the first walk of a cycle, so a further walk
-            // brings no other tick.
-            Some((value, stamp)) => {
-                if moved || (stamp == now && cx.walk == 0) {
-                    let value = value.downcast_ref().expect("mesh result type");
-                    out.write((self.project)(value));
-                }
+        match shown.and_then(|shown| shown.value) {
+            // CTRL-13. One that is new here ticks with what it holds.
+            Some(value) if moved || ticked => {
+                let value = value.downcast_ref().expect("mesh result type");
+                out.write((self.project)(value));
             }
+            Some(_) => {}
             None => out.invalidate(),
         }
         if !out.changed() {
@@ -215,7 +214,7 @@ impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
                 },
             ),
             Job::Run(frame, cx) => return self.run(frame, readers, cx),
-            Job::Stop(frame, cx) => frame.split(self.at).1.own.send(self.book, None, cx),
+            Job::Stop(frame, cx) => send(self.book, &mut frame.split(self.at).1.own.held, None, cx),
             Job::Describe(node) => *node = Some(DESC),
             Job::Start(..) | Job::Find(..) | Job::Mesh(..) => {}
         }

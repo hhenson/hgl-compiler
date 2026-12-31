@@ -313,22 +313,21 @@ struct Client {
 }
 registered! { [] Client { Self { held } } }
 
-impl Client {
-    fn send(&mut self, index: &Index, next: Option<i64>, cx: &Cx<'_>) {
-        if next == self.held {
-            return;
-        }
-        let mut services = cx.given().services.borrow_mut();
-        if let Some(book) = services.of::<i64>(index.0) {
-            if let Some(old) = self.held {
-                book.change(&old, false);
-            }
-            if let Some(new) = next {
-                book.change(&new, true);
-            }
-        }
-        self.held = next;
+/// SVC-9. A client of a book leaves the key that it held, and joins the next
+/// one. After the run there is no cycle to tell of it, and no book.
+pub(crate) fn send<K: Wantable>(book: usize, held: &mut Option<K>, next: Option<K>, cx: &Cx<'_>) {
+    if next == *held {
+        return;
     }
+    if let Some(book) = cx.given().services.borrow_mut().of::<K>(book) {
+        if let Some(old) = held {
+            book.change(old, false);
+        }
+        if let Some(new) = &next {
+            book.change(new, true);
+        }
+    }
+    *held = next;
 }
 
 impl Piece for Client {
@@ -357,7 +356,7 @@ impl Piece for Client {
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
         // CSVC-29. Invalidity leaves the key even without a new value.
-        self.send(index, key.value().copied(), cx);
+        send(index.0, &mut self.held, key.value().copied(), cx);
         Ok(())
     }
 
@@ -368,7 +367,7 @@ impl Piece for Client {
         _: In<'_, ()>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        self.send(index, None, cx);
+        send(index.0, &mut self.held, None, cx);
         Ok(())
     }
 }

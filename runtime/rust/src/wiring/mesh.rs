@@ -18,6 +18,7 @@ use crate::mesh::{
     self, Address, Alias, Asker, Board, Dispatch, InstanceKey, Lease, Moving, Ports, Retention,
     Template,
 };
+use crate::views::News;
 use crate::{Key, NodeDesc, Out, Place, Plan, Stored};
 
 /// Makes the template of an implementation from its plan, once all that it
@@ -465,6 +466,7 @@ impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
                     out.invalidate();
                 }
                 if out.changed() {
+                    cx.record(self.at.link(), News::Value);
                     return Flow::Ran(readers);
                 }
             }

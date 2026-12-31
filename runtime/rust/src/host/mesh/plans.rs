@@ -17,7 +17,8 @@ use crate::flow::Job;
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
 use crate::memory::{Frame, FrameMut, Layout, Lower, Node, Off, Others, Slab};
-use crate::outer::{MOST_SPLITS, Tell, Up};
+use crate::outer::{MOST_SPLITS, Parent, Tell, Up, tell};
+use crate::publications::{Publications, Report};
 use crate::reserve::{Limit, reserve};
 use crate::table::Table;
 use crate::table::slots::Seen;
@@ -157,6 +158,8 @@ type ResultOf = for<'a> fn(&Plan, Lower<'a>) -> (Time, &'a Value);
 pub(crate) struct Template<K> {
     plan: Plan,
     result: ResultOf,
+    /// What a walk of a member did to its result.
+    news: Tell,
     offset: Option<u32>,
     alias: Option<Resolve>,
     circle: Circle<K>,
@@ -182,7 +185,7 @@ impl<K: Key> Template<K> {
             let out = frame.output(plan.result::<T>().unwrap());
             (out.stamp(), out.inside())
         }
-        let (result, alias, offset): (ResultOf, Option<Resolve>, Option<u32>) =
+        let (result, news, alias, offset): (ResultOf, Tell, Option<Resolve>, Option<u32>) =
             if plan.result_is::<Alias<V>>() {
                 assert!(
                     plan.mesh_alias,
@@ -190,17 +193,19 @@ impl<K: Key> Template<K> {
                 );
                 (
                     output::<Alias<V>>,
+                    tell(plan.result::<Alias<V>>().unwrap()),
                     Some(|v| v.downcast_ref::<Alias<V>>().unwrap().0),
                     None,
                 )
             } else {
                 let link = plan.result::<V>().expect("mesh result");
-                (output::<V>, None, Some(link.offset()))
+                (output::<V>, tell(link), None, Some(link.offset()))
             };
         let Ports { wholes, by_key } = ports;
         Self {
             plan,
             result,
+            news,
             offset,
             alias,
             circle: Box::new(move |key| Box::new(circle(key))),
@@ -241,7 +246,8 @@ struct Edge {
     input: Option<usize>,
     target: u32,
     held: Option<u32>,
-    asked: Time,
+    /// The turn in which it was last asked for.
+    asked: u64,
     pending: bool,
     /// MESH-6, condition 6. A captured part had this ask and failed on a
     /// circle. It holds its target no more, but counts as a read of this turn.
@@ -256,7 +262,15 @@ struct Member {
     live: bool,
     queued: Option<i64>,
     due: bool,
-    confirmed: Time,
+    /// The turn that last found it on a circle.
+    confirmed: u64,
+    /// The turn in which its visible result last ticked or was lost. A cycle
+    /// can have several, so the stamp alone does not tell.
+    published: u64,
+    /// The walk in which it started, at the time that its frame has.
+    begun: u64,
+    /// MESH-6, condition 6. Until then it shows the `err` of a broken circle.
+    mends: Time,
     stamp: Time,
     source: Option<u32>,
     // Count concrete endpoints, even across chains of aliases.
@@ -337,7 +351,9 @@ pub(crate) trait Access: Sync {
 
 struct View<'a, K> {
     reader: u32,
-    now: Time,
+    turn: u64,
+    /// Whether the result did not change yet in this turn.
+    unpublished: bool,
     keys: &'a Table<Address<K>>,
     members: &'a [Member],
     links: &'a [Links],
@@ -380,8 +396,9 @@ impl<K: Key> Access for View<'_, K> {
         // An alias frame holds a designation. Its previous result lives
         // at the endpoint, or in the separately retained circle error.
         m.moving != 0
+            && self.unpublished
             && self.offset == Some(offset)
-            && (m.circle.is_none() || m.stamp == self.now)
+            && (m.circle.is_none() || m.published == self.turn)
             && !self.previous.contains_key(&self.reader)
     }
     fn before_edit(&self, value: &Value, stamp: Time) {
@@ -425,7 +442,7 @@ impl<K: Key> Access for View<'_, K> {
         });
         let reading = target.map(|s| {
             let m = &self.members[s as usize];
-            let changed = m.stamp.abs() == self.now
+            let changed = m.published == self.turn
                 || self.members[i]
                     .edges
                     .get(&place)
@@ -446,7 +463,7 @@ impl<K: Key> Access for View<'_, K> {
                     let prior = &self.members[old as usize];
                     // A self-read can only have seen the circle error.
                     // It lives outside the frame currently being written.
-                    if prior.stamp != self.now
+                    if prior.published != self.turn
                         && let Some(error) = &prior.circle
                     {
                         return Some(&**error);
@@ -510,6 +527,10 @@ pub struct Work {
 pub(crate) struct Around<'t> {
     pub(crate) host: Lower<'t>,
     pub(crate) given: &'t Given,
+    /// Which walk of the graph around it is at this time (TIME-2), and what
+    /// was published in that so far, where it is not the first.
+    pub(crate) walk: u64,
+    pub(crate) report: Option<Report<'t>>,
 }
 
 impl<'t> Around<'t> {
@@ -517,7 +538,10 @@ impl<'t> Around<'t> {
     fn up(self, started: Time, stops: bool) -> Up<'t> {
         Up {
             host: self.host,
-            parent: None,
+            parent: self.report.map(|report| Parent {
+                report: Some(report),
+                unseen: &[],
+            }),
             splits: &[None; MOST_SPLITS],
             slots: &[],
             valid: 0,
@@ -528,6 +552,16 @@ impl<'t> Around<'t> {
             step: (0, 0),
         }
     }
+
+    /// CTRL-2, END-4. The start of a member, negated where that was in an
+    /// earlier walk at the time `now`: it can have lost an input since.
+    fn started(self, start: Time, begun: u64, now: Time) -> Time {
+        if start == now && begun != self.walk {
+            -start
+        } else {
+            start
+        }
+    }
 }
 
 /// A living member, as one who asks from outside finds it (MESH-3).
@@ -536,6 +570,8 @@ pub(crate) struct Shown<'a> {
     pub(crate) member: (u32, u32),
     /// When its result last ticked, or lost its value, negated.
     pub(crate) stamp: Time,
+    /// Whether that was in the last turn of the mesh.
+    pub(crate) ticked: bool,
     pub(crate) value: Option<&'a Value>,
 }
 
@@ -552,9 +588,16 @@ pub(crate) struct Joined<K> {
     /// The asks that are [gone](Edge::gone), by the member that made them.
     broken: Vec<(u32, usize)>,
     /// The members of the circles that these broke, with their generations.
-    /// Each shows its own result in the next turn.
+    /// Each shows its own result in the cycle that mends them.
     repairs: Vec<(u32, u32)>,
+    /// When that is. There is one also where none of these members is left.
+    mends_at: Option<Time>,
     now: Time,
+    /// The number of the turn. A graph that is walked again gives a second one
+    /// at one time.
+    turn: u64,
+    /// What the members published, where the graph is walked again.
+    publications: Option<Box<Publications>>,
     hints: Hints,
     work: Work,
     previous: HashMap<u32, Box<Value>>,
@@ -642,15 +685,21 @@ impl<K: Key> Graphs<K> {
     /// including a member whose map was waiting (ERR-8, MESH-4).
     pub fn cycle(&mut self, now: Time) -> Result<Work, Failure> {
         assert!(now > self.joined.now);
-        if !self.running {
-            self.given.store = self.globals.snapshot();
-            self.running = true;
-        }
-        // CAP-8. Members start inside the turn and share its clock.
-        let begun = self.given.begins(Phase::Run);
+        // ERR-8. To copy a value of the store can run native code.
+        let begun = caught(|| {
+            if !self.running {
+                self.given.store = self.globals.snapshot();
+                self.running = true;
+            }
+            // CAP-8. Members start inside the turn and share its clock.
+            self.given.begins(Phase::Run)
+        })
+        .unwrap_or_else(|said| Err(Failure::panicked(said, MESH, Phase::Run)));
         let around = Around {
             host: self.root.read(),
             given: &self.given,
+            walk: 0,
+            report: None,
         };
         if let Err(failure) = begun.and_then(|()| self.joined.cycle(now, around)) {
             let _ = self.end();
@@ -664,6 +713,8 @@ impl<K: Key> Graphs<K> {
         let around = Around {
             host: self.root.read(),
             given: &self.given,
+            walk: 0,
+            report: None,
         };
         let ended = self.joined.end(self.joined.now, around);
         self.running = false;
@@ -704,7 +755,10 @@ impl<K: Key> Joined<K> {
             retiring: BTreeSet::new(),
             broken: Vec::new(),
             repairs: Vec::new(),
+            mends_at: None,
             now: NEVER,
+            turn: 0,
+            publications: None,
             hints: Hints::new(),
             work: Work::default(),
             previous: HashMap::new(),
@@ -742,6 +796,7 @@ impl<K: Key> Joined<K> {
         Some(Shown {
             member: (slot, self.keys.generation(slot)),
             stamp: m.stamp,
+            ticked: m.published == self.turn,
             value,
         })
     }
@@ -749,6 +804,7 @@ impl<K: Key> Joined<K> {
     /// The visible result of a member ticked or lost its value.
     fn note(&mut self, s: u32) {
         let valid = self.members[s as usize].stamp > NEVER;
+        self.members[s as usize].published = self.turn;
         self.keys.note(s, News::Value, valid);
         self.changed = true;
     }
@@ -821,12 +877,18 @@ impl<K: Key> Joined<K> {
                     .expect("member key");
                 Out::new(&mut frame.again().split(at).1.out, self.now)
                     .write(self.keys.key(s).1.clone());
+                if around.report.is_some()
+                    && let Some(all) = &mut self.publications
+                {
+                    all.record(s, at.link(), News::Value);
+                }
                 for &node in &key.readers {
                     plan.levels.add(frame.due(), node);
                 }
             }
             let id = number(s, self.keys.generation(s));
             let mut cx = Cx::new(self.now, id, &mut self.hints, true).of(plan, around.given);
+            cx.walk = around.walk;
             graph::start(plan, &mut frame, &mut cx)?;
             // MESH-2, CTRL-2. It sees each valid input now for the first time.
             for ((_, inside), port) in of.ports.iter().zip(&plan.ports) {
@@ -855,6 +917,7 @@ impl<K: Key> Joined<K> {
             kind: index,
             local,
             live: true,
+            begun: around.walk,
             ..Member::default()
         };
         self.links[i].rank = rank;
@@ -941,7 +1004,7 @@ impl<K: Key> Joined<K> {
             self.work.edge_visits += 1;
             // A read already made this turn either saw this publication
             // or is still waiting for it. It cannot wake a second time.
-            if self.members[r as usize].edges[&place].asked != self.now {
+            if self.members[r as usize].edges[&place].asked != self.turn {
                 self.signal(r, place);
             }
         }
@@ -1057,7 +1120,7 @@ impl<K: Key> Joined<K> {
                     if self.links[r as usize].leader != Some(root) {
                         continue;
                     }
-                    if self.members[r as usize].edges[&p].asked == self.now {
+                    if self.members[r as usize].edges[&p].asked == self.turn {
                         stack.push(r);
                     } else {
                         edges.push((r, p));
@@ -1070,7 +1133,7 @@ impl<K: Key> Joined<K> {
             }
             for t in seen {
                 let m = &mut self.members[t as usize];
-                m.confirmed = self.now;
+                m.confirmed = self.turn;
                 if m.circle.is_none() {
                     let key = &self.keys.key(t).1;
                     m.circle = Some(caught(|| (self.kinds[m.kind].of.circle)(key)).map_err(
@@ -1134,10 +1197,15 @@ impl<K: Key> Joined<K> {
     // of the order. Gives who made them, and all who were on their circles.
     fn mend(&mut self) -> (BTreeSet<u32>, BTreeSet<u32>) {
         let broken = std::mem::take(&mut self.broken);
-        let mut circles = BTreeSet::new();
+        // The parts of one circle can all fail. Visit its members once.
+        let mut roots = BTreeSet::new();
         for (s, _) in &broken {
             let link = &self.links[*s as usize];
             let root = link.leader.expect("the circle stays until now");
+            roots.insert(root);
+        }
+        let mut circles = BTreeSet::new();
+        for root in roots {
             circles.extend(&self.links[root as usize].group);
         }
         let mut readers = BTreeSet::new();
@@ -1172,7 +1240,7 @@ impl<K: Key> Joined<K> {
             }
             if let Some(edge) = self.members[i].edges.get_mut(&p) {
                 if edge.target == target {
-                    edge.asked = self.now;
+                    edge.asked = self.turn;
                     edge.held = held;
                     edge.pending &= ask.waited;
                     if edge.input.is_none() {
@@ -1191,7 +1259,7 @@ impl<K: Key> Joined<K> {
                     target,
                     held,
                     input: None,
-                    asked: self.now,
+                    asked: self.turn,
                     pending: ask.waited,
                     gone: false,
                 },
@@ -1235,9 +1303,16 @@ impl<K: Key> Joined<K> {
             of, slab, wants, ..
         } = kind;
         let plan = &of.plan;
+        let (frame, others) = slab.one(m.local);
+        let all = self.publications.as_deref();
+        let report = all
+            .filter(|_| around.report.is_some())
+            .map(|all| all.frame(s));
+        let unpublished = (of.news)(&frame.read(), self.now, report).0 != News::Value;
         let view = View {
             reader: s,
-            now: self.now,
+            turn: self.turn,
+            unpublished,
             keys: &self.keys,
             members: &self.members,
             links: &self.links,
@@ -1250,18 +1325,23 @@ impl<K: Key> Joined<K> {
             asks: Mutex::default(),
             displaced: Mutex::default(),
         };
-        let (frame, others) = slab.one(m.local);
+        let started = around.started(frame.read().started(), m.begun, self.now);
         let up = Up {
             others: Some(others),
             mesh: Some(&view),
-            ..around.up(frame.read().started(), false)
+            ..around.up(started, false)
         };
         let mut frame = frame.inside(&up);
         let id = number(s, self.keys.generation(s));
         let mut cx = Cx::new(self.now, id, &mut self.hints, true)
             .of(plan, around.given)
             .wanting(s, wants);
+        cx.walk = around.walk;
+        if around.report.is_some() {
+            cx.publications = self.publications.as_deref_mut();
+        }
         let walked = graph::walk(plan, &mut frame, &mut cx);
+        let (news, _) = (of.news)(&frame.read(), self.now, cx.report());
         let (stamp, result) = (of.result)(plan, frame.read());
         let source = of.alias.map(|resolve| resolve(result));
         let asks = view.asks.into_inner().expect("mesh ask journal");
@@ -1277,7 +1357,10 @@ impl<K: Key> Joined<K> {
         } else {
             self.work.completed += 1;
             let m = &mut self.members[i];
-            if self.links[i].leader.is_none() && (m.circle.is_some() || stamp.abs() == self.now) {
+            if self.links[i].leader.is_none()
+                && m.mends <= self.now
+                && (m.circle.is_some() || news == News::Value)
+            {
                 if let Some(error) = m.circle.take() {
                     if m.moving != 0 {
                         self.work.retained += 1;
@@ -1324,12 +1407,13 @@ impl<K: Key> Joined<K> {
     /// MESH-2, condition 3. What the members take from the graph around: a
     /// `feed`, and the entries that they select of a `subscribe`. One that is
     /// let go of in this turn keeps what it hears, in case it comes back.
-    fn gather(&mut self, host: &Lower<'_>) {
+    fn gather(&mut self, around: Around<'_>) {
+        let host = &around.host;
         let now = self.now;
         let mut news = Vec::new();
         for (kind, Implementation { of, .. }) in self.kinds.iter().enumerate() {
             for ((outside, _), port) in of.ports.iter().zip(&of.plan.ports) {
-                let hearing = port.hearing(outside(host, now, None).0);
+                let hearing = port.hearing(outside(host, now, around.report).0);
                 if !hearing.is_empty() {
                     news.push((kind, hearing.to_vec()));
                 }
@@ -1393,12 +1477,13 @@ impl<K: Key> Joined<K> {
         self.links[i] = Links::default();
         let kind = &mut self.kinds[m.kind];
         let frame = kind.slab.one(m.local).0;
-        let up = around.up(frame.read().started(), true);
+        let started = around.started(frame.read().started(), m.begun, self.now);
+        let up = around.up(started, true);
         let ended = graph::end(
             &kind.of.plan,
             &mut frame.inside(&up),
             self.now,
-            0,
+            around.walk,
             u32::MAX,
             around.given,
         );
@@ -1415,11 +1500,15 @@ impl<K: Key> Joined<K> {
     }
 
     fn turn(&mut self, around: Around<'_>) -> Result<(), Failure> {
-        self.gather(&around.host);
+        self.gather(around);
         // MESH-6, condition 6. Who is on no circle now shows its own result.
-        for (s, generation) in std::mem::take(&mut self.repairs) {
-            if self.keys.held(s) && self.keys.generation(s) == generation {
-                self.queue(s);
+        // A further walk in the cycle of the circle leaves it as it is.
+        if self.mends_at.is_some_and(|at| at <= self.now) {
+            self.mends_at = None;
+            for (s, generation) in std::mem::take(&mut self.repairs) {
+                if self.keys.held(s) && self.keys.generation(s) == generation {
+                    self.queue(s);
+                }
             }
         }
         let mut deltas = Vec::<(Address<K>, isize)>::new();
@@ -1453,13 +1542,16 @@ impl<K: Key> Joined<K> {
             self.members[i].queued = None;
             // MESH-6. Recheck a previous circle only when it is due.
             if let Some(root) = self.links[i].leader
-                && self.members[i].confirmed != self.now
+                && self.members[i].confirmed != self.turn
             {
                 self.recheck(root);
                 continue;
             }
             self.members[i].due = false;
             self.walk(around, s)?;
+        }
+        if !self.broken.is_empty() {
+            self.mends_at = Some(self.now + 1);
         }
         let (readers, circles) = self.mend();
         for s in std::mem::take(&mut self.retiring) {
@@ -1473,19 +1565,23 @@ impl<K: Key> Joined<K> {
         }
         for s in circles {
             if self.keys.held(s) {
+                self.members[s as usize].mends = self.now + 1;
                 self.repairs.push((s, self.keys.generation(s)));
             }
         }
         Ok(())
     }
 
-    /// One turn, in virtual time. After a failure the caller [ends](Self::end)
+    /// One turn, in virtual time. There is one in each walk of the graph around
+    /// that reaches the host (TIME-2). After a failure the caller [ends](Self::end)
     /// the members, also one whose map was waiting (ERR-8, MESH-4).
     pub(crate) fn cycle(&mut self, now: Time, around: Around<'_>) -> Result<(), Failure> {
-        // TIME-2. The root of a run is walked once in a cycle, and a turn
-        // counts on it: a read made in it is not made again.
-        assert!(now > self.now, "a mesh has one turn in a cycle");
+        assert!(now >= self.now, "a turn lies before the last one");
         self.now = now;
+        self.turn += 1;
+        if around.report.is_some() {
+            self.publications.get_or_insert_with(Box::default).clear();
+        }
         self.work = Work::default();
         self.changed = false;
         self.keys.begin(now);
@@ -1517,11 +1613,14 @@ impl<K: Key> Joined<K> {
     /// When the host has its next turn, for a wake of a member or to mend a
     /// circle (MESH-6, condition 6), or `NEVER`.
     pub(crate) fn next_turn(&mut self) -> Time {
-        let mends = (!self.repairs.is_empty()).then_some(self.now + 1);
         let wakes = self
             .hints
             .first_wake(|at, hint| find(&self.keys, &self.members, &mut self.kinds, at, hint));
-        mends.into_iter().chain(wakes).min().unwrap_or(NEVER)
+        self.mends_at
+            .into_iter()
+            .chain(wakes)
+            .min()
+            .unwrap_or(NEVER)
     }
 
     /// Stops all members that are left once, even if a stop fails (CRUN-6).
@@ -1537,6 +1636,7 @@ impl<K: Key> Joined<K> {
         self.retiring.clear();
         self.broken.clear();
         self.repairs.clear();
+        self.mends_at = None;
         self.requests.clear();
         self.hints = Hints::new();
         result
