@@ -305,7 +305,8 @@ fn named(
         return match name {
             // IDX-4, ERR-6: preserve the whole result, including a successful null.
             "_dict_get" if private => ("get_dict_result".into(), &[]),
-            "_dict_keys" if private => ("keys_dict_K__V_".into(), &[]), // SET-1
+            "_set_insert" if private => ("insert_set_member".into(), &[]), // COLL-8, COLL-11
+            "_dict_keys" if private => ("keys_dict_K__V_".into(), &[]),    // SET-1
             "_store_put" if private => ("put_GlobalState_str_V".into(), &[]), // CAP-6
             // TEN-8, TYPE-7: read the declared number from the generated
             // enum metadata. The provider deduces Rolling from the value.

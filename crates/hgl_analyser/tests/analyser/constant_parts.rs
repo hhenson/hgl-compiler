@@ -1931,6 +1931,15 @@ impl const fn compare_(lhs: Base<str>, rhs: Base<str>) -> CmpResult => .unordere
     assert!(found(&source("Settings", "settings", custom)).is_empty());
     // OPS-2: the outer struct delegates equality of its Settings field.
     assert!(found(&source("Outer", "outer", custom)).is_empty());
+    // OPS-2, OPS-14: the enum has no compare_, so the tuple falls back
+    // to structural equality and still selects the Settings comparison.
+    let tuple = format!(
+        r#"{custom}
+enum Marker {{ ready }}
+struct Record {{ pair: tuple<Settings, Marker> }}
+const RECORD: Record = Record(pair: (settings, Marker.ready))"#
+    );
+    assert!(found(&source("Record", "RECORD", &tuple)).is_empty());
     // GEN-6: the omitted option is not a third operand.
     let scaled = "impl const fn compare_(lhs: Settings, rhs: Settings, scale: i64 = 1) -> CmpResult => .unordered";
     assert_eq!(found(&source("Settings", "settings", scaled)), [""; 0]);
@@ -2005,4 +2014,25 @@ const fn bad() -> bool => divide_by<0>()
             "30 type/constant.failure",
         ]
     );
+}
+
+/// GEN-8c, ERR-12, TST-11: raises cannot catch a required constant
+/// read. Passing the optional field to an optional slot is valid.
+#[test]
+fn a_failed_generic_argument_rejects_even_inside_raises() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Fields { maybe: i64? }
+const fn fields() -> Fields => Fields(maybe: null)
+const ROW: Fields = fields()
+const ABSENT: any? = ROW.maybe
+const fn optional_value<const X: any?>() -> any? => X
+const fn relay_value<const X: any>() -> any? => optional_value<X>()
+test projected {
+    assert optional_value<ABSENT>() == null
+    assert raises("value.null") { relay_value<ABSENT>() } #! type/constant.failure GEN-8
+}
+"#,
+    )]);
 }

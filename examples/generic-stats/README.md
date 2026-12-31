@@ -36,7 +36,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   the `lt_` that `larger` requires to each call ([GEN-7][generics]).
 - `advance(count)` increments a mutable integer. For a connection, only
   the plain candidate can lift, so each tick gives zero ([GEN-5b][generics],
-  [FN-15][functions]).
+  [FN-15][functions]). Its candidates take `count` as different types, so the
+  operator declares `T` for it. A candidate that writes another type than its
+  operator is rejected where it is declared ([GEN-6][generics]).
 - A generic struct whose `const` argument is a `str`, `Amount<"GBP">`,
   that the compiler tells apart from `Amount<"EUR">`
   ([TYPE-3][types], [GEN-8][generics], [GEN-13][generics],
@@ -68,7 +70,7 @@ changed. And it compares quotes by price, and trades of one kind by size.
   `later: bool = T is DeferredTrade` ([GEN-13a][generics], [UNIT-8][units]).
 - An operator, `booking_desk`, that sends a `ForwardTrade` to the forwards
   desk because `DeferredTrade` is its nearer parent. The same choice holds
-  for `batch_desk([trade])` when both candidates take sets ([GEN-41][generics]).
+  for `batch_desk({trade,})` when both candidates take sets ([GEN-41][generics]).
 - An operator, `reference_queue`, that uses a written type argument to
   send a missing text reference to the general queue ([GEN-1c][generics],
   [GEN-5][generics], [TYPE-14][types]).

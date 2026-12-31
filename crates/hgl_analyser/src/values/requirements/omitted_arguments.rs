@@ -125,11 +125,12 @@ impl Typer<'_> {
     }
 
     /// GEN-2d, FN-17d: apply defaults together after inference. A
-    /// list size may still come from a late argument. A member lookup
-    /// consumes its key without supplying a binding for it.
+    /// bare function reference takes only template bindings. A list size may
+    /// still come from a late argument. A member lookup consumes its key
+    /// without supplying a binding for it.
     pub(in crate::values) fn callback_defaults(
         &mut self,
-        at: Location,
+        (at, allow_defaults): (Location, bool),
         declared: &Declaration,
         generics: &[GenericParameter],
         equations: &[(&Type, &Type)],
@@ -155,9 +156,12 @@ impl Typer<'_> {
                     )
             }) {
                 late.insert(at);
-            } else {
+            } else if allow_defaults {
                 defaults[index] = self.default_constant(declared, generic);
             }
+        }
+        if !allow_defaults {
+            return Some((late, Vec::new()));
         }
         // Resolve dependencies in either declaration order, then check
         // the defaults actually taken at their resolved types (GEN-8c).

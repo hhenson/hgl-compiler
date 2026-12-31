@@ -497,7 +497,7 @@ fn closed_type(
 }
 
 /// The one of `binders` that is named `name`, with its position.
-fn named<'b>(binders: &'b [Binder], name: &str) -> Option<(usize, &'b Binder)> {
+pub(super) fn named<'b>(binders: &'b [Binder], name: &str) -> Option<(usize, &'b Binder)> {
     (binders.iter().enumerate())
         .find(|(_, binder)| (binder.name.as_ref()).is_some_and(|own| *own.text == *name))
 }

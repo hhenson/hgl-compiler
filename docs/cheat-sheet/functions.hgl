@@ -74,7 +74,16 @@ const fn read_lots(decode: const fn(i64) -> i64?, fills: i64) -> i64 {
     return if lots == null { 0 } else { lots }
 }
 
+# FN-15 keeps the position resolved before the list grows.
+const fn grow(var xs: list<i64>, var elem: i64) {
+    append(xs, 99)
+    elem = 42
+}
+
 test a_function_written_in_place {
+    var xs: list<i64> = [1, 2]
+    grow(xs, xs[-1])
+    assert xs == [1, 42, 99]
     assert read_lots(signed_lots, 5) == -5
     assert reverse(3) == -3
     # FN-17c, GEN-2b: the body supplies the open result type.
@@ -241,6 +250,7 @@ const fn forward_row<...Us>(cells: ...{Us}) -> bool => keyed_row(...cells)
 test forwarded_row_keys {
     assert forward_row()
     assert forward_row(price: 12)
+    assert forward_row(price: 12, currency: "GBP")
 }
 
 # GEN-17a/c: the whole spread carries the keys of the caller's named pack.
@@ -351,7 +361,13 @@ const fn columns(c: bool) -> i64 => cols([if c { [1, 2] } else { [3, 4] }])
 const fn width<const N: i64 = 3>(xs: list<i64, N>) -> i64 => N
 const fn measured_width(c: bool) -> i64 => width(if c { return 0 } else { [1, 2] })
 
+# GEN-13, TYPE-10: the initializer proves the length of this named list.
+struct Mark { name: str }
+const MARKS: list<Mark> = [Mark(name: "start")]
+const fn first_mark<const X: list<Mark, 1>>() -> list<Mark, 1> => X
+
 test inferred_dimensions {
+    assert first_mark<MARKS>()[0].name == "start"
     assert measured_width(true) == 0
     assert measured_width(false) == 2
     assert columns(true) == 2 && columns(false) == 2

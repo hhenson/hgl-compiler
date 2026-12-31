@@ -423,7 +423,7 @@ impl const fn slice{closed: ClosedEnds = .begin}(sequence: list<Track, 2>, begin
 impl const fn slice{closed: ClosedEnds = .begin}(sequence: tuple<i64>, begin: i64? = null) -> i64 => 1 #! operator/impl.index GEN-38
 impl const fn slice{closed: ClosedEnds = .begin}(sequence: result<list<i64>, error>, begin: i64? = null) -> i64 => 1 #! operator/impl.index GEN-38
 impl fn slice{closed: ClosedEnds = .begin}(sequence: rolling_window<f64, 3>, begin: i64? = null) -> i64 => 1 #! operator/impl.index GEN-38
-impl const fn slice{closed: ClosedEnds = .begin}(sequence: dict<str, i64>, begin: i64? = null) -> i64 => 1
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: dict<str, i64>, begin: i64? = null, end: i64? = null, step: i64 = 1) -> i64 => 1
 impl const fn slice<T>{closed: ClosedEnds = .begin}(sequence: T, begin: i64? = null, end: i64? = null, step: i64 = 1) -> i64 => 1
 const fn of_core(text: str, xs: list<i64>, row: tuple<i64, str>) -> tuple<str, list<i64>, tuple<str>> => (text[1:], xs[1:], row[1:])
 const fn of_program(entries: dict<str, i64>, track: Track) -> i64 => entries[1:] + track[1:]

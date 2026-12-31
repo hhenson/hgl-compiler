@@ -36,6 +36,10 @@ fn read(core_part: &str, user: &str) -> (SourceMap, Program, Diagnostics) {
             "native const fn _dict_get<K, T>(store: dict<K, T>, key: K) -> result<T, error>",
         ),
         (
+            "collection_operations",
+            "native const fn _set_insert<T>(var values: set<T>, member: T)",
+        ),
+        (
             "key_sets",
             "native const fn _dict_keys<K, V>(dictionary: dict<K, V>) -> set<K>",
         ),
@@ -105,13 +109,18 @@ const fn bad_default(book: dict<str, i64>) { let wrong = get(book, "a", "bad") }
     );
 }
 
-/// NATIVE-7, IDX-4, SET-1, TEN-8, FMT-4: call each provider directly.
+/// NATIVE-7, IDX-4, SET-1, COLL-8, COLL-11, TEN-8, FMT-4: call each provider directly.
 /// CAP-6, CRUN-8: only the recorder bypasses the runtime key check.
 #[test]
 fn private_calls_bind_the_value_providers() {
     let (sources, program, mut diagnostics) = read(
         r#"module core part private_checks
 export const fn keys_held<K, V>(book: dict<K, V>) -> set<K> => _dict_keys(book)
+export const fn inserted(input: set<i64>, member: i64) -> set<i64> {
+    var values = input
+    _set_insert(values, member)
+    return values
+}
 export const fn rolling_code(rule: Rolling) -> i64 => rolling_number(rule)
 export fn saved(input: i64) -> i64 {
     inject global_state
@@ -129,6 +138,11 @@ test providers {
     assert get(book, "held", fallback) == null
     let expected: set<str> = {"held",}
     assert keys_held(book) == expected
+    let initial: set<i64> = {1,}
+    let expected_members: set<i64> = {1, 2}
+    assert inserted(initial, 1) == initial
+    assert inserted(initial, 2) == expected_members
+    assert len(initial) == 1
     assert rolling_code(Rolling.preceding) == 2
     debug_print("{:x} {label}", 15, label: "hex")
     assert eval saved(input: [1]) == [1]
@@ -179,6 +193,7 @@ test providers {
     for call in [
         "::hglrt::get_dict_result<::hgraph::Str, ::std::optional<::hgraph::Int>>",
         "::hglrt::keys_dict_K__V_<::hgraph::Str, ::std::optional<::hgraph::Int>>",
+        "::hglrt::insert_set_member",
         "::hglrt::convert_E<::hgraph::Int>(rule_hgl)",
         "::fmt::format_to(",
     ] {
@@ -199,5 +214,41 @@ test providers {
             .find(|line| line.contains(&format!("put_GlobalState_str_V<{ty}")))
             .unwrap_or_else(|| panic!("missing write for {ty} in {writes:?}"));
         assert_eq!(write.contains("checked_store_key"), checked, "{write}");
+    }
+}
+
+/// FN-15, NATIVE-7. A declaration with the same types but a different
+/// mutability contract cannot bind the set insertion provider.
+#[test]
+fn set_insertion_provider_requires_its_mutable_place() {
+    use hgl_lower::operations::Operations;
+
+    for (parameters, matched) in [
+        ("var values: set<T>, member: T", true),
+        ("values: set<T>, member: T", false),
+        ("var values: set<T>, var member: T", false),
+    ] {
+        let source = format!(
+            "module core part insertion_signature\nnative const fn _set_insert<T>({parameters})\n"
+        );
+        let (sources, program, diagnostics) =
+            super::read_bundled_program(&[("insertion_signature.hgl", &source)]);
+        assert!(
+            !diagnostics.has_errors(),
+            "{}",
+            render::to_string(&sources, &diagnostics)
+        );
+        let core = program.core().unwrap();
+        let declaration = program.modules[core]
+            .declarations
+            .iter()
+            .position(|item| item.name == "_set_insert")
+            .unwrap();
+        let operations = Operations::of(&program);
+        assert_eq!(
+            operations.get(core, declaration).is_some(),
+            matched,
+            "{parameters}"
+        );
     }
 }

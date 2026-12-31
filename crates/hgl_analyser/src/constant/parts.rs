@@ -756,6 +756,53 @@ fn equal_fields(
     steps: &mut usize,
 ) -> Option<ConstantValue> {
     let (program, constants, selection) = known;
+    let depth = depth.checked_sub(1)?;
+    let mut compare_part = |ty: &Type, operands: [&ConstantValue; 2]| {
+        *steps = steps.checked_sub(1)?;
+        match selection.map_or(Comparison::Structural, |(select, view)| {
+            select(program, ty, view, BinaryOperator::Equal, operands)
+        }) {
+            Comparison::Value(value) => Some(value),
+            Comparison::Failed => Some(super::computed::failing()),
+            Comparison::Deferred => None,
+            Comparison::Structural => equal_fields(known, ty, operands, depth, steps),
+        }
+    };
+    // OPS-2, OPS-14: when the collection has structural equality,
+    // select equality separately for each corresponding position.
+    if matches!(ty, Type::Tuple(_) | Type::List { .. }) {
+        let read = |operand: &ConstantValue| match operand {
+            ConstantValue::Tuple(_) | ConstantValue::List(_) => Some(operand.clone()),
+            _ => {
+                let read = read_from_its_name(operand, program, constants)?;
+                (!read.failed).then_some(read.value)
+            }
+        };
+        let [left, right] = pair.map(read);
+        let (left, right) = match (ty, left?, right?) {
+            (Type::Tuple(_), ConstantValue::Tuple(left), ConstantValue::Tuple(right))
+            | (Type::List { .. }, ConstantValue::List(left), ConstantValue::List(right)) => {
+                (left, right)
+            }
+            _ => return None,
+        };
+        if left.len() != right.len() {
+            return Some(ConstantValue::Bool(false));
+        }
+        let mut equal = true;
+        for (index, (left, right)) in left.iter().zip(&right).enumerate() {
+            let ty = match ty {
+                Type::Tuple(types) => types.get(index)?,
+                Type::List { element, .. } => element,
+                _ => return None,
+            };
+            match compare_part(ty, [left, right])? {
+                ConstantValue::Bool(value) => equal &= value,
+                failure => return Some(failure),
+            }
+        }
+        return Some(ConstantValue::Bool(equal));
+    }
     let Type::Named {
         module,
         declaration,
@@ -773,27 +820,16 @@ fn equal_fields(
         };
         return Some(ConstantValue::Bool(read(pair[0])?.equals(&read(pair[1])?)?));
     };
-    let depth = depth.checked_sub(1)?;
     let of = (*module, *declaration);
     let Detail::Struct(structure) = &program.modules[*module].details[*declaration] else {
         return None;
     };
     let mut equal = true;
     for member in &structure.members {
-        *steps = steps.checked_sub(1)?;
         let fields = pair
             .map(|value| ConstantValue::field_of(value, &member.name, ProjectionType::default()));
         let ty = member_type(program, of, arguments, &member.name)?;
-        let operands = [&fields[0], &fields[1]];
-        let selected = selection.map_or(Comparison::Structural, |(select, view)| {
-            select(program, &ty, view, BinaryOperator::Equal, operands)
-        });
-        let result = match selected {
-            Comparison::Value(value) => value,
-            Comparison::Failed => return Some(super::computed::failing()),
-            Comparison::Deferred => return None,
-            Comparison::Structural => equal_fields(known, &ty, operands, depth, steps)?,
-        };
+        let result = compare_part(&ty, [&fields[0], &fields[1]])?;
         match result {
             ConstantValue::Bool(value) => equal &= value,
             failure => return Some(failure),

@@ -465,15 +465,17 @@ test projected_box_identity {
     assert tag_value<VIA_FIELD>(member_tag) == 1
     assert take_box<VIA_ENTRY>() == 3
     assert take_box<VIA_FIELD>() == 3
-    assert raises("value.null") { relay_value<VIA_ABSENT_ENTRY>() }
-    assert raises("value.null") { relay_value<VIA_ABSENT_FIELD>() }
+    # GEN-8c, TST-11: pass the optional constant intact. Only the ordinary
+    # read in box_it can raise value.null during the test.
+    assert raises("value.null") { box_it<any?>(optional_value<VIA_ABSENT_ENTRY>()) }
+    assert raises("value.null") { box_it<any?>(optional_value<VIA_ABSENT_FIELD>()) }
     assert unpack(entry) == CALLED_BOX
     assert unpack(member_tag) == CALLED_BOX
     assert optional_value<ABSENT_ENTRY>() == null
     assert optional_value<ABSENT_FIELD>() == null
     assert take_box<PRESENT_ENTRY>() == 3
-    assert raises("value.null") { relay_value<ABSENT_ENTRY>() }
-    assert raises("value.null") { relay_value<ABSENT_FIELD>() }
+    assert raises("value.null") { box_it<any?>(optional_value<ABSENT_ENTRY>()) }
+    assert raises("value.null") { box_it<any?>(optional_value<ABSENT_FIELD>()) }
 }
 
 # TYPE-8, GEN-5k, EXPR-7: projected boxes keep their declaration keys.

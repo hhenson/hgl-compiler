@@ -131,4 +131,13 @@ void remove_set_T__T(set<T>& values, const std::type_identity_t<T>& key,
     values.erase(key);
 }
 
+/// COLL-8, COLL-11. Insert into the caller's set, whose storage is owned by
+/// the value. Insertion keeps the first equal member and cannot change a snapshot.
+template <class T>
+void insert_set_member(set<T>& values, const std::type_identity_t<T>& member,
+                       std::source_location where = std::source_location::current()) {
+    detail::check_stable_key(member, where);
+    values.insert(member);
+}
+
 } // namespace hglrt

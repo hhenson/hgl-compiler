@@ -14,9 +14,13 @@ hgraph: partial
 
 - Supplies the declared node, source and application capabilities, including timers and
   run configuration. Wires them before initializers that read them.
-- Drops a graph-time `datetime` wake at or before the evaluation time, except
+- Drops a `datetime` wake on either clock at or before the evaluation time, except
   for an equal-time request in `start`. The first drop warns once per node
   with its display name and the requested time. At stop, the node logs the
   number of further drops.
 - Branches and mapping children are wired before the run, on the run's store
   (FN-3, FN-9, CRUN-7).
+
+hgl-rust: partial
+
+- The scheduler drops past requests and equal-time requests outside `start` before reading the wall clock. Emitting scheduler calls remains open (CAP-4).

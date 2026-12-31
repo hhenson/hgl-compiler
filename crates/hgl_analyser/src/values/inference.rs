@@ -3076,7 +3076,10 @@ impl<'a> Typer<'a> {
             return true;
         };
         let Some((late, _)) = self.callback_defaults(
-            node.at(),
+            (
+                node.at(),
+                !node.is_name() || kind == DeclarationKind::Operator,
+            ),
             &unit.declarations[declaration],
             generics,
             &equations,
@@ -3101,7 +3104,7 @@ impl<'a> Typer<'a> {
             .role()
             .map_or(template.value, |role| role == Role::Value);
         let mut actual = super::fit::function_type(signature, value);
-        let unsupplied = generics.iter().enumerate().any(|(index, generic)| {
+        let unsupplied = generics.iter().enumerate().find(|&(index, generic)| {
             found[index].is_none()
                 && !late.contains(&generic.at)
                 && !packs.iter().any(|p| p.parameter == index)
@@ -3129,8 +3132,8 @@ impl<'a> Typer<'a> {
             || !repeated_inputs_agree(pattern, template, &actual)
         {
             self.template_mismatch(node.at(), template, &actual);
-        } else if unsupplied {
-            self.unresolved_reference(&node, &name);
+        } else if let Some((_, generic)) = unsupplied {
+            self.unresolved_reference(&node, &name, Some(&generic.name));
         }
         true
     }

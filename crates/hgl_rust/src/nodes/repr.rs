@@ -12,7 +12,7 @@
 //! ```
 //!
 //! No type is generated for a struct, so any crate can name one. Each of these holds
-//! any other, but the member of a set and the key of a dictionary are scalars.
+//! any other. Dictionary keys are scalar, and sets also hold lists of supported keys.
 
 use hgl_analyser::{NamedKind, PartEqualities, Program, Scalar, Type};
 use hgl_lower::types::fields_of;
@@ -57,7 +57,7 @@ pub(super) enum Repr {
 
 impl Repr {
     /// The form of `ty`. `None` for a type that is not written: an abstract or a
-    /// recursive struct, an unsupported result, an `atomic`, and what holds one of them.
+    /// recursive struct, an unsupported result or atomic payload, and what holds one of them.
     pub(super) fn of(program: &Program, ty: &Type) -> Option<Self> {
         let mut left = PARTS;
         let repr = Self::read(program, ty, &mut left)?;
@@ -74,7 +74,7 @@ impl Repr {
             Type::List { element, .. } => {
                 Self::Elements(Box::new(Self::read(program, element, left)?))
             }
-            Type::Set(member) => Self::Elements(key(member)?),
+            Type::Set(member) => Self::Elements(set_key(member, left)?),
             Type::Dict { key: of, value } => {
                 Self::Entries(key(of)?, Box::new(Self::read(program, value, left)?))
             }
@@ -146,6 +146,21 @@ impl Repr {
 /// The form of a member of a set or a key of a dictionary.
 fn key(ty: &Type) -> Option<Box<Repr>> {
     scalar(ty).map(|ty| Box::new(Repr::Scalar(ty)))
+}
+
+/// COLL-11. An ordinary list key compares its entries and needs a Rust hash
+/// for set literals. The scalar set path retains its existing restrictions.
+fn set_key(ty: &Type, left: &mut usize) -> Option<Box<Repr>> {
+    match ty {
+        Type::List { element, .. } => {
+            *left = left.checked_sub(1)?;
+            if **element == Type::Scalar(Scalar::F64) {
+                return None;
+            }
+            Some(Box::new(Repr::Elements(set_key(element, left)?)))
+        }
+        _ => key(ty),
+    }
 }
 
 /// The Rust type of a scalar, a `bytes` or a member of an enum.

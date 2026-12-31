@@ -1076,8 +1076,9 @@ fn a_candidate_override_does_not_read_the_public_default() {
 fn invoked_callbacks_and_answers_read_generic_defaults() {
     for (call, declarations) in [
         (
-            "apply(width)",
+            "apply(wrapped)",
             "const fn width<const n: i64 = A>() -> i64 => n\n\
+             const fn wrapped() -> i64 => width()\n\
              const fn apply(f: const fn() -> i64) -> i64 => f()",
         ),
         (

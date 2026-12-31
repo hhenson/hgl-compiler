@@ -516,31 +516,78 @@ pub(crate) fn project_pack_member(
     }
 }
 
+/// Where a position of a sequence of types is among its entries.
+pub(crate) enum PackPlace {
+    /// In the entry at `at`, at the position `key` of the types that it stands
+    /// for. That counts from their end, below zero, where the position counts
+    /// from the end of the sequence and the entry has no exact width.
+    Entry { at: usize, key: i64 },
+    /// The sequence has no such position.
+    Missing,
+    /// It can be past the end of an entry with no exact width.
+    Open,
+}
+
+/// GEN-10c, GEN-17, EXPR-7: the place of `index` in `sequence`, counted from the
+/// end where it is below zero. `width` gives the fewest and the most types that
+/// an entry stands for.
+pub(crate) fn pack_place(
+    index: i64,
+    sequence: &[Type],
+    width: &dyn Fn(&Type) -> (u64, Option<u64>),
+) -> PackPlace {
+    let back = index < 0;
+    // Taking one off the magnitude avoids overflowing `i64::MIN`.
+    let mut left = index.unsigned_abs() - u64::from(back);
+    for passed in 0..sequence.len() {
+        let at = if back {
+            sequence.len() - 1 - passed
+        } else {
+            passed
+        };
+        let (fewest, most) = width(&sequence[at]);
+        let exact = most == Some(fewest);
+        if left < fewest {
+            let key = if back && exact {
+                i64::try_from(fewest - 1 - left)
+            } else {
+                i64::try_from(left).map(|left| if back { -1 - left } else { left })
+            };
+            return key.map_or(PackPlace::Open, |key| PackPlace::Entry { at, key });
+        }
+        if !exact {
+            return PackPlace::Open;
+        }
+        left -= fewest;
+    }
+    PackPlace::Missing
+}
+
+/// An expansion stands for any number of types, and any other entry for one.
+fn plain_width(entry: &Type) -> (u64, Option<u64>) {
+    if matches!(entry, Type::Expansion { .. }) {
+        (0, None)
+    } else {
+        (1, Some(1))
+    }
+}
+
 /// GEN-17: a key can settle from the fixed end it counts from.
 pub(crate) fn fixed_pack_position(key: &ConstantValue, sequence: &[Type]) -> Option<usize> {
     let ConstantValue::Int(index) = *key else {
         return None;
     };
-    let position = crate::hir::resolve_index(index, sequence.len())?;
-    let crossed = if index < 0 {
-        &sequence[position..]
-    } else {
-        &sequence[..=position]
-    };
-    (!crossed
-        .iter()
-        .any(|ty| matches!(ty, Type::Expansion { .. })))
-    .then_some(position)
+    match pack_place(index, sequence, &plain_width) {
+        PackPlace::Entry { at, .. } => Some(at),
+        PackPlace::Missing | PackPlace::Open => None,
+    }
 }
 
 /// GEN-17a: an integer key is missing once the sequence has a fixed
 /// length and the key lies outside it.
 pub(crate) fn missing_pack_position(key: &ConstantValue, sequence: &[Type]) -> bool {
     matches!(key, ConstantValue::Int(index)
-        if crate::hir::resolve_index(*index, sequence.len()).is_none())
-        && !sequence
-            .iter()
-            .any(|ty| matches!(ty, Type::Expansion { .. }))
+        if matches!(pack_place(*index, sequence, &plain_width), PackPlace::Missing))
 }
 
 /// GEN-30: an expansion's `pattern` with its pack's parameter, declared
@@ -2667,10 +2714,10 @@ pub(crate) enum TupleSplit {
 }
 
 /// Solve the tuple's width equation without binding any types (GEN-31).
-pub(crate) fn tuple_split(
-    patterns: &[Type],
+pub(crate) fn tuple_split<T>(
+    patterns: &[T],
     count: usize,
-    pack: impl Fn(&Type) -> Option<usize>,
+    pack: impl Fn(&T) -> Option<usize>,
     width: impl Fn(usize) -> Option<usize>,
 ) -> TupleSplit {
     let mut unknown = Vec::new();

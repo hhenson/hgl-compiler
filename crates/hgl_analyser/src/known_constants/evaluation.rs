@@ -16,7 +16,7 @@ use crate::constant::ConstantSubstitution;
 use crate::hir::{
     Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value, selected_case,
 };
-use crate::instance_set::Instance;
+use crate::instance_set::{Instance, whole_generics};
 use crate::program_tables::ConstInputFault;
 use crate::types::Parameter;
 use crate::{
@@ -396,7 +396,10 @@ impl<'a> Reader<'a> {
         // GEN-7: a generic function is run as its instance has it. Where the
         // call leaves an argument open, the declaration's own reading serves
         // but for what each instance selects.
-        let instance = self.value_calls.and_then(|calls| calls.instance(reference));
+        let instance = self
+            .value_calls
+            .filter(|_| whole_generics(program, callee))
+            .and_then(|calls| calls.instance(reference));
         // UNIT-13: a recursion runs until it ends or the read's depth or
         // steps do. GEN-13: one that asks for another instance of itself
         // may never stop making them, and is not followed.

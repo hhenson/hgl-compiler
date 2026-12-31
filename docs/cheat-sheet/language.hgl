@@ -13,6 +13,12 @@ operator combined<T>(a: T, b: T) -> T properties<i64> { associative, commutative
 impl const fn combined(a: i64, b: i64) -> i64 => a + b
 impl const fn combined(a: str, b: str) -> str => a + b
 
+# GEN-6b. A candidate takes a parameter as its operator gives it, or as `any`.
+operator noted(size: i64) -> str
+impl const fn noted(size: any) -> str => "any size"
+# expect-error(operator, "impl.parameter")
+impl const fn noted(size: str) -> str => size
+
 # GEN-5g, TYPE-10. The whole list is wired as one constant.
 operator batch_width<C>(items: C) -> i64
 impl fn batch_width<T, const N: i64>(items: atomic<list<T, N>>) -> i64 {

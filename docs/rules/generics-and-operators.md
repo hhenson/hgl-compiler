@@ -48,6 +48,7 @@ analyser: partial
 - When a struct slot has no declared type, an inferred value argument is checked using the constant’s own type (GEN-13b).
 - A declared list type with a known element type and no unresolved size can prove a struct’s `type(N)` requirement when passed directly to an unmarked value slot. The element type must match (GEN-7c.2, GEN-13b, #2471).
 - Defaults of generic value parameters are taken together and last of all: each parameter that what is written, the place, the arguments and what the `requires` binds, by an equality of types or of values or by a positive `any`, leave unresolved takes its default. The `requires` may then bind another from the defaults, as the call resolves them: a default that names a parameter is of its final value. Declared order never changes whether a call is admitted or what it resolves (GEN-2d, GEN-3c; hgl_spec#309). A constructor that writes no arguments takes them in the same order. A public operator default waits for reflected callback packs. Admission keeps the bindings those packs supply (GEN-8d, GEN-5). A `without` exclusion can depend on another default in either declaration order (FN-8d, GEN-2d.3). An `instantiate` request exchanges bindings with the candidate until neither side can fill another slot. Tests: `omitted_arguments`.
+- A bare function name passed as a callback supplies no generic value defaults. An argument that the template cannot infer is `generic.unresolved` at the reference (GEN-2d.1, FN-17d.3–4, #5078). Tests in `analyser_calls` and the values cheat sheet.
 - A construction that leaves a type, a value parameter or a pack unresolved is `generic.unresolved` at the struct's name, as a call is (GEN-2, GEN-2e). In a graph instance it is reported at the construction, once its fields have settled.
 - A constructor or generic call returning a struct W takes its type arguments
   from W in `delta<atomic<W?>>`. Its literals rank as at W. A call returning
@@ -86,6 +87,9 @@ hgraph: partial
   that a call computes fails where it is read. Two names
   of equal values are two instances. One declared `T` and given to a `T?` parameter is
   reported (TYPE-14).
+- A named list supplying a fixed-size generic value is read once and copied into
+  the instance's array. Nested lists keep absent rows and open outer dimensions
+  (GEN-13, TYPE-10, TYPE-14, UNIT-13, #5129). See `fixed_lists` and `collections_tests.cpp`.
 - Left: An unresolved or unavailable instance is reported. Generic struct template and
   argument limits are under TYPE-3. A native argument outside the supported type and
   constant representations is reported.
@@ -105,6 +109,7 @@ parser: done
 
 analyser: partial
 
+- Left: Check that offer order never resolves a tie (GEN-3c, #5075).
 - GEN-3c binds either side of `N == M` from the other parameter's resolved constant, including one supplied by a default. Tests in `omitted_arguments` (#5105).
 - GEN-3c.1 treats caller parameters as known types in equality and positive `any` inference. Given `list<V>`, `S == list<U>` binds `U` to `V`. Tests in `requirements::memberships` and `strip_null`.
 - GEN-3c.3–4, GEN-15a.1. When both signs of zero are offered, a type identity test can exclude one sign in either conjunct order, even when one offer depends on another equality. Either end of `k == j` can supply the other. A pending expression such as `k == j + 0.0` also connects the two slots. Mutually dependent slots settle before expressions outside the group that read them. A slot linked to a cycle by one plain equality can wait if its neighbour already offers all its identities. Among slots linked only by plain equalities, a slot offering every available identity can settle first. Tests in `omitted_arguments`.
@@ -154,6 +159,7 @@ parser: partial
 
 analyser: partial
 
+- Left: Check the library or project that declares a candidate (GEN-4d, #5082).
 - An `impl fn` binds a dispatch or mesh by the same lookup as an operator (GEN-4a, GEN-39b, GEN-40).
 - An `impl fn` is a temporal candidate and an `impl const fn` a value candidate; each binds an operator its module declares, its file imports, or the prelude binds, and one that names no operator is `impl.unknown_operator`; a value candidate's body is read as a value function's
 - An operator declared in a named test has that test in its identity. A test-declared candidate binds its operator in the test’s lexical scope and participates in selection throughout its module's test runs (TST-1).
@@ -287,6 +293,7 @@ analyser: partial
   test bodies. Their option-kind check uses the released candidate set,
   which excludes test-declared candidates.
 - A candidate that writes no default for a parameter in the parentheses takes its operator's, with the call's generic arguments in place, but not for a `var` and not a `null` for a type written with no `?` other than a `signal` (GEN-4c, GEN-6g, `Program::inherited_default`, #1298). Before ranking, a constant default or a known call result must fit the candidate input. Boxing into `any` keeps the public enum or aggregate context. A named null of a nullable type other than `any?` is boxed into a required `any` with that type; at a public `any?` it is absent, and needs a nullable input (TYPE-8). A window also accepts its arrival delta. An incompatible default leaves a written nullable its implicit null. Specialization checks calls whose results remain open.
+- In a constant call the candidate inherits configuration defaults by name and ordinary defaults by position. Its own defaults take precedence (GEN-6a, GEN-6g, UNIT-13, `application_candidates`).
 - A candidate declares its operator's configuration parameters. Named and symbolic calls bind those parameters in braces, and a candidate may use the operator's default (FN-18, EXPR-10).
 - Candidate-only options participate in candidate selection after the operator's public packs are reflected. A candidate whose required input narrows the operator's nullable input cannot inherit a written null default (UNIT-8).
 - A value candidate may mark a parameter `var`, which takes no part in selecting it (FN-15)
@@ -297,7 +304,8 @@ analyser: partial
 - A fixed public result rejects a candidate that adds null or failure. A candidate may guarantee the value of a nullable or fallible result. A complete fallible place takes that value as a success. An operator passed as a callback can supply the promised wrapper (FN-17). Generic results keep distinct candidate parameters and fixed sizes. Equal parameters share an identity, except where they can hold opposite signed zeros, which are equal but two constants (GEN-3, UNIT-13). A singleton requirement or a public equality with a concrete input fixes the corresponding result type, unless its value is a zero. An independent output parameter can bind to the candidate's own result.
 - The types and values bound by a candidate's inputs, independent result and finite requirements can show that the operator's `requires` does not hold. The candidate's name then reports `impl.requires`.
 - The declaration check warns at each candidate when a call with a common concrete result leaves several candidates equally preferred. It tries typed positional slots, shared ordinary configuration by name (trying the boundary subsets and searching deeper optional subsets between the required and shared names through a bounded clause-guided search), and omissions with candidate or operator defaults through the ordinary candidate matcher. Concrete scalars, named types, collections and tuples can supply a witness. In slots where both declarations use bare type parameters, each trial uses one common scalar or a named type from the candidate guards. A mutable local can witness a `var` input. For `const` inputs the search tries scalar values. It also tries one shared generic value option at a time, using scalar values and constants in the guards. Each admitted candidate's defaults supply omitted input types. Public generic defaults and unbound generic parameters constrained by the operator's `requires` (such as `convert`'s result relationship) are resolved before checking the public requirement. Requirement resolution uses the same production or test candidate view as the call (TST-1). A value and a temporal candidate whose operator parameters differ at a call tie in composition, and a pack the witness leaves empty is tried (GEN-5). A temporal candidate's `ref` parameter takes the witness's ordinary connection and gives no priority (FN-16, GEN-12). A declaration may acknowledge its own warning (ERR-10).
-- Left: other checks of a candidate's shape against its operator, the names and types of the operator's parameters and its generic relationships; tie witnesses that need named ordinary inputs, unresolved structured patterns, packs given arguments or dependent results, or test candidate views that reach the operator only through a selected candidate body; temporal candidate selection
+- A candidate takes each parameter as the type its operator gives it, and keeps the operator's generic relationships; GEN-23 lists what is checked and what is left (GEN-6b).
+- Left: the names of the operator's parameters; tie witnesses that need named ordinary inputs, unresolved structured patterns, packs given arguments or dependent results, or test candidate views that reach the operator only through a selected candidate body; temporal candidate selection
 
 ## GEN-7
 
@@ -427,6 +435,7 @@ analyser: partial
 - A checked child used in a result input, directly or as a component of a compound argument, keeps its fixed list extent when the public pattern omits it (ERR-14, TYPE-10).
 - A complete inline constructor keeps its struct type and the values of its fields. At a generic value argument with that exact type, a named struct whose fields are all read can use the same representation (GEN-8c, GEN-13, UNIT-13). Tests in `constant_parts`.
 - A written struct constant in a call, a type application or an `instantiate` request keeps its declared type, including nullability and generic arguments. A child constant, or a value parameter of the child’s type passed on, can stand for its parent at the argument boundary. A constant declared `Box<i64>?` is no value of a required `Box<i64>`, and one declared with a parent’s type, `Base` or `Base<i64>`, is no value of the child, whatever it holds. A struct applied inside a type that an `instantiate` request writes is held to its parameters’ types and its `requires` as elsewhere. List element types and generic arguments remain invariant. An incompatible value gives `type.mismatch` at the argument, including a fixed argument after a type pack (GEN-8, GEN-10c, EXPR-5, TYPE-3, TYPE-14).
+- GEN-8c.3 gives a comprehension the count of a constant collection call, including one with configuration (FN-18), evaluated directly or in a named initializer, in value and graph code (EXPR-17). Other calls keep a build-time count.
 - A generic value parameter given by name or after the callee's name, and one a type gives, read as a value of the parameter's type (EXPR-5, `type.mismatch`): a literal, an enum member however it is written (TYPE-7), a constant, a generic value parameter in scope, a field or an entry at a constant index of either (FN-1), and a constant expression of those, of numbers, durations, tenors, strings, bools, lists and tuples (`constant`); one whose evaluation fails is `constant.failure` (GEN-8c, ERR-9); one that is no compile-time constant, and one whose value this compiler does not work out, is `generic.argument_constant`. Its declared type can come from a later written or inferred type argument (GEN-8, GEN-13).
 - A set or a dictionary in braces is a constant for a generic value parameter: after the name of a function, a graph or a struct, and by name (GEN-8c, EXPR-9, #2266). Each entry is read in the parameter's type (EXPR-5, `type.mismatch`), and a repeated member or key is `set.duplicate_member` or `dict.duplicate_key`. One that repeats another only with what the caller gives is reported so at that call, with where both are written, even in an argument the called function ignores (GEN-7l, EXPR-2). So is a default that does, of a struct, a function or an operator's candidate, whichever parameter it names, and one whose entries become one in the type the call gives, `{1, 1.0}` for a `set<T>` with `T` an `f64` (GEN-2d, EXPR-5). A value function or an `if` can give the braces or an entry of them (UNIT-13). In a function followed for that argument, repeated written constant members or keys give `constant.failure` at the argument (ERR-9). When a local or ordinary parameter coincides with another entry, a set keeps one member and a dictionary keeps the last value (EXPR-9). Two that hold the same are one constant in any order (UNIT-13). What the `requires` equates is one in them too: under `N == M` a `Bag<{N, 9}>` is a `Bag<{M, 9}>` (GEN-7 D1). Tests: `constant_values`. Boxed members, keys and values keep their payload type, including a whole nullable (TYPE-8). A generic default can box entries written in braces. A named set or dictionary must already have compatible member, key and value types (TYPE-3, GEN-13). Instance names order members and whole dictionary entries after qualifying any declarations they contain (UNIT-13). Left: a dictionary in brackets inside braces has no value (#4064).
 - An instance materializes a nullable value parameter from a payload literal, null, or a named payload constant (TYPE-14). A graph comparing a nullable connection with a generic null uses a presence test. Covered by `demo.struct_arguments` on hgraph.
@@ -440,7 +449,7 @@ analyser: partial
 - A call that writes a positional type pack supplies its whole type sequence. An unwritten positional or named pack infers each type from its own argument or eval trace. A graph instance completes its deferred inferred types in capture order (GEN-7, GEN-10). An unresolved type rejects, or a sequence that requires context gives `sequence.context_type` (EXPR-9).
 - One a generic body works out from its own generic parameters is worked out for each instance, and where its evaluation fails there (NUM-2: an `i64` out of range; a division of two `i64` by zero; an octet outside a `bytes`) the call that makes the instance is `constant.failure`, and where it is not worked out `generic.argument_constant` (ERR-9)
 - Two generic value arguments are one where they are the same constant (`ConstantValue::same`), which for an `f64` is not `==`: `Scaled<-0.0>` is not `Scaled<0.0>`, and any two NaNs are one constant (UNIT-13, GEN-13); hgraph writes each as an instance of its own. A comparison of a NaN constant is the language's: false, but `!=` (NUM-5)
-- A call of a function or an operator may give a generic value argument that a value function or an `if` computes of constants, `sized<f64, double(K)>(1.0)`, and the instance is the one of its value (UNIT-13; owner's answer O1 on #2233, #2414, `constant/computed.rs`). The reader follows a value function that is not generic and has no configuration, `requires` or `expect`, through its `let`s, `if`s and `return`s, within a bound; one it does not follow is `generic.argument_constant`, and one that fails `constant.failure`. Each value of an `if` is held to the type of its place, evaluated or not (CTRL-10), as is what a call or a constructor in one is given to its parameter or field (EXPR-2), a nullable parameter left out is null (UNIT-8), and an argument or a `let` that an instance makes fail fails the call, read or not (EXPR-2, GEN-7l). An `if` whose guard names a generic value parameter is held with both its values until an instance gives the guard (GEN-7, `ConstantValue::Choice`), and an expression that names a value of the run is refused, in a branch not taken too. A function's parameter given by name takes the same. A struct can take the same computed argument, as in `Tag<strip_null(one)>` (GEN-8c, GEN-14a). Tested in `constant_parts` and `strip_null`.
+- A call of a function or an operator may give a generic value argument that a value function or an `if` computes of constants, `sized<f64, double(K)>(1.0)`, and the instance is the one of its value (UNIT-13; owner's answer O1 on #2233, #2414, `constant/computed.rs`). The reader follows a value function that is not generic and has no `requires` or `expect`, through its `let`s, `if`s and `return`s, within a bound; one it does not follow is `generic.argument_constant`, and one that fails `constant.failure`. Each value of an `if` is held to the type of its place, evaluated or not (CTRL-10), as is what a call or a constructor in one is given to its parameter or field (EXPR-2), a nullable parameter left out is null (UNIT-8), and an argument or a `let` that an instance makes fail fails the call, read or not (EXPR-2, GEN-7l). An `if` whose guard names a generic value parameter is held with both its values until an instance gives the guard (GEN-7, `ConstantValue::Choice`), and an expression that names a value of the run is refused, in a branch not taken too. A function's parameter given by name takes the same. A struct can take the same computed argument, as in `Tag<strip_null(one)>` (GEN-8c, GEN-14a). Tested in `constant_parts` and `strip_null`.
 - Left: a computed value given by name to an operator's option; a loop, a `switch`, a native function or an incomplete struct constructor in a computed argument
 - Left: an operator's own generic value parameter given by name; materializing `instantiate` targets with operator generic packs, runtime parameter packs, or static function parameters; unresolved and reflected public input types; temporal bodies; an operation the reader does not work out, a symbol given configuration and a date moved by a tenor
 
@@ -553,6 +562,7 @@ analyser: partial
 
 analyser: partial
 
+- Left: Check tied offers in both orders (GEN-13c, #5075).
 - A named list with a matching written length supplies the fixed-size value in the instance, preserving both null and present rows (TYPE-10, TYPE-14, `generic_arguments`, #5058).
 - A constant written for a plain operator parameter binds the candidate's corresponding plain parameter as a value. Its type is available to `requires` in a call and in an operator reference (GEN-13a, GEN-6f, FN-17d, `candidate_admission`).
 - GEN-13a checks forwarded values in named options against the slot type after substituting explicit type arguments. Tested in `declaration_calls`.
@@ -594,7 +604,7 @@ analyser: partial
 
 - Independent runs in a comma list cost the sum of their alternatives. A list of 200 calls such as `make<Key, Val>(0)` checks under one allowance (#2198). Runs that can change the same entry, as in `[a<b, c>(d) + e<f, g>(h)]`, overlap. Exceeding the allowance reports local `generic.choice_limit` at the enclosing expression.
 - In a struct's application the parameters after the type pack take the last arguments, and the pack what is left (GEN-10c, condition 4). A call's list still gives a pack every argument from its place on. A type parameter before an expansion of a ranged length is a type there: `Tagged<T, ...Us>` with nothing for `const n` is `generic.argument_kind`, judged once the signature has said what `T` is (GEN-13, GEN-14a, #2478).
-- A generic call directly inside a chosen comparison is checked as an ordinary call.
+- A generic call directly inside a chosen comparison is checked as an ordinary call. The hgraph emitter test in `fixed_lists` covers the venue-count comparisons in sized-batches (GEN-14c, #5129).
 - The original name decides which subtree to check. Comparisons use ordinary operator typing, including when a comma supplies another argument to the enclosing call. A generic binding checks each argument against its parameter’s kind without fallback. Rejects an invalid application when `<` touches a generic function or operator name. The comparisons that begin at that name have no type, and nothing more is reported of them (condition 3, #2252). In a generic call argument, a comparison run that starts with a rejected application also omits the constant-evaluation diagnostic, including when parenthesized (#4761, tested in `analyser_declarations`). A generic type name used in a comparison also rejects. A deferred unqualified operator call replays through its constructor arm in an undecided run; a run with no constructor arm has no unqualified name to replay and stays deferred (partial, GEN-7).
 - A contextual `Type` argument supplies the descriptor in a known type slot and uses ordinary value lookup in a value slot. Callable signatures and constraints settle their declared slots before call arguments are read, including operator and pack slots. Where the call supplies the kind, module/imported constants and local value bindings take precedence over the descriptor fallback. Value-only lookup diagnostics are retained only on the value path; GEN-8 still requires a constant.
 - With no value named `Type`, a known value slot rejects the descriptor as the wrong argument kind, including struct annotations and constructors.
@@ -685,7 +695,7 @@ analyser: partial
 - Left: a guaranteed nonempty positional tail can supply a key witness, but its individual types remain unknown for a range of lengths, named spreads or more than 4096 entries (#4716).
 - A constant position asked of a pack that holds the caller's, `1 in arg_keys(Ts)` with `Ts` as `...Us`, holds where every length the body admits reaches it and fails where none does, by the bounds of `Us`, those of a function type that reads it, and the keys or non-empty bounds its `requires` states (GEN-7c, GEN-10, GEN-17c). Where a function or a named pack may name the entries, a stated key of `Us` tells it only where the call gives on the function that names `Us`, the first that reads it, or spreads its whole named value pack into a named pack. Placement keeps the forwarded keys. If a requirement also asks about a callback law, the deferred check uses the law established at the call alongside the placed keys (GEN-18). A written-out named pack supplies positional keys too, and a callback that reflects the pack supplies its keys ahead of those arguments. Otherwise it is not told: the call rejects where it is declared, or waits for the caller beside another pack given on (#2786).
 - A `requires` compares a quantifier's key by `==`, `!=` and membership in a set, on either side of it (`w in {k}`), with a literal, a module constant, a generic value parameter or another key (GEN-3, GEN-17a, UNIT-13).
-- During a pass over a forwarded named pack, the same entry exists in both `types` and `arg_keys`. A nested `any` can use that witness without knowing the name. Outside the pass the pack may still be empty (GEN-10a, GEN-17a, #5003). Tests in `pack_member_facts`.
+- During a pass over a forwarded named pack, the same entry exists in both `types` and `arg_keys`. A nested `any` can use that witness without knowing the name. In each length trial the symbolic keys have the same count as the expanded types (#5129). Outside the pass the pack may still be empty (GEN-10a, GEN-17a, #5003). Tests in `pack_member_facts`.
 - Over a forwarded pack, `any k in arg_keys(Ts) { k == 1 }` asks whether position 1 exists, and `each k in arg_keys(Ts) { k != 1 }` asks whether it is absent. A computed position such as `M + 1` uses the callee’s value argument, including its default, when choosing lengths to check and comparing keys (GEN-3, GEN-17b, #4219). These comparisons use the bounds and stated keys of the caller's pack, including negated forms of either test. An empty pack gives no passes, and a splice marker cannot supply a concrete key to an inner quantifier (GEN-7c, GEN-10a, GEN-17c, #2989).
 - In a pack comprehension, `arg_keys` names a declared type pack and the iteration name is a compile-time key. In a concrete inline spread, a membership condition tests that pass's key against the resolved type pack and gives a constant `bool` (GEN-7).
 - A standalone `for key in arg_keys(Ps)` in a body has one pass per key, in the pack's own order, composed only in the instance that supplies the pack; elsewhere the loop is left for each instance (GEN-7, CTRL-16). In a pass the key reads as its constant, a name as a `str` and a position as an `i64`; `key == c`, `key != c` and `key in arg_keys(Ps)` select the constant branch, and `Ps[key]` names the member type where a type is written. Given as a generic value argument, `f<key>()`, it is the constant of its pass, held to the type of the parameter (GEN-8). The iterable is checked where it is written: one binding name, and `arg_keys` of a single type pack name (`arg_keys` of no name or of a type parameter rejects).
@@ -705,8 +715,9 @@ parser: done
 
 - Reads law-predicate calls and bare Boolean generic terms, including their negations and Boolean combinations.
 
-analyser: done
+analyser: partial
 
+- Left: Judge the law of the supplied function (#5075).
 - GEN-18b checks public predicates and their omitted defaults with the lexical callback. GEN-2d resolves the predicate before dependent defaults. Opposite uses of one unstated law agree within each trial, including pack pruning and GEN-5i literal counting. Tested in `declaration_calls`.
 - Double negation preserves a forwarded callback law (GEN-15, GEN-18b, GEN-7c). Tests: `any_and_laws`.
 - An operator's own `requires` that asks a law refuses a call whose function has not got it, or is not known to: `operator.no_candidate`, at the declaration of a wrapper that does not state the law (GEN-7c, GEN-18b, #1399).
@@ -806,7 +817,8 @@ analyser: done
 analyser: partial
 
 - Proposed rule (#1356): rejects a candidate that omits `const` or `var` on a parameter or callback type (`impl.parameter`, GEN-6c), including a temporal candidate that omits `const` on a declared configuration parameter (#2288, `signatures.rs`). Tested in `forms.rs`.
-- Left: rejecting a candidate whose parameter writes a type other than its operator's (`GEN-6b`, #812, #1052).
+- Proposed rule: rejects a candidate that takes a parameter as another type than its operator gives it, or leaves one out (`impl.parameter`, GEN-6b, #812). The operator's generic parameters are bound by all of the candidate's inputs together, and the result and the `requires` are read with the same bindings. An equality in the candidate's `requires` counts as the type it gives. A list's extent is part of its type (TYPE-10). Callbacks that reflect one pack of the operator take the same inputs, and the pack that they write is read in the other inputs, the result and the `requires` (GEN-17). The first of them names its entries (GEN-17a), and a name that it leaves out is free (FN-17b.2). A pack of the candidate is a sequence of its own, and no other beside a written one (GEN-10). Where the candidate's `requires` states the entries of its own pack, they are compared in its place (GEN-3c). A tuple that can be split over several packs is compared with one binding of them for all the parameters, within the bounds of each pack, and with one width for each pack of the candidate (GEN-10c). A pack that has the same types in every split is read with them in the other inputs, the result and the `requires`, and so is its member `As[k]` (GEN-17b), also behind a pack of the candidate that has one width, and among the fewest types that such a pack can have. A nullable taken as required, and another type taken as `any`, are accepted; an `any?` is accepted only where the operator gives one. Units: `values/candidates/success`, `values/candidates/declared_inputs`. Tested in `forms.rs`.
+- Left: a native candidate's `var` `endpoint<L>` for a `var` parameter (GEN-6c, condition 5), as an operator's `var` still rejects (FN-15); a candidate that reflects one pack of its operator as two packs of its own, which only a call rejects; packs that stand in the parameters' tuples more than once, where the search for one sequence of each ends at its limit (GEN-13) and settles none for the result and the `requires`, or that stand in an entry whose own place is open; one width for each pack of the candidate where they have more than 1024 choices of widths; a member of a pack that more than one split can give; a condition that asks for a key of an input that the candidate's callback leaves unnamed.
 
 ## GEN-24
 
@@ -991,6 +1003,12 @@ diagnostics: partial
 
 - The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. It reports `impl.missing` and `operator.ambiguous` at program entries. On a round it reports `dispatch.recursive` at the call name. A mesh has these reports too, but for `dispatch.selector` and `dispatch.recursive` (GEN-40). Lowering's plans name the two execution codes. HGraph emits `impl.unmatched`, and `graph.instance_limit` past the bound on layouts. A mesh does not run yet (#3905).
 
+## GEN-43
+
+analyser: planned
+
+- Close the six comparison operators to program candidates and derive comparisons from `compare_` (#4735).
+
 ## GEN-44
 
 analyser: partial
@@ -1005,9 +1023,13 @@ parser: done
 
 analyser: partial
 
-- Checks the candidate kind, repeated entries, option defaults and references to options. Evaluates the order condition using inferred generic arguments when testing ordering, and checks native signatures for a matching entry. Upstream conformance cases follow the direct specification pin (#5051).
+- Checks the candidate kind, repeated entries, option defaults and references to options. Evaluates the order condition using inferred generic arguments when testing ordering, and checks native signatures for a matching entry. The pinned corpus includes `examples.no_order` and `examples.order_test`.
 
 ## GEN-46
+
+diagnostics: done
+
+- The catalogue lists `impl.closed` and `operator.unordered`.
 
 analyser: partial
 
@@ -1017,10 +1039,22 @@ analyser: partial
 
 analyser: partial
 
-- Order tests recognise positive repeats, reject a repeat through a negation, and leave a recursively required order out of a comparison guard. Replays from the outer order test when a guard repeats either the outer or a nested operand pair. Compares requirement verdicts along the replay path, including a requirement used through negation that can add the outer order when it fails. Upstream conformance coverage follows #5051.
+- Order tests recognise positive repeats, reject a repeat through a negation, and leave a recursively required order out of a comparison guard. Replays from the outer order test when a guard repeats either the outer or a nested operand pair. Compares requirement verdicts along the replay path, including a requirement used through negation that can add the outer order when it fails. The pinned `examples.no_order` covers recursion through a tree.
 
 ## GEN-48
 
 analyser: partial
 
-- Order tests rank the visible comparisons using their plain parameter forms. A less specific comparison's order statement does not decide order. Upstream conformance cases follow #5051.
+- Order tests rank the visible comparisons using their plain parameter forms. A less specific comparison's order statement does not decide order. The pinned `examples.order_test` covers the less specific candidate.
+
+## GEN-49
+
+analyser: planned
+
+- Check which signature types belong to the declaring library or project (#5082).
+
+## GEN-50
+
+diagnostics: done
+
+- The catalogue lists `impl.foreign`. Reporting it at the candidate name remains under GEN-4d and GEN-49 (#5082).
