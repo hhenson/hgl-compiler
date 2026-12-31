@@ -20,7 +20,7 @@ use hgl_analyser::{DeclarationKind, Detail, Module, Phase, Role, Type};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
 use hgl_lower::instances::Instance;
-use hgl_lower::pieces::{Found, Used, blocked};
+use hgl_lower::pieces::{Found, Reach, Used, blocked};
 use hgl_lower::services::BodyId;
 
 use crate::graphs::{Piece, Writer, refusal, uncarried, unsupported};
@@ -66,7 +66,13 @@ impl Pieces {
             .flat_map(|(declared, instances)| std::iter::once(declared).chain(instances.values()))
     }
 
-    /// Every piece, in the order of [`Self::functions`] and then the tests.
+    /// Every piece: the functions, and then the tests.
+    fn each(&self) -> impl Iterator<Item = &Piece> {
+        self.functions()
+            .chain(self.tests.iter().map(|test| &test.piece))
+    }
+
+    /// The same, in the same order.
     fn each_mut(&mut self) -> impl Iterator<Item = &mut Piece> {
         let instances = self.instances.iter_mut();
         self.declarations
@@ -108,14 +114,8 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
     let function = |(module, declaration, suffix): &Used| {
         written[*module].function(*declaration, suffix.as_deref())
     };
-    let reached = |used: &Used| {
-        function(used)
-            .map(|piece| &piece.reach)
-            .into_iter()
-            .collect()
-    };
     let mut found = Found::new();
-    let mut blocked = |piece: &Piece| blocked(reached, &mut found, &piece.reach);
+    let mut blocked = |piece: &Piece| blocked_by(&written, &mut found, &piece.reach);
 
     let mut output = Output::default();
     let mut runs = Vec::new();
@@ -189,37 +189,87 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
     output
 }
 
+/// What is said of a call that would make two crates use each other.
+const BACK: &str = "a specialization that calls back into a crate that uses its own";
+
+/// The first form that `reach` needs and that is not written, of the pieces `written`.
+fn blocked_by(written: &[Pieces], found: &mut Found, reach: &Reach) -> Option<Diagnostic> {
+    let reached = |(module, declaration, suffix): &Used| {
+        let piece = written[*module].function(*declaration, suffix.as_deref());
+        piece.map(|piece| &piece.reach).into_iter().collect()
+    };
+    blocked(reached, found, reach)
+}
+
 /// Declines each piece with a call that would make two crates use each other, which Cargo
-/// does not take. The calls that a module's imports lead to are counted first, and then
-/// those of the others in the order of the pieces, so the same ones are declined each time.
+/// does not take. Only the calls to modules that are not imported can
+/// ([`Piece::unimported`]).
+///
+/// Each piece with one is held back at first, and then they are admitted in turn, those
+/// first that call no other held back. One stays declined where the crates of what can then
+/// be written use each other. So a piece that is left out, for this or for any other
+/// reason, counts for nothing, and the order is the same each time.
 fn decline_cycles(written: &mut [Pieces]) {
-    let mut uses = vec![BTreeSet::new(); written.len()];
-    for (module, made) in written.iter().enumerate() {
-        let tests = made.tests.iter().map(|test| &test.piece);
-        let whole = |piece: &&Piece| piece.reach.broken.is_none();
-        for piece in made.functions().chain(tests).filter(whole) {
-            let called = piece.reach.uses.iter().map(|(used, _, _)| *used);
-            let unimported = |used: &usize| piece.unimported.iter().any(|(of, _)| of == used);
-            uses[module].extend(called.filter(|used| *used != module && !unimported(used)));
+    let mut waiting = Vec::new();
+    for (module, made) in written.iter_mut().enumerate() {
+        for (nth, piece) in made.each_mut().enumerate() {
+            if piece.reach.broken.is_none()
+                && let Some((_, at)) = piece.unimported.first()
+            {
+                piece.reach.broken = Some(unsupported(*at, BACK));
+                waiting.push((module, nth));
+            }
         }
     }
-    for (module, made) in written.iter_mut().enumerate() {
-        for piece in made.each_mut() {
-            if piece.reach.broken.is_some() {
+    while !waiting.is_empty() {
+        let mut found = Found::new();
+        let ready = waiting.iter().position(|&(module, nth)| {
+            let uses = written[module]
+                .each()
+                .nth(nth)
+                .map(|piece| &piece.reach.uses);
+            let reach = Reach {
+                broken: None,
+                uses: uses.cloned().unwrap_or_default(),
+            };
+            blocked_by(written, &mut found, &reach).is_none()
+        });
+        // None is ready where some call each other, or a form that is not written.
+        let (module, nth) = waiting.remove(ready.unwrap_or(0));
+        let admitted = |written: &mut [Pieces], broken| {
+            let piece = written[module].each_mut().nth(nth);
+            piece.expect("a piece held back").reach.broken = broken;
+        };
+        admitted(written, None);
+        if let Some(uses) = circle(written) {
+            let piece = written[module].each().nth(nth);
+            let mut calls = piece.into_iter().flat_map(|piece| &piece.unimported);
+            let first = calls.clone().next();
+            let back = calls.find(|(of, _)| leads(&uses, *of, module)).or(first);
+            let (_, at) = back.expect("a piece held back has such a call");
+            admitted(written, Some(unsupported(*at, BACK)));
+        }
+    }
+}
+
+/// The crates that each crate uses, by the pieces that can be written, where two of them
+/// use each other by a call to a module that is not imported.
+fn circle(written: &[Pieces]) -> Option<Vec<BTreeSet<usize>>> {
+    let mut found = Found::new();
+    let mut uses = vec![BTreeSet::new(); written.len()];
+    let mut calls = Vec::new();
+    for (module, made) in written.iter().enumerate() {
+        for piece in made.each() {
+            if blocked_by(written, &mut found, &piece.reach).is_some() {
                 continue;
             }
-            let back = piece
-                .unimported
-                .iter()
-                .find(|(of, _)| leads(&uses, *of, module));
-            if let Some((_, at)) = back {
-                let what = "a specialization that calls back into a crate that uses its own";
-                piece.reach.broken = Some(unsupported(*at, what));
-            } else {
-                uses[module].extend(piece.unimported.iter().map(|(of, _)| *of));
-            }
+            let used = piece.reach.uses.iter().map(|(used, _, _)| *used);
+            uses[module].extend(used.filter(|used| *used != module));
+            calls.extend(piece.unimported.iter().map(|(of, _)| (*of, module)));
         }
     }
+    let circular = calls.iter().any(|&(of, module)| leads(&uses, of, module));
+    circular.then_some(uses)
 }
 
 /// Whether the crate `from` uses the crate `to`, itself or through others.

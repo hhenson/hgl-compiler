@@ -14,7 +14,8 @@
 //! - `collections`: the Rust types of sets and dictionaries.
 //! - `composites`: the Rust types of structs, tuples and fixed lists.
 //! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call
-//!   an `eval` makes. A connection of a struct is written in `graphs::structs`.
+//!   an `eval` makes. A connection of a struct is written in `graphs::structs`, and
+//!   an `if` or a `switch` over a connection in `graphs::branches`.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
 //! - `nodes`: a written node's interface, guards and hooks. A call of `format` is
 //!   written in `nodes::format`, a read of a list or a window in `nodes::lists`, and
@@ -28,6 +29,8 @@
 //!
 //! It reads no expression and no callee of the typed tree (`tests/boundary.rs`).
 
+#[cfg(test)]
+mod branches_tests;
 mod collections;
 #[cfg(test)]
 mod collections_tests;

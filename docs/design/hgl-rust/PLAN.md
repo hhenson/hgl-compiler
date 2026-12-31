@@ -161,6 +161,15 @@ crate can name a struct of another. Lowering gives `Member`, `Compare`, the plan
 (`hgl_lower::equality`) and each computed constant as a function. Left: `append`, a write of a field, a
 result, a lifted call over such a value, and a connection of a nullable or of a list that grows.
 
+Of 2b's cells, generated code has a `state` and a `cache` of a scalar with a first value (#4627), as the branches
+of 4a need one to show that they start fresh. Cells of other types are left.
+
+Of 4a, generated code has `if` and `switch` over a connection with one scalar result or none (#4627): with
+and without `else`, by a `bool`, an integer or a text, with an early `return`, a `var` that a branch assigns and
+ordinary values. A branch takes scalar connections. Reported with their place: a result or a taken connection
+that is a struct, a collection, a window or a reference, more than one result, and an enum as the selector.
+A failure as the graph is built keeps the order of the source (ERR-17), without a second wiring of a branch.
+
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts
 `step` in the scalar example from #3071. The stateful `check` node (2b)

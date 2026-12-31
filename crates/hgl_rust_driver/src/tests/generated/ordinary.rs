@@ -92,31 +92,20 @@ test rows_of_a_node { assert eval climbed([1]) == [6] }
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn an_instance_calls_a_crate_that_its_module_does_not_import() {
-    let lower = "module lower
-export const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b
-";
-    let grades = "module grades
-export struct Grade {
-    label: str
-    rank: i64
-}
-impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank
-";
-    let client = "module client
-use lower::{same}
-use grades::{Grade}
-const fn graded(label: str, rank: i64) -> tuple<Grade, i64> => (Grade(label: label, rank: rank), 1)
-test through {
-    assert same(graded(\"a\", 1), graded(\"b\", 1))
-    assert !same(graded(\"a\", 1), graded(\"a\", 2))
-}
-test whole { assert same(Grade(label: \"a\", rank: 1), Grade(label: \"b\", rank: 1)) }
-";
     let directory = scratch();
     let files = [
-        ("lower.hgl", lower),
-        ("grades.hgl", grades),
-        ("client.hgl", client),
+        (
+            "lower.hgl",
+            include_str!("../../../tests/goldens/callbacks/lower.hgl"),
+        ),
+        (
+            "grades.hgl",
+            include_str!("../../../tests/goldens/callbacks/grades.hgl"),
+        ),
+        (
+            "client.hgl",
+            include_str!("../../../tests/goldens/callbacks/client.hgl"),
+        ),
     ];
     assert_eq!(
         record(directory.path(), &files),

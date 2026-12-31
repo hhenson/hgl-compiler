@@ -194,9 +194,11 @@ fn uses(made: &[crate::Crate], name: &str, used: &str) -> bool {
 }
 
 const BACK: &str = "a specialization that calls back into a crate that uses its own";
-const LOWER: &str = "module lower
-export const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b
-";
+/// `client` imports `lower` and `grades`, and neither of those the other. The driver's
+/// `generated::ordinary` builds and runs the same files.
+const LOWER: &str = include_str!("../../hgl_rust_driver/tests/goldens/callbacks/lower.hgl");
+const GRADES: &str = include_str!("../../hgl_rust_driver/tests/goldens/callbacks/grades.hgl");
+const CLIENT: &str = include_str!("../../hgl_rust_driver/tests/goldens/callbacks/client.hgl");
 
 /// OPS-2, GEN-2, GEN-16: an instance of a generic function stands in its own module's
 /// crate. One that would call the `==` of a module whose crate uses that one is left out,
@@ -226,29 +228,49 @@ test here { assert graded(1) == graded(1) }
 /// its own, though its module does not import that one.
 #[test]
 fn an_instance_calls_a_module_that_it_does_not_import() {
-    let grades = "module grades
-export struct Grade {
-    label: str
-    rank: i64
-}
-impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank
-";
-    let client = "module client
-use lower::{same}
-use grades::{Grade}
-const fn graded(rank: i64) -> tuple<Grade, i64> => (Grade(label: \"a\", rank: rank), 1)
-test through { assert same(graded(1), graded(1)) }
-test whole { assert same(Grade(label: \"a\", rank: 1), Grade(label: \"b\", rank: 1)) }
-";
     let files = [
         ("lower.hgl", LOWER),
-        ("grades.hgl", grades),
-        ("client.hgl", client),
+        ("grades.hgl", GRADES),
+        ("client.hgl", CLIENT),
     ];
     let (blocked, made) = crates(&files);
     assert_eq!(blocked, [None, None]);
     assert!(uses(&made, "client", "lower") && uses(&made, "lower", "grades"));
     assert!(!uses(&made, "grades", "lower"));
+}
+
+/// A function that is left out makes no crate use another: here one of `grades` that calls
+/// `lower`, and a third that is not written. Where nothing is left out, the crates would use
+/// each other.
+#[test]
+fn a_function_that_is_left_out_makes_no_circle() {
+    let grades = |more: &str| {
+        let head = "module grades\nuse lower::{same}\n";
+        GRADES.replacen("module grades\n", head, 1) + more
+    };
+    let grown = "const fn grown(x: i64) -> list<i64> {
+    var xs: list<i64> = []
+    append(xs, x)
+    return xs
+}
+const fn helper() -> bool => same(1, 1) && len(grown(1)) == 1
+";
+    let helper = "const fn helper() -> bool => same(1, 1)\n";
+    let back = Some(BACK.to_owned());
+    let cases = [
+        (grades(grown), [None, None], true),
+        (grades(helper), [back.clone(), back], false),
+    ];
+    for (grades, wanted, used) in cases {
+        let files = [
+            ("lower.hgl", LOWER),
+            ("grades.hgl", &*grades),
+            ("client.hgl", CLIENT),
+        ];
+        let (blocked, made) = crates(&files);
+        assert_eq!(blocked, wanted);
+        assert_eq!(uses(&made, "lower", "grades"), used);
+    }
 }
 
 /// Two generic modules, neither of which imports the other, can each call back into the
