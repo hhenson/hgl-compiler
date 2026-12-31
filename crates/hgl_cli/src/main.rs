@@ -17,6 +17,7 @@
 //! hgl run [roots]       an application of the program, run on a target
 //! hgl add, hgl update   release tags --[choose]--> hgl.toml, then fetch
 //! hgl fetch             hgl.toml --[fetch]--> the libraries' trees in the cache, hgl.lock
+//! hgl libraries         hgl.toml, hgl.lock --> each library of the build, printed
 //! ```
 //!
 //! `tokens` and `tree` read one file. Program commands read every `.hgl`
@@ -39,7 +40,8 @@
 //!
 //! `hgl fetch`, `hgl add` and `hgl update` exit with status 1 where a manifest, a library or the lock
 //! is refused, and with status 2 where git fails, `--offline` would fetch,
-//! or no `hgl.toml` is found.
+//! or no `hgl.toml` is found. `hgl libraries` exits with status 2 where it
+//! cannot tell the libraries, as a command that builds them does.
 //!
 //! A real-time application run that stops cleanly after an interrupt exits
 //! with status 0 and prints the publications recorded before it stopped.
@@ -50,6 +52,7 @@
 mod check_json;
 mod doc;
 mod fetch;
+mod libraries;
 mod open_calls_json;
 mod progress;
 mod project;
@@ -161,6 +164,9 @@ enum Command {
     Add(fetch::AddArgs),
     /// Raise library releases to the newest this compiler supports and fetch.
     Update(fetch::UpdateArgs),
+    /// List the libraries of the build: what names each, where it comes from
+    /// and where its tree is. It fetches nothing.
+    Libraries(libraries::LibrariesArgs),
     /// Test instrumentation (#1437): print the analyser's typed bodies,
     /// for `diff -u` between two compiler revisions.
     #[command(hide = true)]
@@ -655,7 +661,7 @@ fn main() -> ExitCode {
     if let Err(status) = cli.command.check_optimisation() {
         return status;
     }
-    if let Err(status) = project::resolve(&mut cli.command) {
+    if let Err(status) = project::resolve(&mut cli.command, cli.quiet) {
         return status;
     }
     if let Some(json) = cli.command.progress_json() {
@@ -766,6 +772,7 @@ fn main() -> ExitCode {
         Command::Fetch(arguments) => fetch::run(arguments),
         Command::Add(arguments) => fetch::add(arguments),
         Command::Update(arguments) => fetch::update(arguments),
+        Command::Libraries(arguments) => libraries::run(&arguments),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Command::NativeBuildChild {
             parent,

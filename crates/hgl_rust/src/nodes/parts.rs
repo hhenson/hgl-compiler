@@ -17,6 +17,7 @@ use hgl_lower::nodes::{Input, Role};
 
 use super::Writer;
 use super::values::Repr;
+use crate::collections::Keyed;
 use crate::composites::{PATH, Shape, member, together};
 use crate::graphs;
 
@@ -82,6 +83,11 @@ impl Writer<'_> {
         let at = value.at;
         let binding = &self.bindings[of.root];
         let ty = &binding.ty;
+        if let ([Step::Key(key)], Some(Keyed::Dict(key_ty, _))) =
+            (of.path.as_slice(), Keyed::of(ty))
+        {
+            return self.entry(of, (&**key, key_ty), at, depth);
+        }
         // TYPE-9. A part of an `atomic` is a part of the one value it holds.
         let held = match ty {
             Type::Atomic(whole) => Some(&**whole),

@@ -176,7 +176,7 @@ pub(in crate::values) fn tests_its_body(
 /// Where the loops of a body bind their names. A type parameter declared at
 /// one is the field value of a loop over an `S` (GEN-10h), which stands for
 /// a type of its own until an instance reads the loop.
-pub(super) fn field_values(program: &Program, owner: (usize, usize)) -> Vec<Location> {
+pub(in crate::values) fn field_values(program: &Program, owner: (usize, usize)) -> Vec<Location> {
     if !program.generic_field_loops.contains(&owner) {
         return Vec::new();
     }

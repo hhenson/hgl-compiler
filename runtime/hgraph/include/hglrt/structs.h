@@ -507,6 +507,17 @@ bool bundle_only_departures(const E& view) {
         return (parts.take(child<I>(view)) && ...);
     }(std::make_index_sequence<field_count<schema_of<E>>>{}) && parts.some();
 }
+
+/// `names_change` of a struct or a tuple: a part keeps the update, or was lost.
+template <class E>
+bool bundle_names_change(const E& view) {
+    const auto changed = [&](const auto& part, std::size_t index) {
+        return keeps_update(part) || lost(view, part, index);
+    };
+    return [&]<std::size_t... I>(std::index_sequence<I...>) {
+        return (changed(child<I>(view), I) || ...);
+    }(std::make_index_sequence<field_count<schema_of<E>>>{});
+}
 } // namespace detail
 
 /// The endpoint of a struct, `NativeTSB<T>`: hgraph's nominal bundle whose
@@ -603,6 +614,12 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
         return detail::bundle_only_departures(view);
     }
 
+    /// TYPE-16c: whether `delta` has an update or a removal, or a window was sampled.
+    template <class E>
+    static bool names_change(const E& view) {
+        return detail::bundle_names_change(view);
+    }
+
     /// The whole value the struct holds, where it can be read whole, and
     /// none where a part of it is not valid.
     template <class E>
@@ -683,6 +700,12 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
     template <class E>
     static bool only_departures(const E& view) {
         return detail::bundle_only_departures(view);
+    }
+
+    /// TYPE-16c: whether `delta` has an update or a removal, or a window was sampled.
+    template <class E>
+    static bool names_change(const E& view) {
+        return detail::bundle_names_change(view);
     }
 
     /// The whole value the tuple holds, or none where a part is not valid.
@@ -1850,9 +1873,35 @@ struct list_value {};
 template <class... E>
 struct tuple_value {};
 
+/// The value schema of a window field whose `V` the window holds whole, a
+/// nullable, a collection or a tuple (TYPE-9, TYPE-11): the growing list of
+/// its live samples, each as hgraph's value of the C++ type `V`, which is what
+/// the field's `TSW<V>` holds. `list_value` would name each sample by its
+/// parts, which the window's endpoint does not have.
+template <class V>
+struct sample_list {};
+
+/// The value schema of a struct's `atomic<S?>` field (TYPE-9, TYPE-16): one
+/// value of the C++ type `V`, a `std::optional`, as the field's `TS<V>` holds
+/// it. `S?` alone is hgraph's `Optional` of the struct's schema, another form.
+template <class V>
+struct whole_value {};
+
 namespace detail {
+/// A delta that is a type of its own (TYPE-16b), which hgraph holds as one
+/// registered scalar, though some name their properties as a struct does
+/// (`written_struct`).
+template <class T>
+inline constexpr bool distinct_delta =
+    struct_change<T> || is_list_delta<T>::value || is_tuple_delta<T>::value || is_nullable_delta<T>::value;
+template <class K>
+inline constexpr bool distinct_delta<set_delta<K>> = true;
+template <class K, class V, class D>
+inline constexpr bool distinct_delta<dict_delta<K, V, D>> = true;
+
 /// A concrete C++ member type as the value schema of a generic bundle
 /// field. These are the same shapes the compiler checks for a named field.
+/// A delta is itself, as its `TS` holds it.
 template <class T>
 struct bundle_value { using type = T; };
 
@@ -1862,7 +1911,7 @@ struct bundle_value<T> { using type = typename hgraph::native_bundle<T>::schema;
 /// TYPE-18: a type argument may be an ordinary-only struct (e.g. one
 /// containing Type). Use the same schema for the argument and its field.
 template <written_struct T>
-    requires (!hgraph::NativeBundleValue<T>)
+    requires (!hgraph::NativeBundleValue<T> && !distinct_delta<T>)
 struct bundle_value<T> { using type = configured<T>; };
 
 // TYPE-6: an indirect edge has an ordinary owner, not a scalar schema.
@@ -1906,10 +1955,26 @@ template <class K, class V>
 struct bundle_value<dict<K, V>> {
     using type = collection_schema<dict<K, V>, hgraph::Map<K, typename bundle_value<V>::type>, K, V>;
 };
+
+/// Whether a window holds its `V` whole, as the library's own value.
+template <class V>
+inline constexpr bool whole_sample = is_optional<V>::value || is_tuple<V>::value || is_list<V>::value ||
+                                     is_fixed_list<V>::value || is_set<V>::value || is_dict<V>::value;
+
+template <class V, bool Whole = whole_sample<V>>
+struct window_value { using type = list_value<typename bundle_value<V>::type>; };
+template <class V>
+struct window_value<V, true> { using type = sample_list<V>; };
 } // namespace detail
 
 template <class T>
 using bundle_value = typename detail::bundle_value<T>::type;
+
+/// The value schema of a window field of `V` in a struct's bundle (TYPE-9,
+/// TYPE-11). A generic struct's template and a concrete struct both ask it,
+/// so that an inherited field has one schema.
+template <class V>
+using window_value = typename detail::window_value<V>::type;
 
 /// Marks a generic type argument's position in a compile-time nominal struct
 /// schema name when value arguments are also present (TYPE-3, TYPE-9).
@@ -2137,6 +2202,20 @@ struct hgraph::scalar_descriptor<hglrt::list_value<E, N>> {
             return TypeRegistry::instance().fixed_list(scalar_descriptor<E>::value_meta(), N);
         }
     }
+};
+
+template <class V>
+struct hgraph::scalar_descriptor<hglrt::sample_list<V>> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return TypeRegistry::instance().list(scalar_descriptor<V>::value_meta());
+    }
+};
+
+template <class V>
+struct hgraph::scalar_descriptor<hglrt::whole_value<V>> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() { return scalar_descriptor<V>::value_meta(); }
 };
 
 namespace hglrt::detail {
@@ -2418,6 +2497,13 @@ namespace hgraph::static_schema_detail {
 template <class T>
 inline constexpr bool native_field_matches<T, ::hglrt::configured<T>> = true;
 
+/// TYPE-9, TYPE-11: the samples of a window, and an `atomic<S?>`, are held as
+/// values of the member's own C++ types.
+template <class V>
+inline constexpr bool native_field_matches<::hglrt::list<V>, ::hglrt::sample_list<V>> = true;
+template <class V>
+inline constexpr bool native_field_matches<V, ::hglrt::whole_value<V>> = true;
+
 // hgraph matches a `native_bundle` member to its declared field by one
 // canonical spelling of each side (`canonical_scalar_schema`, hgraph 0.9.36):
 // a standard container and the schema marker it maps to compare equal. The
@@ -2456,6 +2542,27 @@ struct canonical_scalar_schema<::hglrt::list<T>> {
 template <class... E>
 struct canonical_scalar_schema<::hglrt::tuple_value<E...>> {
     using type = FixedTuple<canonical_scalar_schema_t<E>...>;
+};
+
+/// A window's samples and an `atomic<S?>` are spelled as the member is.
+template <class V>
+struct canonical_scalar_schema<::hglrt::sample_list<V>> {
+    using type = canonical_scalar_schema_t<::hglrt::list_value<V>>;
+};
+template <class V>
+struct canonical_scalar_schema<::hglrt::whole_value<V>> {
+    using type = canonical_scalar_schema_t<V>;
+};
+
+/// The compiler names the window itself in the struct's `NominalTSB`: this is
+/// the form hgraph's own mapping gives the samples, as of any other window.
+template <class V>
+struct native_ts_field<::hglrt::list<V>, ::hglrt::sample_list<V>> {
+    using type = TSL<TS<V>>;
+};
+template <class V>
+struct native_ts_field<V, ::hglrt::whole_value<V>> {
+    using type = TS<V>;
 };
 
 /// A list field's temporal form: the `lists` family's `TSL` of the element's
@@ -2506,6 +2613,42 @@ struct field_access<T, ::hglrt::configured<T>> {
     static T unbox(const ValueView& value) {
         return value.checked_as<::hglrt::configured<T>>().held;
     }
+};
+
+/// TYPE-11: a window field's samples, oldest first, each one value of `V`.
+template <class V>
+struct field_access<::hglrt::list<V>, ::hglrt::sample_list<V>> {
+    using Member = ::hglrt::list<V>;
+
+    static void pack(BundleBuilder& builder, std::size_t index, const Member& value) {
+        const ValueTypeRef field = builder.field_binding(index);
+        const auto& schema = *field.schema();
+        ListBuilder samples{value_type_for_wiring(schema.element_type), schema};
+        for (const V& sample : value) {
+            samples.push_back(Value{sample}.view());
+        }
+        builder.set(index, samples.build(field));
+    }
+
+    static Member unbox(const ValueView& value) {
+        const ListView held = value.as_list();
+        Member samples;
+        samples.reserve(held.size());
+        for (std::size_t index = 0; index < held.size(); ++index) {
+            samples.push_back(held.at(index).template checked_as<V>());
+        }
+        return samples;
+    }
+};
+
+/// TYPE-9, TYPE-16: an `atomic<S?>` field, one value of the optional.
+template <class V>
+struct field_access<V, ::hglrt::whole_value<V>> {
+    static void pack(BundleBuilder& builder, std::size_t index, const V& value) {
+        builder.set(index, Value{value});
+    }
+
+    static V unbox(const ValueView& value) { return value.template checked_as<V>(); }
 };
 
 /// A keyed field across the whole-value boundary. The authored C++

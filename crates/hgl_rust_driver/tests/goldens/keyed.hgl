@@ -1,0 +1,91 @@
+module demo.keyed_parts
+
+fn notional(book: dict<str, f64>) -> f64 {
+    when {
+        var sum = 0.0
+        for id, worth in book { sum += worth }
+        return sum
+    }
+}
+
+fn latest(ids: str, price: f64) -> dict<str, f64> {
+    inject out
+    when valid(ids) && valid(price) { out[ids] = price }
+}
+
+fn wanted(ids: set<str>) -> i64 {
+    when { return len(ids) }
+}
+
+fn screens(id: str) -> set<str> {
+    when { return delta<set<str>>(added: {id,}) }
+}
+
+fn one(book: dict<str, f64>) -> f64 => book["VOD"]
+
+test whole_book {
+    assert eval notional([{"VOD": 100.0, "BP": 50.0}, delta<dict<str, f64>>(updated: {"VOD": 120.0}), {"BP": 5.0}]) == [150.0, 170.0, 5.0]
+}
+
+test by_key {
+    assert eval latest(["VOD", "BP", "VOD"], [1.0, 2.0, 3.0]) == [
+        {"VOD": 1.0},
+        delta<dict<str, f64>>(updated: {"BP": 2.0}),
+        delta<dict<str, f64>>(updated: {"VOD": 3.0}),
+    ]
+}
+
+test counted { assert eval wanted([{"VOD", "BP"}, delta<set<str>>(removed: {"BP",})]) == [2, 1] }
+
+# END-5: a member that is there already is no change, and no tick.
+test joined { assert eval screens(["a", "b", "a"]) == [{"a",}, delta<set<str>>(added: {"b",}), _] }
+
+# TIME-10: a reader of one entry does not run for another one.
+test one_entry {
+    assert eval one([
+        {"VOD": 1.0, "BP": 2.0},
+        delta<dict<str, f64>>(updated: {"BP": 3.0}),
+        delta<dict<str, f64>>(updated: {"VOD": 4.0}),
+    ]) == [1.0, _, 4.0]
+}
+
+# TIME-7, TYPE-16: a key leaves by a change, and one that is not there is ignored.
+fn quoted(id: str, price: f64) -> dict<str, f64> {
+    inject out
+    when {
+        if price < 0.0 { return delta<dict<str, f64>>(removed: {id,}) }
+        out[id] = price
+    }
+}
+test a_key_leaves {
+    assert eval quoted(["a", "b", "a", "a"], [1.0, 2.0, -1.0, -1.0]) == [
+        {"a": 1.0},
+        {"a": 1.0, "b": 2.0},
+        delta<dict<str, f64>>(removed: {"a",}),
+        _,
+    ]
+}
+
+# TIME-7: a set given whole is its change from the one held.
+fn only(id: str) -> set<str> { when { return {id,} } }
+test a_whole_set { assert eval only(["a", "a", "b"]) == [{"a",}, _, {"b",}] }
+
+# TYPE-1: keys of other types, from one node to another.
+fn numbered(n: i64, price: f64) -> dict<i64, f64> {
+    inject out
+    when { out[n] = price }
+}
+fn priced(book: dict<i64, f64>, n: i64) -> f64 { when valid(book[n]) { return book[n] } }
+fn price_of(n: i64, price: f64) -> f64 => priced(numbered(n, price), n)
+fn by_day(day: date, count: i64) -> dict<date, i64> {
+    inject out
+    when { out[day] = count }
+}
+fn days(book: dict<date, i64>) -> i64 { when { return len(book) } }
+fn days_held(day: date, count: i64) -> i64 => days(by_day(day, count))
+test other_keys {
+    assert eval price_of([7, 8, 7], [1.0, 2.0, 3.0]) == [1.0, 2.0, 3.0]
+    assert eval days_held([@2026-01-02, @2026-01-03, @2026-01-02], [1, 2, 3]) == [1, 2, 2]
+}
+
+# eval-run: compiler, 8 tests: dictionaries and sets of scalars, by one record for both targets
