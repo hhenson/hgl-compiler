@@ -133,7 +133,8 @@ impl Holds {
         }
     }
 
-    fn list(&self) -> String {
+    /// The names, as the elements of a C++ list.
+    pub(super) fn list(&self) -> String {
         self.names.join(", ")
     }
 }
@@ -327,11 +328,15 @@ impl<'a> Emitter<'a> {
             let child = &sites.children[child];
             child.at == at && kinds.contains(&child.kind)
         };
-        let reached: std::collections::BTreeSet<usize> = (0..sites.children.len())
+        let mut reached: std::collections::BTreeSet<usize> = (0..sites.children.len())
             .filter(|&child| made(child))
             .flat_map(|child| &sites.children[child].reaches)
             .copied()
             .collect();
+        // GEN-39e.7: a program chooses what a dispatch in the child holds.
+        if let Some(view) = self.view {
+            reached.extend(self.services.child_clients(self.program, view, sites, made));
+        }
         let mut names: Vec<String> = reached
             .into_iter()
             .map(|number| self.service_name(number))

@@ -23,9 +23,10 @@ fn passes(source: &str) {
 
 /// The laws of an evaluation (S1 to S7) on generated code: a write after a removal
 /// (END-5) and after an `invalidate` of another key, of the same one and of the
-/// whole (END-4, END-11), `last_modified` of an entry that was just written (END-6),
-/// and a failure between two writes (ERR-5). The hgraph target writes no
-/// `invalidate` of an entry, so its record is left out.
+/// whole (END-4, END-11), and a failure between two writes (ERR-5). The hgraph target
+/// writes no `invalidate` of an entry, so its record is left out. The analyser takes no
+/// `last_modified` of an entry of `out` (TIME-9), so the engine's own test has that law
+/// (END-6, `collections`).
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn an_evaluation_keeps_its_laws_in_generated_code() {
@@ -44,13 +45,6 @@ fn barred(id: str, other: str) -> dict<str, i64> {
         out[other] = 1
         invalidate(out[id])
         out[other] = 2
-    }
-}
-fn stamped(id: str) -> dict<str, bool> {
-    inject out
-    when {
-        out[id] = false
-        out[id] = last_modified(out[id]) == null
     }
 }
 fn cut(x: i64) -> dict<str, i64> {
@@ -80,13 +74,6 @@ test written_beside_an_invalidated_entry {
     ]
     assert raises(\"value.write_after_invalidate\") { eval barred([\"a\"], [\"a\"]) }
 }
-test the_time_before_the_evaluation {
-    assert eval stamped([\"a\", \"a\", \"b\"]) == [
-        {\"a\": true},
-        delta<dict<str, bool>>(updated: {\"a\": false}),
-        delta<dict<str, bool>>(updated: {\"b\": true}),
-    ]
-}
 test a_failure_between_two_writes {
     assert raises(\"numeric.division_by_zero\") { eval cut([0]) }
 }
@@ -112,6 +99,9 @@ fn relayed(book: dict<i64, i64>, tick: bool) -> dict<i64, i64> {
     when valid(book) { return book }
 }
 fn knows(book: dict<str, i64>, id: str) -> bool { when { return has(book, id) } }
+fn absent(book: dict<str, i64>, id: str) -> bool {
+    when { return last_modified(book[id]) == null }
+}
 fn sum_of(a: i64, b: i64) -> i64 {
     when {
         let held: set<i64> = {a, b}
@@ -134,6 +124,7 @@ test passes_on {
 }
 test reads {
     assert eval knows([{\"a\": 1}], [\"a\", \"b\"]) == [true, false]
+    assert eval absent([{\"a\": 1}], [\"a\", \"b\"]) == [false, true]
     assert eval sum_of([1, 1], [2, 1]) == [5, 2]
 }
 test composes {

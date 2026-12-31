@@ -234,8 +234,8 @@ fn kept(x: i64) -> i64 {
     assert!(statements("kept")[0].plan.is_none());
 }
 
-/// TIME-7, TYPE-16, END-6, END-8, END-11: a write, a read and an `invalidate` of an
-/// entry of `out`, a change and what an input published have plans beside the typed
+/// TIME-7, TYPE-16, END-6, END-8, END-11: a write and an `invalidate` of an entry of
+/// `out`, a read and a question of one of an input, a change and what an input published have plans beside the typed
 /// leaves. A property that is read of a change has none yet.
 #[test]
 fn a_collection_has_plans() {
@@ -252,9 +252,8 @@ fn kept(k: str, x: i64) -> dict<str, i64> {
     }
 }
 fn read(book: dict<str, i64>, k: str) -> i64 { when { return book[k] } }
-fn since(k: str) -> dict<str, bool> {
-    inject out
-    when { out[k] = last_modified(out[k]) == null }
+fn since(book: dict<str, i64>, k: str) -> bool {
+    when { return last_modified(book[k]) == null }
 }
 fn passed(ids: set<str>) -> atomic<set<str>> { when { return delta_value(ids).added } }
 fn whole(k: str) -> set<str> { when { return {k,} } }
@@ -324,15 +323,8 @@ fn whole(k: str) -> set<str> { when { return {k,} } }
 
     let part = published("read").part.as_ref().unwrap();
     assert!(matches!(part.path.as_slice(), [Step::Key(key)] if key.local() == Some(1)));
-    let Some(StatementKind::Publish {
-        change: Change::Whole(value),
-        ..
-    }) = statements("since")[0].plan.as_deref()
-    else {
-        panic!("a write of an entry");
-    };
-    let ValueKind::TestNull(asked, true, _) = &value.kind else {
-        panic!("{value:?}");
+    let ValueKind::TestNull(asked, true, _) = &published("since").kind else {
+        panic!("a test against null");
     };
     let part = asked.part.as_ref().unwrap();
     assert_eq!(part.asks, Some(EndpointOperation::LastModified));

@@ -142,6 +142,7 @@ impl<'a> Typer<'a> {
             // A trial rolls both back. Replaying warning facts alone
             // cannot restore the judgement or the pending part check.
             requirement_uses: self.requirement_use_mark(),
+            deferred_keys: self.deferred_key_mark(),
             deferred_bodies: self.deferred_bodies.len(),
             type_queries: self.type_query_locations.len(),
             immediate_calls: self
