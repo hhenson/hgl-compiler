@@ -561,6 +561,7 @@ impl Writer<'_> {
             let mut body = self.statements(&arm.body, depth + 1, ends);
             if let Some(gives) = &arm.gives {
                 let given = self.operand(gives, choice.at);
+                body.push_str(&self.noted(depth + 1));
                 let _ = writeln!(body, "{tab}    {given}");
             }
             arms[usize::from(!holds)] = body;

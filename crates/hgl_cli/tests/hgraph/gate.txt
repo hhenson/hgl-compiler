@@ -1,6 +1,7 @@
 a_nullable_struct_replays_and_records_on_the_sdk
 a_source_yields_whole_values_and_deltas_on_the_sdk
 an_application_runs_on_the_sdk
+application_output::a_programs_streams_are_those_of_hgl_run_on_the_sdk
 application_output::application_output_matches_test_eval_on_the_sdk
 build_reuse::build_debug_reports_the_application_launch
 build_reuse::named_tests_extend_partial_builds
@@ -58,6 +59,7 @@ providers::selected_launches_check_providers
 range_passes::a_guarded_index_runs_past_the_pass_limit
 range_passes::the_passes_of_a_constant_range_run_on_the_sdk
 records::assertions_on_the_sdk
+records::branches_on_the_sdk
 records::engine_order_on_the_sdk
 records::entry_parts_on_the_sdk
 records::fixed_parts_on_the_sdk

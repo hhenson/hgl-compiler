@@ -114,6 +114,10 @@ hgl-rust: partial
 - A starting map member samples a valid outer window as modified,
   with no delta or removed value even on a coincident tick (#3798).
 - Composite deltas on selection remain open (4e).
+- Of an `if` or a `switch` over a connection one child runs, in the host's turn. Another
+  selector value, or its loss, stops it, and the next starts fresh. The host depends on each
+  connection that a branch takes, read or not.
+- Left: a branch that takes a connection other than a scalar.
 
 ## CTRL-3
 
@@ -129,6 +133,12 @@ hgraph: done
 
 - An omitted `else` of a consumed temporal `if` is a typed branch with no publication.
   An outputless `if` needs no synthetic result.
+
+hgl-rust: partial
+
+- An `if` over a connection with no `else` has one branch, and no value while the condition is
+  false. One with no result keeps only its sinks.
+- Left: results other than scalars (CTRL-13).
 
 ## CTRL-4
 
@@ -221,6 +231,12 @@ hgraph: partial
   eight guarded passes whose arms both continue exceed it at the loop (`RETURNING_PASSES`, `lib.rs`).
 - Left: the forms the `lowering` entry reports.
 
+hgl-rust: partial
+
+- What follows an early `return` is wired in each branch that goes on. A failure there comes
+  after one in the work of a later branch (ERR-17).
+- Left: the forms the `lowering` entry reports.
+
 ## CTRL-6
 
 analyser: partial
@@ -266,7 +282,9 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A scalar value function evaluates its selector once and tests labels in order. An unmatched selector with no default raises `switch.unmatched`. Graph switches remain unsupported.
+- A scalar value function evaluates its selector once and tests labels in order. An unmatched selector with no default raises `switch.unmatched`.
+- A graph `switch` over a connection selects by a `bool`, an integer or a text, and a label may be computed. An unmatched value fails at the `switch`.
+- Left: an enum selector over a connection, and a graph `switch` over an ordinary value.
 
 ## CTRL-7
 
@@ -480,8 +498,9 @@ hgl-rust: partial
 - On a key change the hand-wired resolver samples valid fields and removes
   previously held fields missing from the new entry, recursively. See
   `graph::selections` for `examples.changed_endpoint.by_key` (#3860).
-- Whole struct and list references, branch samples of composites and
-  generated code remain open.
+- Whole struct and list references and branch samples of composites remain open.
+- A new selection copies the held scalar once. A branch with no value loses the old one.
+- Left: a result that is a struct, a collection, a window or a reference.
 
 ## CTRL-14
 
@@ -511,6 +530,12 @@ hgraph: partial
 - Writes the selections and continuations `lowering` gives. Each selected `var`
   and result has the sample of CTRL-13.
 - Left: the forms the `lowering` entry reports.
+
+hgl-rust: partial
+
+- A branch gives one `var`, or the graph's result. A `var` that each path replaces before a
+  read keeps no producer (FN-3).
+- Left: a selection that gives more than one connection.
 
 ## CTRL-15
 
@@ -542,6 +567,12 @@ hgraph: partial
 - Emits wiring-time and temporal switches, and unrolls range and fixed-list connection loops.
 - Left: field traversal (#373). The loop size and branch return
   restrictions are listed under CTRL-7 and CTRL-14.
+
+hgl-rust: partial
+
+- A graph `for` over a range, and a `switch` over a connection.
+- Left: a `for` over a connection or an ordinary collection, and a `switch` over an ordinary
+  value.
 
 ## CTRL-16
 
