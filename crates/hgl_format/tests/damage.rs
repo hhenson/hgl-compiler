@@ -133,11 +133,15 @@ fn the_same_tokens_in_another_tree_are_found() {
 #[test]
 fn a_file_with_a_syntax_error_is_refused_and_reported() {
     // The parser reports the first, the lexer the second, and the check of
-    // literals the third.
+    // literals the third. In the last two a blank line cuts a clause off its
+    // declaration (LEX-5), so there is none for the formatter to remove
+    // (SDOC-5).
     for text in [
         "module m\nconst fn f( => 1\n",
         "module m\nconst A: str = \"open\n",
         "module m\nconst A: date = @2026-02-30\n",
+        "module m\nconst fn f<T>(a: T) -> T\n\n    requires T in {i64, f64}\n    => a\n",
+        "module m\nconst fn f(a: i64) -> i64\n\n    expect a > 0 raises \"m.low\"\n    => a\n",
     ] {
         let mut sources = SourceMap::new();
         let file = sources.add("test.hgl", text).unwrap();

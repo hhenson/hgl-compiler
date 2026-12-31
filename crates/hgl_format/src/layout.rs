@@ -413,13 +413,6 @@ fn blank_before(token: &SyntaxToken) -> Option<Blank> {
         if first(&item) != Some(start(token)) {
             return None;
         }
-        // SDOC-5: clauses follow "without intervening blank lines".
-        if matches!(
-            item.kind(),
-            RequiresClause | ExpectClause | OperatorProperties
-        ) {
-            return Some(Blank::Removed);
-        }
         if let Some(before) = item.prev_sibling() {
             let kinds = [before.kind(), item.kind()];
             if kinds.into_iter().all(is_definition) {
@@ -601,12 +594,6 @@ mod tests {
     fn a_blank_line_between_two_forms_of_break_stays() {
         let source = "module m\r \nconst A: i64 = 1\n";
         assert_eq!(formatted(source), source);
-    }
-
-    #[test]
-    fn a_clause_has_no_blank_line_above() {
-        let source = "module m\n\nconst fn f<T>(a: T) -> T\n\n    requires T in {i64, f64}\n{\n    return a\n}\n";
-        assert_eq!(formatted(source), source.replace("T\n\n", "T\n"));
     }
 
     #[test]
