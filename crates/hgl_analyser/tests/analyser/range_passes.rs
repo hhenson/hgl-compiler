@@ -361,3 +361,23 @@ fn a_type_written_in_a_pass_is_held_to_its_sizes() {
         }
     }
 }
+
+/// CTRL-16, EXPR-17: the range index and field name are both constant
+/// in the inner pass, so only the selected arm is checked.
+#[test]
+fn a_guard_can_combine_a_range_index_and_a_field_name() {
+    let checked = module(
+        r#"struct Q { bid: f64 }
+fn pick(q: Q, x: f64) -> f64 {
+    var y = x
+    for i in 0..<1 {
+        let xs = [for name in q: if i == 0 && name == "bid" { x } else { x + "bad" }]
+        y = xs[0]
+    }
+    return y
+}
+test one { assert eval pick(q: [Q(bid: 1.0)], x: [5.0]) == [5.0] }
+"#,
+    );
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}

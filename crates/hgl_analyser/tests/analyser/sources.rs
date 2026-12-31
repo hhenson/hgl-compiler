@@ -312,3 +312,45 @@ fn which_declarations_are_sources_is_said() {
         [("two_values", true), ("counted", false), ("wired", false)]
     );
 }
+
+/// SOURCE-1: the generator block must contain every yield, including
+/// when a cache initializer is itself a block.
+#[test]
+fn a_cache_initializer_cannot_yield() {
+    let checked = module(
+        r#"fn misplaced() -> i64 {
+    cache n: i64 = {
+        yield 0us: 7
+        1
+    }
+    { yield 1us: n }
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:9 phase/source.statement SOURCE-1"],
+        "{}",
+        checked.report
+    );
+}
+
+/// SOURCE-2, GEN-3b.5: the inequality rules out the only non-time type.
+#[test]
+fn a_yield_time_can_be_narrowed_by_an_inequality() {
+    let checked = module(
+        r#"fn later<T>(const t: T) -> i64 requires T in {duration, i64} && T != i64 {
+    yield t: 7
+}
+test narrowed { assert eval later(t: 1us) == [_, 7] }
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// SOURCE-2, GEN-3b.5: either order of equality proves the time type.
+#[test]
+fn a_yield_time_parameter_can_stand_on_the_right_of_equality() {
+    let checked = module("fn later<T>(const t: T) -> i64 requires duration == T { yield t: 7 }\n");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
