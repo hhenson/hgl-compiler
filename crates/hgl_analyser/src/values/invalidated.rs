@@ -436,7 +436,9 @@ impl Handler<'_> {
                 return Ok(true);
             };
             match &part.kind {
-                ExprKind::Block { statements, value } => {
+                ExprKind::Block {
+                    statements, value, ..
+                } => {
                     self.statements(statements);
                     if let Some(value) = value {
                         self.expression(value);
