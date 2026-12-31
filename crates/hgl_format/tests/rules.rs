@@ -293,6 +293,15 @@ fn a_blank_line_beside_a_function_with_a_block_stays() {
     );
 }
 
+/// SDOC-5, SVC-2, SVC-51: breaking an interface signature must keep it parseable.
+#[test]
+fn wrapped_interface_inputs_end_without_a_comma() {
+    let name = "audit".repeat(30);
+    let text = formatted(&format!("module m\npublish {name}(price: i64)\n"));
+    assert!(text.contains("(\n"), "{text}");
+    assert!(!text.contains("i64,"), "{text}");
+}
+
 /// EXPR-21, LEX-5, LEX-26, CTRL-9: preserve the operand and statement boundaries.
 #[test]
 fn membership_round_trips_across_lines_and_braces() {

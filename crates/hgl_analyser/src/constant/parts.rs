@@ -801,6 +801,80 @@ fn body_of_declaration(
     Some((At { owner, body, used }, unit.files[declared.file].file))
 }
 
+/// GEN-8, GEN-6g: keep the type arguments of a named constant before
+/// signatures are available. Packs, defaults and value arguments still
+/// need the full type reader.
+pub(super) fn named_type(
+    at: At,
+    program: &Program,
+    file: FileId,
+    constants: &Constants,
+) -> Option<Type> {
+    let inputs = match at.term() {
+        Term::Ref(_) => &[][..],
+        Term::Apply {
+            head: Head::Primitive(Primitive::Specialize),
+            inputs,
+        } => inputs.get(1..)?,
+        _ => return None,
+    };
+    let path = walk::written_path(at.body, at.used)?;
+    let name = walk::path_name(path)?;
+    // TYPE-18: the unqualified descriptor type is intrinsic.
+    if inputs.is_empty()
+        && !path.iter().any(crate::body::TokenSite::is_qualifier)
+        && &*name.text == "Type"
+    {
+        return Some(Type::TypeValue);
+    }
+    match program.binding_of(at.owner, at.used)? {
+        Binding::Local {
+            at,
+            kind: LocalKind::GenericParameter,
+        } if inputs.is_empty() => Some(Type::Parameter {
+            name: name.text.to_string(),
+            at: *at,
+        }),
+        Binding::Declarations {
+            module,
+            declarations,
+        } => declarations.iter().find_map(|&declaration| {
+            let declared = &program.modules[*module].declarations[declaration];
+            match declared.kind {
+                DeclarationKind::Enum if inputs.is_empty() => {
+                    Some(super::enum_type(program, (*module, declaration)))
+                }
+                DeclarationKind::Struct => {
+                    let body = super::body_of(program, declared.owner?)?;
+                    let parameters = &body.declaration.generics;
+                    if inputs.len() != parameters.len()
+                        || parameters.iter().any(|p| p.policy != Policy::GenericType)
+                    {
+                        return None;
+                    }
+                    let arguments = inputs
+                        .iter()
+                        .map(|input| {
+                            written_type((at.owner, at.body, input.value), program, file, constants)
+                                .map(Argument::Type)
+                        })
+                        .collect::<Option<_>>()?;
+                    Some(Type::Named {
+                        widths: None,
+                        name: declared.name.clone(),
+                        module: *module,
+                        declaration,
+                        arguments,
+                        kind: NamedKind::Struct,
+                    })
+                }
+                _ => None,
+            }
+        }),
+        Binding::Local { .. } => None,
+    }
+}
+
 /// The struct the written type `place` names.
 fn struct_of(place: At, program: &Program) -> Option<(usize, usize)> {
     match program.binding_of(place.owner, place.used)? {
@@ -1739,6 +1813,32 @@ pub(super) fn with_octets(read: ConstantValue, octets: Octets) -> ConstantValue 
             read: Box::new(read),
             octets,
         },
+    }
+}
+
+/// True where a key is a boolean, or holds one or a lookup by one.
+fn boolean_key(key: &ConstantValue) -> bool {
+    match key {
+        ConstantValue::Bool(_) => true,
+        ConstantValue::Boxed(_, inner, _) => boolean_key(inner),
+        ConstantValue::Tuple(parts) => parts.iter().any(boolean_key),
+        key => has_boolean_index(key),
+    }
+}
+
+/// GEN-17: whether a projection uses a boolean dictionary key.
+pub(super) fn has_boolean_index(value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Entry(base, key, _) => boolean_key(key) || has_boolean_index(base),
+        ConstantValue::Field(base, _, _)
+        | ConstantValue::Boxed(_, base, _)
+        | ConstantValue::BoxRead(_, base)
+        | ConstantValue::Unary(_, base)
+        | ConstantValue::Constructed { from: base, .. } => has_boolean_index(base),
+        ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
+            has_boolean_index(left) || has_boolean_index(right)
+        }
+        _ => false,
     }
 }
 
