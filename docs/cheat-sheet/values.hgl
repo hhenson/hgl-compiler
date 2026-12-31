@@ -24,6 +24,29 @@ test forward_defaults {
     assert resolved_width(W<3, 2, 2>(v: 7)).v == 7
 }
 
+# GEN-2d, GEN-5: the call that leaves the default out chooses its `make`.
+operator make<T>() -> T
+impl const fn make() -> i64 => 1
+impl const fn make() -> str => "x"
+const fn pass<T>(v: T) -> T => v
+const fn boxed_default<T, const x: Boxed<T> = Boxed(value: make())>() -> T => x.value
+const fn passed_default<T, const x: T = pass<T>(make())>() -> T => x
+
+test defaults_chosen_by_their_result {
+    assert boxed_default<i64>() == 1 && boxed_default<str>() == "x"
+    assert passed_default<i64>() == 1 && passed_default<str>() == "x"
+}
+
+# GEN-2d: a fixed constructor, an ordinary call and arithmetic.
+const fn three() -> i64 => 3
+const fn fixed<T, const x: Boxed<i64> = Boxed(value: 1)>(y: T) -> i64 => x.value
+const fn called<const x: i64 = three()>() -> i64 => x
+const fn summed<const x: i64 = 1 + 2>() -> i64 => x
+
+test a_constructor { assert fixed(1) == 1 }
+test a_call { assert called() == 3 && called<three()>() == 3 }
+test arithmetic { assert summed() == 3 }
+
 struct WeekRow { marks: list<i64, 5> }
 
 # GEN-10b: the field that fits binds the size before its default.

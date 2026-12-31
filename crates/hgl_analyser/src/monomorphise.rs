@@ -63,6 +63,7 @@ use crate::values::part_equalities::compared_by_parts;
 use crate::values::part_orders::{
     ConcreteStructs, PartOrder, PartOrdering, PartOrders, compared_parent, part_orders,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -80,8 +81,8 @@ use crate::instance_set::{Instance, InstanceId, InstanceKey, InstanceState};
 use crate::pack_slots::{Captures, Slot};
 use crate::signals::is_signal;
 use crate::{
-    Argument as GenericArgument, DeclarationKind, Detail, LayoutApplications, Program, Role,
-    Signature, Type,
+    Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, LayoutApplications,
+    Program, Role, Signature, Type,
 };
 
 /// One instance the pass made for a target, in the form lowering writes:
@@ -1166,7 +1167,7 @@ impl Monomorphised {
         Some(Asked {
             module: *module,
             declaration: *declaration,
-            generics: callee.generics().to_vec(),
+            generics: instance_generics(program, callee).into_owned(),
             type_packs: callee.type_packs().to_vec(),
             constants,
             captures: Captures::of(program, callee, signature, arguments),
@@ -1396,6 +1397,72 @@ pub enum Missing {
     Followed,
 }
 
+/// GEN-2d, UNIT-13: a cold reading can leave a call or constructor unknown.
+/// Once bodies are available, use its computed value for both the request
+/// and the lookup. Borrow unchanged arguments on the ordinary path.
+fn instance_generics<'a>(program: &Program, callee: &'a Callee) -> Cow<'a, [GenericArgument]> {
+    let mut arguments = Cow::Borrowed(callee.generics());
+    let (Callee::Function { defaulted, .. } | Callee::Candidate { defaulted, .. }) = callee else {
+        return arguments;
+    };
+    // GEN-2d.3: an earlier default can depend on a later one. Each
+    // successful read removes one unknown, so a cycle cannot keep us here.
+    loop {
+        let mut changed = false;
+        for &index in defaulted {
+            let Some(GenericArgument::Constant(constant)) = arguments.get(index) else {
+                continue;
+            };
+            if !matches!(
+                constant.value,
+                ConstantValue::Unknown | ConstantValue::Unevaluated
+            ) {
+                continue;
+            }
+            let _apart = program.read_apart();
+            let Some(expression) =
+                crate::values::instance_default(program, callee, &arguments, index)
+            else {
+                continue;
+            };
+            let crate::known_constants::Evaluated::Value(value) =
+                crate::expected_calls::evaluated_argument(program, &expression)
+            else {
+                continue;
+            };
+            if let Some(value) = default_value(&value) {
+                let text = constant.text.clone();
+                arguments.to_mut()[index] =
+                    GenericArgument::Constant(crate::Constant { text, value });
+                changed = true;
+            }
+        }
+        if !changed {
+            return arguments;
+        }
+    }
+}
+
+/// GEN-13: the evaluated constructor has all fields in declaration order.
+/// The parameter's specialized type supplies the struct identity when the
+/// instance reads this tuple of field values.
+fn default_value(value: &Expr) -> Option<ConstantValue> {
+    let parts = |values: &[Expr]| values.iter().map(default_value).collect::<Option<Vec<_>>>();
+    Some(match &value.kind {
+        ExprKind::Literal(value) => value.clone().into(),
+        ExprKind::Construct { arguments, .. } => ConstantValue::Tuple(
+            arguments
+                .iter()
+                .map(|argument| default_value(&argument.value))
+                .collect::<Option<_>>()?,
+        ),
+        ExprKind::Tuple(values) => ConstantValue::Tuple(parts(values)?),
+        ExprKind::Sequence(values) => ConstantValue::List(parts(values)?),
+        ExprKind::NullableValue(inner) => return default_value(inner),
+        _ => return None,
+    })
+}
+
 fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Option<InstanceKey> {
     let (module, declaration) = callee.declaration()?;
     let Detail::Callable(signature) = program.modules[module].details.get(declaration)? else {
@@ -1412,7 +1479,7 @@ fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Optio
     key(
         program,
         (module, declaration),
-        callee.generics(),
+        &instance_generics(program, callee),
         callee.type_packs(),
         &captures,
         &functions_of(arguments),
@@ -1961,6 +2028,41 @@ fn key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GEN-2d, GEN-13: an omitted call and a written call with the same
+    /// value request and find the same concrete instance.
+    #[test]
+    fn a_call_in_a_generic_default_keys_the_instance_by_value() {
+        let program = crate::tests::analyse_callback(
+            "module m\n\
+             const fn three() -> i64 => 3\n\
+             const fn called<const x: i64 = three()>() -> i64 => x\n\
+             const fn omitted() -> i64 => called()\n\
+             const fn written() -> i64 => called<three()>()\n",
+        );
+        let mut diagnostics = Diagnostics::new();
+        let limits = CallableLimits {
+            size: 100,
+            total: 100,
+            depth: 100,
+            growth: 10,
+        };
+        let pass = monomorphise(&program, limits, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let mut positions = Vec::new();
+        for body in program.modules[0].bodies.iter().flatten() {
+            walk_statements(&body.statements, &mut |value| {
+                if let ExprKind::Call {
+                    callee, arguments, ..
+                } = &value.kind
+                {
+                    positions.push(pass.find_call(&program, callee, arguments).unwrap());
+                }
+            });
+        }
+        assert_eq!(positions.len(), 2);
+        assert_eq!(positions[0], positions[1]);
+    }
 
     /// FN-17: gathering a batch of requests must not copy their bodies,
     /// even when the pass has no budget for any of them.

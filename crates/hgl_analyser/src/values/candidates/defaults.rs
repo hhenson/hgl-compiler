@@ -756,25 +756,16 @@ impl Typer<'_> {
         map: &[(Location, &Argument)],
         check: impl FnOnce(&mut Typer<'_>) -> R,
     ) -> R {
-        let at = default.at();
-        let program = self.env.program;
-        let signature = in_instance(signature, map);
-        // GEN-8: explicit arguments inside the initializer use the same
-        // substitution as references to the surrounding generic parameters.
-        crate::values::tables::project_operand(
-            module,
-            &[default.view()],
-            !map.is_empty(),
-            |arg| crate::substitution::placed(arg, map),
-            |ty| program.specialize_type(ty, map),
-            |tables| {
-                let env = crate::values::Env::new(program, module, owner, &signature, tables)
-                    .with_arguments(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect());
-                let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-                let mut reader = Typer::from_env(env, tables.selecting, &mut diagnostics);
+        projected_default(
+            self.env.program,
+            (module, owner, signature),
+            default,
+            map,
+            None,
+            |reader| {
                 reader.checking_defaults.clone_from(&self.checking_defaults);
-                reader.checking_defaults.push(at);
-                check(&mut reader)
+                reader.checking_defaults.push(default.at());
+                check(reader)
             },
         )
     }
@@ -1691,4 +1682,78 @@ impl<'s> Admissions<'s> {
         let at = (self.possible.iter()).position(|(_, chosen)| !pending && fails(chosen))?;
         Some(self.possible.swap_remove(at).1)
     }
+}
+
+/// GEN-8: use the same defining scope and substitutions when checking a
+/// default and when computing its value after function bodies are available.
+fn projected_default<R>(
+    program: &Program,
+    (module, owner, signature): (&crate::Module, &Declaration, &Signature),
+    default: &SourceUse,
+    map: &[(Location, &Argument)],
+    view: Option<crate::TestCandidateScope>,
+    check: impl FnOnce(&mut Typer<'_>) -> R,
+) -> R {
+    let signature = in_instance(signature, map);
+    // GEN-8: explicit arguments inside the initializer use the same
+    // substitution as references to the surrounding generic parameters.
+    crate::values::tables::project_operand(
+        module,
+        &[default.view()],
+        !map.is_empty(),
+        |arg| crate::substitution::placed(arg, map),
+        |ty| program.specialize_type(ty, map),
+        |tables| {
+            let env = crate::values::Env::new(program, module, owner, &signature, tables)
+                .with_test_candidates(view)
+                .with_arguments(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect());
+            let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+            let mut reader = Typer::from_env(env, tables.selecting, &mut diagnostics);
+            check(&mut reader)
+        },
+    )
+}
+
+/// GEN-2d, GEN-5: select the default's calls with the result type and
+/// written type arguments that the enclosing call supplies.
+pub(crate) fn instance_default(
+    program: &Program,
+    callee: &Callee,
+    arguments: &[Argument],
+    index: usize,
+) -> Option<Expr> {
+    let (module, declaration) = callee.declaration()?;
+    let module = &program.modules[module];
+    let owner = &module.declarations[declaration];
+    let Detail::Callable(signature) = &module.details[declaration] else {
+        return None;
+    };
+    let generic = signature.generics.get(index)?;
+    let GenericKind::Value(ty) = &generic.kind else {
+        return None;
+    };
+    let default = generic_default(program, owner, generic)?;
+    let map: Vec<_> = signature
+        .generics
+        .iter()
+        .map(|g| g.at)
+        .zip(arguments)
+        .collect();
+    let expected = program.specialize_type(ty, &map);
+    if !whole(&expected) || names_parameter(&expected) {
+        return None;
+    }
+    projected_default(
+        program,
+        (module, owner, signature),
+        &default,
+        &map,
+        callee.test_candidates(),
+        |reader| {
+            reader.checking_defaults.push(default.at());
+            let read = reader.read_source(&default, Some(&expected));
+            let fitted = reader.fit(read, &expected, "a generic default");
+            (!reader.results.diagnostics.has_errors()).then_some(fitted)
+        },
+    )
 }

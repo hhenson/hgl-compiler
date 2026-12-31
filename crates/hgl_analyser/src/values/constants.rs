@@ -1862,20 +1862,47 @@ impl Program {
             ConstantValue::StringSet(_) | ConstantValue::Set(_, _) | ConstantValue::Dict(_, _) => {
                 self.keyed_constant(value, ty, at)
             }
-            ConstantValue::Tuple(values) => {
-                let Type::Tuple(elements) = ty else {
-                    return None;
-                };
-                if elements.len() != values.len() {
-                    return None;
-                }
-                values
+            ConstantValue::Tuple(values) => match ty {
+                Type::Tuple(elements) if elements.len() == values.len() => values
                     .iter()
                     .zip(elements)
                     .map(|(value, of)| element(value, of))
                     .collect::<Option<Vec<Expr>>>()
-                    .map(ExprKind::Tuple)
-            }
+                    .map(ExprKind::Tuple),
+                // GEN-2d, TYPE-3: an evaluated struct default stores one
+                // constant per field, including fields the constructor omitted.
+                Type::Named {
+                    module,
+                    declaration,
+                    ..
+                } => {
+                    let fields = self.field_types(ty)?;
+                    if fields.len() != values.len() {
+                        return None;
+                    }
+                    let arguments = values
+                        .iter()
+                        .zip(&fields)
+                        .enumerate()
+                        .map(|(index, (value, ty))| {
+                            Some(crate::hir::Argument {
+                                parameter: Some(index),
+                                pack: None,
+                                value: element(value, ty)?,
+                            })
+                        })
+                        .collect::<Option<_>>()?;
+                    Some(ExprKind::Construct {
+                        module: *module,
+                        declaration: *declaration,
+                        arguments,
+                        infer_types: false,
+                        defaulted: Vec::new(),
+                        pending: crate::hir::PendingFields::default(),
+                    })
+                }
+                _ => None,
+            },
             // A literal's value: an integer, a float, a string.
             value => value.literal().map(ExprKind::Literal),
         }

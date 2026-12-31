@@ -97,6 +97,7 @@ pub(crate) use candidate_contracts::{CoreTies, check_candidate_contracts, warn_t
 // The candidate of an operator a call selects (GEN-5).
 mod binds;
 mod candidates;
+pub(crate) use candidates::instance_default;
 mod channels;
 #[cfg(test)]
 pub(crate) use channels::CHANNEL_SCANS;
