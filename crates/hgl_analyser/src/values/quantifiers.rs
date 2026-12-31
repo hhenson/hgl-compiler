@@ -1902,6 +1902,39 @@ fn eval_exhaustion_cannot_select_defaults() {
     assert!(matches!(later.kind, crate::hir::ExprKind::Eval { .. }));
 }
 
+/// GEN-5, GEN-10b (#2902): the note on a missing setting judges each candidate
+/// with an allowance of its own, so the order they are declared in, and what
+/// an earlier one costs, do not decide which are named.
+#[test]
+fn a_costly_candidate_hides_no_missing_setting() {
+    let costly = "impl const fn op<T>{costly: i64}(x: T) -> i64 requires helper(T) -> i64 => 1";
+    let cheap = "impl const fn op<A, ...Ts>{size: i64}(x: tuple<...Ts>) -> i64
+            requires any X in types(Ts) { X == A } => 1";
+    for (first, second) in [(costly, cheap), (cheap, costly)] {
+        let source = format!(
+            "module m
+        operator helper<T>(x: T) -> i64
+        impl const fn helper<A, B, ...Ts>(x: tuple<...Ts>) -> i64
+            requires any X in types(Ts) {{ X == A }} && any Y in types(Ts) {{ Y == B }} => 1
+        operator op<T>(x: T) -> i64
+        {first}
+        {second}
+        const fn lacks(x: tuple<i64, bool>) -> i64 => op(x)"
+        );
+        let (_, diagnostics, _) = read_at_two_paths(&source, None, false);
+        let missing: Vec<_> = (diagnostics.as_slice().iter())
+            .filter(|report| report.code.as_str() == crate::codes::OPERATOR_NO_CANDIDATE)
+            .collect();
+        let [report] = missing.as_slice() else {
+            panic!("{diagnostics:?}")
+        };
+        assert!(
+            (report.related.iter()).any(|place| place.message.contains("`size`")),
+            "{first}: {diagnostics:?}"
+        );
+    }
+}
+
 /// GEN-10b: charge before a complete trial can reach a sibling filter.
 #[test]
 fn last_slot_filters_spend_the_witness_allowance() {

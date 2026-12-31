@@ -1821,3 +1821,43 @@ const fn head_of(xs: list<i64, 3>) -> i64 => take(((slice))(xs, 0, 2))
 "#,
     );
 }
+
+/// EXPR-35, GEN-5, ERR-9 (#4631): an end or a step that is rejected itself
+/// says nothing of the candidates of `slice`, of a row of any kind, of a type
+/// of the program and of a connection.
+#[test]
+fn a_part_that_names_nothing_is_reported_alone() {
+    sliced(
+        r#"module m
+struct Track { points: list<f64> }
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: Track, begin: i64? = null, end: i64? = null, step: i64 = 1) -> Track => sequence
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: Track, begin: i64, end: i64? = null, step: i64 = 1) -> Track => sequence
+const fn begin(xs: list<i64>) -> list<i64> => xs[nothing:] #! name/name.unknown UNIT-10
+const fn end(xs: list<i64>) -> list<i64> => xs[1:nothing] #! name/name.unknown UNIT-10
+const fn step(xs: list<i64>) -> list<i64> => xs[1:2:nothing] #! name/name.unknown UNIT-10
+const fn text(text: str) -> str => text[nothing:] #! name/name.unknown UNIT-10
+const fn data(data: bytes) -> bytes => data[nothing:] #! name/name.unknown UNIT-10
+const fn sized(xs: list<i64, 3>) -> list<i64> => xs[nothing:] #! name/name.unknown UNIT-10
+const fn track(t: Track) -> Track => t[nothing:] #! name/name.unknown UNIT-10
+const fn early(xs: list<i64>) -> list<i64> {
+    let taken = xs[later:] #! name/name.used_before_declaration UNIT-6
+    let later = 1
+    return taken[later:]
+}
+const fn early_end(xs: list<i64>) -> list<i64> {
+    let taken = xs[0:later] #! name/name.used_before_declaration UNIT-6
+    let later = 1
+    return taken[:later]
+}
+const fn early_step(xs: list<i64>) -> list<i64> {
+    let taken = xs[0:2:later] #! name/name.used_before_declaration UNIT-6
+    let later = 1
+    return taken[::later]
+}
+fn wired(xs: list<i64>) -> list<i64> => xs[nothing:] #! name/name.unknown UNIT-10
+fn composed(xs: list<i64, 3>) -> list<i64> => xs[nothing:] #! name/name.unknown UNIT-10
+const fn known(xs: list<i64>, n: i64, m: i64?) -> list<list<i64>> => [xs[n:], xs[m:], xs[n:m:n]]
+const fn known_track(t: Track, n: i64) -> Track => t[n:]
+"#,
+    );
+}
