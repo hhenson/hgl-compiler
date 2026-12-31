@@ -158,6 +158,42 @@ fn a_member_must_exist_on_both_remaining_types() {
     assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
 }
 
+/// GEN-19: a struct category cannot hide a missing field on a type
+/// established by a denied inequality, directly or through U.
+#[test]
+fn a_struct_bound_does_not_hide_a_missing_member() {
+    for bound in ["!(T != Other)", "T == U && !(U != Other)"] {
+        let checked = module(&format!(
+            "struct Other {{ size: i64 }}\n\
+             const fn read<T, U>(x: T, other: U) -> str requires T in struct && {bound} => x.code\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{bound}: {}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+    }
+}
+
+/// GEN-7b.2, GEN-16: each side can establish the read in a different way.
+#[test]
+fn a_named_getter_can_cover_the_other_alternative() {
+    let checked = module(concat!(
+        "const fn direct<T>(x: T) -> i64 requires !(T != list<i64>) || getitem_(T, i64) -> i64 => x[0]\n",
+        "const fn linked<T, U>(x: T, other: U) -> i64 requires (T == U && !(U != list<i64>)) || getitem_(T, i64) -> i64 => x[0]\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-10, GEN-19: the quantified subject names the element under either
+/// spelling of the equality.
+#[test]
+fn a_denied_inequality_can_establish_a_pack_elements_brackets() {
+    for bound in ["A == list<i64>", "!(A != list<i64>)"] {
+        let checked = module(&format!(
+            "const fn first<...As{{1:*}}>(xs: tuple<...As>) -> i64 requires each A in types(As) {{ {bound} }} => xs[0][0]\n"
+        ));
+        assert!(checked.findings.is_empty(), "{bound}: {}", checked.report);
+    }
+}
+
 /// GEN-7b, condition 2: each side of `||` is asked in turn, so many sides that
 /// each hold for several reasons are read in the time of their number.
 #[test]

@@ -25,7 +25,7 @@ impl Typer<'_> {
 
     /// What the relations of `arm` say of the type parameters. `None` where
     /// they leave nothing for one (GEN-3b.5).
-    fn arm_facts(&self, arm: &[ArmTerm]) -> Option<ArmFacts> {
+    pub(super) fn arm_facts(&self, arm: &[ArmTerm]) -> Option<ArmFacts> {
         let mut facts = ArmFacts::default();
         for (term, holds) in arm {
             // GEN-3: a denied `!=` is an `==`.

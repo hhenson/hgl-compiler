@@ -310,13 +310,14 @@ impl Typer<'_> {
         }
         let ty = arg.ty();
         let special = |part: &Type| matches!(part, Type::Atomic(_) | Type::RollingWindow { .. });
-        if !ty.any_part(&special, &|_| false)
+        // TYPE-14: a struct field can make the outer mark one of omission.
+        let present = self.omission_removed(ty);
+        if (present == ty && !ty.any_part(&special, &|_| false))
             || !(self.composes(&arg.value) || super::super::fit::is_callback_operand(&arg.value))
         {
             return None;
         }
-        let ty = self.omission_removed(ty);
-        Some(super::super::held::held_type(self.env.program, ty))
+        Some(super::super::held::held_type(self.env.program, present))
     }
 }
 

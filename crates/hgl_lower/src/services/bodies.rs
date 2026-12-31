@@ -705,7 +705,15 @@ impl<'a> Bodies<'a> {
         bodies: &BTreeMap<BodyId, Sites>,
     ) -> Sites {
         let mut walk = Walk::new(self, table);
-        walk.block(&[], Some(call));
+        // SVC-11, CTRL-1: the entry has no local table of its own.
+        let mut entry = Body {
+            locals: Vec::new(),
+            statements: vec![Stmt::Expr(call.clone())],
+        };
+        super::ordinary::select_for_sites(self.program, &mut entry, &mut |body| {
+            walk.skipped(body, None);
+        });
+        walk.block(&entry.statements, None);
         let mut sites = walk.sites;
         reach(&mut sites, |body| {
             let sites = bodies.get(&body)?;
@@ -854,6 +862,10 @@ impl<'a, 't> Walk<'a, 't> {
             let around = self.returning.take();
             self.nodes(alone, None);
             let found = std::mem::replace(&mut self.returning, around);
+            // CTRL-5, CTRL-6: a selected arm can end the enclosing block.
+            if crate::graphs::always_returns(program, alone) {
+                return;
+            }
             if let Some(child) = found.filter(|_| nested_return(program, alone)) {
                 let outer = self.child.replace(child);
                 self.block(rest, tail);
