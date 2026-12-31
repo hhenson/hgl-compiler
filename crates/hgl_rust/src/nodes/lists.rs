@@ -69,6 +69,7 @@ impl Writer<'_> {
                     format!("{}::all_valid(&{view})", composites::PATH)
                 } else if self.is_window(local)
                     || matches!(self.keyed(local), Some(Keyed::Dict(..)))
+                    || self.entries_of(local).is_some()
                 {
                     format!("{view}.all_valid()")
                 } else {
@@ -180,7 +181,8 @@ impl Writer<'_> {
         } else if matches!(
             Repr::of(&value.ty),
             Some(Repr::Elements(_) | Repr::Entries(..))
-        ) {
+        ) || self.entries(&value.ty).is_some()
+        {
             format!("{}.len()", self.list(value, false, depth))
         } else {
             return self.missing(

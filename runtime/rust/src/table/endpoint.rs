@@ -36,6 +36,7 @@ macro_rules! each {
     };
 }
 
+mod parts;
 mod writes;
 
 /// What may be the key of a dictionary (TYPE-1): a value that lies in a frame,

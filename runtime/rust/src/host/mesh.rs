@@ -5,9 +5,13 @@
 //! Both share the same ordering of strongly connected components.
 
 mod order;
+mod outside;
 mod plans;
 pub use crate::reserve::Limit;
-pub(crate) use plans::{Access, Lease, Retention, SnapshotField, wake};
+pub(crate) use outside::{Ask, Asker, Board, Host};
+pub(crate) use plans::{
+    Access, Address, Dispatch, Lease, Port, Ports, Retention, SnapshotField, Template, wake,
+};
 pub use plans::{Alias, Graphs, InstanceKey, Instances, Moving, Work};
 
 use std::collections::{BTreeMap, HashMap, hash_map::Entry};
@@ -456,5 +460,7 @@ mod tests;
 
 #[cfg(test)]
 mod graph_tests;
+#[cfg(test)]
+mod outside_tests;
 #[cfg(test)]
 pub(crate) use graph_tests::moving_reader;

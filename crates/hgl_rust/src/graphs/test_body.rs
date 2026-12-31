@@ -15,7 +15,7 @@ use hgl_lower::statement::statement_at;
 
 use super::structs::struct_of;
 use super::{Piece, STR, Writer, indent, scalar_type};
-use crate::collections::Keyed;
+use crate::collections::{Entries, Keyed};
 use crate::composites::Shape;
 use crate::names;
 use crate::program::place;
@@ -73,8 +73,9 @@ impl Writer<'_> {
         for (number, (_, source)) in (binds + 1..).zip(plan.body(body)) {
             self.action(test, source, number, 2);
         }
+        let start = self.piece.text.find('\n').unwrap() + 1;
+        self.piece.text.insert_str(start, &self.described);
         if !self.nodes.is_empty() {
-            let start = self.piece.text.find('\n').unwrap() + 1;
             self.piece
                 .text
                 .insert_str(start, &format!("        use super::*;\n{}", self.nodes));
@@ -245,9 +246,14 @@ impl Writer<'_> {
         } else {
             let expected = match expected {
                 Some((cells, negated, left)) => {
-                    let cells = match recorded.and_then(|ty| Some((ty, Keyed::of(ty)?))) {
-                        Some(of) => self.keyed_cells(cells, of, start, TraceUse::Expected),
-                        None => self.cells(cells, start, TraceUse::Expected),
+                    let cells = match recorded {
+                        Some(ty) if let Some(keyed) = Keyed::of(ty) => {
+                            self.keyed_cells(cells, (ty, keyed), start, TraceUse::Expected)
+                        }
+                        Some(ty) if Entries::of(self.lowered.program, ty).is_some() => {
+                            self.expected_entries(cells, ty, start)
+                        }
+                        _ => self.cells(cells, start, TraceUse::Expected),
                     };
                     format!(
                         "Some(::hgl_test_host::Expected {{ cells: &[{cells}], negated: {negated}, left: {left} }})"
@@ -355,6 +361,13 @@ impl Writer<'_> {
             let cells = self.keyed_cells(cells, (&replayed.ty, keyed), start, TraceUse::Replay);
             return format!("wiring.replay_edits::<{}>(vec![{cells}])", keyed.endpoint());
         }
+        if let Some(entries) = Entries::of(program, &replayed.ty) {
+            let Trace::Cells(cells) = &replayed.trace else {
+                self.decline(replayed.at, "a trace that is not written out");
+                return String::new();
+            };
+            return self.entries_trace((cells, &entries), &replayed.ty, start);
+        }
         let ty = self.scalar(&replayed.ty, replayed.at);
         let cells = match &replayed.trace {
             Trace::Cells(cells) => self.cells(cells, start, TraceUse::Replay),
@@ -403,15 +416,16 @@ impl Writer<'_> {
         written.join(", ")
     }
 
-    /// TST-5, TYPE-16. The cells of a trace of the set or the dictionary `ty`: each is
-    /// a whole value or a change, to be published or to be compared with what was.
-    fn keyed_cells(
+    /// TST-5, TYPE-16. The cells of a trace of the set or the dictionary `ty` that
+    /// publish, each with its time. `edit` writes one from what it gives, and is told
+    /// whether that is a whole value.
+    pub(super) fn edits(
         &mut self,
         cells: &[Cell],
-        (ty, keyed): (&Type, Keyed),
-        start: i64,
-        usage: TraceUse,
-    ) -> String {
+        ty: &Type,
+        (start, usage): (i64, TraceUse),
+        edit: impl Fn(&mut Self, simple::Entries<'_>, bool) -> String,
+    ) -> Vec<(i64, String)> {
         let mut written = Vec::new();
         for (place, cell) in (0..).zip(cells) {
             let Some(published) = &cell.value else {
@@ -424,34 +438,61 @@ impl Writer<'_> {
                 self.decline(published.at, "a cell of a trace that is no literal");
                 continue;
             };
-            let given: Vec<_> = entries
-                .changed
-                .into_iter()
-                .map(|(key, value)| {
-                    let key = self.held_literal(key);
-                    match value {
-                        Some(value) => format!("({key}, {})", self.held_literal(value)),
-                        None => key,
-                    }
-                })
-                .collect();
-            let given = format!("vec![{}]", given.join(", "));
             let whole = !cell.publication.is_delta();
-            let content = if whole {
-                given
-            } else {
-                let removed = entries.removed.into_iter();
-                let removed: Vec<_> = removed.map(|key| self.held_literal(key)).collect();
-                keyed.delta(&given, &format!("vec![{}]", removed.join(", ")))
-            };
-            let made = keyed.made(if whole { "Edit::Whole" } else { "Edit::Delta" });
-            written.push(format!("({time}, {made}({content}))"));
+            written.push((time, edit(self, entries, whole)));
         }
-        written.join(", ")
+        written
+    }
+
+    /// The list of the keys or the members that a change takes away.
+    pub(super) fn removed_keys(&mut self, removed: Vec<&Expr>) -> String {
+        let removed = removed.into_iter().map(|key| self.held_literal(key));
+        format!("vec![{}]", removed.collect::<Vec<_>>().join(", "))
+    }
+
+    /// The cells of a trace of a set or a dictionary of scalars: each is a whole value or
+    /// a change, to be published or to be compared with what was.
+    fn keyed_cells(
+        &mut self,
+        cells: &[Cell],
+        (ty, keyed): (&Type, Keyed),
+        start: i64,
+        usage: TraceUse,
+    ) -> String {
+        let written = self.edits(cells, ty, (start, usage), |writer, entries, whole| {
+            let given = entries.changed.into_iter().map(|(key, value)| {
+                let key = writer.held_literal(key);
+                match value {
+                    Some(value) => format!("({key}, {})", writer.held_literal(value)),
+                    None => key,
+                }
+            });
+            let given = format!("vec![{}]", given.collect::<Vec<_>>().join(", "));
+            if whole {
+                return format!("{}({given})", keyed.made("Edit::Whole"));
+            }
+            let removed = writer.removed_keys(entries.removed);
+            let delta = keyed.delta(&given, &removed);
+            format!("{}({delta})", keyed.made("Edit::Delta"))
+        });
+        let written = written
+            .iter()
+            .map(|(time, edit)| format!("({time}, {edit})"));
+        written.collect::<Vec<_>>().join(", ")
+    }
+
+    /// TST-5. The cells that a result of the dictionary `ty` is held to, whose entries
+    /// have parts.
+    fn expected_entries(&mut self, cells: &[Cell], ty: &Type, start: i64) -> String {
+        let cells = self.entry_cells(cells, ty, start, TraceUse::Expected);
+        let cells = cells.iter().map(|(time, edit)| {
+            format!("({time}, ::hgl_engine::collections::EntriesCell::new({edit}))")
+        });
+        cells.collect::<Vec<_>>().join(", ")
     }
 
     /// A member, a key or a value in a cell, fitted to its type (EXPR-5), or a local.
-    fn held_literal(&mut self, held: &Expr) -> String {
+    pub(super) fn held_literal(&mut self, held: &Expr) -> String {
         if let Some(value) = simple::fitted_literal(held).or_else(|| simple::local(held)) {
             return self.value(Some(value), held.at);
         }
@@ -490,6 +531,9 @@ impl Writer<'_> {
     fn recorded(&mut self, ty: &Type, at: Location) -> String {
         if let Some(keyed) = Keyed::of(ty) {
             return keyed.value("Record");
+        }
+        if let Some(entries) = Entries::of(self.lowered.program, ty) {
+            return self.entries_record(&entries, ty);
         }
         let scalar = super::scalar_type(ty).unwrap_or_else(|| {
             self.decline(at, format!("the record of a result of type `{ty}`"));

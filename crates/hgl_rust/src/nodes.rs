@@ -18,6 +18,7 @@ use crate::names::{self, ProgramNames};
 use crate::program::place;
 use crate::windows::Window;
 
+mod entries;
 mod format;
 mod functions;
 mod keyed;
