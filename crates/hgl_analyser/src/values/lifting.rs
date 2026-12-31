@@ -1040,58 +1040,6 @@ pub(crate) fn record(program: &Program, body: &mut Body, composition: bool) {
     record_with(program, body, composition, None, None);
 }
 
-/// FMT-9: retry lifting only when planning revealed an implicit clock
-/// on a graph call that the first pass left scalar.
-pub(super) fn refresh_clock_calls(program: &Program, body: &mut Body) {
-    let mut changed = false;
-    walk_statement_nodes(&body.statements, &mut |node| {
-        if let Node::Expression(value) = node
-            && let ExprKind::Call {
-                text: Some(plan),
-                lifted: false,
-                ..
-            } = &value.kind
-            && plan.needs_cycle
-        {
-            changed = true;
-        }
-    });
-    if changed {
-        reset_binding_categories(body);
-        record(program, body, true);
-    }
-}
-
-/// FN-6, EXPR-3: after selection or format planning changes an initializer,
-/// let the next lifting pass infer local categories again from their first
-/// values. Parameters and captures keep their incoming categories.
-pub(super) fn reset_binding_categories(body: &mut Body) {
-    walk_statement_nodes(&body.statements, &mut |node| match node {
-        Node::Statement(Stmt::Declare { local, .. }) => {
-            body.locals[*local].category = ValueCategory::Unsettled;
-        }
-        Node::Statement(Stmt::For { names, .. }) => {
-            for &local in names {
-                body.locals[local].category = ValueCategory::Unsettled;
-            }
-        }
-        Node::Expression(Expr {
-            kind:
-                ExprKind::ListComprehension {
-                    composition: true,
-                    names,
-                    ..
-                },
-            ..
-        }) => {
-            for &binding in names {
-                body.locals[binding].category = ValueCategory::Unsettled;
-            }
-        }
-        _ => {}
-    });
-}
-
 /// True for a construction with fields still to read again (GEN-2b).
 fn pending_fields(kind: &ExprKind) -> bool {
     matches!(kind, ExprKind::Construct { pending, .. } if !pending.contextual.is_empty())

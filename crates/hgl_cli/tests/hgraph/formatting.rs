@@ -895,17 +895,21 @@ test relayed_entry {{ assert first("<{{:.1f}}>", 2.5, "x") == "<2.5>\n" }}
     super::fixtures::run(&root, false);
 }
 
-// FMT-6, FMT-9, UNIT-13: the clock needs a cycle even when the pattern
-// becomes known only after the helper body has been checked.
+// FMT-6, FMT-9, UNIT-13, GEN-5: a helper-supplied clock needs a cycle,
+// and its tick selects the graph formatter for the marked place.
 const OPENING: &str = r#"module opening
 const fn pat(s: str) -> str => s
 const P: str = pat("{engine_time}")
 fn opened() -> str => format(P)
-fn labelled() -> str => format("{engine_time:%H:%M} {} {engine_time:%S}", 7)
+const LABEL: str = pat("{engine_time:%H:%M} {} {engine_time:%S}")
+fn labelled() -> str {
+    let stamp = format(LABEL, 7)
+    return format("at {*}", stamp)
+}
 fn escaped() -> str => format("{{engine_time}}")
 test opening_time {
     assert eval{start: @2026-01-05T09:30:08Z} opened() == ["2026-01-05T09:30:08Z"]
-    assert eval{start: @2026-01-05T10:20:03Z} labelled() == ["10:20 7 03"]
+    assert eval{start: @2026-01-05T10:20:03Z} labelled() == ["at *10:20 7 03"]
     assert eval escaped() == ["{engine_time}"]
 }
 "#;

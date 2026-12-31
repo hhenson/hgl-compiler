@@ -27,23 +27,44 @@ fn wall() -> str => format("{wall_time}")"#,
 }
 
 #[test]
-fn module_pattern_retry_lifts_the_clock_and_its_consumers() {
-    // FMT-6, FMT-9, UNIT-13: reading P needs the typed body of pat.
+fn module_pattern_clock_selects_a_temporal_consumer() {
+    // FMT-6, FMT-9, UNIT-13, GEN-5: the mark requires the graph candidate.
+    use hgl_analyser::Role;
+
     let checked = module(
         r#"const fn pat(s: str) -> str => s
 const P: str = pat("{engine_time}")
 fn opened() -> str => format(P)
 fn labelled() -> str {
     let stamp = format(P)
-    return format("at {}", stamp)
+    return format("at {*}", stamp)
 }"#,
     );
     assert!(checked.findings.is_empty(), "{}", checked.report);
-    for (name, count) in [("opened", 1), ("labelled", 2)] {
+    let calls = |name: &str| {
         let mut calls = Vec::new();
-        common::visit_selected(&checked, name, |_, _, lifted| calls.push(lifted));
-        assert_eq!(calls, vec![true; count], "{name}");
-    }
+        common::visit_selected(&checked, name, |candidate, _, lifted| {
+            calls.push((candidate.kind.role(), lifted));
+        });
+        calls
+    };
+    let clock = (Some(Role::Value), true);
+    assert_eq!(calls("opened"), [clock]);
+    assert_eq!(calls("labelled"), [clock, (Some(Role::Temporal), false)]);
+}
+
+#[test]
+fn module_pattern_clock_cannot_supply_a_constant() {
+    // FN-3, FMT-9: the clock is a connection even in an uncalled graph.
+    let checked = module(
+        r#"const fn pat(s: str) -> str => s
+const P: str = pat("{engine_time}")
+fn keep(const s: str) -> str => s
+fn bad() -> str => keep(format(P))"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "phase/connection.as_constant");
+    assert_eq!(checked.findings[0].rule, "FN-3");
 }
 
 #[test]
