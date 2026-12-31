@@ -370,3 +370,91 @@ fn rule_heads_match_python_on_pin_and_hidden_fault() {
         );
     }
 }
+
+// #5103. Reuse the actual language checkout so both readers verify its HEAD.
+#[test]
+#[ignore = "set CONFORMANCE_ROOT to the pinned checkout with Python 3 and Git available"]
+fn conformance_matches_python_on_pin_and_unknown_rule() {
+    use hgl_test_paths::copy::{Entry, copy_tree};
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+
+    let pin = PathBuf::from(std::env::var_os("CONFORMANCE_ROOT").unwrap())
+        .canonicalize()
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    symlink(pin.join("spec"), root.join("spec")).unwrap();
+    copy_tree(
+        &pin.join("tests"),
+        &root.join("tests"),
+        &mut |from, to, entry| {
+            match entry {
+                Entry::Directory => fs::create_dir(to)?,
+                Entry::File => {
+                    fs::copy(from, to)?;
+                }
+                Entry::Finished(_) => {}
+                _ => panic!("unexpected fixture {}", from.display()),
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    let tool = || {
+        let mut command = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool"));
+        command.arg("check-conformance").arg(root).arg(
+            hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/fixtures/conformance.toml"),
+        );
+        command
+    };
+    let reference = || {
+        let mut command = Command::new("python3");
+        command
+            .arg("-B")
+            .arg(pin.join("scripts/check_conformance.py"))
+            .arg("--repo-root")
+            .arg(root);
+        command
+    };
+    let map = root.join("derived.json");
+    let read = |mut command: Command| {
+        let output = command.arg("--map").arg(&map).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&map).unwrap()).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("generated_by")
+            .unwrap();
+        value
+    };
+    assert_eq!(read(reference()), read(tool()));
+    assert!(
+        tool()
+            .arg("--check-map")
+            .arg(&map)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(&map, "{}").unwrap();
+    assert_eq!(
+        tool().arg("--check-map").arg(&map).status().unwrap().code(),
+        Some(1)
+    );
+    fs::remove_file(&map).unwrap();
+    fs::write(root.join("tests/conformance/runtime/seed.hgl"),
+        "module conformance.runtime part seed\n/**\nRules:\n    UNLISTED-999\nStatus:\n    agreed\n*/\ntest seed { assert true }\n").unwrap();
+    for mut command in [reference(), tool()] {
+        let output = command.arg("--map").arg(&map).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("UNLISTED-999"),
+            "{output:?}"
+        );
+        assert!(!map.exists());
+    }
+}

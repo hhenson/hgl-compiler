@@ -229,6 +229,18 @@ the heading parser and also checks visible Markdown spans. To compare with
 the pinned script while it exists, run
 `RULE_HEAD_ROOT="$PWD/spec/hgl_core" cargo test -p hgl_build_tool --test scripts rule_heads_match_python_on_pin_and_hidden_fault -- --ignored`.
 
+`hgl_build_tool check-conformance ROOT LAYOUT` reads suite roots, fixed
+module names, chapter directories and the revision checkout from TOML.
+[The comparison fixture](../crates/hgl_build_tool/tests/fixtures/conformance.toml)
+shows the layout. Paths in it are relative to `ROOT`. The driver reads
+the sources, `hgl_parser` supplies declarations and comment tokens,
+`hgl_source` maps byte spans to lines and the runner identifies rejection
+owners. The command checks placement and metadata without running cases.
+Use `--map FILE` to write the derived map, `--map -` for JSON on stdout,
+or `--check-map FILE` to detect a stale map. The former committed map
+must stay absent. To compare with the pinned script, run
+`CONFORMANCE_ROOT="$PWD/spec/hgl_core" cargo test -p hgl_build_tool --test scripts conformance_matches_python_on_pin_and_unknown_rule -- --ignored`.
+
 ## Dependencies
 
 An established tool is preferred to hand-written code. A tool that cannot do
