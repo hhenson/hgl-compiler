@@ -384,8 +384,13 @@ impl<P: Placed, const N: usize> Placed for Row<P, N> {
 pub trait Seen: Copy {
     /// Whether it has a value: of a composite, whether any part has.
     fn valid(&self) -> bool;
-    /// Whether it was published in this cycle, or any part of it was.
-    fn modified(&self) -> bool;
+    /// END-3, END-4: a change publishes only while the endpoint is valid.
+    fn modified(&self) -> bool {
+        self.changed() && self.valid()
+    }
+    /// A publication or loss at any depth, including the last loss of
+    /// an inner composite whose parent still has a value.
+    fn changed(&self) -> bool;
     /// Whether each part has a value by its own `valid`, one level deep.
     fn all_valid(&self) -> bool;
 }
@@ -399,6 +404,10 @@ impl<T> Seen for In<'_, T> {
         In::modified(*self)
     }
 
+    fn changed(&self) -> bool {
+        In::modified(*self) || In::lost(*self)
+    }
+
     fn all_valid(&self) -> bool {
         In::valid(*self)
     }
@@ -410,7 +419,7 @@ impl Seen for () {
         false
     }
 
-    fn modified(&self) -> bool {
+    fn changed(&self) -> bool {
         false
     }
 
@@ -424,8 +433,8 @@ impl<A: Seen, B: Seen> Seen for Both<A, B> {
         self.first.valid() || self.rest.valid()
     }
 
-    fn modified(&self) -> bool {
-        self.first.modified() || self.rest.modified()
+    fn changed(&self) -> bool {
+        self.first.changed() || self.rest.changed()
     }
 
     fn all_valid(&self) -> bool {
@@ -438,8 +447,8 @@ impl<A: Seen, const N: usize> Seen for [A; N] {
         self.iter().any(A::valid)
     }
 
-    fn modified(&self) -> bool {
-        self.iter().any(A::modified)
+    fn changed(&self) -> bool {
+        self.iter().any(A::changed)
     }
 
     fn all_valid(&self) -> bool {
@@ -514,6 +523,27 @@ mod tests {
         assert_eq!(of(In::new(&parts.first, now)), whole);
         assert_eq!(of(In::new(&parts.rest.first, now)), whole);
         whole
+    }
+
+    /// END-3, END-4: the last loss of an inner list still changes its
+    /// enclosing struct, even when the remaining field is silent.
+    #[test]
+    fn a_loss_ticks_only_the_parents_that_stay_valid() {
+        let mut place = Stamped::never(8_i64);
+        Out::new(&mut place, 1).write(8);
+        let held = In::new(&place, 2);
+        let lost = In::gone(2);
+        assert!(!modified(&[lost]));
+        assert!(modified(&[held, lost]));
+        let pair = Both {
+            first: held,
+            rest: Both {
+                first: [lost],
+                rest: (),
+            },
+        };
+        assert!(modified(&pair));
+        assert!(!modified(&[held, In::absent()]));
     }
 
     /// END-4, END-5, CTRL-13. A second walk can lose what the first one gave.

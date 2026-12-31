@@ -990,10 +990,12 @@ fn a_native_adaptors_provider_is_held_to_its_declaration() {
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn a_build_that_no_longer_holds_is_not_reused() {
     use std::os::unix::fs::PermissionsExt as _;
+    // #4831: clear a previous run's links even if this run lacks the SDK.
+    let root = scratch("providers/a|b $c");
     if !sdk_named() {
+        fs::remove_dir(&root).unwrap();
         return;
     }
-    let root = scratch("providers/a|b $c");
     let (both, moved) = (
         "source = ['src', 'cases']\n",
         "source = ['src']\ntests = ['cases']\n",
@@ -1071,6 +1073,8 @@ fn a_build_that_no_longer_holds_is_not_reused() {
         "{said}"
     );
     passes();
+    // The next test step walks this tree and cannot follow "through".
+    fs::remove_dir_all(&root).unwrap();
 }
 
 /// NATIVE-7, LIB-15f, #3477: a workspace under `toolchains` still needs
