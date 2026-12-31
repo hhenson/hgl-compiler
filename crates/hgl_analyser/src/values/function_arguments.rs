@@ -824,7 +824,10 @@ impl<'a> Typer<'a> {
         }
         // GEN-7, D2: a candidate that is not known to fit is none.
         let tied: &[Chosen] = if unknown { &[] } else { &matches };
-        let report = self.callback_refusal(name, at, tied);
+        let report = (tied.is_empty())
+            .then(|| self.unordered_comparison(&name.text, at, &given))
+            .flatten()
+            .unwrap_or_else(|| self.callback_refusal(name, at, tied));
         self.results.diagnostics.emit(report);
         None
     }

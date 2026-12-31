@@ -17,7 +17,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `assert eval price([null, _, 7]) == [null, _, 7]` | On both targets, a nullable scalar publishes null, skips a tick, then publishes 7 | [TST-5][tst], [TYPE-14][types] |
 | `assert eval pair([1, _], [2, 3]) == [(1, 2), delta<tuple<i64, i64>>(updated: (null, 3))]` | On both targets, a whole tuple, fixed list or struct checks the held value. A delta checks the exact change, here only the second position | [TST-5][tst], [TYPE-16][types] |
 | `assert eval fee() == [7]` | On hgraph, evaluate the feed directly against the adaptor bound at the default path | [TST-5][tst], [SVC-3][svc] |
-| `assert eval{start: @2300-01-01T00:00Z} doubled(value: [7]) == []` | With no end given, a start at or after `latest_end` gives an empty trace | [RUN-5][run], CRUN-3 |
+| `assert eval{start: @2300-01-01T00:00Z} doubled(value: [7]) == []` | With no end given, a start at or after `latest_end` gives an empty trace | [RUN-5][run], [CRUN-3][crun] |
 | `eval doubled([keep(1us): 7, 1us: 9])` | The generic function `keep(1us)` returns `1us`, so the second key gives `trace.key_order`. Constant keys must increase in both inputs and expectations | [TST-7][tst] |
 | `assert eval doubled([7]) == eval doubled([0s: 7])` | On hgraph both runs publish 14 at the first tick. Runs compare exact deltas by default, even when one returns the delta itself. A written expectation shares its run's notation | [TST-4][tst], [TST-7][tst], [TST-16][tst] |
 | `assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]` | Times count from the start. The end is exclusive | [TST-7][tst], [TST-8][tst] |
@@ -33,7 +33,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `run{length: 500ms} prices()` | Real time, in an `integration_test` only | [TST-17][tst] |
 | `eval beats()` | An application's run, simulated; `run` is in real time | [RUN-3][run] |
 | `eval paced(square, 3)` | An entry may take a function, named or written there. `--arg` replaces its other arguments only | [RUN-1][run], [FN-1][fn] |
-| `eval second<i64>(1, 2.5, N: 4)` | The default value is `2.5`. With `--arg value=3` the tick is `3.0`. The inferred second type stays `f64` and the named `N` stays 4 | [RUN-2][run], GEN-8.2, GEN-8c |
+| `eval second<i64>(1, 2.5, N: 4)` | The default value is `2.5`. With `--arg value=3` the tick is `3.0`. The inferred second type stays `f64` and the named `N` stays 4 | [RUN-2][run], [GEN-8][gen], [GEN-8c][gen] |
 | `eval replay(market::Side.buy)` | `--arg value=.sell` uses the enum inferred by the entry, even when the application names it only through the module alias `market`. | [RUN-2][run], [TYPE-7][types] |
 | `eval third(value: [1.0]) =={abs: 0.01} [0.33]` | A trace within a tolerance; **not yet** ([core 718][c718]) | [TST-4][tst] |
 | `eval pulse(beat: [true, _, true])` | A `signal`: `true` is a tick, and nothing else but `_` is a cell | [TST-5][tst] |
@@ -75,3 +75,5 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [c718]: https://github.com/hhenson/hgl_core/issues/718
 [ceval]: https://github.com/hhenson/hgl_core/blob/main/spec/testing-and-eval.md
+[crun]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
+[gen]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md

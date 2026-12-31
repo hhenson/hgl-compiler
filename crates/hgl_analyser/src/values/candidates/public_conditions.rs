@@ -7,7 +7,8 @@ use super::*;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::unification::{
-    incomplete, infer_keeping_whole_packs, infer_place_with_parts, infer_with_parts, mentions_any,
+    incomplete, infer_candidate_result, infer_keeping_whole_packs, infer_place_with_parts,
+    infer_with_parts, mentions_any,
 };
 
 /// What one candidate reading supplies to the public condition and
@@ -60,7 +61,23 @@ impl<'a> Typer<'a> {
         asked: (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
     ) -> ((Vec<Argument>, Vec<hir::TypePackArgument>), bool) {
-        let (found, mut packs) = self.public_evidence(operator, public, taken, asked, given);
+        let (mut found, mut packs) = self.public_evidence(operator, public, taken, asked, given);
+        // GEN-3, GEN-5 A6: the resolved candidate result can supply a type
+        // the call leaves open. Give it to the public condition before that
+        // condition can bind the slot by its own equality.
+        if let (Some(pattern), Some(result)) = (&public.result, &taken.0.result) {
+            let mut by_result = vec![None; public.generics.len()];
+            infer_candidate_result(pattern, result, public, &mut by_result);
+            for ((slot, argument), generic) in found.iter_mut().zip(by_result).zip(&public.generics)
+            {
+                if slot.is_none()
+                    && matches!(generic.kind, GenericKind::Type)
+                    && matches!(&argument, Some(Argument::Type(ty)) if !incomplete(ty))
+                {
+                    *slot = argument;
+                }
+            }
+        }
         let unstated = std::cell::Cell::new(false);
         let (signature, (_, bound)) = taken;
         let (arguments, _) =

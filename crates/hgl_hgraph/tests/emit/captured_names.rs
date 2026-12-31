@@ -145,6 +145,49 @@ fn a_capture_labels_each_configuration_of_one_name_apart() {
     assert!(found.contains(&"only"), "{}", lists[0]);
 }
 
+/// ERR-7, FN-14, FN-17: an anonymous function has no declaration. What it
+/// captures crosses the boundary after the written argument, a connection
+/// as one and an ordinary value as a configuration (#2461).
+#[test]
+fn a_captured_anonymous_function_takes_its_captures() {
+    let emitted = written(
+        "module probe.names\n\
+         fn node(n: i64) -> i64 { when { return n } }\n\
+         fn guarded(step: fn(i64) -> i64, n: i64) -> i64? => capture(step, n).value\n\
+         fn given(n: i64, by: i64, const k: i64) -> i64? => guarded(fn(x) => node(x) + by + k, n)\n",
+    );
+    let lists = parameters(&emitted, "captured_", "compose(");
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    let list = &lists[0];
+    assert_labels(list, &["k"]);
+    let (ports, _) = list.split_once("::hgraph::Scalar<").expect("configuration");
+    assert_eq!(ports.matches("::hgraph::Port<").count(), 2, "{list}");
+
+    // FN-14, FN-17: compare the child call with its own declarations.
+    // The two ports have the same type, so a swap would still compile.
+    fn inputs(text: &str) -> Vec<&str> {
+        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|name| name.starts_with("input_0"))
+            .collect()
+    }
+    let declared = inputs(list);
+    assert_eq!(declared.len(), 3, "{list}");
+    let call = emitted
+        .output
+        .files
+        .iter()
+        .find_map(|file| {
+            let (_, after) = file.text.split_once(list.as_str())?;
+            after
+                .lines()
+                .map(str::trim)
+                .take_while(|line| *line != "};")
+                .find_map(|line| line.strip_prefix("return "))
+        })
+        .expect("the capture child's return");
+    assert_eq!(inputs(call), declared, "{call}");
+}
+
 /// ERR-8: the enclosing graph supplies the policy to the boundary.
 #[test]
 fn capture_passes_the_restart_policy_to_the_runtime() {

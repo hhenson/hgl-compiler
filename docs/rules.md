@@ -156,8 +156,10 @@ for tests and [RUN-1](rules/program-execution.md) for applications.
 | `mesh_decl` in a module or test (MESH-1) | parser | done |
 | `as` at comparison precedence (EXPR-34, #3868) | parser | done |
 | `key_argument`, `key_holder`, nested key types and dotted key parts (TYPE-25, #3884) | parser | done |
-| `order_statement` in a `configuration_entry` (GEN-45, #4735) | parser | planned |
+| `order_statement` in a `configuration_entry` (GEN-45, #4735) | parser | done |
 | All others | parser | partial |
+
+The parser reads `ordered: false` and `ordered: requires …` in a callable's configuration braces (GEN-45). The analyser restricts the entry to `compare_` candidates.
 
 The parser reads `value_type` and its variants as `type`. Which types are
 value types is the analyser's to check (TYPE-12, TYPE-14). Both tuple
@@ -279,7 +281,7 @@ unsupported case blocks only the pieces that depend on it.
 
 | Rule | Remaining work |
 | --- | --- |
-| GEN-43 to GEN-48 | Closed comparisons and order statements (#4735). |
+| GEN-43, GEN-46 | Reject program candidates for closed comparisons with `impl.closed` (#4735). |
 | GEN-4d, GEN-49, GEN-50 | Candidate ownership across libraries and projects (#5082). |
 | GEN-3c, GEN-13c, GEN-18, TYPE-10, TYPE-16e, RUN-6, UNIT-14, TST-7, ERR-18, ERR-19 | Tied offers, supplied functions, fixed list sizes, configuration injection and early eval inputs (#5075). |
 | CTRL-7, CTRL-12, CTRL-15, CTRL-2 | Move dynamic child startup to core mapping. The dictionary conformance case stays passing. [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
