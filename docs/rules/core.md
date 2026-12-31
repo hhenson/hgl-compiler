@@ -890,6 +890,9 @@ analyser: partial
 - A write that the program shows to follow an `invalidate(out)` is `out.write_after_invalidate` (TIME-7).
   A list's delta whose updates the program does not show to fit the size it gives is left to the run (TYPE-16f).
 - The same holds of a part that was invalidated alone, `invalidate(out.b)` (END-11).
+  Dictionary entries match by constant key in direct writes and explicit delta updates.
+  A dynamic key leaves the check to the run only where it can change whether the write supplies the place (EXPR-9, TIME-7).
+  Whole dictionary replacements are left to the run.
 
 lowering: done
 
@@ -912,6 +915,8 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A struct, tuple or fixed list assembled from parts ticks on a loss if it stays valid (END-3, TIME-3).
+  Losing its last valid part wakes the reader with `modified` false.
 - Whole dictionary invalidation retires the entries and their designations.
   A returning key gets a fresh map member (END-10, MAP-7, #3796).
 - The dictionary rejects writes that restore an explicitly invalidated entry or whole in the same evaluation. Nested places remain open.
@@ -985,6 +990,7 @@ hgl-rust: partial
 analyser: done
 
 - `all_valid` takes a list, tuple, struct, dictionary or window. A set rejects with `endpoint.argument` (TIME-9).
+- For an input or a child whose type is a type parameter, `all_valid` rejects with `endpoint.argument` where the body is declared, unless the `requires` makes the parameter one of these types (TIME-9, GEN-7q, #1227). A child of a type parameter is judged there in each type that the `requires`, in any arm of a disjunction, lists for the parameter and does not rule out. Where an arm lists none (`T in struct`), the child is judged in the instance too. So is an entry of a type pack.
 
 hgraph: partial
 
@@ -2526,7 +2532,7 @@ hgraph: partial
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
 - `arrivals.h` merges offers to a native adaptor's channel as they arrive. Mergeable offers produce at most two deltas for removals and updates, published in one evaluation (END-5). Sets and dictionaries publish the net change alone (CSVC-3, item 3). See the remaining list and structured dictionary cases below.
-- An offer stays separate when it shrinks a list by a count from an unknown size (TYPE-16e), when a list cannot take it (TYPE-16f), or when it removes a part of a nullable struct or tuple that may hold a value (TYPE-16i). A valid nullable delta that sets no part leaves a preceding null in place (TIME-7).
+- Consecutive size-only drops from an unknown list size share one step with a saturating count (TYPE-16e.3). Other drops from an unknown size stay separate. An offer also stays separate when a list cannot take it (TYPE-16f), or when it removes a part of a nullable struct or tuple that may hold a value (TYPE-16i). A valid nullable delta that sets no part leaves a preceding null in place (TIME-7).
 - A struct field or tuple position removal stays separate from updates when the offers do not establish whether its growing list had a value. A list offer removing a position whose type can retain a growing list's size stays in its own publication step, so the removal sees the value left by preceding offers. Consecutive valid removal-only offers share a step that removes their combined set of positions. Identical consecutive removals also share a step through struct fields, tuple positions and dictionary entries (TYPE-16h.6).
 - A delta removing an unknown struct field or an out-of-range tuple position stays separate so publication reports the removal error, including inside nullable composites (TYPE-16i.4–5).
 - A batch of partial updates to a nullable struct, including a nested nullable field, can keep its first update as a separate publication to check that a payload exists. The first updates that check independent nested fields can share that publication, and later updates and nulls can merge into one delta (TYPE-16, #3227).
@@ -2769,7 +2775,7 @@ hgraph: done
 
 hgraph: done
 
-- Delivers joins, ticks and removals of a `publish`'s dictionary in the same cycle, or one cycle later across a feedback (`CSVC-5`) with no merging, dropping deltas past run end; a `rolling_window` crosses as `CSVC-5` item 6 says.
+- Delivers joins, ticks and removals of a `publish`'s dictionary in the same cycle, or one cycle later across a feedback (`CSVC-5`) with no merging, dropping deltas past run end; a `rolling_window` crosses as `CSVC-5` item 6 says. Feedback visits changed clients, including silent dictionary key changes (SET-1), and samples all clients on rebind.
 
 ## CSVC-47
 

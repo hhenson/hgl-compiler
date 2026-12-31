@@ -176,7 +176,24 @@ const fn sum_positions<...Ps>() -> i64 {
     return total
 }
 
+# CTRL-16, GEN-10c: only the selected arm needs two types.
+const SECOND: i64 = 1
+struct Pair<A, B> {
+    first: A
+    last: B
+}
+struct Duo<...Ts> { pair: Pair<...Ts> }
+const fn has_pair<...Ps>(items: ...Ps) -> bool {
+    if SECOND in arg_keys(Ps) {
+        let pending: Duo<...Ps>? = null
+        return true
+    }
+    return false
+}
+
 test pack_key_arguments {
+    assert has_pair(1) == false
+    assert has_pair(1, "two")
     assert sum_positions<i64, str>() == 3
 }
 

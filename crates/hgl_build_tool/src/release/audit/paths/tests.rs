@@ -40,7 +40,7 @@ fn a_link_target_keeps_its_directory_requirement() -> Result<()> {
         for (i, ending) in ["", "/", "/."].into_iter().enumerate() {
             let link = root.join(format!("{name}{i}"));
             symlink(format!("{name}{ending}"), &link)?;
-            let found = resolve_path::resolve_path(&link, strict);
+            let found = resolve_path(&link, strict);
             if name == "file" && i > 0 {
                 let error = found.expect_err(ending);
                 assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
