@@ -124,6 +124,8 @@ pub(crate) fn report(
     let mut totals = Totals::default();
     let mut hits = 0usize;
     let mut runtime_builds = 0;
+    // The libraries made ready, built and taken, with their milliseconds.
+    let mut libraries = [(0usize, 0u64); 2];
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let records = match fs::read_to_string(entry.path()) {
@@ -138,6 +140,10 @@ pub(crate) fn report(
                 hits += 1;
             } else if line == "runtime-build" {
                 runtime_builds += 1;
+            } else if let Some((taken, ms)) = library(line) {
+                let (count, total) = &mut libraries[usize::from(taken)];
+                *count += 1;
+                *total += ms;
             } else if let Some(warning) = line.strip_prefix("warning\t") {
                 writeln!(out, "SDK timing: {warning}")?;
             } else if let Some((kind, begin, end)) = record(line) {
@@ -152,6 +158,10 @@ pub(crate) fn report(
         }
     }
     writeln!(out, "\nDriver runtime library builds: {runtime_builds}")?;
+    for ((count, ms), how) in libraries.into_iter().zip(["built", "taken ready-made"]) {
+        let seconds = ms as f64 / 1000.0;
+        writeln!(out, "Runtime libraries {how}: {count} in {seconds:.3}s")?;
+    }
     // Ninja records an edge for a restored object too. Keep its time in
     // the table, and report the actual compile count separately.
     let units = totals.counts[2];
@@ -197,6 +207,18 @@ pub(crate) fn report(
     )
 }
 
+/// A runtime library that the driver made ready: whether it took a kept
+/// one, and the milliseconds from its key to its last copy.
+fn library(line: &str) -> Option<(bool, u64)> {
+    let (kind, ms) = line.split_once('\t')?;
+    let taken = match kind {
+        "runtime-built" => false,
+        "runtime-taken" => true,
+        _ => return None,
+    };
+    Some((taken, ms.parse().ok()?))
+}
+
 fn record(line: &str) -> Option<(usize, u128, u128)> {
     let (kind, times) = line.split_once('\t')?;
     let kind = KINDS.iter().position(|(key, _)| kind == *key)?;
@@ -204,6 +226,31 @@ fn record(line: &str) -> Option<(usize, u128, u128)> {
     let begin = begin.parse().ok()?;
     let end = end.parse().ok()?;
     (begin <= end).then_some((kind, begin, end))
+}
+
+/// #4138: a cold run and a warm one are told apart, each with its time.
+#[test]
+fn the_report_tells_built_libraries_from_taken_ones() {
+    let records = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        ("build", "runtime-build\n"),
+        ("cold", "runtime-built\t61500\n"),
+        ("warm", "runtime-taken\t250\n"),
+        ("again", "runtime-taken\t150\n"),
+    ] {
+        fs::write(records.path().join(name), text).unwrap();
+    }
+    let mut out = Vec::new();
+    report(records.path(), 0, Duration::from_secs(70), &mut out).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    for line in [
+        "Driver runtime library builds: 1",
+        "Runtime libraries built: 1 in 61.500s",
+        "Runtime libraries taken ready-made: 2 in 0.400s",
+    ] {
+        assert!(out.lines().any(|said| said == line), "{line}: {out}");
+    }
+    assert!(!out.contains("incomplete"), "{out}");
 }
 
 #[test]

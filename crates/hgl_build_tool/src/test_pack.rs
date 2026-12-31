@@ -25,6 +25,7 @@ const MANIFEST: &str = "target/debug/programs.json";
 
 mod changed;
 mod fixtures;
+mod kept;
 mod sdk_fixtures;
 
 /// A command to run from an unpacked test archive.
@@ -624,6 +625,7 @@ fn sdk_harness(pack: &Pack) -> Result<&Program> {
 pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let exe = env::current_exe()?;
     let root = exe.parent().ok_or("pack launcher has no directory")?;
+    kept::start(root)?;
     let pack = read_pack(&root.join("tree"))?;
     if matches!(mode, PackCommand::Changed) {
         return changed::run(root, &pack);
