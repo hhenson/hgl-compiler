@@ -82,7 +82,7 @@ runner: planned
 
 hgl-rust: partial
 
-- Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599). Other results, comparisons between runs and tolerances remain unsupported.
+- Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). Other results, comparisons between runs and tolerances remain unsupported.
 
 ## TST-5
 
