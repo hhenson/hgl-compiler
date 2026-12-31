@@ -6,6 +6,7 @@ use crate::body::terms::Predicate;
 use crate::declared::{mentions, names_parameter, substitute_within};
 use crate::types::{Argument, Type};
 use crate::values::Typer;
+use crate::values::equal_types::combinations;
 use crate::values::fit::whole;
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use crate::values::unification::infer;
@@ -75,62 +76,118 @@ impl Typer<'_> {
     fn leave_admitted(&self, arm: &[ArmTerm], facts: &mut ArmFacts) -> Option<()> {
         let own = self.env.generic_locations();
         let fixed = |ty: &Type| whole(ty) && !mentions(ty, &own);
-        // GEN-3e: `T is Shape` leaves the structs that inherit from it too.
-        let equations: Vec<_> = (facts.relations.iter())
-            .filter_map(|(at, types, predicate)| match types.as_slice() {
-                [only] if *predicate != Predicate::Is => Some((*at, only.clone())),
-                _ => None,
-            })
-            .collect();
-        let mut derived = Vec::new();
-        for (at, types, predicate) in &mut facts.relations {
-            if *predicate == Predicate::Is {
-                continue;
-            }
-            let mut trials = Vec::new();
-            types.retain(|ty| {
-                if !fixed(ty) {
-                    return true;
+        let mut linked = ParameterLinks::default();
+        for (term, _) in arm {
+            linked.connect(term.generic_reads(self.env.program));
+        }
+        // GEN-3b.5: a list reduced to one type settles another equation.
+        // Retry all lists with it before keeping any derived receivers.
+        loop {
+            let mut settled = false;
+            // GEN-3e: `T is Shape` leaves the structs that inherit from it too.
+            let equations: Vec<_> = (facts.relations.iter())
+                .filter_map(|(at, types, predicate)| match types.as_slice() {
+                    [only] if *predicate != Predicate::Is => Some((*at, only.clone())),
+                    _ => None,
+                })
+                .collect();
+            // Only closed lists can rule a trial out. One list per
+            // parameter suffices since admits_trial_in checks the rest.
+            let mut domains = Vec::new();
+            for generic in &self.env.signature.generics {
+                let choices = facts
+                    .relations
+                    .iter()
+                    .filter(|(at, types, predicate)| {
+                        *at == generic.at && *predicate != Predicate::Is && types.iter().all(fixed)
+                    })
+                    .map(|(_, types, _)| types)
+                    .min_by_key(|types| types.len());
+                if let Some(types) = choices
+                    && types.len() > 1
+                {
+                    domains.push((generic.at, types.clone()));
                 }
-                let trial = self.completed_trial((*at, ty), &equations, &facts.same);
-                let admitted = self.admits_trial_in(&trial, arm);
-                if admitted {
-                    trials.push(trial);
-                }
-                admitted
-            });
-            if types.is_empty() {
-                return None;
             }
-            // What each type that is left gives another parameter bounds it.
-            if trials.len() == types.len() {
-                for generic in &self.env.signature.generics {
-                    let given = trials.iter().map(|trial| {
-                        trial.iter().find_map(|(of, given)| match given {
-                            Argument::Type(ty) if *of == generic.at && fixed(ty) => Some(ty),
-                            _ => None,
+            let mut derived = Vec::new();
+            for (at, types, predicate) in &mut facts.relations {
+                if *predicate == Predicate::Is {
+                    continue;
+                }
+                let related = linked.related([*at]);
+                let multiple = types.len() > 1;
+                let mut trials = Vec::new();
+                types.retain(|ty| {
+                    if !fixed(ty) {
+                        return true;
+                    }
+                    let trial = self.completed_trial(&[(*at, ty)], &equations, &facts.same);
+                    if !self.admits_trial_in(&trial, arm) {
+                        return false;
+                    }
+                    // GEN-3b.5, GEN-7q: each receiver needs one compatible
+                    // assignment of the other finite lists in this arm.
+                    let remaining: Vec<_> = domains
+                        .iter()
+                        .filter(|(of, _)| {
+                            related.contains(of) && !trial.iter().any(|(given, _)| given == of)
                         })
-                    });
-                    if generic.at != *at
-                        && let Some(given) = given.collect::<Option<Vec<_>>>()
+                        .map(|(of, choices)| (*of, choices.iter().collect::<Vec<_>>()))
+                        .collect();
+                    // As for ordinary_trials, an incomplete product proves
+                    // no exclusion. Keep the direct trial in that case.
+                    let count = remaining
+                        .iter()
+                        .fold(1usize, |n, (_, choices)| n.saturating_mul(choices.len()));
+                    if !remaining.is_empty()
+                        && count <= crate::INSTANCES
+                        && !combinations(&remaining).into_iter().any(|mut choices| {
+                            choices.push((*at, ty));
+                            let given = self.completed_trial(&choices, &equations, &facts.same);
+                            self.admits_trial_in(&given, arm)
+                        })
                     {
-                        let given = given.into_iter().cloned().collect();
-                        derived.push((generic.at, given, Predicate::Membership));
+                        return false;
+                    }
+                    trials.push(trial);
+                    true
+                });
+                if types.is_empty() {
+                    return None;
+                }
+                settled |= multiple && types.len() == 1;
+                // What each type that is left gives another parameter bounds it.
+                if trials.len() == types.len() {
+                    for generic in &self.env.signature.generics {
+                        let given = trials.iter().map(|trial| {
+                            trial.iter().find_map(|(of, given)| match given {
+                                Argument::Type(ty) if *of == generic.at && fixed(ty) => Some(ty),
+                                _ => None,
+                            })
+                        });
+                        if generic.at != *at
+                            && let Some(given) = given.collect::<Option<Vec<_>>>()
+                        {
+                            let given = given.into_iter().cloned().collect();
+                            derived.push((generic.at, given, Predicate::Membership));
+                        }
                     }
                 }
             }
+            if !settled {
+                facts.relations.extend(derived);
+                return Some(());
+            }
         }
-        facts.relations.extend(derived);
-        Some(())
     }
 
-    /// The trial that gives a parameter a type, with all that the
+    /// The trial that gives parameters their listed types, with all that the
     /// `equations` of an arm then settle (GEN-3c): under `T == Box<U>`, the
     /// type of U gives that of T, and the type of T that of U. The
     /// parameters that are the `same` have one type.
     fn completed_trial(
         &self,
-        (at, ty): (Location, &Type),
+        choices: &[(Location, &Type)],
         equations: &[(Location, Type)],
         same: &ParameterLinks,
     ) -> Vec<(Location, Argument)> {
@@ -145,7 +202,9 @@ impl Typer<'_> {
                 }
             }
         };
-        give(&mut found, at, &Argument::Type(ty.clone()));
+        for &(at, ty) in choices {
+            give(&mut found, at, &Argument::Type(ty.clone()));
+        }
         loop {
             let before = found.iter().flatten().count();
             for (at, pattern) in equations {

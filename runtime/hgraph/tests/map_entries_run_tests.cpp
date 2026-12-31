@@ -78,6 +78,33 @@ TEST_CASE("a child that clears its value keeps its key until it stops (MAP-10, S
 using Row = hgraph::TSL<hgraph::TS<i64>>;
 using Rows = hgraph::TSD<i64, Row>;
 
+// MAP-7, TIME-5: only the passive list sees the second cycle.
+struct ArrivingPosition {
+    static constexpr auto name = "test::arriving_position";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Row> out) {
+        if (step.value() == 0) {
+            out.resize(0);
+        } else {
+            out.resize(1);
+            out[0].set(step.value());
+        }
+    }
+};
+
+TEST_CASE("a passive list supplies the first split value in stop (MAP-7, TIME-5)") {
+    ClosingReader::observations.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+        hglrt::Calls calls;
+        const auto split = replayed(wiring, Dense<i64>{std::nullopt});
+        const auto key = replayed(wiring, Dense<i64>{0});
+        const auto list = hgraph::wire<ArrivingPosition>(wiring, replayed(wiring, Dense<i64>{0, 42}));
+        hglrt::Calls::map_entry(split.erased(), list.erased(), key.erased(), false);
+        hglrt::shared_node<ClosingReader>(wiring, split);
+    });
+    CHECK(ClosingReader::observations == std::vector<i64>{42});
+}
+
 struct ResizeRow {
     static constexpr auto name = "test::resize_row";
 

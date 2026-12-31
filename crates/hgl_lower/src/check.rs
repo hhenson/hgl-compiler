@@ -1578,6 +1578,14 @@ fn expression(
             exits |= call.exits;
             arguments(call)?;
         }
+        K::Element(of) => {
+            // EXPR-7, TYPE-11. A window supplies its held list.
+            if !matches!(of.list.ty, Type::List { .. }) {
+                return Err("invalid element container");
+            }
+            exits |= child(&of.list)?;
+            exits |= child(&of.index)?;
+        }
         K::Format(Err(failure)) => exits = failure.exits,
         K::Format(Ok(plan)) => {
             // FMT-2, FMT-9. Every reference is to a held argument. The

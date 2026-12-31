@@ -45,7 +45,7 @@ use super::shared_packs::{
 };
 use super::slots::{Assigned, Slot, Takes, takes_any_size};
 use super::{Fact, Typer, Written};
-use crate::constant::{Fault, NoDefault, Repeated, Typed};
+use crate::constant::{Fault, NoDefault, Refused, Repeated, Typed};
 pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, Expr, ExprKind, UnaryOperator, ValueCategory};
@@ -487,17 +487,33 @@ impl<'a> Typer<'a> {
             let pattern = callable_value_pattern(self.env.program, signature, index);
             let expected = pattern.as_ref().filter(|ty| !names_parameter(ty));
             self.remember_type_queries_in(&value);
-            let mut read = self.computed_constant(&value, expected);
+            let dictionary = pattern
+                .as_ref()
+                .filter(|_| expected.is_none())
+                .and_then(|ty| self.dependent_dictionary(&value, ty));
+            // GEN-8, ERR-9: without the dictionary context a bare key
+            // looks like a field and a second read misses failed entries.
+            let failed = dictionary
+                .as_ref()
+                .is_some_and(|read| read.as_ref().is_ok_and(Typed::evaluation_failed));
+            let mut read = match dictionary {
+                Some(read) => read.map(|typed| typed.value),
+                None => self.computed_constant(&value, expected),
+            };
             if expected.is_none()
                 && pattern
                     .as_ref()
                     .is_some_and(|ty| inferred_value_place(signature, index, ty))
-                && self
-                    .computed_value(value.view(), None)
-                    .is_ok_and(|read| read.evaluation_failed())
+                && (failed
+                    || self
+                        .computed_value(value.view(), None)
+                        .is_ok_and(|read| read.evaluation_failed()))
             {
                 read = Ok(ConstantValue::Unevaluated);
-            } else if let Some(why) = self.not_constant(&read, value.view(), expected) {
+            } else if let Some(why) = failed
+                .then_some(Refused::Fails)
+                .or_else(|| self.not_constant(&read, value.view(), expected))
+            {
                 let report = why.report(value.at(), &format!("`{}`", name.text));
                 self.results.diagnostics.emit(report);
             }
@@ -694,7 +710,9 @@ impl<'a> Typer<'a> {
             let mut fixed = Vec::new();
             for ty in &patterns {
                 let expected = slot_type(ty, found);
-                if let Some(value) = self.symbolic_pack_value(node, &expected, &place) {
+                if let Some(value) =
+                    self.symbolic_pack_value(node, &expected, &generics[*index].name)
+                {
                     symbolic = Some(value);
                 } else if whole(&expected) {
                     fixed.push(expected);
@@ -4456,7 +4474,8 @@ pub(super) fn widenable(
         });
     }
     bare_parameter(pattern, generics).filter(|&generic| {
-        by_argument[generic] && matches!(&found[generic], Some(Argument::Type(Type::Named { .. })))
+        by_argument[generic]
+            && matches!(&found[generic], Some(Argument::Type(ty)) if possible_struct(ty))
     })
 }
 
@@ -4649,11 +4668,25 @@ fn read_only_to_widen(
 /// True where a later argument can widen what `found` says: a struct,
 /// or an atomic connection of one (TYPE-3).
 fn may_widen(found: &Option<Argument>) -> bool {
-    match found {
-        Some(Argument::Type(Type::Atomic(held))) => matches!(**held, Type::Named { .. }),
-        Some(Argument::Type(ty)) => matches!(ty, Type::Named { .. }),
-        _ => false,
-    }
+    // GEN-7d: keep a possible stated parent open until Typer::widens
+    // can check the later argument against the declaration's facts.
+    let Some(Argument::Type(ty)) = found else {
+        return false;
+    };
+    let ty = match ty {
+        Type::Atomic(held) => held.as_ref(),
+        other => other,
+    };
+    possible_struct(ty)
+}
+
+/// GEN-2b, GEN-2e, GEN-7d: a stated struct can be the first value
+/// at a bare parameter in either an argument or a field.
+fn possible_struct(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Named { .. } | Type::Parameter { .. } | Type::PackMember { .. }
+    )
 }
 
 /// GEN-16h, TYPE-10: [`counted`] for a requirement option, whose
