@@ -392,7 +392,7 @@ feed heard() -> i64
 feed other() -> i64
 adaptor idle{enabled: bool} serves heard {
     for i in 0..<0 { let skipped = wire{path: "a"}(i) }
-    if enabled { let possible = wire{path: "b"}(1) }
+    if enabled { for j in 0..<1 { let possible = wire{path: "b"}(j) } }
     let status = wire.status
     heard = 5
 }
@@ -418,6 +418,43 @@ test t {
         let fallback = plan.graphs[0].member_inputs[&0];
         assert_eq!(names[fallback], "wire at a");
     });
+}
+
+/// CTRL-15, SVC-11 item 7, SVC-13: a guaranteed pass supplies the
+/// member even though construction still counts repeated calls.
+#[test]
+fn a_guaranteed_pass_needs_only_its_own_server() {
+    let text = r#"module m
+channel sink(send: i64)
+feed link() -> channel_status
+adaptor reader serves link {
+    for i in 0..<0 { sink{path: "a"}(i) }
+    for j in 0..<1 { sink{path: "b"}(j) }
+    link = sink.status
+}
+adaptor drains serves sink { }
+test t {
+    bind reader
+    bind drains at "b"
+    let seen = eval link()
+}
+"#;
+    for body in [
+        text.to_owned(),
+        text.replace("for j in 0..<1", "let end = 1\n    for j in 0..<end"),
+    ] {
+        planned(&[("m.hgl", &body)], |lowered| {
+            let plan = only(lowered);
+            assert!(plan.graphs[0].member_inputs.is_empty());
+            assert_eq!(plan.sends.len(), 1);
+            assert_eq!(instances(lowered)[plan.sends[0].instance], "sink at b");
+            let sites = lowered
+                .services
+                .sites(declared(lowered.program, "m", "reader"))
+                .unwrap();
+            assert_eq!(sites.channels[0].composed, Composed::CountedAtConstruction);
+        });
+    }
 }
 
 /// A path that is not worked out fails only a run that reaches it.
@@ -1199,11 +1236,16 @@ test t {
     let seen = eval heard()
 }
 "#;
-    planned(&[("m.hgl", text)], |lowered| {
-        let plan = only(lowered);
-        assert_eq!(plan.sends.len(), 1);
-        assert_eq!(instances(lowered)[plan.sends[0].instance], "wire");
-    });
+    let negated = text
+        .replace("while ({", "while !({")
+        .replace("        false", "        true");
+    for source in [text, &negated] {
+        planned(&[("m.hgl", source)], |lowered| {
+            let plan = only(lowered);
+            assert_eq!(plan.sends.len(), 1);
+            assert_eq!(instances(lowered)[plan.sends[0].instance], "wire");
+        });
+    }
 }
 
 /// SVC-16 items 2 and 3: an option must give a positive bound even

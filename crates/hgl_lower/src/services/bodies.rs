@@ -688,7 +688,7 @@ impl<'a> Bodies<'a> {
                 });
                 walk.block(&selected.statements, None);
                 walk.outputs(&selected.statements);
-                walk.keep_member_inputs();
+                walk.keep_member_inputs(&selected);
             }
             read.insert(body, walk.sites);
         }
@@ -1251,19 +1251,15 @@ impl<'a, 't> Walk<'a, 't> {
 
     /// Preserve the first written member input if construction might
     /// select no call. The zero-site rule remains open (#4862).
-    fn keep_member_inputs(&mut self) {
+    fn keep_member_inputs(&mut self, body: &Body) {
         if self.skipped.is_empty() {
             return;
         }
         // Statement bodies are collected before comprehension entries.
         self.skipped.sort_by_key(|call| call.at.span.start);
-        let mut settled: HashSet<_> = self
-            .sites
-            .channels
-            .iter()
-            .filter(|call| call.composed == Composed::Once)
-            .map(|call| call.channel)
-            .collect();
+        // CTRL-15, SVC-13: a repeated site can still be guaranteed.
+        // Construction counts repetitions separately from this proof.
+        let mut settled = super::ordinary::guaranteed_channels(self.bodies.program, body);
         for call in self.skipped.drain(..) {
             // SVC-16: the bound is independent of any member input.
             if matches!(call.received, Received::Burst(Some(_))) {

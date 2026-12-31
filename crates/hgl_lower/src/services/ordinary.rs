@@ -6,9 +6,26 @@ use hgl_analyser::hir::{
     Body, Callee, Expr, ExprKind, LocalId, NodeMut, Stmt, Value, selected_case,
     walk_statement_nodes_mut,
 };
-use hgl_analyser::{ConstInputs, LocalKind, Program};
+use hgl_analyser::{ChannelSiteChecks, ConstInputs, LocalKind, Program};
 
 use crate::references::passes::{PassCount, pass_count};
+
+/// CTRL-15: distinguish an empty loop, a guaranteed first pass and
+/// an unknown count. Distinct keys only matter for a nonempty collection.
+fn passes(program: &Program, sequence: &Expr, known: &[(LocalId, Rc<Expr>)]) -> Option<PassCount> {
+    let bound = |end: &Expr| program.range_bound(end, known);
+    pass_count(sequence, &bound, &|_| None)
+}
+
+/// SVC-13: a nonempty loop still inherits every enclosing choice.
+pub(super) fn guaranteed_channels(
+    program: &Program,
+    body: &Body,
+) -> std::collections::BTreeSet<super::Id> {
+    program.guaranteed_channels(body, |sequence, known| {
+        passes(program, sequence, known).is_some_and(|count| count.required > 0)
+    })
+}
 
 /// CTRL-1, CTRL-15 and SVC-11 item 7: keep the code that wiring composes.
 /// A selector known only when wiring runs still keeps its choices here.
@@ -118,13 +135,12 @@ fn select_pass(
     if changed || !loops {
         return changed;
     }
+    let body_locals = &body.locals;
     walk_statement_nodes_mut(&mut body.statements, &mut |node| match node {
         // CTRL-15, CTRL-17, SVC-11 item 7: remove only the uncomposed
         // body. The range bounds, iterable or first test still run.
         NodeMut::Statement(Stmt::For { sequence, body, .. }) if !body.is_empty() => {
-            let bound = |end: &Expr| program.range_bound(end, &known);
-            // Distinct keys only matter for a nonempty collection.
-            if pass_count(sequence, &bound, &|_| None) == Some(PassCount::exact(0)) {
+            if passes(program, sequence, &known) == Some(PassCount::exact(0)) {
                 skipped(body);
                 body.clear();
                 changed = true;
@@ -135,19 +151,9 @@ fn select_pass(
             body,
             ..
         }) if !body.is_empty() => {
-            // CTRL-10: the block still runs. Its final value can be
-            // known even if a connection declared before it is not.
-            let mut test = &*condition;
-            while let ExprKind::Block {
-                value: Some(tail), ..
-            } = &test.kind
-            {
-                test = tail;
-            }
-            if matches!(
-                program.known_value(test, &known).map(|test| test.kind),
-                Some(ExprKind::Literal(Value::Bool(false)))
-            ) {
+            // CTRL-10: read nested block results without replacing the
+            // guard. Its statements still run on the first test.
+            if program.composed_guard(condition, body_locals, &known) == Some(false) {
                 skipped(body);
                 body.clear();
                 changed = true;

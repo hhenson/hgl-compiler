@@ -952,12 +952,28 @@ fn a_native_adaptor_serves_the_channel_a_graph_calls() {
             " = 5;",
             "const ::hglrt::services::Composing services_;",
             "::hglrt::channels::serve<::hgl_native::market_hgl::n_::socket_hgl, ::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>>(wiring_, adaptors_, \"market::wire\", ",
-            "{.names = {\"socket\", \"wire\", \"\", [] {",
+            "{.names = {\"socket\", \"wire\", ::std::nullopt, [] {",
             "return ::std::source_location::current();",
             "}()}, .max_pending = ",
             ".max_status_pending = ",
             "::linked_hgl(wiring_, \"market::heard\", \"market::wire\", channel_",
             ".wake, [] {",
+        ],
+    );
+}
+
+/// SVC-3, CSVC-30: the runtime can distinguish these two failure contexts.
+#[test]
+fn native_names_preserve_an_explicit_empty_path() {
+    let (told, text) = application("bind market::socket\nbind market::socket at \"\"", &|_| {
+        Ok("native/hgraph".to_string())
+    });
+    assert_eq!(told, [""; 0]);
+    in_order(
+        &text,
+        &[
+            r#"{.names = {"socket", "wire", ::std::nullopt,"#,
+            r#"{.names = {"socket", "wire", "","#,
         ],
     );
 }

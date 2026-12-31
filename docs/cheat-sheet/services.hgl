@@ -3,7 +3,8 @@ module sheet.services
 export feed
 fee() -> i64
 export subscribe price(symbol: str) -> i64
-export request approve{timeout: duration = 1s}(cost: i64) -> response<i64, i64>
+const fn approval_limit() -> duration => 1s
+export request approve{timeout: duration = approval_limit()}(cost: i64) -> response<i64, i64>
 channel wire(command: str) -> i64
 
 # SVC-41, TYPE-9. The i64 instance sends a nullable value.
@@ -132,7 +133,11 @@ adaptor chosen{fast: bool} serves seen {
 adaptor each serves seen { seen = if later() { wire("go") } }
 adaptor newest serves seen { seen = if later() { conflate(wire("go")) } }
 adaptor all serves seen { seen = if later() { size(burst(wire("go"))) } }
-adaptor two serves seen { seen = if later() { size(burst{max_burst: 2}(wire("go"))) } }
+# SVC-16, SVC-43. Only wire is called as a channel.
+channel burst() -> i64
+adaptor two{burst: i64 = 2} serves seen {
+    seen = if later() { size(burst{max_burst: burst}(wire("go"))) }
+}
 adaptor watcher serves seen, link {
     seen = wire("go")
     link = wire.status
