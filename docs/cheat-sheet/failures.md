@@ -76,7 +76,8 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `is_err(seen.value)` | Whether it is a failure; `is_ok` is the other | none | [ERR-3][err] |
 | `lots_found(value) == null` | In a graph, of a `result<i64?, error>`: true for a failure and for a success that holds null. The failure ends nothing | none | [ERR-15][err] |
 | `let checked_value: i64 = checked(value, value)` | How a failure is raised: an `err` taken where its value is expected. There is no `raise` to write | `raise` | [ERR-5][err], [ERR-15][err] |
-| `expect lots > 0 raises "lots.negative"` | A check of each call, before the body, that raises this code. A call whose constants make it false is refused with the code where it is compiled | an `if` and a `raise` | [FN-20][fn] |
+| `fn sized{floor: i64?}(lots: i64)` with `expect floor != null` | `sized(lots)` skips the check because the omitted input never publishes. `sized{floor: null}(lots)` fails the check at compilation | none | [FN-18][fn], [FN-20][fn] |
+| `expect lots > 0 raises "lots.negative"` | A failed check reports this code and `expect lots > 0` before the body runs. A call whose constants make it false is refused with the code where it is compiled | an `if` and a `raise` | [FN-20][fn] |
 | `errors { "lots.negative" }` | Declare a module's own codes here. Use `"impl.unmatched"`, `"graph.instance_limit"`, `"struct.unknown"` and `"mesh.circle"` directly in `error(...)`. Declaring any of them gives `name/error_code.duplicate` | none | [ERR-16][err], [GEN-42][gen], [TIME-9a][time], [MESH-10][mesh] |
 | `assert raises("lots.negative") { doubled(-1) }` | In a test, a failure that nothing captures | `pytest.raises` | [TST-10][tst] |
 | `assert eval failures(value: [8, -1, _, 9]) == [_, negative, _, _]` | In a test, one that is captured: its message and code are compared, its `.context` is not | `eval_node` | [ERR-4][err] |

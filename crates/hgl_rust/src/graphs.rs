@@ -21,7 +21,7 @@
 use std::collections::BTreeSet;
 use std::fmt::{Display, Write as _};
 
-use hgl_analyser::{DeclarationKind, Detail, LocalKind, Role, Scalar, Signature, Type};
+use hgl_analyser::{DeclarationKind, Detail, LocalKind, Phase, Role, Scalar, Signature, Type};
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 use hgl_lower::Lowered;
 use hgl_lower::body::GraphBody;
@@ -513,6 +513,17 @@ impl<'a> Writer<'a> {
             format!("::{}", self.names.crates[module])
         };
         arguments.insert(0, "wiring".to_string());
+        // FN-3, RUN-4. Enter after the defaults. The block drops the guard
+        // as soon as the graph returns, even inside a loop or a branch.
+        if program.modules[module].phases[declaration] == Some(Phase::Graph) {
+            self.piece.engine.insert("Place");
+            let site = place(self.lowered, self.module, at);
+            let _ = write!(
+                before,
+                "let Some(_graph) = wiring.enter_graph({site}) else {{ {} }}; ",
+                self.abort
+            );
+        }
         let invoke = format!("{path}::{function}({})", arguments.join(", "));
         if before.is_empty() {
             invoke

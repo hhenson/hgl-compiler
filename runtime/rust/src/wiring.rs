@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
+use std::rc::Rc;
 use std::slice;
 
 use crate::collections::{Collection, EntriesRecord, Held};
@@ -641,6 +642,8 @@ pub(crate) struct RunResult {
 /// }
 /// ```
 pub struct Wiring {
+    /// FN-3. Active graph calls, shared with child wiring.
+    depth: Rc<Cell<usize>>,
     /// The layout of the graph's frames. It is empty until the plan is made.
     pub(crate) layout: Layout,
     pub(crate) graph: Graph,
@@ -679,6 +682,18 @@ pub struct Wiring {
     pub(crate) late: u32,
 }
 
+/// FN-3. Leave room for unoptimised frames and branch closures.
+const GRAPH_DEPTH_LIMIT: usize = 64;
+
+/// FN-3. Leaving the call block releases its slot on every exit.
+struct GraphCall(Rc<Cell<usize>>);
+
+impl Drop for GraphCall {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
+}
+
 impl Default for Wiring {
     fn default() -> Self {
         Self::new()
@@ -689,6 +704,7 @@ impl Wiring {
     /// A graph with no node.
     pub fn new() -> Self {
         Wiring {
+            depth: Rc::default(),
             layout: Layout::new(),
             graph: Graph::default(),
             kinds: Kinds::default(),
@@ -709,6 +725,19 @@ impl Wiring {
             follows: 0,
             late: 0,
         }
+    }
+
+    /// FN-3, RUN-4. Check before taking the next graph's stack frame.
+    /// Keep the returned guard until the call finishes.
+    pub fn enter_graph(&mut self, at: crate::Place) -> Option<impl Drop + use<>> {
+        let active = self.depth.get();
+        if active >= GRAPH_DEPTH_LIMIT {
+            self.fail(crate::Fault::new("graph.depth_limit", at));
+            return None;
+        }
+        self.depth.set(active + 1);
+        // The guard owns a share of the counter so the call can borrow wiring.
+        Some(GraphCall(self.depth.clone()))
     }
 
     /// Adds a node with its `const` arguments and what it reads. Panics if a
@@ -995,4 +1024,26 @@ impl<T: Stored, O: Observes<T>> Piece for RecordResult<T, O> {
         }
         Ok(())
     }
+}
+
+/// FN-3, RUN-4. A branch inherits the calls that are still being wired.
+#[test]
+fn a_child_shares_the_graph_call_bound() {
+    let at = crate::Place {
+        file: "m.hgl",
+        line: 3,
+    };
+    let mut root = Wiring::new();
+    let calls: Vec<_> = (0..GRAPH_DEPTH_LIMIT)
+        .map(|_| root.enter_graph(at).unwrap())
+        .collect();
+    let mut child = root.child(None);
+    assert!(child.enter_graph(at).is_none());
+    root.finish_child(&mut child);
+    let failure = root.failure().unwrap();
+    assert_eq!(failure.code, "graph.depth_limit");
+    assert_eq!(failure.phase, crate::Phase::Build);
+    assert_eq!(failure.at, at);
+    drop(calls);
+    assert_eq!(root.depth.get(), 0);
 }

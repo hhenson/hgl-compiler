@@ -72,7 +72,12 @@ pub fn chain(wiring: &mut Wiring, n: i64, length: i64) -> Wire<i64> {
     if wiring.failure().is_some() {
         return wiring.replay::<i64>(vec![]);
     }
-    let temp0 = crate::chained(wiring, tick, length);
+    let temp0 = {
+        let Some(_graph) = wiring.enter_graph(crate::at(17)) else {
+            return wiring.replay::<i64>(vec![]);
+        };
+        crate::chained(wiring, tick, length)
+    };
     if wiring.failure().is_some() {
         return wiring.replay::<i64>(vec![]);
     }
@@ -84,7 +89,12 @@ pub fn chain_out(wiring: &mut Wiring, n: i64, length: i64) -> Wire<i64> {
     if wiring.failure().is_some() {
         return wiring.replay::<i64>(vec![]);
     }
-    let made = crate::chained(wiring, temp0, length);
+    let made = {
+        let Some(_graph) = wiring.enter_graph(crate::at(20)) else {
+            return wiring.replay::<i64>(vec![]);
+        };
+        crate::chained(wiring, temp0, length)
+    };
     if wiring.failure().is_some() {
         return wiring.replay::<i64>(vec![]);
     }
@@ -96,7 +106,12 @@ pub mod tests {
 
     pub fn chain_10(test: &mut Running<'_>) -> TestResult {
         test.eval::<i64>(1, |wiring| {
-            let temp0 = crate::chain(wiring, 1000, 10);
+            let temp0 = {
+                let Some(_graph) = wiring.enter_graph(crate::at(24)) else {
+                    return;
+                };
+                crate::chain(wiring, 1000, 10)
+            };
             if wiring.failure().is_some() {
                 return;
             }
@@ -107,7 +122,12 @@ pub mod tests {
 
     pub fn chain_out_10(test: &mut Running<'_>) -> TestResult {
         test.eval::<i64>(1, |wiring| {
-            let temp0 = crate::chain_out(wiring, 1000, 10);
+            let temp0 = {
+                let Some(_graph) = wiring.enter_graph(crate::at(25)) else {
+                    return;
+                };
+                crate::chain_out(wiring, 1000, 10)
+            };
             if wiring.failure().is_some() {
                 return;
             }
