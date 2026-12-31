@@ -131,6 +131,53 @@ struct hgraph::native_value_detail::container<std::array<E, N>>
 
 namespace hglrt {
 
+/// TYPE-6, TYPE-9: an atomic chain is one opaque scalar so that its
+/// optional next field does not need the schema being defined. Only hgraph
+/// sees the wrapper. HGL reads and publishes the complete struct.
+template <class T>
+struct schema_value<hgraph::TS<configured<T>>> {
+    using type = T;
+};
+
+template <class T>
+struct endpoint_read<hgraph::TS<configured<T>>> {
+    using delta_type = T;
+
+    template <class E>
+    static T delta(const E& endpoint) {
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(endpoint.value())>, configured<T>>) {
+            return endpoint.value().held;
+        } else {
+            return endpoint.value().template checked_as<configured<T>>().held;
+        }
+    }
+};
+
+template <class T>
+struct whole<hgraph::TS<configured<T>>> {
+    static constexpr const char* read_error(const auto&) { return "the child read is not valid"; }
+
+    template <class E>
+    static std::optional<T> read(const E& endpoint) {
+        if (!endpoint.valid()) {
+            return std::nullopt;
+        }
+        return endpoint_read<hgraph::TS<configured<T>>>::delta(endpoint);
+    }
+};
+
+template <class T>
+struct publisher<hgraph::TS<configured<T>>> {
+    template <class O>
+    static void whole(const O& out, const T& value, std::source_location) {
+        out.set(configured<T>{value});
+    }
+    template <class O>
+    static void change(const O& out, const T& value, std::source_location where) {
+        whole(out, value, where);
+    }
+};
+
 /// GEN-39e.4: a concrete implementation can read a polymorphic source
 /// directly. Read the active bundle before decoding the concrete layout,
 /// as for a parent below. A concrete source is already its own leaf.
@@ -1469,11 +1516,12 @@ auto value_of(const E& view) {
 /// publishes a whole value (TYPE-9: "`atomic<V>` stops expansion at a
 /// complete ordinary V", so the struct has no child, and the field follows
 /// "each whole-struct publication", the same value again included).
-template <class S, std::size_t I, class Field>
+template <class Stored, std::size_t I, class Field>
 struct AtomicField {
+    using S = schema_value_t<hgraph::TS<Stored>>;
     static constexpr auto name = "hgl.atomic_field";
 
-    static void eval(hgraph::In<"whole", hgraph::TS<S>> whole, hgraph::Out<Field> out) {
+    static void eval(hgraph::In<"whole", hgraph::TS<Stored>> whole, hgraph::Out<Field> out) {
         const S value = checked_whole(whole);
         if constexpr (detail::is_tuple<S>::value) {
             hglrt::publish(out, std::get<I>(value), std::source_location::current());
@@ -2719,6 +2767,11 @@ struct canonical_scalar_schema<::hglrt::whole_value<V>> {
 template <class V>
 struct native_ts_field<::hglrt::list<V>, ::hglrt::sample_list<V>> {
     using type = TSL<TS<V>>;
+};
+/// TYPE-6: a recursive atomic child uses its opaque storage on the wire too.
+template <class V>
+struct native_ts_field<V, ::hglrt::configured<V>> {
+    using type = TS<::hglrt::configured<V>>;
 };
 template <class V>
 struct native_ts_field<V, ::hglrt::whole_value<V>> {

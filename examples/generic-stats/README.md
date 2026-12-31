@@ -503,6 +503,26 @@ test changed_fields_compares_each_field_by_name {
 
 This part is in `priced_trades.hgl`.
 
+A feed can quote a bid without reporting sizes. The outer `?` lets the
+feed omit the field. The inner `?` lets it publish `null` when sizes are
+unknown. That publication makes the field valid ([TYPE-5][types]).
+
+```hgl
+struct Depth<T> {
+    bid: T
+    sizes: atomic<list<i64>?>?
+}
+fn reported(depth: Depth<f64>) -> bool { when modified(depth) { return valid(depth.sizes) } }
+fn price_only(bid: f64) -> bool => reported(Depth<f64>(bid: bid))
+fn with_sizes(bid: f64, sizes: atomic<list<i64>?>) -> bool =>
+    reported(Depth<f64>(bid: bid, sizes: sizes))
+
+test a_feed_can_report_unknown_sizes {
+    assert eval price_only([1.0]) == [false]
+    assert eval with_sizes(bid: [1.0, 2.0, 3.0], sizes: [_, null, [10]]) == [false, true, true]
+}
+```
+
 A `Quote` declares its own `==`: two quotes match on their price,
 whichever venue sent them. A tuple, a list, a dictionary or a nullable
 that holds quotes compares each one by that candidate, not field by

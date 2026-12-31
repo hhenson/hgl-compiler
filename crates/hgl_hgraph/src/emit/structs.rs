@@ -28,7 +28,7 @@
 //! | An ordinary struct wired into an `atomic` of it (FN-3) | `::hglrt::constant<S, ::hgraph::TS<S>>`, one publication of the whole struct |
 //! | A window field of a nullable, a collection or a tuple, `prices: rolling_window<f64?, 3>` (TYPE-11) | the window's own form; the struct's nominal bundle holds its samples whole, `::hglrt::window_value<::std::optional<::hgraph::Float>>` |
 //! | A field `of: atomic<Order?>` of a struct with no parent, child or parameter (TYPE-9) | the `wholes` family's `TS<::std::optional<Order>>`; the bundle holds the same value, `::hglrt::whole_value<::std::optional<Order>>` |
-//! | A field `levels: atomic<list<i64>?>?` or `prices: rolling_window<f64, 5>?` of such a struct (TYPE-5, TYPE-14) | the form of what is under the `?`; the bundle holds it as `::hglrt::omitted_value<...>`, and a null leaves the child with no value |
+//! | A field `levels: atomic<list<i64>?>?` or `prices: rolling_window<f64, 5>?` including generic and inherited fields (TYPE-5, TYPE-14) | the form of what is under the `?`; the bundle holds it as `::hglrt::omitted_value<...>`, and a null leaves the child with no value |
 //! | A list field, `counts: list<i64>`, a list position (TYPE-9) | the list's own form, the `lists` family's `TSL`, asked of the dispatch point; the struct's nominal bundle holds the field as the value hgraph holds that `TSL` as, `::hglrt::list_value<::hgraph::Int>`; read and published through the list's own form (endpoints.h, `whole` and `publisher`) |
 //!
 //! An atomic struct that holds an optional field, at any depth, is one
@@ -461,13 +461,50 @@ fn stands_alone(program: &Program, module: usize, declaration: usize) -> bool {
         )
 }
 
+/// TYPE-6, TYPE-9: a direct `next: atomic<Chain>?` edge cannot name
+/// Chain's own nominal schema inside its definition. Use the same opaque
+/// scalar for the field and every atomic connection wired to it.
+fn self_atomic(program: &Program, ty: &Type) -> bool {
+    let Type::Named {
+        module,
+        declaration,
+        kind: NamedKind::Struct,
+        ..
+    } = ty
+    else {
+        return false;
+    };
+    let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
+        return false;
+    };
+    read.members.iter().any(|member| {
+        let Type::Nullable(inner) = &member.ty else {
+            return false;
+        };
+        let Type::Atomic(payload) = &**inner else {
+            return false;
+        };
+        matches!(&**payload, Type::Named { module: m, declaration: d, .. }
+            if (m, d) == (module, declaration))
+    }) && stands_alone(program, *module, *declaration)
+}
+
+/// TYPE-5, TYPE-14: only a declared atomic or window can use this
+/// mapping across templates. A nested collection needs its own schema.
+fn omitted_child(ty: &Type) -> bool {
+    matches!(
+        ty.omission_removed(),
+        Type::Atomic(_) | Type::RollingWindow { .. }
+    ) && matches!(ty, Type::Nullable(_))
+}
+
 /// The schema of a struct's own field of type `ty`: [`bundle_field`]'s, but for
 /// two forms that hold the library's C++ value whole, which only a struct's
-/// own field is packed as (structs.h, `field_access`). `alone` says that the
-/// struct [`stands_alone`].
+/// own field is packed as (structs.h, `field_access`). `whole_atomic` allows
+/// packing an atomic whole for standalone structs and under an omission mark.
 fn member_field(
     program: &Program,
-    alone: bool,
+    whole_atomic: bool,
     ty: &Type,
     depth: usize,
     checked: &mut Vec<(Type, usize)>,
@@ -494,14 +531,16 @@ fn member_field(
         }
         // TYPE-5, TYPE-14: the `?` of an atomic or a window says only that the
         // field may be left out, and its child has the form of what is under it.
-        Type::Nullable(_) if alone && ty.omission_removed() != ty => {
-            let held = member_field(program, alone, ty.omission_removed(), depth, checked)?;
+        Type::Nullable(inner)
+            if omitted_child(ty) || (whole_atomic && ty.omission_removed() != ty) =>
+        {
+            let held = member_field(program, true, inner, depth, checked)?;
             Some(format!("::{ns}::omitted_value<{held}>"))
         }
         // TYPE-9, TYPE-16: `atomic<S?>` is one endpoint of the optional, whose
-        // null is a value. A struct with a parent has it as one opaque value
-        // instead (`carried`).
-        Type::Atomic(payload) if alone => match &**payload {
+        // null is a value. Without an omission mark a struct with a parent
+        // has it as one opaque value instead (`carried`).
+        Type::Atomic(payload) if whole_atomic => match &**payload {
             // A collection or a tuple is one opaque value, as it is alone (`wholes`).
             inner if whole_collection(inner) => {
                 let held = cpp_type(program, payload)?;
@@ -635,6 +674,11 @@ fn bundle_field(
             let payload = bundle_field(program, inner, depth, checked)?;
             Some(format!("::hgraph::Optional<{payload}>"))
         }
+        // TYPE-6: stop before looking up the same bundle again.
+        Type::Atomic(payload) if self_atomic(program, payload) => {
+            let held = cpp_type(program, payload)?;
+            Some(format!("::{}::configured<{held}>", runtime::NAMESPACE))
+        }
         Type::Atomic(payload) if matches!(**payload, Type::Named { .. }) => {
             bundle_field(program, payload, depth, checked)
         }
@@ -712,12 +756,31 @@ fn bundle_field(
 /// expansion. A tuple with an ordinary-only position must use the same
 /// fallback as a tuple supplied through a type parameter.
 fn generic_field(program: &Program, ty: &Type, within: Declaring) -> Option<String> {
+    let ns = runtime::NAMESPACE;
     match ty {
+        // TYPE-5, TYPE-9: preserve the outer mark before the C++ member
+        // erases it. An atomic collection or nullable stays one value.
+        Type::Nullable(inner) if omitted_child(ty) => {
+            let held = match &**inner {
+                Type::Atomic(payload)
+                    if whole_collection(payload) || matches!(**payload, Type::Nullable(_)) =>
+                {
+                    let written = cpp_type_in(program, payload, Some(within))?;
+                    format!("::{ns}::whole_value<{written}>")
+                }
+                _ => generic_field(program, inner, within)?,
+            };
+            Some(format!("::{ns}::omitted_value<{held}>"))
+        }
+        Type::Atomic(payload) if self_atomic(program, payload) => {
+            let written = cpp_type_in(program, payload, Some(within))?;
+            Some(format!("::{ns}::configured<{written}>"))
+        }
         Type::RollingWindow { value, maximum, .. } => {
             generic_window_field(program, value, maximum, within)
         }
         _ if generic_maximums(ty) => cpp_type_in(program, ty, Some(within))
-            .map(|written| format!("::{}::bundle_value<{written}>", runtime::NAMESPACE)),
+            .map(|written| format!("::{ns}::bundle_value<{written}>")),
         _ => None,
     }
 }
@@ -758,7 +821,7 @@ fn generic_maximum(maximum: &ConstantValue) -> bool {
 /// not bundled (`bundles`), so no containing schema names the bundle
 /// trait its template lacks.
 fn generic_maximums(ty: &Type) -> bool {
-    match ty {
+    match ty.omission_removed() {
         Type::RollingWindow { maximum, .. } => generic_maximum(&maximum.value),
         Type::Tuple(positions) => positions.iter().all(generic_maximums),
         _ => true,
@@ -962,17 +1025,9 @@ impl Family for Structs {
             Form::Struct(written) => {
                 let program = emitter.program;
                 let fields = fields_of(program, ty)?;
-                let alone = matches!(ty, Type::Named { module, declaration, .. }
-                    if stands_alone(program, *module, *declaration));
                 if fields.iter().any(|(member, field)| {
-                    // TYPE-14: a window that may be left out is held as the
-                    // window under its `?` (`member_field`).
-                    let declared = if alone {
-                        member.ty.omission_removed()
-                    } else {
-                        &member.ty
-                    };
-                    held_in_template(program, ty, field) || held_apart(declared, field)
+                    held_in_template(program, ty, field)
+                        || held_apart(member.ty.omission_removed(), field)
                 }) {
                     return None;
                 }
@@ -1037,6 +1092,12 @@ impl Family for Structs {
             }
             // TYPE-9: "`atomic<V>` stops expansion at a complete ordinary
             // V": one endpoint of the whole struct.
+            Form::Atomic(written) if matches!(ty, Type::Atomic(payload) if self_atomic(emitter.program, payload)) => {
+                Some(format!(
+                    "::hgraph::TS<::{}::configured<{written}>>",
+                    runtime::NAMESPACE
+                ))
+            }
             Form::Atomic(written) => Some(format!("::hgraph::TS<{written}>")),
         }
     }
