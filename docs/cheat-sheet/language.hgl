@@ -53,8 +53,15 @@ fn worth_of(future: atomic<Future>) -> result<f64, error> => worth(future)
 dispatch depth(what: atomic<Contract>) -> i64 => 0
 impl fn depth(what: atomic<Warrant>) -> i64 => depth(not_null(what.on)) + 1
 fn contract_depth(what: atomic<Contract>) -> i64 => depth(what)
+# TYPE-12. Such a call can give a `signal` on.
+dispatch ticked(what: atomic<Contract>, tick: signal) -> bool {
+    when modified(tick) { return true }
+}
+impl fn ticked(what: atomic<Warrant>, tick: signal) -> bool => ticked(not_null(what.on), tick)
+fn contract_ticked(what: atomic<Contract>, tick: i64) -> bool => ticked(what, tick)
 test depths {
     assert eval contract_depth([Warrant(id: "b", on: Future(id: "a"))]) == [1]
+    assert eval contract_ticked([Warrant(id: "b", on: Future(id: "a"))], [1, _, 1]) == [true, _, true]
 }
 
 # MESH-8. A run that asks for the price must bind a provider of the rate.

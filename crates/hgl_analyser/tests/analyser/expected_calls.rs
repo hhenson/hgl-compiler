@@ -970,6 +970,48 @@ const fn c() -> i64 => repeated(allowed) + repeated_call(allowed)
     );
 }
 
+/// FN-14, FN-17, FN-20: a lambda that is called names the function
+/// parameters of where it is written, at any slot of theirs, and not those of
+/// its caller nor its own inputs. A native it only hands on is not asked
+/// (NATIVE-7).
+#[test]
+fn a_called_lambda_keeps_the_functions_around_it() {
+    assert_eq!(
+        found(
+            r#"const fn ignored(by: const fn(i64) -> bool) -> bool => false
+const fn applied(by: const fn(i64) -> bool) -> bool => by(1)
+const fn is_under(x: i64) -> bool => x < 0
+const fn relay_late(n: i64, by: const fn(i64) -> bool) -> bool => applied(fn(x: i64) -> bool => ignored(by))
+const fn relay_first(by: const fn(i64) -> bool) -> bool => applied(fn(x: i64) -> bool => by(x))
+const fn relay_twice(by: const fn(i64) -> bool) -> bool => relay_first(fn(x: i64) -> bool => by(x))
+const fn late(by: const fn(i64) -> bool) -> i64
+    expect relay_late(0, by) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn first(by: const fn(i64) -> bool) -> i64
+    expect relay_first(by) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn nested(by: const fn(i64) -> bool) -> i64
+    expect relay_twice(by) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn a() -> i64 => late(allowed) + late(is_under)
+const fn b() -> i64 => first(is_under) + first(allowed)
+const fn c() -> i64 => nested(is_under) + nested(allowed)
+"#
+        ),
+        [
+            "19 constraint/order.lot late(allowed)",
+            "19 constraint/order.lot late(is_under)",
+            "20 constraint/order.lot first(is_under)",
+            "20 constraint/order.price first(allowed)",
+            "21 constraint/order.lot nested(is_under)",
+            "21 constraint/order.price nested(allowed)",
+        ]
+    );
+}
+
 /// FN-20, TYPE-8, TYPE-14 distinguish absent boxes and generic payloads.
 #[test]
 fn boxed_optional_and_generic_values() {

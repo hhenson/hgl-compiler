@@ -243,18 +243,16 @@ lowering: done
 hgraph: partial
 
 - The host stops the failed part before its next sibling runs (TIME-2).
-  A selector in the enclosing graph starts a fresh part on the next input
-  tick unless restart is disabled. Two distinct live switch branches share
-  one compiled graph so consecutive input ticks can each start a fresh part.
-  A `ref` argument restarts the part on a new designation that wakes an
-  active reference input. An ordinary argument restarts it on value ticks, not
-  on a move of the designation beside it (#2111)
+  A selector in the enclosing graph starts a fresh part as conditions 3 and
+  4 say. Two distinct live switch branches share one compiled graph so
+  consecutive input ticks can each start a fresh part. For condition 3, an
+  ordinary argument counts by its value ticks, not by a move of the
+  designation beside it (#2111)
   (`captured_reference.hgl`, `fixtures::captures`, TIME-10).
-  A parent node retains both outputs. A feed read inside contributes a tick
-  too, including one that a map callback reads (SVC-4).
+  A parent node retains both outputs. A feed that a map callback reads
+  contributes a tick too (SVC-4).
 - After failure an outside endpoint returned by reference still supplies
-  publications, withdrawals (END-4) and silent key changes (SET-1). A local
-  endpoint leaves its last value. Each position of a tuple or fixed list made
+  publications, withdrawals (END-4) and silent key changes (SET-1). Each position of a tuple or fixed list made
   of separate connections counts by itself (EXPR-9). A withdrawal in the
   failing pass clears the value (ERR-8.1). Selecting an empty endpoint in a successor
   leaves the outside observation in place until the successor has a value.
@@ -272,19 +270,16 @@ hgraph: partial
   part restores the reference and follows clears. A new request client samples
   a held argument when it joins. The raising node's wiring slot identifies
   errors across attempts. Nested graphs keep their own identities.
-- `capture(map, f, xs)` includes the keyed map and all its members in the
-  part. A fresh result replaces retained window history, keys and fields.
+- `capture(map, f, xs)`: a fresh result replaces retained window history, keys and fields.
   Key-set notifications follow membership even before a first value (SET-1).
   A silent successor leaves those keys in place until it has a value.
 - Three traces in the pinned core still assume a surviving child (hgl_core#884).
   The replacement assertions in `hgl_cli/tests/fixtures/probe.captured_function.hgl`
   run with the helpers assembled by `hgl_cli/tests/hgraph/captured_functions.rs`.
 - The first part starts with its parent before evaluation, including in runs
-  with no cycles. No capture sees a failure in wiring (RUN-4). HGL start and stop failures
+  with no cycles. HGL start and stop failures
   escape enclosing boundaries with their raise sites (ERR-17). Host exceptions
   remain #2079.
-- An input reader that missed an evaluation can still observe the loss of
-  a published empty list when it grows to vacant positions (TIME-3, END-7, #2982).
 - A writer's completed shrink clears dropped empty children before a capture
   resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
 - Left: Capture support follows the unsupported callable and instance limits
@@ -293,9 +288,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The first part starts with its parent. Evaluation failure stops it after
-  completed writes, including the other due map members (MAP-12). A new
-  part starts in the next cycle with an input publication unless restart
-  is disabled. Further walks in the failure cycle cannot restart it.
+  completed writes, including the other due map members (MAP-12). Restarts
+  follow conditions 3 and 4. Further walks in the failure cycle cannot restart it.
   Lifecycle failures and panics escape without publishing a new error.
   The host retains the error site and time and copies scalar results and
   dictionary entries, including vacant keys. A fresh empty dictionary

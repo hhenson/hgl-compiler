@@ -107,6 +107,23 @@ impl Program {
     }
 }
 
+/// The parameters and locals of value code being run, each with its value.
+type Frame = Vec<(LocalId, Rc<Expr>)>;
+
+/// FN-17: the functions that the parameters of one declaration hold, by slot.
+/// `Rc` lets each lambda written there share them.
+type Functions = Rc<Vec<(LocalId, Supplied)>>;
+
+/// A function given for a parameter.
+#[derive(Clone)]
+struct Supplied {
+    /// The [`ExprKind::StaticCallable`], which names no parameter itself.
+    function: Rc<Expr>,
+    /// FN-14: what the function parameters named in a lambda's body are,
+    /// which are those of the declaration it is written in.
+    lexical: Functions,
+}
+
 /// One bounded read of a known value.
 pub(crate) struct Reader<'a> {
     program: &'a Program,
@@ -134,7 +151,10 @@ pub(crate) struct Reader<'a> {
     /// FN-20: the parameters and locals of the value code being run, each
     /// with its value. Some only where [`condition_value`] or
     /// [`constant_argument`] reads: value functions are then run too.
-    frame: Option<Vec<(LocalId, Rc<Expr>)>>,
+    frame: Option<Frame>,
+    /// The function parameters that the code being run can name. Apart from
+    /// the frame, as a lambda numbers its own inputs from the first slot.
+    functions: Functions,
     /// What says of the calls such a read runs what only the call decides.
     value_calls: Option<&'a dyn ValueCalls>,
     /// Set where the read stopped at what has no value whoever evaluates it:
@@ -185,6 +205,18 @@ pub(crate) fn condition_value(
 ) -> Evaluated<bool> {
     let mut reader = Reader::new(program);
     reader.read_string_helpers = false;
+    // What a call gives as a constant names no parameter of its caller.
+    let functions = values
+        .iter()
+        .filter(|(_, value)| matches!(value.kind, ExprKind::StaticCallable(_)))
+        .map(|(slot, value)| {
+            let supplied = Supplied {
+                function: Rc::clone(value),
+                lexical: Functions::default(),
+            };
+            (*slot, supplied)
+        });
+    reader.functions = Rc::new(functions.collect());
     reader.frame = Some(values);
     reader.value_calls = Some(calls);
     match reader.scalar(condition, INPUT_DEPTH, generics) {
@@ -389,6 +421,7 @@ impl<'a> Reader<'a> {
             text_left: INPUT_BUDGET,
             reading: Vec::new(),
             running: Vec::new(),
+            functions: Functions::default(),
             proven_helpers: HashSet::new(),
             helper_reads: 0,
             read_string_helpers: true,
@@ -495,7 +528,9 @@ impl<'a> Reader<'a> {
         self.locals = locals.map(|_| &[][..]);
         let frame = self.frame.take();
         self.frame = frame.as_ref().map(|_| Vec::new());
+        let functions = std::mem::take(&mut self.functions);
         let read = self.read(value, depth, generics);
+        self.functions = functions;
         self.frame = frame;
         self.locals = locals;
         self.reading.pop();
@@ -535,8 +570,8 @@ impl<'a> Reader<'a> {
                 ExprKind::StaticCallable(callee) => {
                     if let Callee::Parameter { parameter, .. } = callee.as_ref() {
                         return self
-                            .frame_value(*parameter)
-                            .map(|value| (*value).clone())
+                            .supplied(*parameter)
+                            .map(|supplied| (*supplied.function).clone())
                             .ok_or(Unread);
                     }
                     return Ok(expression.clone());
@@ -1200,6 +1235,7 @@ impl<'a> Reader<'a> {
             text_left: self.text_left,
             reading: self.reading.clone(),
             running: Vec::new(),
+            functions: Functions::default(),
             proven_helpers: self.proven_helpers.clone(),
             helper_reads: self.helper_reads,
             read_string_helpers: self.read_string_helpers,
@@ -1413,6 +1449,13 @@ impl<'a> Reader<'a> {
         Some(Rc::clone(value))
     }
 
+    /// The function that the parameter at `slot` holds, where the code being
+    /// run can name it.
+    fn supplied(&self, slot: LocalId) -> Option<Supplied> {
+        let (_, supplied) = self.functions.iter().find(|(id, _)| *id == slot)?;
+        Some(supplied.clone())
+    }
+
     /// Binds `local` in the frame being run, in place of what it held.
     fn bind(&mut self, local: LocalId, value: Rc<Expr>) {
         let Some(frame) = &mut self.frame else { return };
@@ -1447,18 +1490,22 @@ impl<'a> Reader<'a> {
         let supplied;
         let placed_arguments;
         let (reference, callee, arguments) = if let Callee::Parameter { parameter, .. } = callee {
-            supplied = self.frame_value(*parameter).ok_or(Unread)?;
-            let ExprKind::StaticCallable(target) = &supplied.kind else {
+            supplied = self.supplied(*parameter).ok_or(Unread)?;
+            let ExprKind::StaticCallable(target) = &supplied.function.kind else {
                 return Err(Unread);
             };
-            // FN-14: a closed lambda numbers its own inputs first.
+            // FN-14: a closed lambda numbers its own inputs first, and
+            // names the function parameters of where it is written.
             if let Callee::Anonymous(function) = target.as_ref() {
                 if !function.captures.is_empty() {
                     return Err(Unread);
                 }
-                let frame = self.argument_values(arguments, depth, generics)?;
+                let (frame, _) = self.argument_values(arguments, depth, generics)?;
                 let caller = self.frame.replace(frame);
+                let lexical = Rc::clone(&supplied.lexical);
+                let outer = std::mem::replace(&mut self.functions, lexical);
                 let result = self.body_value(&[], &function.body, depth, &[]);
+                self.functions = outer;
                 self.frame = caller;
                 return result;
             }
@@ -1467,7 +1514,7 @@ impl<'a> Reader<'a> {
                 .ok_or(Unread)?
                 .callback_arguments(target, arguments);
             (
-                supplied.as_ref(),
+                supplied.function.as_ref(),
                 target.as_ref(),
                 placed_arguments.as_ref(),
             )
@@ -1555,7 +1602,7 @@ impl<'a> Reader<'a> {
             }))
             .collect();
         let own: Vec<_> = placed.iter().map(|(at, given)| (*at, given)).collect();
-        let mut frame = self.argument_values(arguments, depth, generics)?;
+        let (mut frame, mut functions) = self.argument_values(arguments, depth, generics)?;
         for (slot, parameter) in parameters.iter().enumerate() {
             if slot < signature.parameters.len() && !frame.iter().any(|(given, _)| *given == slot) {
                 let default = self
@@ -1563,33 +1610,58 @@ impl<'a> Reader<'a> {
                     .and_then(|calls| calls.omitted(callee, slot, parameter))
                     .ok_or(Unread)?;
                 let value = self.read_declaration(id, Some(slot), &default, depth, &own)?;
-                frame.push((slot, Rc::new(value)));
+                let value = Rc::new(value);
+                if matches!(value.kind, ExprKind::StaticCallable(_)) {
+                    let supplied = Supplied {
+                        function: Rc::clone(&value),
+                        lexical: Functions::default(),
+                    };
+                    functions.push((slot, supplied));
+                }
+                frame.push((slot, value));
             }
         }
         let caller = self.frame.replace(frame);
+        let outer = std::mem::replace(&mut self.functions, Rc::new(functions));
         self.running.push((id, instance.clone()));
         let result = self.body_value(lines, body, depth, &own);
         self.running.pop();
+        self.functions = outer;
         self.frame = caller;
         result
     }
 
     /// FN-17: named and anonymous functions read arguments in the caller.
+    /// The functions among them are given apart too: a lambda with those the
+    /// caller can name, and one that the caller only hands on as it got it.
     fn argument_values(
         &mut self,
         arguments: &[Argument],
         depth: usize,
         generics: &[(Location, &GenericArgument)],
-    ) -> Result<Vec<(LocalId, Rc<Expr>)>, ConstInputFault> {
+    ) -> Result<(Frame, Vec<(LocalId, Supplied)>), ConstInputFault> {
         // EXPR-2: "in the order written", which a block that assigns can
         // tell from the order of the parameters.
         let mut frame = Vec::with_capacity(arguments.len());
+        let mut functions = Vec::new();
         for argument in arguments {
             let slot = argument.parameter.ok_or(ConstInputFault::Unread)?;
-            let value = self.read(&argument.value, depth, generics)?;
-            frame.push((slot, Rc::new(value)));
+            let value = Rc::new(self.read(&argument.value, depth, generics)?);
+            if let ExprKind::StaticCallable(given) = &argument.value.kind {
+                let supplied = match given.as_ref() {
+                    Callee::Parameter { parameter, .. } => {
+                        self.supplied(*parameter).ok_or(ConstInputFault::Unread)?
+                    }
+                    _ => Supplied {
+                        function: Rc::clone(&value),
+                        lexical: Rc::clone(&self.functions),
+                    },
+                };
+                functions.push((slot, supplied));
+            }
+            frame.push((slot, value));
         }
-        Ok(frame)
+        Ok((frame, functions))
     }
 
     /// The result of a value function's `body`, its frame in place. Its own

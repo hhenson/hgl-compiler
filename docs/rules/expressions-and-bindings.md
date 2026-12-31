@@ -222,6 +222,9 @@ hgraph: partial
   emitted node counts negative positions from the current end and follows the child
   as the list changes. It designates no child while the list does not reach the
   position (GEN-21, TIME-10, TIME-1) (`emit/graphs/children.rs`).
+- Reads of one fixed list at one live index share the node that selects the element,
+  also in a child graph that is given the list twice (FN-3, #4372). Tested in
+  `demo.shared_calls`.
 - Writes ordinary checked list and dictionary indexing, tuple and struct projection,
   temporal child access, atomic struct projection, and keyed graph references.
 - Writes a position of an atomic tuple, and an element of an atomic list, as a node
