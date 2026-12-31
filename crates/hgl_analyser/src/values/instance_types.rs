@@ -398,6 +398,7 @@ impl<'g> SignalInputs<'g> {
                             // here. One a loop binds is not: the body's
                             // reading judges each pass.
                             let key = self.program.specialize_constant(
+                                None,
                                 &crate::constant::Constants::unscoped(),
                                 &key.value,
                                 &self.map,

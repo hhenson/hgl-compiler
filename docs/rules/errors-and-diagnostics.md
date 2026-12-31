@@ -44,7 +44,13 @@ hgraph: done
 lowering: partial
 
 - A hook's proved payload read records the success or error arm and its payload type (`code::Taken`, #3556).
-- Left: tag tests and child endpoint paths still use typed expressions.
+- A tag test carries its operand and requested arm in `code::ResultOp` (#4524).
+- Left: child endpoint paths.
+
+hgl-rust: partial
+
+- Scalar window changes keep their result tag across value calls. A proved
+  success gives its payload. General error payloads remain open (#4524).
 
 hgraph: done
 
@@ -159,7 +165,7 @@ lowering: partial
   says of which (#2111).
 - A temporal branch takes `.value` and `.error` of a capture around it as
   connections of their own types (`hgl_lower::selection`, #2134).
-- Left: a `capture` of a call with no wiring, of an instance that is not written or of another form, and a read of a capture, are reported (`CAPTURE_CALL`, `CAPTURE_INSTANCE`, `CAPTURE_FORM`, `CAPTURE_READ`).
+- Left: a `capture` of a service (`CAPTURE_SERVICE`), of a native with no wiring (`CAPTURE_CALL`), of a native that takes a function or a pack (`CAPTURE_INSTANCE`), and of an ordered `reduce` (`CAPTURE_COLLECTION`, #370) are reported, and a function written in place that reads a capture (`UNREAD_CALL`).
 
 hgraph: partial
 
@@ -310,6 +316,7 @@ analyser: partial
 
 - A grouped constructor, a result payload (ERR-2) and a required operand under a unary operator or beside a deferred input still report `constant.failure`. A short-circuited operand is skipped (EXPR-6). Tests in `constant_parts`.
 - A type that is not known is reported once, and nothing is reported of its uses
+- When a callback input lacks a type, `generic.unresolved` stands alone. A sibling argument that needs a reflected member reports `pack.name` only when the pack is known and lacks that key (FN-17, GEN-17, #495).
 - An initializer error that leaves a local's type unknown does not add `name.hides_declaration` (UNIT-12). A known type from a direct call, query operand or generic instance still counts, including a binding in a rejected `expect` condition (FN-20). Both hiding and dropped-value checks use the original error site when an instance reports at the call (GEN-7). Each dropped expression is checked against errors in its own reading. A later error in the body or an `expect` condition leaves earlier drops intact. A rejected outer call can still contain a valid call, even when the result mismatch (EXPR-5) labels that inner call.
 - A fixed-arity type constructor keeps one edge for each grammar slot: an operand the parser found missing is an empty gap in its slot, so one written after it is not read as it (`dict<, V>`, `rolling_window<T, , minimum>`); a node that fills no slot stays outside the edges
 - A module constant whose failure the constant reader establishes is rejected where it is declared (`constant.failure`, UNIT-13), and nothing is reported of its uses
@@ -338,7 +345,7 @@ parser: done
 
 analyser: partial
 
-- `operator.sequence_reading` warns at the literal when a unique list winner and a set or dictionary reading both fit, with a typed binding for each. The chapter lists it no more (hgl_spec#699): it is the compiler's own warning until #4064, and `@suppress_warning` does not take it.
+- `operator.sequence_reading` warns at the literal when a unique list winner and a set or dictionary reading both fit, with a typed binding for each. The chapter lists it no more (hgl_spec#699): it is the compiler's own warning until #4064, and `@suppress_warning` does not take it. `sequence.braces_expected`, where brackets are read as a set or a dictionary (EXPR-9, #4062), is another of the kind.
 - `@suppress_warning("node.no_activation")` before a function acknowledges its dormant-node warning
 - `@suppress_warning("date_time.offset_chosen")` before a function keeps the run's log silent for the literals in it (LEX-12; `Program::acknowledges_warning_at`, written by the hgraph target)
 - A string that is no code of the warning table is `warning.unknown`, at the string (`warnings.rs`)
@@ -478,7 +485,8 @@ hgl-rust: partial
 
 - Checked reads of a hand-wired window report `value.unset_read` for a list
   below the minimum, an absent arrival or an absent departure (#3798).
-  Generated reads remain open.
+  Generated nodes can retain that fault in a scalar result for either
+  change (#4524). Checked whole-window results remain open.
 
 ## ERR-15
 
@@ -520,6 +528,10 @@ analyser: done
 - `mesh.circle` is reserved the same way. Its member error is pending (MESH-6, #3903, #3905).
 - `error_code.duplicate`: a second block (the later one, whose codes the module does not take), a code written twice, an execution code of the catalogue, and a code a module it imports declares.
 - `error_code.unknown`: a `code` of `error(...)` written as a string literal that the module does not accept; one given any other way is not checked. `assert raises` takes an accepted code (TST-10), and so does an `expect` line (FN-20).
+
+hgraph: done
+
+- Guards and `assert raises` keep every byte of the decoded code, including U+0000 (FN-20, TST-10). A computed code reaches `capture` even when no module declares it (`hgl_cli`'s `expect_guards`, #4866).
 
 ## ERR-17
 

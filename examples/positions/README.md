@@ -731,6 +731,18 @@ test a_contract_quote_prices_the_whole_lot {
 }
 ```
 
+The desk can declare a charge before any venue supplies a fee schedule.
+With no fee selected, a fill alone produces no charge ([GEN-39][generics]).
+
+```hgl
+abstract struct Fee { venue: str }
+dispatch charge(fee: atomic<Fee>, quantity: i64) -> i64
+
+test no_fees_yet {
+    assert eval charge(fee: [_], quantity: [100]) == []
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:

@@ -67,16 +67,7 @@ impl<'p> EqualityLookup<'p> {
         let Some((module, declaration)) = complement(self.program) else {
             return false;
         };
-        let isolated = self.isolated.get_or_init(|| {
-            let mut isolated = self.program.clone();
-            // Layout queries normally share a cache across program clones.
-            // A synthetic read must keep any new identities private too.
-            isolated.layout_queries = Default::default();
-            if let Some(known) = self.program.layout_queries.0.get() {
-                *isolated.layout_queries.table().write().unwrap() = known.read().unwrap().clone();
-            }
-            isolated
-        });
+        let isolated = self.private_program();
         if isolated.equality(ty, scope).is_none() {
             let unit = &isolated.modules[module];
             let readers = super::tables::BareReaders::new(isolated, unit);
@@ -87,6 +78,67 @@ impl<'p> EqualityLookup<'p> {
         }
         isolated.equality(ty, scope).is_some() && needs_check(isolated)
     }
+
+    /// Keep the synthetic selections of a single comparison together.
+    fn private_program(&self) -> &Program {
+        self.isolated.get_or_init(|| {
+            let mut isolated = self.program.clone();
+            // Layout queries normally share a cache across program clones.
+            // A synthetic read must keep any new identities private too.
+            isolated.layout_queries = Default::default();
+            if let Some(known) = self.program.layout_queries.0.get() {
+                *isolated.layout_queries.table().write().unwrap() = known.read().unwrap().clone();
+            }
+            isolated
+        })
+    }
+
+    /// OPS-12: check the outer != separately from the equality it requires.
+    fn uses_complement(&self, ty: &Type, scope: Option<TestCandidateScope>) -> bool {
+        let program = self.private_program();
+        let Some((module, declaration)) = complement(program) else {
+            return false;
+        };
+        let unit = &program.modules[module];
+        let readers = super::tables::BareReaders::new(program, unit);
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        let mut typer =
+            readers.scoped_reader(&unit.declarations[declaration], scope, &mut diagnostics);
+        typer.selects_complement(ty, (module, declaration))
+    }
+}
+
+/// GEN-7l, OPS-2, OPS-12: folding may use ordinary equality only when
+/// the caller selects core at every comparison reached from the root.
+/// Follow structural parts once, excluding set members and dictionary keys.
+pub(crate) fn core_equality(
+    program: &Program,
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    operator: BinaryOperator,
+) -> bool {
+    let lookup = EqualityLookup::new(program);
+    if operator == BinaryOperator::NotEqual && !lookup.uses_complement(ty, scope) {
+        return false;
+    }
+    let mut pending = vec![ty.clone()];
+    let mut seen = Vec::new();
+    while let Some(part) = pending.pop() {
+        if seen.contains(&part) {
+            continue;
+        }
+        if lookup.needs_equality_check(&part, scope) {
+            return false;
+        }
+        let selected = lookup.isolated.get().unwrap_or(program);
+        match part_equality(selected, &part, scope) {
+            PartEquality::Structural => pending.extend(parts(selected, &part)),
+            PartEquality::Plain => {}
+            PartEquality::Declared(_) | PartEquality::Unselected => return false,
+        }
+        seen.push(part);
+    }
+    true
 }
 
 /// The equality of each part of a value.

@@ -88,7 +88,7 @@ impl Builder<'_, '_> {
         let at = held.named.unwrap_or(expr.at);
         let site = self.site;
         let program = site.program;
-        let unknown = || Unwritten::new(at, &reasons::WIRE_CALL);
+        let unknown = || Unwritten::ruled_out(at, "FN-3");
         let ExprKind::Call {
             callee, arguments, ..
         } = &expr.kind
@@ -101,7 +101,7 @@ impl Builder<'_, '_> {
             Callee::Anonymous(function) if !function.template.value => {
                 signature = anonymous_signature(function);
                 captured = anonymous_arguments(site.locals, function, arguments)
-                    .ok_or_else(|| Unwritten::new(function.at, &reasons::WIRE_CAPTURE))?;
+                    .ok_or_else(|| Unwritten::ruled_out(function.at, "FN-17"))?;
                 (&signature.parameters, &captured, None)
             }
             _ => {
@@ -174,7 +174,14 @@ impl Builder<'_, '_> {
                                     || arg.parameter.is_none_or(|i| i >= declared.parameters.len())
                             }))
                 {
-                    return Ok(self.refused(expr, Unwritten::new(at, &reasons::WIRE_NATIVE)));
+                    let refusal = match core_collection(program, callee) {
+                        Some(name) => Unwritten {
+                            parameter: Some(name.to_string()),
+                            ..Unwritten::new(at, &reasons::COLLECTION_CALL)
+                        },
+                        None => Unwritten::new(at, &reasons::WIRE_NATIVE),
+                    };
+                    return Ok(self.refused(expr, refusal));
                 }
                 let instance = if site.instances.instanced_call(program, callee) {
                     Some(
@@ -261,7 +268,7 @@ impl Builder<'_, '_> {
             let value = &argument.value;
             let index = parameter_for(argument)
                 .filter(|&i| i < parameters.len())
-                .ok_or_else(|| Unwritten::new(value.at, &reasons::WIRE_PACK))?;
+                .ok_or_else(|| Unwritten::ruled_out(value.at, "GEN-10"))?;
             let parameter = &parameters[index];
             if names_instance(parameter) {
                 path = Some(Box::new(value.clone()));
@@ -420,7 +427,7 @@ impl Builder<'_, '_> {
             let key = inputs
                 .iter()
                 .position(|input| !parameters[input.parameter].configuration)
-                .ok_or_else(|| Unwritten::new(at, &reasons::WIRE_CALL))?;
+                .ok_or_else(|| Unwritten::ruled_out(at, "MESH-1"))?;
             let ask = Ask {
                 callee: callee.clone(),
                 site: expr.at,
@@ -514,10 +521,7 @@ impl Builder<'_, '_> {
                     Ok(default_operand(index, default))
                 }
                 Some(LeftOut::Null) => Ok(Operand::Null {}),
-                None => Err(Unwritten {
-                    parameter: Some(parameter.name.clone()),
-                    ..Unwritten::new(at, &reasons::WIRE_ARGUMENT)
-                }),
+                None => Err(Unwritten::ruled_out(at, "UNIT-8")),
             };
         }
         let ty = &parameter.ty;
@@ -549,7 +553,7 @@ impl Builder<'_, '_> {
             }
             // UNIT-8: omitted temporal null means silence, never a null tick.
             Some(_) => Ok(self.push(at, Wired::Silent { ty: ty.clone() }, ty, false)),
-            None => Err(Unwritten::new(at, &reasons::WIRE_TEMPORAL)),
+            None => Err(Unwritten::ruled_out(at, "UNIT-8")),
         }
     }
 }
@@ -623,6 +627,17 @@ impl Input {
                 .then(|| (parameter.ty.clone(), parameter.at)),
         }
     }
+}
+
+/// The name of core's `map` or `reduce`, where `callee` is a candidate of one,
+/// or the operator itself that the analyser still defers.
+pub(super) fn core_collection<'p>(program: &'p Program, callee: &Callee) -> Option<&'p str> {
+    let (module, declaration) = match callee {
+        Callee::DeferredOperator(call) => (call.identity.module, call.identity.declaration),
+        _ => callee.declaration()?,
+    };
+    let name = &*program.modules[module].declarations[declaration].name;
+    (Some(module) == program.core() && matches!(name, "map" | "reduce")).then_some(name)
 }
 
 /// The place of each held default among `defaults`, by the declared parameter

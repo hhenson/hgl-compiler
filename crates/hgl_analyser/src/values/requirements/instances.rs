@@ -1600,7 +1600,12 @@ pub(in crate::values) fn given_in(
     match argument {
         Argument::Constant(constant) => Argument::Constant(Constant {
             text: constant.text.clone(),
-            value: program.specialize_constant(constants, &constant.value, map),
+            value: program.specialize_constant(
+                Some(crate::values::part_equalities::core_equality),
+                constants,
+                &constant.value,
+                map,
+            ),
         }),
         Argument::Type(ty) => Argument::Type(placed(program.specialize_type(ty, map), declared)),
         Argument::NoResult => Argument::NoResult,

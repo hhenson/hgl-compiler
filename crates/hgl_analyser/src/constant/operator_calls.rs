@@ -31,7 +31,7 @@ use crate::program::{
     Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role as FunctionRole,
 };
 use crate::test_candidates::operator_candidates;
-use crate::types::{Detail, Scalar, Type};
+use crate::types::{Scalar, Type};
 
 /// The module and the position in it of a declaration.
 type Id = (usize, usize);
@@ -289,37 +289,6 @@ pub(super) fn of_symbol(program: &Program, name: CoreName) -> Vec<Id> {
         .collect()
 }
 
-/// OPS-2, TYPE-3: compare resolved types, including a named type's
-/// application. An open parameter can still be inferred at selection.
-fn comparison_input(program: &Program, operand: &Type, input: &Type) -> bool {
-    let (operand, input) = (super::non_null(operand), super::non_null(input));
-    if let (
-        Type::Named {
-            module,
-            declaration,
-            ..
-        },
-        Type::Named {
-            module: other,
-            declaration: parent,
-            ..
-        },
-    ) = (operand, input)
-    {
-        let actual = (*module, *declaration);
-        let expected = (*other, *parent);
-        if actual != expected {
-            return descends(program, actual, expected);
-        }
-        // GEN-2: Box<str> cannot take Box<f64>, but Box<T> may.
-        return input == operand
-            || crate::type_facts::mentions_any(input)
-            || input.identity().is_none()
-            || operand.identity().is_none();
-    }
-    super::fits(operand, input)
-}
-
 impl Candidates {
     /// None listed yet, for a reader that sees the candidates of `view`.
     pub(super) fn in_view(view: Option<TestCandidateScope>) -> Self {
@@ -334,39 +303,13 @@ impl Candidates {
         self.view
     }
 
-    /// GEN-5, GEN-6, OPS-12: defer a comparison when a visible user
-    /// candidate can take both operands with all its options omitted.
-    pub(super) fn may_compare(&self, program: &Program, name: BinaryOperator, ty: &Type) -> bool {
-        comparison_operators(program, name, true).any(|operator| {
-            self.of(program, operator).iter().any(|&(module, index)| {
-                if module == operator.0 {
-                    return false;
-                }
-                let unit = &program.modules[module];
-                let Some(Detail::Callable(signature)) = unit.details.get(index) else {
-                    // The early constant pass can precede signature resolution.
-                    return true;
-                };
-                let mut slots = signature.positional_parameters();
-                for _ in 0..2 {
-                    let Some((_, input)) = slots.next() else {
-                        return true;
-                    };
-                    if !comparison_input(program, ty, &input.ty) {
-                        return false;
-                    }
-                }
-                // FN-18, UNIT-8: trailing ordinary parameters are options
-                // too. Braced options may inherit the operator's default.
-                if !slots.all(|(_, p)| p.has_default || matches!(p.ty, Type::Nullable(_))) {
-                    return false;
-                }
-                let Some(owner) = unit.declarations[index].owner else {
-                    return true;
-                };
-                let body = program.body_tree.owner(owner);
-                options_supplied(program, operator, (owner, body), &[]) != Some(false)
-            })
+    /// OPS-12: before selection, only the absence of user candidates
+    /// establishes that a comparison must use core.
+    pub(super) fn has_user_comparison(&self, program: &Program, name: BinaryOperator) -> bool {
+        comparison_operators(program, name, name == BinaryOperator::Equal).any(|operator| {
+            self.of(program, operator)
+                .iter()
+                .any(|id| id.0 != operator.0)
         })
     }
 
@@ -459,7 +402,13 @@ fn options_supplied(
                     {
                         Some(true)
                     }
-                    // Two lists have one shape whatever they hold.
+                    (Some(own), _, Some(value)) if own.shape == value.shape && !own.whole => {
+                        named_default_fits(
+                            program,
+                            (of, candidate, option.annotation?),
+                            (public, body, default),
+                        )
+                    }
                     (Some(own), _, Some(value)) => {
                         let fits = admits(program, own.shape, value.shape);
                         (!fits || own.whole && value.whole).then_some(fits)
@@ -475,6 +424,76 @@ fn options_supplied(
         }
     }
     all
+}
+
+/// GEN-6g.3, TYPE-3: a named constant already has its declared type.
+/// Where outer shapes agree, compare its elements or type arguments too.
+/// A literal, in contrast, may take its type from the option.
+fn named_default_fits(
+    program: &Program,
+    (owner, candidate, annotation): (OwnerId, &OwnerBody, Use),
+    (public, body, default): (OwnerId, &OwnerBody, Use),
+) -> Option<bool> {
+    let default = walk::ungrouped(body, default);
+    if !matches!(body.term(default.term), Term::Ref(_)) {
+        return None;
+    }
+    let id = declared(program, (public, default), |kind| {
+        kind == DeclarationKind::Constant
+    })?;
+    let of = program.modules[id.0].declarations[id.1].owner?;
+    let constant = program.body_tree.owner(of);
+    let place = closed_type(program, (owner, candidate), annotation)?;
+    let value = closed_type(program, (of, constant), constant_type(constant)?)?;
+    Some(place == value)
+}
+
+/// A closed type in traversal order. Recording each arity distinguishes
+/// nested tuples with the same leaves. Leave sizes, packs, value arguments
+/// and unresolved parameters to the typing pass.
+fn closed_type(
+    program: &Program,
+    (owner, body): (OwnerId, &OwnerBody),
+    root: Use,
+) -> Option<Vec<(Shape, usize)>> {
+    let mut pending = vec![root];
+    let mut parts = Vec::new();
+    while let Some(used) = pending.pop() {
+        let used = walk::own(body, used);
+        let written = written_type(program, (owner, body), used)?;
+        let children = match body.term(used.term) {
+            Term::Ref(_) if written.whole => &[][..],
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(constructor)),
+                inputs,
+            } if matches!(written.shape, Shape::Collection(kind) if kind == *constructor) => {
+                inputs.as_slice()
+            }
+            Term::Apply {
+                head: Head::Primitive(Primitive::Specialize),
+                inputs,
+            } => {
+                let Shape::Declared(id) = written.shape else {
+                    return None;
+                };
+                let of = program.modules[id.0].declarations[id.1].owner?;
+                let generics = &program.body_tree.owner(of).declaration.generics;
+                let arguments = inputs.get(1..)?;
+                if generics.len() != arguments.len()
+                    || generics
+                        .iter()
+                        .any(|binder| binder.policy != Policy::GenericType)
+                {
+                    return None;
+                }
+                arguments
+            }
+            _ => return None,
+        };
+        parts.push((written.shape, children.len()));
+        pending.extend(children.iter().rev().map(|input| input.value));
+    }
+    Some(parts)
 }
 
 /// The one of `binders` that is named `name`, with its position.

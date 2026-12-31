@@ -89,13 +89,12 @@ analyser: partial
 - The default and constant dependency checks follow the written branches (UNIT-13).
 - A directly invoked anonymous function's checked body counts where the call is reached, in a default, a body or a constant, including a branch that never runs. A body kept by a speculative reading is discarded with that reading, so it supplies no cycle evidence of its own. A default or body re-read for a pack-key guard does not yet (hgl-compiler#1181).
 
-lowering: partial
+lowering: done
 
 - Gives an omitted ordinary parameter its default, or null where it has none and is nullable; an omitted temporal input its non-null default as a constant connection, and a null or `signal` one a connection that never ticks; whether a default that only evaluates to null does so too, as it does where the type is written `T?` and not for an `atomic<V?>` (#2919); and the declaration slot that owns a fixed input's default (`hgl_lower::wire::calls`, `instances`).
 - When lowering reads a generic declaration, `call_inputs::left_out` fits aggregate defaults to the selected input type (EXPR-5). A nullable candidate that refuses its operator's default keeps its own null (GEN-6g). A sequenced eval holds the fitted default (EXPR-2, #3175).
 - A value call lists the defaults of what it leaves out after the arguments written, by parameter, each lowered in a scope of its own (UNIT-7, `code::Source`, #3713). Tested in `node_calls`.
 - A `null` written for a temporal parameter of a `V?` whose V is no ordinary value, a window or an atomic, leaves the argument out (TYPE-14, #1559). When an instance settles that mark, the same default applies as for an absent argument. Tests in `omitted`.
-- Left: a call that leaves out a parameter or a temporal input lowering cannot give is reported (`WIRE_ARGUMENT`, `WIRE_TEMPORAL`).
 
 hgraph: partial
 
@@ -105,8 +104,7 @@ hgraph: partial
 - A callable default, including an inherited operator configuration default, can run a block in its own lexical scope.
 - An omitted ordinary default that names the callee's generic parameters, by a generic call such as `helper<T>()`, a generic value or a type, also inside an anonymous function it calls, is written for each instance with the call's generic arguments in place, including a default reached through another default (GEN-2).
 - Field defaults with statement blocks use their own cold scope. An omitted generic field default uses the field's applied type and the arguments of the struct that declares the default (TYPE-5).
-- The target retains defensive reports for recursively omitted defaults and defaults whose emitted evaluation needs failure-handling statements.
-- Left: the forms the `lowering` entry reports.
+- Left: recursively omitted defaults and defaults whose emitted evaluation needs failure-handling statements are reported.
 
 ## UNIT-9
 

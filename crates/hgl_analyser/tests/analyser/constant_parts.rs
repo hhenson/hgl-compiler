@@ -1741,12 +1741,17 @@ struct DifferentQuote { price: i64 }
 impl const fn eq_(lhs: Quote, rhs: DifferentQuote) -> bool => true"#;
     let results = "impl const fn eq_(lhs: result<i64, str>, rhs: result<i64, str>) -> bool => true";
     let boxes = "impl const fn eq_(lhs: Box<str>, rhs: Box<str>) -> bool => true";
+    // GEN-2, GEN-6: neither a mismatched constructor nor a missing
+    // generic option supplies an applicable candidate.
+    let lists = "impl const fn eq_<T>(lhs: Box<list<T>>, rhs: Box<list<T>>) -> bool => false";
+    let flavor =
+        "impl const fn eq_<const flavor: i64>(lhs: Settings, rhs: Settings) -> bool => flavor == 1";
     for (ty, value) in [
         ("Settings", "settings"),
         ("Outer", "outer"),
         ("Box<f64>", "held"),
     ] {
-        for extra in ["", unrelated, results, boxes] {
+        for extra in ["", unrelated, results, boxes, lists, flavor] {
             assert_eq!(
                 found(&source(ty, value, extra)),
                 ["30 type/list.size"],
@@ -1754,6 +1759,20 @@ impl const fn eq_(lhs: Quote, rhs: DifferentQuote) -> bool => true"#;
             );
         }
     }
+    // TYPE-6: a candidate for another application of the parent cannot win.
+    let child = r#"abstract struct Base<T> { value: T }
+struct Child : Base<i64> {}
+const CHILD: Child = Child(value: 1)
+impl const fn eq_(lhs: Base<str>, rhs: Base<str>) -> bool => false"#;
+    assert_eq!(
+        found(&source("Child", "CHILD", child)),
+        ["30 type/list.size"]
+    );
+    // GEN-10, OPS-2: one splice takes both positions of the field.
+    let pair = r#"struct Record { pair: tuple<i64, str> }
+const RECORD: Record = Record(pair: (1, "a"))
+impl const fn eq_<...Ts>(lhs: tuple<...Ts>, rhs: tuple<...Ts>) -> bool => false"#;
+    assert_eq!(found(&source("Record", "RECORD", pair)), [""; 0]);
     let custom = "impl const fn eq_(lhs: Settings, rhs: Settings) -> bool => false";
     assert!(found(&source("Settings", "settings", custom)).is_empty());
     // GEN-6: the omitted option is not a third operand.
@@ -1765,6 +1784,20 @@ struct Paint { tone: Tone }
 const PAINT: Paint = Paint(tone: Tone.dark)
 impl const fn eq_(lhs: Tone, rhs: Tone) -> bool => false"#;
     assert_eq!(found(&source("Paint", "PAINT", tone)), [""; 0]);
+    // OPS-2: keys have their own equality. Only a dictionary's
+    // values participate in selection.
+    for (ty, literal) in [
+        ("set<Tone>", "{Tone.dark, Tone.light}"),
+        ("dict<Tone, i64>", "{Tone.dark: 1}"),
+    ] {
+        let keys = tone
+            .replace("tone: Tone }", &format!("tone: {ty} }}"))
+            .replace("tone: Tone.dark", &format!("tone: {literal}"));
+        assert_eq!(
+            found(&source("Paint", "PAINT", &keys)),
+            ["30 type/list.size"]
+        );
+    }
     // TST-1: even an exact candidate in a test is invisible to trigger.
     let local = format!("test local {{\n    {custom}\n    assert true\n}}");
     assert_eq!(
@@ -1782,10 +1815,16 @@ struct Sample { reading: Reading }
 const READING_SAMPLE: Sample = Sample(reading: Reading(value: 0.0 / 0.0))"#;
     let nan = source("Sample", "READING_SAMPLE", nested);
     assert_eq!(found(&nan), [""; 0]);
+    // OPS-12: an unrelated ne_ still leaves the core complement in place.
+    let different = nan.replace("x == x", "x != x");
+    assert_eq!(found(&different), ["30 type/list.size"]);
+    let other = "impl const fn ne_(lhs: Settings, rhs: Settings) -> bool => false";
     assert_eq!(
-        found(&nan.replace("x == x", "x != x")),
+        found(&format!("{different}{other}\n")),
         ["30 type/list.size"]
     );
+    let direct = other.replace("Settings", "Sample");
+    assert_eq!(found(&format!("{different}{direct}\n")), [""; 0]);
 }
 
 /// FN-1, ERR-2, ERR-9, GEN-7l: the selected result side supplies the

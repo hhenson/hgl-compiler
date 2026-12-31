@@ -205,7 +205,7 @@ impl Builder<'_, '_> {
             parts,
         } = lifting;
         let program = self.site.program;
-        let unknown = || Unwritten::new(at, &reasons::LIFT_CALL);
+        let unknown = || Unwritten::ruled_out(at, "FN-6");
         let ExprKind::Call {
             callee,
             arguments,
@@ -221,7 +221,7 @@ impl Builder<'_, '_> {
         let (declared, arguments) = if let Callee::Anonymous(function) = callee {
             anonymous_declared = anonymous_signature(function);
             anonymous_args = anonymous_arguments(self.site.locals, function, arguments)
-                .ok_or_else(|| Unwritten::new(function.at, &reasons::WIRE_CAPTURE))?;
+                .ok_or_else(|| Unwritten::ruled_out(function.at, "FN-17"))?;
             (&anonymous_declared, anonymous_args.as_slice())
         } else {
             let (module, index) = callee.declaration().ok_or_else(unknown)?;
@@ -292,13 +292,13 @@ impl Builder<'_, '_> {
             let at = arg.at;
             let index = parameter_for(argument)
                 .filter(|&index| index < inputs.len())
-                .ok_or_else(|| Unwritten::new(at, &reasons::WIRE_PACK))?;
+                .ok_or_else(|| Unwritten::ruled_out(at, "GEN-10"))?;
             let parameter = &signature.parameters[index];
             // One argument to a parameter. Two parameters may share a name:
             // an anonymous function takes on the captures of one it calls
             // (FN-14, #3053), and a target tells them apart by their place.
             if inputs[index].is_some() {
-                return Err(Unwritten::new(at, &reasons::LIFT_CALL));
+                return Err(Unwritten::ruled_out(at, "FN-6"));
             }
             let raw = reader_operand(arg);
             let input_ty = match supplied {
@@ -420,7 +420,7 @@ impl Builder<'_, '_> {
                 continue;
             }
             if parameter.pack.is_some() {
-                return Err(Unwritten::new(at, &reasons::LIFT_PACK));
+                return Err(Unwritten::ruled_out(at, "FN-8"));
             }
             let declared = original(index);
             let (taken, omitted) = left_out_with_parameter(program, callee, declared, parameter);
@@ -443,10 +443,7 @@ impl Builder<'_, '_> {
                     (ty, input)
                 }
                 None => {
-                    return Err(Unwritten {
-                        parameter: Some(parameter.name.clone()),
-                        ..Unwritten::new(at, &reasons::WIRE_ARGUMENT)
-                    });
+                    return Err(Unwritten::ruled_out(at, "UNIT-8"));
                 }
             };
             inputs[index] = Some(input);

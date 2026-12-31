@@ -1552,6 +1552,46 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// OPS-12, GEN-5: ask for ne_ with the same two operand types as
+    /// the complement's eq_ requirement, using its sites for the trial.
+    pub(in crate::values) fn selects_complement(
+        &mut self,
+        ty: &Type,
+        expected: (usize, usize),
+    ) -> bool {
+        let program = self.env.program;
+        let unit = &program.modules[expected.0];
+        let Some(condition) = unit.declarations[expected.1].written_condition(program) else {
+            return false;
+        };
+        let mut calls = Vec::new();
+        required_calls(&condition, &mut calls);
+        let [call] = calls.as_slice() else {
+            return false;
+        };
+        let Some(declaration) = unit.scope.get("ne_").and_then(|indices| {
+            indices
+                .iter()
+                .copied()
+                .find(|&index| unit.declarations[index].kind == DeclarationKind::Operator)
+        }) else {
+            return false;
+        };
+        let operator = OperatorRef {
+            module: expected.0,
+            declaration,
+        };
+        let operands = call
+            .requirement_operands()
+            .map(|node| (node, ty.clone()))
+            .collect();
+        matches!(
+            self.answered((operator, &Asking::default()), (self.env.file, operands),
+                Some(&Type::Scalar(crate::Scalar::Bool)), false, false),
+            Some(Answered::Selected { module, declaration, .. }) if (module, declaration) == expected
+        )
+    }
+
     /// FMT-5 asks for the normal value conversion to `str` for a type
     /// that the native formatter does not directly format.
     pub(in crate::values) fn text_converter(

@@ -470,8 +470,9 @@ pub(super) fn read_out(
     value: &ConstantValue,
     program: &Program,
     constants: &Constants,
+    select: Option<super::CoreEquality>,
 ) -> ConstantValue {
-    let part = |value: &ConstantValue| read_out(value, program, constants);
+    let part = |value: &ConstantValue| read_out(value, program, constants, select);
     let boxed = |value: &ConstantValue| Box::new(part(value));
     // EXPR-9: two that are the same once they are read fail too, and are told
     // before a set of strings would hold them as one.
@@ -503,7 +504,8 @@ pub(super) fn read_out(
         ConstantValue::Binary(operator, left, right) => {
             let (left, right) = (boxed(left), boxed(right));
             if matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
-                && let Some(equal) = named_equality(*operator, &left, &right, program, constants)
+                && let Some(equal) =
+                    named_equality(*operator, &left, &right, program, constants, select)
             {
                 return ConstantValue::Bool(equal == (*operator == BinaryOperator::Equal));
             }
@@ -562,6 +564,7 @@ fn named_equality(
     right: &ConstantValue,
     program: &Program,
     constants: &Constants,
+    select: Option<super::CoreEquality>,
 ) -> Option<bool> {
     if constants.defer_comparisons
         || !matches!(
@@ -576,40 +579,31 @@ fn named_equality(
         return None;
     }
     program.core()?;
+    let view = constants.left_out.borrow();
+    let candidates = view.candidates();
+    // OPS-12: a separate implementation of != need not complement ==.
+    let check_ne =
+        operator == BinaryOperator::NotEqual && candidates.has_user_comparison(program, operator);
+    if (check_ne || candidates.has_user_comparison(program, BinaryOperator::Equal))
+        && !select?(program, &ty, view.view(), operator)
+    {
+        return None;
+    }
+    drop(view);
     let mut steps = super::computed::STEPS;
-    equal_fields(
-        (program, constants),
-        operator,
-        &ty,
-        (left, right),
-        DEPTH,
-        &mut steps,
-    )
+    equal_fields((program, constants), &ty, (left, right), DEPTH, &mut steps)
 }
 
 /// GEN-7l, NUM-5: project through nested structs before reading the
 /// leaves. Bound both nesting and total work for repeated substructures.
 fn equal_fields(
     known: (&Program, &Constants),
-    operator: BinaryOperator,
     ty: &Type,
     pair: (&ConstantValue, &ConstantValue),
     depth: usize,
     steps: &mut usize,
 ) -> Option<bool> {
     let (program, constants) = known;
-    // OPS-2: core equality selects a comparison at every field and
-    // collection element. Named structs expose their fields below,
-    // not their generic arguments.
-    let view = constants.left_out.borrow();
-    if ty.any_part_within(
-        &|part| view.candidates().may_compare(program, operator, part),
-        &|_| false,
-        &|part| !matches!(part, Type::Named { .. }),
-    ) {
-        return None;
-    }
-    drop(view);
     let Type::Named {
         module,
         declaration,
@@ -634,14 +628,7 @@ fn equal_fields(
         *steps = steps.checked_sub(1)?;
         let field = |value| ConstantValue::field_of(value, &member.name, ProjectionType::default());
         let ty = member_type(program, of, arguments, &member.name)?;
-        equal &= equal_fields(
-            known,
-            BinaryOperator::Equal,
-            &ty,
-            (&field(pair.0), &field(pair.1)),
-            depth,
-            steps,
-        )?;
+        equal &= equal_fields(known, &ty, (&field(pair.0), &field(pair.1)), depth, steps)?;
     }
     Some(equal)
 }

@@ -247,3 +247,17 @@ fn checked_count_reads_distinguish_null_from_an_unset_read() {
         assert!(reader.read(at).unwrap().eq([&Some(4)]));
     }
 }
+
+/// TYPE-11, TIME-7, END-5. Output reads follow each rewrite. The input
+/// sees only the last one, including an ordinary collection or a null.
+#[test]
+fn output_reads_follow_rewrites() {
+    let mut place = Stamped::never(CountWindow::<Option<Vec<i64>>, 2, 1>::default());
+    let mut out = Out::new(&mut place, 1);
+    assert!(!out.all_valid());
+    out.arrive(Some(vec![1, 2]));
+    assert!(out.values().unwrap().cloned().eq([Some(vec![1, 2])]));
+    out.arrive(None);
+    assert!(out.values().unwrap().cloned().eq([None]));
+    assert_eq!(In::new(&place, 1).arrival(), Some(&None));
+}

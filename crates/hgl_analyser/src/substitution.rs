@@ -1007,6 +1007,7 @@ impl Program {
     /// parameters and type descriptors can occur inside aggregate elements.
     pub(crate) fn specialize_constant(
         &self,
+        select: Option<crate::constant::CoreEquality>,
         constants: &crate::constant::Constants,
         value: &ConstantValue,
         map: &[(Location, &Argument)],
@@ -1014,7 +1015,7 @@ impl Program {
         let placed = self.project_constant(value, map, &|descriptor| {
             self.specialize_query(descriptor, map)
         });
-        crate::constant::fold_instance_operation(placed, self, constants)
+        crate::constant::fold_instance_operation(placed, self, constants, select)
     }
 
     /// GEN-5k, TYPE-18: put the arguments in both the value and its

@@ -298,8 +298,11 @@ fn absent_reports_fail_the_gate_after_every_suite_has_run() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir()?;
     let runner = root.path().join("runner");
-    fs::write(&runner, "#!/bin/sh\necho \"$2\" >> \"$0.log\"\nexit 23\n")?;
-    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700))?;
+    crate::executable::publish_executable(
+        &runner,
+        "#!/bin/sh\necho \"$2\" >> \"$0.log\"\nexit 23\n".as_bytes(),
+        fs::Permissions::from_mode(0o700),
+    );
     assert!(!check(
         &runner,
         root.path(),
@@ -336,8 +339,11 @@ fn regeneration_requires_complete_reports() -> Result<()> {
     let root = tempfile::tempdir()?;
     let dir = root.path();
     let runner = dir.join("runner");
-    fs::write(&runner, "#!/bin/sh\ncp \"$2/results.json\" \"$6\"\n")?;
-    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700))?;
+    crate::executable::publish_executable(
+        &runner,
+        "#!/bin/sh\ncp \"$2/results.json\" \"$6\"\n".as_bytes(),
+        fs::Permissions::from_mode(0o700),
+    );
     let path = dir.join("unsupported_cases.toml");
     let original = "# Header\n\nold = [\"conformance.runtime::ok\"]\n";
     fs::write(&path, original)?;

@@ -729,7 +729,7 @@ fn materialize_operator(
                 continue;
             }
             let bound_by = request.bound_with(typer, implementation, (&bound.asked, &bound.public));
-            if let Some(given) = request.closed(public, &fixed, &supplied, &bound_by)
+            if let Some(given) = request.closed(public, &supplied, &bound_by)
                 && !closed.contains(&given)
             {
                 closed.push(given);
@@ -754,7 +754,7 @@ fn materialize_operator(
         report_no_candidate(typer, at, operator_declaration, complete);
     }
     if closed.is_empty() {
-        closed.extend(request.closed(public, &fixed, &supplied, &[]));
+        closed.extend(request.closed(public, &supplied, &[]));
     }
     Judged { closed, requests }
 }
@@ -828,7 +828,7 @@ fn operator_arguments<'a>(
         crate::key_types::split_generic_arguments(&public.generics, &slots, arguments);
     if supplied
         .iter()
-        .any(|pack| pack.types.is_empty() || !pack.types.iter().all(is_concrete_type))
+        .any(|pack| pack.types.is_empty() || !pack.types.iter().all(whole))
         || supplied.is_empty() && arguments.len() > fixed.len()
     {
         return None;
@@ -839,7 +839,7 @@ fn operator_arguments<'a>(
         && fixed.len() + supplied.len() == slots.len()
         && fixed
             .iter()
-            .all(|(_, argument)| is_concrete_argument(argument));
+            .all(|(_, argument)| is_resolved_argument(argument));
     Some(OperatorArguments {
         fixed,
         supplied,
@@ -906,7 +906,7 @@ impl<'r> Requested<'r> {
                 .enumerate()
                 .find(|(_, generic)| generic.at == at)
             {
-                if is_concrete_argument(argument) {
+                if is_resolved_argument(argument) {
                     found[index] = Some(argument.clone());
                 } else {
                     retained.push(generic);
@@ -977,7 +977,7 @@ impl<'r> Requested<'r> {
         )?;
         let map: Vec<_> = (own.iter().copied().zip(&asked))
             .filter_map(|(at, taken)| Some((at, taken.as_ref()?)))
-            .filter(|(_, taken)| is_concrete_argument(taken))
+            .filter(|(_, taken)| is_resolved_argument(taken))
             .collect();
         let result = (public.result.as_ref()).map(|result| substitute_within(result, &map));
         Ok(Self {
@@ -991,14 +991,13 @@ impl<'r> Requested<'r> {
     }
 
     /// What the request gives the operator's parameters, where it leaves none
-    /// open (GEN-8a.3). `written` and `supplied` are its written arguments: a
-    /// pack takes all that are left, so a parameter after it is written by none
-    /// (GEN-8b). A named pack is never written. `bound_with` is what an admitted
-    /// candidate binds ([`Self::bound_with`]), empty without one.
+    /// open (GEN-8a.3). `completed` includes the written fixed arguments.
+    /// `supplied` holds the positional pack, which takes all remaining
+    /// arguments (GEN-8b). A named pack is never written. `bound_with` is
+    /// what an admitted candidate binds ([`Self::bound_with`]), empty without one.
     fn closed(
         &self,
         public: &Signature,
-        written: &[(Location, &Argument)],
         supplied: &[hir::TypePackArgument],
         bound_with: &[Option<&Argument>],
     ) -> Option<Closed> {
@@ -1011,15 +1010,11 @@ impl<'r> Requested<'r> {
                 }
                 continue;
             }
-            // `completed` leaves out a written `any`, which fills its slot.
-            let written = || {
-                (written.iter())
-                    .find(|(at, argument)| *at == generic.at && is_resolved_argument(argument))
-                    .map(|(_, argument)| *argument)
-            };
-            let given = (bound_with.get(index).copied().flatten())
-                .or(self.completed[index].as_ref())
-                .or_else(written)?;
+            let given = bound_with
+                .get(index)
+                .copied()
+                .flatten()
+                .or(self.completed[index].as_ref())?;
             fixed.push((generic.at, given.clone()));
         }
         Some(Closed {
@@ -1498,6 +1493,14 @@ fn bind_candidate_generics(
     // GEN-6: match a nullable success against the payload. Otherwise
     // unification strips the candidate's nullable and binds its inner
     // parameter to the entire fallible result.
+    // GEN-5 A4, GEN-6d.2: only an open result parameter can still
+    // stand for no result when the operator declares an output.
+    if cand_sig.result.is_none()
+        && let Some(requested) = &request.result
+        && !is_open_public_param(requested, open)
+    {
+        return None;
+    }
     let result =
         cand_sig
             .result

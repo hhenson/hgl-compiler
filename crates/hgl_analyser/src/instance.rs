@@ -1682,9 +1682,12 @@ fn place_callee(
         }
         Argument::Constant(c) => Argument::Constant(Constant {
             text: c.text.clone(),
-            value: instance
-                .program
-                .specialize_constant(&constants, &c.value, instance.types),
+            value: instance.program.specialize_constant(
+                Some(crate::values::part_equalities::core_equality),
+                &constants,
+                &c.value,
+                instance.types,
+            ),
         }),
         Argument::NoResult => Argument::NoResult,
     };
@@ -1704,6 +1707,9 @@ fn place_callee(
     {
         for pack in operator_type_packs {
             pack.place_types(|ty| instance.place_argument(ty, place_type));
+            // GEN-17, GEN-6g: inherited defaults read the operator's
+            // reflected inputs, which can differ from the candidate's.
+            instance.packs.place_forwarded(pack);
         }
     }
     if let Callee::Candidate {
