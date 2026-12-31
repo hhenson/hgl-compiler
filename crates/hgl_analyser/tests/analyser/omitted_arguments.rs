@@ -1224,6 +1224,10 @@ fn a_filter_can_decide_between_equal_zero_offers_in_either_order() {
         ("", "k == -0.0 && k == 0.0"),
         (", const j: f64", "k == -0.0 && j == 1.0 && k == j - 1.0"),
         (", const j: f64", "j == 1.0 && k == -0.0 && k == j - 1.0"),
+        (", const j: f64", "k == -0.0 && j == 0.0 && k == j"),
+        (", const j: f64", "j == 0.0 && k == -0.0 && k == j"),
+        (", const j: f64", "k == -0.0 && j == 0.0 && j == k"),
+        (", const j: f64", "j == 0.0 && k == -0.0 && j == k"),
     ] {
         let checked = module(&format!(
             "struct Z<const k: f64> {{ v: i64 }}\n\

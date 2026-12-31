@@ -276,7 +276,7 @@ impl<'a> Typer<'a> {
             }
             Ok(_) => {
                 let reported = self.results.diagnostics.len();
-                self.report_failed_constant(part, ty, part.at(), "this part of a slice");
+                self.report_failed_computation(part, ty, part.at(), "this part of a slice");
                 if self.results.diagnostics.len() != reported {
                     return Part::Rejected;
                 }

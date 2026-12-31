@@ -233,5 +233,5 @@ pub(crate) fn port_type(program: &Program, ty: &Type) -> Option<String> {
     if let Some(entries) = Entries::of(program, ty) {
         return Some(entries.endpoint());
     }
-    Window::of(ty).map(|window| window.text())
+    Window::of(program, ty).map(|window| window.text())
 }

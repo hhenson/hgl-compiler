@@ -84,7 +84,7 @@ analyser: partial
 
 lowering: partial
 
-- Says whether another struct inherits from a struct, and gives a struct's field by member for a value of its type (`hgl_lower::types::inherited`, `field_of`).
+- Identifies declared abstract structs even without known descendants (TYPE-3, GEN-39f, tests in `tests/types.rs`) and gives a struct's field by member for a value of its type (`hgl_lower::types::inherited`, `field_of`).
 - Lowers a connection of `atomic<Child>` given where `atomic<Parent>` is expected as a `Wired::View` converting each whole publication (#2778).
 - Left: the forms the `hgraph` entry lists.
 
@@ -629,6 +629,8 @@ hgraph: partial
   tuple holds each value whole, as an `atomic<V>` does. A published null is an
   arrival and counts, and the window's delta is the nullable's own (#4073). `timezone?`
   and `zoned_time?` are excepted: see Left.
+  A direct input index checks the minimum and bounds, then copies only
+  the selected sample (EXPR-7, #4824).
   A lifted `len` on an optional window input waits for the minimum and
   gives no count when the input is omitted (#3257).
   A sampled window has no delta at branch entry (CTRL-2), including when
@@ -679,8 +681,11 @@ hgl-rust: partial
   input, with the analysed bounds. A graph passes one on. A node reads the
   held list whole, by index and by length, and fails with `value.unset_read`
   below the minimum (#4507).
-- Left: windows of any other type, `CmpResult` among them, in a struct's field, given to a lifted call,
-  as an input or a result of an `eval`, and their arrival and removed value.
+- A window also holds nullable scalars, lists, sets and dictionaries of scalars,
+  tuples and structs with supported fields. A scalar window supplies a lifted
+  list reader and an arrival trace (#4524).
+- Left: windows as struct fields, `CmpResult`, arbitrary nested payloads and
+  traces of non-scalar arrivals.
 
 ## TYPE-12
 

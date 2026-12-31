@@ -1023,13 +1023,21 @@ impl Witnesses<'_, '_> {
             if strict.is_none() && (anys.is_empty() || slots.iter().any(|&i| state[i].is_none())) {
                 let before = other.len();
                 self.offer_deferred_zeros(terms, &state, &mut other);
-                // With only plain equalities, bind one slot at a time.
-                // Permuting the slots would repeat the same trials.
+                // GEN-3c.3: independent slots need no permutations.
+                // For k == j, binding j first can give k another sign.
+                // Keep every starting offer linked by open equalities.
                 if anys.is_empty()
-                    && let Some((first, _)) = other.first()
+                    && let Some(typer) = self.typer
+                    && let Some(&(first, _)) = other.first()
+                    && other.iter().any(|(slot, _)| *slot != first)
                 {
-                    let slot = *first;
-                    other.retain(|(index, _)| *index == slot);
+                    let mut links = petgraph::unionfind::UnionFind::<usize>::new(state.len());
+                    for term in terms {
+                        if let Some((i, j)) = typer.open_value_pair(self.generics, term, &state) {
+                            links.union(i, j);
+                        }
+                    }
+                    other.retain(|(slot, _)| links.find(first) == links.find(*slot));
                 }
                 unchanged &= other.len() == before;
             }

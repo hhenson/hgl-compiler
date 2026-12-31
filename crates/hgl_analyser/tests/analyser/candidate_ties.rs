@@ -3927,23 +3927,42 @@ export fn exact() -> str => g((1, 2))"#,
 #[test]
 fn two_required_generic_options_can_tie() {
     for (guard, value) in [("", "false"), (" requires a && b", "true")] {
-        let declarations = format!(
-            "operator pick(x: i64) -> i64\n\
-             impl const fn pick<const a: bool, const b: bool>(x: i64) -> i64{guard} => 1\n\
-             impl const fn pick<const a: bool, const b: bool>(x: i64) -> i64{guard} => 2\n"
+        check_boolean_tie(
+            "const a: bool, const b: bool",
+            guard,
+            &format!("a: {value}, b: {value}"),
         );
-        let checked = module(&declarations);
-        assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
-        assert_eq!(
-            warnings(&checked),
-            ["m.hgl:3", "m.hgl:4"],
-            "{}",
-            checked.report
-        );
-        let called = module(&format!(
-            "{declarations}const fn f() -> i64 => pick{{a: {value}, b: {value}}}(1)\n"
-        ));
-        assert_eq!(called.front_end_errors, 0, "{}", called.report);
-        assert_ambiguous(&called);
     }
+}
+
+/// GEN-6h.2. The first 256 binary combinations all leave i false.
+#[test]
+fn a_late_required_option_can_expose_a_tie() {
+    check_boolean_tie(
+        "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const i: bool",
+        " requires i == true",
+        "a: false, b: false, c: false, d: false, e: false, f: false, g: false, h: false, i: true",
+    );
+}
+
+/// GEN-6h.2. Check the warnings before adding the ambiguous call.
+fn check_boolean_tie(options: &str, guard: &str, arguments: &str) {
+    let declarations = format!(
+        "operator pick(x: i64) -> i64\n\
+         impl const fn pick<{options}>(x: i64) -> i64{guard} => 1\n\
+         impl const fn pick<{options}>(x: i64) -> i64{guard} => 2\n"
+    );
+    let checked = module(&declarations);
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+    let called = module(&format!(
+        "{declarations}const fn use_pick() -> i64 => pick{{{arguments}}}(1)\n"
+    ));
+    assert_eq!(called.front_end_errors, 0, "{}", called.report);
+    assert_ambiguous(&called);
 }

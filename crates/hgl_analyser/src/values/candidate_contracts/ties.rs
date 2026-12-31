@@ -1448,13 +1448,24 @@ fn record_tied_call<'t>(
     // Keep the omitted call's outcome for the configuration search.
     let mut budget = MAX_CONFIG_TRIALS;
     let base = given.len();
+    let mut judge = |typer: &mut Typer<'t>, extras: &[Given]| {
+        if budget == 0 {
+            return false;
+        }
+        budget -= 1;
+        given.extend_from_slice(extras);
+        judge_witness(typer, operator, public, candidates, witness, &given, ties);
+        given.truncate(base);
+        true
+    };
+    let mut products = Vec::new();
     let mut tried = Vec::new();
     for &(module, index, signature) in candidates {
         let program = typer.env.program;
         let candidate = &program.modules[module].declarations[index];
         // GEN-6e, GEN-6h.2: seed the shared required options together.
         // Keep sets separate so another overload's keys cannot spoil a call.
-        let mut options = Vec::new();
+        let mut optional = Vec::new();
         let mut required = Vec::new();
         for generic in &signature.generics {
             let GenericKind::Value(ty) = &generic.kind else {
@@ -1476,62 +1487,85 @@ fn record_tied_call<'t>(
             if !values.is_empty()
                 && crate::values::operands::generic_default(program, candidate, generic).is_none()
             {
-                required.push(options.len());
+                required.push((key, ty, values));
+            } else {
+                optional.push((key, ty, values));
             }
-            options.push((key, ty, values));
         }
-        let mut judge = |extras: &[Given]| {
-            if budget == 0 {
-                return false;
-            }
-            budget -= 1;
-            given.extend_from_slice(extras);
-            judge_witness(typer, operator, public, candidates, witness, &given, ties);
-            given.truncate(base);
-            true
-        };
-        // GEN-6e.4: each required option has its own list of values.
-        // Count through their product without allocating the product.
-        let mut seeds = Vec::new();
-        for mut trial in 0..MAX_CONFIG_TRIALS {
-            let mut inputs = Vec::new();
-            for &position in &required {
-                let (key, ty, values) = &options[position];
-                let value = values[trial % values.len()].clone();
-                trial /= values.len();
-                inputs.push(generic_input(declaration.at, key.clone(), ty, value));
-            }
-            if trial != 0 {
-                break;
-            }
-            if inputs.len() > 1 && !judge(&inputs) {
+        let mut seeds: Vec<_> = required
+            .iter()
+            .map(|(key, ty, values)| {
+                generic_input(declaration.at, key.clone(), ty, values[0].clone())
+            })
+            .collect();
+        // GEN-6h.2: a product can spend the entire budget varying only
+        // its first few options. Try each change to the full seed first.
+        let new_product = required.len() > 1 && !products.contains(&required);
+        if new_product {
+            if !judge(typer, &seeds) {
                 return outcome;
             }
-            if seeds.is_empty() {
-                seeds = inputs;
-            }
-            if seeds.len() < 2 {
-                break;
+            for (slot, (key, ty, values)) in required.iter().enumerate() {
+                for value in &values[1..] {
+                    let input = generic_input(declaration.at, key.clone(), ty, value.clone());
+                    let previous = std::mem::replace(&mut seeds[slot], input);
+                    if !judge(typer, &seeds) {
+                        return outcome;
+                    }
+                    seeds[slot] = previous;
+                }
             }
         }
-        for (position, (key, ty, values)) in options.into_iter().enumerate() {
-            let single = !tried.contains(&(key.clone(), ty));
-            if single {
-                tried.push((key.clone(), ty));
+        // A guard or an input may already supply the siblings.
+        for (key, ty, values) in required.iter().chain(&optional) {
+            if tried.contains(&(key.clone(), *ty)) {
+                continue;
             }
+            tried.push((key.clone(), *ty));
             for value in values {
-                let input = generic_input(declaration.at, key.clone(), ty, value);
-                // A guard or an input may already supply the siblings.
-                if single && !judge(std::slice::from_ref(&input)) {
+                let input = generic_input(declaration.at, key.clone(), ty, value.clone());
+                if !judge(typer, &[input]) {
                     return outcome;
                 }
-                if !seeds.is_empty() && !required.contains(&position) {
-                    seeds.push(input);
-                    if !judge(&seeds) {
+            }
+        }
+        if !seeds.is_empty() {
+            for (key, ty, values) in optional {
+                for value in values {
+                    seeds.push(generic_input(declaration.at, key.clone(), ty, value));
+                    if !judge(typer, &seeds) {
                         return outcome;
                     }
                     seeds.pop();
                 }
+            }
+        }
+        if new_product {
+            products.push(required);
+        }
+    }
+    // GEN-6e.4: enumerate the remaining combinations without allocating
+    // the product. Skip the seed and single changes already judged above.
+    for product in products {
+        for mut trial in 1..MAX_CONFIG_TRIALS {
+            let mut inputs = Vec::new();
+            let mut changed = 0;
+            for (key, ty, values) in &product {
+                let index = trial % values.len();
+                trial /= values.len();
+                changed += usize::from(index != 0);
+                inputs.push(generic_input(
+                    declaration.at,
+                    key.clone(),
+                    ty,
+                    values[index].clone(),
+                ));
+            }
+            if trial != 0 {
+                break;
+            }
+            if changed > 1 && !judge(typer, &inputs) {
+                return outcome;
             }
         }
     }

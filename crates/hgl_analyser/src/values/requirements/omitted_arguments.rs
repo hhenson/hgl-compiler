@@ -444,6 +444,11 @@ impl Typer<'_> {
                         {
                             return true;
                         }
+                        if let Some((left, right)) = self.open_value_pair(generics, other, found)
+                            && (left == slot || right == slot)
+                        {
+                            return true;
+                        }
                         // GEN-15a.1: a peer such as k == j - 1.0
                         // may offer the other sign after j settles.
                         match self.value_equality(declaration, generics, other, found, &[]) {
@@ -462,6 +467,23 @@ impl Typer<'_> {
                 found[slot] = Some(value);
             }
         }
+    }
+
+    /// GEN-3c.3, GEN-15a.1: while both ends of k == j are open,
+    /// neither offers a value yet, but either can supply the other.
+    pub(in crate::values) fn open_value_pair(
+        &self,
+        generics: &[GenericParameter],
+        term: &SourceUse,
+        state: &[Option<Argument>],
+    ) -> Option<(usize, usize)> {
+        if term.predicate() != Some(Predicate::Equal) {
+            return None;
+        }
+        let (left, right) = term.predicate_pair()?;
+        let i = self.value_parameter_slot(generics, &left)?;
+        let j = self.value_parameter_slot(generics, &right)?;
+        (i != j && state[i].is_none() && state[j].is_none()).then_some((i, j))
     }
 
     /// GEN-3c, GEN-10b.1: the slot tested by a value equality and the
