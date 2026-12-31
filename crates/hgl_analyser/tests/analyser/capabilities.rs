@@ -835,8 +835,8 @@ fn store_key_checks_follow_a_constant_through_map() {
     ]);
 }
 
-/// TIME-12, FN-14: the body of an anonymous function called where it is
-/// written, or through a `let`, gives a key as any other body does.
+/// TIME-12, FN-14, FN-17: call the anonymous function directly or through
+/// a function parameter. A local cannot store a function.
 #[test]
 fn store_key_checks_read_a_called_anonymous_function() {
     let direct = |key: &str| {
@@ -844,8 +844,8 @@ fn store_key_checks_read_a_called_anonymous_function() {
     };
     let bound = |key: &str| {
         format!(
-            "fn f(value: i64) -> i64 {{\n    let store = fn(x: i64) -> i64 => \
-             save(x, \"{key}\")\n    return store(value)\n}}\n"
+            "fn apply(store: fn(i64) -> i64, value: i64) -> i64 => store(value)\n\
+             fn f(value: i64) -> i64 => apply(fn(x: i64) -> i64 => save(x, \"{key}\"), value)\n"
         )
     };
     let other = "fn g(value: str) -> str => text(value, \"a\")\n";
@@ -859,7 +859,7 @@ fn store_key_checks_read_a_called_anonymous_function() {
         (
             "bound",
             &bound("run.output"),
-            &["17:38 injectable/store.reserved_key"],
+            &["17:63 injectable/store.reserved_key"],
         ),
         ("direct, two types", &(direct("a") + other), typed),
         ("bound, two types", &(bound("a") + other), typed),

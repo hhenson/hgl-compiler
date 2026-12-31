@@ -1644,6 +1644,32 @@ pub(super) fn with_octets(read: ConstantValue, octets: Octets) -> ConstantValue 
     }
 }
 
+/// True where a key is a boolean, or holds one or a lookup by one.
+fn boolean_key(key: &ConstantValue) -> bool {
+    match key {
+        ConstantValue::Bool(_) => true,
+        ConstantValue::Boxed(_, inner, _) => boolean_key(inner),
+        ConstantValue::Tuple(parts) => parts.iter().any(boolean_key),
+        key => has_boolean_index(key),
+    }
+}
+
+/// GEN-17: whether a projection uses a boolean dictionary key.
+pub(super) fn has_boolean_index(value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Entry(base, key, _) => boolean_key(key) || has_boolean_index(base),
+        ConstantValue::Field(base, _, _)
+        | ConstantValue::Boxed(_, base, _)
+        | ConstantValue::BoxRead(_, base)
+        | ConstantValue::Unary(_, base)
+        | ConstantValue::Constructed { from: base, .. } => has_boolean_index(base),
+        ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
+            has_boolean_index(left) || has_boolean_index(right)
+        }
+        _ => false,
+    }
+}
+
 /// The position the index `index` reads in a list of `length`: one below
 /// zero counts from the end (EXPR-7).
 pub(crate) fn position(index: i64, length: usize) -> Option<usize> {

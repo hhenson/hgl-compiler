@@ -3373,7 +3373,7 @@ fn a_twice_negated_law_can_be_forwarded() {
 fn property_domains_use_constant_identity() {
     let checked = common::module(concat!(
         "struct Scaled<const k: f64> { value: f64 }\n",
-        "operator join<T>(a: T, b: T) -> T\n",
+        "operator scaled_join<T>(a: T, b: T) -> T\n",
         "    properties<Scaled<1>, Scaled<1.0>> { associative }\n",
         "    properties<Scaled<-0.0>, Scaled<0.0>> { commutative }\n",
     ));

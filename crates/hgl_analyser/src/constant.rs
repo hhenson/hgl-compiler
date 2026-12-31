@@ -4956,30 +4956,7 @@ pub(crate) fn fold_projected_entries(
     value: &ConstantValue,
     program: &Program,
 ) -> Option<ConstantValue> {
-    /// True where a key is a boolean, or holds one or a lookup by one.
-    fn boolean_key(key: &ConstantValue) -> bool {
-        match key {
-            ConstantValue::Bool(_) => true,
-            ConstantValue::Boxed(_, inner, _) => boolean_key(inner),
-            ConstantValue::Tuple(parts) => parts.iter().any(boolean_key),
-            key => has_boolean_index(key),
-        }
-    }
-    fn has_boolean_index(value: &ConstantValue) -> bool {
-        match value {
-            ConstantValue::Entry(base, key, _) => boolean_key(key) || has_boolean_index(base),
-            ConstantValue::Field(base, _, _)
-            | ConstantValue::Boxed(_, base, _)
-            | ConstantValue::BoxRead(_, base)
-            | ConstantValue::Unary(_, base)
-            | ConstantValue::Constructed { from: base, .. } => has_boolean_index(base),
-            ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
-                has_boolean_index(left) || has_boolean_index(right)
-            }
-            _ => false,
-        }
-    }
-    (has_boolean_index(value)
+    (parts::has_boolean_index(value)
         && contains_query(value, &|part| matches!(part, ConstantValue::Named { .. })))
     .then(|| {
         let value = parts::read_out(value, program, &Constants::default());

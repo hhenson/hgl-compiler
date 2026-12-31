@@ -3831,7 +3831,8 @@ fn arg_keys_call(
     grouped: bool,
 ) -> Option<(TermId, &TokenSite, &[Input])> {
     let form = |at: Use| body.origin(at.at).form;
-    if !grouped && form(domain) != WrittenForm::Call {
+    let site = body.origin(body.term_site(domain.term)).form;
+    if site != WrittenForm::Call || (!grouped && form(domain) != site) {
         return None;
     }
     let Term::Apply {
@@ -3842,9 +3843,7 @@ fn arg_keys_call(
         return None;
     };
     // GEN-17: the grouped operand must still call a bare arg_keys.
-    if body.origin(body.term_site(domain.term)).form != WrittenForm::Call
-        || form(*callee) != WrittenForm::Name
-    {
+    if form(*callee) != WrittenForm::Name {
         return None;
     }
 

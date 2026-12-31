@@ -859,6 +859,7 @@ fn type_tag(
     if let ConstantValue::Type(ty) = value
         && let Some(identity) = ty.identity()
     {
+        // TYPE-25.6: reflected key parts follow declaration order.
         let spelling = ty.reflected_spelling(program);
         if spelling == identity {
             return Some(format!(

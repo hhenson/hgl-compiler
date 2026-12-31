@@ -67,7 +67,7 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("hgl_program/assemble.rs", 1),
     ("hgl_program/declare.rs", 6),
     ("hgl_program/resolve.rs", 30),
-    ("phases.rs", 3),
+    ("phases.rs", 2),
     // GEN-17: the synthetic domain call shares the origin of a pack-key test.
     // UNIT-13: a size admits no written `if`, and other forms select too.
     ("read.rs", 3),
