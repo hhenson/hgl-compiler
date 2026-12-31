@@ -1,6 +1,6 @@
 # hgraph
 
-The compiler's target, designed in [hgraph-target.md](../hgraph-target.md): C++ against
+The compiler's default target, designed in [hgraph-target.md](../hgraph-target.md): C++ against
 hgraph's graph, node, type and runtime layers, linked with `libhglrt`,
 the runtime library in `runtime/hgraph`. It writes value code whole, value
 functions and the tests of them, and the temporal code of scalars,
@@ -1264,8 +1264,7 @@ use hosted runners only.
 
 `runtime/hgraph` is `libhglrt`, the C++ library that the code of the
 [hgraph target](../hgraph-target.md) links: what that code calls and hgraph does
-not have. It is
-a skeleton that the target's first step fills. It uses hgraph's runtime
+not have. It uses hgraph's runtime
 and wiring libraries (`hgraph::runtime`, `hgraph::wiring`) and the SDK's fmt:
 `hgraph::core` would bring hgraph's standard library, which no generated
 code uses. Its headers take hgraph's front end for generated code,
