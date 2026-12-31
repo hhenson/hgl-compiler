@@ -286,10 +286,13 @@ impl Writer<'_> {
                 None => "return;".to_owned(),
             };
             let abort = std::mem::replace(&mut self.abort, left);
+            // What it returns is of the graph's result, and not of the selection's.
+            let apart = self.apart.take();
             let _ = writeln!(text, "{tab}let _ = (|| {{");
             text.push_str(&self.statements(wiring, depth + 2, discarded.result.is_some()));
             let _ = writeln!(text, "{tab}}})();");
             self.abort = abort;
+            self.apart = apart;
             text.push_str(&self.checked(depth + 1));
         }
         text.push_str(&self.statements(body, depth + 1, returns));

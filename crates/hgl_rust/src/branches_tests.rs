@@ -322,8 +322,36 @@ fn a_covered_return_stays_inside_the_default() {
 ",
     );
     assert_eq!(said, [""; 0]);
-    holds(
-        &text,
-        &["wiring.switch::<_, ()>(", "cases.default(", "let _ = (|| {"],
+    let parts = [
+        "wiring.switch::<_, ::hgl_engine::Wire<()>>(",
+        "cases.default(",
+        "let _ = (|| {",
+    ];
+    holds(&text, &parts);
+}
+
+/// CTRL-6, CTRL-14, FN-3: such a default returns what the graph gives, whatever the
+/// selection gives. A struct is taken apart for the selection alone.
+#[test]
+fn a_covered_return_is_of_the_graphs_type() {
+    let (text, said) = written(
+        "struct Quote { bid: i64 }
+fn pick(b: bool, a: Quote, c: Quote, x: i64) -> i64 {
+    var q = a
+    switch b {
+        case true: q = a
+        case false: q = c
+        default: return x
+    }
+    return q.bid
+}
+",
     );
+    assert_eq!(said, [""; 0]);
+    let parts = [
+        "let _ = (|| {\n                x\n            })();",
+        "{ let whole = q.clone().or_silent(|| ",
+    ];
+    holds(&text, &parts);
+    assert!(!text.contains("= x.or_silent("), "{text}");
 }

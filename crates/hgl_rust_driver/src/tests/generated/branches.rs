@@ -155,6 +155,34 @@ test results {
 }
 test casts { assert eval cast_one([true, false], [3, _], ["a", _]) == [4, 3] }
 test fails { assert raises("numeric.division_by_zero") { eval broken([false], [1]) } }
+# CTRL-6, CTRL-14, FN-3. A default that no value reaches returns in the graph's type,
+# where the selection gives a struct and where the graph does.
+fn picked(b: bool, a: Quote, c: Quote, x: i64) -> i64 {
+    var q = a
+    switch b {
+        case true: q = a
+        case false: q = c
+        default: return x
+    }
+    return q.bid
+}
+fn quoted(b: bool, x: i64, y: i64, q: Quote) -> Quote {
+    var last = x
+    switch b {
+        case true: last = x
+        case false: last = y
+        default: return q
+    }
+    return Quote(bid: last, ask: last)
+}
+fn quoted_bid(b: bool, x: i64, y: i64, q: Quote) -> i64 {
+    let made = quoted(b, x, y, q)
+    return made.bid
+}
+test covered {
+    assert eval picked([true, false], [Quote(bid: 1, ask: 2), _], [Quote(bid: 3, ask: 4), _], [9, _]) == [1, 3]
+    assert eval quoted_bid([true, false], [5, _], [6, _], [Quote(bid: 1, ask: 2), _]) == [5, 6]
+}
 # TIME-2, FN-3. A question of the type alone keeps the producer.
 test asked {
     assert eval kind_of([true, false], [7, _], ["a", _]) == [1, 3]
