@@ -235,6 +235,8 @@ hgraph: partial
   `demo.shared_calls`.
 - Writes ordinary checked list and dictionary indexing, tuple and struct projection,
   temporal child access, atomic struct projection, and keyed graph references.
+  An entry read from a temporary dictionary owns its value through output
+  publication (ERR-6, TIME-7, #4824).
 - Writes a position of an atomic tuple, and an element of an atomic list, as a node
   that publishes it at each whole publication (`hglrt::atomic_field`,
   `hglrt::atomic_element`; #1404). An index outside the list fails with

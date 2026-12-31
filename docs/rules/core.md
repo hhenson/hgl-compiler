@@ -2200,7 +2200,8 @@ hgl-rust: partial
 
 hgraph: done
 
-- `has` of a dictionary (#1337).
+- `has` of a dictionary (#1337). For abstract children, check the parent and
+  probe the requested entry for validity (TIME-9a.3, #4824).
 
 ## COLL-3
 
