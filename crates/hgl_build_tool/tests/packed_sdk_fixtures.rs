@@ -68,7 +68,7 @@ fn pack_sdk(root: &Path) {
     assert!(packed.success());
 }
 
-fn launcher(root: &Path, seconds: &str) -> Command {
+fn launcher(root: &Path, milliseconds: u64) -> Command {
     let launcher = root.join("hgl-tests");
     publish_executable(
         &launcher,
@@ -79,7 +79,7 @@ fn launcher(root: &Path, seconds: &str) -> Command {
     command
         .current_dir(root)
         .env("STARTED", root.join("started"))
-        .env("HGL_CHANGED_FIXTURE_SECONDS", seconds)
+        .env("HGL_CHANGED_FIXTURE_MILLISECONDS", milliseconds.to_string())
         .env_remove("HGL_HGRAPH_SDK")
         .env_remove("HGL_NATIVE_LIBRARIES")
         .env_remove("HGL_CPP_FLAGS")
@@ -87,42 +87,46 @@ fn launcher(root: &Path, seconds: &str) -> Command {
     command
 }
 
-fn launch(root: &Path, seconds: &str) -> Output {
-    launcher(root, seconds).output().unwrap()
+fn launch(root: &Path, milliseconds: u64) -> Output {
+    launcher(root, milliseconds).output().unwrap()
 }
 
 /// The running fixture is stopped at the limit, with its whole process
-/// group, and it and the next one are left to the landing gate.
+/// group, and it and the next one are left to the landing gate. A busy host
+/// can reach a short limit before the fixture starts: a longer one follows.
 #[test]
 fn a_fixture_at_the_limit_is_stopped_and_deferred() {
-    let root = tempfile::tempdir().unwrap();
-    let root = root.path().canonicalize().unwrap();
     let both = ["calls/slow.hgl", "calls/z.hgl"];
-    pack_sdk(&root);
-    unpacked(
-        &root,
-        &both,
-        &both,
-        r#"if [ "$1" = --list ]; then echo 'fixtures::calls: test'; exit 0; fi
+    let started = [1_000, 4_000, 20_000].into_iter().find_map(|limit| {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        pack_sdk(&root);
+        unpacked(
+            &root,
+            &both,
+            &both,
+            r#"if [ "$1" = --list ]; then echo 'fixtures::calls: test'; exit 0; fi
 echo "$HGL_FIXTURE_FILE" >> "$STARTED"
 sleep 120
 echo "$HGL_FIXTURE_FILE ended" >> "$STARTED""#,
-    );
-    let clock = Instant::now();
-    let output = launch(&root, "20");
-    let log = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{output:?}");
-    assert!(clock.elapsed() < Duration::from_secs(100), "{log}");
-    assert_eq!(
-        fs::read_to_string(root.join("started")).unwrap(),
-        "slow.hgl\n"
-    );
-    for path in both {
-        let deferred = format!("not run here: {FIXTURES}/{path} (the step's time limit;");
-        assert!(log.contains(&deferred), "{log}");
-        assert!(!log.contains(&format!("{path} took")), "{log}");
-    }
-    assert!(log.contains("Ran 0 changed SDK fixtures"), "{log}");
+        );
+        let clock = Instant::now();
+        let output = launch(&root, limit);
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{output:?}");
+        assert!(clock.elapsed() < Duration::from_secs(100), "{log}");
+        for path in both {
+            let deferred = format!("not run here: {FIXTURES}/{path} (the step's time limit;");
+            assert!(log.contains(&deferred), "{log}");
+            assert!(!log.contains(&format!("{path} took")), "{log}");
+        }
+        assert!(log.contains("Ran 0 changed SDK fixtures"), "{log}");
+        // The shell can be stopped between creating the file and writing it.
+        fs::read_to_string(root.join("started"))
+            .ok()
+            .filter(|started| !started.is_empty())
+    });
+    assert_eq!(started.as_deref(), Some("slow.hgl\n"));
 }
 
 /// #4138: the harness gets the runtime library that the build packed, marked
@@ -165,7 +169,7 @@ cat "$HGL_NATIVE_LIBRARIES/key/digest" > "$STARTED""#,
                 .unwrap();
             assert!(made.success());
         }
-        let output = launcher(&root, "60")
+        let output = launcher(&root, 60_000)
             .env("HGL_CPP_FLAGS", flags)
             .output()
             .unwrap();
@@ -191,7 +195,7 @@ fn a_stalled_listing_defers_every_fixture() {
     pack_sdk(&root);
     unpacked(&root, &both, &both, "sleep 120");
     let clock = Instant::now();
-    let output = launch(&root, "1");
+    let output = launch(&root, 1_000);
     let log = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{output:?}");
     assert!(clock.elapsed() < Duration::from_secs(100), "{log}");
@@ -219,7 +223,7 @@ mv "$STARTED.new" "$STARTED"
 sleep 120"#,
     );
     let clock = Instant::now();
-    let mut step = launcher(&root, "110").spawn().unwrap();
+    let mut step = launcher(&root, 110_000).spawn().unwrap();
     let started = root.join("started");
     while !started.exists() {
         assert!(step.try_wait().unwrap().is_none(), "no listing began");
@@ -248,11 +252,11 @@ fn only_the_landing_gate_fails_without_a_base() {
     unpacked(&root, &[], &[], "exit 1");
     let plan = root.join("tree/target/debug/changed-test-cases.json");
     fs::write(plan, r#""NoBase""#).unwrap();
-    let ready = launch(&root, "10");
+    let ready = launch(&root, 10_000);
     assert!(ready.status.success(), "{ready:?}");
     let log = String::from_utf8_lossy(&ready.stdout);
     assert!(log.contains("no base given"), "{log}");
-    let landing = launcher(&root, "10").arg("--landing").output().unwrap();
+    let landing = launcher(&root, 10_000).arg("--landing").output().unwrap();
     assert_eq!(landing.status.code(), Some(1), "{landing:?}");
     let log = String::from_utf8_lossy(&landing.stderr);
     assert!(log.contains("no base given"), "{log}");
@@ -264,7 +268,7 @@ fn a_deleted_fixture_does_not_unpack_the_sdk() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     unpacked(&root, &["calls/deleted.hgl"], &[], "exit 1");
-    let output = launch(&root, "10");
+    let output = launch(&root, 10_000);
     assert!(output.status.success(), "{output:?}");
     let log = String::from_utf8_lossy(&output.stdout);
     assert!(log.contains("No changed SDK fixtures to run"), "{log}");

@@ -24,8 +24,8 @@ use crate::{
 };
 
 /// How long the fixtures may take, in a Ready run and in the landing gate.
-/// HGL_CHANGED_FIXTURE_SECONDS replaces either.
-const LIMITS: [u64; 2] = [600, 4200];
+/// HGL_CHANGED_FIXTURE_MILLISECONDS replaces either.
+const LIMITS: [Duration; 2] = [Duration::from_secs(600), Duration::from_secs(4200)];
 const HARNESS: &str = "crates/hgl_cli/tests/hgraph";
 const FIXTURES: &str = "crates/hgl_cli/tests/hgraph/fixtures";
 
@@ -181,13 +181,12 @@ pub(super) fn run(tree: &Path, pack: &Pack, landing: bool) -> Result<u8> {
     if env::var_os("HGL_HGRAPH_SDK").is_none_or(|sdk| sdk.is_empty()) {
         return Err("HGL_HGRAPH_SDK is not set: start this command through with-sdk".into());
     }
-    let limit = match env::var("HGL_CHANGED_FIXTURE_SECONDS") {
-        Ok(value) => value.parse()?,
+    let limit = match env::var("HGL_CHANGED_FIXTURE_MILLISECONDS") {
+        Ok(value) => Duration::from_millis(value.parse()?),
         Err(env::VarError::NotPresent) => LIMITS[usize::from(landing)],
         Err(error) => return Err(error.into()),
     };
     children::watch()?;
-    let limit = Duration::from_secs(limit);
     run_fixtures(tree, sdk_harness(pack)?, &fixtures, limit, landing)
 }
 

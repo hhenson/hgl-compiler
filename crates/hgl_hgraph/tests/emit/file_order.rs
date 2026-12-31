@@ -1,5 +1,7 @@
 //! UNIT-1, UNIT-14: compare the hgraph target's C++ across input orders.
 
+use std::path::PathBuf;
+
 use super::{Diagnostics, fs, parse_files, render, walk};
 use hgl_hgraph::{CALLABLE_LIMITS, File, runtime, transpile_for};
 
@@ -33,7 +35,7 @@ fn written(files: &[(&str, &str)]) -> Vec<File> {
 }
 
 /// UNIT-1: change the actual FileIds, keeping source names and text.
-fn check_order(paths: &[std::path::PathBuf]) {
+fn check_order(paths: &[PathBuf]) {
     let sources: Vec<_> = paths
         .iter()
         .map(|path| fs::read_to_string(path).unwrap())
@@ -54,21 +56,96 @@ fn check_order(paths: &[std::path::PathBuf]) {
     }
 }
 
+fn sdk_fixtures() -> PathBuf {
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_cli/tests/hgraph/fixtures")
+}
+
 /// UNIT-1: the SDK harness builds a whole folder as one program. Keep
 /// all its module parts, imports and operator candidates together.
-#[test]
-fn sdk_output_is_independent_of_file_order() {
-    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_cli/tests/hgraph/fixtures");
-    let mut paths = walk(&root);
+fn check_sdk_folder(folder: &str) {
+    let mut paths: Vec<_> = fs::read_dir(sdk_fixtures().join(folder))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .collect();
     paths.sort();
     assert!(!paths.is_empty());
-    // Sorting puts files in the same directory next to one another.
-    for program in paths.chunk_by(|a, b| a.parent() == b.parent()) {
-        // parse_files supplies bundled core, which this program replaces.
-        if !program.iter().any(|file| file.ends_with("core.hgl")) {
-            check_order(program);
+    check_order(&paths);
+}
+
+/// One test for each folder, so that they run on all the threads (#4677).
+macro_rules! sdk_folders {
+    ($($name:ident: $folder:literal,)*) => {
+        const SDK_FOLDERS: &[&str] = &[$($folder),*];
+
+        mod sdk_output_is_independent_of_file_order {
+            $(
+                #[test]
+                fn $name() {
+                    super::check_sdk_folder($folder);
+                }
+            )*
         }
+    };
+}
+
+// `alone` is the fixture beside the folders.
+sdk_folders! {
+    alone: "",
+    branches: "branches",
+    calls: "calls",
+    calls_and_types: "calls_and_types",
+    captures: "captures",
+    collections: "collections",
+    elements: "elements",
+    full_atomic: "full/atomic",
+    full_branches: "full/branches",
+    full_candidates: "full/candidates",
+    full_collections: "full/collections",
+    full_constraints: "full/constraints",
+    full_formatting: "full/formatting",
+    full_generics: "full/generics",
+    full_graph: "full/graph",
+    full_keyed: "full/keyed",
+    full_modules: "full/modules",
+    full_nullable: "full/nullable",
+    full_packs: "full/packs",
+    full_places: "full/places",
+    full_services: "full/services",
+    full_timing: "full/timing",
+    full_types: "full/types",
+    full_validity: "full/validity",
+    full_wakes: "full/wakes",
+    integration: "integration",
+    literals: "literals",
+    map_children: "map_children",
+    operators: "operators",
+    outputs: "outputs",
+    selection: "selection",
+    services: "services",
+    struct_connections: "struct_connections",
+    temporal: "temporal",
+    validity: "validity",
+    values: "values",
+    windows: "windows",
+}
+
+/// A new folder needs a line in `sdk_folders!`.
+#[test]
+fn every_sdk_folder_has_a_file_order_test() {
+    let root = sdk_fixtures();
+    let mut folders = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for path in walk(&root) {
+        let path = path.strip_prefix(&root).unwrap();
+        let folder = path.parent().unwrap().to_str().unwrap().to_owned();
+        folders.entry(folder).or_default().push(path.to_owned());
     }
+    // parse_files supplies bundled core, which such a program replaces.
+    folders.retain(|_, files| !files.iter().any(|file| file.ends_with("core.hgl")));
+    let folders: Vec<_> = folders.keys().map(String::as_str).collect();
+    let mut listed = SDK_FOLDERS.to_vec();
+    listed.sort_unstable();
+    assert_eq!(listed, folders);
 }
 
 /// UNIT-1: each emitter fixture and the module it imports, if any.

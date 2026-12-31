@@ -148,8 +148,8 @@ corpus and subprocess tests. Both leave the SDK tests and the check
 that needs a current issue list to their own jobs.
 
 On Linux and macOS with `jq`, `RUST_TEST_THREADS=12 scripts/test-workspace.sh --locked --no-fail-fast`
-builds at optimisation level 1 and splits the threads between the analyser
-and the other crates. The smaller of `RUST_TEST_THREADS` and
+builds at optimisation level 1 and shares the threads among up to four test
+programs at a time, the longest first. The smaller of `RUST_TEST_THREADS` and
 `CARGO_BUILD_JOBS` limits compilation and tests. The analyser's deadline checks run
 alone. Cargo runs the documentation tests last.
 
