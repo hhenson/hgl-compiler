@@ -148,14 +148,18 @@ implementation, then add cases the old readers miss.
   size and decide whether unrolling gives each pass a constant binding.
   Replay pending selections in the instance (GEN-7).
 
-  Test `0..<(A + B)` where the symbol selects the program's own
-  `add_`. Even if the evaluator can run it, that call fails GEN-8c
-  admission here. Test `0..<N` where N depends on a zoned time with
-  its offset omitted. That read needs the run's provider (LEX-12).
-  For either range, a comprehension yielding `offset + i` gives unsized
-  `list<i64>` without a spurious `list.size`, and a graph loop leaves
-  `i` ordinary.
-  Check a core integer sum as a control for both size and binding.
+  Test `[for i in 0..<(A + B): offset + i]` with an `i64` connection
+  as `offset`. When the program's own `add_` returns 4 for constants A
+  and B, expect a connection of `list<i64, 4>` and four passes with
+  constant `i` from 0 through 3. Check the same result for a core sum.
+  The older #2944 expectation of an unsized list here conflicts with
+  GEN-8c(3) and UNIT-13, which admit operators on constants regardless
+  of who declares them. Any exclusion would need a specification change.
+
+  Repeat with `0..<N` where N depends on a zoned time with its offset
+  omitted. That read needs the run's provider (LEX-12). Expect a
+  connection of unsized `list<i64>` without a `list.size` diagnostic.
+  The graph builder determines the count and `i` is an ordinary value.
 * **#4735 (OPS-12/14).** Execute the selected direct comparison or core's
   typed default with its bound `compare_` (`<=>`) answer. Implement only
   specified core primitives such as `cmp_outcome_number` by resolved
