@@ -30,7 +30,7 @@ use crate::types::{
 use crate::{codes, error};
 
 use super::Env;
-use super::candidates::{FailedDefault, Implementation, Read, TakenDefault};
+use super::candidates::{Implementation, Read, TakenDefault};
 use super::dependent_packs::PackTypes;
 use super::fit::{known_same, placed, whole};
 use super::inference::{
@@ -719,7 +719,7 @@ fn materialize_operator(
                 continue;
             }
             if let Some(failed) = bound.failed {
-                typer.results.diagnostics.emit(failed.report(at));
+                typer.results.diagnostics.emit(failed);
                 return Judged::default();
             }
             may_admit = true;
@@ -830,16 +830,20 @@ fn operator_arguments<'a>(
     // GEN-8a, GEN-8b: an open suffix leaves the fixed prefix available
     // for candidates that need no types from the pack.
     supplied.retain(|pack| !matches!(pack.types.as_slice(), [] | [Type::Unknown]));
-    if supplied
-        .iter()
-        .any(|pack| !pack.types.iter().all(is_concrete_type))
-    {
+    if supplied.iter().any(|pack| {
+        pack.types
+            .iter()
+            .any(|ty| *ty != Type::Unknown && !is_concrete_type(ty))
+    }) {
         return None;
     }
     // The reader gives the entire written suffix to the first pack.
     // Any later writable slot, like an omitted slot, is still open.
     let complete = !slots.is_empty()
         && fixed.len() + supplied.len() == slots.len()
+        && supplied
+            .iter()
+            .all(|pack| !pack.types.contains(&Type::Unknown))
         && fixed
             .iter()
             .all(|(_, argument)| is_concrete_argument(argument));
@@ -852,6 +856,8 @@ fn operator_arguments<'a>(
 
 /// What a request of an operator asks every candidate for.
 struct Requested<'r> {
+    /// The site of a failure when a matching candidate takes a default.
+    at: Location,
     /// The operator's arguments: those written, and what its `requires`
     /// binds from them (GEN-2d). `None` for one that is open.
     found: Vec<Option<Argument>>,
@@ -886,7 +892,36 @@ struct Bound {
     /// The operator's generic arguments with it, its defaults included.
     public: Vec<Argument>,
     /// A default it takes that fails, whose parameter has no known value.
-    failed: Option<FailedDefault>,
+    failed: Option<Diagnostic>,
+}
+
+/// GEN-13, EXPR-6: check the selected public default in the operator's scope.
+fn public_default_error(
+    typer: &Typer<'_>,
+    at: Location,
+    (operator, public): (&Declaration, &Signature),
+    index: usize,
+    found: &[Option<Argument>],
+) -> Option<Diagnostic> {
+    let generic = &public.generics[index];
+    let GenericKind::Value(declared) = &generic.kind else {
+        return None;
+    };
+    let default = generic_default(typer.env.program, operator, generic)?;
+    let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+    let resolved = generic_value_place(declared, &own, found);
+    let given = known_arguments(&public.generics, found, None);
+    if let Some(Err(Misfit::Type(described))) =
+        typer.unfit_default(&default, &resolved, declared, (&public.generics, &given))
+    {
+        let unfit = Unfit::Mismatch {
+            generic: index,
+            described,
+            resolved: Box::new(resolved),
+        };
+        return Some(unfit.diagnostic(public, at));
+    }
+    typer.default_operator_report(at, operator, &public.generics, index, found)
 }
 
 impl<'r> Requested<'r> {
@@ -944,38 +979,17 @@ impl<'r> Requested<'r> {
                 let Some(default) = generic_default(typer.env.program, operator, generic) else {
                     return Ok(None);
                 };
-                let resolved = generic_value_place(declared, &own, asked);
-                let given = known_arguments(&public.generics, asked, None);
-                let scope = (public.generics.as_slice(), given.as_slice());
-                if let Some(Err(Misfit::Type(described))) =
-                    typer.unfit_default(&default, &resolved, declared, scope)
+                // GEN-8d: only the requested output needs the public default
+                // before selection. A candidate can supply its own otherwise.
+                let needed = public
+                    .result
+                    .as_ref()
+                    .is_some_and(|ty| mentions(ty, &[generic.at]));
+                if needed
+                    && let Some(report) =
+                        public_default_error(typer, at, (operator, public), index, asked)
                 {
-                    let unfit = Unfit::Mismatch {
-                        generic: index,
-                        described,
-                        resolved: Box::new(resolved),
-                    };
-                    return Err(Box::new(unfit.diagnostic(public, at)));
-                }
-                // GEN-8, GEN-13: selection may depend on the type supplied
-                // by this request, just as it does at a call.
-                if whole(&resolved)
-                    && crate::declared::names_parameter(declared)
-                    && default.has_value_operator()
-                    && let Some(mut report) = typer.omitted_operator_error(
-                        &default,
-                        Some(declared),
-                        &resolved,
-                        &own,
-                        asked,
-                    )
-                {
-                    let site = report.primary;
-                    report.primary = at;
-                    return Err(Box::new(report.with_related(
-                        site,
-                        format!("operator in the default of `{}`", generic.name),
-                    )));
+                    return Err(Box::new(report));
                 }
                 let read = typer.read_default(&default, declared, (&own, asked));
                 let known = (typer.env.program, &typer.constants);
@@ -988,11 +1002,7 @@ impl<'r> Requested<'r> {
                         asked,
                     ));
                 };
-                if public
-                    .result
-                    .as_ref()
-                    .is_some_and(|ty| mentions(ty, &[generic.at]))
-                {
+                if needed {
                     return Err(Box::new(why.report(
                         (&generic.name, &read.constant.text),
                         "call",
@@ -1010,6 +1020,7 @@ impl<'r> Requested<'r> {
             .collect();
         let result = (public.result.as_ref()).map(|result| substitute_within(result, &map));
         Ok(Self {
+            at,
             found,
             completed: asked,
             retained,
@@ -1035,7 +1046,11 @@ impl<'r> Requested<'r> {
         let mut fixed = Vec::new();
         for (index, generic) in public.generics.iter().enumerate() {
             if matches!(generic.kind, GenericKind::Pack { .. }) {
-                if slots.contains(&index) && !supplied.iter().any(|pack| pack.parameter == index) {
+                if slots.contains(&index)
+                    && !supplied
+                        .iter()
+                        .any(|pack| pack.parameter == index && !pack.types.contains(&Type::Unknown))
+                {
                     return None;
                 }
                 continue;
@@ -1146,13 +1161,15 @@ impl<'r> Requested<'r> {
     /// own parameters: what the request gives, what the candidate's types
     /// and its parameters of the same names are, and then the operator's
     /// defaults (GEN-2d). One that nothing decides, or whose default fails,
-    /// is unknown.
+    /// is unknown. Record the public defaults taken on this pass only.
     fn public_arguments(
         &self,
         typer: &Typer<'_>,
         ((_, signature), (operator, public)): Implementation<'_>,
         found: &[Option<Argument>],
+        defaulted: &mut Vec<usize>,
     ) -> Vec<Argument> {
+        defaulted.clear();
         let mut all = self.found.clone();
         let map: Vec<_> = (signature.generics.iter().zip(found))
             .filter_map(|(generic, found)| Some((generic.at, found.as_ref()?)))
@@ -1204,9 +1221,13 @@ impl<'r> Requested<'r> {
                 let known = (typer.env.program, &typer.constants);
                 if read.fails(&theirs, all, known) {
                     // Preserve the failure for judged_defaults (GEN-2d.7).
+                    defaulted.push(index);
                     return Some(Argument::Constant(unsaid()));
                 }
-                defaulted_argument(typer.env.program, read.constant, index, &theirs, all)
+                let value =
+                    defaulted_argument(typer.env.program, read.constant, index, &theirs, all)?;
+                defaulted.push(index);
+                Some(value)
             },
             |all| typer.bind_unheld(operator, &public.generics, (&[], &retained_at), all),
         );
@@ -1490,7 +1511,14 @@ fn candidate_pairs<'a>(
                     return None;
                 }
             }
-            pairs.extend(entries.iter().map(|entry| (entry, slot)));
+            // GEN-8b: a retained entry counts toward the bounds but cannot
+            // bind or contradict the element type of a homogeneous pack.
+            pairs.extend(
+                entries
+                    .iter()
+                    .filter(|entry| **entry != Type::Unknown)
+                    .map(|entry| (entry, slot)),
+            );
             continue;
         }
         pairs.push((requested, slot));
@@ -1571,8 +1599,14 @@ fn bind_candidate_generics(
     } else {
         Vec::new()
     };
-    let (completed, defaulted, asked) =
-        complete_candidate(typer, implementation, request, &mut found);
+    let mut public_defaults = Vec::new();
+    let (completed, defaulted, asked) = complete_candidate(
+        typer,
+        implementation,
+        request,
+        &mut found,
+        &mut public_defaults,
+    );
     // Verify that the bound candidate signature matches the requested types,
     // checking parameters and results in their respective directions.
     let own = cand_sig.generics.iter().map(|generic| generic.at);
@@ -1614,17 +1648,40 @@ fn bind_candidate_generics(
         }
     }
 
-    let Some(generics) = found.iter().cloned().collect::<Option<Vec<_>>>() else {
-        return Some(CandidateBinding::Open(
-            super::requirements::trial_arguments(&cand_sig.generics, &found),
-            type_packs,
-        ));
-    };
-    // A request asks for every candidate it matches, so each one's default
-    // is required, and each of the operator's (GEN-2d).
-    let judged = typer.judged_defaults(implementation, (&generics, &defaulted), &|| {
-        request.public_arguments(typer, implementation, &found)
-    });
+    // GEN-6g: a shared option inherits the operator's default only if
+    // the candidate has none. A rejected operator can leave its slot empty.
+    let mut failed = None;
+    for (index, generic) in cand_sig.generics.iter().enumerate() {
+        if request.retains(&generic.name)
+            || (found[index].is_some() && !defaulted.contains(&index))
+            || !matches!(generic.kind, GenericKind::Value(_))
+        {
+            continue;
+        }
+        let Some((inherited, _)) = typer.candidate_default_source(implementation, generic) else {
+            continue;
+        };
+        if let Some(slot) = inherited {
+            public_defaults.push(slot);
+        } else if let Some(report) =
+            typer.default_operator_report(request.at, candidate, &cand_sig.generics, index, &found)
+        {
+            failed = Some(report);
+            break;
+        }
+    }
+    if failed.is_none() && !public_defaults.is_empty() {
+        let given: Vec<_> = completed.iter().cloned().map(Some).collect();
+        failed = public_defaults.into_iter().find_map(|slot| {
+            public_default_error(typer, request.at, (operator, public), slot, &given)
+        });
+    }
+    let generics = super::requirements::trial_arguments(&cand_sig.generics, &found);
+    if failed.is_none() && found.contains(&None) {
+        return Some(CandidateBinding::Open(generics, type_packs));
+    }
+    // GEN-2d: keep the failure until both requirements have had a chance
+    // to exclude this candidate.
     let named = (operator.name.as_str(), candidate.at);
     let required = |name: &str| {
         if request.retains(name) {
@@ -1633,7 +1690,14 @@ fn bind_candidate_generics(
             Read::Yes
         }
     };
-    let failed = TakenDefault::new(judged, named, &required).required_failure();
+    let failed = failed.or_else(|| {
+        let judged = typer.judged_defaults(implementation, (&generics, &defaulted), &|| {
+            completed.clone()
+        });
+        TakenDefault::new(judged, named, &required)
+            .required_failure()
+            .map(|failure| failure.report(request.at))
+    });
     if failed.is_none()
         && !generics.iter().enumerate().all(|(index, argument)| {
             type_packs.iter().any(|p| p.parameter == index)
@@ -1660,6 +1724,7 @@ fn complete_candidate(
     implementation: Implementation<'_>,
     request: &Requested<'_>,
     found: &mut [Option<Argument>],
+    public_defaults: &mut Vec<usize>,
 ) -> (Vec<Argument>, Vec<usize>, Vec<Option<Argument>>) {
     let ((_, cand_sig), (_, public)) = implementation;
     let mut asked = found.to_vec();
@@ -1668,7 +1733,7 @@ fn complete_candidate(
     let mut defaulted = Vec::new();
     let completed = loop {
         defaulted.extend(fill_defaults(typer, implementation, request, found));
-        let completed = request.public_arguments(typer, implementation, found);
+        let completed = request.public_arguments(typer, implementation, found, public_defaults);
         let mut copied_public = false;
         for (slot, generic) in found.iter_mut().zip(&cand_sig.generics) {
             if slot.is_none()
@@ -1728,7 +1793,7 @@ fn fill_defaults(
         if crate::laws::predicate(default.body(), default.used).is_some() {
             return None;
         }
-        let asked = || request.public_arguments(typer, implementation, found);
+        let asked = || request.public_arguments(typer, implementation, found, &mut Vec::new());
         // LEX-12: one that gives no constant is of no type to judge.
         if let Some(read) = typer.candidate_default_constant(implementation, generic, found, &asked)
             && read.fault(&own, found, (typer.env.program, &typer.constants))

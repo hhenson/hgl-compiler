@@ -33,6 +33,9 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `const SLOTS: i64 = twice(2)`, `list<i64, SLOTS>`, `rolling_window<i64, SLOTS>` | A size names a constant that a call gives. The call written in the size itself is refused: `list<i64, twice(2)>` with `list.size`, and `rolling_window<i64, twice(2)>` with `rolling_window.size_kind`. So is an `if` | none | [UNIT-13][unit], [TYPE-10][types], [TYPE-11][types] |
 | `list<i64, PACK_WIDTHS[FIRST_SLOT in arg_keys(Ps)]>` | A pack-key test can select a constant size | none | [GEN-17][gen], [UNIT-13][unit], [TYPE-10][types], [TYPE-11][types] |
 | `instantiate same<i64>`, `instantiate same<_>`, `instantiate offset<3>`, `instantiate text_fields<i64>` | The concrete instance is made without a call. `_` or an omitted defaulted argument keeps a slot open. Named packs take no written slot. A fully specified request rejects with `requires.unmet` if the callable’s condition fails, or `operator.no_candidate` if no operator candidate admits it | none | [GEN-8][gen] |
+| `instantiate scale_by<0, str, i64, _>` | The last type stays open. The fixed divisor is zero, so the matching candidate’s default `1 // D` gives `generic.argument_constant` | none | [GEN-8b][gen], [GEN-2d][gen] |
+| `instantiate chosen<i64, 2>`, `instantiate chosen<str, "a">` | The default is <code>true &#124;&#124; 1 == x</code>. The first request passes. The second gives `operator.no_candidate` because the skipped comparison still needs to accept a string | none | [GEN-6g][gen], [GEN-13][gen], [EXPR-6][expr] |
+| `instantiate initial<i64>`, `instantiate initial<i64, 3>` | The inherited default `6 //{zero: .nan} 2` gives `operator.no_candidate` for integers. Writing `3` supplies the value directly | none | [GEN-6g][gen], [GEN-13][gen], [NUM-12][num] |
 | `values: ...i64`, `values[-1]`, `<...As{1:*}>(values: ...As)` | A pack: any number of arguments; here at least one, each of its own type. In a positional pack, below zero counts from the end | `*args` | [FN-8][fn], [FN-19][fn] |
 | `fn scaled_by_last(values: ...i64{2}) -> i64 => scaled_by(values[0], values[-1])`, with `const factor` in `scaled_by` | Rejects with `connection.as_constant` | none | [FN-1][fn], [FN-3][fn], [FN-19][fn] |
 | `requires each arg in arg_keys(As) { As[arg] in {i64, str} }`, `requires any p in arg_keys(Ts) { n == p }` | `each` checks every entry. A positive `any` can bind a value parameter by equality. `first_key(7)` gives 0. The first matching key also gives `defaulted_key(7, 8)` the value 0 even though its default 1 also matches | `requires=` | [GEN-2d][gen], [GEN-10][gen], [GEN-10b][gen], [GEN-17b][gen] |
@@ -65,6 +68,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [gen]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[num]: https://github.com/hhenson/hgl_core/blob/main/spec/numeric-operators.md
 [unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [i4586]: https://github.com/hhenson/hgl-compiler/issues/4586

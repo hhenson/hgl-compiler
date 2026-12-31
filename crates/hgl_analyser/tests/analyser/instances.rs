@@ -2361,6 +2361,73 @@ instantiate bad_default<0, str>
     }
 }
 
+/// GEN-8b, GEN-2d: a mixed pack still fixes its length and known entries.
+/// Only matching candidates have to supply their independent defaults.
+#[test]
+fn a_mixed_pack_checks_defaults_of_matching_candidates() {
+    let source = r#"operator bad_default<const D: i64, T, ...Ts>(x: T, rest: ...Ts) -> T
+impl const fn bad_default<const D: i64, U, const Bad: i64 = 1 // D>(x: U, rest: ...i64{2}) -> U => x
+instantiate bad_default<0, str, i64, _>
+"#;
+    for suffix in ["i64, _", "_, i64"] {
+        let checked = module(&source.replace("i64, _", suffix));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:13 type/generic.argument_constant GEN-8"],
+            "{}",
+            checked.report
+        );
+    }
+    for suffix in ["str, _", "i64, _, i64"] {
+        let checked = module(&source.replace("i64, _", suffix));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+}
+
+/// GEN-13, EXPR-6: the written operand still needs a valid comparison
+/// when evaluation of the public default skips it.
+#[test]
+fn a_request_checks_skipped_operators_with_the_written_types() {
+    let checked = module(
+        r#"operator choose<T, const x: T, const on: bool = true || 1 == x>(v: T) -> bool
+impl const fn choose<U, const x: U>(v: U) -> bool => true
+instantiate choose<i64, 2>, choose<str, "a", true>
+instantiate choose<str, "a">
+"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+    assert!(
+        checked.findings[0].at.starts_with("m.hgl:5:13"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-6g, GEN-8d: a candidate overrides the public default unless
+/// the operator needs that default to determine the requested result.
+#[test]
+fn a_request_checks_the_default_it_takes() {
+    let source = r#"operator op<T, const N: T = 6 //{zero: .nan} 2>(x: T) -> T
+impl const fn op<T, const N: T = 3>(x: T) -> T => N
+instantiate op<i64>
+"#;
+    let checked = module(source);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        requested_values(&checked.modules()[0]),
+        [vec![None, Some(3)]]
+    );
+    let checked = module(
+        r#"operator sized<T, const x: T, const n: i64 = if true || 1 == x { 2 } else { 3 }>(v: T) -> list<T, n>
+impl const fn sized<T, const x: T, const n: i64 = 3>(v: T) -> list<T, n> => [for i in 0..<n: v]
+instantiate sized<str, "a">
+"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+}
+
 /// GEN-8, GEN-13, NUM-12: both function and operator requests check
 /// the integer division once their argument supplies the default's type.
 #[test]

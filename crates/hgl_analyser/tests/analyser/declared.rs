@@ -2746,6 +2746,30 @@ fn a_shared_fields_place_is_the_first_paths() {
     assert_eq!(read.members[0].at, root.fields[0].at);
 }
 
+/// TYPE-7, NUM-12: a named policy supplies the number before implicit
+/// successors, duplicates and overflow are checked.
+#[test]
+fn named_policies_supply_enum_numbers() {
+    let checked = module(
+        r#"const P: ZeroPolicy = .fail
+enum E { a = 6 //{zero: P} 2, b, c }
+enum Duplicate { a = 6 //{zero: P} 2, b = 3 }
+enum Over { top = 9223372036854775807 //{zero: P} 1, next }
+"#,
+    );
+    assert_eq!(numbering(&checked, "E"), ["a=3", "b=4", "c=5"]);
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|f| f.code.as_str())
+            .collect::<Vec<_>>(),
+        ["type/enum.duplicate_value", "type/enum.overflow"],
+        "{}",
+        checked.report
+    );
+}
+
 /// TYPE-7, ERR-9, OPS-1, NUM-12: number expressions left to operator
 /// selection still need to give integers and evaluate successfully.
 #[test]
@@ -2771,7 +2795,7 @@ enum E8 { a = 6 +{bad: 1} 2, b }
             "m.hgl:6:19 operator/operator.no_candidate OPS-1",
             "m.hgl:7:17 operator/operator.no_candidate OPS-1",
             "m.hgl:8:17 operator/operator.no_candidate OPS-1",
-            "m.hgl:9:15 type/constant.failure ERR-9",
+            "m.hgl:9:15 type/constant.failure TYPE-7",
             "m.hgl:10:17 operator/operator.no_candidate OPS-1",
             "m.hgl:11:15 type/enum.value TYPE-7",
             "m.hgl:12:19 name/argument.unknown EXPR-10",

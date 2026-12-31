@@ -1258,42 +1258,55 @@ impl<'a> Typer<'a> {
         defaulted: &[usize],
         found: &[Option<Argument>],
     ) {
-        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
         for &index in defaulted {
-            let generic = &generics[index];
-            let GenericKind::Value(ty) = &generic.kind else {
-                continue;
-            };
-            let Some(default) = generic_default(self.env.program, declaration, generic) else {
-                continue;
-            };
-            let expected = generic_value_place(ty, &own, found);
-            if whole(&expected)
-                && !names_parameter(&expected)
-                && (names_parameter(ty)
-                    || reads_open_value(self.env.program, generics, &default)
-                    || reads_type(self.env.program, generics, &default))
-                && default.has_value_operator()
-                && crate::laws::predicate(default.body(), default.used).is_none()
-                && let Some(mut report) =
-                    self.omitted_operator_error(&default, Some(ty), &expected, &own, found)
+            if let Some(report) =
+                self.default_operator_report(at, declaration, generics, index, found)
             {
-                let site = report.primary;
-                report.primary = at;
-                let note = format!("operator in the default of `{}`", generic.name);
-                self.results
-                    .diagnostics
-                    .emit(report.with_related(site, note));
+                self.results.diagnostics.emit(report);
                 break;
             }
         }
+    }
+
+    /// GEN-13, EXPR-6: check a default at the call or request that supplies
+    /// its operand types, retaining the operator site in the declaration.
+    pub(super) fn default_operator_report(
+        &self,
+        at: Location,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        index: usize,
+        found: &[Option<Argument>],
+    ) -> Option<hgl_diagnostics::Diagnostic> {
+        let generic = &generics[index];
+        let GenericKind::Value(ty) = &generic.kind else {
+            return None;
+        };
+        let default = generic_default(self.env.program, declaration, generic)?;
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        let expected = generic_value_place(ty, &own, found);
+        if !whole(&expected)
+            || names_parameter(&expected)
+            || !(names_parameter(ty)
+                || reads_open_value(self.env.program, generics, &default)
+                || reads_type(self.env.program, generics, &default))
+            || !default.has_value_operator()
+            || crate::laws::predicate(default.body(), default.used).is_some()
+        {
+            return None;
+        }
+        let mut report = self.omitted_operator_error(&default, Some(ty), &expected, &own, found)?;
+        let site = report.primary;
+        report.primary = at;
+        let note = format!("operator in the default of `{}`", generic.name);
+        Some(report.with_related(site, note))
     }
 
     /// GEN-13, EXPR-6: use the written operands, including any skipped
     /// by evaluation. The folded argument no longer records those reads.
     /// `declared` is the parameter's type as written, to leave out what is
     /// reported at the declaration; `None` gives that too.
-    pub(super) fn omitted_operator_error(
+    fn omitted_operator_error(
         &self,
         default: &SourceUse,
         declared: Option<&Type>,

@@ -32,8 +32,8 @@ pub(super) use adapting::undecided;
 mod binding;
 mod defaults;
 pub(super) use defaults::{
-    FailedDefault, Implementation, Read, TakenDefault, declared_arguments, reads_open_value,
-    reads_type, settled_operator_error,
+    Implementation, Read, TakenDefault, declared_arguments, reads_open_value, reads_type,
+    settled_operator_error,
 };
 mod exact;
 use exact::callback_input_from_arguments;

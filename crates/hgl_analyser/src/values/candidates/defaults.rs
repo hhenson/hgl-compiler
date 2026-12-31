@@ -779,7 +779,7 @@ impl Typer<'_> {
     }
 
     /// GEN-6g: keep the public slot when the operator supplies the default.
-    pub(super) fn candidate_default_source(
+    pub(in crate::values) fn candidate_default_source(
         &self,
         ((candidate, _), (operator, public)): Implementation<'_>,
         generic: &GenericParameter,

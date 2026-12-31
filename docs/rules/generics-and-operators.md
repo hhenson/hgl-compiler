@@ -357,7 +357,7 @@ parser: done
 analyser: partial
 
 - A function request that takes a default stays open for admission, including after a positional pack. A binding from `requires` can close the slot before defaults apply. Named packs consume no written slots, so a request can supply every writable argument even with named packs (GEN-8a, GEN-8b).
-- With an omitted positional pack or a retained pack slot, the fixed arguments still determine required defaults of matching candidates (GEN-2d). A request checks operators in a public default whose type it supplies (GEN-13).
+- With an omitted positional pack or a retained pack slot, the fixed arguments still determine required defaults of matching candidates (GEN-2d). A mixed suffix keeps its known entries and length for matching (GEN-8b). A request checks operators even in skipped operands of the default taken. The candidate can override a public default unless the requested output needs it (GEN-6g, GEN-8d, GEN-13, EXPR-6).
 - The selection report of a reference that does not fit its receiver has the result the reference writes (FN-17, #1854).
 - A written `any` fills a function request's fixed or positional pack slot when checking `requires` (GEN-8a.3). A retained `_` leaves the request open. A request containing `any` cannot supply a standalone instance.
 - Arithmetic on a field or entry of a named struct argument is folded when the instance supplies the struct and the read is known (GEN-8c).
