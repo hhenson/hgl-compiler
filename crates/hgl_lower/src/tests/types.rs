@@ -358,7 +358,7 @@ const fn paired<K, V>(book: dict<tuple<str, K>, V>, value: V) {}
     let types = |name: &str, count: usize| {
         plain_arguments(signature(&program, "m", name), &vec![given.clone(); count])
     };
-    assert_eq!(types("kept", 1), [given.clone()]);
+    assert_eq!(types("kept", 1), std::slice::from_ref(&given));
     assert_eq!(types("listed", 1), [Argument::Type(plain.clone())]);
     assert_eq!(types("paired", 2), [given.clone(), Argument::Type(plain)]);
 }
