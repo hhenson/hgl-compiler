@@ -1919,8 +1919,8 @@ export const fn compute(x: i64) -> i64 => x
     assert!(page.contains("<h4>Notes for display</h4>"), "{page}");
 }
 
-/// SDOC-3, SDOC-7: repeated definitions stay in the prose. The first
-/// supplies the requirement's link and the displayed example survives.
+/// SDOC-3, SDOC-7: the first definition wins even inside a quote.
+/// Repeated definitions stay in the prose and the displayed example survives.
 #[test]
 fn requirement_entries_keep_links_and_fenced_prose() {
     let root = tempdir().unwrap();
@@ -1933,9 +1933,13 @@ fn requirement_entries_keep_links_and_fenced_prose() {
 Requires:
     N == 3: See [rule].
 
-    [rule]: /details
+    > [rule]: /details
 
     [rule]: /other
+
+    [rule]: /other-again
+
+    - [rule]: /other-listed
 
     ~~~hgl no-run
     let value: i64 = 3

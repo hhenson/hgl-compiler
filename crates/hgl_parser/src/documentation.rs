@@ -453,11 +453,18 @@ impl<'a> Section<'a> {
             let normalized = joined(&self.lines, |line| without_margin(line.text));
             excluded.extend(fenced_lines(&normalized));
             if self.heading == Some("Requires:") && normalized.contains("]:") {
-                // SDOC-7: CommonMark emits no events for reference definitions,
-                // even repeats that its lookup by label omits. Leave all of
-                // them in the prose for the section's shared link lookup.
+                // SDOC-7: definitions, including duplicates, leave gaps in
+                // Markdown content. Container and closing events span their
+                // entire block, including any definitions inside it.
                 let mut events = Parser::new_ext(&normalized, Options::ENABLE_TABLES)
                     .into_offset_iter()
+                    .filter(|(event, _)| {
+                        !matches!(
+                            event,
+                            Event::Start(Tag::BlockQuote(_) | Tag::List(_) | Tag::Item)
+                                | Event::End(_)
+                        )
+                    })
                     .peekable();
                 let mut start = 0;
                 for (line, skip) in normalized.split('\n').zip(&mut excluded) {
