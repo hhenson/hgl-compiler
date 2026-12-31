@@ -4,7 +4,7 @@
 use hgl_analyser::LayoutChecks;
 use std::collections::HashSet;
 
-use hgl_analyser::{Argument, Detail, NamedKind, Program, Type};
+use hgl_analyser::{Argument, DeclarationKind, Detail, NamedKind, Program, Type};
 
 use super::walk_types;
 
@@ -200,6 +200,28 @@ pub fn ancestors(program: &Program, (module, declaration): (usize, usize)) -> Ve
         found.push(parent);
     }
     found
+}
+
+/// The concrete structs that a value of the abstract struct `parent` may hold,
+/// each with the arguments that `parent` gives it (TYPE-3, GEN-2). One that only
+/// a test declares is left out: what a target writes of a module names none.
+pub fn concrete_leaves(program: &Program, parent: &Type) -> Vec<Type> {
+    let mut leaves = Vec::new();
+    for (module, unit) in program.modules.iter().enumerate() {
+        for (index, declaration) in unit.declarations.iter().enumerate() {
+            if declaration.kind != DeclarationKind::Struct
+                || declaration.test_only
+                || inherited(program, module, index)
+            {
+                continue;
+            }
+            let owner = (module, index);
+            leaves.extend(ancestors(program, owner).iter().find_map(|pattern| {
+                hgl_analyser::infer_struct_from_parent(program, owner, pattern, parent)
+            }));
+        }
+    }
+    leaves
 }
 
 /// True where the struct type `ty` inherits from `ancestor`, with the

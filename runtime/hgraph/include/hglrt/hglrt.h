@@ -45,6 +45,7 @@
 #include <hglrt/generator.h>
 #include <hglrt/given.h>
 #include <hglrt/given_branches.h>
+#include <hglrt/given_children.h>
 #include <hglrt/keyed.h>
 #include <hglrt/key_forwards.h>
 #include <hglrt/key_sets.h>

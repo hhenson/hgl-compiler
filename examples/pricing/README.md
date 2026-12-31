@@ -407,6 +407,26 @@ fn marked_price(mark: atomic<Mark>) -> f64 {
 }
 ```
 
+`notional` takes any mark, and needs the size of a trade. A graph keeps the
+struct that a connection was given ([TIME-9a][temporal]), and `map` gives
+each call one entry of the dictionary ([CTRL-7][sources]). Every entry of
+`marks` is a `Trade`, so the cast gives the trade, and the table holds
+what each venue's last trade was worth:
+
+```hgl
+fn notional(mark: Mark) -> f64 {
+    let trade = mark as Trade
+    if trade == null { return 0.0 }
+    return trade.price * convert<f64>(trade.size)
+}
+
+/** What the last trade of each venue was worth. */
+export fn traded_value(new_york: Trade, london: Trade) -> dict<str, f64> {
+    let marks: dict<str, Mark> = {"XNYS": new_york, "XLON": london}
+    return map(notional, marks)
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target. Save the case

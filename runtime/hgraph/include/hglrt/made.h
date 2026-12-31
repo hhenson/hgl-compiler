@@ -179,6 +179,27 @@ hgraph::Port<S> left_out(hgraph::Wiring& wiring, const T& value, F constant) {
     return constant(value);
 }
 
+/// `value`, of an abstract struct, wired as a connection of `S` (FN-3, TIME-9a.1:
+/// "The value's own"): the constant of the struct that it holds, given for an `S`.
+/// `Leaves` are the forms of the structs that it may hold.
+template <class S, class... Leaves>
+hgraph::Port<S> given_constant(hgraph::Wiring& wiring, const detail::struct_of_schema_t<S>& value,
+                               std::source_location where = std::source_location::current()) {
+    std::optional<hgraph::Port<S>> made;
+    const auto take = [&]<class Leaf>(std::type_identity<Leaf>) {
+        using T = detail::struct_of_schema_t<Leaf>;
+        const T* held = detail::held_struct<T>(value);
+        if (held != nullptr) {
+            made = hgraph::Port<S>{constant<T, Leaf>(wiring, *held)};
+        }
+        return held != nullptr;
+    };
+    if (!(take(std::type_identity<Leaves>{}) || ...)) {
+        fail_uncoded("a constant connection of this struct is not written yet", where);
+    }
+    return *std::move(made);
+}
+
 /// `whole` with its element `index` from `part` (EXPR-15: "rebinds `point` to
 /// a new connection"), as `replaced_field` is of a struct. An index below zero
 /// counts from the end, and one outside the list fails as the graph is built,

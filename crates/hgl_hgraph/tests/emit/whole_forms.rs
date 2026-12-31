@@ -446,6 +446,76 @@ fn a_lift_with_sized_entries_keeps_watch_state_out_of_lookup() {
     assert!(unit.contains("::hglrt::ticked(held_back_"), "{unit}");
 }
 
+/// TIME-9a.1, CTRL-7, MAP-10: the child graph of a map takes its own key and the
+/// connection around it, and reads there what its entry was given. A callback
+/// that takes the key shares it, and a map of ordinary structs takes neither.
+#[test]
+fn a_map_gives_its_child_what_each_entry_was_given() {
+    let types = concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "fn seen(shape: Shape) { when { return } }\n",
+        "fn keyed(key: str, shape: Shape) -> str { when { return key } }\n",
+        "fn plain(round: Round) -> f64 => round.radius\n",
+    );
+    let unit = written(&format!(
+        "{types}fn mapped(book: dict<str, Shape>) {{ map(seen, book) }}\n"
+    ));
+    super::in_order(
+        &unit,
+        &[
+            "compose(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_, ",
+            "::hgraph::Scalar<\"around_0_\", ::hglrt::Around<::hgraph::TSD<",
+            "const auto given_0_ = ::hglrt::given_member(wiring_, input_0_, around_0_.value(), key_);",
+            "seen_hgl(wiring_, given_0_)",
+            "::hglrt::around(keyed_map_",
+            "::hgraph::MapKeyArg::First",
+        ],
+    );
+    let unit = written(&format!(
+        "{types}fn mapped(book: dict<str, Shape>) -> dict<str, str> => map(keyed, book)\n"
+    ));
+    assert!(
+        unit.contains("given_member(wiring_, input_1_, around_1_.value(), input_0_)"),
+        "{unit}"
+    );
+    let unit = written(&format!(
+        "{types}fn mapped(book: dict<str, Round>) -> dict<str, f64> => map(plain, book)\n"
+    ));
+    assert!(!unit.contains("::hglrt::around("), "{unit}");
+    assert!(unit.contains("::hgraph::MapKeyArg::None"), "{unit}");
+}
+
+/// TIME-9a.1, FN-3: an ordinary value of an abstract struct is wired as the
+/// constant of the struct that it holds, one of those that inherit from it.
+#[test]
+fn a_constant_of_an_abstract_struct_names_the_structs_it_may_hold() {
+    let unit = written(concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "abstract struct Flat : Shape { sides: i64 }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "struct Tile : Flat { edge: f64 }\n",
+        "struct Apart { name: str }\n",
+        "fn passed(shape: Shape) -> Shape => shape\n",
+        "fn wired(const shape: Shape) -> Shape => passed(shape)\n",
+    ));
+    let start = unit.find("::hglrt::given_constant<").expect("a constant");
+    let constant = &unit[start..start + unit[start..].find(";").expect("its end")];
+    assert!(
+        constant.contains("::hgraph::NativeTSB<::hgl::m_hgl::m_::Round_hgl>"),
+        "{constant}"
+    );
+    assert!(
+        constant.contains("::hgraph::NativeTSB<::hgl::m_hgl::m_::Tile_hgl>"),
+        "{constant}"
+    );
+    for other in ["Flat_hgl", "Apart_hgl"] {
+        assert!(!constant.contains(other), "`{other}` in {constant}");
+    }
+}
+
 /// TIME-9a, EXPR-34.9: what the target does not write of a plain abstract
 /// connection is reported where it is, and blocks its callers alone.
 #[test]
@@ -462,10 +532,8 @@ fn unwritten_forms_of_a_plain_abstract_connection_are_reported() {
             "    return round.radius\n",
             "}\n",
             "fn returned(shape: Shape) -> Round? => shape as Round\n",
-            "fn mapped(book: dict<str, Shape>) -> dict<str, f64> => map(radius, book)\n",
-            // MAP-10: a map with no result is a statement of its own.
-            "fn seen(shape: Shape) { when { return } }\n",
-            "fn mapped_sink(book: dict<str, Shape>) { map(seen, book) }\n",
+            "fn step(total: f64, shape: Shape) -> f64 => radius(shape)\n",
+            "fn summed(shapes: list<Shape>) -> f64 => reduce(step, shapes, 0.0)\n",
             "test independent { assert true }\n",
         ),
     )]);
@@ -476,8 +544,7 @@ fn unwritten_forms_of_a_plain_abstract_connection_are_reported() {
             "m.hgl:9:40 the hgraph target does not write a cast of a plain connection anywhere \
              but in a `let` or a null test yet"
                 .to_string(),
-            format!("m.hgl:10:56 the hgraph target does not write {form}"),
-            format!("m.hgl:12:42 the hgraph target does not write {form}"),
+            format!("m.hgl:11:42 the hgraph target does not write {form}"),
         ]
     );
     assert_eq!(emitted.blocked("independent"), None);

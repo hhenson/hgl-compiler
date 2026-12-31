@@ -59,7 +59,7 @@ use hgl_analyser::{
     Argument, Constant, ConstantValue, DeclarationKind, Detail, GenericKind, GenericParameter,
     LayoutChecks, NamedKind, Program, Scalar, Type, TypeValues,
 };
-use hgl_lower::types::{fields_of, fixed_list_size, inherited};
+use hgl_lower::types::{concrete_leaves, fields_of, fixed_list_size, inherited};
 
 use super::Emitter;
 use super::endpoints::{declared_child, optional_child};
@@ -933,6 +933,22 @@ impl Family for Structs {
     fn constant(&self, emitter: &mut Emitter<'_>, ty: &Type, value: &str) -> Option<String> {
         // TIME-9a.1: the connection has the struct of the value, which the
         // type of a place that holds an abstract one does not say.
+        if emitter.plain_abstract(ty) {
+            let schema = emitter.temporal_schema_of(ty)?;
+            let mut forms = vec![schema];
+            for leaf in concrete_leaves(emitter.program, ty) {
+                // A leaf with an abstract field has the struct of that field's
+                // value too, which its own constant does not carry.
+                if !emitter.keeps_given(&leaf) {
+                    forms.extend(emitter.temporal_schema_of(&leaf));
+                }
+            }
+            return Some(format!(
+                "::{}::given_constant<{}>({WIRING}, {value})",
+                runtime::NAMESPACE,
+                forms.join(", ")
+            ));
+        }
         if emitter.keeps_given(ty) {
             return None;
         }
