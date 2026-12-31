@@ -877,7 +877,7 @@ impl Check<'_> {
 
 /// The instance that `call`, a call or a function given, makes where it
 /// gives every generic argument.
-fn instance_of(program: &Program, call: &Expr) -> Option<(InstanceKey, Arc<Instance>)> {
+pub(crate) fn instance_of(program: &Program, call: &Expr) -> Option<(InstanceKey, Arc<Instance>)> {
     let (callee, constants) = program.made_const_inputs(call)?;
     let called = callee.declaration()?;
     let (generics, answers) = (callee.generics(), callee.requirements());
