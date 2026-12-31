@@ -47,7 +47,10 @@ impl<'a> Typer<'a> {
             .zip(&deferred.contextual)
             .all(|(argument, contextual)| {
                 if *contextual {
+                    // GEN-2e: a constructor is ready once only the candidate
+                    // can say more of it, as in `Box(value: (chosen, .buy))`.
                     !self.contextual_operator_argument_pending(&argument.value, true)
+                        && !self.still_settles(&argument.value)
                 } else {
                     whole(&argument.value.ty)
                         && self.category(&argument.value) != ValueCategory::Unsettled
@@ -344,7 +347,12 @@ impl<'a> Typer<'a> {
         }
         let (given, contextual) = read(key)?;
         let key_first = self.key_first(call, key);
-        let (key, value) = if *contextual {
+        // GEN-2e: a constructor that has settled whole has been read.
+        let placed = *contextual
+            && self
+                .settled_alone(&key.retain(), &given.value)
+                .is_none_or(|ty| !whole(&ty));
+        let (key, value) = if placed {
             self.index_instance_locals();
             (key, None)
         } else {
@@ -419,6 +427,7 @@ impl<'a> Typer<'a> {
             kind: LocalKind::Let,
             ty: index.ty.clone(),
             category: self.category(index),
+            holds: None,
         });
         let held = Expr::unsettled(ExprKind::Local(local), index.ty.clone(), index.at);
         let key = std::mem::replace(index.as_mut(), held);

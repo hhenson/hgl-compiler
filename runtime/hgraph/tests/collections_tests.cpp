@@ -487,20 +487,20 @@ TEST_CASE("a list's and a dictionary's delta of atomic members holds each member
     // The host-facing text (failures, application results) keeps each
     // member's name and writes its delta.
     CHECK(hglrt::text_of(hglrt::list_delta_of<hglrt::list<Opt>, AtomicOpt>({{0, AtomicOpt{}}}, {3}, {})) ==
-          "delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>()], removed: [3])");
+          "delta<list<atomic<list<i64>?>>>(updated: {0: delta<atomic<list<i64>?>>()}, removed: {3,})");
     CHECK(hglrt::text_of(hglrt::list_delta_of<hglrt::list<Opt>, AtomicOpt>({{1, Items{1, 2}}}, {}, 2)) ==
-          "delta<list<atomic<list<i64>?>>>(updated: [1: delta<atomic<list<i64>?>>(value: [1, 2])], "
-          "removed: [], size_modified: 2)");
+          "delta<list<atomic<list<i64>?>>>(updated: {1: delta<atomic<list<i64>?>>(value: [1, 2])}, "
+          "size_modified: 2)");
     CHECK(hglrt::text_of(hglrt::list_delta_of<std::array<Opt, 2>, AtomicOpt>({}, {1}, {})) ==
-          "delta<list<atomic<list<i64>?>, 2>>(updated: [], removed: [1])");
+          "delta<list<atomic<list<i64>?>, 2>>(removed: {1,})");
     CHECK(hglrt::text_of(Whole{.updated = {{0, Items{4}}}}) ==
-          "delta<list<atomic<list<i64>>>>(updated: [0: [4]], removed: [])");
+          "delta<list<atomic<list<i64>>>>(updated: {0: [4]})");
     CHECK(hglrt::text_of(hglrt::list_delta<hglrt::list<Items>>{}) ==
-          "delta<list<list<i64>>>(updated: [], removed: [])");
+          "delta<list<list<i64>>>()");
     CHECK(hglrt::text_of(hglrt::dict_delta<str, Opt, AtomicOpt>{.updated = {{"a", AtomicOpt{}}}}) ==
-          "delta<dict<str, atomic<list<i64>?>>>(updated: [\"a\": delta<atomic<list<i64>?>>()], removed: [])");
+          "delta<dict<str, atomic<list<i64>?>>>(updated: {\"a\": delta<atomic<list<i64>?>>()})");
     CHECK(hglrt::text_of(hglrt::dict_delta<str, Items, Items>{.updated = {{"a", Items{1}}}}) ==
-          "delta<dict<str, atomic<list<i64>>>>(updated: [\"a\": [1]], removed: [])");
+          "delta<dict<str, atomic<list<i64>>>>(updated: {\"a\": [1]})");
 }
 
 TEST_CASE("a window member delta names the held list instead of slicing the arrival type "
@@ -511,11 +511,11 @@ TEST_CASE("a window member delta names the held list instead of slicing the arri
     using WindowDictDelta = hglrt::dict_delta<i64, Items, i64>;
     CHECK(hglrt::type_name<WindowDictDelta>() == "delta<dict<i64, list<i64>>>");
     CHECK(hglrt::text_of(WindowDictDelta{.updated = {{1, 7}}}) ==
-          "delta<dict<i64, list<i64>>>(updated: [1: 7], removed: [])");
+          "delta<dict<i64, list<i64>>>(updated: {1: 7})");
     using WindowListDelta = hglrt::list_delta<hglrt::list<Items>, i64>;
     CHECK(hglrt::type_name<WindowListDelta>() == "delta<list<list<i64>>>");
     CHECK(hglrt::text_of(WindowListDelta{.updated = {{0, 7}}}) ==
-          "delta<list<list<i64>>>(updated: [0: 7], removed: [])");
+          "delta<list<list<i64>>>(updated: {0: 7})");
     // Longer arrival names must not be silently sliced by `substr(6, size - 7)`.
     using TupleWindowDelta =
         hglrt::dict_delta<i64, hglrt::list<std::tuple<i64, str>>, std::tuple<i64, str>>;
@@ -558,7 +558,7 @@ TEST_CASE("a nullable-element window member delta keeps its outer list "
           "delta<list<list<list<i64>?>>>");
     // The value text names it the same way.
     CHECK(hglrt::text_of(hglrt::dict_delta<i64, WindowI64, NullI64>{.updated = {{1, NullI64{7}}}}) ==
-          "delta<dict<i64, list<i64?>>>(updated: [1: delta<i64?>(value: 7)], removed: [])");
+          "delta<dict<i64, list<i64?>>>(updated: {1: delta<i64?>(value: 7)})");
     // Controls: the non-nullable window and an ordinary list element.
     CHECK(hglrt::type_name<hglrt::dict_delta<i64, Items, i64>>() == "delta<dict<i64, list<i64>>>");
     CHECK(hglrt::type_name<hglrt::list_delta<hglrt::list<Items>>>() == "delta<list<list<i64>>>");

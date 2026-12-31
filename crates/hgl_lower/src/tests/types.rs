@@ -282,7 +282,7 @@ fn read(w: Box<rolling_window<i64, 3>>, a: Box<atomic<list<i64>>>, l: Box<list<i
     assert!(!holds_window(&list.ty) && !holds_atomic(&list.ty));
     for (boxed, expected) in [(window, arrival), (atomic, whole), (list, change)] {
         let fields = fields_of(&program, &boxed.ty).unwrap();
-        assert_eq!(property_type(&fields[0].1), expected.ty);
+        assert_eq!(property_type(&program, &fields[0].1), expected.ty);
     }
 }
 

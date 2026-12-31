@@ -363,8 +363,24 @@ struct keyed_form<S> {
     using type = schema_value_t<S>;
 };
 
+namespace keyed_detail {
+/// What a set's reader gained and lost by a move to another set in the cycle.
+struct MemberMove {
+    std::vector<hgraph::Value> added;
+    std::vector<hgraph::Value> removed;
+};
+
+/// CTRL-13.3, TIME-10: the change from the members that the reader of `view`
+/// held before the cycle to those it holds now, whatever either set did in the
+/// cycle, a clear of the one left behind included. None where hgraph names no
+/// set before this one: the reader did not move, or it had none, or it samples
+/// the set that it has already.
+std::optional<MemberMove> members_moved(const hgraph::TSSInputView& view);
+} // namespace keyed_detail
+
 /// A set's endpoint (END-3, TYPE-16): its delta is "`added` and `removed`,
-/// each a `set<K>`", what hgraph's set added and removed in the cycle.
+/// each a `set<K>`", what hgraph's set added and removed in the cycle, or what
+/// a move to another set changed for the reader (CTRL-13.3).
 template <class K>
 struct endpoint_read<hgraph::TSS<K>> {
     using delta_type = set_delta<K>;
@@ -372,13 +388,39 @@ struct endpoint_read<hgraph::TSS<K>> {
     template <class E>
     static set_delta<K> delta(const E& endpoint) {
         set_delta<K> change;
-        for (const auto& member : detail::viewed(endpoint).added()) {
+        const auto& view = detail::viewed(endpoint);
+        if constexpr (requires { keyed_detail::members_moved(view); }) {
+            if (const auto move = keyed_detail::members_moved(view)) {
+                for (const auto& member : move->added) {
+                    change.added.insert(keyed_detail::key_of<K>(member.view()));
+                }
+                for (const auto& member : move->removed) {
+                    change.removed.insert(keyed_detail::key_of<K>(member.view()));
+                }
+                return change;
+            }
+        }
+        for (const auto& member : view.added()) {
             change.added.insert(keyed_detail::key_of<K>(member));
         }
-        for (const auto& member : detail::viewed(endpoint).removed()) {
+        for (const auto& member : view.removed()) {
             change.removed.insert(keyed_detail::key_of<K>(member));
         }
         return change;
+    }
+
+    /// CTRL-13.1, TYPE-16c: false where the reader moved to a set with the
+    /// members it held. A set that it did not move from can publish an empty
+    /// change.
+    template <class E>
+    static bool names_change(const E& endpoint) {
+        const auto& view = detail::viewed(endpoint);
+        if constexpr (requires { keyed_detail::members_moved(view); }) {
+            const auto move = keyed_detail::members_moved(view);
+            return !move.has_value() || !move->added.empty() || !move->removed.empty();
+        } else {
+            return true;
+        }
     }
 };
 
@@ -388,11 +430,12 @@ namespace keyed_detail {
 /// or not the key is there (SET-1).
 std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& view);
 
-/// Give `take` each key of the dictionary `view` that lost its value in the
-/// cycle (TIME-7, END-5). A key without a value can leave, which loses none,
-/// and an entry can lose its value while its key stays (SET-1, MAP-10), so
-/// hgraph's changes of the key set, its `removed_keys`, do not tell.
-template <class D, class F>
+/// Give `take` each key of the dictionary `view`, whose entries have the form
+/// `V`, that lost its value in the cycle (TIME-7, END-5). A key without a value
+/// can leave, which loses none, and an entry can lose its value while its key
+/// stays (SET-1, MAP-10), so hgraph's changes of the key set do not tell. Its
+/// `removed_keys` do, but where an entry can have only the size of a list.
+template <class V, class D, class F>
 void each_lost_key(const D& view, F&& take) {
     if constexpr (requires { view.base().delta_is_sampled_rebind(); }) {
         if (view.base().delta_is_sampled_rebind()) {
@@ -402,10 +445,16 @@ void each_lost_key(const D& view, F&& take) {
             return;
         }
     }
-    const auto data = view.data_view();
-    if (data.structural_delta_current(view.evaluation_time())) {
-        for (const auto& key : data.removed_keys()) {
-            take(key);
+    if constexpr (detail::can_resize<V>) {
+        for (const auto& key : detail::keys_that_lost_a_value(view.base())) {
+            take(key.view());
+        }
+    } else {
+        const auto data = view.data_view();
+        if (data.structural_delta_current(view.evaluation_time())) {
+            for (const auto& key : data.removed_keys()) {
+                take(key);
+            }
         }
     }
 }
@@ -428,10 +477,27 @@ struct endpoint_read<hgraph::TSD<K, V>> {
                 change.updated.insert_or_assign(keyed_detail::key_of<K>(key), endpoint_read<V>::delta(child));
             }
         }
-        keyed_detail::each_lost_key(detail::viewed(endpoint), [&](const hgraph::ValueView& key) {
-            change.removed.insert(keyed_detail::key_of<K>(key));
+        // TYPE-16: a key with an update holds a value, and is not removed.
+        keyed_detail::each_lost_key<V>(detail::viewed(endpoint), [&](const hgraph::ValueView& raw) {
+            if (K key = keyed_detail::key_of<K>(raw); !change.updated.contains(key)) {
+                change.removed.insert(std::move(key));
+            }
         });
         return change;
+    }
+
+    /// TYPE-16c: whether `delta` has an update or a removal, or a window was sampled.
+    template <class E>
+    static bool names_change(const E& endpoint) {
+        for (const auto& [key, child] : detail::viewed(endpoint).modified_items()) {
+            static_cast<void>(key);
+            if (detail::keeps_update(child)) {
+                return true;
+            }
+        }
+        bool lost = false;
+        keyed_detail::each_lost_key<V>(detail::viewed(endpoint), [&](const hgraph::ValueView&) { lost = true; });
+        return lost;
     }
 
     /// END-7: an empty dictionary is valid, and one with an entry that holds a

@@ -455,6 +455,7 @@ impl Flow {
             kind: LocalKind::Let,
             ty: ty.clone(),
             category,
+            holds: None,
         });
         statements.push(Stmt::Declare {
             local,
@@ -568,6 +569,12 @@ impl Flow {
     /// The local holds the child endpoint `origin` (ERR-14).
     pub(super) fn record_child(&mut self, local: LocalId, origin: ChildOrigin) {
         self.bound_children.insert(local, origin);
+    }
+
+    /// The local holds the endpoint of the temporal input declared at
+    /// `input` (ERR-14).
+    pub(super) fn record_held_input(&mut self, local: LocalId, input: Location) {
+        self.locals[local].holds = Some(input);
     }
 
     /// The local holds a capture whose `.value` is `output` (ERR-7).
@@ -1105,6 +1112,7 @@ mod tests {
             kind: LocalKind::Var,
             ty: Type::Scalar(Scalar::I64),
             category: ValueCategory::Value,
+            holds: None,
         };
         let saved = Flow {
             locals: vec![local.clone()],

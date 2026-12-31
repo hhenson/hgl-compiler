@@ -92,7 +92,7 @@ fn the_first_difference_of_a_test_is_named() {
 fn a_wrong_cell_of_a_real_record_is_named_with_its_test_line_and_time() {
     let record = include_str!("../../../hgl_cli/tests/fixtures/demo.recorded.txt");
     assert!(compared(record, record, "").problems.is_empty());
-    let cell = r#"cell 1 delta<dict<str, i64>>(updated: ["c": 3], removed: ["b"])"#;
+    let cell = r#"cell 1 delta<dict<str, i64>>(updated: {"c": 3}, removed: {"b",})"#;
     assert_eq!(record.matches(cell).count(), 1);
     let found = compared(record, &record.replace(cell, &cell.replace('3', "4")), "");
     let [problem] = found.problems.as_slice() else {

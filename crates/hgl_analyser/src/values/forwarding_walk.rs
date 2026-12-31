@@ -3,7 +3,8 @@
 
 use super::forwarded_packs::CallPackInputs;
 use super::instance_requests::InstanceRequests;
-use super::requirements::{IndependentSourceBodies, PACK_GROWTH, PackShape, unmet_reported};
+use super::instance_walk::IndependentSourceBodies;
+use super::requirements::{PACK_GROWTH, PackShape, unmet_reported};
 use crate::codes;
 use crate::const_inputs::ConstInputReads;
 use crate::declared::names_parameter;

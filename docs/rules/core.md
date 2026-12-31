@@ -993,6 +993,9 @@ hgraph: partial
   itself a dictionary that has only such keys. A list of dictionaries
   names a position whose dictionary lost its last value in the `removed` of
   its delta (TYPE-16, #4518, `demo.sized_entries`).
+  The dictionary's own delta takes the same measure: it names such a key in
+  `removed` as its entry loses its last value, not as the key then leaves,
+  also where the reader moves (END-3, #4521, `keys_that_lost_a_value`).
   An empty dictionary that gets only such keys loses its value, which wakes
   a reader that does not require it to be valid (END-4).
 - Left: deeper nested dictionary and list schemas follow TYPE-9.
@@ -1617,8 +1620,8 @@ lowering: partial
 - A `set<K>` splits for a parameter that is a K, an `atomic<K>` or the `T?` of one (#4519).
 - Gives each map child's inputs after splitting, and the whole inputs every child takes (`hgl_lower::wire::mapping`).
 - Tracks which split dictionary arguments feed reference readers through the callback, including nested keyed maps and a reader of just a projected dictionary entry or tuple position (EXPR-7, FN-16).
-- A callback's parameter of `T?` takes a whole `T`, and splits a `dict<K, T>` or a `list<T>`. An ordinary `T` widens on the child's call (#1562). An omission-only input binds directly when its built-in shape establishes that it is non-ordinary, including lists, dictionaries and tuples whose children establish that (TYPE-12, TYPE-14, #3294).
-- Left: shapes whose ordinariness depends on a named declaration, such as `dict<str, Box<atomic<Quote>>>?` (#2064), and the forms the `hgraph` entry lists.
+- A callback's parameter of `T?` takes a whole `T`, and splits a `dict<K, T>` or a `list<T>`. An ordinary `T` widens on the child's call (#1562). An omission-only input binds directly when its built-in shape or the fields of a struct in it, as in `Box<atomic<Quote>>?`, establish that it is non-ordinary (TYPE-12, TYPE-14, #3294, #4107).
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
@@ -1993,6 +1996,7 @@ hgraph: partial
 - Value defaults are written in Core's scalar forms. Ordinary Core HGL candidates assemble growing lists, fixed lists, sets, dictionaries and tuples in traversal order, select each member's conversion, quote and escape strings and render absent members as `null`. Tuple text preserves the singleton comma (EXPR-8).
 - The empty tuple's text is `()`, from Core's zero-member candidate (hgl_core#235).
 - The runtime's value text for a duration (`hglrt::text_of`) uses the shared default formatter, so a compound value writes every unit it needs, largest first (`1m30s`, `1s500ms`), zero is `0s`, and a negative value has one leading minus (`-1h30m5s`) (#1725).
+- The runtime's value text (`hglrt::text_of`), which a failing trace, an application's output and a recorded trace show, writes sets and dictionaries in braces, `{1, 2}`, `{3,}`, `{,}`, `{"a": 1}` and `{:}`, and leaves out a delta's empty properties, `delta<set<i64>>(added: {1, 2})` (EXPR-9, #4063). It orders the members of a set and the entries of a dictionary by their text, and the positions in a list's or a tuple's delta by number. The Rust engine's record of a set or a dictionary has the same form.
 - Collection and tuple delta text is assembled by Core HGL bodies using the concrete Type-query constructor prefix (TYPE-16/18), omitting empty/null properties and preserving non-null sizes, iteration order, quoted strings and selected nested/member conversions. Ordinary HGL calls and loops lower these bodies.
 - Left: struct text candidates (#751).
 

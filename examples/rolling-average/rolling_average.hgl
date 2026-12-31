@@ -123,7 +123,8 @@ fn by_sensor(name: str, reading: f64) -> dict<str, rolling_window<f64, 3, 2>> {
 /** The average for the sensor that just supplied a reading. */
 fn latest_average(name: str, readings: dict<str, rolling_window<f64, 3, 2>>) -> f64 {
     when modified(readings) {
-        if all_valid(readings[name]) { return mean_of(readings[name]) }
+        let windows = readings
+        if all_valid(windows[name]) { return mean_of(windows[name]) }
     }
 }
 

@@ -308,6 +308,7 @@ impl<'a> Typer<'a> {
                     kind: LocalKind::Let,
                     ty: entry.value.ty.clone(),
                     category,
+                    holds: None,
                 });
                 // FN-19a. Keep the typed initializer for later constant reads.
                 locals.push((entry.key, local, std::rc::Rc::new(entry.value.clone())));
