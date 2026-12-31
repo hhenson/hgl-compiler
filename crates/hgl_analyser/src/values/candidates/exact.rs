@@ -491,13 +491,15 @@ impl<'a> Typer<'a> {
         // GEN-5, TYPE-10: a fixed-size list at an unsized `list<T>` is an
         // exact match, not a widening; specificity then ranks `list<T, N>`
         // over `list<T>` (GEN-12).
-        if agree(actual, expected) || fixed_list_for_unsized(expected, actual) {
+        if agree(actual, expected) {
             return Some(false);
+        }
+        if let Some(widened) = fixed_list_widening(expected, actual) {
+            return Some(widened);
         }
         (matches!(expected, Type::Scalar(Scalar::Any))
             || (matches!(expected, Type::Nullable(_)) || wider_delta(expected))
                 && self.admits(expected, actual)
-            || fixed_list_for_parameter(expected, actual)
             || self.widens(actual, expected))
         .then_some(true)
     }

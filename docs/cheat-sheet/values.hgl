@@ -35,6 +35,10 @@ test a_size_from_a_field {
     assert resolved_size(Sized<5>(v: 7)).v == 7
 }
 
+# GEN-5d, TYPE-10: a nullable pair keeps its null at an unsized parameter.
+const fn missing_batch(xs: list<i64>?) -> bool => xs == null
+const fn missing_pair(pair: list<i64, 2>?) -> bool => missing_batch(pair)
+
 struct LimitsByRule {
     if: i64
     max: i64

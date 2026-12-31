@@ -30,7 +30,7 @@ use std::collections::HashSet;
 
 use super::candidates::{is_integer_written, reads_open_value, reads_type, typed_by_place};
 use super::dependent_packs::{PackTypes, given_generic, names_pack, pack_and_callback};
-use super::fit::{collected, entry_count, fixed_list_for_unsized, not_null, open, placed, whole};
+use super::fit::{collected, entry_count, fixed_list_for_parameter, not_null, open, placed, whole};
 use super::forms::Taken;
 use super::held::{ordinary_place, publications, trace_input_type, trace_pack_type};
 use super::operands::{
@@ -4607,7 +4607,8 @@ pub(super) fn widen_inputs(
 /// `pattern` as a list of no fixed size and `actual` gives it one of a
 /// fixed size. "A parameter an argument decided as a list takes no list of
 /// another size", though a declared `list<V>` takes a list of any
-/// (TYPE-10). The other way round is no fit already.
+/// (TYPE-10). A bare T can name the entire nullable list, so guard
+/// both forms that GEN-5d would admit at a declared parameter.
 pub(super) fn resized_list(
     pattern: &Type,
     actual: &Type,
@@ -4618,7 +4619,7 @@ pub(super) fn resized_list(
     widening_input(pattern, actual, generics).is_some_and(|(generic, actual)| {
         by_argument[generic]
             && matches!(&found[generic], Some(Argument::Type(decided))
-                if fixed_list_for_unsized(decided, actual))
+                if fixed_list_for_parameter(decided, actual))
     })
 }
 

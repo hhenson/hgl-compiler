@@ -186,6 +186,7 @@ analyser: partial
   `list<T, unbounded>`) is an exact match (TYPE-10). A sized one (`list<T, N>`)
   that also admits it outranks it (GEN-12), with no tie in either declaration
   order.
+- R5 counts a nullable fixed list at a declared nullable unsized parameter as exact (GEN-5d, GEN-5l). If an earlier argument fixed a bare `T` to `list<i64>?`, a later `list<i64, 2>?` rejects (GEN-2b.3). R7 requires agreement on the types of omitted public parameters (GEN-5h.4, GEN-6g). Tests cover both in `fixed_list_candidates` and `aggregate_candidates` (#4821).
 - A fixed-length tuple pattern outranks a tuple pattern with a pack that admits it. The comparison also applies inside nested and nullable tuple types.
 - After the fewest result reads, a candidate that takes every `T?` operand whole outranks one that reads the T of one, before exact matches are compared. An inline nullable conditional counts just like a local binding. Two that each read one are not compared there, however many each reads (GEN-5k, #2327).
 - A constructor that writes no generic arguments is ranked by its fields as a tuple is by its entries, at any depth: `Box(value: 1)` selects a `Box<i64>` candidate before a `Box<f64>` one. So is a call of a function whose result takes its type from its place, by its arguments. A literal in a field of a written type does not count. A literal that a callback's written input fixes does not count either. A constructor itself is widened only to a `T?`, to `any` or to a parent, and its fields are compared one by one beside that, in each generic instance too. Where a candidate does not take that type, the argument is read as the candidate's, through each arm of an `if` and a block that holds a value alone too (CTRL-10, GEN-2b, GEN-2e, GEN-5d, GEN-5h, GEN-5l, #2277, #4199). In a graph instance the call waits until no part of the constructor can settle further, and a part that has no type alone, the `.buy` of `Box(value: (chosen, .buy))` or an operator's call whose result only its place says, then takes the candidate's (GEN-7, #4200). Tests: `aggregate_candidates`, `late_arguments`. A literal that an earlier argument of its call already makes an `f64` does not count (#4198). Left: a constructor at the end of a block with statements is read once, and does not take a candidate's type.
@@ -633,6 +634,7 @@ parser: partial
 
 analyser: partial
 
+- Independent reflected literals with one reading settle together. A set that depends on another member waits for it or branches on the known alternatives (`candidates::tests`, #4821).
 - An inherited configuration default reads the forwarded callback's keys and types from the operator's pack. A helper called as `marker<Ps[key]>(null)` gets an instance for the named input's type (GEN-6g, GEN-17, #495).
 - Reflects the selected callback's fixed suffix and its supplied positional and named pack entries. A dependent pack keeps the callback parameter keys and the types written at the call.
 - For a positional pack `Ts` and `t: tuple<...Ts>`, `t[k]` has type `Ts[k]`. A fixed length lets the analyser equate positions counted from opposite ends. Generic struct fields use the selected member for key stability and delta checks, and omitted defaults use the specialized tuple length to resolve negative positions (EXPR-7, GEN-10, GEN-17a, TYPE-1, TYPE-16, UNIT-8, #3191).
@@ -931,6 +933,7 @@ hgl-rust: planned
 
 analyser: done
 
+- Every argument in a pack can supply a struct inside a tuple or collection. An empty list in one argument leaves the others available for R6 (`aggregate_candidates`, #4821).
 - At R6, prefer the nearer parent when both candidates take the supplied struct as a parent, including an atomic payload and parents with bound generic arguments. R5 exactness takes priority, including crossed widenings within written tuples and their nested collections. A fully written parent outranks a generic parent. Unrelated parents tie at their parameter. Tests: `atomic_parents`, `sheet.functions::nearer_parent`.
 - A candidate that outranks every other candidate wins even if the defeated candidates' preferences cycle. With no such winner, the three-way cycle of hgl_spec#671 reports `operator.ambiguous` in every declaration order. Test: `atomic_parents`.
 
