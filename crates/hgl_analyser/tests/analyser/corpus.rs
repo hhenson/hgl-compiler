@@ -154,7 +154,7 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_core/spec/collection-operations.md",
         "examples.collections",
-        "EXPR-21: `x in c` (#1339); SET-3: `difference`, which Core does not declare yet (hgl_core#282)",
+        "EXPR-21: `x in c` (#1339)",
     ),
     (
         "hgl_core/spec/mapping.md",

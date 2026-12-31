@@ -1,6 +1,6 @@
 module demo.whole_reads_in_a_function
 
-# eval-run: compiler, 38 tests: routing whole-value reads through captures
+# eval-run: compiler, 44 tests: routing whole-value reads through captures
 # ERR-14, TIME-1, TIME-9
 # FN-14: an anonymous function reads a list, a dictionary or a window whole
 # beside `null` as its hook does, complete or not, with its other reads of
@@ -215,3 +215,37 @@ test t_bound { assert eval bound_after(d: [{"a": 5}]) == [5] }
 test t_bound_called { assert eval bound_called_after(d: [{"a": 5}]) == [5] }
 test t_bound_given { assert eval bound_given_after(d: [{"a": 5}], i: [0]) == [5] }
 test t_packed_window { assert eval packed_window_after(x: [5, 6]) == [5, 5] }
+
+# TIME-1, FN-14 (#4425): a callback, and a direct call on a packed input, read
+# the one child the hook admits while another of its parent has no value.
+const fn worded(f: const fn() -> str) -> str => f()
+fn callback_len(h: Lists) -> i64 {
+    when valid(h.parts) { return applied(fn() -> i64 => len(h.parts)) }
+}
+fn callback_name(h: Lists) -> str {
+    when valid(h.name) { return worded(fn() -> str => h.name) }
+}
+fn callback_nested(h: Lists) -> i64 {
+    when valid(h.parts) { return applied(fn() -> i64 => applied(fn() -> i64 => len(h.parts))) }
+}
+fn callback_position(p: tuple<i64, str>) -> i64 {
+    when valid(p[0]) { return applied(fn() -> i64 => p[0]) }
+}
+fn packed_name(hs: ...Lists) -> str {
+    when valid(hs[0].name) { return (fn() -> str => hs[0].name)() }
+}
+fn packed_name_of(h: Lists) -> str => packed_name(h)
+fn packed_callback(hs: ...Lists) -> str {
+    when valid(hs[0].name) { return worded(fn() -> str => hs[0].name) }
+}
+fn packed_callback_of(h: Lists) -> str => packed_callback(h)
+test t_callback_len {
+    assert eval callback_len(h: [delta<Lists>(parts: delta<list<i64>>(updated: {0: 1, 1: 2}))]) == [2]
+}
+test t_callback_name { assert eval callback_name(h: [delta<Lists>(name: "a")]) == ["a"] }
+test t_callback_nested {
+    assert eval callback_nested(h: [delta<Lists>(parts: delta<list<i64>>(updated: {0: 1, 1: 2}))]) == [2]
+}
+test t_callback_position { assert eval callback_position(p: [(4, null)]) == [4] }
+test t_packed_name { assert eval packed_name_of(h: [delta<Lists>(name: "a")]) == ["a"] }
+test t_packed_callback { assert eval packed_callback_of(h: [delta<Lists>(name: "a")]) == ["a"] }

@@ -56,6 +56,8 @@ pub const OPERATIONS: &[Operation] = &[
     // <core>/native/key_sets.hgl
     Operation::new(Candidate, "keys", &["dict<K, V>"], Some("set<K>")).of(&["K", "V"]),
     Operation::new(Wired, "keys", &["dict<K, V>"], Some("set<K>")).of(&["K", "V"]),
+    Operation::new(Candidate, "difference", &["set<T>", "set<T>"], Some("set<T>")).of(&["T"]),
+    Operation::new(Wired, "difference", &["set<T>", "set<T>"], Some("set<T>")).of(&["T"]),
     Operation::new(Function, "_dict_keys", &["dict<K, V>"], Some("set<K>")).of(&["K", "V"]),
 
     // <core>/native/lists.hgl
@@ -221,8 +223,4 @@ pub const OPERATIONS: &[Operation] = &[
 
     // CAP-2 (#2359).
     Operation::new(Function, "log_message", &["Logger", "LogLevel", "str"], None).ahead(),
-
-    // SET-3 (#1338), in <core>/native/key_sets.hgl once hgl_core#282 lands.
-    Operation::new(Candidate, "difference", &["set<T>", "set<T>"], Some("set<T>")).of(&["T"]).ahead(),
-    Operation::new(Wired, "difference", &["set<T>", "set<T>"], Some("set<T>")).of(&["T"]).ahead(),
 ];
