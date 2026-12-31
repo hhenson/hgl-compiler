@@ -94,7 +94,7 @@ hgl-rust: partial
 
 analyser: partial
 
-- Constant division evaluates the zero policy, including a policy returned by a value function. A failing policy expression fails the declaration (UNIT-13). Under `.error`, a zero divisor is data and overflow still fails (NUM-9, ERR-9). The reader does not construct the tagged result.
+- Constant division evaluates the zero policy, including a policy read from a constant field (FN-1) or returned by a value function. A failing policy expression fails the declaration (UNIT-13). Under `.error`, a zero divisor is data and overflow still fails (NUM-9, ERR-9). The reader does not construct the tagged result.
 
 hgraph: done
 

@@ -1480,3 +1480,19 @@ fn configured_connectives_evaluate_both_operands() {
         checked.report
     );
 }
+
+/// FN-1, NUM-3, UNIT-13. A field can supply the zero policy.
+#[test]
+fn division_reads_the_zero_policy_from_a_constant_field() {
+    let checked = common::module(
+        "struct Settings { policy: ZeroPolicy }\n\
+         const S: Settings = Settings(policy: ZeroPolicy.fail)\n\
+         const BAD: f64 = 1.0 /{zero: S.policy} 0.0\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:18 type/constant.failure UNIT-13"],
+        "{}",
+        checked.report
+    );
+}

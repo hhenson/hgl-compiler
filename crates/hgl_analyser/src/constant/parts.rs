@@ -413,13 +413,19 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         }
         held = selected;
     }
+    // LEX-12: a known field can settle independently. An unresolved
+    // projection still needs its base's offset.
+    let projected = |mut read: Typed| {
+        read.needs_offset |= root.needs_offset && !super::worked_out(&read.value);
+        read
+    };
     let depth = scope.constants.depth.get();
     if depth < DEPTH {
         scope.constants.depth.set(depth + 1);
         let read = followed(root.value, steps, (&ty, &held), scope);
         scope.constants.depth.set(depth);
         if let Some(read) = read? {
-            return Ok(read);
+            return Ok(projected(read));
         }
     }
     let held = match held {
@@ -434,7 +440,7 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     };
     match held {
         ConstantValue::Unevaluated => Err(Fault::NotConstant),
-        held => Ok(Typed::of(held, Some(ty))),
+        held => Ok(projected(Typed::of(held, Some(ty)))),
     }
 }
 

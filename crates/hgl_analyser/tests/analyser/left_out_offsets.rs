@@ -1360,3 +1360,43 @@ fn configured_division_waits_for_the_offset() {
         with.report
     );
 }
+
+/// LEX-12, OPS-1, ERR-9. The text must be available before a negative
+/// count can fail at the declaration, in either operand order.
+#[test]
+fn negative_repetition_waits_for_the_offset() {
+    let source = "const fn text(xs: list<zoned_datetime>) -> str => \"x\"\n\
+                  const S: str = text([@2026-09-03T09:30[Europe/London]])\n\
+                  const A: str = S * -1\n\
+                  const B: str = -1 * S\n";
+    let without = checked(source);
+    assert_eq!(without.summary(), NONE, "{}", without.report);
+    let with = checked(&source.replace("09:30[", "09:30+01:00["));
+    assert_eq!(
+        with.summary(),
+        [
+            "m.hgl:4:16 type/constant.failure UNIT-13",
+            "m.hgl:5:16 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        with.report
+    );
+}
+
+/// EXPR-2, CTRL-10, LEX-12, ERR-9. Only the selected arm can make
+/// evaluation depend on a run-time offset lookup.
+#[test]
+fn an_unselected_zone_lookup_does_not_hide_a_call_failure() {
+    let source = r#"const fn label(z: zoned_datetime) -> str => "y"
+const fn supplied(xs: list<str>, n: i64) -> i64 => 1 // n
+const A: i64 = supplied([(if true { "x" * 2 } else { label(@2026-09-03T09:30[Europe/London]) })], 0)
+const B: i64 = supplied([(if false { "x" * 2 } else { label(@2026-09-03T09:30[Europe/London]) })], 0)
+"#;
+    let read = checked(source);
+    assert_eq!(
+        read.summary(),
+        ["m.hgl:4:16 type/constant.failure UNIT-13"],
+        "{}",
+        read.report
+    );
+}

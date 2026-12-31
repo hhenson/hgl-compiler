@@ -184,8 +184,12 @@ pub(super) fn settled(read: Typed, ty: &Type, scope: &Scope) -> Option<Typed> {
 
 /// `read` as a value of `ty`, with the type its box holds (TYPE-8).
 pub(super) fn placed(read: Typed, ty: &Type, scope: &Scope) -> Result<Typed, Fault> {
+    let needs_offset = read.needs_offset;
     let value = fit(read, Some(ty), scope.program)?;
-    Ok(Typed::of(value, Some(ty.clone())))
+    Ok(Typed {
+        needs_offset,
+        ..Typed::of(value, Some(ty.clone()))
+    })
 }
 
 /// Whether evaluating `used`, given to a place of the type `expected`, fails
@@ -446,7 +450,10 @@ fn after(
             return Ok(read);
         }
         let read = fitted(read, ty, scope)?;
-        Ok(Typed::of(owing(owed, read.value, scope)?, read.ty))
+        Ok(Typed {
+            needs_offset: read.needs_offset,
+            ..Typed::of(owing(owed, read.value, scope)?, read.ty)
+        })
     };
     Ok(match end {
         End::Return(read) => End::Return(held(read, result)?),
@@ -609,7 +616,7 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
         match given {
             Some(used) => {
                 let read = held(at.to(used), Some(&ty), scope)?;
-                if read.failed || unavailable(&read, at.to(used), scope) {
+                if read.failed || unavailable(&read) {
                     return Ok(passed_on(&read, &result));
                 }
                 locals.push((declared, read));
@@ -644,17 +651,15 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
 /// EXPR-2, LEX-12: stop at an unavailable value or a nested run-time
 /// offset lookup. Other uncomputed elements can stay in their container
 /// while the body evaluates an independent expression (ERR-9).
-fn unavailable(read: &Typed, at: At, scope: &Scope) -> bool {
-    matches!(read.value, ConstantValue::Unevaluated)
-        || (!worked_out(&read.value)
-            && scope
-                .constants
-                .reads_left_out(scope.program, (at.owner, at.used)))
+fn unavailable(read: &Typed) -> bool {
+    // CTRL-10: the source may also mention an offset in a skipped arm.
+    read.needs_offset || matches!(read.value, ConstantValue::Unevaluated)
 }
 
 /// What a call gives where an argument of it, `read`, fails or has no value.
 fn passed_on(read: &Typed, result: &Type) -> Typed {
     Typed {
+        needs_offset: read.needs_offset,
         failed: read.failed,
         ..Typed::unevaluated(Some(result.clone()))
     }
@@ -679,7 +684,7 @@ fn evaluated(
     // UNIT-8: a default is read where the function is declared.
     for (declared, ty, default) in left_out {
         let read = defaulted(root.to(default), &ty, &inside)?;
-        if read.failed || unavailable(&read, root.to(default), &inside) {
+        if read.failed || unavailable(&read) {
             return Ok(passed_on(&read, result));
         }
         locals.push((declared, read));
@@ -846,6 +851,7 @@ fn joined(
         (None, Some(ty)) if then.is_none() => ty,
         _ => return Err(Fault::NotConstant),
     };
+    let needs_offset = then.iter().chain(&otherwise).any(|read| read.needs_offset);
     let kept = |read: Option<Typed>| match read {
         Some(read) if !read.failed => match read.value {
             ConstantValue::Unevaluated => Err(Fault::NotConstant),
@@ -854,7 +860,10 @@ fn joined(
         _ => Ok(failing()),
     };
     let choice = ConstantValue::Choice(Box::new([guard, kept(then)?, kept(otherwise)?]));
-    let read = Typed::of(choice, Some(ty));
+    let read = Typed {
+        needs_offset,
+        ..Typed::of(choice, Some(ty))
+    };
     Ok(if returned {
         End::Return(read)
     } else {
@@ -908,7 +917,7 @@ fn statements(
                 if read.failed {
                     return Ok(End::Fails);
                 }
-                if unavailable(&read, at.to(initial), scope) {
+                if unavailable(&read) {
                     return Err(Fault::NotConstant);
                 }
                 let declared = Location::new(scope.file, name.span);

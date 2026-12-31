@@ -41,18 +41,16 @@ fn zero_policy(at: At, scope: &Scope) -> Result<Policy, Fault> {
             head: Head::Identity(CoreName::GetAttr),
             ..
         }
-    ) {
-        if let Some(base) = operand(policy, Operand::Base) {
-            let base = policy.to(walk::ungrouped(policy.body, base.value));
-            if !names_enum(base, scope).is_some_and(core_policy) {
-                return Ok(Policy::Unknown);
-            }
-        }
+    ) && operand(policy, Operand::Base).is_none_or(|base| {
+        let base = policy.to(walk::ungrouped(policy.body, base.value));
+        names_enum(base, scope).is_some_and(core_policy)
+    }) {
         let key = operand(policy, Operand::Key).ok_or(Fault::Reported)?;
         if let Term::Atom(Literal::Member(name)) = policy.to(key.value).term() {
             return Ok(Policy::Known(name.to_string()));
         }
     }
+    // FN-1: a field such as Settings.policy goes through the part reader.
     // UNIT-13: a named policy selects the same operation as its member.
     // Preserve NotConstant so the caller retries with function bodies
     // available. An option that itself fails is a failure here (ERR-9).
@@ -84,8 +82,10 @@ pub(super) fn configured_binary(
         return tolerated(at, scope, operator, &left, &right);
     }
     let failed = left.failed || right.failed;
+    let needs_offset = left.needs_offset || right.needs_offset;
     let unknown = || {
         let mut read = configured_value(at, scope, None)?;
+        read.needs_offset = needs_offset;
         read.failed = failed;
         Ok(read)
     };
@@ -115,6 +115,7 @@ pub(super) fn configured_binary(
                 value: Box::new(ty),
                 error: Box::new(Type::Error),
             }));
+            read.needs_offset = needs_offset;
             read.invalid_operands = left.invalid_operands || right.invalid_operands;
             read.failed = failed || (!zero && fold_binary(operator, left, right).failed);
             Ok(read)
@@ -122,12 +123,9 @@ pub(super) fn configured_binary(
         "fail" if float && zero => {
             // LEX-12: a division that needs the run's zone provider fails
             // at execution, even when its divisor is already known.
-            let deferred = !super::worked_out(&left.value)
-                && scope
-                    .constants
-                    .reads_left_out(scope.program, (at.owner, at.used));
             Ok(Typed {
-                failed: failed || !deferred,
+                needs_offset,
+                failed: failed || !needs_offset,
                 ..Typed::unevaluated(Some(ty))
             })
         }
@@ -177,6 +175,7 @@ fn tolerated(
     let mut abs = 0.0;
     let mut rel = 0.0;
     let mut read = Typed::unevaluated(Some(Type::Scalar(Scalar::Bool)));
+    read.needs_offset = left.needs_offset || right.needs_offset;
     read.failed = left.failed || right.failed;
     let mut known = true;
     for input in inputs {
@@ -189,6 +188,7 @@ fn tolerated(
             _ => return configured_value(at, scope, None),
         };
         let option = value(at.to(input.value), Some(&Type::Scalar(Scalar::F64)), scope)?;
+        read.needs_offset |= option.needs_offset;
         read.failed |= option.failed;
         match option.value {
             V::Float(v) => *setting = v,

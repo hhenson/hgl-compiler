@@ -287,6 +287,9 @@ pub(crate) struct Typed {
     /// a constant a module declares with it is a required-constant
     /// failure (UNIT-13).
     failed: bool,
+    /// LEX-12: evaluation reached a zone lookup. An uncomputed value alone
+    /// cannot tell this from an operation the reader does not fold.
+    needs_offset: bool,
     /// Known bad operands, as distinct from an operator whose candidate
     /// cannot yet be selected when numbering enums (TYPE-7).
     pub(crate) invalid_operands: bool,
@@ -455,6 +458,13 @@ impl Typed {
     /// A constant that already has the type of its declaring place.
     pub(crate) fn of(value: ConstantValue, ty: Option<Type>) -> Typed {
         Typed {
+            needs_offset: matches!(
+                value,
+                ConstantValue::Named {
+                    offset_left_out: true,
+                    ..
+                }
+            ),
             value,
             ty,
             open: Open::No,
@@ -1450,6 +1460,7 @@ fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed,
         guard.value
     };
     Ok(Typed {
+        needs_offset: guard.needs_offset,
         failed: guard.failed,
         ..Typed::scalar(value, Scalar::Bool)
     })
@@ -1587,6 +1598,10 @@ fn literal_constant(at: At, expected: Option<&Type>) -> Result<Typed, Fault> {
         Value::Int(value) => Ok(Typed {
             open: Open::Integer,
             ..Typed::scalar(ConstantValue::Int(value), Scalar::I64)
+        }),
+        Value::Temporal(parts) if parts.leaves_out_offset() => Ok(Typed {
+            needs_offset: true,
+            ..Typed::unevaluated(Some(Type::Scalar(scalar)))
         }),
         value => Ok(Typed::scalar(value.into(), scalar)),
     }
@@ -2253,6 +2268,7 @@ fn constant_expression(
     }
     // Its own expression is read from its top.
     let read = placed_value(expression, ty.as_ref(), &inner);
+    let needs_offset = read.as_ref().is_ok_and(|read| read.needs_offset);
     match read {
         // UNIT-13: "a failure in evaluating it is a required-constant
         // failure (ERR-9)", reported where it is declared.
@@ -2270,7 +2286,10 @@ fn constant_expression(
             // One this reader does not work out is not taken as known:
             // it is no value a generic value argument may be given
             // (GEN-8), as the same expression written in place is not.
-            Ok(ConstantValue::Unevaluated) => Ok(Typed::unevaluated(ty)),
+            Ok(ConstantValue::Unevaluated) => Ok(Typed {
+                needs_offset,
+                ..Typed::unevaluated(ty)
+            }),
             // TYPE-8, GEN-5k: naming a projected box must preserve
             // its source key and presence through optional conversions.
             Ok(value) if value.is_box_projection() => Ok(Typed::of(value, ty)),
@@ -2287,6 +2306,7 @@ fn constant_expression(
             // GEN-8: this one may be declared with a wider type than the
             // constant it names, `const M: Base<i64>? = CHILD`.
             Ok(value) => Ok(Typed {
+                needs_offset,
                 alias: matches!(value, ConstantValue::Named { .. })
                     .then_some((module, declaration)),
                 ..Typed::of(value, ty)
@@ -2804,10 +2824,12 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
     let mut values = Vec::new();
     let mut parts = Vec::new();
     let mut failed = false;
+    let mut needs_offset = false;
     let mut mistyped = false;
     for entry in written_inputs(at) {
         let read = placed_value(at.to(entry.value), element, scope)?;
         failed |= read.failed;
+        needs_offset |= read.needs_offset;
         mistyped |= read.mistyped
             || parts
                 .first()
@@ -2850,6 +2872,7 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
     });
     Ok(Typed {
         parts,
+        needs_offset,
         failed,
         open: if held { Open::Brackets } else { Open::No },
         mistyped,
@@ -2879,6 +2902,7 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
     let mut fault = None;
     let mut entries = Vec::new();
     let mut mistyped = false;
+    let mut needs_offset = false;
     let mut firsts = [None, None];
     for entry in written_inputs(at) {
         let entry = at.to(entry.value);
@@ -2892,6 +2916,7 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
         let mut read = Vec::new();
         for (index, (used, expected)) in used.into_iter().zip(sides).enumerate() {
             let side = value(at.to(used), expected, scope).and_then(|side| {
+                needs_offset |= side.needs_offset;
                 mistyped |= side.mistyped || differ(&firsts[index], &side.ty);
                 firsts[index].get_or_insert_with(|| side.ty.clone().unwrap_or(Type::Unknown));
                 // With no type expected, the entry is given one later. That
@@ -2961,6 +2986,7 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
     // Recheck in refitted once the destination type is known.
     let value = kind.collection(values, places, sides[0]);
     Ok(Typed {
+        needs_offset,
         parts: if expected.is_none() {
             parts
         } else {
@@ -3076,11 +3102,13 @@ fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     let mut types = Vec::new();
     let mut parts = Vec::new();
     let mut failed = false;
+    let mut needs_offset = false;
     let mut mistyped = false;
     for (index, entry) in entries.iter().enumerate() {
         let element = elements.map(|elements| &elements[index]);
         let read = placed_value(*entry, element, scope)?;
         failed |= read.failed;
+        needs_offset |= read.needs_offset;
         mistyped |= read.mistyped;
         types.push(read.ty.clone());
         if element.is_none() {
@@ -3100,6 +3128,7 @@ fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     };
     Ok(Typed {
         parts,
+        needs_offset,
         failed,
         mistyped,
         ..Typed::of(ConstantValue::Tuple(values), Some(ty))
@@ -3205,6 +3234,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         },
         parts: Vec::new(),
         place: None,
+        needs_offset: read.needs_offset,
         failed: read.failed || fails,
         invalid_operands,
         mistyped: read.mistyped || of_no_bool,
@@ -3420,7 +3450,10 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
             };
             ConstantValue::Binary(operator, Box::new(left.value), Box::new(right))
         };
-        return Ok(Typed::of(value, Some(boolean)));
+        return Ok(Typed {
+            needs_offset: left.needs_offset || (!skipped && right.needs_offset),
+            ..Typed::of(value, Some(boolean))
+        });
     }
     let mut read = fold_binary(operator, left, right);
     if required {
@@ -3545,14 +3578,17 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
     // OPS-1: the count alone can invalidate repetition, even if the
     // reader has not materialized the string (for example, another product).
     let negative = |read: &Typed| matches!(read.value, ConstantValue::Int(n) if n < 0);
+    let needs_offset = left.needs_offset || (evaluates_right && right.needs_offset);
     let negative_repetition = operator == BinaryOperator::Multiply
         && ty == Some(Type::Scalar(Scalar::Str))
         && (negative(&left) || negative(&right));
-    let failed = negative_repetition
-        || left.failed
+    // LEX-12: a failure of the operation itself waits for both operands.
+    let failed = left.failed
         || (evaluates_right && right.failed)
-        || (matches!(value, ConstantValue::Unevaluated)
-            && fails(operator, &left.value, &right.value));
+        || (!needs_offset
+            && (negative_repetition
+                || (matches!(value, ConstantValue::Unevaluated)
+                    && fails(operator, &left.value, &right.value))));
     Typed {
         value,
         ty,
@@ -3560,6 +3596,7 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
         parts: Vec::new(),
         place: None,
         failed,
+        needs_offset,
         invalid_operands,
         mistyped: left.mistyped || right.mistyped,
         alias: None,
