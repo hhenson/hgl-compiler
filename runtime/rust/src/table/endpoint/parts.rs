@@ -118,6 +118,8 @@ mod tests {
 
     type Book = Dict<i64, InPlace<Quote>>;
     type Change = <Quote as EntryParts>::Change;
+    /// The entries that were published, and the keys that lost their value.
+    type Seen = (Vec<(i64, Change)>, Vec<i64>);
 
     fn change(bid: Moved<i64>, ask: Moved<i64>) -> Change {
         let rest = Both {
@@ -136,7 +138,7 @@ mod tests {
         place: &mut Stamped<Book>,
         now: Time,
         acts: impl FnOnce(&mut Out<'_, Book>) -> Result<(), Fault>,
-    ) -> Option<(Vec<(i64, Change)>, Vec<i64>)> {
+    ) -> Option<Seen> {
         acts(&mut Evaluation::new(place, now)).unwrap();
         let changes = In::new(place, now).changes()?;
         Some((changes.updated, changes.removed))
