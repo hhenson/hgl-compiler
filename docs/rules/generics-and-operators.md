@@ -274,6 +274,7 @@ analyser: partial
 
 analyser: partial
 
+- Each instance supplies the payload type for a fixed store key in a directly called anonymous function. A conflict is reported at the later call outside generic bodies (TIME-12, CAP-6, #4729).
 - An operator operand written as a keyed dictionary takes its place from the candidate in each membership trial. Every listed type must admit the call at the declaration, and each instance selects its own candidate (GEN-3b, GEN-7b, GEN-7e, EXPR-9, #4211).
 - A written type reaches tuple entries and the payload of `ok` or `err` in each instance, including a dictionary nested inside the argument and passed through `...any`. When one tuple entry resolves to `any`, boxing the tuple preserves the written types of the other entries (GEN-5g, GEN-7e, GEN-8, EXPR-5, ERR-2, #4468). Tests include `pass_selection` and `demo.written_selection`.
 - A dictionary, list or set literal in a generic body selects as in the direct call. A written element type applies in each instance even through a homogeneous pack taken as `any`. When the call writes the whole collection as `T`, a bound such as `T in {list<V>}` supplies the element type `V`. A nullable public parameter leaves a non-null literal non-null (GEN-5k, GEN-7d, GEN-7e, GEN-8, EXPR-5, #4409). Tests include `pass_selection` and `demo.written_selection`.
@@ -570,6 +571,7 @@ parser: partial
 
 analyser: partial
 
+- When a generic body uses a required equality answered by structural `==`, the analyser checks the declared equalities of the parts at the call that makes the instance (GEN-7, OPS-2, #4728).
 - A constraint call, or a call inside an operand, of what is neither an operator nor a constraint predicate, `small(T)`, and an operator's name alone reject where the `requires` is written (`requirement.callee`, local, and `type.mismatch`)
 - A constraint call that names an operator is a requirement
 - Instance keys keep the order and nesting of candidate answers (GEN-13, GEN-16). Each forwarding step contributes its own header once to the written key (`forwarding_adds_a_constant_amount_of_answer_text`, #1931).
