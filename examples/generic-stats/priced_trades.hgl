@@ -115,6 +115,15 @@ test forward_trades_go_to_the_forwards_desk {
     assert booking_desk(trade) == "forwards"
 }
 
+operator reference_queue<T>(reference: T?) -> str
+impl const fn reference_queue<T>(reference: T?) -> str => "general"
+impl const fn reference_queue(reference: i64?) -> str => "numbered"
+
+# GEN-1c, GEN-5, TYPE-14: a missing text reference still belongs to the text type.
+test a_missing_text_reference_goes_to_the_general_queue {
+    assert reference_queue<str>(null) == "general"
+}
+
 /** A one-lot trade of the kind that a new book starts with. */
 const FIRST_TRADE: SpotTrade =
     SpotTrade(book: "new", quantity: 1, price: Money(currency: "GBP", minor: 100))

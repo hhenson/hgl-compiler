@@ -67,6 +67,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - An operator, `booking_desk`, that sends a `ForwardTrade` to the forwards
   desk because `DeferredTrade` is its nearer parent. The same choice holds
   for `batch_desk([trade])` when both candidates take sets ([GEN-41][generics]).
+- An operator, `reference_queue`, that uses a written type argument to
+  send a missing text reference to the general queue ([GEN-1c][generics],
+  [GEN-5][generics], [TYPE-14][types]).
 - A test that tries another desk for the argument a call leaves out, by
   declaring its own `booking_desk` candidate ([TST-1][tests],
   [UNIT-8][units]).
@@ -600,6 +603,20 @@ test changed_fields_compares_each_field_by_name {
 ### Quotes and trades with a price
 
 This part is in `priced_trades.hgl`.
+
+A missing text reference still has type `str?` when the call writes
+`str`. The candidate for numbered references takes `i64?` and is excluded.
+
+```hgl
+operator reference_queue<T>(reference: T?) -> str
+impl const fn reference_queue<T>(reference: T?) -> str => "general"
+impl const fn reference_queue(reference: i64?) -> str => "numbered"
+
+# GEN-1c, GEN-5, TYPE-14: a missing text reference still belongs to the text type.
+test a_missing_text_reference_goes_to_the_general_queue {
+    assert reference_queue<str>(null) == "general"
+}
+```
 
 A feed can quote a bid without reporting sizes. The outer `?` lets the
 feed omit the field. The inner `?` lets it publish `null` when sizes are
