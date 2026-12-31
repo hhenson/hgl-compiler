@@ -109,6 +109,8 @@ mod nullable_structs;
 mod omitted_defaults;
 #[path = "emit/out_places.rs"]
 mod out_places;
+#[path = "emit/parent_order.rs"]
+mod parent_order;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
 #[path = "emit/private_natives.rs"]

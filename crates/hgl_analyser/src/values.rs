@@ -221,6 +221,8 @@ mod open_cases;
 mod operators;
 // What `==` selects for each part a structural `==` compares (OPS-2).
 pub(crate) mod part_equalities;
+// What the program declares for the parts of a held struct that core orders (OPS-14).
+pub(crate) mod part_orders;
 // Which argument of a call takes which parameter or field (EXPR-2, TYPE-5).
 mod slots;
 // Core's private `at_position`, selected by the compiler (MAP-2, FN-17).
