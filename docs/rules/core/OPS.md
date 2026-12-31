@@ -220,6 +220,12 @@ hgraph: done
 
 ## OPS-10
 
+analyser: partial
+
+- Folds date and duration addition and subtraction from civil midnight, with
+  out-of-range results reported as required-constant failures (ERR-9).
+  Tests: `constant_values`. Other instant displacements still await folding.
+
 hgraph: done
 
 - Uses the duration and instant natives with microsecond rounding and checked ranges for

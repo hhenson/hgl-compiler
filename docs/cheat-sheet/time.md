@@ -8,6 +8,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `@2026-07-24T12:00Z`, `@2026-07-24T12:00+04:00` | `datetime`, an instant | [LEX-11][lex] |
 | `@2026-07-24T12:00` | `civil_datetime`: no zone, no instant | [LEX-11][lex] |
 | `@2026-07-24T12:00[Europe/London]`, `@1883-11-02T00:03:58[America/New_York]` | `zoned_datetime`: a repeated hour's first, a skipped one moved on. A historical offset can print seconds (such as `-04:56:02`). Write the offset for a compile-time constant. `hour_of<zoned>()` rejects. `flag<false && !wide(@2026-07-24T12:00[Europe/London])>()` gives `false` because it skips the call. `flag<true && !wide(@2026-07-24T12:00[Europe/London])>()` reads the time and rejects | [LEX-12][lex], [TYPE-2][types], [EXPR-6][expr] |
+| `const first: civil_datetime = @0001-01-01 - 0us` | A date shifts from civil midnight. Subtracting `1us` here fails at the constant declaration | [OPS-10][ops], [ERR-9][err] |
 | `@2026-07-24T12:00 + 100s` | Add a duration. A sign immediately after an offsetless date-time begins an offset if at least two digits follow it | [LEX-18][lex] |
 | `@2026-07-24T12:00+01:00[Europe/London]` | The same, its offset checked; a written offset stays whole minutes (`±HH:MM`) | [LEX-12][lex], [LEX-19][lex] |
 | `day.year`, `noon.hour`, `getattr_(day, "month")` | A part, an `i64`: `year`, `month`, `day`; `hour`, `minute`, `second`, `microsecond`. Read-only. A `date` has the first three, a `time` or a `zoned_time` the last four, the others all seven | [TYPE-2][types], [IDX-8][idx] |
@@ -73,3 +74,4 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [ops]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [s1]: https://github.com/hhenson/hgl_std/issues/1
+[err]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
