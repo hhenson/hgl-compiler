@@ -85,8 +85,9 @@ parser: done
 
 - A configuration in braces after `eval` and `run`, and after a name in an `inject`, read as an operator's (`OperatorConfig`)
 
-analyser: done
+analyser: partial
 
+- Left: Read `run_config` after its injection, including in a `bind` (#5075).
 - Each entry names a property of core's `RunConfig` (`argument.unknown`), once (`argument.duplicate`), and is value code of its field's type: `ConfigEntry`
 - `RunConfig` is a native type, which no call constructs (`call.not_callable`)
 - A configuration on an application's run statement is `run.configuration`
@@ -101,7 +102,7 @@ driver: done
 
 lowering: done
 
-- An eval's configuration is held in the order written where its parts may fail, and its fields left out are the injected `run_config`'s (`hgl_lower::runs::Bounds`).
+- An eval's configuration is held in written order when two entries may fail or one may assign through a block or `var` call (EXPR-13, FN-15). Omitted fields come from the injected `run_config` (`hgl_lower::runs::Bounds`). Tested in `runs` and `demo.timing`.
 - Every field of an application's run is the `run_config` it injects (`hgl_lower::runs::Runs::application`).
 
 hgraph: done

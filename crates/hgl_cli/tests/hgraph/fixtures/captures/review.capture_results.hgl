@@ -52,7 +52,26 @@ fn forwarded_prices(side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64
     return report(remember(take, seen.value), seen.value)
 }
 
-test through_a_graph { assert eval forwarded_prices([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)] }
+# ERR-7, FN-16: carrying a concrete argument must leave the returned
+# designation of the quote intact.
+abstract struct Shape { label: str }
+struct Round : Shape { radius: i64 }
+fn marked_quote(shape: Shape, side: i64, bid: i64, ask: i64) -> i64 {
+    if shape is Round { return quote(side, bid, ask) }
+    return bid
+}
+fn marked_prices(shape: Shape, side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(marked_quote, shape, side, bid, ask)
+    return report(remember(take, seen.value), seen.value)
+}
+fn round_prices(mark: Round, side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> =>
+    marked_prices(mark, side, bid, ask, take)
+
+test through_a_graph {
+    assert eval forwarded_prices([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)]
+    assert eval round_prices([Round(label: "x", radius: 2)], [0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) ==
+        [_, (7, 7), (8, 11), (9, 12)]
+}
 
 # An instance of a generic function.
 fn choose<T>(side: i64, bid: T, ask: T) -> ref T {

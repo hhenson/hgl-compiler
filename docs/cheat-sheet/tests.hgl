@@ -122,6 +122,12 @@ test repeated_key {
     eval doubled([keep(1us): 7, 1us: 9])
 }
 
+# EXPR-13, RUN-6, FN-15: length changes the time read by start.
+const fn delay_start(var t: datetime) -> duration {
+    t = t + 1s
+    return 2s
+}
+
 test scalar_traces {
     assert tick_label(100) == "regular"
     assert eval tick_label([100, 102]) == ["regular", "high"]
@@ -131,6 +137,8 @@ test scalar_traces {
     assert eval doubled(value: [0s: 7, 2s: 9]) == [0s: 14, 2s: 18]
     assert eval{start: @2300-01-01T00:00Z} doubled(value: [7]) == []
     assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]
+    var t = @2026-01-01T00:00:00Z
+    assert eval{length: delay_start(t), start: t} doubled([7]) == [@2026-01-01T00:00:01Z: 14]
     # TST-4, TST-7: both values are 14, and the expected key is 1us earlier.
     assert eval doubled(value: [0us: 7]) != [@1970-01-01T00:00Z: 14]
     assert eval{start: @2026-01-01T00:00Z, end: @2026-01-02T00:00Z} doubled(value: [7]) == [14]
@@ -213,6 +221,10 @@ test abstract_result {
 
 # TST-4, CTRL-10: each branch gives a recorded trace.
 test a_trace_chosen_by_an_if {
+    # TST-4, TST-16 compare publication instants across runs.
+    let morning = eval{start: @2026-01-01T00:00:00Z} doubled(value: [7])
+    let tomorrow = eval{start: @2026-01-02T00:00:00Z} doubled(value: [7])
+    assert morning != tomorrow
     let first = true
     let seen = eval doubled(value: [7, _])
     let other = eval doubled(value: [8, _])

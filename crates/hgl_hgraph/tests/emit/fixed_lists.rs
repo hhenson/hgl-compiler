@@ -172,3 +172,84 @@ test named { assert eval bound([1, _, 3], [_, 2, 4]) == [1, 2, 3] }
         assert_eq!(emitted.blocked(name), None, "{name}");
     }
 }
+
+/// GEN-13, TYPE-10, UNIT-13: use the proved extent at the instance
+/// while keeping the module constant's original storage and single read.
+#[test]
+fn a_named_open_list_supplies_the_fixed_array() {
+    let text = super::module(
+        "module m
+struct Money { minor: i64 }
+const OPENING: list<Money> = [Money(minor: 100)]
+const fn batch<const X: list<Money, 1>>() -> list<Money, 1> => X
+const fn opening() -> list<Money, 1> => batch<OPENING>()
+",
+    );
+    assert!(
+        text.contains("::hglrt::sized_constant<::std::array<")
+            && text.contains("Money_hgl, 1>>(::hgl::m_hgl::m_::OPENING_hgl())"),
+        "{text}"
+    );
+}
+
+/// EXPR-7, GEN-13, TYPE-10: a projection may resolve to the same named
+/// list. Use separate programs so a prior instance cannot mask a failure.
+#[test]
+fn a_projected_list_supplies_a_fixed_array() {
+    for (declaration, projection) in [
+        ("const PAIR: tuple<i64, list<Row>> = (0, ROWS)", "PAIR[1]"),
+        ("const BOX: Box = Box(rows: ROWS)", "BOX.rows"),
+        ("const BOOK: dict<i64, list<Row>> = {7: ROWS}", "BOOK[7]"),
+    ] {
+        let text = super::module(&format!(
+            "module m
+struct Row {{ n: i64 }}
+struct Box {{ rows: list<Row> }}
+const ROWS: list<Row> = [Row(n: 1)]
+{declaration}
+const fn take<const X: list<Row, 1>>() -> list<Row, 1> => X
+const fn read() -> list<Row, 1> => take<{projection}>()
+"
+        ));
+        assert!(
+            text.contains("::hglrt::sized_constant<::std::array<"),
+            "{projection}\n{text}"
+        );
+    }
+}
+
+/// TYPE-10, TYPE-14: the fixed dimension can be below an open list
+/// and an optional row.
+#[test]
+fn a_named_list_can_refine_only_the_present_rows() {
+    let text = super::module(
+        "module m
+struct Row { n: i64 }
+const ROWS: list<list<Row>?> = [null, [Row(n: 1)]]
+const fn take<const X: list<list<Row, 1>?>>() -> list<list<Row, 1>?> => X
+const fn read() -> list<list<Row, 1>?> => take<ROWS>()
+",
+    );
+    assert!(
+        text.contains("::hglrt::sized_constant<::hglrt::list<::std::optional<::std::array<"),
+        "{text}"
+    );
+}
+
+/// GEN-14c, EXPR-1, TST-4: keep the comparison after the generic call,
+/// including the sum before it, in the executable test.
+#[test]
+fn a_venue_count_comparison_emits_all_four_assertions() {
+    let source = include_str!("../../../../examples/sized-batches/sized_batches.hgl");
+    let start = source.find("const fn report_label<").unwrap();
+    let end = source[start..].find("\n}").unwrap() + start + 2;
+    let program = format!("module m\nconst VENUES: i64 = 2\n{}\n", &source[start..end]);
+    let emitted = super::emit_with(&[("m.hgl", &program)], &hgl_hgraph::runtime::provides);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(
+        emitted.blocked("a_report_is_labelled_by_its_venue_count"),
+        None
+    );
+    let text = emitted.module_cpp("m");
+    assert_eq!(text.matches("::testing::check(").count(), 4, "{text}");
+}

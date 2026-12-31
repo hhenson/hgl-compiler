@@ -648,9 +648,10 @@ pub(crate) fn reread_parameter_default(
     // parameter type when available, rather than the operator's projected type
     // (which remains `Unknown` for an unbound parameter or `any` on a
     // non-generic operator).
-    // GEN-6b.4, TYPE-8: keep the operator's concrete context when the candidate
-    // only boxes the value into `any` / `any?`, so rereading does not erase an
-    // empty aggregate's element type or re-infer `[1]` as `list<i64>`.
+    // TYPE-8: keep the operator's concrete context when the candidate only
+    // boxes the value, so rereading does not erase an empty aggregate's element
+    // type or re-infer `[1]` as `list<i64>`. A candidate can take any type as
+    // `any` (GEN-6b.4), and as an `any?` only what the operator gives as one.
     let projected = project(&read.parameters[index].ty);
     let ty = expected
         .filter(|ty| {

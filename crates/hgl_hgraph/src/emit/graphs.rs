@@ -479,10 +479,11 @@ impl Emitter<'_> {
             self.guards(expectations, &guards, &names, None, 2, &mut statements);
         }
         let mut served = Vec::new();
+        let mut scope = Scope::with_names(program, body, local_names.clone());
         let mut channels = Vec::new();
         if let Some(adaptor) = adaptor {
             served = self.serve_outputs(adaptor, body, &local_names, at)?;
-            for line in self.received(adaptor, &local_names) {
+            for line in self.received(adaptor, &local_names, &mut scope, &mut served) {
                 let line = super::tests::indented(&line, &INDENT.repeat(2));
                 statements.push_str(&self.debug_stamp(at, line));
             }
@@ -493,7 +494,6 @@ impl Emitter<'_> {
                 .collect();
         }
         let outer = std::mem::replace(&mut self.called, channels);
-        let mut scope = Scope::with_names(program, body, local_names);
         if let Some(routes) = split {
             scope.ref_ports = ref_ports;
             scope.demands.clone_from(&routes.uses);
@@ -1010,8 +1010,12 @@ impl<'a> Printer<'a> {
             Step::Block(block) => Self::block(emitter, scope, block, demand)?,
             Step::KeyedMap(map) => Ports::single(emitter.keyed_map(scope, self, map)),
             Step::Reduction(fold)
-                if emitter.keeps_given(&fold.member)
-                    || emitter.keeps_given(fold.gives.ty(&scope.body.locals)) =>
+                if [&fold.member, fold.gives.ty(&scope.body.locals)]
+                    .iter()
+                    .any(|ty| {
+                        emitter.keeps_given(ty)
+                            && (!emitter.plain_abstract(ty) || fold.gaps_as_null)
+                    }) =>
             {
                 Ports::single(emitter.missing_reason(fold.at, &reasons::PLAIN_ABSTRACT))
             }
@@ -1109,7 +1113,10 @@ impl<'a> Printer<'a> {
                     let cast = scope.local(*local);
                     return Some(Ports::single(emitter.cast_port(&cast, ty, declared.at)));
                 }
-                let value = emitter.read_capture(*local, scope.local(*local));
+                let mut value = emitter.read_capture(*local, scope.local(*local));
+                if let Some(sites) = scope.channel_members.get(local) {
+                    value = format!("{sites}.read({value})");
+                }
                 let reference = scope
                     .ref_ports
                     .get(local)
@@ -1259,18 +1266,6 @@ impl<'a> Printer<'a> {
             },
             Wired::Lifted { lifted, .. } => {
                 emitter.lifted_step(scope, self, at, lifted, wire.sequenced)
-            }
-            // TIME-9a.1: what crosses an error boundary keeps its struct, which
-            // the boundary's nodes do not carry yet.
-            Wired::Capture { capture, .. }
-                if capture
-                    .inputs
-                    .iter()
-                    .any(|input| emitter.keeps_given(&input.ty))
-                    || (capture.child.gives.iter())
-                        .any(|output| emitter.keeps_given(output.ty(&scope.body.locals))) =>
-            {
-                Some(emitter.missing_reason(at, &reasons::PLAIN_ABSTRACT))
             }
             Wired::Capture { capture, .. } => {
                 let port = emitter.capture_step(scope, self, at, capture, wire.sequenced)?;

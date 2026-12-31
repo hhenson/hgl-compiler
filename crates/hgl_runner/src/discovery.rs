@@ -90,6 +90,47 @@ pub fn inventory(
     cases
 }
 
+/// A rejection declaration or file before analysis, for indexing source comments.
+pub struct RejectionSource {
+    /// The file containing the owner.
+    pub file: FileId,
+    /// From the first non-trivia byte through the end of the owner.
+    pub span: hgl_source::Span,
+    /// Bare declaration name, if present.
+    pub name: Option<String>,
+    /// Description beginning with the declaration keyword.
+    pub label: String,
+    /// Whether the rejected test belongs to the integration tier (TST-17).
+    pub integration: bool,
+}
+
+/// TST-12, TST-18: expose the runner's rejection boundaries to source checks.
+/// An unowned annotation would make the index incomplete.
+pub fn rejection_sources(
+    sources: &SourceMap,
+    files: &[ParsedFile],
+    diagnostics: &Diagnostics,
+) -> Result<Vec<RejectionSource>, Vec<Problem>> {
+    let found = Discovery::of(sources, files, diagnostics);
+    if !found.problems.is_empty() {
+        return Err(found.problems);
+    }
+    Ok(found
+        .owning
+        .iter()
+        .map(|&index| {
+            let owner = &found.candidates[index];
+            RejectionSource {
+                file: owner.file,
+                span: hgl_source::Span::new(owner.start, owner.span.end),
+                name: owner.name.clone(),
+                label: owner.label.clone(),
+                integration: owner.integration,
+            }
+        })
+        .collect())
+}
+
 /// TST-15: the identity a run prints for each rejection case.
 pub fn rejection_identities(
     sources: &SourceMap,

@@ -173,11 +173,21 @@ test the_blotter_stamps_each_price_with_venue_and_time {
 
 With no inputs, `format` publishes once at graph start. The opening
 line uses the simulation clock ([FMT-6][core-formatting], [FMT-9][core-formatting]).
+In the second run, computing the length moves the opening forward one
+second before `start` reads it ([RUN-6][execution]).
 
 ```hgl
+# EXPR-13, RUN-6: schedule a short session after a delayed opening.
+const fn delay_opening(var at: datetime) -> duration {
+    at = at + 1s
+    return 3s
+}
+
 test the_session_opens_on_simulation_time {
     fn opening() -> str => format("session opened at {engine_time:%T}")
     assert eval{start: @2026-01-05T09:30:00Z} opening() == ["session opened at 09:30:00"]
+    var at = @2026-01-05T09:30:00Z
+    assert eval{length: delay_opening(at), start: at} opening() == ["session opened at 09:30:01"]
 }
 ```
 

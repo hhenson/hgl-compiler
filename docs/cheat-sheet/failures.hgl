@@ -1,6 +1,6 @@
 module sheet.failures
 
-errors { "lots.negative", "lots\u{0}zero" }
+errors { "lots.negative", "lots\u{0}zero", "node.no_activation" }
 
 # FN-20, ERR-16, TST-10: the zero byte is part of the code.
 fn nonzero(lots: i64) -> i64
@@ -11,6 +11,9 @@ fn nonzero(lots: i64) -> i64
 
 # ERR-16, GEN-42, TIME-9a, MESH-10: catalogue codes need no declaration.
 test execution_codes {
+    # ERR-16 allows the spelling of a warning.
+    let declared = error(message: "inactive", code: "node.no_activation")
+    assert declared.code == "node.no_activation"
     let unmatched = error(message: "unknown instrument", code: "impl.unmatched")
     let limit = error(message: "too many instances", code: "graph.instance_limit")
     let unknown = error(message: "unknown shape", code: "struct.unknown")

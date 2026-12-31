@@ -55,7 +55,16 @@ const fn updated(input: Base) -> i64 {
 
 # EXPR-3: a field of a `var` changes that place only; a value it was
 # copied from, or one copied from it, is as it was (TYPE-5).
+# FN-15, EXPR-7 keep the position resolved before writeback.
+const fn grow(var xs: list<i64>, var elem: i64) {
+    append(xs, 99)
+    elem = 42
+}
+
 test abstract_fields {
+    var xs: list<i64> = [1, 2]
+    grow(xs, xs[-1])
+    assert xs == [1, 42, 99]
     let input: Base = Concrete(x: 4, y: 5)
     assert updated(input) == 6 && input.x == 4
 

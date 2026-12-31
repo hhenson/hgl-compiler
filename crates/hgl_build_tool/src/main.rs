@@ -8,6 +8,7 @@ use std::process::{Command, ExitCode, Output};
 use clap::{Parser, Subcommand, ValueEnum};
 
 mod analyser_layers;
+mod conformance;
 mod core_gate;
 mod core_target;
 #[cfg(all(test, unix))]
@@ -20,6 +21,9 @@ mod packed;
 mod pr_steps;
 mod records;
 mod release;
+#[path = "../../hgl_cli/tests/common/rule_head.rs"]
+mod rule_head;
+mod rule_heads;
 #[cfg(unix)]
 mod test_pack;
 
@@ -98,6 +102,28 @@ enum Mode {
     },
     /// Run a selection of SDK and Core checks in a relocated pack.
     PackedSdk { suite: packed::Suite },
+    /// Validate case metadata and pack placement against chapter rules.
+    CheckConformance {
+        /// Root against which the layout paths are resolved.
+        root: PathBuf,
+        /// TOML describing source roots, suite modules and chapter directories.
+        layout: PathBuf,
+        /// Write the derived JSON map here, or to stdout for "-".
+        #[arg(long, conflicts_with = "check_map")]
+        map: Option<PathBuf>,
+        /// Compare an existing JSON map with the derived map.
+        #[arg(long)]
+        check_map: Option<PathBuf>,
+    },
+    /// Check raw Markdown rule heads, including those hidden in code.
+    CheckRuleHeads {
+        /// Only descend into this subdirectory of each repository.
+        #[arg(long)]
+        nested_dir: PathBuf,
+        /// Markdown files or directories to check together.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
     /// Run the pinned core's suite roots, each alone, and compare them with the recorded gaps.
     CheckCore {
         hgl: PathBuf,
@@ -266,6 +292,17 @@ fn run(mode: Mode) -> Result<u8> {
             packed::objects::compare_logs(&previous, &current, other_gate.as_deref())?;
         }
         Mode::PackedSdk { suite } => return packed::sdk(suite, &std::env::current_dir()?, None),
+        Mode::CheckConformance {
+            root,
+            layout,
+            map,
+            check_map,
+        } => {
+            return conformance::check(&root, &layout, map.as_deref(), check_map.as_deref());
+        }
+        Mode::CheckRuleHeads { nested_dir, paths } => {
+            return Ok(rule_heads::check(&paths, &nested_dir));
+        }
         Mode::CheckCore {
             hgl,
             core,

@@ -139,12 +139,6 @@ impl Wakes {
         time >= self.earliest
     }
 
-    /// The first time at which a wake can still come.
-    #[inline]
-    pub(crate) fn earliest(&self) -> Time {
-        self.earliest
-    }
-
     /// The time so long after `from`, in a body whose time is `now`. A delay must be
     /// above zero, or in `start` not below it. The operation at `place` fails
     /// otherwise (TIME-8), and where the sum is no `datetime`, as `+` does.

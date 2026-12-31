@@ -133,10 +133,24 @@ impl Emitter<'_> {
                 // even though argument ordering counts every named read.
                 scope.acted |= !Constant::simple_initializer(self.program, *module, *declaration);
                 self.piece.reach.uses.insert((*module, *declaration, None));
-                format!(
-                    "{}()",
-                    names::function(self.program, *module, *declaration, None)
-                )
+                let name = names::function(self.program, *module, *declaration, None);
+                // GEN-13, TYPE-10: a generic slot may know more list sizes
+                // than the named initializer. Keep the single UNIT-13 read.
+                let payload = match &value.ty {
+                    Type::Nullable(inner) => inner.as_ref(),
+                    ty => ty,
+                };
+                if matches!(payload, Type::List { .. })
+                    && let Detail::Constant(declared) =
+                        &self.program.modules[*module].details[*declaration]
+                    && declared != &value.ty
+                {
+                    let Some(target) = self.written_type(&value.ty, at) else {
+                        return "0".to_string();
+                    };
+                    return format!("::hglrt::sized_constant<{target}>({name}())");
+                }
+                format!("{name}()")
             }
             K::Literal(Constant::Member(module, declaration, member)) => {
                 let Some(Detail::Enum(read)) =

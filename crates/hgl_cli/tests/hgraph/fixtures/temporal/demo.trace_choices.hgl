@@ -7,6 +7,13 @@ fn pass(x: i64) -> i64 => x
 const fn matches_first(x: any) -> bool => x == [(@1970-01-01T00:00:00.000001Z, 1)]
 
 test plain {
+    # TST-4, TST-16 compare recorded instants, even with different starts.
+    let a = eval{start: @2026-01-01T00:00:00Z} pass([7])
+    let b = eval{start: @2026-01-02T00:00:00Z} pass([7])
+    let c = eval{start: @2025-12-31T23:59:59Z} pass([1s: 7])
+    assert a != b
+    assert b != a
+    assert a == c
     let seen = eval pass([1])
     assert matches_first(seen)
 }

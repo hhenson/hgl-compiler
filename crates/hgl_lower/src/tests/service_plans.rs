@@ -112,6 +112,7 @@ fn golden(name: &str, files: &[(&str, &str)]) {
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let printed = printed(&sources, &lowered);
+    let printed = super::golden::name_core_declarations(&program, &printed);
     let file = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("src/tests/goldens")
         .join(format!("services_{name}.lowered"));
@@ -357,7 +358,7 @@ fn a_channel_call_whose_path_is_not_worked_out_fails() {
 }
 
 /// SVC-16 items 2 and 3, SVC-3 item 2: checking positivity does not
-/// require a path. Supplying a member does require the instance.
+/// require a path. A skipped site supplies no member (SVC-13).
 #[test]
 fn a_skipped_call_with_an_unread_path_keeps_its_obligations() {
     let check = |most: i64, read: &str| {
@@ -382,11 +383,10 @@ test t {{
         ["channel.receiving SVC-16 `most`: `max_burst` is more than zero, and this is 0"]
     );
     assert!(check(1, "").is_empty());
-    assert_eq!(check(1, "let state_of_link = wire.status"), [PATH_UNREAD]);
+    assert!(check(1, "if most > 2 { let state_of_link = wire.status }").is_empty());
 }
 
-/// SVC-13 item 4, SVC-17: the first written site supplies a fallback
-/// member when no site is composed. It does not occupy the caller slot.
+/// SVC-13, SVC-17: the skipped site has no instance and takes no caller slot.
 #[test]
 fn a_member_input_is_not_a_second_caller() {
     let text = r#"module m
@@ -402,7 +402,7 @@ adaptor idle{enabled: bool} serves heard {
 adaptor sender serves other { other = wire{path: "a"}(2) }
 adaptor echo serves wire { wire = wire.send }
 test t {
-    bind idle{enabled: false}
+    bind idle{enabled: true}
     bind sender
     bind echo at "a"
     bind echo at "b"
@@ -418,8 +418,6 @@ test t {
             .map(|s| names[s.instance].as_str())
             .collect();
         assert_eq!(sent, ["wire at b", "wire at a"]);
-        let fallback = plan.graphs[0].member_inputs[&0];
-        assert_eq!(names[fallback], "wire at a");
     });
 }
 
@@ -448,7 +446,6 @@ test t {
     ] {
         planned(&[("m.hgl", &body)], |lowered| {
             let plan = only(lowered);
-            assert!(plan.graphs[0].member_inputs.is_empty());
             assert_eq!(plan.sends.len(), 1);
             assert_eq!(instances(lowered)[plan.sends[0].instance], "sink at b");
             let sites = lowered

@@ -1,3 +1,5 @@
+// TIME-7, ERR-7, RED-5: the same recursive representation also carries
+// same-cycle struct samples across capture hosts and ordered steps.
 // What crosses the feedback of a `publish` (SVC-53, item 7; core's CSVC-5,
 // item 6, and CSVC-46): how the far dictionary must change to hold, one
 // smallest step later, what the near one holds. Private to libhglrt.
@@ -56,6 +58,9 @@ struct Crossing {
     std::vector<hgraph::Value> removed{};
     /// The dictionary ticks, whether or not an entry of it does (END-4).
     bool ticked{false};
+    /// END-9: a same-cycle snapshot can also have an arrival to send
+    /// to a reader already following this window.
+    std::optional<hgraph::Value> arrival{};
     /// The size of a list that has none in its type.
     std::optional<std::size_t> size{};
 };

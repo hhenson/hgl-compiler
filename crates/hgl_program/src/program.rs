@@ -573,6 +573,17 @@ pub enum PartEquality {
     Unselected,
 }
 
+/// OPS-14. Why a list or tuple comparison needs a call in typed code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollectionComparison {
+    /// Ordinary member comparisons suffice.
+    Plain,
+    /// Core compares a held struct or a structural value.
+    Core,
+    /// A requirement selects a program candidate, possibly through a tuple member.
+    Declared,
+}
+
 /// What `==` selects for two values of one type, with the test candidates
 /// in view (OPS-2, OPS-12, TST-1): see [`Program::equality`].
 #[derive(Clone, Debug, PartialEq)]
@@ -586,7 +597,7 @@ pub struct Equality {
     pub answer: Answer,
     /// OPS-14. The collection comparison reaches a selected call through
     /// its requirements, including those of individual tuple members.
-    pub comparison_call: bool,
+    pub collection_comparison: CollectionComparison,
     /// True where answering it met the weight bound on the types it
     /// substitutes: no candidate was told for it, because it was past what
     /// this compiler follows, not because none takes it (GEN-13d).
