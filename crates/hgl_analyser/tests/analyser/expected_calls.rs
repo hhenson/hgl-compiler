@@ -65,6 +65,18 @@ fn found(rest: &str) -> Vec<String> {
         .collect()
 }
 
+/// [`found`] on a thread with the stack that `hgl` analyses on. It is for a
+/// test whose recursion is read to the reader's depth: a test's own thread has
+/// 2 MiB, which an unoptimised build can use up before that.
+fn found_deep(rest: &'static str) -> Vec<String> {
+    std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+        .spawn(move || found(rest))
+        .expect("a thread starts")
+        .join()
+        .expect("the analyser fits the stack")
+}
+
 /// FN-20's table: each row whose observation is a rejection where the call
 /// is compiled, in one graph or function each.
 #[test]
@@ -661,7 +673,7 @@ fn a_line_not_worked_out_ends_the_search() {
         "const fn c() -> i64 => rank(1) + rank(2)\n",
     );
     assert_eq!(
-        found(source),
+        found_deep(source),
         [
             "25 constraint/order.lot deep(1)",
             "26 constraint/order.lot short(\"\u{65e5}\u{672c}\")",
@@ -755,7 +767,7 @@ fn a_provider_passes_a_line_whose_argument_is_not_worked_out() {
         "const fn f() -> i64 => lot(count(1000), 0)\n",
     );
     assert_eq!(
-        found(source),
+        found_deep(source),
         ["9 constraint/order.price lot(count(1000), 0)"]
     );
 }
@@ -788,7 +800,7 @@ fn a_condition_runs_a_recursion() {
         "const fn g() -> i64 => c(1) + c(3) + d(1)\n",
     );
     assert_eq!(
-        found(source),
+        found_deep(source),
         [
             "18 constraint/order.lot a(3)",
             "18 constraint/order.lot b(2)",

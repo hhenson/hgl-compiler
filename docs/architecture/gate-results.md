@@ -18,7 +18,7 @@ For the source tree at `3d018e870`, the **gate-core plan covers 1,458
 executable cases on macOS and 1,724 on Linux**. The difference is 266
 documentation examples. **The 17 gate-sdk fixture folders selected 1,883 executable
 cases** on each platform's common plan. The other SDK harness entries
-need separate capture. These figures describe the current roster only.
+need separate capture. All roster and file counts below refer to that revision.
 
 I ran `hgl test ROOT --results-json FILE` on macOS without a target for
 each root and counted rows by `kind` (TST-15). The Linux count applies
@@ -91,8 +91,9 @@ done | xargs awk 'FNR == 1 { files++ } /^test / { tests++ } END { print files, t
    [tests.toml](../../tests.toml).
 2. Enumerate fresh cases with the gate's selectors and results JSON
    (TST-14, TST-15). For harness entries capture each native invocation,
-   including scratch inputs and selected entries. Match by job, harness
-   test, invocation, module, case kind and name. Count newly selected
+   including scratch inputs and selected entries. Match by suite, harness
+   test, invocation, module, case kind and name. Keep the job ID for CPU
+   accounting so splitting a job does not change case identity. Count newly selected
    cases as misses and report removals separately. Separate rejections,
    unsupported cases, harness-only checks and unavailable captures.
    Never match two failed emissions.
@@ -120,6 +121,13 @@ done | xargs awk 'FNR == 1 { files++ } /^test / { tests++ } END { print files, t
    span harness entries. Without reporting the jobs collapse to
    `core:all` (plus Linux docs) and `sdk:gate`.
    Never prorate CPU by case count or add Ninja edge seconds to it.
+
+Use the final passing attempt for each job. The [packed runner](../../crates/hgl_build_tool/src/packed.rs)
+prints `SDK job` before validating the documentation report, so a timing
+line alone cannot establish success. Record missing CPU readings as unknown.
+The [build driver's object counts](hgraph.md#the-build-driver) measure
+sharing within a run. Neither a restored object nor a ready-made runtime
+library establishes equality with the previous landing.
 
 ## Conditions for a skip
 
