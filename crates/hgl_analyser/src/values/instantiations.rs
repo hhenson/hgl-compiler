@@ -729,7 +729,15 @@ fn materialize_operator(
             {
                 continue;
             }
-            let test = candidate_test(operator, public, &bound.public, at, candidate_target);
+            let temporal = super::requirements::asks_as_graph(program, candidate_target);
+            let test = candidate_test(
+                operator,
+                public,
+                &bound.public,
+                at,
+                candidate_target,
+                temporal,
+            );
             let requirements = typer.answers_for(Some(&test), candidate_target, &cand_generics);
             requests.push(InstantiationRequest {
                 at,
@@ -759,6 +767,7 @@ fn candidate_test(
     arguments: &[Argument],
     at: Location,
     candidate_target: (usize, usize),
+    temporal: bool,
 ) -> Testing {
     let map: Vec<_> = public
         .generics
@@ -766,16 +775,24 @@ fn candidate_test(
         .map(|generic| generic.at)
         .zip(arguments)
         .collect();
+    // GEN-3d, GEN-16d: compare the same resolved types as answers_at.
+    let resolved =
+        |ty: &Type| crate::substitution::strip_null_where_resolved(substitute_within(ty, &map));
     Testing {
         operator,
         operands: public
             .parameters
             .iter()
             .filter(|parameter| !parameter.configuration)
-            .map(|parameter| substitute_within(&parameter.ty, &map))
+            .map(|parameter| resolved(&parameter.ty))
             .collect(),
-        result: public.result.as_ref().map(|ty| substitute_within(ty, &map)),
-        asking: Default::default(),
+        result: public.result.as_ref().map(resolved),
+        // GEN-16: Asking records only written options. An instantiate
+        // declaration supplies no configuration arguments.
+        asking: super::requirement_solver::Asking {
+            temporal,
+            ..Default::default()
+        },
         site: at,
         through_fields: false,
         negated: false,
@@ -1571,6 +1588,7 @@ fn candidate_pairs<'a>(
 
 /// GEN-6, GEN-8: start with the generic values shared with the operator.
 fn shared_value_arguments(
+    kind: DeclarationKind,
     cand_sig: &Signature,
     public: &Signature,
     request: &Requested<'_>,
@@ -1579,6 +1597,19 @@ fn shared_value_arguments(
 
     for (slot, generic) in found.iter_mut().zip(&cand_sig.generics) {
         if matches!(generic.kind, GenericKind::Value(_)) {
+            // GEN-40: the key and result bind their own sizes, even
+            // when the implementation swaps two public names. Only
+            // independent options are shared by name (GEN-39b).
+            if kind == DeclarationKind::Mesh
+                && cand_sig
+                    .parameters
+                    .iter()
+                    .map(|parameter| &parameter.ty)
+                    .chain(&cand_sig.result)
+                    .any(|ty| super::unification::value_position(ty, generic.at))
+            {
+                continue;
+            }
             let theirs = (public.generics.iter().zip(&request.found)).find(|(theirs, _)| {
                 theirs.name == generic.name && matches!(theirs.kind, GenericKind::Value(_))
             });
@@ -1662,7 +1693,7 @@ fn bind_candidate_generics(
 ) -> Option<CandidateBinding> {
     let ((_, cand_sig), (operator, public)) = implementation;
     let open = request.open.as_slice();
-    let mut found = shared_value_arguments(cand_sig, public, request);
+    let mut found = shared_value_arguments(operator.kind, cand_sig, public, request);
 
     // 2. GEN-5: match the requested output before the inputs. What it
     // leaves open is the inputs' to say, and so is whether a candidate that
@@ -2198,4 +2229,57 @@ fn push_unique(requests: &mut Vec<InstantiationRequest>, request: InstantiationR
     }) {
         requests.push(request);
     }
+}
+
+/// GEN-3d, GEN-16b, GEN-16d: a graph's repeat compares the resolved
+/// operand and result. A value-only lookup is a different requirement.
+#[test]
+fn instantiated_repeat_uses_resolved_types_and_phase() {
+    use hgl_source::{SourceMap, Span};
+
+    let mut sources = SourceMap::new();
+    let at = Location::new(sources.add("m.hgl", "T").unwrap(), Span::new(0, 1));
+    let operator = OperatorRef {
+        module: 0,
+        declaration: 0,
+    };
+    let projected = Type::StripNull(Box::new(Type::Parameter {
+        at,
+        name: "T".into(),
+    }));
+    let public = Signature {
+        generics: vec![GenericParameter {
+            name: "T".into(),
+            at,
+            kind: GenericKind::Type,
+            inferred_list_size: false,
+            stated_types: None,
+            result_only: false,
+            keyed_by_name: false,
+        }],
+        parameters: vec![crate::types::Parameter {
+            name: "x".into(),
+            at,
+            configuration: false,
+            constant: false,
+            var: false,
+            reference: false,
+            ty: projected.clone(),
+            pack: None,
+            pack_bounds: (0, None),
+            has_default: false,
+        }],
+        result: Some(projected),
+        reference: false,
+    };
+    let ty = Type::Scalar(Scalar::I64);
+    let args = [Argument::Type(Type::Nullable(Box::new(ty.clone())))];
+    let graph = candidate_test(operator, &public, &args, at, (0, 1), true);
+    let mut repeat = graph.clone();
+    repeat.operands = vec![ty.clone()];
+    repeat.result = Some(ty);
+    repeat.asking.temporal = true;
+    assert!(graph.same_requirement(&repeat));
+    let value = candidate_test(operator, &public, &args, at, (0, 1), false);
+    assert!(!value.same_requirement(&repeat));
 }

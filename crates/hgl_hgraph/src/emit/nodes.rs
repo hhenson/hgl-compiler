@@ -1366,8 +1366,11 @@ impl Emitter<'_> {
             if stop.is_some() && user_state {
                 hook.push(state_parameter.clone());
             }
-            let reads_output =
-                reads_out(statements, |id| context.roles.get(id) == Some(&Role::Out));
+            let reads_output = reads_out(
+                statements,
+                |id| context.roles.get(id) == Some(&Role::Out),
+                |_| true,
+            );
             if let Some(output) = &output
                 && reads_output
             {
@@ -2601,8 +2604,13 @@ pub(super) fn uses(statements: &[Stmt], local: usize) -> bool {
     found
 }
 
-/// True where `statements` name the node's `out`.
-pub(super) fn reads_out(statements: &[Stmt], is_out: impl Fn(usize) -> bool) -> bool {
+/// True where `statements` read or name `out`, or ask it an endpoint
+/// operation accepted by `includes`.
+pub(super) fn reads_out(
+    statements: &[Stmt],
+    is_out: impl Fn(usize) -> bool,
+    includes: impl Fn(EndpointOperation) -> bool,
+) -> bool {
     let mut found = false;
     hgl_analyser::hir::walk_statements(statements, &mut |value| {
         found |= match &value.kind {
@@ -2610,9 +2618,9 @@ pub(super) fn reads_out(statements: &[Stmt], is_out: impl Fn(usize) -> bool) -> 
                 is_out(*local)
             }
             ExprKind::Endpoint {
+                operation,
                 inputs: Some(inputs),
-                ..
-            } => inputs.iter().any(|local| is_out(*local)),
+            } => includes(*operation) && inputs.iter().any(|local| is_out(*local)),
             _ => false,
         };
     });

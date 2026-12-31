@@ -646,9 +646,9 @@ fn a_named_configuration_option_is_held_to_its_requirement() {
             ["value pick<>(i64?, bool, i64)"]
         );
     }
-    // A candidate's own configuration type, where the operator has another.
+    // A candidate's own configuration type, where the operator's is generic.
     let checked = module(concat!(
-        "operator pick<T>{fallback: bool = false}(value: T) -> i64\n",
+        "operator pick<T, F>{fallback: F = false}(value: T) -> i64\n",
         "impl const fn pick{fallback: i64}(value: bool) -> i64 => fallback\n",
         "const fn forward<T>(value: T) -> i64 requires pick{fallback: i64}(T) -> i64 =>\n",
         "    pick{fallback: 7}(value)\n",
@@ -1594,4 +1594,20 @@ struct Saved { change: delta<Recent> }
          fn change(x: delta<atomic<list<i64>>>) -> bool => taken(x)\n"
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-16, GEN-17b: the type operand names its position by a constant.
+/// The corresponding value access can index by the literal directly.
+#[test]
+fn a_named_position_supplies_the_first_pack_type() {
+    let checked = module(
+        r#"const FIRST: i64 = 0
+operator render<T>(value: T) -> str
+impl const fn render(value: i64) -> str => "integer"
+const fn indexed<...As{1:*}>(values: ...As) -> str
+    requires render(As[FIRST]) -> str => render(values[0])
+test first_entry { assert indexed(7, "other") == "integer" }
+"#,
+    );
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
 }

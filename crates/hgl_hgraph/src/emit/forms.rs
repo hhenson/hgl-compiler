@@ -350,6 +350,13 @@ impl Emitter<'_> {
     /// ([`Family::constant`]); one no family writes is reported at `at`.
     pub(super) fn temporal_constant(&mut self, ty: &Type, value: &str, at: Location) -> String {
         let published = omission_removed(self.program, ty);
+        if self.keeps_given(published)
+            && !self.plain_abstract(published)
+            && !matches!(published, Type::Nullable(_))
+            && let Some(port) = self.composite_constant(published, value)
+        {
+            return port;
+        }
         match FAMILIES
             .iter()
             .find_map(|family| family.constant(self, published, value))

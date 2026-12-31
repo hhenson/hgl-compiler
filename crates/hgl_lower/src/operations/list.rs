@@ -219,6 +219,9 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Function, "same_month", &["date", "date"], Some("bool")),
     Operation::new(Function, "rolling_number", &["Rolling"], Some("i64")),
 
+    // COLL-8, COLL-11 (#4950).
+    Operation::new(Function, "_set_insert", &["set<T>", "T"], None).of(&["T"]).with_var(&[0]).ahead(),
+
     // CAP-2 (#2359).
     Operation::new(Function, "log_message", &["Logger", "LogLevel", "str"], None).ahead(),
 ];

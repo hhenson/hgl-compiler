@@ -34,6 +34,8 @@ mod at_instance;
 pub(super) use at_instance::AtInstance;
 pub(crate) use at_instance::in_instance;
 mod binding;
+mod declared_inputs;
+pub(super) use declared_inputs::{InputScope, compared_inputs};
 mod defaults;
 pub(crate) use defaults::instance_default;
 pub(super) use defaults::{
@@ -44,7 +46,9 @@ mod exact;
 use exact::callback_input_from_arguments;
 mod inferred_bindings;
 use inferred_bindings::{candidate_bindings, instance};
+mod comparison_order;
 mod listed;
+pub(super) use comparison_order::OrderTests;
 mod literals;
 mod pack_literals;
 use pack_literals::AmbiguousLiteral;
@@ -59,8 +63,8 @@ mod slices;
 mod success;
 mod tag_tests;
 pub(super) use success::{
-    ParameterTypes, callback_result, guarantees_success, homogeneous_candidate_pack,
-    parameter_types, payload_fits, success_pattern,
+    Input, ParameterTypes, Unpaired, callback_result, guarantees_success,
+    homogeneous_candidate_pack, operator_types, parameter_types, payload_fits, success_pattern,
 };
 pub(super) use tag_tests::record_tag_tests;
 mod trial_values;
@@ -111,6 +115,8 @@ pub(super) struct Failure {
     pub(super) diagnostics: Vec<Diagnostic>,
     /// The parts among them, to record as reported with the errors.
     pub(super) parts: Vec<super::ReportedPart>,
+    /// GEN-5 A6: a public condition that refused an otherwise fitting reading.
+    pub(super) public_condition: Option<Location>,
 }
 
 impl Failure {
@@ -226,6 +232,7 @@ struct AdmissionOptions<'a> {
     refused: Option<&'a Refused>,
     template_role: Option<Role>,
     pending_default: Option<&'a ReflectedCall>,
+    public_condition: Option<&'a std::cell::Cell<Option<Location>>>,
     requirement_probe: bool,
     frame: Option<AdmissionFrame>,
     // Only to explain a rejection: takes a candidate whose settings the call
@@ -693,7 +700,8 @@ impl<'a> Typer<'a> {
         pending_default: Option<&ReflectedCall>,
         frame: Option<AdmissionFrame>,
     ) -> (Selection<'a>, usize) {
-        self.observed_admission(
+        let public_condition = std::cell::Cell::new(None);
+        let ((selection, mut failure), excluded) = self.observed_admission(
             operator,
             candidates,
             given,
@@ -701,9 +709,12 @@ impl<'a> Typer<'a> {
             AdmissionOptions {
                 pending_default,
                 frame,
+                public_condition: Some(&public_condition),
                 ..AdmissionOptions::default()
             },
-        )
+        );
+        failure.public_condition = public_condition.get();
+        ((selection, failure), excluded)
     }
 
     /// Ordinary admission and ranking within one reading (GEN-5).
@@ -871,7 +882,7 @@ impl<'a> Typer<'a> {
                 (Vec::new(), untold),
                 Failure {
                     diagnostics: first.clone(),
-                    parts: Vec::new(),
+                    ..Failure::default()
                 },
             );
         }
@@ -1561,7 +1572,9 @@ impl<'a> Typer<'a> {
                 if let Some(refused) = options.refused {
                     refused.borrow_mut().insert(declared);
                 }
-                if !check_defaults() {
+                // The rejection report needs to know whether A3–A5 fit
+                // even when a type guard already rules out this reading.
+                if !check_defaults() && options.public_condition.is_none() {
                     return None;
                 }
             }
@@ -1578,7 +1591,7 @@ impl<'a> Typer<'a> {
             Some(false) => return None,
             None => {}
         }
-        let ((admits, counts), ties) = self.with_tie_frame(ties, |typer| {
+        let ((mut admits, counts), ties) = self.with_tie_frame(ties, |typer| {
             let admits = typer.admits_call(
                 (tried.candidate, tried.signature, taken),
                 (operator, public, public_holds == Some(false)),
@@ -1590,6 +1603,15 @@ impl<'a> Typer<'a> {
             let counts = !public_type_refusal && typer.counts_for_literals(&trial, &admits);
             (admits, counts)
         });
+        // GEN-44a (A6): no type that fails the order test participates
+        // in literal precision or ranking.
+        if public_holds == Some(true) && admits == Admits::Yes {
+            match self.order_holds(reading, tried, taken) {
+                Some(true) => {}
+                Some(false) => return None,
+                None => admits = Admits::Unknown(None),
+            }
+        }
         if counts {
             let reads = self.result_reads(tried, taken).len();
             admitted.fits = fewest(admitted.fits, Some(reads));
@@ -2188,6 +2210,7 @@ impl<'a> Typer<'a> {
                 return Some(Err(Failure {
                     diagnostics: errors,
                     parts,
+                    ..Failure::default()
                 }));
             }
             infer(&parameter.ty, &value.ty, generics, &mut found);

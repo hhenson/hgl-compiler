@@ -274,6 +274,8 @@ fn a_general_candidate_takes_a_function_whose_law_the_body_does_not_state() {
     let generic = "operator red<T>(f: const fn(T, T) -> T, a: T) -> str\n";
     let plain = "operator red(f: const fn(i64, i64) -> i64, a: i64) -> str\n";
     let any = "impl const fn red<T>(f: const fn(T, T) -> T, a: T) -> str => \"any\"\n";
+    // GEN-6b: a candidate of `plain` writes the types that `plain` does.
+    let any_plain = "impl const fn red(f: const fn(i64, i64) -> i64, a: i64) -> str => \"any\"\n";
     let law = |asked: &str| {
         format!(
             "impl const fn red(f: const fn(i64, i64) -> i64, a: i64) -> str requires {asked} => \"law\"\n"
@@ -282,9 +284,13 @@ fn a_general_candidate_takes_a_function_whose_law_the_body_does_not_state() {
     let relay = "const fn relay(f: const fn(i64, i64) -> i64, a: i64) -> str => red(f, a)\n";
     let other =
         "const fn relay<X>(f: const fn(i64, i64) -> i64, a: i64, x: X) -> str => red(f, a)\n";
-    for (operator, body) in [(generic, relay), (generic, other), (plain, relay)] {
+    for (operator, every, body) in [
+        (generic, any, relay),
+        (generic, any, other),
+        (plain, any_plain, relay),
+    ] {
         for asked in ["associative(f)", "!associative(f)", "!(commutative(f))"] {
-            let source = format!("module m\n{operator}{any}{}{body}", law(asked));
+            let source = format!("module m\n{operator}{every}{}{body}", law(asked));
             let accepted = check(&[("m.hgl", &source)]);
             assert!(!accepted.rejected, "{source}: {}", accepted.report);
         }
@@ -2660,9 +2666,8 @@ fn codes(checked: &Checked) -> Vec<&str> {
 
 #[test]
 fn a_key_that_only_some_lengths_of_a_pack_given_on_reach_is_not_told() {
-    // GEN-10, GEN-17c: `...Us` stands for as many types as the caller gives,
-    // so beside `...Ps`, which waits for the caller too, a position in it is
-    // not told false (#2786).
+    // GEN-7c.1–2, GEN-17c: a callback awaiting reflection does not
+    // discharge the requirement on the separate tuple pack (#2786).
     let source = |asked: &str, stated: &str| {
         format!(
             "module m\n\
@@ -2674,17 +2679,17 @@ fn a_key_that_only_some_lengths_of_a_pack_given_on_reach_is_not_told() {
     };
     for (asked, stated) in [
         ("1 in arg_keys(Ts)", " && 1 in arg_keys(Us)"),
-        ("1 in arg_keys(Ts)", ""),
         ("!(0 in arg_keys(Ts))", " && !(0 in arg_keys(Us))"),
         ("!(\"a\" in arg_keys(Ts))", ""),
     ] {
         let accepted = check(&[("m.hgl", &source(asked, stated))]);
         assert!(!accepted.rejected, "{asked}: {}", accepted.report);
     }
-    // What no length of the pack makes true is false for every caller.
+    // A possible position is insufficient, as is an impossible one.
     for (asked, stated) in [
         ("\"a\" in arg_keys(Ts)", ""),
         ("-1 in arg_keys(Ts)", ""),
+        ("1 in arg_keys(Ts)", ""),
         ("1 in arg_keys(Ts)", " && !(1 in arg_keys(Us))"),
     ] {
         let rejected = check(&[("m.hgl", &source(asked, stated))]);
@@ -3206,11 +3211,21 @@ const fn need<R, ...Ts, ...Ps>(
 ) -> i64 requires associative(g) && KEY in arg_keys(Ts) => 1
 const fn relay<R, ...Us, ...Ps>(
     rest: tuple<...Us>, f: const fn(...{Us}) -> i64, g: const fn(i64, i64, ...{Ps}) -> R
-) -> i64 requires associative(g) => need(rest, f, g)
+) -> i64 requires associative(g) && "a" in arg_keys(Us) => need(rest, f, g)
 const fn used() -> i64 => relay((1,), one_a, add_<i64>)
 "#;
     let accepted = check(&[("m.hgl", &source.replace("KEY", "\"a\""))]);
     assert!(!accepted.rejected, "{}", accepted.report);
+    // GEN-7c: even a concrete use that supplies the key cannot prove
+    // the call for all the instances of an unconstrained relay.
+    let unstated = source.replace(r#" && "a" in arg_keys(Us)"#, "");
+    let missing = check(&[("m.hgl", &unstated.replace("KEY", "\"a\""))]);
+    assert_eq!(
+        codes(&missing),
+        ["constraint/requires.unmet"],
+        "{}",
+        missing.report
+    );
     let rejected = check(&[("m.hgl", &source.replace("KEY", "0"))]);
     assert_eq!(
         codes(&rejected),

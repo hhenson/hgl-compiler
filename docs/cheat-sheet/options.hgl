@@ -113,6 +113,9 @@ test one_side_is_enough {
     assert eval net(a: [_, 5], b: [2, _]) == [-2, 3]
 }
 
+# GEN-8c, NUM-3. Both spellings accept a computed policy.
+const fn policy() -> ZeroPolicy => .fail
+
 test divisions {
     let a = 1.0
     let b = 0.0
@@ -122,6 +125,9 @@ test divisions {
     assert nan != nan
     assert a / b == a /{zero: .ieee} b
     assert raises("numeric.division_by_zero") { let bad = a /{zero: .fail} b }
+    assert raises("numeric.division_by_zero") { let bad = a /{zero: policy()} b }
+    assert raises("numeric.division_by_zero") { let bad = div_(a, b, zero: policy()) }
+    assert div_(a, 2.0, zero: policy()) == 0.5
     let whole = 7 //{zero: .error} 2
     assert is_ok(whole) && whole.value == 3
     let rest = 7 %{zero: .error} 2
@@ -184,7 +190,13 @@ test formats {
 impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool => if lenient { lhs || rhs } else { lhs && rhs }
 const fn fair(live: bool, bid: i64, size: i64) -> bool => live &&{lenient: true} (bid // size > 1)
 
+# EXPR-20, ERR-9: the configured call evaluates both operands.
+const guarded: bool = false && (1 // 0 > 1)
+# expect-error(type, "constant.failure")
+const unguarded: bool = false &&{lenient: true} (1 // 0 > 1)
+
 test a_link_with_an_option {
+    assert !guarded
     assert fair(true, 1, 1)
     assert fair(false, 4, 2)
     assert !fair(false, 1, 1)

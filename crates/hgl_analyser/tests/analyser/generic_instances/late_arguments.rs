@@ -946,17 +946,17 @@ fn late_graph_uncalled_callback() {
         ),
         // GEN-17b: only the element depends on the pack.
         (
-            "native const fn gid<const K: i64 = 0, ...Ts>(x: tuple<...Ts>) -> list<Ts[K]>\n",
+            "native const fn gid<const K: i64, ...Ts>(x: tuple<...Ts>) -> list<Ts[K]>\n",
             positional,
             "(1,)",
-            "return ap(gid, chosen)",
+            "return ap(gid<0>, chosen)",
             &returned,
         ),
         (
-            "native const fn gid<const K: i64 = 0, ...Ts>(x: tuple<...Ts>) -> Ts[K]\n",
+            "native const fn gid<const K: i64, ...Ts>(x: tuple<...Ts>) -> Ts[K]\n",
             positional,
             "(1,)",
-            "return ap(gid, chosen)",
+            "return ap(gid<0>, chosen)",
             &NONE,
         ),
         // GEN-10c: a mandatory entry counts even before the pack settles.
@@ -1004,10 +1004,10 @@ fn late_graph_uncalled_callback() {
         ),
         (tag, positional, "1", "return ap(gid<1>, chosen)", &NONE),
         (
-            "const fn gid<const N: i64 = 1, U>(x: U) -> U => x\n",
+            "const fn gid<const N: i64>(x: U) -> U => x\n",
             positional,
             "1",
-            identity,
+            "return ap(gid<1>, chosen)",
             &NONE,
         ),
     ] {
@@ -1102,14 +1102,13 @@ fn late_graph_uncalled_callback_constraints() {
             &["m.hgl:9:11 type/pack.name GEN-17"],
         ),
         (member, tag, "return ap(gid<0>, chosen)", &NONE),
-        // GEN-2d: a usable default supplies its value. A cycle cannot.
+        // FN-17d.3–4: the template supplies neither K nor J.
         (
             "native const fn gid<const K: i64 = J, const J: i64 = 0, U, ...Ts>(x: U, tag: tuple<...Ts>) -> Ts[K]\n",
             tag,
-            bare,
+            "return ap(gid<0, 0>, chosen)",
             &NONE,
         ),
-        (member, tag, bare, &NONE),
         (
             "const fn gid<const N: i64 = N, U>(x: U) -> U => x\n",
             "const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)",
@@ -1145,16 +1144,16 @@ fn late_graph_uncalled_callback_infers_from_held_inputs() {
 }
 
 /// GEN-2d, TYPE-10, FN-17b: the open tuple member cannot supply N
-/// through the separate size expression. Its default fixes the size.
+/// through the separate size expression. The reference writes N.
 #[test]
 fn late_graph_uncalled_callback_fixed_size() {
-    let gid = "const fn gid<const N: i64 = 1, U>(x: tuple<U, list<i64, N * 2>>) -> i64 => 1\n";
+    let gid = "const fn gid<const N: i64, U>(x: tuple<U, list<i64, N * 2>>) -> i64 => 1\n";
     let mismatch = ["m.hgl:9:11 type/type.mismatch FN-17"];
     for (size, expected) in [(2, &NONE[..]), (3, &mismatch)] {
         let ap = format!(
             "const fn ap<P>(f: const fn(tuple<P, list<i64, {size}>>) -> i64, x: P) -> i64 => 1"
         );
-        check_uncalled(gid, &ap, "1", "return ap(gid, chosen)", expected);
+        check_uncalled(gid, &ap, "1", "return ap(gid<1>, chosen)", expected);
     }
 }
 
@@ -1177,22 +1176,15 @@ fn late_graph_uncalled_callback_repeated_input() {
     );
 }
 
-/// GEN-2d.2–5: replay resolves both orders of the same dependent defaults.
+/// FN-17d.5: replay infers U and the pack after the reference writes its keys.
 #[test]
-fn late_graph_callback_replay_defaults() {
-    for defaults in [
-        "const K: i64 = J, const J: i64 = 0",
-        "const J: i64 = 0, const K: i64 = J",
-    ] {
-        settled_graph(&late_graph(
-            &format!(
-                "native const fn gid<{defaults}, U, ...Ts>(x: U, tag: tuple<...Ts>) -> Ts[K]\n\
-                const fn ap<P>(f: const fn(P, tuple<i64>) -> i64, x: P) -> i64 => 1"
-            ),
-            "i64",
-            "return ap(gid, chosen)",
-        ));
-    }
+fn late_graph_callback_replay_written_keys() {
+    settled_graph(&late_graph(
+        "native const fn gid<const K: i64, const J: i64, U, ...Ts>(x: U, tag: tuple<...Ts>) -> Ts[K]\n\
+         const fn ap<P>(f: const fn(P, tuple<i64>) -> i64, x: P) -> i64 => 1",
+        "i64",
+        "return ap(gid<0, 0>, chosen)",
+    ));
 }
 
 const UNARY_AP: &str = "const fn ap<P>(f: const fn(P) -> i64, x: P) -> i64 => 1";
@@ -1209,10 +1201,10 @@ fn late_graph_callback_replay_member() {
     ] {
         let read = |key| {
             super::late_graph_body(
-                &format!("native const fn gid<const K: i64 = {key}, ...Ts>{signature}\n{template}"),
+                &format!("native const fn gid<const K: i64, ...Ts>{signature}\n{template}"),
                 "(1,)",
                 "i64",
-                "return ap(gid, chosen)",
+                &format!("return ap(gid<{key}>, chosen)"),
             )
         };
         settled_graph(&read(0));
@@ -1986,21 +1978,43 @@ fn a_settled_place_decides_the_arguments_of_a_call_that_fits_it() {
     }
 }
 
+/// EXPR-9, TYPE-1, ERR-9 (#4707): the settled key type reaches the generic
+/// call. Only the unstable key is reported, in either order.
+#[test]
+fn a_generic_key_beside_a_late_float_is_judged_as_in_a_direct_dictionary() {
+    let cases = [
+        ("1.5", "let b = {chosen: 1, id(1): 2}"),
+        ("1.5", "let b = {id(1): 1, chosen: 2}"),
+        ("1.5", "let b = {chosen: chosen, id(1): id(2)}"),
+    ];
+    for case in cases {
+        for checked in both_readings(&[case]) {
+            assert_eq!(
+                call_codes(&checked),
+                ["type/key.unstable"],
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// EXPR-5, EXPR-9, ERR-9 (#2977): one that does not fit the settled place
 /// either is reported once, as the direct reading reports it.
 #[test]
-fn a_field_or_a_dictionary_value_that_never_fits_is_reported_once() {
+fn a_field_or_a_dictionary_entry_that_never_fits_is_reported_once() {
     let cases = [
         ("\"a\"", "let a = Two(first: chosen, second: id(1))"),
         ("1.5", "let a = Two(first: id(1), second: chosen)"),
         ("1", "let a = Two(first: chosen, second: id(1.5))"),
         ("\"a\"", "let b = {1: chosen, 2: id(1)}"),
+        ("\"a\"", "let b = {chosen: 1, id(1): 2}"),
         ("1.5", "let b = {1: chosen, 2: mk(1)}"),
         ("1.5", "let b = {1: chosen, 2: id<i64>(1)}"),
     ];
     for checked in both_readings(&cases) {
         let codes = call_codes(&checked);
-        assert_eq!(codes, [MISMATCH[0]; 6], "{}", checked.report);
+        assert_eq!(codes, [MISMATCH[0]; 7], "{}", checked.report);
     }
 }
 

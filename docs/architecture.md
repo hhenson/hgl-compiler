@@ -119,13 +119,12 @@ and `import.undeclared_library` (LIB-12), for the
 `generic.choice_limit` (GEN-14),
 `generic.length_limit` (GEN-10), `range.passes` (CTRL-16), those of
 [services and adaptors](architecture/analyser.md#services-and-adaptors)
-(hhenson/hgl_spec#479), `application.value` (UNIT-14), and two warnings of the
+(hhenson/hgl_spec#479), and two warnings of the
 reading of brackets that ends with #4064, `operator.sequence_reading` (GEN-5g)
 and `sequence.braces_expected` (EXPR-9).
 `generic.choice_limit` bounds overlapping parser alternatives during lowering. `generic.length_limit` bounds the search for lengths of
 the type packs spread in a list of generic arguments: 10,000 failed tries
-for each application. `application.value` marks a module's constant or default that two
-applications of one program would give different values. `range.passes`
+for each application. `range.passes`
 bounds the passes of a graph's constant range that are read one by one, at 4096,
 and those in which a list's index is checked, at 1,048,576. The separate
 `reading.limit` (EXPR-5) is catalogued. The commands that check or build
@@ -221,6 +220,28 @@ nothing the target reported.
 specification revision this compiler implements. Tests read HGL from them;
 no test depends on a file outside this repository.
 
+`hgl_build_tool check-rule-heads --nested-dir spec PATH...` checks raw
+Markdown, including code, for malformed or duplicate rule heads. Give files
+or directories. At a repository boundary only the named subdirectory is
+read. Exit 1 indicates bad heads and 2 an input error. The rule table shares
+the heading parser and also checks visible Markdown spans. To compare with
+the pinned script while it exists, run
+`RULE_HEAD_ROOT="$PWD/spec/hgl_core" cargo test -p hgl_build_tool --test scripts rule_heads_match_python_on_pin_and_hidden_fault -- --ignored`.
+
+`hgl_build_tool check-conformance ROOT LAYOUT` reads suite roots, fixed
+module names, chapter directories and the revision checkout from TOML.
+[The comparison fixture](../crates/hgl_build_tool/tests/fixtures/conformance.toml)
+shows the layout. Paths in it are relative to `ROOT`. The driver reads
+the sources, `hgl_parser` supplies declarations and comment tokens,
+`hgl_source` maps byte spans to lines and the runner identifies rejection
+owners. The command checks placement and metadata without running cases.
+Use `--map FILE` to write the derived map, `--map -` for JSON on stdout,
+or `--check-map FILE` to detect a stale map. The former committed map
+must stay absent. The command checks placement at every source path and
+refuses dangling output links. Exit 1 indicates a validation failure and
+2 an input or output error. To compare with the pinned script, run
+`CONFORMANCE_ROOT="$PWD/spec/hgl_core" cargo test -p hgl_build_tool --test scripts conformance_matches_python_on_pin_and_unknown_rule -- --ignored`.
+
 ## Dependencies
 
 An established tool is preferred to hand-written code. A tool that cannot do
@@ -235,7 +256,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `serde` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_runner`, `hgl_build_tool`, `hgl_release_notes` | documentation, generated source records, built test records and release metadata |
 | `serde_json` | `hgl_net_tcp` trial, `hgl_cli`, `hgl_driver`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_build_tool` | TCP trial results, test outcomes, check diagnostics, progress events, API documentation, native build records, what Cargo says of a build and release metadata as JSON |
 | `blake3` | `hgl_fetch`, `hgl_build_tool`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_cli`'s tests | content fingerprints for locked library trees and native build reuse, cleanup of generated Rust sources and stable filenames for long documentation module names |
-| `regex` | `hgl_build_tool` | release path and binary checks |
+| `regex` | `hgl_build_tool` | release path, binary and raw rule heading checks |
 | `sha2` | `hgl_build_tool` | SHA-256 fingerprints for the native release cache |
 | `toml` | `hgl_manifest`, `hgl_build_tool`, `hgl_release_notes`, the tests of `hgl_analyser`, `hgl_rust` and `hgl_rust_driver` | the manifest, source ranges for edits and the lock file, workspace version, pin check paths and Core conformance inventory; the manifests of a generated Rust program; the analyser's layer table ([layers](architecture/analyser-layers.md)) |
 | `codespan-reporting` | `hgl_diagnostics` | source excerpts and underlines in rendered diagnostics |

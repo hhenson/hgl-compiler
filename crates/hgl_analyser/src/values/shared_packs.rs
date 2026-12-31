@@ -23,7 +23,7 @@ use hgl_diagnostics::{Category, Code, Diagnostic, Location, Severity};
 use super::call_terms::Place;
 use super::candidates::{Given, typed_by_place};
 use super::dependent_packs::{PackTypes, names_pack, reflected_bounds};
-use super::fit::{accepts_float, is_integer_literal, not_null, nullable, whole};
+use super::fit::{PackFacts, accepts_float, is_integer_literal, not_null, nullable, whole};
 use super::inference::{
     has_tuple_equation, infer_complete, revisit_tuple_inputs, tuple_pack_bindings,
 };
@@ -1125,7 +1125,7 @@ impl Typer<'_> {
 
     /// GEN-7a.1, GEN-3c: only positive type equalities give the body
     /// the entries of a caller pack. Keep the original HIR for instances.
-    fn stated_entries(&self, source: Location) -> Option<Vec<Type>> {
+    pub(super) fn stated_entries(&self, source: Location) -> Option<Vec<Type>> {
         if self.stated_widths(source) == (0, Some(0)) {
             return Some(Vec::new());
         }
@@ -1150,7 +1150,9 @@ impl Typer<'_> {
             .next()
             .map(|pack| pack.types)
     }
+}
 
+impl PackFacts for Typer<'_> {
     /// GEN-7a.1, GEN-10: expand only entries established in the declaration.
     fn known_tuple_entries(&self, types: &[Type]) -> Option<Vec<Type>> {
         let mut expanded = Vec::new();
@@ -1175,7 +1177,7 @@ impl Typer<'_> {
     /// GEN-7a.1, EXPR-7: a tuple literal rebuilding a fixed tail has
     /// one place per projection. Never allocate from a declared bound
     /// alone, since a pack can be much larger than the written tuple.
-    pub(super) fn projected_places(&self, types: &[Type], count: usize) -> Option<Vec<Type>> {
+    fn projected_places(&self, types: &[Type], count: usize) -> Option<Vec<Type>> {
         let (tail @ Type::Parameter { at, name }, prefix) = types.split_last()? else {
             return None;
         };
@@ -1201,31 +1203,6 @@ impl Typer<'_> {
             ));
         }
         Some(places)
-    }
-
-    /// GEN-7a.1, GEN-10: compare the same sequences used to settle the
-    /// shared pack. A callback can prove a splice empty even when the
-    /// generic parameter by itself allows entries.
-    pub(super) fn stated_tuple_agrees(&self, expected: &[Type], actual: &[Type]) -> bool {
-        let left = self.known_tuple_entries(expected);
-        let right = self.known_tuple_entries(actual);
-        let actual = right.as_deref().unwrap_or(actual);
-        let places = left.or_else(|| self.projected_places(expected, actual.len()));
-        let places = places.as_deref().unwrap_or(expected);
-        places.len() == actual.len()
-            && places
-                .iter()
-                .zip(actual)
-                .all(|(a, b)| crate::declared::agree(a, b) || self.stated_projection_agrees(a, b))
-    }
-
-    /// GEN-7a.1: either side may still denote a projected entry.
-    pub(super) fn stated_projection_agrees(&self, expected: &Type, actual: &Type) -> bool {
-        self.stated_projection(actual)
-            .is_some_and(|entry| crate::declared::agree(expected, &entry))
-            || self
-                .stated_projection(expected)
-                .is_some_and(|entry| crate::declared::agree(&entry, actual))
     }
 
     /// EXPR-7, GEN-7a.1: a positional projection of a stated sequence
@@ -1254,7 +1231,9 @@ impl Typer<'_> {
         let position = crate::hir::resolve_index(*index, entries.len())?;
         Some(entries[position].clone())
     }
+}
 
+impl Typer<'_> {
     /// Known positions and widths in a tuple capture (GEN-10).
     fn tuple_shape(&self, pack: &TypePackArgument) -> Shape {
         self.tuple_shape_with_widths(pack, &[])

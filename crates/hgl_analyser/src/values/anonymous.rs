@@ -207,6 +207,7 @@ impl Typer<'_> {
             reads: Vec::new(),
         });
         let outer_flow = self.anonymous_flow.replace(AnonymousFlow {
+            direct_only: direct_call.is_some() && !closes,
             immediate_values,
             immediate_calls: Vec::new(),
             lift,

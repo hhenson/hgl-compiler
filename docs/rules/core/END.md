@@ -77,6 +77,8 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A fixed output rejects writes that restore a cleared leaf in the same
+  evaluation, including through a computed index or a whole write (#4547).
 - A struct, tuple or fixed list assembled from parts ticks on a loss if it stays valid (END-3, TIME-3).
   Losing its last valid part wakes the reader with `modified` false.
 - Whole dictionary invalidation retires the entries and their designations.
@@ -125,6 +127,8 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A write and clear of a fixed part absent on entry cancel. A held part
+  reports one loss, including when two indices name the same position (#4547).
 - The engine dictionary reports net changes on both planes across writes and walks. For structs, tuples and fixed lists, only surviving field writes and losses of held fields publish a still-valid entry (#4889). General nested collection deltas remain open.
 - Repeated writes to a window at one time retain the last arrival and displace
   at most one value by count. Both kinds notify active readers even below
@@ -141,8 +145,9 @@ hgraph: done
 
 - Reads the last valid publication timestamp of a supported endpoint. Null payload
   publications retain a timestamp, invalidated endpoints do not.
-- `last_modified(out)` in a handler is read once, before any handler runs, so
-  that the node's own writes do not move it (TIME-9).
+- `last_modified(out)` in a handler's condition or body is read once, before
+  any handler runs, including for window outputs (TIME-9). Guards that need
+  the pending window arrival remain unsupported (END-9).
 
 hgl-rust: partial
 
@@ -233,9 +238,9 @@ hgraph: partial
   one left it (#2040).
 - A node's body observes its latest staged window arrival, including its
   retention and endpoint metadata (TIME-7).
-- Left: Reports a handler selecting on its own window result, a native
-  call borrowing that result in its `when`, and unsupported window reads
-  and operations.
+- Left: Reports a handler whose guard needs its own window's pending
+  arrival, a native call borrowing that result in its `when`, and unsupported
+  window reads and operations.
 
 hgl-rust: partial
 
@@ -302,5 +307,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- Invalidates a struct field or a tuple or fixed list position, including
+  the leaves of a nested part. Siblings keep their stamps (#4547).
 - Invalidates a whole dictionary or an entry alone.
 - Left: a part inside that entry.

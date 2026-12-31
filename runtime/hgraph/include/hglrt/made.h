@@ -201,6 +201,10 @@ inline std::unordered_map<std::type_index, StructConstant>& struct_constants() {
 
 } // namespace detail
 
+/// FN-3, TIME-9a.1: split an ordinary composite at its abstract children.
+template <class S, class V>
+hgraph::Port<S> composite_constant(hgraph::Wiring& wiring, const V& value);
+
 /// Has `given_constant` wire the struct of the schema `Leaf` (TIME-9a.1). The
 /// compiler calls it as the program starts, in each unit that makes one.
 template <class Leaf>
@@ -209,7 +213,7 @@ bool register_constant() {
     detail::struct_constants().try_emplace(
         std::type_index{typeid(T)}, +[](hgraph::Wiring& wiring, const void* held) {
             detail::register_given<Leaf>();
-            return GivenSource{own_source(constant<T, Leaf>(wiring, *static_cast<const T*>(held)))};
+            return GivenSource{own_source(composite_constant<Leaf>(wiring, *static_cast<const T*>(held)))};
         });
     return true;
 }
@@ -238,7 +242,7 @@ struct NullableStruct {
     static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
                      hgraph::Scalar<"hgl.caller", Caller> caller, hgraph::Out<Form> out) {
         if (detail::admits_whole(fields)) {
-            hglrt::publish(out, std::optional<detail::struct_of_schema_t<S>>{detail::value_of(fields)});
+            hglrt::publish(out, std::optional<schema_value_t<S>>{detail::value_of(fields)});
         } else if (fn_valid(fields)) {
             fail_uncoded("a cast connection of a struct that is valid and not all valid is not written yet",
                          caller.value().where);
@@ -256,7 +260,13 @@ hgraph::Port<Form> cast_port(hgraph::Wiring& wiring, const GraphCast<R>& cast,
     // Condition 3: a type that is no struct is never present.
     if constexpr (!std::is_void_v<detail::struct_of_schema_t<R>>) {
         if (cast.present()) {
-            return ::hglrt::shared_node<NullableStruct<R, Form>>(wiring, cast.value(), Caller{where});
+            if constexpr (detail::plain_abstract<R>) {
+                using Whole = hgraph::TS<detail::struct_of_schema_t<R>>;
+                return ::hglrt::shared_node<NullableStruct<Whole, Form>>(
+                    wiring, whole_port(wiring, cast.value(), where), Caller{where});
+            } else {
+                return ::hglrt::shared_node<NullableStruct<R, Form>>(wiring, cast.value(), Caller{where});
+            }
         }
     }
     // TYPE-14: the type of the null is that of `Form`, as S can be nullable.
@@ -323,6 +333,235 @@ hgraph::Port<hgraph::TSL<C>> made_list(hgraph::Wiring& wiring, std::vector<detai
         made.set_parts(std::move(given), &detail::PartPresent<hgraph::TSL<C>, hgraph::TS<i64>>::wire);
     }
     return made;
+}
+
+template <class S, class V>
+hgraph::Port<S> composite_constant(hgraph::Wiring& wiring, const V& value) {
+    if constexpr (!detail::holds_abstract<S>) {
+        return constant<schema_value_t<S>, S>(wiring, value);
+    } else if constexpr (detail::plain_abstract<S>) {
+        return given_constant<S>(wiring, value);
+    } else if constexpr (detail::bundle<S>) {
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            const auto field = [&]<std::size_t J>() {
+                using C = typename detail::field_of<J, S>::schema;
+                const auto& part = detail::held_part<J>(value);
+                if constexpr (detail::may_be_left_out<V, J>()) {
+                    if (!part) {
+                        return never<C>(wiring);
+                    }
+                    return composite_constant<C>(wiring, *part);
+                } else {
+                    return composite_constant<C>(wiring, part);
+                }
+            };
+            return made<S>(wiring, field.template operator()<I>()...);
+        }(std::make_index_sequence<detail::field_count<S>>{});
+    } else if constexpr (detail::list_schema<S>::value) {
+        using C = typename detail::list_schema<S>::element;
+        std::vector<GivenSource> parts;
+        for (const auto& part : value) {
+            parts.push_back(composite_constant<C>(wiring, part).given());
+        }
+        if constexpr (detail::list_schema<S>::growing) {
+            return made_list<C>(wiring, std::move(parts));
+        } else {
+            return detail::structural<S>(wiring, std::move(parts));
+        }
+    } else {
+        using C = typename detail::dict_schema<S>::entry;
+        auto result = constant<schema_value_t<S>, S>(wiring, value);
+        detail::GivenParts parts;
+        for (const auto& [key, entry] : value) {
+            parts.emplace_back(hgraph::Value{key}, composite_constant<C>(wiring, entry).given());
+        }
+        result.set_parts(std::move(parts), &detail::PartPresent<S, hgraph::TS<typename V::key_type>>::wire);
+        return result;
+    }
+}
+
+namespace detail {
+/// IDX-7: resolve each surviving write against the list before that write.
+/// A masked write has no destination, represented by -1 after resolution.
+template <class S>
+struct MovingPosition {
+    static constexpr auto name = "hgl.moving_position";
+
+    static void eval(hgraph::In<"original", S, hgraph::InputValidity::Unchecked> original,
+                     hgraph::In<"key", hgraph::TS<i64>, hgraph::InputValidity::Unchecked> key,
+                     hgraph::In<"active", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> active,
+                     hgraph::Scalar<"site", Caller> site, hgraph::Out<hgraph::TS<i64>> out) {
+        i64 position = -1;
+        if (active.valid() && active.value()) {
+            position = write_index(whole<hgraph::TS<i64>>::read(key),
+                                   original.base().data_view().indexed_child_count(), site.value()).value_or(-1);
+        }
+        if (!out.valid() || out.value().template checked_as<i64>() != position) {
+            out.set(position);
+        }
+    }
+};
+
+/// TIME-9a.1, IDX-7: parts name possible producers. Only the live
+/// collection determines the length, including gaps and a selected prefix.
+template <class S, class C>
+struct LivePositions {
+    static constexpr auto name = "hgl.live_positions";
+
+    static void eval(hgraph::In<"extent", S, hgraph::InputValidity::Unchecked> extent,
+                     hgraph::In<"slots", hgraph::TSL<C>, hgraph::InputValidity::Unchecked> slots,
+                     hgraph::In<"moving", hgraph::TSL<hgraph::TS<i64>>, hgraph::InputValidity::Unchecked> moving,
+                     hgraph::Scalar<"indices", configured<list<i64>>> indices, hgraph::Out<hgraph::TSL<C>> out) {
+        if (!fn_valid(extent)) {
+            if (fn_valid(out)) {
+                fn_invalidate(out);
+            }
+            return;
+        }
+        const bool sample = !out.valid() || extent.base().delta_is_sampled_rebind();
+        if (out.size() != extent.size() || !out.valid()) {
+            resized(out, extent.size());
+        }
+        const auto& keys = indices.value().held;
+        std::vector<std::optional<std::size_t>> producers(extent.size());
+        for (std::size_t i = 0; i < moving.size(); ++i) {
+            if (fn_valid(moving[i])) {
+                const auto index = static_cast<std::size_t>(endpoint_read<hgraph::TS<i64>>::delta(moving[i]));
+                if (index < producers.size()) {
+                    producers[index] = keys.size() + i;
+                }
+            }
+        }
+        // A fixed reader already follows all writes to its position.
+        for (std::size_t slot = 0; slot < keys.size(); ++slot) {
+            const auto index = static_cast<std::size_t>(keys[slot]);
+            if (index < producers.size()) {
+                producers[index] = slot;
+            }
+        }
+        for (std::size_t index = 0; index < producers.size(); ++index) {
+            const auto slot = producers[index].value_or(slots.size());
+            const auto target = out[index];
+            if (slot >= slots.size() || !fn_valid(slots[slot])) {
+                if (fn_valid(target)) {
+                    invalidated(target);
+                }
+            } else if (sample || !fn_valid(target) || fn_modified(slots[slot]) ||
+                       (slot >= keys.size() && fn_modified(moving[slot - keys.size()]))) {
+                publisher<C>::whole(target, endpoint_read<C>::delta(slots[slot]), std::source_location::current());
+            }
+        }
+    }
+};
+
+/// Wire the known producers by key, independent of their enumeration order.
+/// Each slot is a scalar whole value or a field sample for an ordered step.
+template <class C, class S, class Convert>
+hgraph::Port<hgraph::TSL<C>> live_positions(hgraph::Wiring& wiring, const hgraph::Port<S>& source, Convert convert) {
+    list<i64> indices;
+    std::vector<hgraph::WiringPortRef> slots;
+    if (source.parts()) {
+        for (const auto& [name, part] : *source.parts()) {
+            if (name.has_value()) {
+                const auto index = name.view().template checked_as<i64>();
+                indices.push_back(index);
+                slots.push_back(convert(element_port(source, index)).erased());
+            }
+        }
+    }
+    std::vector<hgraph::WiringPortRef> moving;
+    if (const auto& facts = source.facts(); facts && facts->has_moving_parts()) {
+        if (!facts->moving_parts) {
+            fail(codes::struct_unknown, "a moving list position has no known producer", std::source_location::current());
+        }
+        for (const auto& write : facts->moving_parts(wiring, facts->reach)) {
+            auto index = hgraph::wire<MovingPosition<S>>(wiring, hgraph::Port<S>{wiring, write.parent},
+                hgraph::Port<hgraph::TS<i64>>{wiring, write.key},
+                hgraph::Port<hgraph::TS<hgraph::Bool>>{wiring, write.active}, write.site);
+            moving.push_back(index.erased());
+            slots.push_back(convert(given_port<part_schema_t<S>>(&wiring, write.value)).erased());
+        }
+    }
+    auto values = made_list<C>(wiring, std::move(slots));
+    auto positions = made_list<hgraph::TS<i64>>(wiring, std::move(moving));
+    return hgraph::wire<LivePositions<S, C>>(wiring, source, values, positions,
+                                             configured<list<i64>>{std::move(indices)});
+}
+
+/// FN-11: read the children of a lifted argument after each abstract
+/// child has been wired as its concrete value. The tuple is internal to
+/// this node and never changes the declared shape seen by a user node.
+template <class S, class Parts>
+struct CompositeValue {
+    static constexpr auto name = "hgl.whole_parts";
+    using Value = schema_value_t<S>;
+
+    static void eval(hgraph::In<"parts", Parts, hgraph::InputValidity::Unchecked> parts,
+                     hgraph::Out<hgraph::TS<Value>> out) {
+        if (admits_whole(parts)) {
+            if constexpr (bundle<S> && !tuple_schema<S>) {
+                Value held{};
+                [&]<std::size_t... I>(std::index_sequence<I...>) {
+                    ((held_part<I>(held) = value_of(child<I>(parts))), ...);
+                }(std::make_index_sequence<field_count<S>>{});
+                hglrt::publish(out, held);
+            } else {
+                hglrt::publish(out, value_of(parts));
+            }
+        } else if (fn_valid(out)) {
+            fn_invalidate(out);
+        }
+    }
+};
+
+template <class S>
+using WholeChild = std::conditional_t<holds_abstract<S>, hgraph::TS<schema_value_t<S>>, S>;
+} // namespace detail
+
+/// TIME-9a.2: a lifted value function needs each concrete field, including
+/// fields invisible to a reader of the declared structure.
+template <class S>
+hgraph::Port<detail::WholeChild<S>> composite_port(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
+                                                 std::source_location where) {
+    if constexpr (!detail::holds_abstract<S>) {
+        return port;
+    } else if constexpr (detail::plain_abstract<S>) {
+        return whole_port(wiring, port, where);
+    } else {
+        if (port.stands_for_none()) {
+            return never<detail::WholeChild<S>>(wiring);
+        }
+        if (!detail::is_whole(port.given())) {
+            fail(codes::struct_unknown, "a connection has no whole value to give", where);
+        }
+        if constexpr (detail::bundle<S>) {
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                using Parts = hgraph::UnNamedTSB<hgraph::Field<detail::position_name<I>,
+                    detail::WholeChild<typename detail::field_of<I, S>::schema>>...>;
+                auto parts = made<Parts>(wiring, composite_port(wiring, field_port<I>(port), where)...);
+                return hgraph::wire<detail::CompositeValue<S, Parts>>(wiring, parts);
+            }(std::make_index_sequence<detail::field_count<S>>{});
+        } else if constexpr (detail::list_schema<S>::value) {
+            using List = detail::list_schema<S>;
+            using C = detail::WholeChild<typename List::element>;
+            if constexpr (List::growing) {
+                auto parts = detail::live_positions<C>(wiring, port, [&](const auto& child) {
+                    return composite_port(wiring, child, where);
+                });
+                return hgraph::wire<detail::CompositeValue<S, hgraph::TSL<C>>>(wiring, parts);
+            } else {
+                std::vector<hgraph::WiringPortRef> children;
+                for (std::size_t i = 0; i < List::size; ++i) {
+                    children.push_back(composite_port(wiring, element_port(port, static_cast<i64>(i)), where).erased());
+                }
+                using Parts = hgraph::TSL<C, List::size>;
+                auto parts = detail::structural<Parts>(wiring, std::move(children));
+                return hgraph::wire<detail::CompositeValue<S, Parts>>(wiring, parts);
+            }
+        } else {
+            fail_uncoded("a whole dictionary with abstract entries is not written yet", where);
+        }
+    }
 }
 
 /// MAP-2, SET-1: a dictionary within a position can gain a key without a
@@ -746,12 +985,14 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
     facts.candidates = [fixed, old = original.facts(), value = part.given()](
                            const hgraph::ValueView& name, std::vector<GivenSource>& into) {
         const bool replaces = fixed && name.valid() && name.template checked_as<K>() == *fixed;
-        if (!replaces) {
-            part_candidates(old, name, into);
+        // IDX-7: only a fixed replacement rules out an unknown prior source.
+        if (!replaces && !part_candidates(old, name, into)) {
+            return false;
         }
         if (!fixed || replaces) {
             into.push_back(value);
         }
+        return true;
     };
     facts.moving_parts = [moving, old = original.given(), value = part.given(), index = selector.erased(),
                           result = made.erased(), site](hgraph::Wiring& wiring, const Reach& reach) {

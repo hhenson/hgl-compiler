@@ -1712,13 +1712,14 @@ fn a_public_requires_is_tested_with_the_stated_pack() {
 #[test]
 fn a_candidate_that_takes_its_own_types_is_held_to_the_public_shared_pack() {
     // GEN-4, GEN-10, GEN-17 (#1910 r17): the operator says its callbacks
-    // share `Ps`, so a candidate that takes other types for each is no
-    // candidate for callbacks that disagree, or for values of another width.
+    // share `Ps`, so a candidate that takes other types for each rejects where
+    // it is declared (GEN-6b.1). One whose own pack can be any width is no
+    // candidate for values of another width.
     let header = "module m\nconst fn ints(a: i64, b: i64) -> bool => true\nconst fn strs(a: str, b: str) -> bool => true\n";
     let callbacks = format!(
         "{header}operator sample<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\nimpl const fn sample(f: const fn(a: i64, b: i64) -> bool, h: const fn(a: str, b: str) -> bool) -> bool => true\nexport const fn probe() -> bool => sample(ints, strs)\n"
     );
-    rejects(&callbacks, "operator/operator.no_candidate");
+    rejects(&callbacks, "operator/impl.parameter");
     let values = format!(
         "{header}operator sample<...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> bool\nimpl const fn sample(f: const fn(a: i64, b: i64) -> bool, values: ...i64) -> bool => true\nexport const fn probe() -> bool => sample(ints, 1)\n"
     );

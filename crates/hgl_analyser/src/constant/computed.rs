@@ -9,8 +9,8 @@
 //! so a constant and what it is computed by are one value. GEN-8c also
 //! allows the computation in a struct's generic value argument.
 //!
-//! It follows a function that is not generic and has neither configuration,
-//! `requires` nor `expect`, through its `let`s, its `if`s and its `return`s.
+//! It follows non-generic functions without `requires` or `expect`,
+//! binding configuration and ordinary arguments before reading the body.
 //! What it does not follow, a loop or a native function among them, is a
 //! constant whose value this compiler does not work out. An `if` whose guard
 //! waits for a generic value parameter is held with both its values
@@ -20,12 +20,13 @@ use std::cell::{Cell, RefCell};
 
 use hgl_diagnostics::Location;
 
+use super::operator_calls::named;
 use super::{
     At, Constants, Fault, Scope, Typed, body_of, bound, fails_to_evaluate, fit, names_constant_of,
     parts, value, worked_out, written_type,
 };
 use crate::body::terms::{
-    Arm, CoreName, Head, Input, Match, Operand, Passing, Policy, ReturnScope, Role,
+    Arm, Binder, CoreName, Head, Input, Match, Operand, Passing, Policy, ReturnScope, Role,
 };
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
 use crate::constant_terms::default_of;
@@ -84,13 +85,22 @@ pub(super) fn copies(value: &ConstantValue, scope: &Scope) -> Result<(), Fault> 
     let Some(calls) = &scope.constants.followed else {
         return Ok(());
     };
-    let mut waiting = vec![value];
-    while let Some(value) = waiting.pop() {
+    for value in copied_parts(value) {
         let own = match value {
             ConstantValue::Str(text) => 1 + text.len(),
             _ => 1,
         };
         Calls::spend(&calls.copied, own, COPIED)?;
+    }
+    Ok(())
+}
+
+/// The payloads copied with a constant, including the outer value.
+/// The iterator keeps the pending children between calls to `next`.
+pub(super) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+    let mut waiting = vec![value];
+    std::iter::from_fn(move || {
+        let value = waiting.pop()?;
         match value {
             ConstantValue::Unary(_, of)
             | ConstantValue::Boxed(_, of, _)
@@ -102,14 +112,17 @@ pub(super) fn copies(value: &ConstantValue, scope: &Scope) -> Result<(), Fault> 
             | ConstantValue::Entry(left, right, _)
             | ConstantValue::RangeLength(left, right) => waiting.extend([&**left, &**right]),
             ConstantValue::Choice(parts) => waiting.extend(parts.iter()),
+            ConstantValue::Struct(_, fields) => {
+                waiting.extend(fields.iter().map(|(_, value)| value))
+            }
             ConstantValue::List(values)
             | ConstantValue::Tuple(values)
             | ConstantValue::Set(values, _)
             | ConstantValue::Dict(values, _) => waiting.extend(values),
             _ => {}
         }
-    }
-    Ok(())
+        Some(value)
+    })
 }
 
 /// What the constant expression `used` comes to, as [`super::typed`] reads
@@ -171,6 +184,7 @@ fn follow_calls(
     // reading holds it as, so this reading keeps its own.
     let constants = Constants {
         defer_type_queries: scope.constants.defer_type_queries,
+        folded_structs: scope.constants.folded_structs.clone(),
         defer_comparisons: scope.constants.defer_comparisons,
         left_out: RefCell::new(super::Followed::in_view(
             scope.constants.left_out.borrow().view(),
@@ -391,9 +405,8 @@ pub(crate) fn fails_in_part(
 fn given_to_a_call<'s>(at: At<'s>, scope: &Scope<'s>) -> Option<parts::Inside<'s>> {
     let (function, inputs) = Function::called(at, scope)?;
     let given = function.given(inputs).ok()?;
-    let parameters = function.body.declaration.parameters.iter();
     Some(
-        (parameters.zip(given))
+        given
             .filter_map(|(parameter, given)| {
                 Some((at.to(given?), function.type_of(parameter.annotation, scope)))
             })
@@ -462,6 +475,7 @@ fn may_fail(value: &ConstantValue) -> bool {
         | ConstantValue::Octets { .. }
         | ConstantValue::RangeLength(..) => symbolic(value),
         ConstantValue::Choice(parts) => parts.iter().any(may_fail),
+        ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| may_fail(value)),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(may_fail),
         // EXPR-9: an instance may make two members or two keys the same.
         ConstantValue::Set(..) | ConstantValue::Dict(..) => symbolic(value),
@@ -654,6 +668,7 @@ fn named_call<'b>(at: At<'b>, scope: &Scope) -> Option<NamedCall<'b>> {
 
 /// A function or operator whose signature the constant reader can inspect.
 struct Function<'b> {
+    interface: (OwnerId, &'b OwnerBody),
     owner: OwnerId,
     body: &'b OwnerBody,
     file: FileId,
@@ -665,9 +680,11 @@ impl<'b> Function<'b> {
         let unit = &scope.program.modules[module];
         let declared = &unit.declarations[index];
         let owner = declared.owner?;
+        let body = body_of(scope.program, owner)?;
         Some(Self {
             owner,
-            body: body_of(scope.program, owner)?,
+            interface: (owner, body),
+            body,
             file: unit.files[declared.file].file,
         })
     }
@@ -677,15 +694,44 @@ impl<'b> Function<'b> {
         let call = named_call(at, scope)?;
         let (module, index) = call.id;
         let declared = &scope.program.modules[module].declarations[index];
-        if declared.kind != DeclarationKind::Function(FunctionRole::Value) {
-            return None;
+        let target = match declared.kind {
+            DeclarationKind::Function(FunctionRole::Value) => call.id,
+            // GEN-5, UNIT-13, UNIT-14: before signatures are complete a
+            // size can already need this application's implementation.
+            // Follow only an unambiguous value body. The typing pass still
+            // checks admission and the operator's public contract.
+            DeclarationKind::Operator => {
+                let candidates = scope.constants.left_out.borrow();
+                let choices = super::operator_calls::selectable(
+                    scope.program,
+                    (at.owner, at.used),
+                    call.id,
+                    candidates.candidates(),
+                );
+                let [only] = choices.as_slice() else {
+                    return None;
+                };
+                if !matches!(
+                    scope.program.modules[only.0].declarations[only.1].kind,
+                    DeclarationKind::Implementation(FunctionRole::Value, _)
+                ) {
+                    return None;
+                }
+                *only
+            }
+            _ => return None,
+        };
+        let mut function = Self::of(scope, target)?;
+        if target != call.id {
+            // GEN-4: callers use the operator's labels, even when the
+            // implementation gives its parameters different names.
+            function.interface = Self::of(scope, call.id)?.interface;
         }
-        let function = Self::of(scope, call.id)?;
         let body = function.body;
         let conditional =
             |(slot, _): &(Slot, Use)| matches!(slot, Slot::Requires | Slot::Expect(_));
         let followed = body.declaration.generics.is_empty()
-            && body.declaration.configuration.is_empty()
+            && body.declaration.recovered_configuration.is_empty()
             && !body.roots.iter().any(conditional);
         followed.then_some((function, call.inputs))
     }
@@ -700,32 +746,66 @@ impl<'b> Function<'b> {
         )
     }
 
-    /// EXPR-2: which of `inputs` each parameter is given, by position or by
-    /// its name. `None` for one the call leaves to its default.
-    fn given(&self, inputs: &[Input]) -> Result<Vec<Option<Use>>, Fault> {
-        let parameters = &self.body.declaration.parameters;
-        let mut given: Vec<Option<Use>> = vec![None; parameters.len()];
-        let mut positional = 0;
+    /// GEN-6g: prefer the candidate's default, retaining the owner of
+    /// an inherited expression. GEN-6a matches options by name even if
+    /// the candidate adds options or declares them in another order.
+    fn default_at(&self, slot: usize, parameter: &Binder) -> Option<At<'b>> {
+        let (owner, body) = self.interface;
+        if let Some(used) = default_of(self.body, parameter) {
+            return Some(At {
+                owner: self.owner,
+                body: self.body,
+                used,
+            });
+        }
+        if owner == self.owner {
+            return None;
+        }
+        let public = &body.declaration;
+        let inherited = if parameter.policy == Policy::Configuration {
+            named(&public.configuration, &parameter.parameter_name()?.text)?.1
+        } else {
+            public
+                .parameters
+                .get(slot - self.body.declaration.configuration.len())?
+        };
+        let used = default_of(body, inherited)?;
+        Some(At { owner, body, used })
+    }
+
+    /// EXPR-2, FN-18: configuration entries bind by name in braces.
+    /// GEN-4: ordinary labels belong to the public signature, but the
+    /// values initialize the selected body's own parameters.
+    fn given(
+        &self,
+        inputs: &[Input],
+    ) -> Result<impl Iterator<Item = (&'b Binder, Option<Use>)>, Fault> {
+        let configuration = &self.body.declaration.configuration;
+        let parameters = &self.interface.1.declaration.parameters;
+        let own = &self.body.declaration.parameters;
+        if parameters.len() != own.len() {
+            return Err(Fault::NotConstant);
+        }
+        let mut given = vec![None; configuration.len() + parameters.len()];
+        let mut positional = configuration.len()..given.len();
         for input in inputs {
             let slot = match &input.role {
-                Role::Positional => {
-                    positional += 1;
-                    positional - 1
+                Role::Configuration(label) => {
+                    named(configuration, &label.text).map(|(index, _)| index)
                 }
-                Role::Labelled(label) => parameters
-                    .iter()
-                    .position(|parameter| {
-                        (parameter.name.as_ref()).is_some_and(|name| name.text == label.text)
-                    })
-                    .ok_or(Fault::NotConstant)?,
-                _ => return Err(Fault::NotConstant),
+                Role::Labelled(label) => {
+                    named(parameters, &label.text).map(|(index, _)| configuration.len() + index)
+                }
+                Role::Positional => positional.next(),
+                _ => None,
             };
-            let Some(place) = given.get_mut(slot).filter(|place| place.is_none()) else {
+            let place = slot.and_then(|index| given.get_mut(index));
+            let Some(place) = place.filter(|place| place.is_none()) else {
                 return Err(Fault::NotConstant);
             };
             *place = Some(input.value);
         }
-        Ok(given)
+        Ok(configuration.iter().chain(own).zip(given))
     }
 }
 
@@ -841,6 +921,9 @@ fn temporal_argument(at: At) -> Option<Scalar> {
 /// A parameter's value, by where it is declared.
 type Local = (Location, Typed);
 
+/// A parameter whose default is still to be evaluated in its declaring body.
+type Omitted<'a> = (Location, Type, At<'a>);
+
 /// What the call `at` of a value function comes to, where `scope` follows
 /// calls. [`Fault::NotConstant`] for any other.
 pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
@@ -861,8 +944,8 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
     // element, including a zone whose offset only the run can supply.
     let mut locals: Vec<Local> = Vec::new();
     let mut left_out = Vec::new();
-    for (parameter, given) in (body.declaration.parameters.iter()).zip(function.given(inputs)?) {
-        if parameter.policy != Policy::Parameter
+    for (slot, (parameter, given)) in function.given(inputs)?.enumerate() {
+        if !matches!(parameter.policy, Policy::Parameter | Policy::Configuration)
             || !matches!(parameter.passing, Passing::Ordinary | Passing::Const)
         {
             return Err(Fault::NotConstant);
@@ -878,7 +961,7 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
                 }
                 locals.push((declared, read));
             }
-            None => match default_of(body, parameter) {
+            None => match function.default_at(slot, parameter) {
                 Some(default) => left_out.push((declared, ty, default)),
                 // UNIT-8: a nullable parameter that is left out is null.
                 None if matches!(ty, Type::Nullable(_)) => {
@@ -893,9 +976,9 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
     // inside the call, and is counted before it is.
     let nodes = left_out
         .iter()
-        .map(|(_, _, default)| default.at)
-        .chain([root.used.at])
-        .map(|written| body.origin(written).written_node_count as usize)
+        .map(|(_, _, default)| *default)
+        .chain([root])
+        .map(|at| at.body.origin(at.used.at).written_node_count as usize)
         .sum::<usize>()
         + CALL;
     let outer = calls.nodes.get();
@@ -921,7 +1004,7 @@ fn passed_on(read: &Typed, result: &Type) -> Typed {
 fn evaluated(
     root: At,
     file: FileId,
-    (mut locals, left_out): (Vec<Local>, Vec<(Location, Type, Use)>),
+    (mut locals, left_out): (Vec<Local>, Vec<Omitted<'_>>),
     result: &Type,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
@@ -934,7 +1017,20 @@ fn evaluated(
     };
     // UNIT-8: a default is read where the function is declared.
     for (declared, ty, default) in left_out {
-        let read = defaulted(root.to(default), &ty, &inside)?;
+        let declaring = Scope {
+            file: scope.program.body_tree.files[default.body.key.file as usize].file,
+            ..inside
+        };
+        let read = match defaulted(default, &ty, &declaring) {
+            // GEN-6g: only a type mismatch leaves a nullable parameter
+            // its implicit null. An evaluation failure still propagates.
+            Err(Fault::Mismatch(_))
+                if default.owner != root.owner && matches!(ty, Type::Nullable(_)) =>
+            {
+                Typed::of(ConstantValue::Null, Some(ty))
+            }
+            read => read.map_err(unfit)?,
+        };
         if read.failed || read.needs_offset {
             return Ok(passed_on(&read, result));
         }
@@ -978,7 +1074,7 @@ fn defaulted(at: At, ty: &Type, scope: &Scope) -> Result<Typed, Fault> {
         return Err(Fault::Reported);
     }
     calls.defaults.borrow_mut().push(key);
-    let read = held(at, Some(ty), scope);
+    let read = held_with_fault(at, Some(ty), scope);
     calls.defaults.borrow_mut().pop();
     read
 }
@@ -1271,21 +1367,31 @@ fn given_by(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
 /// The expression `at` as a value of `expected`, its place's type. Braces
 /// that repeat a member or a key fail ([`given_by`]).
 fn held(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    held_with_fault(at, expected, scope).map_err(unfit)
+}
+
+/// GEN-6g: keep a mismatch distinct until a caller has decided whether
+/// the operator's default applies.
+fn held_with_fault(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
     let read = match value(at, expected, scope) {
         Err(Fault::Duplicate { .. }) => failure(expected),
-        read => read.map_err(unfit)?,
+        read => read?,
     };
-    fitted(read, expected, scope)
+    fit_with_fault(read, expected, scope)
 }
 
 /// `read` as a value of `expected`, which it keeps as its type (EXPR-5).
 fn fitted(read: Typed, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    fit_with_fault(read, expected, scope).map_err(unfit)
+}
+
+fn fit_with_fault(read: Typed, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
     let read = read.read_at(expected);
     if read.failed {
         return Ok(failure(expected));
     }
     match expected {
-        Some(expected) => placed(read, expected, scope).map_err(unfit),
+        Some(expected) => placed(read, expected, scope),
         None => Ok(read),
     }
 }

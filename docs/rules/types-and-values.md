@@ -363,6 +363,8 @@ hgraph: partial
   boxed `Type` values work with `any::text()`.
 - `by_value` excludes `any`; `configuration::direct` excludes `any`;
   `nodes::holds_f64` treats `any` as potentially holding `f64`.
+- Lists and tuples of abstract structs can be boxed when core compares the
+  held values. Typed comparisons still call core's comparison (OPS-14, #5123).
 - Boxing refuses a value when its type or a part selects a program's
   `eq_` or `compare_`, or equality selection fails. This includes collection
   keys, concrete descendants of an abstract struct, hoisted branch results
@@ -413,6 +415,7 @@ hgraph: partial
 
 - A held schema names each applied parent once across shared inheritance paths (TYPE-3, TYPE-4, `shared_held_parents_have_bounded_output`, #4829).
 - A nullable struct field projected from an atomic struct publishes an atomic optional. A null guard projects the present payload as one whole struct endpoint (ERR-12, #3826).
+- An atomic struct's bundle holds a nullable service ID as an optional of its scalar schema. The native channel fixture checks both present and null fields (CSVC-6, TYPE-14, SVC-30, #2867).
 - Writes structural temporal lists, tuples, structs, sets and dictionaries, including
   atomic struct connections, and maps supported children to endpoints. An atomic
   struct's whole value carries a list field, fixed or growing, across hgraph's value
@@ -550,6 +553,8 @@ hgl-rust: partial
 
 analyser: partial
 
+- Left: Check fixed list size as part of the type (#5075).
+- Named collections of structs retain each list length for fixed-size checks, including nested rows of different lengths. Shared rows are checked once per expected type position (UNIT-13, `constant_values`, `shared_rows_are_checked_once_per_expected_position`).
 - A present nullable named list checks its actual length at each fixed list dimension, including rows held by name. Null still fits a nullable list (TYPE-14, `constant_values`, `generic_arguments`, #5058).
 - A comprehension over a struct connection has fixed size at the declaration. The instance supplies the field count. An unsized result rejects at the declaration (EXPR-17, GEN-7, #4359).
 - An input whose type settles in a graph instance keeps its fixed size at a declared, written or expected unsized list parameter. Two branches of a conditional argument still need one size (CTRL-13). The exception stops at the parameter itself. An earlier argument, including a callback result, fixes the inferred size (GEN-2b, GEN-7, #3115).
@@ -921,6 +926,7 @@ hgraph: partial
 
 analyser: partial
 
+- Left: Reject a fixed list size change, including at publication (TYPE-16e, ERR-18, #5075).
 - `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of a non-nullable atomic or a window (of a window of a nullable V, `delta<atomic<V>>`, which is `delta<V>` for a scalar V by TYPE-9), and a type of its own for a nullable, an `atomic<W?>`, a list, a set, a dictionary, a struct and a tuple with a position (`delta<tuple<>>` is `tuple<>`)
 - Proposed: a `Type`, or a tuple, collection, nullable or struct that stores one, has no delta (`delta.unsupported_shape`, TYPE-19). Original delta operands are retained until fields resolve, including applications that atomic, result or window normalization erases. Generic function and struct instances project those operands through the existing bounded GEN-7 traversal and reject forbidden substituted payloads. Ordinary struct layouts omit their auxiliary delta layout.
 - The `?` of an input that marks omission is no part of its `delta_value`, also where a struct's fields say so. A property of a generic `V?`'s delta is judged again in each instance, which may have no `value` (TYPE-14, GEN-7, #2064). Left: the `delta<V?>` that an instance forms from a written `delta<T?>` (#4197), which keeps the `?`. A property of a struct's own delta for a field `V?` leaves the `?` out too, where V is non-ordinary by a part of it or by a struct's fields (#4106). The hgraph target declines a generic struct whose argument makes a field's `?` such a mark, `Held<atomic<Quote>>` with a field `list<T>?`.

@@ -108,10 +108,10 @@ operator batch_desk<T>(trades: T) -> str
 impl const fn batch_desk(trades: set<Trade>) -> str => "general"
 impl const fn batch_desk(trades: set<DeferredTrade>) -> str => "forwards"
 
-# GEN-41: ForwardTrade takes the candidate for its nearer parent.
+# EXPR-9, GEN-41: ForwardTrade takes the candidate for its nearer parent.
 test forward_trades_go_to_the_forwards_desk {
     let trade = ForwardTrade(book: "metals", quantity: 5, months: 1)
-    assert batch_desk([trade]) == "forwards"
+    assert batch_desk({trade,}) == "forwards"
     assert booking_desk(trade) == "forwards"
 }
 
@@ -200,7 +200,13 @@ fn bid_levels(bids: Bids<i64>) -> atomic<list<i64>> {
     when modified(bids.levels) { return delta_value(bids.levels) }
 }
 
+fn opening_depth<const N: i64>(levels: atomic<list<i64, N>>) -> i64 {
+    when valid(levels) { return N }
+}
+fn opening_book() -> i64 => opening_depth([102, 101])
+
 test an_empty_book_replaces_all_bids {
+    assert eval opening_book() == [2]
     let full = Bids<i64>(levels: [102, 101])
     let empty = Bids<i64>(levels: [])
     assert eval bid_levels([full, empty]) == [[102, 101], []]

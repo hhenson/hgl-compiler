@@ -1403,11 +1403,12 @@ const fn relay<R, ...Ps{1}, ...Us>(f: const fn(str, ...{Ps}) -> R, xs: ...Us) ->
 }
 
 /// GEN-7c, GEN-17: reflecting the same one-entry suffix twice does
-/// not give it room for two incompatible witnesses (#4213).
+/// not give it room for two incompatible witnesses (#4213). FN-18:
+/// put g before f so only the last argument belongs to f.
 #[test]
 fn two_reflections_of_one_suffix_share_its_witnesses() {
     let source = "module m
-const fn need<...Ps, ...Qs, ...As>(f: const fn(...{Ps}) -> i64, g: const fn(...{Qs}) -> i64, args: ...{As for f}) -> i64
+const fn need<...Ps, ...Qs, ...As>(g: const fn(...{Qs}) -> i64, f: const fn(...{Ps}) -> i64, args: ...{As for f}) -> i64
     requires (any T in types(Ps) { T == i64 }) && (any U in types(Qs) { U == bool }) => f(...args)
 const fn relay<...Us{1}>(f: const fn(...{Us}) -> i64) -> i64 => need(f, f, 1)
 ";
@@ -1622,5 +1623,25 @@ const fn relay<...Us{1}>(xs: ...{Us}) -> i64 => need(...xs)
     accepts(&source.replace(
         "each T in types(Ts) { tuple<...Ts> != tuple<i64, i64> }",
         "tuple<...Ts> != tuple<i64, i64> && each k in arg_keys(Ts) { k != 0 }",
+    ));
+}
+
+/// GEN-7c, GEN-10a, GEN-17a: the second expanded type also witnesses
+/// a key. A sibling quantifier sees the same nonempty pack.
+#[test]
+fn forwarded_keys_and_types_share_the_trial_length() {
+    let source = r#"module m
+const fn need<...Ts>(cells: ...{Ts}) -> str
+    requires each T in types(Ts) { any k in arg_keys(Ts) { k == k } } => "ok"
+const fn relay<...Us>(cells: ...{Us}) -> str => need(...cells)
+test rows {
+    assert relay() == "ok"
+    assert relay(price: 1, currency: "GBP") == "ok"
+}
+"#;
+    accepts(source);
+    accepts(&source.replace(
+        "each T in types(Ts) { any k in arg_keys(Ts) { k == k } }",
+        "!any T in types(Ts) { T == T } || any k in arg_keys(Ts) { k == k }",
     ));
 }

@@ -66,6 +66,12 @@ hgraph: planned
 
 - `+` of two lists or dictionaries, and of a list and an entry, is core's HGL, which runs as any. So are two sets, and a set and a member. The cheat sheet's `collections_in_value_code` runs them.
 
+hgraph and hgl-rust: partial
+
+- Provide the private `_set_insert` value native ahead of the core pin (#4950).
+  It inserts into the local set's own storage. The core candidate still uses
+  its HGL implementation.
+
 ## COLL-9
 
 hgraph: planned
@@ -84,3 +90,11 @@ hgraph: partial
 
 - A set and a dictionary keep the first value of a key and compare a key by its declared parts, in literals, `has`, `remove`, an index and an assignment (#3966). Tests: `demo.selected_keys`, `key_parts_tests.cpp`.
 - Left: `+` and `-` of two collections, and `make_set_` and `make_dict_` called by name, are not tested with such keys.
+
+hgraph and hgl-rust: partial
+
+- The private insertion preserves the first equal member and leaves earlier
+  snapshots unchanged (#4950). Runtime tests cover atomic list payloads and
+  member types with equality on one field. None covers it with a key that goes
+  by parts (TYPE-25, #3966), which hgl-rust does not write yet. Rust value sets
+  currently scan their members for a match.

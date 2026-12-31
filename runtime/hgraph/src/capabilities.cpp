@@ -139,12 +139,8 @@ void DroppedWakeLog::finish() const noexcept {
 Scheduler::Scheduler(hgraph::NodeScheduler view, Hook hook, DroppedWakeLog drop_log)
     : view_(view), hook_(hook), drop_log_(drop_log) {}
 
-bool Scheduler::record_drop(datetime at, bool on_wall_clock) const {
-    if (on_wall_clock && (drop_log_.node == nullptr || drop_log_.node->evaluation_clock().supports_wall_clock())) {
-        return false; // Let hgraph handle real-time requests or an unbound view.
-    }
+void Scheduler::record_drop(datetime at) const {
     drop_log_.record(at);
-    return true;
 }
 
 std::optional<datetime> Scheduler::next_scheduled_time() const noexcept {
@@ -164,7 +160,8 @@ void schedule_Scheduler_duration_str__bool(const Scheduler& capability, duration
 
 void schedule_Scheduler_datetime_str__bool(const Scheduler& capability, datetime at,
                                            const std::optional<str>& tag, bool on_wall_clock) {
-    if (dropped(at, capability.view().now(), capability.hook()) && capability.record_drop(at, on_wall_clock)) {
+    if (dropped(at, capability.view().now(), capability.hook())) {
+        capability.record_drop(at);
         return;
     }
     capability.view().schedule(at, engine_tag(tag), on_wall_clock);

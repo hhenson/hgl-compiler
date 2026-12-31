@@ -593,6 +593,7 @@ what an application has that a module has not:
 
 | Check | Rule | Code |
 | --- | --- | --- |
+| A module value that selects different implementations needs independent signatures. `Program::application_views` holds these readings in path order. Each starts from the unbound store with just its own application header | UNIT-13, UNIT-14, GEN-5 | none |
 | Its path is no other file's. The first file of a path is the unit; each later one is reported and left out | UNIT-14 | `application.duplicate_path` |
 | It exports nothing | UNIT-14 | `application.export` |
 | No `use` names one. The names of such a line are bound to nothing | UNIT-14 | `application.import` |
@@ -1148,9 +1149,9 @@ types of a membership, and the pack keys and spread lengths that
 that no instance is shown to have, `Basis::Supposed`, can show a call closed
 and not open.
 `open_calls.rs` then asks of each decision which step of GEN-5 could prefer
-another candidate. A candidate's parameter may have any
-type (GEN-6b is not enforced), so an operator's own concrete type closes no
-call; it does settle whether brackets are a list, a set or a dictionary.
+another candidate. A candidate's parameter has its operator's
+type or is an `any` (GEN-6b), but an operator's own concrete type closes no
+call yet; it does settle whether brackets are a list, a set or a dictionary.
 
 ### Symbols
 

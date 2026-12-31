@@ -54,6 +54,15 @@ impl StatedPack {
         (self.fewest, self.most)
     }
 
+    /// GEN-10a: keep the stated keys while trying one admitted length.
+    pub(super) fn at_length(self, length: u64) -> Self {
+        Self {
+            fewest: length,
+            most: Some(length),
+            ..self
+        }
+    }
+
     /// GEN-10a: every admitted width is zero.
     pub(super) fn is_empty(&self) -> bool {
         self.most == Some(0)

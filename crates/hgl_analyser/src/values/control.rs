@@ -2143,6 +2143,9 @@ impl<'a> Typer<'a> {
                 });
             }
             None
+        } else if !self.modes.graph() && matches!(sequence.kind, ExprKind::Call { .. }) {
+            self.constant_call_extent(node, &sequence.ty)
+                .map(|size| size.value)
         } else if !self.modes.graph()
             && let ExprKind::Sequence(entries) = &sequence.kind
             && matches!(sequence.ty, Type::List { .. })
@@ -2253,18 +2256,9 @@ impl<'a> Typer<'a> {
             {
                 self.literal_key_extent(node, ty, items.len())
             }
+            (ExprKind::Call { .. }, ty) => self.constant_call_extent(node, ty),
             (ExprKind::Sequence(_), ty) => {
-                let constant = self.given_constant(node, Some(ty)).ok()?;
-                if !crate::constant::worked_out(&constant) {
-                    return None;
-                }
-                match constant {
-                    ConstantValue::List(items) | ConstantValue::Set(items, _) => {
-                        Self::pass_count(items.len())
-                    }
-                    ConstantValue::StringSet(items) => Self::pass_count(items.len()),
-                    _ => None,
-                }
+                Self::collection_count(self.given_constant(node, Some(ty)).ok()?)
             }
             // A substituted dictionary has the parameter's spelling too.
             (ExprKind::Pairs(items), Type::Dict { .. })
@@ -2346,6 +2340,25 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// GEN-8c.3, EXPR-17: count the evaluated result in both graph and
+    /// value code, including a call written in a constant's initializer.
+    fn constant_call_extent(&self, node: &SourceUse, ty: &Type) -> Option<Constant> {
+        Self::collection_count(self.checked_value(node.view(), Some(ty)).ok()?)
+    }
+
+    fn collection_count(value: ConstantValue) -> Option<Constant> {
+        if !crate::constant::worked_out(&value) {
+            return None;
+        }
+        match value {
+            ConstantValue::List(items)
+            | ConstantValue::Set(items, _)
+            | ConstantValue::Dict(items, _) => Self::pass_count(items.len()),
+            ConstantValue::StringSet(items) => Self::pass_count(items.len()),
+            _ => None,
+        }
+    }
+
     /// UNIT-13, EXPR-9: a list keeps every position. Set members and
     /// dictionary keys can coalesce unless their identities are known.
     /// Only then does the duplicate check guarantee one pass per entry.
@@ -2370,6 +2383,9 @@ impl<'a> Typer<'a> {
                     (module, declaration) = (next, index);
                     continue;
                 }
+                if written.callee().is_some() {
+                    return self.constant_call_extent(&written, ty);
+                }
                 written.view().aggregate()?;
                 let entries = written.view().entries().count();
                 return match ty {
@@ -2390,6 +2406,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             return match (&value.kind, &value.ty) {
+                (ExprKind::Call { .. }, ty) => self.constant_call_extent(&source()?, ty),
                 (ExprKind::Sequence(entries), Type::List { .. }) => Self::pass_count(entries.len()),
                 (ExprKind::Sequence(entries), Type::Set(_)) => {
                     self.literal_key_extent(&source()?, &value.ty, entries.len())
@@ -3101,6 +3118,28 @@ pub(super) fn configured_symbols(
         })
 }
 
+/// CTRL-6, TYPE-5, UNIT-8: typing a default can itself check a switch
+/// label with a fresh reader. Leave nested speculative reads to the
+/// ordinary defaults pass and its cycle check. Once typing returns, the
+/// original reader follows further defaults with its own dependency stack.
+fn early_label_default(
+    program: &Program,
+    field: crate::types::FieldRef,
+    ty: &Type,
+) -> Option<crate::hir::DefaultExpr> {
+    use super::operator_defaults::FieldDefaultReads;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static SPECIALIZING: RefCell<()> = const { RefCell::new(()) };
+    }
+    SPECIALIZING.with(|active| {
+        // The borrow spans specialization and is released even on unwinding.
+        let _guard = active.try_borrow_mut().ok()?;
+        program.read_field_default(field, &[], None, ty, &mut Diagnostics::new())
+    })
+}
+
 /// EXPR-13, CTRL-6: convert the selected implementation's result just
 /// like a literal or enum member supplied by placement.
 fn configured_label(
@@ -3108,7 +3147,8 @@ fn configured_label(
     label: &Expr,
     instance: &[(Location, Argument)],
 ) -> Option<ConstantValue> {
-    let result = crate::known_constants::configured_label(program, label, instance)?;
+    let result =
+        crate::known_constants::configured_label(program, label, instance, early_label_default)?;
     placed_label_constant(program, &result, 0, &mut HashMap::new())
 }
 

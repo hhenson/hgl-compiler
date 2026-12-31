@@ -1106,6 +1106,27 @@ pub(crate) fn demands(
             );
         }
     }
+    let runtime_slots = runtime_store_slots(&changing, &dependents);
+    let runtime_slot = |slot: &Slot| runtime_slots.contains(slot);
+    let runtime_store_keys = store_reads
+        .into_iter()
+        .chain(store_arguments)
+        .filter_map(|(at, slots)| slots.iter().any(runtime_slot).then_some(at))
+        .collect();
+    (
+        required,
+        runtime_store_keys,
+        generic_reads,
+        generic_payloads,
+        changing,
+    )
+}
+
+/// TIME-12: follow changing store keys from a recursive cycle into its callees.
+fn runtime_store_slots(
+    changing: &ChangingSlots,
+    dependents: &StoreUses<Declaration>,
+) -> ChangingSlots {
     // A recursive helper can calculate the actual key before using it.
     // A separate compile-time check can still need the initial input:
     // an instance made for it is given no key a cycle changes, at an
@@ -1117,7 +1138,7 @@ pub(crate) fn demands(
     let mut runtime_slots = changing.clone();
     loop {
         let mut grew = false;
-        for (&(called, position), callers) in &dependents {
+        for (&(called, position), callers) in dependents {
             if runtime_slots.contains(&(called, position)) {
                 continue;
             }
@@ -1133,19 +1154,7 @@ pub(crate) fn demands(
             break;
         }
     }
-    let runtime_slot = |slot: &Slot| runtime_slots.contains(slot);
-    let runtime_store_keys = store_reads
-        .into_iter()
-        .chain(store_arguments)
-        .filter_map(|(at, slots)| slots.iter().any(runtime_slot).then_some(at))
-        .collect();
-    (
-        required,
-        runtime_store_keys,
-        generic_reads,
-        generic_payloads,
-        changing,
-    )
+    runtime_slots
 }
 
 pub(crate) use crate::values::{collection_callback, map_bindings};

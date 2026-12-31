@@ -28,7 +28,7 @@ use crate::layout_queries::LayoutChecks;
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
-use crate::program::Equality;
+use crate::program::{CollectionComparison, Equality};
 use crate::types::{Argument, Detail, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
 
@@ -57,7 +57,7 @@ impl<'p> EqualityLookup<'p> {
     pub fn needs_equality_check(&self, ty: &Type, scope: Option<TestCandidateScope>) -> bool {
         let needs_check = |program| {
             matches!(
-                part_equality(program, ty, scope),
+                equality_for(program, ty, scope, true),
                 PartEquality::Declared(_) | PartEquality::Unselected
             )
         };
@@ -196,7 +196,7 @@ impl Program {
         test_candidates: Option<crate::TestCandidateScope>,
         at: Location,
     ) -> Vec<crate::hir::Expr> {
-        part_calls(self, ty, test_candidates, at).calls
+        part_calls(self, ty, test_candidates, at).equality_calls
     }
 
     /// OPS-2: the types of the parts of a value of `ty` that core's
@@ -302,11 +302,24 @@ impl Typer<'_> {
                 ty: ty.clone(),
                 test_candidates: scope,
                 answer: Answer::Unread,
+                collection_comparison: CollectionComparison::Plain,
                 past_size: false,
             });
         }
         let failures = crate::declared::size_failures();
         let answer = self.equality_answer(complement, &ty);
+        // OPS-14. Dictionary comparison uses == for each value. Record it
+        // after reserving the dictionary above so recursive fields stop.
+        if let Type::Dict { value, .. } = &ty
+            && core_dictionary(program, &answer)
+        {
+            self.note_equality((**value).clone());
+        }
+        let collection_comparison = if matches!(ty, Type::List { .. } | Type::Tuple(_)) {
+            self.collection_comparison(&answer)
+        } else {
+            CollectionComparison::Plain
+        };
         if let Some(equality) = program
             .equalities
             .borrow_mut()
@@ -314,8 +327,43 @@ impl Typer<'_> {
             .find(|equality| equality.ty == ty && equality.test_candidates == scope)
         {
             equality.answer = answer;
+            equality.collection_comparison = collection_comparison;
             equality.past_size = crate::declared::size_failures() > failures;
         }
+    }
+
+    /// OPS-14, GEN-16: core's tuple `compare_` already records each member
+    /// answer in `requirements`. Follow those answers once, even for nested tuples.
+    fn collection_comparison(&self, answer: &Answer) -> CollectionComparison {
+        let mut comparison = CollectionComparison::Plain;
+        let program = self.env.program;
+        let structural = structural_equality(program);
+        let mut pending = vec![answer];
+        while let Some(next) = pending.pop() {
+            let Answer::Candidate {
+                module,
+                declaration,
+                generics,
+                requirements,
+                ..
+            } = next
+            else {
+                continue;
+            };
+            let callee = (*module, *declaration);
+            if Some(*module) != program.core() {
+                return CollectionComparison::Declared;
+            }
+            if Some(callee) == structural
+                || matches!(generics.as_slice(), [Argument::Type(ty)]
+                    if super::requirements::abstract_struct(program, ty) == Some(true))
+            {
+                // A sibling tuple member can still select a program candidate.
+                comparison = CollectionComparison::Core;
+            }
+            pending.extend(requirements);
+        }
+        comparison
     }
 
     /// Answer core's equality requirement for two values of one type.
@@ -828,7 +876,22 @@ pub(crate) fn part_equality(
     ty: &Type,
     scope: Option<TestCandidateScope>,
 ) -> PartEquality {
-    let Some(answer) = program.equality(ty, scope) else {
+    equality_for(program, ty, scope, false)
+}
+
+/// TYPE-8, OPS-14: a box checks held structs and their fields separately.
+/// Typed comparisons still need the call that compares those structs.
+fn equality_for(
+    program: &Program,
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    boxing: bool,
+) -> PartEquality {
+    let recorded = program.equalities.borrow();
+    let Some(equality) = recorded
+        .iter()
+        .find(|e| e.ty == *ty && e.test_candidates == scope)
+    else {
         return PartEquality::Unselected;
     };
     let Answer::Candidate {
@@ -836,17 +899,34 @@ pub(crate) fn part_equality(
         declaration,
         requirements,
         ..
-    } = &answer
+    } = &equality.answer
     else {
         return PartEquality::Unselected;
     };
-    if structural_equality(program) == Some((*module, *declaration)) {
+    if structural_equality(program) == Some((*module, *declaration))
+        || (matches!(ty, Type::Dict { .. }) && core_dictionary(program, &equality.answer))
+    {
         PartEquality::Structural
-    } else if of_core(program, *module, requirements) {
+    } else if of_core(program, *module, requirements)
+        && match equality.collection_comparison {
+            CollectionComparison::Plain => true,
+            CollectionComparison::Core => boxing,
+            CollectionComparison::Declared => false,
+        }
+    {
         PartEquality::Plain
     } else {
-        PartEquality::Declared(answer)
+        PartEquality::Declared(equality.answer.clone())
     }
+}
+
+/// OPS-12, OPS-14. Walk a dictionary's values only when core supplies
+/// both the default equality and its comparison. Either can be overridden.
+fn core_dictionary(program: &Program, answer: &Answer) -> bool {
+    matches!(answer, Answer::Candidate { module, requirements, .. }
+        if Some(*module) == program.core()
+            && matches!(requirements.as_slice(), [Answer::Candidate { module: order, .. }]
+                if order == module))
 }
 
 /// True where the candidate is core's, and so is each that answers its
@@ -963,7 +1043,7 @@ fn candidate_call(
 #[derive(Default)]
 pub(super) struct PartCalls {
     /// All calls needed by the instance pass.
-    pub(super) calls: Vec<Expr>,
+    equality_calls: Vec<Expr>,
     /// Whether any call uses a candidate the program declares.
     pub(super) declared: bool,
     /// Abstract parts whose held fields may need such a candidate.
@@ -996,14 +1076,14 @@ pub(super) fn part_calls(
                     seen.push(part.clone());
                     if let Some(call) = part_call(program, &answer, &part, scope, at) {
                         found.declared = true;
-                        found.calls.push(call);
+                        found.equality_calls.push(call);
                     }
                 }
                 PartEquality::Plain if !seen.contains(&part) => {
                     seen.push(part.clone());
                     if let Some(call) = program.parent_equality_call(&part, scope, at) {
                         found.parents.push(part);
-                        found.calls.push(call);
+                        found.equality_calls.push(call);
                     }
                 }
                 PartEquality::Structural => walk(program, &part, (scope, at), seen, found),

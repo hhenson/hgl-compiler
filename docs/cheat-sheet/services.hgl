@@ -140,6 +140,8 @@ adaptor two{burst: i64 = 2} serves seen {
 }
 adaptor watcher serves seen, link {
     seen = wire("go")
+    # SVC-13, SVC-40 take both members from the composed call.
+    let failure = wire.error
     link = wire.status
 }
 
