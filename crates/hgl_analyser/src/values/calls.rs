@@ -4896,6 +4896,33 @@ pub(crate) mod tests {
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     }
 
+    /// GEN-5, FN-17: `pick(n, "a")` is an `i64` alone and the type of `n` where
+    /// a `Box` of that is expected. So the callback selects the temporal
+    /// candidate of `op`, and `choose` its temporal definition, whether the type
+    /// of `n` is written or inferred (#4579). The result tells which was taken.
+    #[test]
+    fn a_probed_callback_selects_as_one_with_its_type_written() {
+        let header = concat!(
+            "struct Box<A> {\n    value: A\n}\n",
+            "operator pick<X, P, R>(x: X, tag: P) -> R\n",
+            "impl const fn pick<X>(x: X, tag: str) -> i64 => 0\n",
+            "impl const fn pick<X>(x: X, tag: str?) -> X => x\n",
+            "operator op<U, B>(a: U, b: B) -> i64\n",
+            "impl const fn op<U>(a: U, b: any) -> i64 => 1\n",
+            "impl fn op<U>(a: U, b: Box<U>) -> i64 => 2\n",
+            "const fn choose<T>(f: const fn(T) -> i64, x: T) -> i64 => f(x)\n",
+            "fn choose<T>(f: fn(T) -> i64, x: T) -> str => \"temporal\"\n",
+        );
+        for input in ["n: f64", "n"] {
+            let call = format!("choose(fn({input}) => op(n, Box(value: pick(n, \"a\"))), 2.5)");
+            let body = format!(
+                "{header}fn g(tick: i64) -> str {{\n    let role: str = {call}\n    return role\n}}\n"
+            );
+            let (diagnostics, ..) = check_with_read_counts(&body);
+            assert!(!diagnostics.has_errors(), "{input}: {diagnostics:?}");
+        }
+    }
+
     /// FN-4 and FN-17: generic pair and non-pair callbacks with inferred
     /// parameter or result types keep bounded reads at depths 16 and 32.
     #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]

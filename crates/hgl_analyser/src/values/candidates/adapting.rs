@@ -73,22 +73,30 @@ impl Typer<'_> {
             // One that can never be is not read: along a chain of calls
             // each reading would read all those inside it again.
             && !(settled(self.env.program, &given.value) && apart(alone, ty))
-            && !(whole(alone) && self.awaits_probed_call(alone, ty))
+            && !(whole(alone) && self.awaits_probed_call(given, alone, ty))
             && self.fits_argument_place(given, ty, widening)
     }
 
-    /// FN-4, FN-17: whether a value of type `alone` differs from `ty` where
-    /// that names what a call whose role is being probed has yet to decide.
-    /// The probe reads a callback under the template as it is declared, so the
-    /// `n` of `ap(fn(n) => n + ap(..., 1), 1)` is of the `T` of `ap` there. The
-    /// inner call, an `i64` alone, is not read again as that `T`: the reading
-    /// would tell nothing of the role, and each level of nested callbacks would
-    /// read all those inside it again (#4508). A parameter of the declaration
-    /// being read is left to the ordinary reading (GEN-7).
-    fn awaits_probed_call(&self, alone: &Type, ty: &Type) -> bool {
+    /// FN-4, FN-17: whether `given`, of type `alone`, differs from `ty` where
+    /// that names what a call whose role is being probed has yet to decide,
+    /// and is not to be read again there. The probe reads a callback under the
+    /// template as it is declared, so the `n` of `ap(fn(n) => n + ap(..., 1), 1)`
+    /// is of the `T` of `ap` there.
+    ///
+    /// A [`settled`] value is none of that `T` in any place. One that holds an
+    /// anonymous function is not read again either, as the inner `ap(..., 1)`:
+    /// each level of nested callbacks would read all those inside it again
+    /// (#4508). Any other is read there, as it is where the callback writes its
+    /// type: the call of an operator in it can select another candidate, so the
+    /// `Box<i64>` of `Box(value: pick(n))` can be a `Box<T>` (GEN-5, #4579).
+    /// A parameter of the declaration being read is left to the ordinary
+    /// reading (GEN-7).
+    fn awaits_probed_call(&self, given: &Given, alone: &Type, ty: &Type) -> bool {
         let own = &self.env.signature.generics;
         self.selection.probing_pair_role > 0
             && differs_where(alone, ty, &|at| own.iter().all(|generic| generic.at != at))
+            && (settled(self.env.program, &given.value)
+                || given.node.as_ref().is_none_or(holds_callback))
     }
 
     /// `operand` of an `==` beside one of type `other`. TYPE-14, OPS-2: beside
@@ -509,6 +517,16 @@ fn settled(program: &Program, value: &Expr) -> bool {
     };
     parts.decided().into_iter().all(given)
         && (parts.arguments.iter()).all(|argument| settled(program, &argument.value))
+}
+
+/// Whether an anonymous function is written anywhere in `node` (FN-14).
+fn holds_callback(node: &SourceUse) -> bool {
+    let mut found = false;
+    node.visit(|part| {
+        found |= part.lambda();
+        !found
+    });
+    found
 }
 
 /// Whether both are a result, both a `T?`, or neither is either.
