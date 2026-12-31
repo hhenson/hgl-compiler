@@ -362,8 +362,8 @@ hglrt::testing::Entry split(Dense<i64> keys, Dense<i64> bids, std::optional<Dens
         const auto shaped = hglrt::branch_inputs(given);
         CHECK(shaped.shapes.size() == 2);
         std::vector<hgraph::SwitchBranchGraph> branches;
-        branches.push_back({hgraph::Value{i64{1}}, hglrt::compile_branch<Branch>(wiring, shaped.shapes)});
-        branches.push_back({hgraph::Value{i64{2}}, hglrt::compile_branch<Otherwise>(wiring, shaped.shapes)});
+        branches.push_back({hgraph::Value{i64{1}}, hglrt::compile_branch<Branch>(wiring, shaped)});
+        branches.push_back({hgraph::Value{i64{2}}, hglrt::compile_branch<Otherwise>(wiring, shaped)});
         const Port<TS<i64>> result{
             wiring, hglrt::switch_<TS<i64>>(wiring, key, shaped.sources, std::move(branches))};
         hgraph::wire<hglrt_test::Record>(wiring, result, hglrt::str{hglrt::testing::run_output});

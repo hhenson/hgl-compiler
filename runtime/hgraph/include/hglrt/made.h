@@ -11,6 +11,7 @@
 // they come, so that a reader sees what it would of the connections.
 #pragma once
 
+#include <hglrt/calls.h>
 #include <hglrt/collections.h>
 #include <hglrt/control.h>
 #include <hglrt/key_parts.h>
@@ -20,7 +21,6 @@
 #include <hglrt/references.h>
 #include <hglrt/sources.h>
 #include <hglrt/structs.h>
-#include <hglrt/unique_nodes.h>
 #include <hglrt/values.h>
 
 #include <hgraph/types/generated.h>
@@ -306,7 +306,7 @@ hgraph::Port<hgraph::TSD<K, V>> made_dictionary(hgraph::Wiring& wiring, const K 
     const auto wired = [&]<class Node>(std::type_identity<Node>,
                                        const auto&... inputs) -> hgraph::Port<hgraph::TSD<K, V>> {
         if constexpr (detail::holds_key_parts<K>) {
-            return hgraph::Port<hgraph::TSD<K, V>>{wiring, detail::unique_node<Node>(wiring, whole, named, inputs...)};
+            return hgraph::Port<hgraph::TSD<K, V>>{wiring, detail::add<Node>(wiring, whole, named, inputs...)};
         } else {
             return hgraph::wire<Node>(wiring, whole, named, inputs...);
         }

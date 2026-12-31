@@ -59,6 +59,7 @@
 // channels an adaptor of HGL serves stand on it too (service_channels.h).
 #pragma once
 
+#include <hglrt/calls.h>
 #include <hglrt/capture.h>
 #include <hglrt/collections.h>
 #include <hglrt/control.h>
@@ -69,7 +70,6 @@
 #include <hglrt/list_endpoints.h>
 #include <hglrt/service_ids.h>
 #include <hglrt/structs.h>
-#include <hglrt/unique_nodes.h>
 #include <hglrt/value_text.h>
 #include <hglrt/values.h>
 
@@ -620,12 +620,8 @@ void check_timeout(duration timeout);
 void served(std::string_view name, Instance& instance, hgraph::WiringPortRef output,
             const hgraph::WiringInstance* reads);
 
-/// Adds the node `N`, one that hgraph interns with no other: two equal calls
-/// are two clients (CSVC-14). `arguments` are its hook's, in order.
-template <class N, class... Arguments>
-hgraph::WiringPortRef add(hgraph::Wiring& wiring, const Arguments&... arguments) {
-    return ::hglrt::detail::unique_node<N>(wiring, arguments...);
-}
+// SVC-3: a service call always creates a fresh client.
+using ::hglrt::detail::add;
 
 } // namespace detail
 } // namespace hglrt::services

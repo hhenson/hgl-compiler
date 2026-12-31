@@ -280,10 +280,15 @@ impl ConstantValue {
                 },
             ) if left_of.declared == right_of.declared => alike(left.compared(right, floats)),
             (left, right) if left.symbolic_form() || right.symbolic_form() => None,
+            // TYPE-14: a pending lift from `T?` is absent where its value
+            // comes to null, which only an instance knows (GEN-7).
+            (V::Boxed(_, _, true), V::Null) | (V::Null, V::Boxed(_, _, true)) => None,
             // TYPE-8: only like payload types compare their values (UNIT-13).
-            (V::Boxed(a, left, _), V::Boxed(b, right, _)) => {
+            (V::Boxed(a, left, left_lifted), V::Boxed(b, right, right_lifted)) => {
                 if a != b && a.identity()? != b.identity()? {
-                    Some(false)
+                    // TYPE-14: two pending lifts are equal where both are
+                    // absent, whatever their payload types.
+                    (!(*left_lifted && *right_lifted)).then_some(false)
                 } else {
                     left.compared(right, floats)
                 }
@@ -1291,6 +1296,46 @@ mod tests {
             for (left, right) in [(&zeros, &other), (&other, &zeros)] {
                 assert_eq!(left.equals(right), Some(equal), "{left:?} == {right:?}");
                 assert_eq!(left.same(right), Some(same), "{left:?} is {right:?}");
+            }
+        }
+    }
+
+    /// TYPE-8, TYPE-14, UNIT-13: a lift that waits for its parameter may be
+    /// absent, so it is not told apart from `null`, nor from another such
+    /// lift of any type. A present box is no `null`, and is apart from every
+    /// box of another type, a pending lift among them.
+    #[test]
+    fn a_pending_lift_may_be_absent() {
+        let file = hgl_source::SourceMap::new().add("m.hgl", "").unwrap();
+        let parameter = |name: &str, start| ConstantValue::Parameter {
+            name: name.to_string(),
+            at: Location::new(file, hgl_source::Span::new(start, start + 1)),
+        };
+        let boxed = |scalar, value, lifted| {
+            ConstantValue::Boxed(Box::new(Type::Scalar(scalar)), Box::new(value), lifted)
+        };
+        let null = ConstantValue::Null;
+        let open = boxed(Scalar::I64, parameter("N", 0), true);
+        let other = boxed(Scalar::I64, parameter("M", 1), true);
+        let text = boxed(Scalar::Str, parameter("S", 2), true);
+        let present = boxed(Scalar::I64, parameter("P", 3), false);
+        let seven = boxed(Scalar::I64, ConstantValue::Int(7), false);
+        let word = boxed(Scalar::Str, ConstantValue::Str("a".to_string()), false);
+        for (one, two, expected) in [
+            (&open, &null, None),
+            (&open, &open, Some(true)),
+            (&open, &other, None),
+            (&open, &text, None),
+            (&open, &seven, None),
+            (&open, &word, Some(false)),
+            (&present, &null, Some(false)),
+            (&present, &text, Some(false)),
+            (&seven, &null, Some(false)),
+            (&seven, &word, Some(false)),
+        ] {
+            for (left, right) in [(one, two), (two, one)] {
+                assert_eq!(left.equals(right), expected, "{left:?} == {right:?}");
+                assert_eq!(left.same(right), expected, "{left:?} is {right:?}");
             }
         }
     }

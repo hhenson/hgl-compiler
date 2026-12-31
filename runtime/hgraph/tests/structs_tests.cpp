@@ -441,6 +441,54 @@ TEST_CASE("a field of an atomic struct follows each whole publication (TYPE-9, E
     CHECK(bid_ticks == std::vector<std::pair<datetime, i64>>{{start, 10}, {start + 1us, 10}, {start + 2us, 11}});
 }
 
+/// `fn rows(n: i64) -> atomic<dict<str, Quote>>`: `"a"`, and `"b"` once n is 2.
+struct WholeRows {
+    static constexpr auto name = "test::whole_rows";
+    using Rows = hglrt::dict<hglrt::str, t::Quote>;
+
+    static void eval(hgraph::In<"n", hgraph::TS<i64>> n, hgraph::Out<hgraph::TS<Rows>> out) {
+        const i64 at = hglrt::checked_whole(n);
+        Rows rows = hglrt::dict_of<hglrt::str, t::Quote>({{hglrt::str{"a"}, t::Quote{at, 7}}});
+        if (at >= 2) {
+            rows.insert_or_assign(hglrt::str{"b"}, t::Quote{at * 10, 8});
+        }
+        hglrt::publish(out, rows);
+    }
+};
+
+/// `fn named(n: i64) -> str`: `"a"` for 1 and `"b"` for any other.
+struct RowName {
+    static constexpr auto name = "test::row_name";
+
+    static void eval(hgraph::In<"n", hgraph::TS<i64>> n, hgraph::Out<hgraph::TS<hglrt::str>> out) {
+        out.set(hglrt::str{hglrt::checked_whole(n) == 1 ? "a" : "b"});
+    }
+};
+
+TEST_CASE("a part of an entry of an atomic dictionary follows the whole and the key (TYPE-9, GEN-21)") {
+    const auto run = [](Dense<i64> rows, Dense<i64> keys) {
+        bid_ticks.clear();
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            const auto whole = hgraph::wire<WholeRows>(wiring, replayed(wiring, rows));
+            const auto key = hgraph::wire<RowName>(wiring, replayed(wiring, keys));
+            hgraph::wire<KeepTicks>(
+                wiring, hglrt::atomic_entry<hgraph::TS<i64>, std::index_sequence<0>>(wiring, whole, key));
+        });
+    };
+    run(Dense<i64>{2, 3, std::nullopt, 3}, Dense<i64>{1, std::nullopt, 2, std::nullopt});
+    CHECK(bid_ticks == std::vector<std::pair<datetime, i64>>{
+                           {start, 2}, {start + 1us, 3}, {start + 2us, 30}, {start + 3us, 30}});
+    // ERR-6, GEN-21b: the strict read of a key that is not there.
+    std::optional<std::string> code;
+    try {
+        run(Dense<i64>{1}, Dense<i64>{2});
+    } catch (const std::exception& failure) {
+        const std::optional<hglrt::error> carried = hglrt::carried_error(failure);
+        code = carried.has_value() ? carried->code : std::nullopt;
+    }
+    CHECK(code == "value.missing_key");
+}
+
 /// `fn make_book(size: i64) -> Book`: the whole book, then its size alone.
 struct MakeBook {
     static constexpr auto name = "test::make_book";

@@ -15,6 +15,7 @@
 #include <doctest/doctest.h>
 #include <hgraph/types/generated.h>
 
+#include <array>
 #include <chrono>
 #include <optional>
 #include <source_location>
@@ -32,6 +33,54 @@ using namespace std::chrono_literals;
 using hglrt_test::start;
 
 using hglrt_test::replayed;
+
+TEST_CASE("child lookup follows input aliases and appends the local path (FN-3, TIME-10)") {
+    using Port = hgraph::WiringPortRef;
+    const auto* schema = hgraph::schema_descriptor<hgraph::TS<i64>>::ts_meta();
+    hglrt::detail::Connections child;
+    const hglrt::detail::Endpoint whole{1, 0, {1}, {}};
+    const hglrt::detail::Endpoint first{1, 0, {1, 0}, {}};
+    const hglrt::detail::Endpoint pair{0, 0, {}, {whole, first}};
+    const hglrt::detail::Endpoint swapped{0, 0, {}, {first, whole}};
+    CHECK(hglrt::detail::Binding(pair).hash != hglrt::detail::Binding(swapped).hash);
+    child.inputs = {whole, first, first};
+    // Visit out of order, including a repeat and a different projection.
+    CHECK(child.resolve(Port::boundary_source(2, {}, schema)) == first);
+    CHECK(child.resolve(Port::boundary_source(0, {0}, schema)) == first);
+    CHECK(child.resolve(Port::boundary_source(1, {}, schema)) == first);
+    CHECK_FALSE(child.resolve(Port::boundary_source(0, {1}, schema)) == first);
+    CHECK(child.resolve(Port::boundary_source(0, {}, schema)) == whole);
+}
+
+struct ReferenceAdapters {
+    using S = hgraph::TS<i64>;
+    using Argument = hglrt::detail::CaptureArgument<hgraph::Port<hgraph::REF<S>>>;
+    static constexpr auto name = "test::reference_adapters";
+
+    static hgraph::Port<S> compose(hgraph::Wiring& wiring, Argument::Type a, Argument::Type b,
+                                   Argument::Type c) {
+        const auto left = Argument::inside(wiring, a);
+        CHECK(left.node() == Argument::inside(wiring, b).node());
+        CHECK(left.node() != Argument::inside(wiring, c).node());
+        const auto split = hglrt::split_reference<S>(wiring, a);
+        CHECK(split.node() == hglrt::split_reference<S>(wiring, b).node());
+        CHECK(split.node() != hglrt::split_reference<S>(wiring, c).node());
+        return split;
+    }
+};
+
+TEST_CASE("FN-3, FN-16: capture and map adapters share by the original designation") {
+    hgraph::Wiring wiring;
+    hglrt::Calls root;
+    const auto x = replayed(wiring, Dense<i64>{7});
+    const auto y = replayed(wiring, Dense<i64>{7, 8});
+    using Argument = ReferenceAdapters::Argument;
+    const auto a = Argument::outside(wiring, x);
+    const auto b = Argument::outside(wiring, x);
+    const auto c = Argument::outside(wiring, y);
+    const std::array inputs{a.erased(), b.erased(), c.erased()};
+    (void)hglrt::compile_child<ReferenceAdapters>(wiring, hglrt::Calls::inputs(inputs));
+}
 
 /// `fn attempt(value: i64) -> i64 { state count: i64 = 0; when { count += 1;
 /// if value < 0 { fail }; return count } }`: counts its evaluations, and
@@ -157,6 +206,39 @@ struct KeepErrors {
         errors.push_back(hglrt::checked_whole(failure));
     }
 };
+
+// FN-3, ERR-8: a failure stops the whole child, so count evaluations
+// without failing and inspect the counts only after the run.
+struct CountSink {
+    static constexpr auto name = "test::count_sink";
+    inline static std::array<int, 2> visits{};
+
+    static void eval(hgraph::In<"value", hgraph::TS<i64>>, hgraph::Scalar<"tag", i64> tag) {
+        ++visits.at(static_cast<std::size_t>(tag.value()));
+    }
+};
+
+struct CapturedSinks {
+    static void compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> a,
+                        hgraph::Port<hgraph::TS<i64>> b) {
+        hglrt::shared_node<CountSink>(wiring, a, i64{0});
+        hglrt::shared_node<CountSink>(wiring, b, i64{0});
+        hglrt::shared_node<CountSink>(wiring, b, i64{1});
+    }
+};
+
+TEST_CASE("aliased capture inputs share a sink only for equal configurations (FN-3)") {
+    CountSink::visits = {};
+    errors.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto input = replayed(wiring, Dense<i64>{7, -1, 8, 9});
+        const auto boundary = hglrt::capture<CapturedSinks>(wiring, input, input);
+        hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
+    });
+    CHECK(errors.empty());
+    CHECK(CountSink::visits[0] == 4);
+    CHECK(CountSink::visits[1] == 4);
+}
 
 /// A sink with two distinct raise sites for equal errors (ERR-4, ERR-17).
 struct Check {
@@ -806,6 +888,22 @@ TEST_CASE("an error and a result are named, written and hashed as their equality
     CHECK(hglrt::testing::text_of(hglrt::result<i64>{std::unexpect, plain}) == R"(err(error(message: "m")))");
     // ERR-4: "Equality excludes provenance", and so does the hash.
     CHECK(placed == coded);
+    // FN-3: a replay keeps the original context even inside an atomic list.
+    const auto same_recording = [&](const hglrt::error& other) {
+        using Items = hglrt::list<std::tuple<hglrt::datetime, hglrt::error>>;
+        return hglrt::detail::identical(Items{{start, placed}}, Items{{start, other}});
+    };
+    CHECK(same_recording(placed));
+    CHECK_FALSE(same_recording(coded));
+    auto changed = placed;
+    changed.context->node = "test::node@2";
+    CHECK_FALSE(same_recording(changed));
+    changed = placed;
+    changed.context->phase = "stop";
+    CHECK_FALSE(same_recording(changed));
+    changed = placed;
+    changed.context->evaluation_time = start + 1us;
+    CHECK_FALSE(same_recording(changed));
     CHECK(hglrt::hash_of(placed) == hglrt::hash_of(coded));
     CHECK(hglrt::hash_of(hglrt::result<i64>{std::unexpect, placed}) ==
           hglrt::hash_of(hglrt::result<i64>{std::unexpect, coded}));

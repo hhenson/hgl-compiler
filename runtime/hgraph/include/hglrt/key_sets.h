@@ -1,6 +1,8 @@
 // Core's SET-1 dictionary key set and MAP-5 lifecycle key joins.
 #pragma once
 
+#include <hglrt/calls.h>
+
 #include <hglrt/collections.h>
 
 #include <hgraph/types/generated.h>
@@ -142,7 +144,7 @@ void pass_keys_on(const hgraph::TSOutputView& target);
 /// END-10: follow the selected split entry for the lifetime of the child.
 template <class V>
 hgraph::Port<V> split_reference(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<hgraph::TimeSeriesReference>> entry) {
-    return hgraph::wire<key_sets_detail::SplitReference<V>>(wiring, entry).template as<V>();
+    return ::hglrt::shared_node<key_sets_detail::SplitReference<V>>(wiring, entry).template as<V>();
 }
 
 /// SET-1: the keys of an ordinary dictionary, independent of its values.

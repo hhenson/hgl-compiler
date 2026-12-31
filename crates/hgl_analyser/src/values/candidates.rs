@@ -137,7 +137,8 @@ use super::selection::{self, Specific};
 use super::shared_packs::{is_pack, reopen_where};
 use super::slots::Takes;
 use super::unification::{
-    bare_parameter, infer, infer_key_parts, infer_whole_packs, result_match, type_pack,
+    atomic_result_input, bare_parameter, infer, infer_key_parts, infer_whole_packs, result_match,
+    settle_atomic_result, type_pack,
 };
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
@@ -1895,7 +1896,7 @@ impl<'a> Typer<'a> {
             .collect();
         // GEN-2: what the call writes, then its place, then its arguments.
         let mut found = written.map_or(vec![None; public.generics.len()], <[_]>::to_vec);
-        from_place(public, expected, &mut found);
+        from_place(public, expected, &supplied, &mut found);
         self.infer_operator_inputs(public, &mut found, &supplied);
         let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
         // GEN-2, GEN-8: what the call writes of a public generic value
@@ -4896,45 +4897,7 @@ fn candidate_bindings(
 ) -> Option<(Vec<Option<Argument>>, Vec<hir::TypePackArgument>, bool)> {
     let generics = &signature.generics;
     let value_candidate = declaration.kind.role() == Some(Role::Value);
-    let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
-    if let Some(callback) = &wanted.callback {
-        for (index, generic) in generics.iter().enumerate() {
-            if matches!(generic.kind, GenericKind::Value(_))
-                && let Some(option) = callback
-                    .values
-                    .iter()
-                    .find(|option| option.name == generic.name)
-            {
-                found[index] = Some(Argument::Constant(option.value.clone()));
-            }
-        }
-    }
-    // GEN-2: what the call writes decides first. A generic value
-    // parameter it gives by name is that, whatever an argument's type
-    // would say of it: `pick(pair, N: 3)` for `value: list<i64, N>` asks
-    // for a list of three, and a list of two is then no argument for it.
-    for (position, place) in bound.iter().enumerate() {
-        if let Place::Generic(index) = *place {
-            let given = &given[position];
-            // EXPR-5: a value of the option's type, as this candidate
-            // declares it: `scale: 1` is the `f64` one.
-            let expected = match &generics[index].kind {
-                GenericKind::Value(ty) if !names_parameter(ty) => Some(ty),
-                _ => None,
-            };
-            // GEN-6h: synthetic calls have the option's value but no source node.
-            let text = match &given.node {
-                Some(node) => constant_text(node),
-                None if given.constant.is_some() => String::new(),
-                None => continue,
-            };
-            let value = typer
-                .option_constant(given, expected)
-                .and_then(Result::ok)
-                .unwrap_or(ConstantValue::Unknown);
-            found[index] = Some(Argument::Constant(Constant { text, value }));
-        }
-    }
+    let mut found = binding::written_values(typer, generics, (given, bound), wanted);
     if Some(module) == typer.env.program.core() && declaration.name == "convert" {
         listed::bind_enum_destination(signature, wanted, &mut found);
     }
@@ -4943,10 +4906,15 @@ fn candidate_bindings(
     // str) -> V` is the `i64?` that `get<i64?>(global_state, key)`
     // writes (core's CAP-6).
     let open_result = listed::bind_listed(listed, signature, &mut found);
-    let result_fallback = signature
-        .result
-        .as_ref()
-        .zip(wanted.place.filter(|_| listed.is_none()))
+    let result = signature.result.as_ref();
+    let result = result.zip(wanted.place.filter(|_| listed.is_none()));
+    // GEN-2b, TYPE-9: an argument, in the form tried here, that makes the `T`
+    // of an `atomic<T>` result a nullable goes before an `i64?` place.
+    let open_atomic = result
+        .filter(|_| !wanted.explicit_result)
+        .and_then(|(_, place)| Some((atomic_result_input(signature, place, &found)?, place)));
+    let result_fallback = result
+        .filter(|_| open_atomic.is_none())
         .and_then(|(result, place)| {
             infer_from_place(result, place, wanted.explicit_result, generics, &mut found)
         });
@@ -5119,7 +5087,16 @@ fn candidate_bindings(
             for (generic, was) in before.into_iter().enumerate() {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
+            if let Some((index, place)) = open_atomic
+                && found[index].is_some()
+            {
+                settle_atomic_result(signature, place, index, &mut found);
+            }
         }
+    }
+    if let Some((index, place)) = open_atomic {
+        super::inference::settle_tuple_inputs(&tuple_inputs, generics, &mut found);
+        settle_atomic_result(signature, place, index, &mut found);
     }
     super::inference::settle_tuple_inputs(&tuple_inputs, generics, &mut found);
     // GEN-2b (item 4), GEN-5: a tuple known in part, `(1, null)`, decides no

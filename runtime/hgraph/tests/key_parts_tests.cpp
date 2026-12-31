@@ -136,6 +136,9 @@ TEST_CASE("the parts follow a struct through what holds it in a key (TYPE-25.9)"
 TEST_CASE("a configuration is told apart by the value a key holds (TYPE-25.4, FN-3)") {
     CHECK(hglrt::same_identity(hglrt::set<Key>{low}, hglrt::set<Key>{low}));
     CHECK_FALSE(hglrt::same_identity(hglrt::set<Key>{low}, hglrt::set<Key>{high}));
+    using hglrt::detail::identity_hash;
+    CHECK(identity_hash(hglrt::set<Key>{low}) == identity_hash(hglrt::set<Key>{low}));
+    CHECK_FALSE(identity_hash(hglrt::set<Key>{low}) == identity_hash(hglrt::set<Key>{high}));
     static_assert(hglrt::detail::holds_key_parts<std::tuple<i64, hglrt::set<Key>>>);
     static_assert(!hglrt::detail::holds_key_parts<hglrt::set<str>>);
 }
