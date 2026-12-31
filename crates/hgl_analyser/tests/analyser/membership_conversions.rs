@@ -301,3 +301,49 @@ test dependent_results {
 ",
     );
 }
+
+/// GEN-3b.5, GEN-7d.1: each written equality of one parameter supplies a
+/// type, in whichever order the condition states them (#4395).
+#[test]
+fn every_equality_of_a_parameter_supplies_a_type() {
+    cases(
+        "const fn first<P, T, U>(x: T, y: U) -> P requires P == T? && P == U? => x
+const fn second<P, T, U>(x: T, y: U) -> P requires P == U? && P == T? => x
+const fn both<P, T, U>(x: T, y: U) -> tuple<P, P> requires P == U? && P == T? => (x, y)
+const fn third<P, T, U, V>(x: T, y: U, z: V) -> P requires P == U? && P == V? && T? == P => x
+const fn alias<P, Q, T, U>(x: T, y: U) -> Q requires P == U? && P == Q && Q == T? => x
+const fn nested<P, R, T, U>(x: T, y: U) -> R requires R == list<P> && P == U? && P == T? => [x]
+const fn list_first<P, T, U>(x: T, y: U) -> P requires P == list<T> && P == list<U> => [x]
+const fn list_second<P, T, U>(x: T, y: U) -> P requires P == list<U> && P == list<T> => [x]
+const fn optional_list<P, T, U>(x: T, y: U) -> P requires P == list<U?> && P == list<T?> => [x]
+const fn neither<P, T, U, V>(x: V, y: T, z: U) -> P requires P == U? && P == T? => x #! type/type.mismatch EXPR-5
+test equalities {
+    assert second<i64?, i64, i64>(7, 8) == 7
+    assert both<i64?, i64, i64>(7, 8) == (7, 8)
+    assert list_second<list<i64>, i64, i64>(7, 8) == [7]
+}
+",
+    );
+}
+
+/// GEN-3b.5, GEN-7d: equalities that no type satisfies together leave
+/// nothing, and authorize no conversion in either order (#4395).
+#[test]
+fn equalities_that_exclude_each_other_leave_nothing() {
+    cases(
+        "const fn a<P, T>(x: T) -> P requires P == T? && P == list<T> => null #! type/type.mismatch TYPE-14
+const fn b<P, T>(x: T) -> P requires P == list<T> && P == T? => null #! type/type.mismatch TYPE-14
+const fn c<P, T>(x: T) -> P requires P == list<T> && P == T? => [x] #! type/type.mismatch EXPR-5
+const fn d<P, T>(x: T) -> P requires P == T? && P == list<i64> => null #! type/type.mismatch TYPE-14
+const fn e<P, T>(x: T) -> P requires P == list<i64> && P == T? => null #! type/type.mismatch TYPE-14
+const fn f<P, T>(x: T) -> P requires P == T? && !!(P != T?) => null #! type/type.mismatch TYPE-14
+const fn g<P, T>(x: T) -> P requires P == T? && !(P == T? || P == str) => null #! type/type.mismatch TYPE-14
+const fn h<P, T>(x: T) -> P requires P == T? && (P != T? || !(P in {T?})) => null #! type/type.mismatch TYPE-14
+const fn i<P, T, U>(x: T, y: U) -> P requires P == U? && P == T? && P != T? => null #! type/type.mismatch TYPE-14
+const fn j<P, T, U>(x: T, y: U) -> P requires P == T? && !(P == T? && U == str) => null
+const fn k<P, T, U>(x: T, y: U) -> P requires P == T? && (P != T? || U == str) => null
+const fn l<P, T>(x: T) -> P requires P == T? && P == i64? => null
+const fn m<P, Q, T>(x: T) -> P requires P == T? && Q == list<T> && P == Q => null #! type/type.mismatch TYPE-14
+",
+    );
+}

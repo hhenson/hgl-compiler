@@ -31,7 +31,7 @@ use crate::values::inference::unsaid;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::pack_lengths::{keyed_by_name, normalize_pack_members, pack_lengths};
-use crate::values::read_flow::{StatedOf, Trial};
+use crate::values::read_flow::{ConversionTypes, StatedOf, Trial};
 use crate::values::requirements::RequirementSource;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -996,12 +996,12 @@ impl Typer<'_> {
     pub(super) fn trials_stated(
         &self,
         domains: &FiniteDomains,
-        symbolic: &[(Location, Argument)],
+        symbolic: &[ConversionTypes],
     ) -> Option<Vec<Vec<Trial>>> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Some(Vec::new());
         };
-        if domains.contradictory() || self.denies_symbolic_relation(&condition, symbolic) {
+        if domains.contradictory() || self.denies_symbolic_relation(&condition, true, symbolic) {
             return None;
         }
         let generics = &self.env.signature.generics;
@@ -1028,37 +1028,47 @@ impl Typer<'_> {
         Some(if too_many { Vec::new() } else { groups })
     }
 
-    /// GEN-3b.5, GEN-7d.1: a conjunct denying a known type equality or
-    /// membership rules out every combination, even without a finite domain.
+    /// GEN-3b.5, GEN-7d.1: whether the known type equalities `symbolic` make
+    /// `condition` false, or true where `positive` is false. That rules out
+    /// every combination, even without a finite domain.
     fn denies_symbolic_relation(
         &self,
         condition: &SourceUse,
-        symbolic: &[(Location, Argument)],
+        positive: bool,
+        symbolic: &[ConversionTypes],
     ) -> bool {
-        if symbolic.is_empty() {
-            return false;
-        }
-        let mut negations = Vec::new();
-        conjoined_terms(
-            condition,
-            &|term| matches!(term.predicate(), Some(Predicate::Not | Predicate::NotEqual)),
-            &mut negations,
-        );
-        let map: Vec<_> = symbolic.iter().map(|(at, given)| (*at, given)).collect();
-        let project = |node: &SourceUse| {
-            let ty = self.env.written_of(node.owner, node.used)?;
-            let ty = strip_null_where_resolved(substitute_within(ty, &map));
-            whole(&ty).then_some(ty)
-        };
-        negations.iter().any(|term| {
-            if term.predicate() == Some(Predicate::Not) {
-                term.operand(Operand::Sole).is_some_and(|inner| {
-                    identity::one_type(&inner.condition_term(), project) == Some(true)
-                })
-            } else {
-                identity::one_type(term, project) == Some(false)
+        let node = &condition.condition_term();
+        let denies =
+            |side: &SourceUse, positive| self.denies_symbolic_relation(side, positive, symbolic);
+        match node.predicate() {
+            Some(Predicate::Not) => node
+                .operand(Operand::Sole)
+                .is_some_and(|inner| denies(&inner, !positive)),
+            Some(kind @ (Predicate::And | Predicate::Or)) => {
+                let Some((left, right)) = node.predicate_pair() else {
+                    return false;
+                };
+                // A true `&&` needs both sides true, and a false `||` both
+                // false: one side denied is then enough.
+                if (kind == Predicate::And) == positive {
+                    denies(&left, positive) || denies(&right, positive)
+                } else {
+                    denies(&left, positive) && denies(&right, positive)
+                }
             }
-        })
+            Some(Predicate::Equal | Predicate::NotEqual | Predicate::Membership) => {
+                symbolic.iter().any(|types| {
+                    let map: Vec<_> = types.iter().map(|(at, given)| (*at, given)).collect();
+                    let project = |node: &SourceUse| {
+                        let ty = self.env.written_of(node.owner, node.used)?;
+                        let ty = strip_null_where_resolved(substitute_within(ty, &map));
+                        whole(&ty).then_some(ty)
+                    };
+                    identity::one_type(node, project) == Some(!positive)
+                })
+            }
+            _ => false,
+        }
     }
 
     /// GEN-3e, GEN-7d: the structs that the `requires` of the declaration

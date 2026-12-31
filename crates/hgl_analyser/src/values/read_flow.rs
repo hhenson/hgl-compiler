@@ -131,8 +131,9 @@ pub(super) struct Flow {
     /// each group of related parameters (GEN-3b.5, GEN-7d). `Rc` shares one
     /// list between the copies of this state.
     stated_trials: Rc<[Vec<Trial>]>,
-    /// Exact type relationships used in declaration-time conversions (GEN-7d).
-    conversion_types: Rc<[(Location, Argument)]>,
+    /// Exact type relationships used in declaration-time conversions (GEN-7d),
+    /// one entry for each way of reading the equalities.
+    conversion_types: Rc<[ConversionTypes]>,
     /// Whether it rules out every combination, so that what it lists
     /// authorizes nothing (GEN-3b.5).
     nothing_left: bool,
@@ -141,6 +142,11 @@ pub(super) struct Flow {
 /// One combination of what a `requires` leaves for the parameters it bounds,
 /// each where it is declared.
 pub(super) type Trial = Vec<(Location, Argument)>;
+
+/// GEN-7d.1: one type that the `requires` equates with each parameter, still
+/// written with other parameters. `P == T? && P == U?` has two of these, and
+/// both hold of every instance.
+pub(super) type ConversionTypes = Vec<(Location, Argument)>;
 
 /// GEN-17: a written member and the guard assumptions when it was read.
 #[derive(Clone, PartialEq)]
@@ -203,7 +209,7 @@ pub(super) struct LoopMark {
     pending_ranges: usize,
     fields: usize,
     stated_trials: Rc<[Vec<Trial>]>,
-    conversion_types: Rc<[(Location, Argument)]>,
+    conversion_types: Rc<[ConversionTypes]>,
     nothing_left: bool,
 }
 
@@ -390,7 +396,7 @@ impl Flow {
     }
 
     /// Symbolic types for conversion checking, unless the bounds rule out every trial.
-    pub(super) fn conversion_types(&self) -> &[(Location, Argument)] {
+    pub(super) fn conversion_types(&self) -> &[ConversionTypes] {
         if self.nothing_left {
             return &[];
         }
@@ -809,7 +815,7 @@ impl Flow {
     }
 
     /// Sets the exact relationships used to check conversions (GEN-7d).
-    pub(super) fn state_conversion_types(&mut self, types: Vec<(Location, Argument)>) {
+    pub(super) fn state_conversion_types(&mut self, types: Vec<ConversionTypes>) {
         self.conversion_types = types.into();
     }
 

@@ -854,17 +854,34 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-7d.1: a written equality can supply a literal's context even
-    /// when the type on its other side still names an open parameter.
-    pub(super) fn symbolic_conversion_type(&self, ty: &Type) -> Option<Type> {
-        let bindings = self.flow.conversion_types();
-        if !bindings.iter().any(|(at, _)| mentions(ty, &[*at])) {
-            return None;
+    /// when the type on its other side still names an open parameter. One
+    /// type for each equality, in the order written; none where `ty` names
+    /// no parameter that one bounds.
+    pub(super) fn symbolic_conversion_types(&self, ty: &Type) -> Vec<Type> {
+        (self.symbolic_readings([ty]).into_iter())
+            .map(|[ty]| ty)
+            .collect()
+    }
+
+    /// `types` under each reading of the equalities that bounds one of them
+    /// (GEN-7d.1), both sides of a conversion under the same reading.
+    fn symbolic_readings<const N: usize>(&self, types: [&Type; N]) -> Vec<[Type; N]> {
+        let mut readings: Vec<[Type; N]> = Vec::new();
+        for bindings in self.flow.conversion_types() {
+            let map: Vec<_> = (bindings.iter())
+                .filter(|(at, _)| types.iter().any(|ty| mentions(ty, &[*at])))
+                .map(|(at, argument)| (*at, argument))
+                .collect();
+            if map.is_empty() {
+                continue;
+            }
+            let read = types.map(|ty| substitute_within(ty, &map));
+            // Readings that differ only in other parameters are one here.
+            if !readings.contains(&read) {
+                readings.push(read);
+            }
         }
-        let map: Vec<_> = bindings
-            .iter()
-            .map(|(at, argument)| (*at, argument))
-            .collect();
-        Some(substitute_within(ty, &map))
+        readings
     }
 
     /// GEN-7d: check each admitted finite trial with the exact type
@@ -877,22 +894,18 @@ impl<'a> Typer<'a> {
         holds: impl Fn(&Type, &Type) -> bool,
     ) -> bool {
         let [left, right] = types;
-        let projected = types.map(|ty| self.symbolic_conversion_type(ty));
-        let symbolic = projected.iter().any(Option::is_some);
-        let [equated_left, equated_right] =
-            std::array::from_fn(|side| projected[side].as_ref().unwrap_or(types[side]));
+        let readings = self.symbolic_readings(types);
         let mut named = self.env.generic_locations();
         // GEN-10h: a selected field participates like a type parameter.
         named.extend(self.flow.fields().iter().map(|field| field.at));
         named.retain(|at| {
-            [left, right, equated_left, equated_right]
-                .into_iter()
-                .any(|ty| mentions(ty, &[*at]))
+            (types.into_iter().chain(readings.iter().flatten())).any(|ty| mentions(ty, &[*at]))
         });
         let holds_symbolically = |map: &[(Location, &Argument)]| {
-            let left = substitute_within(equated_left, map);
-            let right = substitute_within(equated_right, map);
-            whole(&left) && whole(&right) && holds(&left, &right)
+            readings.iter().any(|reading| {
+                let [left, right] = reading.each_ref().map(|ty| substitute_within(ty, map));
+                whole(&left) && whole(&right) && holds(&left, &right)
+            })
         };
         let proven = match self.flow.stated_trials(&named) {
             Some(trials) => trials.iter().all(|trial| {
@@ -900,9 +913,9 @@ impl<'a> Typer<'a> {
                 holds(
                     &substitute_within(left, &map),
                     &substitute_within(right, &map),
-                ) || symbolic && holds_symbolically(&map)
+                ) || holds_symbolically(&map)
             }),
-            None => symbolic && holds_symbolically(&[]),
+            None => holds_symbolically(&[]),
         };
         if proven {
             self.results.defer_type_fit();
