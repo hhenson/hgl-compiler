@@ -207,7 +207,7 @@ impl Typer<'_> {
 
     /// A type equality may supply a value and vice versa. Close both before
     /// choosing a witness and after each offer (GEN-3c).
-    pub(super) fn close_equalities(
+    pub(in crate::values) fn close_equalities(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
@@ -451,17 +451,36 @@ impl Typer<'_> {
                 && found[slot].is_none()
                 && !held.contains(&generics[slot].at)
             {
-                // GEN-3c.4, GEN-10b.1, UNIT-13: either sign passes the
-                // equality. Let the first fitting type supply the identity
-                // and check this conjunct as a filter on its offer.
+                // GEN-3c.3–4, GEN-13c: leave distinct identities that
+                // compare equal for the witness search. A negated type
+                // test can rule out one sign without offering the other.
                 if let Argument::Constant(constant) = &value
                     && quantifiers::contains_float_zero(&constant.value)
                     && terms.iter().any(|other| {
-                        quantifiers::type_witness_mentions(
+                        if quantifiers::type_witness_mentions(
                             self.env.program,
                             other,
                             generics[slot].at,
                         ) && self.witness_can_supply_value(other, generics, slot)
+                        {
+                            return true;
+                        }
+                        if let Some((left, right)) = self.open_value_pair(generics, other, found)
+                            && (left == slot || right == slot)
+                        {
+                            return true;
+                        }
+                        // GEN-15a.1: a peer such as k == j - 1.0
+                        // may offer the other sign after j settles.
+                        match self.value_equality(declaration, generics, other, found, &[]) {
+                            Some((index, None, _)) => index == slot,
+                            Some((index, Some(Argument::Constant(peer)), _)) => {
+                                index == slot
+                                    && peer != *constant
+                                    && peer.value.equals(&constant.value) == Some(true)
+                            }
+                            _ => false,
+                        }
                     })
                 {
                     continue;
@@ -470,6 +489,23 @@ impl Typer<'_> {
                 found[slot] = Some(value);
             }
         }
+    }
+
+    /// GEN-3c.3, GEN-15a.1: while both ends of k == j are open,
+    /// neither offers a value yet, but either can supply the other.
+    pub(in crate::values) fn open_value_pair(
+        &self,
+        generics: &[GenericParameter],
+        term: &SourceUse,
+        state: &[Option<Argument>],
+    ) -> Option<(usize, usize)> {
+        if term.predicate() != Some(Predicate::Equal) {
+            return None;
+        }
+        let (left, right) = term.predicate_pair()?;
+        let i = self.value_parameter_slot(generics, &left)?;
+        let j = self.value_parameter_slot(generics, &right)?;
+        (i != j && state[i].is_none() && state[j].is_none()).then_some((i, j))
     }
 
     /// GEN-3c, GEN-10b.1: the slot tested by a value equality and the
