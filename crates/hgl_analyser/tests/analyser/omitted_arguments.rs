@@ -1275,12 +1275,18 @@ fn check_filtered_zero(extra: &str, offers: &str) {
 /// GEN-3c.3, GEN-15a.1. Binding the leaves in every order before j
 /// would exhaust the search while k still has its first sign.
 #[test]
-fn computed_zero_offers_share_a_pending_input() {
+fn zero_offers_share_a_pending_input() {
+    for source in ["j", "j + 0.0"] {
+        check_shared_zero_input(source);
+    }
+}
+
+fn check_shared_zero_input(source: &str) {
     let mut extra = String::from(", const j: f64");
     let mut leaves = String::new();
     for name in 'a'..='i' {
         extra.push_str(&format!(", const {name}: f64"));
-        leaves.push_str(&format!(" && {name} == 0.0 && {name} == j + 0.0"));
+        leaves.push_str(&format!(" && {name} == 0.0 && {name} == {source}"));
     }
     for offers in ["k == 0.0 && k == -0.0", "k == -0.0 && k == 0.0"] {
         check_zero_guard(

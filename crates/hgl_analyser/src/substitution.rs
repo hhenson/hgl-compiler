@@ -2436,30 +2436,11 @@ pub(crate) fn infer_type_occurrences(
     );
 }
 
-/// GEN-6d.1: collect nested bindings implied by equal types. Use the
-/// same tuple and generic traversal as inference, without call conversions.
-pub(crate) fn equal_type_occurrences(
-    pattern: &Type,
-    actual: &Type,
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-    visit: &mut dyn FnMut(Location, &Type),
-) {
-    infer_noting(
-        pattern,
-        actual,
-        generics,
-        found,
-        &mut InferenceNotes::Equality(visit),
-    );
-}
-
 /// Callback inference observes partial shapes and pack captures.
 /// Widening observes complete types in the same structural walk.
 enum InferenceNotes<'a> {
     Partial(&'a mut dyn FnMut(Location, &Type)),
     Complete(&'a mut dyn FnMut(Location, &Type)),
-    Equality(&'a mut dyn FnMut(Location, &Type)),
 }
 
 fn infer_noting(
@@ -2479,7 +2460,7 @@ fn infer_noting(
             }) {
                 // An open size leaves a type partial, as an open type does.
                 if !incomplete(actual) {
-                    if let InferenceNotes::Complete(note) | InferenceNotes::Equality(note) = notes {
+                    if let InferenceNotes::Complete(note) = notes {
                         note(*at, actual);
                     }
                     find(*at, Argument::Type(actual.clone()), generics, found);
@@ -2487,19 +2468,6 @@ fn infer_noting(
                     note(*at, actual);
                 }
             }
-        }
-        // GEN-6d.1: C == B? binds C to the entire type in the reverse
-        // walk. Peeling B? against C here would also equate B with C.
-        _ if matches!(notes, InferenceNotes::Equality(_))
-            && std::mem::discriminant(pattern) != std::mem::discriminant(actual) => {}
-        // Compare like wrappers directly, before the call-specific
-        // normalization of deltas, atomic keys and trace cells below.
-        (Type::Delta(a), Type::Delta(b))
-        | (Type::Atomic(a), Type::Atomic(b))
-        | (Type::Trace { cell: a, .. }, Type::Trace { cell: b, .. })
-            if matches!(notes, InferenceNotes::Equality(_)) =>
-        {
-            infer_noting(a, b, generics, found, notes)
         }
         (Type::Function(pattern), Type::Function(actual)) => {
             for (pattern, actual) in pattern
@@ -2841,9 +2809,7 @@ fn infer_each(
     // GEN-31: the expansion's local bindings stay local, but each
     // occurrence of another type parameter can still supply a parent.
     match notes {
-        InferenceNotes::Complete(_) | InferenceNotes::Equality(_) => {
-            infer_noting(&pattern, actual, &each, &mut local, notes)
-        }
+        InferenceNotes::Complete(_) => infer_noting(&pattern, actual, &each, &mut local, notes),
         InferenceNotes::Partial(_) => infer(&pattern, actual, &each, &mut local),
     }
     let element = match local[pack].take() {

@@ -1058,10 +1058,25 @@ impl Witnesses<'_, '_> {
                     // Settle it before permuting its dependent expressions.
                     if let Some(&(source, _)) = other.iter().find(|(slot, _)| !waits[*slot]) {
                         other.retain(|(slot, _)| *slot == source);
-                    } else if other.iter().all(|(_, value)| *value == other[0].1)
-                        && !pending.into_iter().any(connected)
-                    {
-                        other.truncate(1);
+                    } else if !pending.into_iter().any(connected) {
+                        // GEN-3c.3: bare links only copy identities. If a
+                        // slot already offers every identity in the group,
+                        // settle it first, keeping every one of its choices.
+                        let mut identities = Vec::new();
+                        let mut counts = vec![0; state.len()];
+                        for (slot, value) in &other {
+                            if !identities.contains(&value) {
+                                identities.push(value);
+                            }
+                            // offer_deferred_zeros deduplicates per slot.
+                            counts[*slot] += 1;
+                        }
+                        if let Some(&(source, _)) = other
+                            .iter()
+                            .find(|(slot, _)| counts[*slot] == identities.len())
+                        {
+                            other.retain(|(slot, _)| *slot == source);
+                        }
                     }
                 }
                 unchanged &= other.len() == before;

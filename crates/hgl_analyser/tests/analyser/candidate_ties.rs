@@ -4020,6 +4020,17 @@ fn a_disjunction_can_override_a_default_with_a_required_option() {
     );
 }
 
+/// GEN-6h.2. Neither disjunction is satisfied by the defaults.
+/// One override from each is needed in the same call.
+#[test]
+fn a_tie_can_require_two_disjunctions_to_override_defaults_together() {
+    check_boolean_tie(
+        "const a: bool, const b: bool, const z: bool = false, const w: bool = false, const p: bool = false, const q: bool = false",
+        " requires a && (z || w) && (p || q)",
+        "a: true, b: false, z: true, p: true",
+    );
+}
+
 /// GEN-6h.2. Both defaults already satisfy the last disjunction.
 /// A failed override must leave room for the last required assignment.
 #[test]

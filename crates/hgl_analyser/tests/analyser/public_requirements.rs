@@ -1462,3 +1462,17 @@ fn nested_shape_equality_does_not_adapt_a_nullable_parameter() {
         }
     }
 }
+
+/// TYPE-14, GEN-6d.1. B and C can differ by nullability even when
+/// B? and C? are the same type.
+#[test]
+fn equal_nullable_shapes_do_not_equate_their_payloads() {
+    for guard in [
+        "A == list<B?> && A == list<C?>",
+        "A == list<C?> && A == list<B?>",
+    ] {
+        check_keep_result("list<U>", guard, "list<C>", "[]", false);
+        check_keep_result("list<U?>", guard, "list<C?>", "[]", true);
+        check_keep_result("T", guard, "list<C?>", "[]", true);
+    }
+}

@@ -4,6 +4,7 @@
 //! before bodies are typed.
 
 use super::candidates::{parameter_types, payload_fits};
+use super::equal_types::{EqualTypes, Slots};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 
@@ -129,14 +130,13 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
                 continue;
             }
             let expected = parameters.projected_result(public, signature);
-            let (fixed, replacements) = result_constraints(
+            let (fixed, equal) = result_constraints(
                 program,
                 (readers(index), candidate, signature),
                 (readers(operator.module), declared, public),
                 (&bindings, &parameters.captured),
             );
-            if let Some(message) = result_error(&expected, &signature.result, &fixed, &replacements)
-            {
+            if let Some(message) = result_error(&expected, &signature.result, &fixed, &equal) {
                 let at = candidate
                     .source_root(program, crate::body::Slot::Result)
                     .filter(|ty| ty.store.origin(ty.site()).is_written())
@@ -578,7 +578,7 @@ fn result_constraints(
     (module, candidate, signature): (&BareReaders, &Declaration, &Signature),
     (owner, operator, contract): (&BareReaders, &Declaration, &Signature),
     (bindings, captured): (&[(Location, &Argument)], &[crate::hir::TypePackArgument]),
-) -> (Vec<Location>, Vec<(Location, Argument)>) {
+) -> (Vec<Location>, EqualTypes) {
     let mut links = petgraph::unionfind::UnionFind::<usize>::new(signature.generics.len());
     let mut assigned = Vec::new();
     let mut nonzero = Vec::new();
@@ -689,26 +689,39 @@ fn result_constraints(
                 public.contains(&contract.generics[pack.parameter].at) && in_pack(at, pack)
             })
     };
-    // Resolve the whole class after both declarations have contributed
-    // their equalities. The concrete choice may come from either one.
-    let Some(classes) = reconcile_result_shapes(&signature.generics, &mut links, assigned) else {
-        // GEN-13d: an incomplete comparison cannot fix generic slots.
-        return (Vec::new(), Vec::new());
+    // GEN-3c, GEN-6d.1: use the same equality classes as generic
+    // bodies. Only invariant parts of equal shapes are themselves equal.
+    let generics = &signature.generics;
+    let slots = Slots {
+        parameters: generics
+            .iter()
+            .filter(|g| !matches!(g.kind, GenericKind::Pack { .. }))
+            .map(|g| (g.at, symbolic_argument(g)))
+            .collect(),
+        is_pack: &|at| {
+            slot(at).is_some_and(|i| matches!(generics[i].kind, GenericKind::Pack { .. }))
+        },
     };
-    let mut replacements = Vec::new();
+    let mut pairs = Vec::new();
     let mut fixed = Vec::new();
-    for (index, generic) in signature.generics.iter().enumerate() {
+    for (index, generic) in generics.iter().enumerate() {
         let root = links.find(index);
-        let value = classes[root].as_ref();
-        // GEN-3 condition 4, UNIT-13: equal parameters can hold opposite
-        // zeros. They are one constant only where no zero is admitted.
-        if let Some(value) = value.filter(|value| !either_zero(value)) {
-            replacements.push((generic.at, value.clone()));
-        } else if value.is_none()
-            && index != root
+        // UNIT-13: numeric equality alone does not identify the two zeros.
+        if index != root
             && (!holds_float(generic) || nonzero.iter().any(|slot| links.find(*slot) == root))
         {
-            replacements.push((generic.at, symbolic_argument(&signature.generics[root])));
+            pairs.push((
+                symbolic_argument(generic),
+                symbolic_argument(&generics[root]),
+            ));
+        }
+        for (_, value) in assigned
+            .iter()
+            .filter(|(i, _)| *i == index || (holds_float(generic) && links.find(*i) == root))
+        {
+            if !either_zero(value) {
+                pairs.push((symbolic_argument(generic), value.clone()));
+            }
         }
         if !own.contains(&generic.at)
             && !made_public(generic.at)
@@ -718,79 +731,28 @@ fn result_constraints(
             fixed.push(generic.at);
         }
     }
-    (fixed, compose_result_constraints(replacements))
+    (fixed, EqualTypes::of(pairs, &slots).unwrap_or_default())
 }
 
-/// GEN-3c, GEN-6d.1: two shapes for one class constrain each other.
-/// Match in both directions so that list<B> == list<C> joins B and C,
-/// and list<B> == list<list<C>> supplies B's shape in either order.
-fn reconcile_result_shapes(
-    generics: &[GenericParameter],
-    links: &mut petgraph::unionfind::UnionFind<usize>,
-    assigned: Vec<(usize, Argument)>,
-) -> Option<Vec<Option<Argument>>> {
-    let slot = |at| generics.iter().position(|generic| generic.at == at);
-    let mut classes = vec![None; generics.len()];
-    let mut compared = vec![Vec::new(); generics.len()];
-    let mut remaining = crate::substitution::WEIGHT;
-    let mut pending = std::collections::VecDeque::from(assigned);
-    while let Some((index, value)) = pending.pop_front() {
-        let root = links.find(index);
-        if let Some(peer) = lone_parameter(&value).and_then(slot) {
-            let other = links.find(peer);
-            if links.union(root, other) {
-                // Recheck the displaced shape against the merged class.
-                let displaced = if links.find(root) == root {
-                    other
-                } else {
-                    root
-                };
-                if let Some(shape) = classes[displaced].take() {
-                    pending.push_back((root, shape));
-                }
-            }
-            continue;
-        }
-        let Some(previous) = &classes[root] else {
-            classes[root] = Some(value);
-            continue;
-        };
-        if previous == &value {
-            continue;
-        }
-        let (Argument::Type(left), Argument::Type(right)) = (previous, value) else {
-            continue;
-        };
-        // GEN-13d: a cycle may return the same shape to its class.
-        // Compare each once and leave nested slots open at the size limit.
-        if compared[root].contains(&right) {
-            continue;
-        }
-        let cost =
-            crate::substitution::weight(left).saturating_add(crate::substitution::weight(&right));
-        remaining = remaining.checked_sub(cost)?;
-        for (pattern, actual) in [(left, &right), (&right, left)] {
-            let mut found = vec![None; generics.len()];
-            crate::substitution::equal_type_occurrences(
-                pattern,
-                actual,
-                generics,
-                &mut found,
-                &mut |at, ty| {
-                    if let Some(index) = slot(at) {
-                        pending.push_back((index, Argument::Type(ty.clone())));
-                    }
-                },
-            );
-            for (index, binding) in found.into_iter().enumerate() {
-                if let Some(value @ Argument::Constant(_)) = binding {
-                    pending.push_back((index, value));
-                }
-            }
-        }
-        compared[root].push(right);
+/// TYPE-14, GEN-6d.1: normalize only complete equivalent wrappers.
+/// Choosing the smallest representative never expands the result.
+fn normalize_result(ty: &mut Type, forms: &[Vec<Type>]) {
+    use crate::substitution::{TypePart, for_each_part, weight};
+    if forms.is_empty() {
+        return;
     }
-    Some(classes)
+    if matches!(ty, Type::Nullable(_) | Type::Atomic(_) | Type::Delta(_))
+        && let Some(class) = forms.iter().find(|class| class.contains(ty))
+        && let Some(first) = class.iter().min_by_key(|form| weight(form))
+    {
+        *ty = first.clone();
+        return;
+    }
+    for_each_part(ty, &mut |part| {
+        if let TypePart::Type(inner) | TypePart::Key(inner) = part {
+            normalize_result(inner, forms);
+        }
+    });
 }
 
 /// GEN-6d.1: resolve leaves first so A == list<B> and B == list<C>
@@ -882,18 +844,21 @@ fn result_error(
     expected: &Option<Type>,
     actual: &Option<Type>,
     fixed: &[Location],
-    replacements: &[(Location, Argument)],
+    equal: &EqualTypes,
 ) -> Option<String> {
     let differs = |left: &Type, right: &Type| {
-        if replacements.is_empty() {
+        let replacements = compose_result_constraints(equal.result_bindings());
+        let map: Vec<_> = replacements.iter().map(|(at, arg)| (*at, arg)).collect();
+        let forms = equal.result_forms(&map);
+        if map.is_empty() && forms.is_empty() {
             return mismatched_result(left, right, fixed);
         }
-        let map: Vec<_> = replacements.iter().map(|(at, arg)| (*at, arg)).collect();
-        mismatched_result(
-            &substitute_within(left, &map),
-            &substitute_within(right, &map),
-            fixed,
-        )
+        let project = |ty| {
+            let mut projected = substitute_within(ty, &map);
+            normalize_result(&mut projected, &forms);
+            projected
+        };
+        mismatched_result(&project(left), &project(right), fixed)
     };
     match (expected, actual) {
         (Some(expected), Some(actual)) => differs(expected, actual).then(|| {

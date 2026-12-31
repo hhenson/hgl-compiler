@@ -31,7 +31,9 @@ use crate::values::fit::{open, whole};
 use crate::values::operands::written_null;
 use crate::values::operands::{default_at, generic_default};
 use crate::values::requests::{from_place, public_inputs};
-use crate::values::requirements::{intersect_results, named_operator, trial_arguments};
+use crate::values::requirements::{
+    ArmTerm, condition_arms, intersect_results, named_operator, trial_arguments,
+};
 use crate::values::tables::BareReaders;
 use crate::values::unification::infer;
 use crate::values::{Candidate, Typer};
@@ -1511,18 +1513,27 @@ fn record_tied_call<'t>(
         // GEN-6h.2: try a guard's values before a large product
         // exhausts the budget, including overrides of defaulted options.
         if (!optional.is_empty() || !product_fits(&required))
-            && let Some(probes) = guarded_options(
-                typer,
-                operator,
-                (module, index, signature),
-                candidates,
-                &required,
-                &optional,
-            )
+            && let Some(condition) = candidate.written_condition(program)
         {
-            for inputs in probes {
-                if !judge(typer, &inputs) {
-                    return outcome;
+            // GEN-6h.2: one call can need an override from each of
+            // several disjunctions. Keep compatible choices together.
+            let arms = condition_arms(&condition, true);
+            let branches = arms.iter().filter(|_| arms.len() > 1).map(Vec::as_slice);
+            for arm in std::iter::once(None).chain(branches.map(Some)) {
+                if let Some(probes) = guarded_options(
+                    typer,
+                    operator,
+                    (module, index, signature),
+                    candidates,
+                    &required,
+                    &optional,
+                    (&condition, arm),
+                ) {
+                    for inputs in probes {
+                        if !judge(typer, &inputs) {
+                            return outcome;
+                        }
+                    }
                 }
             }
         }
@@ -1636,17 +1647,27 @@ fn guarded_options(
     candidates: &[Candidate<'_>],
     required: &[OptionDomain<'_>],
     optional: &[OptionDomain<'_>],
+    (condition, arm): (&SourceUse, Option<&[ArmTerm]>),
 ) -> Option<impl Iterator<Item = Vec<Given>> + use<>> {
     let program = typer.env.program;
     let candidate = &program.modules[module].declarations[index];
-    let condition = candidate.written_condition(program)?;
     let arguments = trial_arguments(&signature.generics, &vec![None; signature.generics.len()]);
     let mut proposal = arguments.clone();
     let context = DomainContext::new(typer, operator, signature, &arguments)?;
-    let domains = extract_domains(&condition, true, &context)?;
-    let large = !product_fits(required);
+    let domains = if let Some(terms) = arm {
+        terms
+            .iter()
+            .try_fold(context.all_any(), |domains, (term, positive)| {
+                combine_domains(
+                    Some(domains),
+                    extract_domains(term, *positive, &context),
+                    true,
+                )
+            })?
+    } else {
+        extract_domains(condition, true, &context)?
+    };
     let mut inputs = Vec::new();
-    let mut alternatives = Vec::new();
     let mut explicit = Vec::new();
     for (index, (key, ty, values)) in required.iter().chain(optional).enumerate() {
         let slot = key.generic_parameter(signature)?;
@@ -1692,43 +1713,22 @@ fn guarded_options(
         if let Some(value) = chosen {
             proposal[slot] = Argument::Constant(value.clone());
         }
-        // GEN-6e.4: b || c leaves both domains open. Their union retains
-        // the value from each branch, which can complete another conjunct.
-        // GEN-6h.2: the required product never varies omitted options.
-        if (large || omitted)
-            && let DomainValues::Any { hints, .. } = domain
-        {
-            for hint in hints {
-                if let Argument::Constant(value) = hint
-                    && Some(value) != chosen
-                    && values.contains(value)
-                {
-                    alternatives.push((slot, hint.clone(), input(value)));
-                }
-            }
-        }
     }
-    // GEN-6h.2: an optional hint can cost the last required assignment.
-    // Skip it if the guard that suggested it still fails. Unknown guards
-    // need the normal matcher, as do all decisions about an actual tie.
-    if !large {
-        let owner = (module, index);
-        alternatives.retain(|(slot, hint, _)| {
-            let previous = std::mem::replace(&mut proposal[*slot], hint.clone());
-            let held = super::in_scope(
-                program,
-                owner,
-                signature,
-                (&proposal, &[]),
-                &typer.constants,
-                |scope| super::declared_condition(scope, owner, (&proposal, &[]), &condition),
-            );
-            proposal[*slot] = previous;
-            held != Some(false)
-        });
+    // GEN-6h.2: only reject a proposal after all its overrides are
+    // present. The matcher decides unknown guards and actual ties.
+    let owner = (module, index);
+    if arm.is_some()
+        && super::in_scope(
+            program,
+            owner,
+            signature,
+            (&proposal, &[]),
+            &typer.constants,
+            |scope| super::declared_condition(scope, owner, (&proposal, &[]), condition),
+        ) == Some(false)
+    {
+        return None;
     }
-    // Keep the original proposal and vary one disjunct at a time. Build
-    // each call only when the shared trial budget allows another probe.
     let joint = (!explicit.is_empty()).then(|| {
         let mut trial = inputs.clone();
         trial.extend(explicit);
@@ -1737,17 +1737,8 @@ fn guarded_options(
     // GEN-6f.3, GEN-6h.2: a tie may require different defaults.
     // Try omission before overrides can displace it from the product.
     // The empty call was already judged, and the cache covers repeats.
-    let base = (!inputs.is_empty()).then(|| inputs.clone());
-    let variants = alternatives.into_iter().map(move |(_, _, alternative)| {
-        let mut trial = inputs.clone();
-        if let Some(slot) = trial.iter_mut().find(|arg| arg.key == alternative.key) {
-            *slot = alternative;
-        } else {
-            trial.push(alternative);
-        }
-        trial
-    });
-    Some(base.into_iter().chain(joint).chain(variants))
+    let base = (!inputs.is_empty()).then_some(inputs);
+    Some(base.into_iter().chain(joint))
 }
 
 /// GEN-6e.4: enumerate combinations without allocating the product.
