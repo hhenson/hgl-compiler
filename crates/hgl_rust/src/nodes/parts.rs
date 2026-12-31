@@ -3,9 +3,8 @@
 //! (EXPR-8, EXPR-9), and a loop over a list (CTRL-12).
 //!
 //! A node has a view of each part of an input, and reads a part through that view
-//! alone. Its result is written whole, each part evaluated once before the first
-//! is written (TIME-7). A read of a whole input and a write of a part are not
-//! written yet. The entry of a dictionary has such views too, and its parts are read
+//! alone. Writes to a fixed output share one evaluation (TIME-7). The entry
+//! of a dictionary has such views too, and its parts are read
 //! and written alone (`entries`).
 
 use std::fmt::Write as _;
@@ -59,6 +58,40 @@ impl Writer<'_> {
         Shape::of(self.lowered.program, ty)
     }
 
+    /// A fixed result whose leaves support changes (TIME-7).
+    pub(super) fn edited(&self) -> Option<Shape> {
+        self.shape(&self.node?.output.as_ref()?.ty)
+            .filter(Shape::is_kept)
+    }
+
+    /// TIME-7, END-11. Evaluate the entire change before borrowing the output.
+    pub(super) fn edit(
+        &mut self,
+        shape: &Shape,
+        path: &[Step],
+        value: Option<&Value>,
+        at: Location,
+        depth: usize,
+    ) -> String {
+        let mut text = String::from("{\n");
+        if let Some(change) = self.part_change(shape, path, value, at, depth, &mut text) {
+            let call = if value.is_some() {
+                let site = crate::program::place(self.lowered, self.module, at);
+                format!("publish({change}, {site})?")
+            } else {
+                format!("clear({change})")
+            };
+            let _ = write!(
+                text,
+                "{}temp0.{call};\n{}",
+                super::indent(depth + 1),
+                super::indent(depth)
+            );
+        }
+        text.push('}');
+        text
+    }
+
     /// The composite that the input `local` is.
     pub(super) fn composite(&self, local: LocalId) -> Option<Shape> {
         let local = &self.bindings[local];
@@ -98,7 +131,7 @@ impl Writer<'_> {
         [connection(ty, shape), made]
     }
 
-    /// TIME-1, TIME-9. A part of an input, of an entry of `out` or of the value in a
+    /// TIME-1, TIME-9. A part of an input, of `out` or of the value in a
     /// local, read or asked where it is needed. `composite` says that one with parts of
     /// its own is wanted in the engine's form.
     pub(super) fn part(
@@ -109,6 +142,12 @@ impl Writer<'_> {
         depth: usize,
     ) -> String {
         let at = value.at;
+        if of.asks == Some(EndpointOperation::Invalidate) {
+            let Some(shape) = self.edited() else {
+                return self.missing(at, "an invalidate of this output");
+            };
+            return self.edit(&shape, &of.path, None, at, depth);
+        }
         if let [Step::Key(key)] = of.path.as_slice() {
             let ty = &self.bindings[of.root].ty;
             let key_ty = match Keyed::of(ty) {
@@ -191,6 +230,13 @@ impl Writer<'_> {
                     // TYPE-9. A part of an `atomic` is a part of the one value it holds.
                     Type::Atomic(whole) => (Held::Atomic, "temp3".to_owned(), &**whole),
                     _ if binding.role == Role::Plain => (Held::Plain, view, ty),
+                    _ if binding.role == Role::Out => {
+                        if self.edited().is_none() {
+                            self.decline(at, "a part of this output");
+                            return None;
+                        }
+                        (Held::Views, format!("{view}.parts()"), ty)
+                    }
                     _ => (Held::Views, view, ty),
                 };
                 let shape = self.shape(whole);
@@ -211,7 +257,11 @@ impl Writer<'_> {
                 };
                 (held, place, shape, of.path.as_slice())
             };
-        for step in path {
+        // EXPR-2, TIME-7. A selector can itself write out. Check each
+        // position in path order before borrowing any of the output views.
+        let fixed_out = binding.role == Role::Out && self.edited().is_some();
+        let mut selectors = String::new();
+        for (nth, step) in path.iter().enumerate() {
             shape = match (shape, step) {
                 (Shape::Members(mut members), Step::Member(nth)) if *nth < members.len() => {
                     place.push_str(&member(*nth));
@@ -226,10 +276,16 @@ impl Writer<'_> {
                     }
                     // EXPR-7. An index outside the list fails the read.
                     let index = self.value(index, depth);
-                    place = if held == Held::Plain {
+                    place = if held == Held::Plain || fixed_out {
                         let found = format!("{PATH}::place_of({length}, {index})");
                         let found = self.take(found, "value.index_out_of_range", at);
-                        format!("{place}.0[{found}]")
+                        if fixed_out {
+                            let slot = nth + 5;
+                            let _ = write!(selectors, "let temp{slot}: usize = {found}; ");
+                            format!("{place}[temp{slot}]")
+                        } else {
+                            format!("{place}.0[{found}]")
+                        }
                     } else {
                         let found = format!("{PATH}::position(&{place}, {index})");
                         self.take(found, "value.index_out_of_range", at)
@@ -241,6 +297,9 @@ impl Writer<'_> {
                     return None;
                 }
             };
+        }
+        if !selectors.is_empty() {
+            place = format!("{{ {selectors}{place} }}");
         }
         Some(Found { held, place, shape })
     }
@@ -329,6 +388,9 @@ impl Writer<'_> {
             let what = format!("the local `{}` as a result with parts", binding.name);
             return self.missing(at, what);
         }
+        if let Some(shape) = self.shape(&binding.ty).filter(Shape::is_kept) {
+            return self.read_parts(local, &shape, at);
+        }
         if !matches!(binding.ty, Type::Atomic(_)) {
             return self.read(local, at);
         }
@@ -336,10 +398,24 @@ impl Writer<'_> {
         self.take(read, "value.unset_read", at)
     }
 
+    /// TIME-1. A whole read needs every leaf, including those below a field.
+    fn read_parts(&self, local: LocalId, shape: &Shape, at: Location) -> String {
+        let view = self.view(local);
+        let parts = if self.bindings[local].role == Role::Out {
+            ".parts()"
+        } else {
+            ""
+        };
+        self.take(
+            format!("{}::read(&{view}{parts})", shape.entry_parts()),
+            "value.unset_read",
+            at,
+        )
+    }
+
     /// TIME-1, TYPE-9. A read of the whole of `local`, an input or the result, as an
     /// ordinary value. An `atomic` list of scalars gives a list, as a window does, and an
-    /// `atomic` struct or tuple the value it holds. A whole that is read from its parts
-    /// is not written yet. `None` where it has no parts.
+    /// `atomic` struct or tuple the value it holds. `None` where it has no parts.
     pub(super) fn read_composite(&mut self, local: LocalId, at: Location) -> Option<String> {
         let binding = &self.bindings[local];
         let shape = match &binding.ty {
@@ -357,6 +433,13 @@ impl Writer<'_> {
         {
             let read = format!("{}.value().cloned()", self.view(local));
             return Some(self.take(read, "value.unset_read", at));
+        }
+        if !matches!(binding.ty, Type::Atomic(_)) && shape.is_kept() {
+            let read = self.read_parts(local, &shape, at);
+            if matches!(&shape, Shape::List(element, _) if matches!(**element, Shape::Leaf(_))) {
+                return Some(format!("({read}).0.to_vec()"));
+            }
+            return Some(read);
         }
         let what = match binding.role {
             Role::Out => "a read of the whole of the result".to_owned(),

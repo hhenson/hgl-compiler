@@ -216,6 +216,12 @@ test totals_start_at_zero {
 }
 ```
 
+A default can also select an operator by its input. In
+`const on: bool = true || probe(nothing<T>())`, suppose `nothing<T>()`
+returns `T?` and `probe` accepts only `i64?`. Omitting `on` works for
+`i64` and rejects for `str`, even though `true` skips the call
+([UNIT-8][units], [GEN-8d][generics], [EXPR-6][expressions]).
+
 Value tests check `Money`'s operator candidates and `larger` directly
 ([TST-3][tests]):
 
@@ -316,6 +322,14 @@ export const fn add_amounts<const Currency: str>(
     a: Amount<Currency>,
     b: Amount<Currency>,
 ) -> Amount<Currency> => Amount<Currency>(minor: a.minor + b.minor)
+```
+
+A fixed booking fee can supply the entire amount as a constant argument.
+The currency must match the one in the signature ([GEN-8][generics]).
+
+```hgl
+const fn fee_minor_units<const Fee: Amount<"GBP">>() -> i64 => Fee.minor
+const fn booking_fee() -> i64 => fee_minor_units<Amount<"GBP">(minor: 25)>()
 ```
 
 The sterling report reads minor units from either a `Money` value or an

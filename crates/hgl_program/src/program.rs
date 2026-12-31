@@ -194,6 +194,7 @@ impl Program {
             // `Typer::take_back` does, a module's `warning_reads` among them.
             unplanned_module_patterns: _,
             modules: _,
+            application_views: _,
             // `StoreInputScope` does.
             store_input_contexts: _,
             // Made once and kept: the same whichever reading asks first.
@@ -396,6 +397,11 @@ type KeyOrders = HashMap<(String, String), Vec<usize>>;
 /// Every module found in the files analysed, in order of module path.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
+    /// UNIT-13, UNIT-14: independent typed programs in application path order
+    /// when a module value selects differently. The outer program retains
+    /// the complete source inventory for tools. Each view owns its indices,
+    /// including the signatures and instances that depend on that value.
+    pub application_views: Vec<Program>,
     /// GEN-39c/d, GEN-40: choices reached from application, test and adaptor roots.
     pub dispatch_tables: Vec<DispatchTable>,
     /// GEN-10b: allowance for the current call's witness searches.
@@ -1064,6 +1070,9 @@ pub struct Module {
     pub paired_default_names: HashMap<TermKey, PairedDefaultName>,
     /// GEN-8, CTRL-12: ordinary call arguments that must be read with the loop bindings.
     pub field_name_arguments: HashSet<TermKey>,
+    /// TYPE-5, UNIT-13: braces read as structs in folded arguments,
+    /// where a key names a field rather than reading a constant.
+    pub folded_structs: HashSet<Location>,
     /// Local bindings that hide a callable, keyed by binder site and mapped
     /// to each hidden binding's name, name span and callable declaration (UNIT-12).
     pub hidden_callables: HashMap<Site, Vec<(Box<str>, Span, Location)>>,

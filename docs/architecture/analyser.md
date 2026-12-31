@@ -593,6 +593,7 @@ what an application has that a module has not:
 
 | Check | Rule | Code |
 | --- | --- | --- |
+| A module value that selects different implementations needs independent signatures. `Program::application_views` holds these readings in path order. Each starts from the unbound store with just its own application header | UNIT-13, UNIT-14, GEN-5 | none |
 | Its path is no other file's. The first file of a path is the unit; each later one is reported and left out | UNIT-14 | `application.duplicate_path` |
 | It exports nothing | UNIT-14 | `application.export` |
 | No `use` names one. The names of such a line are bound to nothing | UNIT-14 | `application.import` |

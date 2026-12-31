@@ -1613,3 +1613,23 @@ fn a_struct_default_may_skip_a_call_after_substitution() {
         "m.hgl:4:18 type/generic.argument_constant GEN-8",
     );
 }
+
+/// LEX-12, EXPR-6: only a field whose guard reaches the zone lookup
+/// needs the offset when the enclosing constant is given to a generic.
+#[test]
+fn a_named_struct_keeps_the_offset_status_of_its_evaluated_fields() {
+    let source = |guard: bool| {
+        format!(
+            "struct Flag {{ b: bool }}\n\
+             const F: Flag = Flag(b: {guard} && @2026-09-03T09:30[Europe/London].hour == 9)\n\
+             const fn take<const X: Flag>() -> bool => X.b\n\
+             const fn called() -> bool => take<F>()\n"
+        )
+    };
+    let skipped = checked(&source(false));
+    assert_eq!(skipped.summary(), NONE, "{}", skipped.report);
+    says_to_write_the_offset(
+        &source(true),
+        "m.hgl:5:35 type/generic.argument_constant GEN-8",
+    );
+}

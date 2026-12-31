@@ -147,6 +147,10 @@ export const fn add_amounts<const Currency: str>(
     b: Amount<Currency>,
 ) -> Amount<Currency> => Amount<Currency>(minor: a.minor + b.minor)
 
+# GEN-8, TYPE-5. A fixed charge in pounds.
+const fn fee_minor_units<const Fee: Amount<"GBP">>() -> i64 => Fee.minor
+const fn booking_fee() -> i64 => fee_minor_units<Amount<"GBP">(minor: 25)>()
+
 # GEN-3, GEN-7b, GEN-19. Both amount formats have a minor field.
 const fn minor_units<T>(amount: T) -> i64
     requires !(T != Money && T != Amount<"GBP">) => amount.minor

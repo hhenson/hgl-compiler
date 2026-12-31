@@ -53,4 +53,6 @@ hgl-rust: partial
 - A node reads a part of a dictionary's entry through a view of its own, or the entry
   whole, which fails with `value.unset_read` where a part has no value. So does a loop
   over the entries (#4608).
-- Left: a read of a whole struct, tuple or fixed list that is an input.
+- A node can read a struct, tuple or fixed list whole from its leaf views
+  (#4547). A missing leaf fails with `value.unset_read`. Generic and abstract
+  structs and structs in tuples or lists remain open.
