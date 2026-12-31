@@ -88,6 +88,17 @@ test the_average_waits_for_two_readings {
 }
 ```
 
+A baseline window records the first reading. Its guard sees `null` until
+the window publishes. Later evaluations see the previous publication time
+([END-6][core-endpoints]).
+
+```hgl
+fn baseline(reading: i64) -> rolling_window<i64, 2> {
+    inject out
+    when last_modified(out) == null { out = reading }
+}
+```
+
 A test can work out its readings and what it expects with ordinary
 statements first ([TST-3][tests]):
 

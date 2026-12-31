@@ -85,6 +85,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
 `generic_stats.hgl` is the module `examples.generic_stats`. It declares
 `Money`, which `amount_audit.hgl` and `priced_trades.hgl` import.
 
+`SourceId` identifies data sources by label. Its `compare_{ordered: false}` supplies equality and inequality. A generic call that requires `lt_`, such as `larger`, cannot take `SourceId`.
+
 ### The running summary
 
 `Money` is a nominal struct with public fields ([TYPE-3][types]):
@@ -214,6 +216,12 @@ test totals_start_at_zero {
 }
 ```
 
+A default can also select an operator by its input. In
+`const on: bool = true || probe(nothing<T>())`, suppose `nothing<T>()`
+returns `T?` and `probe` accepts only `i64?`. Omitting `on` works for
+`i64` and rejects for `str`, even though `true` skips the call
+([UNIT-8][units], [GEN-8d][generics], [EXPR-6][expressions]).
+
 Value tests check `Money`'s operator candidates and `larger` directly
 ([TST-3][tests]):
 
@@ -314,6 +322,14 @@ export const fn add_amounts<const Currency: str>(
     a: Amount<Currency>,
     b: Amount<Currency>,
 ) -> Amount<Currency> => Amount<Currency>(minor: a.minor + b.minor)
+```
+
+A fixed booking fee can supply the entire amount as a constant argument.
+The currency must match the one in the signature ([GEN-8][generics]).
+
+```hgl
+const fn fee_minor_units<const Fee: Amount<"GBP">>() -> i64 => Fee.minor
+const fn booking_fee() -> i64 => fee_minor_units<Amount<"GBP">(minor: 25)>()
 ```
 
 The sterling report reads minor units from either a `Money` value or an
@@ -705,6 +721,8 @@ test a_null_report_is_valid {
 
 A feed that always reports every bid can send an empty list to clear the
 book. Each update replaces all levels ([TYPE-9][types], [TYPE-16][types]).
+The two opening bids also tell `opening_depth` the fixed length of its
+input when the graph wires the list as one constant ([TYPE-10][types]).
 
 ```hgl
 struct Bids<T> { levels: atomic<list<T>> }
@@ -712,7 +730,13 @@ fn bid_levels(bids: Bids<i64>) -> atomic<list<i64>> {
     when modified(bids.levels) { return delta_value(bids.levels) }
 }
 
+fn opening_depth<const N: i64>(levels: atomic<list<i64, N>>) -> i64 {
+    when valid(levels) { return N }
+}
+fn opening_book() -> i64 => opening_depth([102, 101])
+
 test an_empty_book_replaces_all_bids {
+    assert eval opening_book() == [2]
     let full = Bids<i64>(levels: [102, 101])
     let empty = Bids<i64>(levels: [])
     assert eval bid_levels([full, empty]) == [[102, 101], []]

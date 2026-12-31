@@ -15,7 +15,7 @@
 
 use std::any::Any;
 
-use super::{Both, InPlace, Placed, Row};
+use super::{Both, InPlace, Row};
 use crate::collections::{changed, dict_literal, set_literal};
 use crate::memory::{Stamped, Stored};
 use crate::table::endpoint::{Dict, Key};
@@ -79,16 +79,19 @@ pub trait Described: 'static {
 /// are visited. Only a later walk needs a baseline apart from the stamps.
 #[doc(hidden)]
 #[derive(Default)]
-pub struct Edits {
+pub struct Edits<'a> {
+    // Fixed outputs borrow the evaluation's stack slots. Dictionary entries
+    // keep their own slots across visits instead.
+    pub(super) fixed: Option<(&'a mut [Option<Stamp>], &'a mut super::Touched)>,
     pub(crate) valid: bool,
     pub(crate) written: bool,
     pub(crate) walk_written: bool,
     // One slot per leaf on a rewalk. None means untouched in this walk.
     pub(crate) before: Vec<Option<Stamp>>,
-    index: usize,
+    pub(super) index: usize,
 }
 
-impl Edits {
+impl Edits<'_> {
     /// CTRL-13. Save every leaf before a replacement, retaining any
     /// stamps saved by earlier writes on this walk.
     pub(crate) fn replacing<V: Stored>(old: Option<&V>, before: Vec<Option<Stamp>>) -> Self {
@@ -111,15 +114,30 @@ impl Edits {
 
 /// What the parts of a dictionary's entry are to the engine, beside what those of
 /// any composite are. A comparison and a trace need more of the plain value.
-pub trait EntryParts: Placed<Value: Clone + PartialEq + Stored> {
+pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
     /// What happened to each of them.
     type Change: Clone + Default + PartialEq + Stored;
 
     /// The change that publishes each part of `value`.
     fn given(value: Self::Value) -> Self::Change;
+    /// END-11. Invalidate every leaf of this part.
+    fn removed() -> Self::Change;
+    /// END-4. Visit the leaves a change would give or take away before
+    /// applying any of it. The flag is true for a write.
+    #[doc(hidden)]
+    fn visit(change: &Self::Change, first: usize, show: &mut dyn FnMut(usize, bool));
     /// What a reader of the parts finds in this cycle: which were published, and
     /// which lost the value that they had before it.
     fn moved(views: &Self::Views<'_>) -> Self::Change;
+    /// TIME-7. A forwarded input has no delta on a silent cycle or
+    /// when it loses its last valid part.
+    fn forwarded(views: &Self::Views<'_>) -> Self::Change {
+        if super::modified(views) {
+            Self::moved(views)
+        } else {
+            Self::Change::default()
+        }
+    }
     /// TYPE-16i. Append one validity bit per leaf, in the order of the change.
     #[doc(hidden)]
     fn validity(views: &Self::Views<'_>, bits: &mut Vec<bool>);
@@ -187,6 +205,18 @@ pub trait EntryParts: Placed<Value: Clone + PartialEq + Stored> {
 impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
     type Change = Moved<T>;
 
+    fn visit(change: &Self::Change, first: usize, show: &mut dyn FnMut(usize, bool)) {
+        match change {
+            Moved::Given(_) => show(first, true),
+            Moved::Lost => show(first, false),
+            Moved::Kept => {}
+        }
+    }
+
+    fn removed() -> Self::Change {
+        Moved::Lost
+    }
+
     fn given(value: T) -> Moved<T> {
         Moved::Given(value)
     }
@@ -231,6 +261,20 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
         // cycle, or start with a loss that a cancelled write must preserve.
         let previous = *self.history();
         let mut baseline = None;
+        if let Some((before, touched)) = &mut edits.fixed {
+            // END-5. The first edit saves this walk's stamp. Giving then
+            // clearing an absent field restores even an earlier walk's loss.
+            let index = edits.index;
+            edits.index += 1;
+            if let Some(time) = time {
+                let start = *before[index].get_or_insert(previous);
+                let net = time > NEVER || start.time() > NEVER;
+                *self.history_mut() = if net { previous.changed(time) } else { start };
+                touched.set(index, net);
+            }
+            edits.valid |= self.stamp() > NEVER;
+            return time.is_some();
+        }
         if let Some(before) = edits.before.get_mut(edits.index) {
             if time.is_some() {
                 before.get_or_insert(previous);
@@ -305,6 +349,10 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
 impl EntryParts for () {
     type Change = ();
 
+    fn visit((): &(), _: usize, _: &mut dyn FnMut(usize, bool)) {}
+
+    fn removed() -> Self::Change {}
+
     fn given((): ()) -> Self::Change {}
 
     fn moved((): &()) -> Self::Change {}
@@ -349,6 +397,18 @@ impl EntryParts for () {
 
 impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
     type Change = Both<A::Change, B::Change>;
+
+    fn visit(change: &Self::Change, first: usize, show: &mut dyn FnMut(usize, bool)) {
+        A::visit(&change.first, first, show);
+        B::visit(&change.rest, first + A::LEAVES as usize, show);
+    }
+
+    fn removed() -> Self::Change {
+        Both {
+            first: A::removed(),
+            rest: B::removed(),
+        }
+    }
 
     fn given(value: Self::Value) -> Self::Change {
         Both {
@@ -501,6 +561,16 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
 impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
     type Change = Row<P::Change, N>;
 
+    fn visit(change: &Self::Change, first: usize, show: &mut dyn FnMut(usize, bool)) {
+        for (nth, element) in change.0.iter().enumerate() {
+            P::visit(element, first + nth * P::LEAVES as usize, show);
+        }
+    }
+
+    fn removed() -> Self::Change {
+        Row(std::array::from_fn(|_| P::removed()))
+    }
+
     fn given(value: Self::Value) -> Self::Change {
         Row(value.0.map(P::given))
     }
@@ -516,11 +586,12 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
     }
 
     fn read(views: &Self::Views<'_>) -> Option<Self::Value> {
-        let mut read = Vec::with_capacity(N);
-        for view in views {
-            read.push(P::read(view)?);
+        // Collect on the stack so a fixed row needs no temporary Vec.
+        let parts = views.each_ref().map(P::read);
+        if parts.iter().any(Option::is_none) {
+            return None;
         }
-        read.try_into().ok().map(Row)
+        Some(Row(parts.map(Option::unwrap)))
     }
 
     fn emptied(previous: Option<&Self>, now: Time) -> Self {

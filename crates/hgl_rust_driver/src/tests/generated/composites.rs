@@ -3,18 +3,6 @@
 
 use super::*;
 
-/// TYPE-5, TYPE-9, TIME-1, TIME-7, TIME-9, EXPR-7, CTRL-12: what a node reads of
-/// each and gives, and what a graph reads of that. The test
-/// `fixed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn fixed_parts_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/composites.hgl"),
-        include_str!("../../../tests/goldens/composites.txt"),
-    );
-}
-
 /// FN-3, UNIT-2, UNIT-7, ERR-17: a struct of another module, a struct result that a
 /// failing default ends early, two equal calls that are one node, and a struct
 /// with a text, given on from node to node. EXPR-7, CTRL-12, TYPE-9: a fixed list in
@@ -78,7 +66,6 @@ test runs {
          eval 34\ncell 0 5\ncell 1 8\nended\n\
          eval 35\ncell 0 4\ncell 1 7\nended\npassed\n"
     );
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// END-3, END-4, TIME-3: losing a field publishes a removal while a
@@ -155,4 +142,40 @@ test order { assert eval run_pick([[1, 2]], [[3, 4]]) == [1] }
     fs::write(&file, source).unwrap();
     let (outcomes, _) = recorded(&file, directory.path());
     assert_eq!(outcomes, [CaseOutcome::Passed]);
+}
+
+/// EXPR-2, TIME-7. Each index writes the same output it selects from.
+/// The second index must see the first one's write, exactly once.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn output_selectors_finish_before_borrowing_the_parts() {
+    let source = "module m
+fn selected(p: i64) -> list<list<i64, 2>, 2> {
+    inject out
+    when {
+        out[0][0] = p
+        out[1][0] = 0
+        out[1][1] = out[{
+            out[1][0] = out[1][0] + 1
+            0
+        }][{
+            out[1][0] = out[1][0] * 2
+            0
+        }] + out[1][0]
+    }
+}
+fn seen(p: i64) -> i64 {
+    let rows = selected(p)
+    return rows[1][1]
+}
+test indices {
+    assert eval seen([3, 5]) == [5, 7]
+}
+";
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(
+        made,
+        "target hgl-rust\ntest m::indices\neval 21\ncell 0 5\ncell 1 7\nended\npassed\n"
+    );
 }

@@ -44,7 +44,9 @@ mod exact;
 use exact::callback_input_from_arguments;
 mod inferred_bindings;
 use inferred_bindings::{candidate_bindings, instance};
+mod comparison_order;
 mod listed;
+pub(super) use comparison_order::OrderTests;
 mod literals;
 mod pack_literals;
 use pack_literals::AmbiguousLiteral;
@@ -1578,7 +1580,7 @@ impl<'a> Typer<'a> {
             Some(false) => return None,
             None => {}
         }
-        let ((admits, counts), ties) = self.with_tie_frame(ties, |typer| {
+        let ((mut admits, counts), ties) = self.with_tie_frame(ties, |typer| {
             let admits = typer.admits_call(
                 (tried.candidate, tried.signature, taken),
                 (operator, public, public_holds == Some(false)),
@@ -1590,6 +1592,15 @@ impl<'a> Typer<'a> {
             let counts = !public_type_refusal && typer.counts_for_literals(&trial, &admits);
             (admits, counts)
         });
+        // GEN-44a (A6): no type that fails the order test participates
+        // in literal precision or ranking.
+        if public_holds == Some(true) && admits == Admits::Yes {
+            match self.order_holds(reading, tried, taken) {
+                Some(true) => {}
+                Some(false) => return None,
+                None => admits = Admits::Unknown(None),
+            }
+        }
         if counts {
             let reads = self.result_reads(tried, taken).len();
             admitted.fits = fewest(admitted.fits, Some(reads));

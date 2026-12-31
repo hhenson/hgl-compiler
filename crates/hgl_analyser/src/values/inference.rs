@@ -11,7 +11,7 @@ use self::packs::pack_bindings;
 use super::unification::{
     bare_parameter, binding_pattern, expanded_pack, infer, infer_callback_parts, infer_key_parts,
     infer_whole_packs, key_mentions, result_match, tuple_pack_cardinality, type_pack,
-    value_position,
+    value_position, whole_parameter,
 };
 pub(super) use super::unification::{
     has_tuple_equation, infer_equations, infer_from_place, pack_bounds, revisit_tuple_inputs,
@@ -1357,10 +1357,10 @@ impl<'a> Typer<'a> {
         let expected = generic_value_place(ty, &own, found);
         if !whole(&expected)
             || names_parameter(&expected)
+            || !default.has_value_operator()
             || !(names_parameter(ty)
                 || reads_open_value(self.env.program, generics, &default)
                 || reads_type(self.env.program, generics, &default))
-            || !default.has_value_operator()
             || crate::laws::predicate(default.body(), default.used).is_some()
         {
             return None;
@@ -1409,7 +1409,7 @@ impl<'a> Typer<'a> {
             .filter_map(|(&at, value)| Some((at, value.as_ref()?)))
             .collect();
         self.read_default_in_instance((module, owner, signature), default, &map, |reader| {
-            let declaration = declared.map(|ty| (signature.generics.as_slice(), ty));
+            let declaration = declared.map(|ty| (signature, ty));
             reader.default_operator_error(default, expected, declaration)
         })
     }
@@ -2461,7 +2461,7 @@ impl<'a> Typer<'a> {
             return;
         }
         // GEN-2b.6: a later parent can occur at any depth in an
-        // argument. GEN-1c limits constructor fields to a bare T.
+        // argument. A field can supply T through atomic<T> (GEN-1c).
         let widenable = widenable(
             pattern,
             generics,
@@ -2763,7 +2763,7 @@ impl<'a> Typer<'a> {
         let FirstReading {
             index,
             node,
-            pattern,
+            pattern: declared,
             widenable,
         } = *reading;
         let slot = &places.slots[index];
@@ -2771,14 +2771,16 @@ impl<'a> Typer<'a> {
             && self.modes.hook().is_none()
             && !whole(&value.ty)
             && self.category(value) == ValueCategory::Unsettled;
+        // FN-3, EXPR-9, TYPE-10: count a wired literal against the
+        // payload's list type, just as for a candidate.
+        let payload = self.payload_pattern(takes == Takes::Fields, value, declared);
+        let pattern = payload.as_ref().unwrap_or(declared);
         let actual = counted(
             pattern,
             value,
             self.inferred_from(slot.listed, value, takes),
         );
-        let actual = without_later_parts(actual, unsettled, (node, pattern), generics);
-        let field_pattern = self.payload_pattern(takes == Takes::Fields, value, pattern);
-        let pattern = field_pattern.as_ref().unwrap_or(pattern);
+        let actual = without_later_parts(actual, unsettled, (node, declared), generics);
         let actual = self.inference_input(
             pattern,
             &actual,
@@ -3518,7 +3520,7 @@ impl Typer<'_> {
         value
     }
 
-    /// EXPR-9, GEN-2, GEN-7: keeps the dictionary's value `node`, whose column
+    /// EXPR-9, GEN-2, GEN-7: keeps a dictionary key or value whose column
     /// has no type yet, for a generic graph's instance to read again in the
     /// type the column settles as. One whose type does not turn on its place
     /// is not kept.
@@ -4451,9 +4453,8 @@ fn signal_decides<'s>(
     true
 }
 
-/// The parameter that an argument or field at `pattern` can widen, where
-/// an argument decided it as a struct. A field's is `T` and nothing more
-/// (GEN-1c); an argument's may have something written around it (GEN-2b).
+/// GEN-1c, GEN-2b: the parameter that an argument or field can widen
+/// where an earlier input decided it as a struct.
 pub(super) fn widenable(
     pattern: &Type,
     generics: &[GenericParameter],
@@ -4466,7 +4467,7 @@ pub(super) fn widenable(
             by_argument[index] && may_widen(&found[index]) && mentions(pattern, &[generic.at])
         });
     }
-    bare_parameter(pattern, generics).filter(|&generic| {
+    whole_parameter(pattern, generics).filter(|&generic| {
         by_argument[generic]
             && matches!(&found[generic], Some(Argument::Type(ty)) if possible_struct(ty))
     })
