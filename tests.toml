@@ -242,7 +242,7 @@ paths = [
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
     "crates/hgl_stamp_and_path/src/**", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
     "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
-    "scripts/keep-lto-objects.sh", "rust-toolchain*", ".cargo/**", "recipe.toml", "tests.toml",
+    "scripts/keep-lto-objects.sh", "rust-toolchain.toml", "recipe.toml", "tests.toml",
 ]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/runtime-plain/cpp-plain.tar.gz && ./with-sdk ctest --test-dir runtime --output-on-failure"
 platforms = ["linux"]
@@ -264,7 +264,7 @@ paths = [
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
     "crates/hgl_stamp_and_path/src/**", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
     "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
-    "scripts/keep-lto-objects.sh", "rust-toolchain*", ".cargo/**", "recipe.toml", "tests.toml",
+    "scripts/keep-lto-objects.sh", "rust-toolchain.toml", "recipe.toml", "tests.toml",
 ]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/runtime-sanitize/cpp-sanitize.tar.gz && ./with-sdk ctest --test-dir runtime --output-on-failure"
 platforms = ["linux"]
@@ -405,7 +405,7 @@ paths = [
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
     "crates/hgl_stamp_and_path/src/**", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
     "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
-    "scripts/keep-lto-objects.sh", "rust-toolchain*", ".cargo/**", "recipe.toml", "tests.toml",
+    "scripts/keep-lto-objects.sh", "rust-toolchain.toml", "recipe.toml", "tests.toml",
 ]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/macos-runtime-plain/cpp-macos-plain.tar.gz && ./with-sdk ctest --test-dir runtime --output-on-failure"
 platforms = ["macos"]
@@ -426,7 +426,7 @@ paths = [
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
     "crates/hgl_stamp_and_path/src/**", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
     "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
-    "scripts/keep-lto-objects.sh", "rust-toolchain*", ".cargo/**", "recipe.toml", "tests.toml",
+    "scripts/keep-lto-objects.sh", "rust-toolchain.toml", "recipe.toml", "tests.toml",
 ]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/macos-runtime-sanitize/cpp-macos-sanitize.tar.gz && ./with-sdk ctest --test-dir runtime --output-on-failure"
 platforms = ["macos"]

@@ -18,7 +18,8 @@ use crate::{Result, analyser_layers, packed::children};
 mod checkout;
 #[cfg(test)]
 mod source_tests;
-#[cfg(test)]
+// It reads Rust with `syn`, which this crate has on Unix, as `test_pack` does.
+#[cfg(all(test, unix))]
 mod step_inputs;
 
 /// The analyser's layer table, from the workspace's root.
@@ -698,6 +699,27 @@ fn no_sdk_case_is_in_both_lists() {
     assert!(!integration.is_empty(), "integration.txt is empty");
 }
 
+/// The name, host and step of each standalone runtime build and of its CTest.
+#[cfg(test)]
+fn runtime_steps<'a>(
+    build: &'a toml::Value,
+    tests: &'a toml::Value,
+) -> Vec<(String, &'static str, &'a toml::Value)> {
+    let mut found = Vec::new();
+    for (host, prefix) in [("linux", ""), ("macos", "macos-")] {
+        for mode in ["plain", "sanitize"] {
+            for (plan, suffix) in [(build, ""), (tests, "-test")] {
+                let name = format!("{prefix}runtime-{mode}{suffix}");
+                let mut steps = plan["step"].as_array().unwrap().iter();
+                let step = steps.find(|s| s["name"].as_str() == Some(&name));
+                let step = step.unwrap_or_else(|| panic!("the step {name}"));
+                found.push((name, host, step));
+            }
+        }
+    }
+    found
+}
+
 /// Both modes on both hosts must build the archive whenever CTest asks for it (#3791).
 #[test]
 fn runtime_builds_and_tests_follow_the_same_inputs() {
@@ -707,40 +729,28 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
     assert!(build["inert"].is_array());
     let mut inputs = None;
     let mut occasions = None;
-    for host in ["linux", "macos"] {
-        let prefix = if host == "linux" { "" } else { "macos-" };
-        for mode in ["plain", "sanitize"] {
-            for (plan, suffix) in [(&build, ""), (&tests, "-test")] {
-                let name = format!("{prefix}runtime-{mode}{suffix}");
-                let step = plan["step"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|s| s["name"].as_str() == Some(&name))
-                    .unwrap();
-                assert_eq!(
-                    step["platforms"].as_array().unwrap(),
-                    &[toml::Value::from(host)]
-                );
-                let on = step["on"].as_array().unwrap();
-                assert_eq!(occasions.get_or_insert(on), &on, "{name}");
-                let paths = step["paths"].as_array().unwrap();
-                assert_eq!(inputs.get_or_insert(paths), &paths, "{name}");
-                for required in [
-                    "runtime/hgraph/**",
-                    "HGRAPH_TAG",
-                    "HGRAPH_COMMIT",
-                    "HGRAPH_SOURCE_TREE",
-                    "crates/hgl_build_tool/check-sdk-stamp",
-                    "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-                    "crates/hgl_stamp_and_path/src/**",
-                ] {
-                    assert!(
-                        paths.iter().any(|p| p.as_str() == Some(required)),
-                        "{name}: {required}"
-                    );
-                }
-            }
+    for (name, host, step) in runtime_steps(&build, &tests) {
+        assert_eq!(
+            step["platforms"].as_array().unwrap(),
+            &[toml::Value::from(host)]
+        );
+        let on = step["on"].as_array().unwrap();
+        assert_eq!(occasions.get_or_insert(on), &on, "{name}");
+        let paths = step["paths"].as_array().unwrap();
+        assert_eq!(inputs.get_or_insert(paths), &paths, "{name}");
+        for required in [
+            "runtime/hgraph/**",
+            "HGRAPH_TAG",
+            "HGRAPH_COMMIT",
+            "HGRAPH_SOURCE_TREE",
+            "crates/hgl_build_tool/check-sdk-stamp",
+            "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
+            "crates/hgl_stamp_and_path/src/**",
+        ] {
+            assert!(
+                paths.iter().any(|p| p.as_str() == Some(required)),
+                "{name}: {required}"
+            );
         }
     }
 }
