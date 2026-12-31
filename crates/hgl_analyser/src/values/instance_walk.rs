@@ -1089,7 +1089,7 @@ impl InstanceWalk<'_> {
         let branches = InstanceBranches::of(program, made.callee, &map, &enclosing_packs, &places);
         let judged = |key| branches.leave_to_each_instance(program, key);
         let project = |ty: &Type| enclosing_packs.project(ty, &map).ok();
-        if chain.rejects_types(program, judged, project, reports.diagnostics)
+        if chain.rejects_types(program, &branches, project, reports.diagnostics)
             || chain.rejects_keys(program, judged, project, reports.diagnostics)
         {
             return ControlFlow::Continue(());

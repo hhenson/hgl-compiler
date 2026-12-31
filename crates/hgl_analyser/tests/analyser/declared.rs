@@ -2745,3 +2745,66 @@ fn a_shared_fields_place_is_the_first_paths() {
     );
     assert_eq!(read.members[0].at, root.fields[0].at);
 }
+
+/// CTRL-16, GEN-10c: count the spread in a field only in a composed arm or pass.
+#[test]
+fn a_written_struct_counts_spreads_only_where_selected() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const SECOND: i64 = 1
+struct Pair<A, B> { a: A
+    b: B }
+struct Duo<...Ts> { v: Pair<...Ts> }
+const fn guarded<...Us>(items: ...Us) -> i64 {
+    if SECOND in arg_keys(Us) {
+        let held: Duo<...Us>? = null
+        return 1
+    }
+    return 0
+}
+const fn every<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) { let held: Duo<...Us>? = null }
+    return 0
+}
+const fn a() -> i64 => guarded(1)
+const fn b() -> i64 => guarded(1, 2)
+const fn c() -> i64 => guarded(1, 2, 3) #! type/generic.argument_count GEN-10
+const fn d() -> i64 => every()
+const fn e() -> i64 => every(1) #! type/generic.argument_count GEN-10
+"#,
+    )]);
+}
+
+/// CTRL-16, GEN-7a condition 5, GEN-3: a concrete requirement waits for
+/// the instance that selects its arm or supplies a loop pass.
+#[test]
+fn a_written_struct_requires_only_where_selected() {
+    for phase in ["fn", "const fn"] {
+        let source = r#"module m
+struct Need<T> requires T in {str} { a: T }
+const SECOND: i64 = 1
+PHASE guarded<...Us>(items: ...Us) -> i64 {
+    if SECOND in arg_keys(Us) {
+        let held: Need<i64>? = null
+        return 1
+    }
+    return 0
+}
+PHASE every<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) { let held: Need<i64>? = null }
+    return 0
+}
+PHASE always<...Us>(items: ...Us) -> i64 {
+    let held: Need<i64>? = null #! constraint/requires.unmet GEN-3
+    return 0
+}
+PHASE a() -> i64 => guarded(1)
+PHASE b() -> i64 => guarded(1, 2) #! constraint/requires.unmet GEN-3
+PHASE c() -> i64 => every()
+PHASE d() -> i64 => every(1) #! constraint/requires.unmet GEN-3
+"#
+        .replace("PHASE", phase);
+        crate::common::marked(&[("m.hgl", &source)]);
+    }
+}

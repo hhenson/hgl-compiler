@@ -579,6 +579,7 @@ hgl-rust: partial
 analyser: partial
 
 - A computed pack reads only the branch selected in each concrete pack-key pass. A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
+- A written struct application in a pack-key arm or loop checks its spread count and `requires` only where an instance selects the arm or supplies a pass. Even a concrete application can wait for the keys (GEN-10c, GEN-7a, #4719).
 - A standalone `for key in arg_keys(Ps)` in a body unrolls into its passes only where the instance supplies the pack's keys, one pass per key in the pack's order. In a pass the key is a constant, a constant condition or membership selects its branch, and the loop is left unread at the declaration (GEN-7, GEN-17).
 - The current pack key can supply a generic value argument (GEN-8, GEN-17).
 - Before folding a guard in a pack-key pass, the body reader checks its

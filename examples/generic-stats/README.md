@@ -527,8 +527,26 @@ impl const fn batch_kind(values: list<f64, 2>) -> str => "open and close"
 impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
 ```
 
+For one or two readings, `reading_kind` uses the second key to distinguish
+an interval from a point. A single reading skips the arm that needs two
+types for `ReadingBounds`.
+
 ```hgl
+# CTRL-16, GEN-10c. Only an interval needs opening and closing types.
+const CLOSING: i64 = 1
+struct Interval<...Ts> { bounds: ReadingBounds<...Ts> }
+
+const fn reading_kind<...Ts>(values: ...Ts) -> str {
+    if CLOSING in arg_keys(Ts) {
+        let pending: Interval<...Ts>? = null
+        return "interval"
+    }
+    return "point"
+}
+
 test a_pair_of_readings_has_its_own_candidate {
+    assert reading_kind(2.0) == "point"
+    assert reading_kind(2.0, 5.0) == "interval"
     assert batch_kind([2.0, 5.0]) == "open and close"
     assert batch_kind([1.0, 2.0, 6.0]) == "series"
     # GEN-5h. The second candidate widens the differing literal in closing.
