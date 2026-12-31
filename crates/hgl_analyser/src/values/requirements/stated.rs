@@ -688,7 +688,8 @@ impl Typer<'_> {
                 && (conjuncts
                     .iter()
                     .any(|own| self.same_condition(&part, own, &given))
-                    || self.stated_for_field(&part, &own, &given))
+                    || self.stated_for_field(&part, &own, &given)
+                    || self.stated_by_projection(&part, &given))
             {
                 stated.push(part.site());
             } else if matches!(
@@ -699,6 +700,34 @@ impl Typer<'_> {
             }
         }
         stated
+    }
+
+    /// GEN-7a, GEN-7c: the equality used during inference must also hold at
+    /// admission. For V == list<W>, list<V> and list<list<W>> coincide.
+    fn stated_by_projection(&self, part: &SourceUse, given: &Given<'_>) -> bool {
+        if !matches!(
+            part.predicate(),
+            Some(Predicate::Equal | Predicate::Membership)
+        ) {
+            return false;
+        }
+        let placed = |node: &SourceUse| {
+            let ty = &given.program.written_of(node.owner, node.used)?.ty;
+            given
+                .supplies(ty)
+                .then(|| given.placed(ty, &self.env.signature.generics))
+        };
+        let same = |left: &Type, right: &Type| {
+            (names_parameter(left) || names_parameter(right))
+                && self.flow.equal_types().is_some_and(|equal| {
+                    equal.projections([left, right]).any(|[a, b]| {
+                        crate::values::quantifiers::known_type(&a)
+                            && crate::values::quantifiers::known_type(&b)
+                            && same_type(&a, &b) == Some(true)
+                    })
+                })
+        };
+        identity::one_type(part, placed, same) == Some(true)
     }
 
     /// GEN-7c, GEN-10h: a directly stated predicate needs no finite
@@ -1474,6 +1503,15 @@ pub(super) fn is_or_inherits_as_stated(
     Questions::new(program).answer(&read(ty), &read(parent), Question::Inherits)
 }
 
+/// GEN-7d: a stated category fixes a non-null shape even when the
+/// particular struct or enum is still open.
+pub(in crate::values) fn non_null_payload(program: &Program, ty: &Type) -> bool {
+    let named = Categories::ANY_STRUCT.union(Categories::ENUM);
+    never_null(ty)
+        || matches!(ty, Type::StripNull(_))
+        || category_holds(program, ty, named) == Some(true)
+}
+
 /// Whether no instance can make a nullable type of `ty`.
 fn never_null(ty: &Type) -> bool {
     match ty {
@@ -1483,8 +1521,10 @@ fn never_null(ty: &Type) -> bool {
         | Type::PackMember { .. }
         | Type::Expansion { .. }
         | Type::Unknown => false,
-        // TYPE-9, TYPE-16: `atomic<U>` of an `i64?` is an `i64?`.
-        Type::Atomic(_) | Type::Delta(_) => !names_parameter(ty),
+        // TYPE-9: `atomic<U>` of an `i64?` is an `i64?`.
+        Type::Atomic(_) => !names_parameter(ty),
+        // TYPE-16: even an open delta has its own type or reduces to
+        // a non-null value. A published null is carried inside it.
         _ => true,
     }
 }
@@ -1496,6 +1536,9 @@ enum Question {
     Inherits,
     /// Whether it is that one.
     Equal,
+    /// Whether the other type can be this type or one of its descendants.
+    /// Only an exclusion travels down an unknown number of parent links.
+    Contains,
 }
 
 /// The questions that one leads to: what `T == U` says of a T is what is said
@@ -1541,6 +1584,13 @@ impl<'a> Questions<'a> {
     /// The answer known so far. A new question is listed, and is answered in
     /// the next [`Questions::look`].
     fn ask(&self, ty: &Type, other: &Type, asked: Question) -> Option<bool> {
+        // GEN-3, ERR-9: a failed constant in a type is incomparable,
+        // even with itself. Such a question could never match its own
+        // entry and would be enqueued again on every pass.
+        let unresolved = |ty: &Type| ty.any_part(&|_| false, &|c| c.value.same(&c.value).is_none());
+        if unresolved(ty) || unresolved(other) {
+            return None;
+        }
         let mut questions = self.asked.borrow_mut();
         let known = (questions.iter())
             .find(|known| known.asked == asked && known.ty == *ty && known.other == *other);
@@ -1585,6 +1635,8 @@ impl<'a> Questions<'a> {
         let answer = match asked {
             Question::Inherits => self.told(&ty, &other),
             Question::Equal => self.stated(&ty, &other, asked),
+            Question::Contains => is_or_inherits(self.program, &other, &ty)
+                .or_else(|| self.stated(&ty, &other, asked)),
         };
         self.asked.borrow_mut()[index].answer = answer;
         answer.is_some()
@@ -1738,7 +1790,12 @@ impl Subject<'_> {
         let names = |node: &SourceUse| written(node).is_some_and(|ty| self.is_subject(ty));
         // GEN-7c: which one type it is, a call is tried for with each that an
         // equality or a membership lists ([`Typer::admitted_trials`]).
-        if self.asked == Question::Equal && relation != Predicate::Is {
+        if self.asked != Question::Inherits
+            && !matches!(
+                relation,
+                Predicate::Is | Predicate::Equal | Predicate::NotEqual
+            )
+        {
             return None;
         }
         match relation {
@@ -1749,6 +1806,9 @@ impl Subject<'_> {
                 let parent = written(&right)?;
                 if positive {
                     self.under(parent)
+                } else if self.asked == Question::Contains {
+                    // A descendant may have another parent.
+                    None
                 } else {
                     // Where it is no S, it is nothing that is one.
                     let within = (self.questions).ask(self.other, parent, Question::Inherits);
@@ -1765,6 +1825,9 @@ impl Subject<'_> {
                 };
                 if positive == (relation == Predicate::Equal) {
                     self.of(other)
+                } else if self.asked == Question::Contains {
+                    // U != Round still allows U == Shape.
+                    None
                 } else {
                     self.excluded(known_same(self.other, other)?)
                 }
@@ -1814,8 +1877,13 @@ impl Subject<'_> {
             return None;
         }
         match self.asked {
-            Question::Inherits => (self.questions).ask(ty, self.other, Question::Inherits),
-            Question::Equal => known_same(ty, self.other),
+            Question::Inherits | Question::Contains => {
+                self.questions.ask(ty, self.other, self.asked)
+            }
+            // GEN-7c: follow T == U through U's own bounds. Questions
+            // remembers pending pairs so a cycle gives no proof.
+            Question::Equal => known_same(ty, self.other)
+                .or_else(|| self.questions.ask(ty, self.other, Question::Equal)),
         }
     }
 
@@ -1825,6 +1893,16 @@ impl Subject<'_> {
             && (self.questions).ask(parent, self.other, Question::Inherits) == Some(true)
         {
             return Some(true);
+        }
+        // GEN-7c.2: T is U and U is Flat exclude Round, but U != Round
+        // alone does not. Ask about descendants separately from equality.
+        if self.asked == Question::Contains
+            || (self.asked == Question::Equal && abstract_struct(self.program, parent).is_none())
+        {
+            return self
+                .questions
+                .ask(parent, self.other, Question::Contains)
+                .filter(|possible| !possible);
         }
         if !abstract_struct(self.program, parent)? {
             // GEN-3e, condition 3: "the relation holds for that type alone".
@@ -1979,40 +2057,52 @@ pub(in crate::values) fn declared_condition(
 /// A relation of a condition, and whether it holds or is denied.
 pub(in crate::values) type ArmTerm = (SourceUse, bool);
 
-/// GEN-7 D1: the ways in which `condition` can hold (or, where not
-/// `positive`, fail), each with all the relations that then hold. A
-/// disjunction has those of each side, and what is conjoined with it is in
-/// each. Past the limit on combinations facts are left out, never added.
-pub(in crate::values) fn condition_arms(
-    condition: &SourceUse,
-    positive: bool,
-) -> Vec<Vec<ArmTerm>> {
+/// GEN-7 D1 and D2: the alternatives of a requirement and whether all
+/// their terms fit within the limit on combinations.
+pub(in crate::values) struct ConditionArms {
+    /// Each alternative lists relations that must hold together.
+    pub(super) arms: Vec<Vec<ArmTerm>>,
+    /// False if any subexpression lost terms during expansion.
+    pub(super) complete: bool,
+}
+
+/// GEN-7: a disjunction contributes the alternatives of each side. A
+/// conjunction combines them. Endpoint checks can still use partial facts.
+pub(in crate::values) fn condition_arms(condition: &SourceUse) -> ConditionArms {
+    let mut complete = true;
+    let arms = expand_arms(condition, true, &mut complete);
+    ConditionArms { arms, complete }
+}
+
+/// Carry one completeness flag through both sides, including under negation.
+/// Once an inner expansion loses a term, an outer one cannot recover it.
+fn expand_arms(condition: &SourceUse, positive: bool, complete: &mut bool) -> Vec<Vec<ArmTerm>> {
     let condition = &condition.condition_term();
-    let sides = || {
-        let (left, right) = condition.predicate_pair()?;
-        Some((
-            condition_arms(&left, positive),
-            condition_arms(&right, positive),
-        ))
-    };
     match condition.predicate() {
         Some(Predicate::Not) => match condition.operand(Operand::Sole) {
-            Some(inner) => condition_arms(&inner, !positive),
-            None => vec![Vec::new()],
+            Some(inner) => expand_arms(&inner, !positive, complete),
+            None => {
+                *complete = false;
+                vec![Vec::new()]
+            }
         },
         Some(joined @ (Predicate::And | Predicate::Or)) => {
-            let Some((mut left, right)) = sides() else {
+            let Some((left, right)) = condition.predicate_pair() else {
+                *complete = false;
                 return vec![Vec::new()];
             };
+            let mut left = expand_arms(&left, positive, complete);
+            let right = expand_arms(&right, positive, complete);
             if (joined == Predicate::And) != positive {
+                if left.len() + right.len() > crate::INSTANCES {
+                    *complete = false;
+                    return vec![Vec::new()];
+                }
                 left.extend(right);
-                return if left.len() > crate::INSTANCES {
-                    vec![Vec::new()]
-                } else {
-                    left
-                };
+                return left;
             }
             if left.len().saturating_mul(right.len()) > crate::INSTANCES {
+                *complete = false;
                 return left;
             }
             left.iter()

@@ -53,6 +53,21 @@ fn recent_batches(batch: atomic<list<tuple<f64, f64>>>) -> Recent<list<tuple<f64
     when { out.kept = batch }
 }
 
+/** Count connected feeds. An omitted pair stays silent (TYPE-14, TIME-9a.3). */
+fn feed_count(feeds: list<Recent<f64>, 2>?) -> i64 => len(feeds)
+
+fn feed(reading: f64) -> Recent<f64> {
+    inject out
+    when { out.kept = reading }
+}
+
+fn paired_count(a: f64, b: f64) -> i64 => feed_count([feed(a), feed(b)])
+
+test count_only_connected_feeds {
+    assert eval paired_count(a: [1.0], b: [2.0]) == [2]
+    assert eval feed_count(feeds: null) == []
+}
+
 /** How much warmer it is indoors, over every pair of `batches`. */
 const fn mean_gap(batches: list<list<tuple<f64, f64>>>) -> f64 {
     var sum = 0.0
@@ -89,11 +104,6 @@ export fn moving_average(reading: f64) -> f64 => mean_of(last_three(reading))
 
 /** The mean of the readings of the last five seconds. */
 export fn timed_average(reading: f64) -> f64 => mean_of(last_5s(reading))
-
-/** A window of any type and sizes, which the call writes (GEN-8). */
-impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {
-    when { return value }
-}
 
 /** The mean of the last four readings, from the second reading on. */
 export fn average_of_four(reading: f64) -> f64 {
@@ -189,6 +199,14 @@ test a_steady_sensor_averages_its_reading {
     assert eval moving_average(reading: [steady, steady, steady]) == [_, mean, mean]
 }
 
+# TST-4, CTRL-10: compare the recording for the chosen readings.
+test the_selected_readings_set_the_average {
+    let rising = eval moving_average(reading: [1.0, 2.0, 3.0])
+    let steady = eval moving_average(reading: [2.0, 2.0, 2.0])
+    let use_rising = false
+    assert (if use_rising { rising } else { steady }) == [_, 2.0, 2.0]
+}
+
 test a_full_window_drops_its_oldest {
     # TST-16. The trace shows arrivals, even before the average is ready.
     assert eval last_three([1.0, _, 3.0]) == [1.0, _, 3.0]
@@ -224,4 +242,13 @@ test each_sensor_warms_up_independently {
 
 test a_call_writes_the_sizes_of_its_window {
     assert eval average_of_four(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 2.5, 4.25]
+}
+
+/** Publish a single reading after a delay or at an absolute time (SOURCE-2, GEN-7). */
+fn sample_at<T>(const t: T, const reading: f64) -> f64 requires duration == T || datetime == T {
+    yield t: reading
+}
+
+test a_delayed_sample {
+    assert eval sample_at(t: 1us, reading: 2.0) == [_, 2.0]
 }

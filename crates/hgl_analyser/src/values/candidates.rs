@@ -35,6 +35,7 @@ pub(super) use at_instance::AtInstance;
 pub(crate) use at_instance::in_instance;
 mod binding;
 mod defaults;
+pub(crate) use defaults::instance_default;
 pub(super) use defaults::{
     Implementation, Read, TakenDefault, declared_arguments, reads_open_value, reads_type,
     settled_operator_error,
@@ -1643,8 +1644,15 @@ impl<'a> Typer<'a> {
         // GEN-5k (R4): whether it reads the T of a `T?` operand.
         let reads_nullable = given.iter().zip(bound).any(|(given, &place)| {
             // CTRL-10: an `if` its place types can be a `T?` too.
-            parameter_type(&taken.signature, &taken.type_packs, place)
-                .is_some_and(|ty| self.taken(ty, given.ty()) == Some(Taken::Read))
+            parameter_type(&taken.signature, &taken.type_packs, place).is_some_and(|ty| {
+                // FN-3, ERR-12, ERR-15: count the nullable read even
+                // after taking a result or before wiring a constant.
+                let payload = self.wired_atomic(ty, &given.value);
+                matches!(
+                    self.taken(payload.as_ref().unwrap_or(ty), given.ty()),
+                    Some(Taken::Read | Taken::ValueRead)
+                )
+            })
         });
         let valued_anonymous_parameters = given
             .iter()

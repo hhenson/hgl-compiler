@@ -395,7 +395,13 @@ impl Typer<'_> {
                 return !mentions(&expected, caller);
             }
             return self
-                .instance_value_with_keys(other.view(), &expected, (&[], &[]), keys)
+                .instance_value_with_keys(
+                    crate::values::part_equalities::core_equality,
+                    other.view(),
+                    &expected,
+                    (&[], &[]),
+                    keys,
+                )
                 .is_ok();
         }
         true
@@ -476,7 +482,14 @@ impl Typer<'_> {
         let equated = self.equated(&bound);
         self.bind_generics(bound, equated);
         // Judged with what is bound in place.
-        let structs = self.structs_stated();
+        let mut structs = self.structs_stated();
+        // GEN-7d: a parent can name an equated constant even when the
+        // argument and its destination do not, as in T is Sized<N>.
+        for (_, parent) in &mut structs {
+            if let Some(placed) = self.flow.equated().placed_in(parent) {
+                *parent = placed;
+            }
+        }
         self.flow.state_structs(structs);
         self.refresh_conversion_bounds();
     }

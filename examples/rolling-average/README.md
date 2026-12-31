@@ -83,6 +83,7 @@ export fn moving_average(reading: f64) -> f64 => mean_of(last_three(reading))
 
 ```hgl
 test the_average_waits_for_two_readings {
+    assert eval recent_hall(reading: [1.0, 2.0, 3.0, 4.0]) == [_, 1.5, 2.0, 3.0]
     assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]
 }
 ```
@@ -101,15 +102,11 @@ test a_steady_sensor_averages_its_reading {
 }
 ```
 
-One generic candidate of core's `convert` makes a window of any type and
+Core supplies `convert` to make a window of any type and
 sizes. The call writes them ([GEN-8][generics]), and the `let` needs no
 type:
 
 ```hgl
-impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {
-    when { return value }
-}
-
 /** The mean of the last four readings, from the second reading on. */
 export fn average_of_four(reading: f64) -> f64 {
     let readings = convert<rolling_window<f64, 4, 2>>(reading)
@@ -195,6 +192,26 @@ struct Recent<T> { kept: rolling_window<T, 3, 1> }
 fn recent_batches(batch: atomic<list<tuple<f64, f64>>>) -> Recent<list<tuple<f64, f64>>> {
     inject out
     when { out.kept = batch }
+}
+```
+
+A pair of feeds has a window in each element. The `?` lets the caller
+leave the pair out ([TYPE-14][types]). Without a default, the list stays
+invalid and its length never ticks.
+
+```hgl
+fn feed_count(feeds: list<Recent<f64>, 2>?) -> i64 => len(feeds)
+
+fn feed(reading: f64) -> Recent<f64> {
+    inject out
+    when { out.kept = reading }
+}
+
+fn paired_count(a: f64, b: f64) -> i64 => feed_count([feed(a), feed(b)])
+
+test count_only_connected_feeds {
+    assert eval paired_count(a: [1.0], b: [2.0]) == [2]
+    assert eval feed_count(feeds: null) == []
 }
 ```
 
@@ -355,6 +372,9 @@ const fn hall_mean(samples: dict<str, list<f64>>) -> f64 => mean_of(samples["hal
 
 fn hall_average(name: str, reading: f64) -> f64 => hall_mean(by_sensor(name, reading))
 ```
+
+A test can select one of two recorded averages with an `if` and compare
+the selected recording ([TST-4][tests], [CTRL-10][control]).
 
 ## Run it
 

@@ -10,8 +10,8 @@ A desk tracks the same running summary (count, total and largest value
 seen so far) over several streams: integer fills, floating-point
 readings, and monetary amounts held in minor units of a currency.
 Writing a separate accumulator for each type duplicates the logic.
-Instead, `Money` supplies its own `+` and `<` candidates to core's
-operators, and one generic node summarizes any type that supports them.
+`Money` supplies `+` and `<=>`. Core derives `<` from `<=>`, so the same
+node can summarize any type that supports addition and ordering.
 
 The desk also keeps an audit trail of its amounts, which asks which fields
 changed. And it compares quotes by price, and trades of one kind by size.
@@ -19,7 +19,7 @@ changed. And it compares quotes by price, and trades of one kind by size.
 ## Features
 
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
-  core's `+` (`add_`) and `<` (`lt_`) operators for it
+  core's `+` (`add_`) and `<=>` (`compare_`) operators for it
   ([GEN-4][generics], [GEN-5][generics]).
 - A generic value function, `larger<T>`, with a named operator
   requirement `requires lt_(T, T) -> bool` ([FN-1][functions],
@@ -65,11 +65,15 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - A parameter whose default tests the type of another argument,
   `later: bool = T is DeferredTrade` ([GEN-13a][generics], [UNIT-8][units]).
 - An operator, `booking_desk`, that sends a `ForwardTrade` to the forwards
-  desk because `DeferredTrade` is its nearer parent ([GEN-41][generics]).
+  desk because `DeferredTrade` is its nearer parent. The same choice holds
+  for `batch_desk([trade])` when both candidates take sets ([GEN-41][generics]).
+- An operator, `reference_queue`, that uses a written type argument to
+  send a missing text reference to the general queue ([GEN-1c][generics],
+  [GEN-5][generics], [TYPE-14][types]).
 - A test that tries another desk for the argument a call leaves out, by
   declaring its own `booking_desk` candidate ([TST-1][tests],
   [UNIT-8][units]).
-- A struct with its own `eq_`, `Quote`, compared by it inside a tuple, a
+- A struct with its own `compare_`, `Quote`, compared by it inside a tuple, a
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
   generic function builds ([GEN-7][generics], [GEN-16][generics]).
@@ -92,7 +96,7 @@ export struct Money {
 }
 ```
 
-Core's `+` and `<` bind the nominal operators `add_` and `lt_`, in scope
+Core's `+` and `<=>` bind the nominal operators `add_` and `compare_`, in scope
 from the prelude. An `impl const fn` declares a value candidate for a
 named operator ([GEN-4][generics]); here each candidate takes two
 `Money` values:
@@ -103,12 +107,15 @@ impl const fn add_(lhs: Money, rhs: Money) -> Money =>
 ```
 
 ```hgl
-impl const fn lt_(lhs: Money, rhs: Money) -> bool => lhs.minor < rhs.minor
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult {
+    if lhs.currency != rhs.currency { return .unordered }
+    return lhs.minor <=> rhs.minor
+}
 ```
 
-When `+` or `<` is applied to two `Money` values, candidate selection
-picks these concrete candidates ([GEN-5][generics]). Equality (`==`)
-comes from core's structural equality on structs ([OPS-2][core-scalar]).
+Core derives `<` and `==` from `compare_` ([OPS-12][core-scalar]).
+Amounts in one currency compare by minor units. Amounts in different
+currencies are unordered and unequal.
 
 `larger` is a generic value function ([FN-1][functions],
 [GEN-1][generics]). A generic body is checked once at its declaration
@@ -122,6 +129,19 @@ body; each concrete instance then selects its own candidate
 ```hgl
 export const fn larger<T>(a: T, b: T) -> T requires lt_(T, T) -> bool =>
     if a < b { b } else { a }
+```
+
+A desk can start a new batch from a sample amount or a pair of amounts.
+For a pair, the list pattern gives `P` as `Money`, so the new batch holds
+individual amounts (proposed [GEN-34][generics]).
+
+```hgl
+const fn pending_for<A, P>(sample: A) -> list<P> requires A in {P, list<P, 2>} => []
+
+const fn pending_amounts(pair: list<Money, 2>) -> list<Money> {
+    let pending = pending_for(pair)
+    return pending
+}
 ```
 
 `Summary<T>` is a generic struct ([TYPE-3][types]); different arguments
@@ -178,6 +198,22 @@ Binding the immutable local `let before = seen` and testing
 ([ERR-12][errors]). The `Summary(...)` constructor infers `T` from its
 field values ([GEN-2][generics]).
 
+For an empty batch, the type of the total selects the default for
+`initial` ([GEN-2d][generics], [GEN-5][generics]). This desk reports money in pounds.
+
+```hgl
+# GEN-2d, GEN-5. The total starts at the zero of its own type.
+operator starting_total<T>() -> T
+impl const fn starting_total() -> i64 => 0
+impl const fn starting_total() -> Money => Money(currency: "GBP", minor: 0)
+const fn empty_total<T, const initial: T = starting_total()>() -> T => initial
+
+test totals_start_at_zero {
+    assert empty_total<i64>() == 0
+    assert empty_total<Money>() == Money(currency: "GBP", minor: 0)
+}
+```
+
 Value tests check `Money`'s operator candidates and `larger` directly
 ([TST-3][tests]):
 
@@ -186,12 +222,15 @@ test money_uses_its_own_operator_candidates {
     let small = Money(currency: "GBP", minor: 150)
     let large = Money(currency: "GBP", minor: 250)
     assert small + large == Money(currency: "GBP", minor: 400)
+    assert small + ({currency: "GBP", minor: 100}) == large
     assert small < large
+    assert small != Money(currency: "EUR", minor: 150)
     assert (small<large, large.minor>(small.minor)) == (true, true)
     assert larger(small, large) == large
 }
 ```
 
+The `Money` candidate gives the brace literal its fields ([TYPE-5][types]).
 The last pair of comparisons checks the ordering in both directions.
 Since `small` is a local value, `<` compares and the comma separates the
 two results ([GEN-14][generics]).
@@ -228,8 +267,12 @@ test summary_runs_for_numbers {
 
 For `Money`, `summary<Money>` supplies the generic argument explicitly
 ([GEN-8][generics]), and the same node runs with `Money`'s `add_` and
-`lt_` candidates. In `is_one_pound`, the comparison takes the field names
+`compare_` candidates. In `is_one_pound`, the comparison takes the field names
 from the `Money` held by the atomic input ([FN-12][functions], [TYPE-5][types]).
+
+The last `eval` starts a new summary with the largest amount from a
+two-payment summary. In the trace cell, `Summary<atomic<Money>>`
+takes ordinary `Money` values ([TYPE-9][types], [TST-5][tests]).
 
 ```hgl
 fn is_one_pound(value: atomic<Money>) -> bool => value == ({currency: "GBP", minor: 100})
@@ -244,6 +287,10 @@ test summary_runs_for_money {
         Summary(count: 2, total: Money(currency: "GBP", minor: 250), largest: a),
         Summary(count: 3, total: Money(currency: "GBP", minor: 500), largest: c),
     ]
+    # TYPE-9, TST-5. Start a new summary with the largest previous amount.
+    assert eval summary<Money>(value: [
+        Summary<atomic<Money>>(count: 2, total: c, largest: a).largest
+    ]) == [Summary(count: 1, total: a, largest: a)]
 }
 ```
 
@@ -269,10 +316,27 @@ export const fn add_amounts<const Currency: str>(
 ) -> Amount<Currency> => Amount<Currency>(minor: a.minor + b.minor)
 ```
 
+The sterling report reads minor units from either a `Money` value or an
+`Amount<"GBP">`. The requirement excludes a type that differs from both.
+Each remaining type has a `minor` field ([GEN-7b][generics], [GEN-19][generics]).
+For a `Money` value, check its currency before including it in the report.
+
 ```hgl
+const fn minor_units<T>(amount: T) -> i64
+    requires !(T != Money && T != Amount<"GBP">) => amount.minor
+```
+
+```hgl
+# GEN-8c, GEN-13. A computed currency gives the same type as its literal.
+const fn base_currency() -> str => "GBP"
+const fn in_base_units(amount: Amount<base_currency()>) -> i64 => amount.minor
+
 test amounts_carry_their_currency {
     let pounds = add_amounts(Amount<"GBP">(minor: 150), Amount<"GBP">(minor: 250))
+    assert in_base_units(pounds) == 400
     assert pounds.minor == 400
+    assert minor_units(pounds) == 400
+    assert minor_units(Money(currency: "GBP", minor: 150)) == 150
     assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
     assert type(pounds) != type(Amount<"EUR">(minor: 400))
     # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.
@@ -525,6 +589,28 @@ test an_audit_row_passes_a_check_of_its_cells {
 }
 ```
 
+A check can also return warnings alongside the amount. The callback type
+gives each empty list its element type, `str`. Both returns keep the
+amount in the second position ([FN-17][functions], [GEN-10][generics]).
+
+```hgl
+const fn check_cells<...Ts, ...Us>(
+    cells: tuple<...Ts>,
+    check: const fn(tuple<...Ts>) -> tuple<list<str>, ...Us>,
+) -> tuple<list<str>, ...Us> => check(cells)
+
+test missing_currency_keeps_the_amount {
+    let checked = check_cells(("", 250), fn(row) {
+        if row[0] == "" {
+            return if row[1] == 0 { ([], 0) } else { (["missing currency"], row[1]) }
+        }
+        return ([], row[1])
+    })
+    assert checked[0] == ["missing currency"]
+    assert checked[1] == 250
+}
+```
+
 `audit_row` makes the row of a change to an amount. Called with
 connections of `Money`, it runs for each change and publishes the row
 as a temporal value, its tuple field a child for each cell
@@ -564,6 +650,20 @@ test changed_fields_compares_each_field_by_name {
 
 This part is in `priced_trades.hgl`.
 
+A missing text reference still has type `str?` when the call writes
+`str`. The candidate for numbered references takes `i64?` and is excluded.
+
+```hgl
+operator reference_queue<T>(reference: T?) -> str
+impl const fn reference_queue<T>(reference: T?) -> str => "general"
+impl const fn reference_queue(reference: i64?) -> str => "numbered"
+
+# GEN-1c, GEN-5, TYPE-14: a missing text reference still belongs to the text type.
+test a_missing_text_reference_goes_to_the_general_queue {
+    assert reference_queue<str>(null) == "general"
+}
+```
+
 A feed can quote a bid without reporting sizes. The outer `?` lets the
 feed omit the field. The inner `?` lets it publish `null` when sizes are
 unknown. That publication makes the field valid ([TYPE-5][types]).
@@ -584,16 +684,51 @@ test a_feed_can_report_unknown_sizes {
 }
 ```
 
-A `Quote` declares its own `==`: two quotes match on their price,
-whichever venue sent them. A tuple, a list, a dictionary or a nullable
-that holds quotes compares each one by that candidate, not field by
-field ([OPS-2][core-scalar], [TYPE-14][types]).
+Without the outer `?`, the feed must supply the levels field. The first
+bid arrives before any levels. The second arrives with a valid report of
+unknown levels and the third with a list ([TYPE-5][types], [TYPE-9][types],
+[TYPE-14][types]).
+
+```hgl
+struct MarketDepth<T> {
+    bid: T
+    levels: atomic<list<i64>?>
+}
+fn levels_seen(d: MarketDepth<f64>) -> bool { when modified(d) { return valid(d.levels) } }
+fn live_levels(bid: f64, levels: atomic<list<i64>?>) -> bool =>
+    levels_seen(MarketDepth<f64>(bid: bid, levels: levels))
+
+test a_null_report_is_valid {
+    assert eval live_levels(bid: [1.0, 2.0, 3.0], levels: [_, null, [1]]) == [false, true, true]
+}
+```
+
+A feed that always reports every bid can send an empty list to clear the
+book. Each update replaces all levels ([TYPE-9][types], [TYPE-16][types]).
+
+```hgl
+struct Bids<T> { levels: atomic<list<T>> }
+fn bid_levels(bids: Bids<i64>) -> atomic<list<i64>> {
+    when modified(bids.levels) { return delta_value(bids.levels) }
+}
+
+test an_empty_book_replaces_all_bids {
+    let full = Bids<i64>(levels: [102, 101])
+    let empty = Bids<i64>(levels: [])
+    assert eval bid_levels([full, empty]) == [[102, 101], []]
+}
+```
+
+A `Quote` implements `<=>` by comparing prices, whichever venue sent
+them. A tuple, a list, a dictionary or a nullable that holds quotes
+uses that comparison ([OPS-12][core-scalar], [OPS-14][core-scalar],
+[TYPE-14][types]).
 The equality in `no_quote` fixes its result to `Quote?`, so the body
 can return `null` ([GEN-7d][generics]).
 
 ```hgl
 /** Two quotes match on their price, whichever venue sent them. */
-impl const fn eq_(lhs: Quote, rhs: Quote) -> bool => lhs.price == rhs.price
+impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => lhs.price <=> rhs.price
 
 const fn no_quote<Q>() -> Q requires Q == Quote? => null
 
@@ -816,10 +951,6 @@ $ hgl update std
 An `eval` application returning `atomic<Summary<Money>>` is left out:
 `hgl run` currently fails reading an `atomic` struct's output
 (hgl-compiler#1346).
-
-A generic default that takes the zero of each type, chosen by its result,
-is left out: `hgl check` accepts one, and no target writes a call that
-takes it yet ([hgl-compiler#4747](https://github.com/hhenson/hgl-compiler/issues/4747)).
 
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md

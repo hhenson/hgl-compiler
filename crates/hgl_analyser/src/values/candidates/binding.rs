@@ -105,7 +105,7 @@ impl<'a> Typer<'a> {
             }
             let expected = &signature.parameters[index].ty;
             if argument.reads_child()
-                && matches!(expected, Type::Result { error, .. } if **error == Type::Error)
+                && matches!(not_null(Some(expected)), Some(Type::Result { error, .. }) if **error == Type::Error)
                 && let Some(result) = checked_child_result(&argument.value)
                 && (names_parameter(expected) || self.admits(expected, &result.ty))
             {
@@ -207,8 +207,12 @@ impl CallbackOption<'_> {
                 generics,
                 arguments,
             } = &self.source
-                && let Ok(value) =
-                    typer.instance_default_value(node.view(), expected, (generics, arguments))
+                && let Ok(value) = typer.instance_default_value(
+                    crate::values::part_equalities::core_equality,
+                    node.view(),
+                    expected,
+                    (generics, arguments),
+                )
                 && literals::widens_default_literals(&self.value.value, &value)
             {
                 Ok(value)

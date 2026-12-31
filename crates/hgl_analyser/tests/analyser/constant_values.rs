@@ -42,7 +42,7 @@ fn found(checked: &Checked) -> Vec<String> {
 /// rejected for: each finding as `line code`.
 fn expect(text: &str, findings: &[&str]) {
     let checked = module(text);
-    assert_eq!(found(&checked), findings, "{text}\n{}", checked.report);
+    assert_eq!(found(&checked), findings, "{}\n{text}", checked.report);
 }
 
 /// [`expect`] of `text`, whose list has its size on `line`: `body`, what the
@@ -1884,6 +1884,7 @@ fn a_constructed_members_enum_and_a_named_lists_size_count() {
         "struct Deep<const X: list<list<i64, 3>>> { v: i64 }\n",
         "struct Pairs<const X: list<tuple<i64, list<i64, 2>>>> { v: i64 }\n",
         "const PAIRS: list<tuple<i64, list<i64>>> = [(1, [1, 2])]\n",
+        "const SHORT: list<i64>? = [1, 2]\n",
     );
     expect(
         &format!(
@@ -1897,9 +1898,15 @@ fn a_constructed_members_enum_and_a_named_lists_size_count() {
         &format!(
             "{shared}const fn f<const N: i64>(b: Box<A(N)>) -> Box<B(N)> => b\n\
              const fn g(s: Sized<TWO>) -> i64 => 1\n\
-             const fn h(s: Deep<NESTED>) -> i64 => 1\n"
+             const fn h(s: Deep<NESTED>) -> i64 => 1\n\
+             const fn short(s: Sized<SHORT>) -> i64 => 1\n"
         ),
-        &["12 type.mismatch", "13 type.mismatch", "14 type.mismatch"],
+        &[
+            "13 type.mismatch",
+            "14 type.mismatch",
+            "15 type.mismatch",
+            "16 type.mismatch",
+        ],
     );
 }
 
@@ -3482,7 +3489,9 @@ fn computed_braces_are_checked_in_each_instance() {
             "18 set.duplicate_member",
             "19 set.duplicate_member",
             "20 set.duplicate_member",
-            "21 constant.failure",
+            // GEN-7l, EXPR-2, EXPR-9: even the unused argument of ignore
+            // evaluates {M, 1}. Its two constants coincide in unread<1>.
+            "21 set.duplicate_member",
             "22 constant.failure",
             "23 set.duplicate_member",
             "24 constant.failure",
@@ -3626,11 +3635,12 @@ fn a_call_cannot_hide_a_nested_zone_lookup() {
 /// ERR-9, EXPR-7, EXPR-35: only required positions reject the failed call.
 #[test]
 fn failed_calls_in_required_positions() {
+    // LEX-9 reserves `part`, so name the tuple slice `prefix`.
     expect(
         concat!(
             "const fn div(n: i64) -> i64 => 1 // n\n",
             "const fn at(t: tuple<i64, str>) -> i64 => t[div(0)]\n",
-            "const fn part(t: tuple<i64, str>) -> tuple<i64> => t[:div(0)]\n",
+            "const fn prefix(t: tuple<i64, str>) -> tuple<i64> => t[:div(0)]\n",
             "const fn item(xs: list<i64, 1>) -> i64 => xs[div(0)]\n",
             "const fn step(s: str) -> str => s[::div(0)]\n",
         ),

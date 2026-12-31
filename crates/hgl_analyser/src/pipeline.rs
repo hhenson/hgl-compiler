@@ -321,9 +321,8 @@ fn resolve_store(
     (program, before_bodies)
 }
 
-/// TYPE-12, TYPE-14: whether the typing of a node's or a source's body
-/// reports the annotation that `input` stands in: that of a local which is
-/// checked with its whole type (`Typer::ordinary_local`).
+/// TYPE-12, TYPE-14: whether `Typer::ordinary_local` reports the whole
+/// annotation containing `input` when it checks the body.
 fn reported_by_its_local(program: &Program, input: &read::OrdinaryInput) -> bool {
     use body::terms::Term;
 

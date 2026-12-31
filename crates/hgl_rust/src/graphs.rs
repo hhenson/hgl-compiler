@@ -165,6 +165,31 @@ pub(crate) fn scalar_type(ty: &Type) -> Option<&'static str> {
     }
 }
 
+/// The Rust type of a member of an enum of a program, where a connection carries one
+/// (TYPE-7). A written node has no form for one yet.
+const MEMBER: &str = "::hgl_engine::types::Member";
+
+/// The Rust type of what a connection of `ty` carries that is a scalar or an enum.
+fn single_type(ty: &Type) -> Option<&'static str> {
+    let member = matches!(
+        ty,
+        Type::Named {
+            kind: hgl_analyser::NamedKind::Enum,
+            ..
+        }
+    );
+    scalar_type(ty).or(member.then_some(MEMBER))
+}
+
+/// A string, also inside a nullable, needs a clone when read by value.
+pub(crate) fn text_payload(ty: &Type) -> bool {
+    let inner = match ty {
+        Type::Nullable(inner) => inner.as_ref(),
+        _ => ty,
+    };
+    scalar_type(inner) == Some(STR)
+}
+
 /// FN-3, TYPE-5, TYPE-10. A graph can pass the same array of wires to
 /// many parameters. Borrow it so those arguments need only one copy,
 /// even when a tuple contains the array.
@@ -215,6 +240,8 @@ pub(crate) struct Writer<'a> {
     held: BTreeSet<usize>,
     /// Those that the step at hand reads.
     reads: BTreeSet<usize>,
+    /// What the branch at hand makes of the struct that it gives.
+    apart: Option<branches::Apart>,
     /// The Rust of each input of an `eval`, in the order of the plan.
     inputs: Vec<String>,
     /// The types of the nodes of lifted calls so far, and how many there are.
@@ -247,6 +274,7 @@ impl<'a> Writer<'a> {
             around: Vec::new(),
             held: BTreeSet::new(),
             reads: BTreeSet::new(),
+            apart: None,
             inputs: Vec::new(),
             nodes: String::new(),
             node_count: 0,
@@ -294,10 +322,7 @@ impl<'a> Writer<'a> {
             .iter()
             .map(|local| local.kind == LocalKind::Var)
             .collect();
-        self.text_locals = locals
-            .iter()
-            .map(|l| scalar_type(&l.ty) == Some(STR))
-            .collect();
+        self.text_locals = locals.iter().map(|l| text_payload(&l.ty)).collect();
         self.structs = locals
             .iter()
             .map(|local| structs::struct_of(&local.ty).is_some())
@@ -394,7 +419,38 @@ impl<'a> Writer<'a> {
 
     /// The Rust of what a connection of `ty` carries, which has no parts.
     fn port(&mut self, ty: &Type, at: Location) -> String {
-        port_type(self.lowered.program, ty).unwrap_or_else(|| self.scalar(ty, at).to_string())
+        port_type(self.lowered.program, ty).unwrap_or_else(|| self.single(ty, at).to_string())
+    }
+
+    /// The Rust of a connection's scalar or enum.
+    fn single(&mut self, ty: &Type, at: Location) -> &'static str {
+        single_type(ty).unwrap_or_else(|| self.scalar(ty, at))
+    }
+
+    /// The Rust of the member at `index` of the enum `ty` (TYPE-7).
+    fn member_of(&self, ty: &Type, index: usize) -> String {
+        if scalar_type(ty) == Some(CMP) {
+            return comparison_member(index);
+        }
+        let Type::Named {
+            module,
+            declaration,
+            ..
+        } = ty
+        else {
+            unreachable!("a member is of an enum");
+        };
+        let Detail::Enum(read) = &self.lowered.program.modules[*module].details[*declaration]
+        else {
+            unreachable!("a member is of an enum");
+        };
+        format!("{MEMBER}::new({index}, {:?})", read.members[index].name)
+    }
+
+    /// The member of an enum that `value` names, if it does.
+    fn member_literal(&self, value: &hgl_analyser::hir::Expr) -> Option<String> {
+        let member = hgl_lower::simple::enum_member(value)?;
+        Some(self.member_of(&value.ty, member))
     }
 
     /// `statements`, at `depth`. `ends` where they are a value-returning
@@ -467,6 +523,7 @@ impl<'a> Writer<'a> {
                 block.gives.as_ref(),
             ),
             // Maps and temporal selections can also read outer operands.
+            Step::Selection(selection) => (self.borrowed_temps.clone(), selection.gives.first()),
             _ => (self.borrowed_temps.clone(), None),
         };
         let text = self.nested_step(step, at, depth, ends);
@@ -597,6 +654,14 @@ impl<'a> Writer<'a> {
         ends: bool,
     ) -> String {
         let indent = indent(depth);
+        let given;
+        let made = match gives {
+            Some(Output::Returned(_)) => {
+                given = self.leaves(made);
+                &given
+            }
+            _ => made,
+        };
         match gives {
             Some(Output::Var(local)) => {
                 let name = &self.locals[*local];
@@ -949,14 +1014,22 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// The name of a local that the step at hand reads.
+    fn read(&mut self, local: usize) -> &str {
+        if self.held.contains(&local) {
+            self.reads.insert(local);
+        }
+        &self.locals[local]
+    }
+
     /// A borrowed input or temporary can be passed on or indexed directly.
-    fn borrowed_name(&self, operand: &Operand) -> Option<String> {
+    fn borrowed_name(&mut self, operand: &Operand) -> Option<String> {
         match operand {
             Operand::Local { local, .. } if self.borrowed.contains(local) => {
-                Some(self.locals[*local].clone())
+                Some(self.read(*local).to_owned())
             }
             Operand::Local { local, .. } if self.boxed.contains(local) => {
-                Some(format!("{}.as_ref()", self.locals[*local]))
+                Some(format!("{}.as_ref()", self.read(*local)))
             }
             Operand::Temp { name, .. } if self.borrowed_temps.contains(&name.0) => {
                 Some(names::temporary(name.0))
@@ -973,14 +1046,9 @@ impl<'a> Writer<'a> {
         }
         match operand {
             // A struct's connection can be read again after this use.
-            Operand::Local { local, .. } if self.structs[*local] => {
-                format!("{}.clone()", self.locals[*local])
-            }
             Operand::Local { local, .. } => {
-                if self.held.contains(local) {
-                    self.reads.insert(*local);
-                }
-                self.locals[*local].clone()
+                let clone = if self.structs[*local] { ".clone()" } else { "" };
+                format!("{}{clone}", self.read(*local))
             }
             Operand::Temp { name, .. } => names::temporary(name.0),
             Operand::Value { value, .. }

@@ -1361,12 +1361,12 @@ fn many_attached_comparisons_leave_the_closer_to_the_argument_list() {
         let compared = each(&|at| format!("limit{at}<3"));
         let checked = module(&format!(
             "{constants}\
-             struct Marked<{parameters}> {{ v: i64 }}\n\
+             struct FlagsForTest<{parameters}> {{ v: i64 }}\n\
              const fn flagged<{parameters}>() -> bool => on0\n\
              const fn call<const k: i64>(n: i64) -> i64 => n + k\n\
              const fn one() -> bool => flagged<{compared}>()\n\
              const fn listed() -> list<bool> => [flagged<{compared}>(), true]\n\
-             const fn typed(m: Marked<{compared}>) -> i64 => m.v\n\
+             const fn typed(m: FlagsForTest<{compared}>) -> i64 => m.v\n\
              const fn beside() -> list<bool> => [{compared}, limit0<call<limit1>(3)]\n\
              instantiate flagged<{compared}>\n"
         ));
@@ -1379,6 +1379,52 @@ fn many_attached_comparisons_leave_the_closer_to_the_argument_list() {
         "const fn listed(other: i64) -> list<bool> => [count_of<limit<3>() > (other), true]\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-14 condition 2, GEN-14c, LEX-27: the name inside the list
+/// decides which call owns the first `>()`.
+#[test]
+fn a_comparison_after_a_generic_call_keeps_its_parenthesized_operand() {
+    use hgl_analyser::hir::{BinaryOperator, ExprKind, Stmt};
+
+    // EXPR-1: arithmetic before the comparison belongs to its left operand.
+    for tail in ["", " + 1", " + (1)"] {
+        let checked = module(&format!(
+            "const limit: i64 = 2\n\
+        const fn count_of<const on: bool>() -> i64 => 1\n\
+        const fn tight(other: i64) -> bool => count_of<limit<3>(){tail} >(other)\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let Some(Stmt::Return {
+            value: Some(value), ..
+        }) = common::body(&checked, "tight").statements.last()
+        else {
+            panic!("expected a return")
+        };
+        let (operator, left, _) = value.kind.binary().expect("outer comparison");
+        assert_eq!(operator, BinaryOperator::Greater);
+        let call = if tail.is_empty() {
+            left
+        } else {
+            let (operator, call, _) = left.kind.binary().expect("sum before comparison");
+            assert_eq!(operator, BinaryOperator::Add);
+            call
+        };
+        let ExprKind::Call { arguments, .. } = &call.kind else {
+            panic!("expected count_of")
+        };
+        assert!(arguments.is_empty());
+    }
+
+    // GEN-8: a generic inner call stays an application. Its value is
+    // not worked out as a constant argument.
+    let nested = module(concat!(
+        "const fn limit<const n: i64>() -> bool => n < 4\n",
+        "const fn count_of<const on: bool>(value: i64) -> i64 => value\n",
+        "const fn tight(other: i64) -> i64 => count_of<limit<3>() >(other)\n",
+    ));
+    assert_eq!(nested.findings.len(), 1, "{}", nested.report);
+    assert_eq!(nested.findings[0].code, "type/generic.argument_constant");
 }
 
 /// GEN-14: attached comparisons before an attached call in one list keep
@@ -1821,7 +1867,8 @@ const fn value(dep: i64) -> i64 => dep"#,
     );
 }
 
-/// UNIT-12 preserves contextual names and guards lexical duplicates.
+/// UNIT-12, ERR-13: activation and result names are reserved. The rejected
+/// activation parameter supplies no binding for the later use (UNIT-10).
 #[test]
 fn activation_and_result_forms_are_reserved_for_lexical_bindings() {
     let checked = module(
@@ -1838,6 +1885,7 @@ const fn local() -> i64 {
             "m.hgl:2:35 name/name.duplicate UNIT-12",
             "m.hgl:2:50 name/name.duplicate UNIT-12",
             "m.hgl:2:62 name/name.duplicate ERR-13",
+            "m.hgl:2:81 name/name.unknown UNIT-10",
             "m.hgl:4:9 name/name.duplicate UNIT-12",
         ],
         "{}",

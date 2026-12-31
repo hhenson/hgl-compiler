@@ -1,11 +1,12 @@
 # Rules and stages
 
 Each rule of the pinned specification and core, the stage that implements
-it, and whether that stage does so yet, in one file for each chapter: see
-[Chapters](#chapters). A rule shared between stages has one entry for each.
-`crates/hgl_cli/tests/rule_table.rs` checks the chapters against the pinned
-documents: every rule has an entry, no entry names an unknown rule, and a
-`done` or `partial` entry's rule is cited in its stage's code.
+it, and whether that stage does so yet, by chapter, some with a file
+for each rule: see [Chapters](#chapters). A rule shared between stages has
+one entry for each. `crates/hgl_cli/tests/rule_table.rs` checks the chapters
+against the pinned documents: every rule has an entry, no entry names an
+unknown rule, and a `done` or `partial` entry's rule is cited in its stage's
+code.
 
 | State | Meaning |
 | --- | --- |
@@ -97,9 +98,10 @@ Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
 no compiler stage implements them.
 
-The Rust test host compares literal scalar traces and checks escaping
+The Rust test host compares literal traces of scalars, nullable scalars,
+fixed lists, tuples, structs and supported collections. It checks escaping
 execution failures. See [Tests and eval](rules/tests-and-eval.md) for the
-supported forms and [Core](rules/core.md) for simulation bounds.
+supported forms and [CRUN-2](rules/core/CRUN.md#crun-2) for simulation bounds.
 
 The Rust target tests sharing of lifted scalar natives and the first call's
 failure location in generated graphs (FN-3, FN-6, ERR-17). It also tests
@@ -160,19 +162,29 @@ The parser reads `value_type` and its variants as `type`. Which types are
 value types is the analyser's to check (TYPE-12, TYPE-14). Both tuple
 productions accept type expansions, as do generic argument lists (GEN-10).
 When both readings of `name<…>(…)` parse, the parser retains both trees
-and the analyser selects one by name binding (GEN-14). Overlapping
+and the analyser selects one by name binding (GEN-14). The name inside an argument can decide whether
+a later `>` compares the call result (GEN-14c, #5004). Overlapping
 choices are subject to the local `generic.choice_limit` during lowering.
 
 ## Chapters
 
-Each chapter's rules are in a file of their own. A rule is a `## RULE`
-heading; under it, each stage's entry is a line `stage: state`, then a
-line `- ...` for each fact of what the stage does. Two changes to one
-rule, made apart, then merge as long as they change different lines.
+Each chapter below has a file, `rules/CHAPTER.md`. Where a chapter also has a
+folder, `rules/CHAPTER/`, its file keeps the introduction and the folder holds
+the rules: one file for each rule, such as
+[`FN-7.md`](rules/functions-and-phases/FN-7.md), and in `rules/core/` one
+for each family, such as [`NUM.md`](rules/core/NUM.md). A new rule of such a
+chapter goes in the folder. The other chapters hold their rules themselves.
+
+A rule is a `## RULE` heading, given once; under it, each stage's entry is a
+line `stage: state`, then a line `- ...` for each fact of what the stage
+does. Two changes to one rule, made apart, then merge as long as they change
+different lines.
 
 The units and names chapter records nearest lexical binding and callable
 shadowing (UNIT-10, UNIT-12), including switch bindings read by a later
-anonymous capture (CTRL-6, FN-14).
+anonymous capture (CTRL-6, FN-14). The control flow chapter covers
+configured switch labels reached through module constants and field
+defaults (CTRL-6, UNIT-13, TYPE-5).
 
 - [Source text](rules/source-text.md)
 - [Units and names](rules/units-and-names.md)
@@ -309,7 +321,7 @@ the runtime case counts.
 | An instant moved by a duration, and the duration between two: `datetime`, `civil_datetime`, a `date` as a `civil_datetime`, a `zoned_datetime` in its zone; `date + time`; two zoned datetimes equal by instant and zone, or as UTC; a zone's literals, the offset one leaves out and its warning | OPS-1, OPS-2, OPS-10, TYPE-2, LEX-12, ERR-10 | `temporal.h` | `temporal_tests.cpp` |
 | `str` concatenation and repetition, a count below zero `numeric.out_of_range`; `bytes` concatenation | OPS-1 | `text.h` | `text_tests.cpp` |
 | Every `convert` of the scalars: those that cannot fail, and those that can under `invalid`, with `rounding` and `nan`; `fn_int_in_bytes` and `fn_bytes_of_int` with `ByteOrder` for core's `convert` between `i64` and `bytes` | OPS-4, OPS-6, OPS-7, OPS-8 | `conversions.h` | `conversion_tests.cpp` |
-| The text of an `i64`, an `f64`, a `bool`, a `str`, a `date`, a `time`, a `datetime` and a `duration` with a specifier and with none, by the table that `hgl_value_rules` reads too; `#` alone, more than 767 digits and `?` beside a width or a precision are not in it (`rules/core.md`, FMT-4) | FMT-4, FMT-5, OPS-6 | `formatting.h`, `conversions.h` | `formatting_tests.cpp` |
+| The text of an `i64`, an `f64`, a `bool`, a `str`, a `date`, a `time`, a `datetime` and a `duration` with a specifier and with none, by the table that `hgl_value_rules` reads too; `#` alone, more than 767 digits and `?` beside a width or a precision are not in it (`rules/core/FMT.md`, FMT-4) | FMT-4, FMT-5, OPS-6 | `formatting.h`, `conversions.h` | `formatting_tests.cpp` |
 | A tenor, hgraph's `Tenor`: its arithmetic, count by count and checked; its order and `compare_`; its text; and the parts core's calendar candidates are written with, `business_days`, `moved`, `weekend`, `same_month` | TYPE-17, TEN-1 to TEN-6, TEN-8, TEN-9 | `tenors.h` | `tenor_tests.cpp` |
 | `append`, `extend` | LIST-1, LIST-2, LIST-3 | `lists.h` | `capabilities_tests.cpp` |
 | `fn_slice_str`, `fn_slice_bytes` and `fn_slice_walk` with `ClosedEnds`, for core's `slice`: what Python's slices take, any `i64` an end and any but 0 a step, a step of 0 `numeric.out_of_range` | EXPR-35, IDX-10 | `slices.h` | `slices_tests.cpp` |
@@ -339,7 +351,7 @@ the runtime case counts.
 | A struct's, a tuple's and an atomic struct's temporal forms: a child's view and connection, a whole read checked, `all_valid`, a publication whole and by a delta, the delta read, a field of an atomic struct, what a whole cell publishes and the text of a struct; one as a part of a list, and a list as a part of one, a list field carried whole across hgraph's value layer | TYPE-9, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-9 | `structs.h` | `structs_tests.cpp` |
 | A set's and a dictionary's temporal forms, hgraph's `TSS` and `TSD`: published whole and by a delta, an empty delta and a removal of what is not held no tick but where it makes one valid, two deltas in a cycle one change, a pair that cancels no tick where direct replay ticks an empty one, an invalidation emptying it; read whole checked; an entry of a dictionary an endpoint whether or not it is held; a nullable value's entry, a held null among them; an entry that is a struct, a tuple or a list published through its own form; whole trace cells published as their change; their names and text | TYPE-9, TYPE-14, TYPE-16, TIME-1, TIME-2, TIME-7, TIME-9, END-3, END-4, END-5, END-6, SET-1, ERR-14, TST-5, TST-9 | `keyed.h`, `key_sets.h` | the `keyed` tests |
 | An enum as a value of the library and of the test host: its HGL name, its members' text, its schema with hgraph; core's `CmpResult`, `ZeroPolicy`, `Rounding`, `ByteOrder`, `InvalidPolicy`, `LogLevel`, `ClosedEnds` | TYPE-7, TST-4, TST-5, OPS-3 | `values.h`, `traces.h` | `traces_tests.cpp` |
-| The timing of a source's `yield`, and its completion | SOURCE-2, SOURCE-3, SOURCE-4 | `sources.h` | `sources_tests.cpp` |
+| The timing of a source's `yield`, and its completion | SOURCE-2, SOURCE-3, SOURCE-4 | `sources.h` | `sources_tests.cpp`, `demo.yield_order.hgl` |
 | Whether an input ticked in an evaluation, published or lost its value, by which a node with a timer tells its wakes apart; a capability lent to a source's body for one resumption | TIME-3, TIME-9, END-4, SOURCE-1, TIME-8 | `timing.h` | `timing_tests.cpp` |
 | A source's body as a coroutine, `generator<T>`: run on to each `yield` as it is resumed, in loops and branches, giving what it yields; what it lets out thrown again where it was resumed; its frame and the locals in it destroyed wherever it stopped | SOURCE-1 | `generator.h` | `generator_tests.cpp` |
 | Tests registered by name and run as named, from an entry unit that includes no hgraph or C++ standard library header; `assert`; `assert raises`; a test held to a time limit, failed once past it and its runs stopped | TST-2, TST-10, TST-11, TST-15, TST-17 | `host.h`, `testing.h` | `host_entry.cpp`, `host_tests.cpp`, `testing_tests.cpp` |

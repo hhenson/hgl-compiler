@@ -13,6 +13,9 @@ missing or of any length, and are totalled too.
 
 ## Features
 
+- `batch_close` calls `is_closing` for each named reading. With no closing
+  reading, `close_or_zero` uses its default of zero ([FN-19a][functions],
+  [CTRL-16][control]).
 - A callback, `neg_`, selected when a generic graph supplies the input
   type ([GEN-7][generics], [FN-17][functions]).
 - In `positive_fills`, the callback returns the fill count or null.
@@ -41,6 +44,8 @@ missing or of any length, and are totalled too.
   feeds' reading types one type ([GEN-7d][generics]).
 - Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
   body then takes as one ([GEN-3][generics], [GEN-7][generics]).
+- `corrected_batch` applies the same `const` correction to every reading
+  in a fixed-size batch ([FN-1][functions], [MAP-7](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - `reading_changes` compares two growing batches up to the length of the
   shorter one ([MAP-6](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
@@ -445,14 +450,22 @@ test the_requested_size_selects_the_price_unit {
 `report_label` picks its heading from a comparison of the same constant.
 The first `>` closes the argument list, so the `<` after `VENUES` compares,
 with or without spaces ([GEN-14][generics]). A greater-than comparison there
-needs parentheses.
+needs parentheses. After the call, `>(1)` compares its result with one.
 
 ```hgl
 /** Label a desk's report. `single` is settled as the program is compiled. */
 const fn report_label<const single: bool>() -> str =>
     if single { "one page" } else { "page per venue" }
 
+/** Count the pages needed for the report. */
+const fn report_pages<const single: bool>() -> i64 =>
+    if single { 1 } else { VENUES }
+
 test a_report_is_labelled_by_its_venue_count {
+    # GEN-14c, LEX-27: the second > compares the page count.
+    assert report_pages<VENUES<2>() >(1)
+    # EXPR-1: include the cover before comparing the total.
+    assert report_pages<VENUES<2>() + 1 >(2)
     assert report_label<VENUES<3>() == "one page"
     assert [report_label<VENUES<2>(), "summary"] == ["page per venue", "summary"]
 }

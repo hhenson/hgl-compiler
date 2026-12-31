@@ -1401,7 +1401,9 @@ fn test(arguments: TestArgs) -> ExitCode {
         Err(status) => return status,
     };
     // No target was named, so no case is run.
-    let hgl_runner::PreparedRun { report, program } = hgl_runner::prepare(
+    let hgl_runner::PreparedRun {
+        report, program, ..
+    } = hgl_runner::prepare(
         &sources,
         &files,
         &diagnostics,

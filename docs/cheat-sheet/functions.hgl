@@ -39,6 +39,15 @@ const fn conflicting<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, xs: ...i64, arg
 
 const fn one_more(lots: i64) -> i64 => applied(fn(n: i64) => n + 1, lots)
 
+# GEN-1c, GEN-5, TYPE-14: the written type fixes the null's place.
+operator mark_missing<T>(value: T?) -> i64
+impl const fn mark_missing<T>(value: T?) -> i64 => 0
+impl const fn mark_missing(value: i64?) -> i64 => 1
+
+test a_written_type_gives_null_its_place {
+    assert mark_missing<str>(null) == 0
+}
+
 # FN-7, FN-17: a local holds no anonymous function, with `let` or with `var`.
 const fn held_in_a_local(lots: i64) -> i64 {
     # expect-error(type, "function.value")
@@ -223,6 +232,17 @@ const fn forward_cell<...Us>(f: const fn(...{Us}) -> i64) -> i64
 const fn forward_mixed_cell<...Us>(f: const fn(...{Us}) -> i64) -> i64
     requires tuple<...Us> == tuple<i64, bool> && 0 in arg_keys(Us) && "label" in arg_keys(Us) => check_cell(f, true)
 
+# GEN-10a, GEN-17a: visiting a type guarantees a key in the same pack.
+const fn keyed_row<...Ts>(cells: ...{Ts}) -> bool
+    requires each T in types(Ts) { any k in arg_keys(Ts) { k == k } } => true
+
+const fn forward_row<...Us>(cells: ...{Us}) -> bool => keyed_row(...cells)
+
+test forwarded_row_keys {
+    assert forward_row()
+    assert forward_row(price: 12)
+}
+
 # GEN-17a/c: the whole spread carries the keys of the caller's named pack.
 const fn read_named_pack<...Ts>(rest: tuple<...Ts>, named: ...{Ts}) -> i64
     requires "a" in arg_keys(Ts) => 1
@@ -307,6 +327,7 @@ test positional_key_from_argument {
 abstract struct Shape { name: str }
 abstract struct Flat : Shape { sides: i64 }
 struct Square : Flat {}
+struct Triangle : Flat {}
 struct Round : Shape {}
 
 # GEN-2b.6, TYPE-10. The list supplies the parent of Round.
@@ -340,8 +361,15 @@ operator kind<T>(value: T) -> str
 impl const fn kind(value: Shape) -> str => "shape"
 impl const fn kind(value: Flat) -> str => "flat"
 
+operator listed<T>(values: T) -> str
+impl const fn listed(values: list<Shape>) -> str => "shapes"
+impl const fn listed(values: list<Flat>) -> str => "flat"
+
 # GEN-41: the nearer parent wins when both candidates take a parent.
 test nearer_parent {
+    let square = Square(name: "s", sides: 4)
+    let triangle = Triangle(name: "t", sides: 3)
+    assert listed([square, triangle]) == "flat"
     assert kind(Round(name: "a")) == "shape"
     assert kind(Square(name: "b", sides: 4)) == "flat"
 }
@@ -423,4 +451,26 @@ const fn add_counts(a: i64, b: i64) -> i64 => a + b
 const fn unchecked_counts<...As>(args: ...{As}) -> i64 {
     # expect-error(constraint, "requires.unmet")
     return checked_sum(add_counts, ...args)
+}
+
+# FN-19a, CTRL-16. Only the selected key supplies an argument.
+const fn is_price(key: str) -> bool => key == "price"
+const fn price_or_zero(price: i64 = 0) -> i64 => price
+const fn quoted_price<...Ts>(fields: ...{Ts}) -> i64 =>
+    price_or_zero(...{for k in arg_keys(Ts): if is_price(k) { fields[k] }})
+
+test selected_price {
+    assert quoted_price(size: 2, price: 5) == 5
+    assert quoted_price(size: 2) == 0
+}
+
+# GEN-10, FN-17c, CTRL-10. The result pack follows the list of messages.
+const fn review<...Qs, ...Ps>(input: tuple<...Qs>, check: const fn(tuple<...Qs>) -> tuple<list<str>, ...Ps>) -> tuple<list<str>, ...Ps> =>
+    check(input)
+
+test a_callback_returns_messages_and_a_score {
+    let result_row = review((3,), fn(row) => if row[0] > 0 { ([], 1.5) } else { ([], 0.0) })
+    assert result_row[1] == 1.5
+    let nested = review((3,), fn(row) => if row[0] > 0 { ([], row) } else { ([], (0,)) })
+    assert nested[1] == (3,)
 }

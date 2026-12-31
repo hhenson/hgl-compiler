@@ -1108,6 +1108,33 @@ fn a_pack_passed_on_keeps_the_lengths_its_bounds_say() {
     }
 }
 
+/// GEN-10a, GEN-17a: a pass over a forwarded named pack witnesses an
+/// entry in either view. The relay is checked without any call to it.
+#[test]
+fn a_named_pack_has_a_key_on_each_type_pass() {
+    let relay = |condition: &str| {
+        format!(
+            "module m\nconst fn need<...Ts>(xs: ...{{Ts}}) -> i64\n    requires {condition} => 1\n\
+             const fn relay<...Us>(xs: ...{{Us}}) -> i64 => need(...xs)\n"
+        )
+    };
+    accepts(&relay(
+        "each T in types(Ts) { any k in arg_keys(Ts) { k == k } }",
+    ));
+    accepts(&relay(
+        "each k in arg_keys(Ts) { any T in types(Ts) { T == T } }",
+    ));
+
+    // The pack can still be empty outside the pass, and no name is fixed.
+    for condition in [
+        "any k in arg_keys(Ts) { k == k }",
+        "each T in types(Ts) { any k in arg_keys(Ts) { k == \"price\" } }",
+        "each T in types(Ts) { any k in arg_keys(Ts) { k != k } }",
+    ] {
+        rejects(&relay(condition), "constraint/requires.unmet");
+    }
+}
+
 /// GEN-7c, GEN-17a, FN-19b: a named pack passed on beside a positional one does
 /// not fix the length of that one, and which names it has is not known.
 #[test]
@@ -1119,6 +1146,9 @@ fn a_named_pack_passed_on_hides_nothing_of_a_positional_one() {
              const fn pass<...As{bounds}, ...Ks>(args: ...As, kwargs: ...{{Ks}}) -> i64 => inspect(...args, ...kwargs)\n"
         )
     };
+    // GEN-10a: visiting As at position zero supplies no key for Ks.
+    let separate = "each T in types(As) { any k in arg_keys(Ks) { k == k } }";
+    rejects(&both(separate, "{1}"), "constraint/requires.unmet");
     let apart = "each k in arg_keys(As) { k != 1 } && each j in arg_keys(Ks) { j == j }";
     rejects(&both(apart, ""), "constraint/requires.unmet");
     accepts(&both(apart, "{0:1}"));
@@ -1266,6 +1296,45 @@ const fn relay<...Us{1}>(xs: ...Us) -> i64 => need(...xs)
 ";
     rejects(source, "constraint/requires.unmet");
     accepts(&source.replace("{1}", "{2}"));
+}
+
+/// GEN-7c, GEN-10a–b, FN-19b (#4716). The second entry supplies the
+/// whole tail and a witness in the original pack.
+#[test]
+fn a_fact_about_the_second_entry_survives_a_spread() {
+    accepts(
+        r#"module m
+const fn rest<...Ts>(head: i64, tail: ...Ts) -> i64 requires each T in types(Ts) { T == str } => 1
+const fn some<...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) { T == str } => 1
+const fn keyed<const n: i64, ...Ts>(head: i64, tail: ...Ts) -> i64 requires any k in arg_keys(Ts) { n == k } => n
+
+const fn a<...Us{2}>(xs: ...Us) -> i64 requires each k in arg_keys(Us) { k == 0 || Us[k] == str } => rest(...xs)
+const fn b<...Us{2}>(xs: ...Us) -> i64 requires each k in arg_keys(Us) { k == 0 || Us[k] == str } => some(...xs)
+const fn d<...Us{2:3}>(xs: ...Us) -> i64 => keyed(...xs)
+
+test spread {
+    assert a(2, "a") == 1
+    assert b(2, "a") == 1
+    assert d(2, "a") == 0
+}
+"#,
+    );
+}
+
+/// GEN-17b, GEN-3 (#4716). Only the type under the named key decides
+/// the equality, even if another entry is text.
+#[test]
+fn a_named_constant_selects_the_first_type_in_a_requirement() {
+    let source = r#"module m
+const ZERO: i64 = 0
+const fn first<...Ts>(xs: ...Ts) -> i64 requires Ts[ZERO] == str => 1
+const fn c() -> i64 => first("a")
+"#;
+    accepts(source);
+    rejects(
+        &source.replace("first(\"a\")", "first(2, \"a\")"),
+        "constraint/requires.unmet",
+    );
 }
 
 /// GEN-7c, GEN-17: the written entries are known before reflection (#4213).

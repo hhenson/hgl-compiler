@@ -8,6 +8,7 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use hgl_test_paths::copy::{self, Contents, Entry};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
@@ -246,40 +247,31 @@ pub(crate) fn save_native(bundle: &Path, cache: &Path, debug: Option<&Path>) -> 
 }
 
 fn copy_tree(source: &Path, destination: &Path, merge: bool) -> Result<()> {
-    let metadata = fs::metadata(source)?;
-    if merge {
-        fs::create_dir_all(destination)?;
-    } else {
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)?;
+    copy::copy_tree(source, destination, &mut |from, to, entry| match entry {
+        Entry::Directory if merge => fs::create_dir_all(to),
+        Entry::Directory => {
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::create_dir(to)
         }
-        fs::create_dir(destination)?;
-    }
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let to = destination.join(entry.file_name());
-        let from = entry.path();
-        let kind = entry.file_type()?;
-        if kind.is_symlink() {
-            copy_link(&from, &to)?;
-        } else if kind.is_dir() {
-            copy_tree(&from, &to, merge)?;
-        } else if kind.is_file() {
-            copy_file(&from, &to)?;
-        } else {
-            return Err(format!("cannot copy special file {}", from.display()).into());
+        Entry::Finished(metadata) => {
+            fs::set_permissions(to, metadata.permissions())?;
+            fs::set_times(to, copy::timestamps(&metadata)?)
         }
-    }
-    fs::set_permissions(destination, metadata.permissions())?;
-    set_times(destination, &metadata, false)?;
+        Entry::File => copy::copy_file(Contents::Disk(from), to),
+        Entry::Link => copy_link(from, to),
+        Entry::Special => Err(io::Error::other(format!(
+            "cannot copy special file {}",
+            from.display()
+        ))),
+    })?;
     Ok(())
 }
 
 /// Copy ordinary contents and their timestamps, following any source link.
 pub(super) fn copy_file(source: &Path, destination: &Path) -> Result<()> {
-    let metadata = fs::metadata(source)?;
-    fs::copy(source, destination)?;
-    set_times(destination, &metadata, false)?;
+    copy::copy_file(Contents::Disk(source), destination)?;
     Ok(())
 }
 
@@ -288,7 +280,7 @@ pub(super) fn copy_directory(source: &Path, destination: &Path) -> Result<()> {
     copy_tree(source, destination, false)
 }
 
-fn copy_link(source: &Path, destination: &Path) -> Result<()> {
+fn copy_link(source: &Path, destination: &Path) -> io::Result<()> {
     let target = fs::read_link(source)?;
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, destination)?;
@@ -301,19 +293,8 @@ fn copy_link(source: &Path, destination: &Path) -> Result<()> {
             symlink_file(target, destination)?;
         }
     }
-    set_times(destination, &fs::symlink_metadata(source)?, true)?;
-    Ok(())
-}
-
-fn set_times(path: &Path, metadata: &fs::Metadata, link: bool) -> io::Result<()> {
-    let times = fs::FileTimes::new()
-        .set_accessed(metadata.accessed()?)
-        .set_modified(metadata.modified()?);
-    if link {
-        fs::set_times_nofollow(path, times)
-    } else {
-        fs::set_times(path, times)
-    }
+    let metadata = fs::symlink_metadata(source)?;
+    fs::set_times_nofollow(destination, copy::timestamps(&metadata)?)
 }
 
 // Release packaging and the symlink fixtures run on Unix.
