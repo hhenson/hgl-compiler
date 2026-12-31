@@ -12,7 +12,7 @@
 //! ```
 //!
 //! No type is generated for a struct, so any crate can name one. Each of these holds
-//! any other. Dictionary keys are scalar, and sets also hold supported atomic keys.
+//! any other. Dictionary keys are scalar, and sets also hold lists of supported keys.
 
 use hgl_analyser::{NamedKind, PartEqualities, Program, Scalar, Type};
 use hgl_lower::types::fields_of;
@@ -74,11 +74,7 @@ impl Repr {
             Type::List { element, .. } => {
                 Self::Elements(Box::new(Self::read(program, element, left)?))
             }
-            Type::Set(member) => Self::Elements(match member.as_ref() {
-                Type::Atomic(payload) => atomic_key(payload)?,
-                member => key(member)?,
-            }),
-            Type::Atomic(payload) => *atomic_key(payload)?,
+            Type::Set(member) => Self::Elements(set_key(member, left)?),
             Type::Dict { key: of, value } => {
                 Self::Entries(key(of)?, Box::new(Self::read(program, value, left)?))
             }
@@ -152,12 +148,17 @@ fn key(ty: &Type) -> Option<Box<Repr>> {
     scalar(ty).map(|ty| Box::new(Repr::Scalar(ty)))
 }
 
-/// TYPE-9, COLL-11. An atomic member holds its ordinary payload. These
-/// payloads have both Rust key equality and hashing, including lists of them.
-fn atomic_key(ty: &Type) -> Option<Box<Repr>> {
+/// COLL-11. An ordinary list key compares its entries and needs a Rust hash
+/// for set literals. The scalar set path retains its existing restrictions.
+fn set_key(ty: &Type, left: &mut usize) -> Option<Box<Repr>> {
     match ty {
-        Type::List { element, .. } => Some(Box::new(Repr::Elements(atomic_key(element)?))),
-        Type::Scalar(Scalar::F64) => None,
+        Type::List { element, .. } => {
+            *left = left.checked_sub(1)?;
+            if **element == Type::Scalar(Scalar::F64) {
+                return None;
+            }
+            Some(Box::new(Repr::Elements(set_key(element, left)?)))
+        }
         _ => key(ty),
     }
 }

@@ -394,11 +394,14 @@ export const fn insert_int(input: set<i64>, member: i64) -> set<i64> {
     return values
 }
 
-export const fn count_atomic(member: atomic<list<i64>>) -> i64 {
-    var values: set<atomic<list<i64>>> = {,}
-    _set_insert(values, member)
-    _set_insert(values, member)
-    return len(values)
+export fn count_atomic(member: atomic<list<i64, 2>>) -> i64 {
+    when {
+        let whole: list<i64, 2> = member
+        var values: set<list<i64, 2>> = {,}
+        _set_insert(values, whole)
+        _set_insert(values, whole)
+        return len(values)
+    }
 }
 "#,
         ),
@@ -410,8 +413,7 @@ test insertion {
     assert len(insert_int(old, 1)) == 1
     assert len(insert_int(old, 2)) == 2
     assert len(old) == 1
-    let member: atomic<list<i64>> = [1, 2]
-    assert count_atomic(member) == 1
+    assert eval count_atomic([[1, 2]]) == [1]
 }
 "#,
         ),
@@ -422,6 +424,10 @@ test insertion {
         .iter()
         .map(|file| file.text.as_str())
         .collect::<String>();
+    assert!(
+        core.contains("member.value().map(|temp3| temp3.0.to_vec())"),
+        "{core}"
+    );
     assert_eq!(
         core.matches("::hgl_engine::collections::insert_set_member(&mut values, temp3)")
             .count(),
