@@ -2,7 +2,7 @@
 //! memberships. GEN-10b's ordered existential witnesses are separate.
 
 use super::*;
-use crate::declared::{substitute_within, types_may_meet};
+use crate::declared::{MemberTypes, substitute_within, types_may_meet};
 use crate::values::inference::mentions;
 use crate::values::selection::{Specific, alternative_specificity};
 use crate::values::unification::same_argument;
