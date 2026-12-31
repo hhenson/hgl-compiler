@@ -120,4 +120,4 @@ test captured_keys_ignore_value_updates {
         {1,}, _, delta<set<i64>>(added: {2,}),
     ]
 }
-# eval-run: compiler, 8 tests: Hgraph direct and forwarded map child results and captured key-set boundary wiring #1798
+# eval-run: compiler, 9 tests: hgraph split-port wiring for positional joins (#370), direct and forwarded child results and captured key sets (#1798)
