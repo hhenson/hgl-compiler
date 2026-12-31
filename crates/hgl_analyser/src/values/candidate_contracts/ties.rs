@@ -1420,6 +1420,7 @@ fn record_tied_call<'t>(
                     LocalKind::Var
                 },
                 category,
+                holds: None,
             };
             let mut input = Given::witness(
                 key,

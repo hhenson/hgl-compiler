@@ -442,6 +442,7 @@ impl Expansion<'_> {
             ty: value.ty.clone(),
             at: value.at,
             category: ValueCategory::Connection,
+            holds: None,
         });
         let read = Expr {
             kind: ExprKind::Local(local),

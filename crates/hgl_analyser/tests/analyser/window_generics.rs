@@ -179,6 +179,33 @@ fn a_generic_result_cannot_hide_a_window_in_a_struct() {
     );
 }
 
+/// FN-1, GEN-1a, TYPE-12: the type a call writes for a value function's
+/// parameter is ordinary by its fields, also where only a `null` is given.
+/// A connection given there is reported at the argument alone (#4503).
+#[test]
+fn a_generic_parameter_cannot_hide_a_window_in_a_struct() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct RecentPrices { prices: rolling_window<i64, 2> }
+struct Saved { change: delta<RecentPrices> }
+const fn whole<T>(x: T?) -> bool => x == null
+const fn is_present<T>(x: T?) -> bool => x != null
+fn settled<T>(x: T, const y: T? = null) -> i64 { when { return 1 } }
+fn mixed<T>(xs: list<T?>, const y: T? = null) -> i64 { when { return 1 } }
+fn turned<T>(const y: list<T>, xs: list<T?>) -> i64 { when { return 1 } }
+fn g() -> i64 => mixed<RecentPrices>([]) #! type/type.not_ordinary GEN-1a, FN-1
+fn h() -> i64 => turned<RecentPrices>([], []) #! type/type.not_ordinary GEN-1a, FN-1
+fn a() -> bool => whole<RecentPrices>(null) #! type/type.not_ordinary FN-1
+fn b() -> bool => is_present<RecentPrices>(null) #! type/type.not_ordinary FN-1
+const fn c() -> bool => is_present<list<RecentPrices>>(null) #! type/type.not_ordinary FN-1
+fn d() -> bool => whole<Saved>(null)
+fn e(r: RecentPrices) -> bool => is_present(r) #! type/type.not_ordinary TYPE-12
+fn f(r: RecentPrices) -> i64 => settled(r) #! type/type.not_ordinary GEN-1a, FN-1
+"#,
+    )]);
+}
+
 /// TYPE-6, FN-1: a rejected recursive field must not be expanded while
 /// checking an instantiated value result, whether the rejection points
 /// to the field itself or to the parent application that introduced it.

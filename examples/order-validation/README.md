@@ -18,6 +18,8 @@ alongside the accepted orders.
 
 - A struct, `Order` ([TYPE-3][types]), carried whole as `atomic<Order>`
   ([TYPE-9][types]), and a module constant lookup table ([UNIT-13][units]).
+- A fixed-size list made by a loop over that constant
+  ([EXPR-17][expressions], [TYPE-10][types]).
 - A value function returning `result<i64, error>` with `ok` and
   `err(error(message: ..., code: ...))` ([FN-1][functions],
   [ERR-2][errors], [ERR-4][errors]).
@@ -67,6 +69,23 @@ export struct Order {
 
 /** The size of one lot of each instrument we trade. */
 const lots: dict<str, i64> = {"AAPL": 100, "MSFT": 50}
+```
+
+A loop over the constant makes one entry for each instrument. The two
+written keys give the count, so the list fits `list<i64, 2>`
+([EXPR-17][expressions], [TYPE-10][types]). Trading a third instrument makes
+that size wrong, and the compiler rejects it. A loop over a dictionary
+promises no order ([CTRL-12][sources]), so the test adds the sizes:
+
+```hgl
+export const fn lot_sizes() -> list<i64, 2> => [for instrument, lot in lots: lot]
+```
+
+```hgl
+test every_instrument_has_a_lot_size {
+    let sizes = lot_sizes()
+    assert sizes[0] + sizes[1] == 150
+}
 ```
 
 The codes of the module's own refusals are declared in one `errors` block

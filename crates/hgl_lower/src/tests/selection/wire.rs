@@ -678,6 +678,48 @@ fn nullable(n: i64) -> i64? => attempt(n)
     }
 }
 
+/// FN-3, ERR-15: a node given a saved result as its nullable is the node
+/// itself, after a read of its own, as where the call gives the nullable. A
+/// read that can fail stays at the consumer, also beside such a one.
+#[test]
+fn a_saved_result_taken_as_a_nullable_is_read_before_its_consumer() {
+    use crate::wire::ReadKind;
+    let source = "module m
+fn tell(p: i64?) -> i64 { when { return 1 } }
+fn both(p: i64?, n: i64) -> i64 { when { return n } }
+fn nullable(r: result<i64, error>) -> i64 => tell(r)
+fn mixed(r: result<i64, error>, n: i64?) -> i64 => both(r, n)
+";
+    let program = program(&[("m.hgl", source)]);
+    for (name, variant) in [("nullable", false), ("mixed", true)] {
+        let run = steps(&program, name);
+        let [
+            Step::Wire(Wire {
+                what: Wired::Read { reads, .. },
+                ..
+            }),
+            Step::Wire(Wire {
+                what: Wired::Call { call },
+                ..
+            }),
+        ] = run.as_slice()
+        else {
+            panic!("{name}: a read, then its consumer")
+        };
+        assert!(
+            matches!(reads.as_slice(), [read] if read.kind == ReadKind::OrNull),
+            "{name}"
+        );
+        assert_eq!(call.variant.is_some(), variant, "{name}");
+        assert!(call.inputs[0].reads.is_empty(), "{name}");
+        assert_eq!(
+            call.inputs.last().unwrap().reads.is_empty(),
+            !variant,
+            "{name}"
+        );
+    }
+}
+
 /// ERR-12, ERR-15: a read belongs to the producer, its consumer or a
 /// separate node. A graph inside ERR-7 reads on the child side.
 #[test]

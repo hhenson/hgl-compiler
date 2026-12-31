@@ -736,6 +736,17 @@ paths. The programs that link it get those of the runtime library, the SDK
 and the dependencies. Its debug information names the sources where they
 were compiled. A test of how the library is made unsets the variable.
 
+A directory with a file `.read-only` is used and never added to.
+
+On Linux the build step `kept-runtime` packs the library that the plain SDK
+steps need, made by the packed `hgl` with their compiler and flags
+(`scripts/pack/keep-runtime`). `hgl-tests packed` unpacks it for each step
+that has the SDK, marks the copy `.read-only` and sets
+`HGL_NATIVE_LIBRARIES`. The log says so. Where the build has none, or
+`HGL_CPP_FLAGS` is set, the variable stays unset and the step builds the
+library in its own cache. One with another key is not taken. macOS, the
+sanitizers and debug builds have no packed library.
+
 What differs between the two families is said in one place, `Family` in
 `crates/hgl_hgraph_driver/src/hgraph/sdk.rs`. On Linux, links add
 `-Wl,--disable-new-dtags`, so that the SDK's libraries find their
@@ -1104,7 +1115,10 @@ suite's folder is still the program, so companion modules resolve, and only
 that file's cases are built and run. A file with cases in a folder that no
 suite runs fails the step. The step's log names as "not run here" a file with
 no case of its own, and one that does not fit in ten minutes. It also gives
-the time of each file and the number of runtime libraries built.
+the time of each file and the number of runtime libraries built. The report,
+which the gate steps print too, also says how many libraries were built and
+how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
+took, from the key to the last copy.
 On the landing train, `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
 leave out, and fails if one does not fit or if the pack has no comparison

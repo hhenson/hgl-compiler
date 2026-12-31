@@ -7,7 +7,7 @@ use crate::Program;
 use crate::const_inputs;
 use crate::store_keys::KeyUses;
 
-use super::{application_views, forwarding_walk, omitted_defaults, requirements, sizes};
+use super::{application_views, forwarding_walk, instance_walk, omitted_defaults, sizes};
 
 /// Collects const demands, checks instances and applications, and returns
 /// the store key uses found in instances for the whole-program key check.
@@ -26,7 +26,7 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) -> Key
         generic_payload_bodies,
         changing_store_slots,
     );
-    let source = requirements::independent_source_bodies(program);
+    let source = instance_walk::independent_source_bodies(program);
     let read = diagnostics.len();
     let mut instance_calls = omitted_defaults::check(program, &source, diagnostics);
     let mut store_keys = KeyUses::default();
@@ -37,7 +37,7 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) -> Key
         &mut store_keys,
         diagnostics,
     );
-    requirements::instances_hold(
+    instance_walk::instances_hold(
         program,
         instance_calls,
         &source,
@@ -45,7 +45,7 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) -> Key
         read,
         diagnostics,
     );
-    requirements::check_constant_calls(program, &source, diagnostics);
+    instance_walk::check_constant_calls(program, &source, diagnostics);
     application_views::check(program, diagnostics);
     // TYPE-10, TYPE-11: the sizes each struct application written in a
     // type gives the struct's lists and windows.

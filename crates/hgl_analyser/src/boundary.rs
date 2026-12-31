@@ -5,13 +5,16 @@
 //! test parsing in `tests/analyser/common/mod.rs` and test stack sizing.
 //! The check also covers `hgl_doc/src`, allowing only text-based SDOC
 //! layout helpers. The former accessors stay forbidden even through type
-//! inference (#1653). The lexical reader checks (#1553) apply
-//! separately to the files in `CONVERTED`.
+//! inference (#1653). The lexical reader checks (#1553) apply to every
+//! file of either `src` but those in [`TABLE_READERS`] ([`asks_by_use`]).
+//! In a checked file, the test `only_the_builder_reads_the_syntax_tree`
+//! also allows named tables to the few files that provide them.
 //!
-//! A converted reader selects on the term and its head, and reads the
+//! A reader selects on the term and its head, and reads the
 //! written form only for a rule that judges it (body-tree design, rule 7;
-//! #1552). [`WRITTEN_FORMS`] counts each converted file's `WrittenForm::`
-//! reads, and its test holds every file to its row exactly. The count
+//! #1552). [`WRITTEN_FORMS`] counts each file's `WrittenForm::`
+//! reads, and its test holds every file to its row exactly, or to zero
+//! where it has none, so a new file is held with no list edited. The count
 //! reads the file's tokens (`proc-macro2`), so spacing, line breaks and
 //! comments do not move it, and no file outside the builder may hide a
 //! tag from it: by importing a tag, renaming or aliasing the type,
@@ -23,465 +26,67 @@
 //! and renames are checked, but aliases inside macros are left to review
 //! (#1592, option b).
 
-/// The converted files, as [`row`] names them: relative to the crate's `src`, those of
-/// `hgl_program` after its name.
-pub(crate) const CONVERTED: &[&str] = &[
-    // Slice 2 (#1438): files, declarations and bindings.
-    "hgl_program/assemble.rs",
-    "hgl_program/declare.rs",
-    "hgl_program/imports.rs",
-    "documentation.rs",
-    "hgl_program/resolve.rs",
-    // Slice 3 (#1439): header and phase passes.
-    "forms.rs",
-    "phases.rs",
-    "laws.rs",
-    "signatures.rs",
-    "signatures/native.rs",
-    // Slice 4 (#1440): written types and the early constant reader.
-    "read.rs",
-    "read/applications.rs",
-    "read/declarations.rs",
-    "read/forms.rs",
-    "read/lengths.rs",
-    "read/packs.rs",
-    "read/scan.rs",
-    "hgl_program/types.rs",
-    "constant.rs",
-    "constant/parts.rs",
-    "constant_terms.rs",
-    // Slice 5 (#1441), family 1: shared typing infrastructure.
-    "values.rs",
-    "values/typer.rs",
-    "values/modes.rs",
-    "values/fit.rs",
-    "values/held.rs",
-    // Slice 5 (#1441), C1: literals, results and aggregates.
-    "values/written.rs",
-    "values/braces.rs",
-    "values/constants.rs",
-    "values/defaults.rs",
-    "values/deltas.rs",
-    "values/collection_constants.rs",
-    "values/results.rs",
-    "values/sizes.rs",
-    "values/instance_types.rs",
-    "values/members.rs",
-    "values/member_captures.rs",
-    "values/attribute_reads.rs",
-    "values/member_calls.rs",
-    "values/children.rs",
-    "values/candidates/adapting.rs",
-    "values/candidates/sequence_readings.rs",
-    // Slice 5 (#1441), C2: calls.
-    "values/calls.rs",
-    "values/call_reads.rs",
-    "values/arguments.rs",
-    "values/function_arguments.rs",
-    "values/callback_targets.rs",
-    "values/slots.rs",
-    "values/unification.rs",
-    "values/call_terms.rs",
-    "values/requests.rs",
-    "values/pack_entries.rs",
-    "values/pack_lengths.rs",
-    "values/selected_calls.rs",
-    "values/candidates.rs",
-    "values/candidates/binding.rs",
-    "values/candidates/listed.rs",
-    "values/candidates/success.rs",
-    "values/candidates/trial_values.rs",
-    "values/candidates/unselected.rs",
-    "values/candidates/defaults.rs",
-    "values/candidates/exact.rs",
-    "values/candidates/literals.rs",
-    "values/candidates/packs.rs",
-    "values/candidates/parent_order.rs",
-    "values/candidates/report.rs",
-    "values/candidates/public_conditions.rs",
-    "values/candidates/slices.rs",
-    "values/candidates/tag_tests.rs",
-    "values/candidates/tests.rs",
-    "values/reports.rs",
-    "values/readings.rs",
-    "values/candidate_contracts.rs",
-    "values/candidate_contracts/dispatch.rs",
-    "values/candidate_contracts/ties.rs",
-    "values/inference.rs",
-    "values/inference/call_packs.rs",
-    "values/inference/packs.rs",
-    "values/inference/placing.rs",
-    "values/forwarded_packs.rs",
-    "values/pack_slices.rs",
-    "values/slice_constants.rs",
-    "values/open_cases.rs",
-    "values/sliced_operands.rs",
-    "values/slice_walks.rs",
-    "values/slices.rs",
-    "values/shared_packs.rs",
-    "values/dependent_packs.rs",
-    "values/format_calls.rs",
-    "values/law_calls.rs",
-    "values/type_queries.rs",
-    "values/instantiations.rs",
-    "values/dispatch.rs",
-    "values/dispatch/rounds.rs",
-    "values/call_checks.rs",
-    "values/operands.rs",
-    // Slice 5 (#1441), C3: operators.
-    "values/symbols.rs",
-    "values/operators.rs",
-    "values/nullable_ties.rs",
-    "values/part_equalities.rs",
-    // Slice 5 (#1441), C3: requirements.
-    "values/requirements.rs",
-    "values/forwarded_packs/pending_requires.rs",
-    "values/forwarded_packs/witnesses.rs",
-    "values/requirements/applied.rs",
-    "values/requirements/deferred.rs",
-    "values/requirements/branch_types.rs",
-    "values/requirements/categories.rs",
-    "values/requirements/constants.rs",
-    "values/requirements/equated.rs",
-    "values/requirements/excluded.rs",
-    "values/requirements/fields.rs",
-    "values/requirements/finite.rs",
-    "values/requirements/forwarded.rs",
-    "values/requirements/identity.rs",
-    "values/requirements/instances.rs",
-    "values/requirements/line_reports.rs",
-    "values/requirements/listed_keys.rs",
-    "values/requirements/listed_results.rs",
-    "values/requirements/of_callee.rs",
-    "values/requirements/omitted.rs",
-    "values/requirements/omitted_arguments.rs",
-    "values/requirements/options.rs",
-    "values/requirements/pack_instances.rs",
-    "values/requirements/pack_keys.rs",
-    "values/requirements/pack_predicates.rs",
-    "values/requirements/rejections.rs",
-    "values/requirements/solving.rs",
-    "values/requirements/stated.rs",
-    "values/requirements/type_pass.rs",
-    "values/requirements/type_tests.rs",
-    "values/requirements/unmatched.rs",
-    "values/quantifiers.rs",
-    "values/requirement_solver.rs",
-    // Slice 5 (#1441), C3: callbacks.
-    "values/anonymous.rs",
-    "values/application_views.rs",
-    "values/callback_evidence.rs",
-    "values/callback_phases.rs",
-    // Slice 5 (#1441), C4: statements, places and control.
-    "values/statements.rs",
-    "values/control.rs",
-    // Slice 5 (#1441), C4: hooks and time.
-    "values/invalidated.rs",
-    "values/list_extent.rs",
-    "values/node.rs",
-    "values/publications.rs",
-    "values/capabilities.rs",
-    "values/endpoints.rs",
-    "values/lifting.rs",
-    // Slice 5 (#1441), C4: tests and run.
-    "values/evals.rs",
-    "values/traces.rs",
-    // #1331: a declaration's `expect` lines (FN-20).
-    "values/expectations.rs",
-    // Slice 5 (#1441), C4: dispatch and remaining helpers.
-    "values/expressions.rs",
-    "values/null_tests.rs",
-    "values/anonymous/flow.rs",
-    "values/forms.rs",
-    "values/operator_defaults.rs",
-    "values/position_selection.rs",
-    "values/provisional_types.rs",
-    "values/range_passes.rs",
-    "values/read_flow.rs",
-    "values/read_results.rs",
-    "values/read_state.rs",
-    "values/references.rs",
-    "values/selection.rs",
-    // Slice 6 (#1442): lexical tables.
-    "values/env.rs",
-    "hgl_program/lookup.rs",
-    // Slice 6: instance reads.
-    "values/tables.rs",
-    "values/instance_checks.rs",
-    "values/forwarding_walk.rs",
-    "values/omitted_defaults.rs",
-    "values/instance_requests.rs",
-    "obligations.rs",
-    "instance.rs",
-    "hgl_program/instance_set.rs",
-    // Slice 6: remaining store readers.
-    "values/graph_instance.rs",
-    "const_inputs.rs",
-    "known_constants.rs",
-    "store_keys.rs",
-    "declared.rs",
-    "substitution.rs",
-    "key_types.rs",
-    "type_values.rs",
-    "cycles.rs",
-    "cycles/callbacks.rs",
-    "hgl_program/error_codes.rs",
-    "layout_queries.rs",
-    "layout_applications.rs",
-    // Services (#1995): declarations, and what a body does with one.
-    "services.rs",
-    "values/services.rs",
-    // Channels, native adaptors and `bind` (#1996).
-    "channels.rs",
-    "channel_sites.rs",
-    // Buffer pools (#2825).
-    "pools.rs",
-    "values/channels.rs",
-    "values/receiving.rs",
-    "values/binds.rs",
-    // A place inside a value, moved out of values/statements.rs (#1995).
-    "values/places.rs",
+/// The files of either `src`, outside the builder, that are exempt as a whole from the
+/// lexical table check, as [`row`] names them: relative to the crate's `src`, those of
+/// `hgl_program` after its name. Every other file there, a new one included, is checked. Of those,
+/// `hgl_program/lookup.rs`, `read.rs`, `values/env.rs` and `values/tables.rs` may read
+/// the tables that `only_the_builder_reads_the_syntax_tree` names for each, and no other.
+const TABLE_READERS: &[&str] = &[
+    "cycles/graphs.rs",
+    "expected_calls.rs",
+    "formatting.rs",
+    "hgl_program/program.rs",
+    "pipeline.rs",
+    "typed_dump.rs",
 ];
 
-/// The `WrittenForm::` reads of each converted file's code, counted by
+/// The `WrittenForm::` reads of each file's code, counted by
 /// [`written_forms`] over its tokens (body-tree design, rule 7; #1552).
-/// The test fails on a count above its row, and on one below it until the
-/// row is lowered, so the table stays exact. A change that lowers a count
-/// lowers its row. A change that raises one raises its row in view of the
-/// reviewer, and its pull request names the rule that judges the written
-/// form there (the design's "Rule and origin evidence" column). Every
-/// converted file has a row, and every row is a converted file. The
-/// counts of slices 2 to 4 were set on main `a416baf4`, and family 1's
-/// when #1546 landed, both before the rule. #1558 lowered those of
-/// `phases.rs`, `forms.rs`, `read.rs` and `read/forms.rs`, and with them
-/// the rows of the `read/` files that asked `read.rs` what held a node.
-/// Each read that stays in those files names, in a comment, the rule that
-/// judges the written form. #1041 replaces `constant.rs`. #2017 moved
-/// `type_position` (TYPE-1 to TYPE-3, GEN-3) from `read.rs` and
-/// `predicate_term` (GEN-18) from `laws.rs` into `resolve.rs`, and their
-/// reads with them: six into `resolve.rs`, five out of `laws.rs` and one
-/// out of `read.rs`, so the rows hold their total. #1996 raised that of
-/// `resolve.rs` by one for the adaptor a `bind` names (SVC-11 item 9).
-pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
-    // Slice 2 (#1438).
+/// Only a file that has some is listed: every other file outside the
+/// builder, a new one included, has a count of zero. The test fails on a
+/// count above its row, and on one below it until the row is lowered, so
+/// the table stays exact. A row of zero, or for a file that is gone, fails.
+/// A change that lowers a count lowers its row. A change that raises one
+/// raises its row in view of the reviewer, and its pull request names the
+/// rule that judges the written form there (the design's "Rule and origin
+/// evidence" column).
+const WRITTEN_FORMS: &[(&str, usize)] = &[
+    // EXPR-9: braces with pairs are a dictionary where its type,
+    // `dict<K, V>`, is expected (#2266).
+    ("constant.rs", 51),
+    // TYPE-18: `type(e)` does not evaluate `e`. TYPE-5: a constructor
+    // evaluates the defaults it leaves out.
+    ("constant/left_out.rs", 2),
+    ("constant/parts.rs", 17),
+    ("constant_terms.rs", 1),
+    ("cycles.rs", 2),
+    ("declared.rs", 2),
+    ("documentation.rs", 1),
+    ("forms.rs", 1),
     ("hgl_program/assemble.rs", 1),
     ("hgl_program/declare.rs", 6),
-    ("hgl_program/imports.rs", 0),
-    ("documentation.rs", 1),
     ("hgl_program/resolve.rs", 30),
-    // Slice 3 (#1439).
-    ("forms.rs", 1),
     ("phases.rs", 3),
-    ("laws.rs", 0),
-    ("signatures.rs", 3),
-    ("signatures/native.rs", 0),
-    // Slice 4 (#1440).
     // GEN-17: the synthetic domain call shares the origin of a pack-key test.
     // UNIT-13: a size admits no written `if`, and other forms select too.
     ("read.rs", 3),
     ("read/applications.rs", 3),
     ("read/declarations.rs", 2),
     ("read/forms.rs", 2),
-    ("read/lengths.rs", 0),
     ("read/packs.rs", 1),
     ("read/scan.rs", 5),
-    ("hgl_program/types.rs", 0),
-    // EXPR-9: braces with pairs are a dictionary where its type,
-    // `dict<K, V>`, is expected (#2266).
-    ("constant.rs", 51),
-    ("constant/parts.rs", 17),
-    ("constant_terms.rs", 1),
-    // Slice 5 (#1441), family 1 (#1546, landed before the rule).
-    ("values.rs", 0),
-    ("values/typer.rs", 0),
-    ("values/modes.rs", 0),
-    ("values/fit.rs", 0),
-    ("values/held.rs", 0),
-    // Slice 5 (#1441), C1: literals, results and aggregates.
-    ("values/written.rs", 2),
-    ("values/braces.rs", 0),
-    ("values/constants.rs", 0),
+    ("signatures.rs", 3),
     ("values/defaults.rs", 2),
-    ("values/deltas.rs", 0),
-    ("values/collection_constants.rs", 0),
-    ("values/results.rs", 0),
-    ("values/sizes.rs", 0),
-    ("values/instance_types.rs", 0),
-    ("values/members.rs", 1),
-    ("values/member_captures.rs", 0),
-    ("values/attribute_reads.rs", 0),
-    ("values/member_calls.rs", 0),
-    ("values/children.rs", 0),
-    ("values/candidates/adapting.rs", 0),
-    ("values/candidates/sequence_readings.rs", 0),
-    // Slice 5 (#1441), C2: calls.
-    ("values/calls.rs", 0),
-    ("values/call_reads.rs", 0),
-    ("values/arguments.rs", 0),
-    ("values/function_arguments.rs", 0),
-    ("values/callback_targets.rs", 0),
-    ("values/slots.rs", 0),
-    ("values/unification.rs", 0),
-    ("values/call_terms.rs", 0),
-    ("values/requests.rs", 0),
-    ("values/pack_entries.rs", 0),
-    ("values/pack_lengths.rs", 0),
-    ("values/selected_calls.rs", 0),
-    ("values/candidates.rs", 0),
-    ("values/candidates/binding.rs", 0),
-    ("values/candidates/listed.rs", 0),
-    ("values/candidates/success.rs", 0),
-    ("values/candidates/trial_values.rs", 0),
-    ("values/candidates/unselected.rs", 0),
-    ("values/candidates/defaults.rs", 0),
-    ("values/candidates/exact.rs", 0),
-    ("values/candidates/literals.rs", 0),
-    ("values/candidates/packs.rs", 0),
-    ("values/candidates/parent_order.rs", 0),
-    ("values/candidates/report.rs", 0),
-    ("values/candidates/public_conditions.rs", 0),
-    ("values/candidates/slices.rs", 0),
-    ("values/candidates/tag_tests.rs", 0),
-    ("values/candidates/tests.rs", 0),
-    ("values/reports.rs", 0),
-    ("values/readings.rs", 0),
-    ("values/candidate_contracts.rs", 0),
-    ("values/candidate_contracts/dispatch.rs", 0),
-    ("values/candidate_contracts/ties.rs", 0),
-    ("values/inference.rs", 0),
-    ("values/inference/call_packs.rs", 0),
-    ("values/inference/packs.rs", 0),
-    ("values/inference/placing.rs", 0),
-    ("values/forwarded_packs.rs", 0),
-    ("values/pack_slices.rs", 0),
-    ("values/slice_constants.rs", 0),
-    ("values/open_cases.rs", 0),
-    ("values/sliced_operands.rs", 0),
-    ("values/slice_walks.rs", 0),
-    ("values/slices.rs", 0),
-    ("values/shared_packs.rs", 0),
-    ("values/dependent_packs.rs", 0),
-    ("values/format_calls.rs", 0),
-    ("values/law_calls.rs", 0),
-    ("values/type_queries.rs", 0),
-    ("values/application_views.rs", 0),
-    ("values/instantiations.rs", 0),
-    ("values/dispatch.rs", 0),
-    ("values/dispatch/rounds.rs", 0),
-    ("values/call_checks.rs", 0),
-    ("values/operands.rs", 4),
-    // Slice 5 (#1441), C3: operators.
-    ("values/symbols.rs", 0),
-    ("values/operators.rs", 0),
-    ("values/nullable_ties.rs", 0),
-    ("values/part_equalities.rs", 0),
-    // Slice 5 (#1441), C3: requirements.
-    ("values/requirements.rs", 0),
-    ("values/forwarded_packs/pending_requires.rs", 0),
-    ("values/forwarded_packs/witnesses.rs", 0),
-    ("values/requirements/applied.rs", 0),
-    ("values/requirements/deferred.rs", 0),
-    ("values/requirements/branch_types.rs", 0),
-    ("values/requirements/categories.rs", 0),
-    ("values/requirements/constants.rs", 0),
-    ("values/requirements/equated.rs", 0),
-    ("values/requirements/excluded.rs", 0),
-    ("values/requirements/fields.rs", 0),
-    ("values/requirements/finite.rs", 0),
-    ("values/requirements/forwarded.rs", 0),
-    ("values/requirements/identity.rs", 0),
-    ("values/requirements/instances.rs", 0),
-    ("values/requirements/line_reports.rs", 0),
-    ("values/requirements/listed_keys.rs", 0),
-    ("values/requirements/listed_results.rs", 0),
-    ("values/requirements/of_callee.rs", 0),
-    ("values/requirements/omitted.rs", 0),
-    ("values/requirements/omitted_arguments.rs", 0),
-    ("values/requirements/options.rs", 0),
-    ("values/requirements/pack_instances.rs", 0),
-    ("values/requirements/pack_keys.rs", 0),
-    ("values/requirements/pack_predicates.rs", 0),
-    ("values/requirements/rejections.rs", 0),
-    ("values/requirements/solving.rs", 0),
-    ("values/requirements/stated.rs", 0),
-    ("values/requirements/type_pass.rs", 0),
-    ("values/requirements/type_tests.rs", 0),
-    ("values/requirements/unmatched.rs", 0),
-    ("values/quantifiers.rs", 0),
-    ("values/requirement_solver.rs", 0),
-    // Slice 5 (#1441), C3: callbacks.
-    ("values/anonymous.rs", 0),
-    ("values/callback_evidence.rs", 0),
-    ("values/callback_phases.rs", 0),
-    // Slice 5 (#1441), C4: statements, places and control.
-    ("values/statements.rs", 1),
-    ("values/control.rs", 0),
-    // Slice 5 (#1441), C4: hooks and time.
-    ("values/invalidated.rs", 0),
-    ("values/list_extent.rs", 0),
-    ("values/node.rs", 0),
-    ("values/publications.rs", 0),
-    ("values/capabilities.rs", 0),
     ("values/endpoints.rs", 1),
-    ("values/lifting.rs", 0),
-    // Slice 5 (#1441), C4: tests and run.
     ("values/evals.rs", 1),
-    ("values/traces.rs", 0),
-    // #1331: a declaration's `expect` lines (FN-20).
-    ("values/expectations.rs", 0),
-    // Slice 5 (#1441), C4: dispatch and remaining helpers.
     ("values/expressions.rs", 2),
-    ("values/null_tests.rs", 0),
-    ("values/anonymous/flow.rs", 0),
-    ("values/forms.rs", 0),
-    ("values/operator_defaults.rs", 0),
-    ("values/position_selection.rs", 0),
-    ("values/provisional_types.rs", 0),
-    ("values/range_passes.rs", 0),
-    ("values/read_flow.rs", 0),
-    ("values/read_results.rs", 0),
-    ("values/read_state.rs", 0),
-    ("values/references.rs", 0),
-    ("values/selection.rs", 0),
-    // Slice 6 (#1442): lexical tables.
-    ("values/env.rs", 0),
-    ("hgl_program/lookup.rs", 0),
-    // Slice 6: instance reads.
+    ("values/members.rs", 1),
+    ("values/operands.rs", 4),
+    ("values/statements.rs", 1),
     // CTRL-16, GEN-17c: an `if` a pack membership guards, as written, and
     // whether a condition asks for a pack key.
     ("values/tables.rs", 3),
-    ("values/instance_checks.rs", 0),
-    ("values/forwarding_walk.rs", 0),
-    ("values/omitted_defaults.rs", 0),
-    ("values/instance_requests.rs", 0),
-    ("obligations.rs", 0),
-    ("instance.rs", 0),
-    ("hgl_program/instance_set.rs", 0),
-    // Slice 6: remaining store readers.
-    ("values/graph_instance.rs", 0),
-    ("const_inputs.rs", 0),
-    ("known_constants.rs", 0),
-    ("store_keys.rs", 0),
-    ("declared.rs", 2),
-    ("substitution.rs", 0),
-    ("key_types.rs", 0),
-    ("type_values.rs", 0),
-    ("cycles.rs", 2),
-    ("cycles/callbacks.rs", 0),
-    ("hgl_program/error_codes.rs", 0),
-    ("layout_queries.rs", 0),
-    ("layout_applications.rs", 0),
-    // Services (#1995).
-    ("services.rs", 0),
-    ("values/services.rs", 0),
-    // Services (#1996).
-    ("channels.rs", 0),
-    ("channel_sites.rs", 0),
-    ("pools.rs", 0),
-    ("values/channels.rs", 0),
-    ("values/receiving.rs", 0),
-    ("values/binds.rs", 0),
-    ("values/places.rs", 0),
+    ("values/written.rs", 2),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.
@@ -624,6 +229,8 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("values/graph_instance.rs", [1, 0, 0, 0]),
     ("values/lifting.rs", [1, 0, 0, 0]),
     ("values/members.rs", [1, 0, 0, 0]),
+    // ERR-12: a test proves its fact of the name its typed operand was read by.
+    ("values/operands.rs", [1, 0, 0, 0]),
     ("values/provisional_types.rs", [2, 0, 0, 0]),
     ("values/requirements/branch_types.rs", [1, 0, 0, 0]),
     ("values/results.rs", [1, 0, 0, 0]),
@@ -636,7 +243,7 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
 /// (`ExprKind::DeferredNegation`), which is no lookup.
 const FORBIDDEN_CALLS: &[&str] = &["operand_at"];
 
-/// Lexical tables a converted reader must ask about by owner and use
+/// Lexical tables a reader outside [`TABLE_READERS`] must ask about by owner and use
 /// (#1553, #1644). Their producers still populate them and roll back trials.
 /// Any field read or struct pattern (#1615) can give a reference to a table.
 /// The check therefore allows only the operations used to publish and roll
@@ -1049,6 +656,14 @@ fn row(file: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Whether `file` must ask the lexical tables by owner and use: a file of either `src`
+/// that is not in [`TABLE_READERS`]. The tables allowed to one file by name are left to
+/// the test. Integration tests and `hgl_doc` are outside it.
+fn asks_by_use(file: &str) -> bool {
+    (file.starts_with("src/") || file.starts_with("hgl_program/src/"))
+        && !TABLE_READERS.contains(&row(file).as_ref())
+}
+
 /// Every Rust file of a crate relative to its manifest directory,
 /// including integration tests.
 fn rust_files(root: &std::path::Path) -> Vec<String> {
@@ -1083,7 +698,7 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
     let own_tests = file.starts_with("tests/");
     let integration = own_tests || file.starts_with("hgl_program/tests/");
     let lines: Vec<_> = text.lines().map(str::trim).collect();
-    let lexical = CONVERTED.contains(&row(file).as_ref());
+    let lexical = asks_by_use(file);
     let stream = tokens(text);
     let name = |index: usize| {
         stream.get(index).map_or("", |token| {
@@ -1466,18 +1081,6 @@ mod tests {
         violations_in("src/documentation.rs", text)
     }
 
-    /// Slice 6 (#1442) includes every value reader.
-    #[test]
-    fn all_lexical_value_readers_are_checked() {
-        for (path, _) in outside_builder() {
-            if let Some(path) = path.strip_prefix("src/")
-                && path.starts_with("values/")
-            {
-                assert!(CONVERTED.contains(&path), "unchecked reader {path}");
-            }
-        }
-    }
-
     /// #1653: the documentation stage consumes only the written view.
     /// Parser inputs used as an independent oracle live in integration tests.
     #[test]
@@ -1502,11 +1105,17 @@ mod tests {
         }
     }
 
-    /// #1443: discover files independently of the lexical reader list.
+    /// #1443: discover files independently of the lists of exceptions.
     #[test]
     fn only_the_builder_reads_the_syntax_tree() {
+        let files = outside_builder();
         let mut report = Vec::new();
-        for (file, path) in outside_builder() {
+        for reader in TABLE_READERS {
+            if !files.iter().any(|(file, _)| row(file) == *reader) {
+                report.push(format!("{reader}: a table reader that is not there"));
+            }
+        }
+        for (file, path) in files {
             let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("{file} cannot be read: {error}"));
             for (line, word) in violations_in(&file, &text) {
@@ -1675,11 +1284,11 @@ mod tests {
         assert_eq!(exact_span_reads(&tokens(builder)), [(2, "site_at")]);
     }
 
-    /// Every converted file reads the written form exactly as often as
-    /// its row says (rule 7, #1552).
+    /// Every file outside the builder reads the written form exactly as
+    /// often as its row says, and never without a row (rule 7, #1552).
     #[test]
     fn written_form_counts_match_their_rows() {
-        let files: std::collections::HashMap<_, _> = outside_builder()
+        let files: std::collections::BTreeMap<_, _> = outside_builder()
             .into_iter()
             .map(|(file, path)| (row(&file).into_owned(), path))
             .collect();
@@ -1690,33 +1299,32 @@ mod tests {
         );
         assert_ne!(row("src/resolve.rs"), row("hgl_program/src/resolve.rs"));
         let mut report = Vec::new();
-        for file in CONVERTED {
-            if !WRITTEN_FORMS.iter().any(|(row, _)| row == file) {
-                report.push(format!("{file}: converted, and has no row"));
+        let mut rows = std::collections::BTreeMap::from_iter(WRITTEN_FORMS.iter().copied());
+        assert_eq!(rows.len(), WRITTEN_FORMS.len(), "a file has two rows");
+        for (file, path) in &files {
+            let listed = rows.remove(file.as_str());
+            if listed == Some(0) {
+                report.push(format!("{file}: a row of zero; remove the row"));
             }
-        }
-        for (file, row) in WRITTEN_FORMS {
-            if !CONVERTED.contains(file) {
-                report.push(format!("{file}: has a row, and is not converted"));
-                continue;
-            }
-            let text = files
-                .get(*file)
-                .map(|path| std::fs::read_to_string(path).expect("a source file"))
-                .unwrap_or_else(|| panic!("{file} has a row and is not there"));
+            let row = listed.unwrap_or_default();
+            let text = std::fs::read_to_string(path)
+                .unwrap_or_else(|error| panic!("{file} cannot be read: {error}"));
             let count = written_forms(&text);
-            if count > *row {
+            if count > row {
                 report.push(format!(
                     "{file}: {count} `{WRITTEN_FORM}::` reads, above its row of {row}; \
                      select on the term, or raise the row and name the rule that \
                      judges the written form"
                 ));
-            } else if count < *row {
+            } else if count < row {
                 report.push(format!(
                     "{file}: {count} `{WRITTEN_FORM}::` reads, below its row of {row}; \
-                     lower the row"
+                     lower the row, or remove it at zero"
                 ));
             }
+        }
+        for file in rows.keys() {
+            report.push(format!("{file}: has a row and is not there"));
         }
         assert!(report.is_empty(), "{}", report.join("\n"));
     }
@@ -2155,7 +1763,11 @@ mod tests {
                 line.to_string()
             };
             assert!(violations_in(PIPELINE, &text).is_empty(), "{line}");
-            assert!(!violations_in("src/new.rs", &text).is_empty(), "{line}");
+            // A listed table reader: these lines alone do not parse as a file.
+            assert!(
+                !violations_in("src/typed_dump.rs", &text).is_empty(),
+                "{line}"
+            );
         }
         for text in [
             "fn peek(file: &ParsedFile) {}",
@@ -2183,7 +1795,7 @@ mod tests {
         }
         for line in STACK {
             assert!(violations_in("tests/new.rs", line).is_empty());
-            for file in ["src/new.rs", "hgl_program/tests/new.rs"] {
+            for file in [PIPELINE, "hgl_program/tests/new.rs"] {
                 assert!(!violations_in(file, line).is_empty(), "{file}");
             }
         }

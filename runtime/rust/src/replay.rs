@@ -6,10 +6,12 @@
 
 use std::marker::PhantomData;
 
-use crate::collections::Collection;
+use crate::collections::{Collection, EntriesEdit};
+use crate::composite::{EntryParts, InPlace};
 use crate::memory::{Out, Stored, Time, Wakes};
 use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
 use crate::stored::registered;
+use crate::table::endpoint::{Dict, Key};
 use crate::wiring::{Wire, Wiring};
 
 /// What a [`Replay`] publishes: each value, and how long after the start of its
@@ -147,5 +149,14 @@ impl Wiring {
     /// change (TST-5, TYPE-16). Panics if the times do not rise from 0 on.
     pub fn replay_edits<T: Collection>(&mut self, cells: Vec<(Time, T::Edit)>) -> Wire<T> {
         self.node::<Replay<T, T::Edit>>(Cells::new(cells), ())
+    }
+
+    /// The same for a dictionary whose entries are structs, tuples or lists of a fixed
+    /// length. A change gives the parts of an entry that it names (TYPE-16c).
+    pub fn replay_entries<K: Key, P: EntryParts>(
+        &mut self,
+        cells: Vec<(Time, EntriesEdit<K, P>)>,
+    ) -> Wire<Dict<K, InPlace<P>>> {
+        self.node::<Replay<Dict<K, InPlace<P>>, EntriesEdit<K, P>>>(Cells::new(cells), ())
     }
 }

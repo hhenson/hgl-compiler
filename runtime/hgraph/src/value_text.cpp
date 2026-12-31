@@ -9,15 +9,26 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace hglrt {
 
 namespace {
 /// Whether a value on this thread was written with no text of its own.
 thread_local bool missing = false;
+
+/// `parts` with `, ` between each two.
+std::string joined(const std::vector<std::string>& parts) {
+    std::string text;
+    for (const std::string& part : parts) {
+        text += (text.empty() ? "" : ", ") + part;
+    }
+    return text;
+}
 } // namespace
 
 std::string detail::without_text(std::string words) {
@@ -27,6 +38,26 @@ std::string detail::without_text(std::string words) {
 
 bool detail::text_was_missing() noexcept {
     return std::exchange(missing, false);
+}
+
+std::string detail::set_literal(const std::vector<std::string>& members) {
+    // The comma tells a set of one member, and one of none, from a block (EXPR-9).
+    return "{" + joined(members) + (members.size() < 2 ? ",}" : "}");
+}
+
+std::string detail::dict_literal(const std::vector<std::string>& entries) {
+    return entries.empty() ? "{:}" : "{" + joined(entries) + "}";
+}
+
+std::string detail::delta_literal(std::string name,
+                                  std::initializer_list<std::pair<std::string_view, std::string>> properties) {
+    std::vector<std::string> parts;
+    for (const auto& [property, text] : properties) {
+        if (!text.empty() && text != "{,}" && text != "{:}") {
+            parts.push_back(std::string{property} + ": " + text);
+        }
+    }
+    return std::move(name) + "(" + joined(parts) + ")";
 }
 
 std::string detail::scalar_text(i64 value) {

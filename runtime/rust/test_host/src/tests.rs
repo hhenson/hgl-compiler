@@ -346,7 +346,7 @@ fn a_collection_is_held_to_whole_cells_and_changes() {
         },
     ];
     let names = ["change", "whole", "other"];
-    let change = "delta<dict<i64, i64>>(updated: [2: 20], removed: [])";
+    let change = "delta<dict<i64, i64>>(updated: {2: 20})";
     let text = results_of("collections", None, &names, &tests);
     assert!(
         text.contains("passed 0\n") && text.contains("passed 1\n"),
@@ -354,12 +354,12 @@ fn a_collection_is_held_to_whole_cells_and_changes() {
     );
     let said = format!(
         "difference 2 1 the traces differ at 1us from the start: the eval has {change}, and \
-         the trace written out has delta<dict<i64, i64>>(updated: [2: 21], removed: [])\n"
+         the trace written out has delta<dict<i64, i64>>(updated: {{2: 21}})\n"
     );
     assert!(text.contains(&said), "{text}");
     let text = results_of("recorded", Some("--record"), &names[..1], &tests);
     assert!(
-        text.contains(&format!("cell 0 1 {change}, holding [1: 10, 2: 20]\n")),
+        text.contains(&format!("cell 0 1 {change}, holding {{1: 10, 2: 20}}\n")),
         "{text}"
     );
 }

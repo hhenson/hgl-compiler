@@ -106,3 +106,28 @@ fn a_held_result_has_one_key_for_its_nullable() {
     let unit = keyed_unit(&source("i64"), "value");
     assert_eq!(unit.matches("::hgraph::wire<read_").count(), 2, "{unit}");
 }
+
+/// #4585: a saved result given straight to a node that takes the nullable is
+/// read as one bound to a `T?` first is. The consumer has no variant that
+/// takes the result whole, which would be another node than the one given
+/// the nullable by the call.
+#[test]
+fn a_saved_result_given_to_a_node_has_the_call_s_consumer() {
+    let unit = keyed_unit(
+        "module m\nfn quote(x: i64) -> result<i64, error> { when { return ok(x) } }\n\
+         fn tell(p: i64?) -> i64 { when { return 1 } }\n\
+         export fn told(x: i64) -> i64 {\n    let r = quote(x)\n    return tell(quote(x)) + tell(r)\n}\n",
+        "argument",
+    );
+    assert_eq!(
+        unit.matches("::hglrt::result_nullable<read_").count(),
+        1,
+        "{unit}"
+    );
+    assert_eq!(
+        unit.matches("::m_::w_::tell_hgl(wiring_, ").count(),
+        2,
+        "{unit}"
+    );
+    assert!(!unit.contains("tell_hgl_read_"), "{unit}");
+}

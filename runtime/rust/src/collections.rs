@@ -9,7 +9,8 @@
 //! ```
 //!
 //! A list stands for the members or the entries in each. None of them promises an
-//! order, so two are compared without one, and a text is sorted.
+//! order, so two are compared without one, and a text is sorted. A dictionary whose
+//! entries are structs, tuples or lists has forms of its own (`entries`).
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -22,6 +23,9 @@ use crate::table::endpoint::{Dict, Key};
 use crate::table::set::Set;
 use crate::types::Value;
 use crate::views::{In, Out, Time};
+
+mod entries;
+pub use entries::{EntriesCell, EntriesEdit, EntriesRecord};
 
 /// `delta<set<K>>` (TYPE-16c).
 #[derive(Clone, Debug)]
@@ -46,7 +50,8 @@ impl<K> Default for SetDelta<K> {
     }
 }
 
-/// `delta<dict<K, V>>`, for a V that publishes whole (TYPE-16c).
+/// `delta<dict<K, V>>`, for a V that publishes whole (TYPE-16c). Of one whose entries
+/// have parts, V is the change of an entry.
 #[derive(Clone, Debug)]
 pub struct DictDelta<K, V> {
     /// The entries that were published, each with its value.
@@ -190,18 +195,27 @@ impl<K: Key> SetRecord<K> {
     }
 }
 
+/// TST-5, for a dictionary whose change has a `C` for an entry that holds a `V`.
+impl<K: Eq + Hash, V: PartialEq, C: PartialEq> Record<DictDelta<K, C>, (K, V)> {
+    /// Whether the dictionary holds these entries, as far as it was asked for them.
+    fn holds(&self, entries: &[(K, V)]) -> bool {
+        let held = self.held.as_ref();
+        held.is_some_and(|held| same_entries(held, entries))
+    }
+
+    /// Whether it published this change.
+    fn changed_by(&self, delta: &DictDelta<K, C>) -> bool {
+        same_entries(&self.change.updated, &delta.updated)
+            && same_members(&self.change.removed, &delta.removed)
+    }
+}
+
 impl<K: Key, V: Value + PartialEq> DictRecord<K, V> {
     /// Whether it is what `cell` expects, as [`SetRecord`] has it of a set.
     pub fn meets(&self, cell: &DictEdit<K, V>) -> bool {
         match cell {
-            DictEdit::Whole(entries) => {
-                let held = self.held.as_ref();
-                held.is_some_and(|held| same_entries(held, entries))
-            }
-            DictEdit::Delta(delta) => {
-                same_entries(&self.change.updated, &delta.updated)
-                    && same_members(&self.change.removed, &delta.removed)
-            }
+            DictEdit::Whole(entries) => self.holds(entries),
+            DictEdit::Delta(delta) => self.changed_by(delta),
         }
     }
 
@@ -214,23 +228,29 @@ impl<K: Key, V: Value + PartialEq> DictRecord<K, V> {
 
 impl<K: Value> SetDelta<K> {
     fn to_text(&self) -> String {
-        let [added, removed] = [&self.added, &self.removed].map(|members| members_text(members));
-        format!(
-            "delta<set<{}>>(added: {added}, removed: {removed})",
-            K::NAME
-        )
+        let added = (!self.added.is_empty()).then(|| members_text(&self.added));
+        let removed = (!self.removed.is_empty()).then(|| members_text(&self.removed));
+        let properties = changed([("added", added), ("removed", removed)]);
+        format!("delta<set<{}>>({properties})", K::NAME)
     }
 }
 
 impl<K: Value, V: Value> DictDelta<K, V> {
     fn to_text(&self) -> String {
         let (key, value) = (K::NAME, V::NAME);
-        let (updated, removed) = (entries_text(&self.updated), members_text(&self.removed));
-        format!("delta<dict<{key}, {value}>>(updated: {updated}, removed: {removed})")
+        let updated = (!self.updated.is_empty()).then(|| entries_text(&self.updated));
+        let removed = (!self.removed.is_empty()).then(|| members_text(&self.removed));
+        let properties = changed([("updated", updated), ("removed", removed)]);
+        format!("delta<dict<{key}, {value}>>({properties})")
     }
 }
 
 impl<K: Value> SetEdit<K> {
+    /// Whether it is held to what the set holds, and not to its change.
+    pub fn is_whole(&self) -> bool {
+        matches!(self, Self::Whole(_))
+    }
+
     /// Its text in the message of a comparison that fails.
     pub fn to_text(&self) -> String {
         match self {
@@ -241,6 +261,11 @@ impl<K: Value> SetEdit<K> {
 }
 
 impl<K: Value, V: Value> DictEdit<K, V> {
+    /// Whether it is held to what the dictionary holds, and not to its change.
+    pub fn is_whole(&self) -> bool {
+        matches!(self, Self::Whole(_))
+    }
+
     /// Its text in the message of a comparison that fails.
     pub fn to_text(&self) -> String {
         match self {
@@ -294,10 +319,31 @@ fn holding(change: String, held: Option<String>) -> String {
     }
 }
 
+/// The properties of a delta that are there: one that is empty is left out (FMT-5).
+pub(crate) fn changed(properties: [(&str, Option<String>); 2]) -> String {
+    let text = |(name, text): (&str, Option<String>)| Some(format!("{name}: {}", text?));
+    let texts: Vec<_> = properties.into_iter().filter_map(text).collect();
+    texts.join(", ")
+}
+
 /// Texts in the order of their bytes, as a set and a dictionary promise none.
-fn listed(mut texts: Vec<String>) -> String {
+fn sorted(mut texts: Vec<String>) -> Vec<String> {
     texts.sort_unstable();
-    format!("[{}]", texts.join(", "))
+    texts
+}
+
+/// A set of these texts as a program writes it: `{1, 2}`, `{1,}` or `{,}` (EXPR-9).
+pub(crate) fn set_literal(members: &[String]) -> String {
+    let comma = if members.len() < 2 { "," } else { "" };
+    format!("{{{}{comma}}}", members.join(", "))
+}
+
+/// A dictionary of these texts, each `key: value`: `{1: 2}` or `{:}` (EXPR-9).
+pub(crate) fn dict_literal(entries: &[String]) -> String {
+    if entries.is_empty() {
+        return "{:}".to_owned();
+    }
+    format!("{{{}}}", entries.join(", "))
 }
 
 fn members_text<K: Value>(members: &[K]) -> String {
@@ -306,7 +352,7 @@ fn members_text<K: Value>(members: &[K]) -> String {
         member.write_text(&mut out, true);
         out
     };
-    listed(members.iter().map(text).collect())
+    set_literal(&sorted(members.iter().map(text).collect()))
 }
 
 fn entries_text<K: Value, V: Value>(entries: &[(K, V)]) -> String {
@@ -317,7 +363,7 @@ fn entries_text<K: Value, V: Value>(entries: &[(K, V)]) -> String {
         value.write_text(&mut out, true);
         out
     };
-    listed(entries.iter().map(text).collect())
+    dict_literal(&sorted(entries.iter().map(text).collect()))
 }
 
 /// A set or a dictionary: what its trace gives and what is recorded of it.
@@ -415,12 +461,12 @@ mod tests {
             };
         assert_eq!(
             text(place, 1, |out| out.apply(change(&[], &[7]), AT)),
-            "delta<dict<i64, i64>>(updated: [], removed: []), holding []"
+            "delta<dict<i64, i64>>(), holding {:}"
         );
         assert_eq!(text(place, 2, |out| out.apply(change(&[], &[7]), AT)), "_");
         assert_eq!(
             text(place, 3, |out| out.replace(vec![(1, 10), (2, 20)], AT)),
-            "delta<dict<i64, i64>>(updated: [1: 10, 2: 20], removed: []), holding [1: 10, 2: 20]"
+            "delta<dict<i64, i64>>(updated: {1: 10, 2: 20}), holding {1: 10, 2: 20}"
         );
         assert_eq!(
             text(place, 4, |out| {
@@ -431,7 +477,7 @@ mod tests {
                 assert_eq!(out.entry_modified(&1), Some(3));
                 Ok(())
             }),
-            "delta<dict<i64, i64>>(updated: [1: 11], removed: []), holding [1: 11, 2: 20]"
+            "delta<dict<i64, i64>>(updated: {1: 11}), holding {1: 11, 2: 20}"
         );
         assert_eq!(
             text(place, 5, |out| {
@@ -443,7 +489,7 @@ mod tests {
         );
         assert_eq!(
             text(place, 6, |out| out.replace(vec![(2, 20)], AT)),
-            "delta<dict<i64, i64>>(updated: [2: 20], removed: [1]), holding [2: 20]"
+            "delta<dict<i64, i64>>(updated: {2: 20}, removed: {1,}), holding {2: 20}"
         );
     }
 
@@ -463,7 +509,7 @@ mod tests {
         assert_eq!(ended, Err(BARRED));
         assert_eq!(
             text,
-            "delta<dict<i64, i64>>(updated: [2: 21], removed: [1]), holding [2: 21]"
+            "delta<dict<i64, i64>>(updated: {2: 21}, removed: {1,}), holding {2: 21}"
         );
         assert!(!In::new(place, 2).all_valid());
         let (ended, _) = cycle(place, 3, |out| {
@@ -476,7 +522,7 @@ mod tests {
         assert_eq!(ended, Ok(()));
         assert_eq!(
             text,
-            "delta<dict<i64, i64>>(updated: [1: 12], removed: []), holding [1: 12]"
+            "delta<dict<i64, i64>>(updated: {1: 12}), holding {1: 12}"
         );
     }
 
@@ -511,11 +557,11 @@ mod tests {
                 out.apply(delta(&["a"], &[]), AT)?;
                 out.apply(delta(&[], &["a"]), AT)
             }),
-            "delta<set<str>>(added: [], removed: []), holding []"
+            "delta<set<str>>(), holding {,}"
         );
         assert_eq!(
             cycle(2, &|out| out.apply(delta(&["b", "a"], &[]), AT)),
-            "delta<set<str>>(added: [\"a\", \"b\"], removed: []), holding [\"a\", \"b\"]"
+            "delta<set<str>>(added: {\"a\", \"b\"}), holding {\"a\", \"b\"}"
         );
         assert_eq!(cycle(3, &|out| out.apply(delta(&["a"], &["c"]), AT)), "_");
         assert_eq!(
@@ -524,7 +570,7 @@ mod tests {
         );
         assert_eq!(
             cycle(5, &|out| out.replace(vec!["c".into(), "a".into()], AT)),
-            "delta<set<str>>(added: [\"c\"], removed: [\"b\"]), holding [\"a\", \"c\"]"
+            "delta<set<str>>(added: {\"c\",}, removed: {\"b\",}), holding {\"a\", \"c\"}"
         );
         assert_eq!(
             cycle(6, &|out| {
@@ -535,7 +581,7 @@ mod tests {
         );
         assert_eq!(
             cycle(7, &|out| out.replace(vec!["a".into()], AT)),
-            "delta<set<str>>(added: [\"a\"], removed: []), holding [\"a\"]"
+            "delta<set<str>>(added: {\"a\",}), holding {\"a\",}"
         );
     }
 

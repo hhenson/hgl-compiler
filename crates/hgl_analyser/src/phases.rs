@@ -33,7 +33,7 @@ use hgl_source::FileId;
 use crate::RUN_CONFIG;
 use crate::body::walk::{Written, extras, own, roots, written, written_short_of};
 use crate::body::{
-    BodyStore, OriginId, OwnerBody, OwnerRole, Policy, Slot, Term, TermId, TokenSite, Use,
+    BodyStore, OriginId, OwnerBody, OwnerId, OwnerRole, Policy, Slot, Term, TermId, TokenSite, Use,
     WrittenForm,
     terms::{
         CollectionMode, Head, Hook, Literal, Operand, Primitive, Role as InputRole, TypeConstructor,
@@ -174,6 +174,44 @@ fn source(store: &BodyStore, declaration: &Declaration) -> bool {
 /// store statement, which has its owner's body.
 pub(crate) fn is_source(program: &Program, declaration: &Declaration) -> bool {
     source(&program.body_tree, declaration)
+}
+
+/// Whether a local with the terms `around` it, innermost first, is read in a
+/// hook or in a statement of a source that can yield (SOURCE-1). One in the
+/// initializer of a `state` or a `cache`, in what an `inject` configures, in
+/// the operand of a `type(...)` or in the signature is in neither.
+pub(crate) fn holds_a_value(
+    program: &Program,
+    owner: OwnerId,
+    around: impl Iterator<Item = Use>,
+) -> bool {
+    let body = program.body_tree.owner(owner);
+    let mut outermost = None;
+    for parent in around {
+        outermost = Some(parent.term);
+        match body.term(parent.term) {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Hook(_)),
+                ..
+            } => return true,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Capability | Primitive::TypeQuery),
+                ..
+            } => return false,
+            Term::Bind { binder } if matches!(binder.policy, Policy::State | Policy::Cache) => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    outermost.and_then(|term| body.parents.root(term)) == Some(Slot::Body)
+        && program.module_of(owner).is_some_and(|module| {
+            module
+                .declarations
+                .iter()
+                .zip(&module.sources)
+                .any(|(declaration, source)| *source && declaration.owner == Some(owner))
+        })
 }
 
 /// A construct the phase rules name, read from the term it was lowered
