@@ -706,6 +706,83 @@ const fn possible<const N: Many<i64, str>, ...Us>(xs: tuple<...Us>) -> bool => m
     }
 }
 
+/// GEN-7, GEN-10, GEN-13a, TYPE-3, TYPE-10: an existing aggregate
+/// keeps its fixed arguments, extents and element types beside a splice.
+#[test]
+fn forwarded_pack_values_keep_fixed_aggregate_parts() {
+    for (given, wanted) in [
+        ("Slot<1, ...Us>", "Slot<2, ...Ps>"),
+        ("Many<i64, ...Us>", "Many<i64?, ...Ps>"),
+        ("list<tuple<...Us>, 2>", "list<tuple<...Ps>, 3>"),
+        ("list<tuple<...Us>>", "list<tuple<...Ps>, 3>"),
+        ("set<tuple<str, ...Us>>", "set<tuple<i64, ...Ps>>"),
+        (
+            "dict<str, tuple<str, ...Us>>",
+            "dict<str, tuple<i64, ...Ps>>",
+        ),
+    ] {
+        let checked = findings(&format!(
+            "struct Slot<const K: i64, ...Ts> {{ items: tuple<...Ts> }}
+struct Many<...Ts> {{ items: tuple<...Ts> }}
+const fn take<const M: {wanted}, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<const N: {given}, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+"
+        ));
+        assert_eq!(checked.len(), 1, "{given}: {checked:?}");
+        assert!(
+            checked[0].starts_with("4:") && checked[0].ends_with(" type/type.mismatch"),
+            "{given}: {checked:?}"
+        );
+    }
+}
+
+/// GEN-10, EXPR-5, TYPE-7, TYPE-10, TYPE-14: keep each literal entry
+/// until its own destination is known, including through list brackets.
+#[test]
+fn known_literal_positions_receive_their_context_beside_a_splice() {
+    let checked = findings(
+        r#"enum Color { red, green }
+struct Many<...Ts> { items: tuple<...Ts> }
+const fn rows<const M: list<tuple<f64, ...Ps>, 1>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn paint<const M: tuple<Color, ...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn take<const M: tuple<Many<...Ps>, ...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn good<...Us{1}>(xs: tuple<...Us>) -> bool => rows(xs, M: [(1, "x")])
+const fn short<...Us{1}>(xs: tuple<...Us>) -> bool => rows(xs, M: [])
+const fn long<...Us{1}>(xs: tuple<...Us>) -> bool => rows(xs, M: [(1, "x"), (2, "y")])
+const fn absent<...Us{1}>(xs: tuple<...Us>) -> bool => take<(null, "x"), ...Us>(xs)
+const fn bad<...Us{1}>(xs: tuple<...Us>) -> bool => paint<(.missing, "x"), ...Us>(xs)
+const fn valid_color<...Us{1}>(xs: tuple<...Us>) -> bool => paint<(.red, "x"), ...Us>(xs)
+"#,
+    );
+    assert_eq!(checked.len(), 4, "{checked:?}");
+    for (diagnostic, line) in checked.iter().zip(7..=10) {
+        let code = if line == 10 {
+            "name/member.unknown"
+        } else {
+            "type/type.mismatch"
+        };
+        assert!(
+            diagnostic.starts_with(&format!("{line}:")) && diagnostic.ends_with(code),
+            "{checked:?}"
+        );
+    }
+}
+
+/// GEN-10: matching singleton wrappers must not multiply the work
+/// of comparing the innermost open pack at each level.
+#[test]
+fn nested_singleton_tuples_compare_the_forwarded_pack_once() {
+    let nested = |pack| format!("{}tuple<...{pack}>{}", "tuple<".repeat(15), ">".repeat(15));
+    let checked = findings(&format!(
+        "const fn take<const M: {}, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<const N: {}, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+",
+        nested("Ps"),
+        nested("Us")
+    ));
+    assert!(checked.is_empty(), "{checked:?}");
+}
+
 /// GEN-8, ERR-9: even before the tuple pack settles, a named argument
 /// must be constant and evaluate successfully. Report each fault once.
 #[test]

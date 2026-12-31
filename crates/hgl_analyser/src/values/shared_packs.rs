@@ -212,15 +212,16 @@ impl Shape {
                     .filter_map(|(from_end, _)| length.checked_sub(from_end.checked_add(1)?));
                 front.chain(back).collect::<Vec<_>>()
             };
-            return positions(self)
-                .into_iter()
-                .chain(positions(other))
-                .all(|position| {
-                    match (self.known(position, length), other.known(position, length)) {
-                        (Some(left), Some(right)) => same(left, right),
-                        _ => true,
-                    }
-                });
+            let mut settled = positions(self);
+            settled.extend(positions(other));
+            settled.sort_unstable();
+            settled.dedup();
+            return settled.into_iter().all(|position| {
+                match (self.known(position, length), other.known(position, length)) {
+                    (Some(left), Some(right)) => same(left, right),
+                    _ => true,
+                }
+            });
         }
         let agree = |left: &[(u64, Type)], right: &[(u64, Type)]| {
             left.iter()
@@ -1038,21 +1039,9 @@ impl Typer<'_> {
                     "the compiler does not know its value here",
                 ))),
                 Ok(value) if value.evaluation_failed() => Some(refusal(Refused::Fails)),
-                Ok(value) => match value.ty() {
-                    Some(actual) if self.symbolic_value_differs(actual, expected, &value.parts) => {
-                        Fault::Mismatch(Some(Box::new(actual.clone()))).report(
-                            node.at(),
-                            &place,
-                            expected,
-                        )
-                    }
-                    None if matches!(value.value, ConstantValue::Null)
-                        && !matches!(expected, Type::Nullable(_)) =>
-                    {
-                        Fault::Mismatch(None).report(node.at(), &place, expected)
-                    }
-                    _ => None,
-                },
+                Ok(value) => self
+                    .symbolic_value_fault(value, expected)
+                    .and_then(|(fault, target)| fault.report(node.at(), &place, &target)),
                 Err(fault) => fault.report(node.at(), &place, expected),
             };
             if let Some(report) = report {
@@ -1067,19 +1056,97 @@ impl Typer<'_> {
         })
     }
 
-    /// GEN-10: a compound type containing a splice still occupies one
-    /// position. Only the splice itself can stand for several positions.
-    fn symbolic_value_differs(&self, actual: &Type, expected: &Type, parts: &[Typed]) -> bool {
-        if expected.is_any_box() || (!self.symbolic_type(actual) && !self.symbolic_type(expected)) {
-            return !crate::declared::forwards(actual, expected, &self.env.generic_locations());
+    /// EXPR-5, TYPE-7, TYPE-14: a literal takes context at each known
+    /// position. Keep that position's type for diagnostics such as a
+    /// missing enum member, even when the outer tuple is still open.
+    fn symbolic_value_fault(&self, value: &Typed, expected: &Type) -> Option<(Fault, Type)> {
+        let fit = || {
+            crate::constant::fit(value.clone(), Some(expected), self.env.program)
+                .err()
+                .map(|fault| (fault, expected.clone()))
+        };
+        let Some(actual) = value.ty() else {
+            return fit();
+        };
+        if !self.symbolic_type(actual)
+            && !crate::declared::names_parameter(expected)
+            && !self.symbolic_type(expected)
+        {
+            return fit();
         }
-        let (actual, expected) = match expected {
+        let mismatch = || {
+            (
+                Fault::Mismatch(Some(Box::new(actual.clone()))),
+                expected.clone(),
+            )
+        };
+        // TYPE-8, TYPE-14: only a whole value (including a literal entry)
+        // can widen. Children of an existing aggregate keep their types.
+        if expected.is_any_box() {
+            return fit();
+        }
+        let (given, target) = match expected {
             Type::Nullable(inner) => (crate::constant::non_null(actual), inner.as_ref()),
             _ => (actual, expected),
         };
+        let parts = &value.parts;
+        match (given, target) {
+            (Type::Tuple(types), Type::Tuple(wanted)) if !parts.is_empty() => {
+                if self.symbolic_widths_differ(types, wanted) {
+                    return Some(mismatch());
+                }
+                let shape = self.tuple_shape(&TypePackArgument::positional(0, wanted.clone()));
+                parts.iter().enumerate().find_map(|(index, part)| {
+                    let place = shape.known(index as u64, parts.len() as u64)?;
+                    self.symbolic_value_fault(part, place)
+                })
+            }
+            (Type::List { element: own, .. }, Type::List { element, size })
+                if !parts.is_empty()
+                    || (**own == Type::Unknown
+                        && matches!(&value.value, ConstantValue::List(entries) if entries.is_empty())) =>
+            {
+                // TYPE-10: a literal's type has no size mark. Its entries
+                // give the length, including for an empty literal.
+                if let Some(size) = size
+                    && let Some(count) = super::fit::entry_count(parts.len())
+                    && size.value.same(&count.value) == Some(false)
+                {
+                    let list = Type::list((**own).clone(), Some(count));
+                    return Some((Fault::Mismatch(Some(Box::new(list))), expected.clone()));
+                }
+                parts
+                    .iter()
+                    .find_map(|part| self.symbolic_value_fault(part, element))
+            }
+            (Type::Set(_), Type::Set(element)) if !parts.is_empty() => parts
+                .iter()
+                .find_map(|part| self.symbolic_value_fault(part, element)),
+            (Type::Dict { .. }, Type::Dict { key, value }) if !parts.is_empty() => {
+                let entry = Type::Tuple(vec![(**key).clone(), (**value).clone()]);
+                parts
+                    .iter()
+                    .find_map(|part| self.symbolic_value_fault(part, &entry))
+            }
+            _ => self.symbolic_part_differs(given, target).then(mismatch),
+        }
+    }
+
+    /// TYPE-3, GEN-10: an existing compound element occupies one fixed
+    /// position even if a sequence inside it has a variable width.
+    fn symbolic_part_differs(&self, actual: &Type, expected: &Type) -> bool {
+        if !self.symbolic_type(actual) && !self.symbolic_type(expected) {
+            return !crate::declared::forward_part(
+                actual,
+                expected,
+                &self.env.generic_locations(),
+                true,
+            );
+        }
+        let differs = |left: &Type, right: &Type| self.symbolic_part_differs(left, right);
         match (actual, expected) {
             (Type::Tuple(given), Type::Tuple(wanted)) => {
-                self.symbolic_sequence_differs(given, wanted, parts)
+                self.symbolic_sequence_differs(given, wanted)
             }
             (
                 Type::Named {
@@ -1095,23 +1162,77 @@ impl Typer<'_> {
                     ..
                 },
             ) if module == other && declaration == target => {
-                // Keep non-type slots in the count without treating them as splices.
+                // GEN-13a: only types spread. Constant arguments stay in
+                // declaration order even when preceding packs change width.
+                fn constant(arg: &Argument) -> Option<&ConstantValue> {
+                    match arg {
+                        Argument::Constant(value) => Some(&value.value),
+                        _ => None,
+                    }
+                }
+                if arguments
+                    .iter()
+                    .filter_map(constant)
+                    .zip(wanted.iter().filter_map(constant))
+                    .any(|(left, right)| left.same(right) == Some(false))
+                {
+                    return true;
+                }
                 let types = |args: &[Argument]| {
                     args.iter()
-                        .map(|arg| match arg {
-                            Argument::Type(ty) => ty.clone(),
-                            _ => Type::Unknown,
+                        .filter_map(|arg| match arg {
+                            Argument::Type(ty) => Some(ty.clone()),
+                            _ => None,
                         })
                         .collect::<Vec<_>>()
                 };
-                self.symbolic_sequence_differs(&types(arguments), &types(wanted), &[])
+                self.symbolic_sequence_differs(&types(arguments), &types(wanted))
             }
             (
-                Type::List { element, .. },
+                Type::List { element, size },
                 Type::List {
-                    element: wanted, ..
+                    element: wanted,
+                    size: extent,
                 },
-            ) => self.symbolic_value_differs(element, wanted, &[]),
+            ) => {
+                !crate::declared::forward_extent(
+                    size.as_ref(),
+                    extent.as_ref(),
+                    &self.env.generic_locations(),
+                    true,
+                ) || differs(element, wanted)
+            }
+            (Type::Nullable(a), Type::Nullable(b))
+            | (Type::Set(a), Type::Set(b))
+            | (Type::Atomic(a), Type::Atomic(b))
+            | (Type::Endpoint(a), Type::Endpoint(b))
+            | (Type::Delta(a), Type::Delta(b)) => differs(a, b),
+            (Type::Dict { key: a, value: b }, Type::Dict { key: c, value: d })
+            | (Type::Result { value: a, error: b }, Type::Result { value: c, error: d }) => {
+                differs(a, c) || differs(b, d)
+            }
+            (Type::Keyed(a, keys), Type::Keyed(b, other)) => keys != other || differs(a, b),
+            (
+                Type::RollingWindow {
+                    value: a,
+                    maximum: max,
+                    minimum: min,
+                },
+                Type::RollingWindow {
+                    value: b,
+                    maximum: upper,
+                    minimum: lower,
+                },
+            ) => {
+                max.value.same(&upper.value) == Some(false)
+                    || min
+                        .as_ref()
+                        .unwrap_or(max)
+                        .value
+                        .same(&lower.as_ref().unwrap_or(upper).value)
+                        == Some(false)
+                    || differs(a, b)
+            }
             _ => !crate::declared::types_may_meet(actual, expected, &|at| {
                 self.env
                     .signature
@@ -1122,9 +1243,29 @@ impl Typer<'_> {
         }
     }
 
-    /// GEN-10: cancel shared splice occurrences before comparing widths,
-    /// then compare fixed positions in the original sequences.
-    fn symbolic_sequence_differs(&self, given: &[Type], wanted: &[Type], parts: &[Typed]) -> bool {
+    /// GEN-10: compare fixed sequences once, without visiting the same
+    /// nested element from both ends of each shape.
+    fn symbolic_sequence_differs(&self, given: &[Type], wanted: &[Type]) -> bool {
+        let enclosing = &self.env.signature.generics;
+        if !given
+            .iter()
+            .chain(wanted)
+            .any(|ty| expanded_pack(ty, enclosing).is_some())
+        {
+            return given.len() != wanted.len()
+                || given
+                    .iter()
+                    .zip(wanted)
+                    .any(|(a, b)| self.symbolic_part_differs(a, b));
+        }
+        let shape =
+            |types: &[Type]| self.tuple_shape(&TypePackArgument::positional(0, types.to_vec()));
+        self.symbolic_widths_differ(given, wanted)
+            || !shape(given).meets(&shape(wanted), |a, b| !self.symbolic_part_differs(a, b))
+    }
+
+    /// GEN-10: cancel shared splice occurrences before comparing widths.
+    fn symbolic_widths_differ(&self, given: &[Type], wanted: &[Type]) -> bool {
         let enclosing = &self.env.signature.generics;
         // A single pack left after cancellation contributes a multiple
         // of its occurrence count, even when its width is unbounded.
@@ -1174,36 +1315,7 @@ impl Typer<'_> {
             remaining_width(given, wanted),
             remaining_width(wanted, given),
         );
-        if high.is_some_and(|high| high < low) {
-            return true;
-        }
-        let shape =
-            |types: &[Type]| self.tuple_shape(&TypePackArgument::positional(0, types.to_vec()));
-        let wanted = shape(wanted);
-        // EXPR-5: a tuple literal has a known length. Give each fixed
-        // entry its context, so that e.g. 1 can still fill an f64 slot.
-        if !parts.is_empty() && parts.len() == given.len() {
-            let length = parts.len() as u64;
-            return parts.iter().enumerate().any(|(index, part)| {
-                let Some(place) = wanted.known(index as u64, length) else {
-                    return false;
-                };
-                if crate::declared::names_parameter(place)
-                    || part.ty().is_some_and(|ty| self.symbolic_type(ty))
-                {
-                    return part
-                        .ty()
-                        .is_some_and(|ty| self.symbolic_value_differs(ty, place, &part.parts));
-                }
-                matches!(
-                    crate::constant::fit(part.clone(), Some(place), self.env.program),
-                    Err(Fault::Mismatch(_))
-                )
-            });
-        }
-        !shape(given).meets(&wanted, |given, wanted| {
-            !self.symbolic_value_differs(given, wanted, &[])
-        })
+        high.is_some_and(|high| high < low)
     }
 
     /// What each function argument that read as one says of the pack.
