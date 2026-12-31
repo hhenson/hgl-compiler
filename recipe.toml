@@ -23,9 +23,19 @@ env = { HGL_HGRAPH_REPO = "hgraph", HGL_HGRAPH_TAG_FILE = "HGRAPH_TAG", HGL_HGRA
 # For path-filtered steps only. The other steps still pack and test these
 # sources. With inert present, any change neither file names runs all
 # eligible steps (hgl-ai#1742). Release notes select the night in tests.toml.
+# Each script and build script here is one that no path-filtered step runs. They are named
+# one by one, so that a new one still starts every step (#4899).
 inert = [
     "README.md", "docs/**", "examples/**", "crates/*/src/**", "crates/*/tests/**",
     "crates/*/ci/**", "runtime/rust/**",
+    "crates/hgl_hgraph/build.rs", "crates/hgl_hgraph_driver/build.rs",
+    "scripts/check-compare-emit.sh", "scripts/check-debug-release.sh",
+    "scripts/check-doc-browser.mjs", "scripts/check-hgraph-sdk.sh", "scripts/check-python.sh",
+    "scripts/check-release-tap.sh", "scripts/check-staged-copy.sh", "scripts/compare-emit.sh",
+    "scripts/package-release.sh", "scripts/release-body.sh", "scripts/release-provenance.sh",
+    "scripts/release-tap.sh", "scripts/tap-app-token.sh", "scripts/test-workspace.sh",
+    "scripts/tests/**",
+    "scripts/pack/keep-doc-test", "scripts/pack/keep-runtime",
 ]
 
 # The only authorized SDK installer and its helper scripts.
@@ -108,21 +118,129 @@ parser = "cargo"
 # The tester has no Cargo, so `test` leaves these ignored and the builder runs them (#3093).
 # They start Cargo themselves. As many tests run at once as the step has jobs, each with one
 # job for its own Cargo, and they share one build of the runtime crates (#4768). The two that
-# use all the jobs run alone. `paths` has every crate of the workspace that hgl_rust_driver is
-# built from or carries.
+# use all the jobs run alone. `paths` has what the step compiles or reads (#4899): the driver
+# whole, the sources of each crate it is built from, every manifest of the workspace, and what
+# hgl_rust carries or the driver's tests embed or open. The other crates' tests are not built
+# here, in `tests/` or in `src`. A pattern cannot leave a file out, so where a folder of `src`
+# has a file only for unit tests, the others are named. list_checks/step_inputs.rs fails when
+# an input is missing.
 [[step]]
 name = "hgl-rust-cargo"
 compile = "check"
-# Not for a single change: this step and the runtime steps run once for each landing group
-# (owner, 31 December 2026).
+# Not for a single change or a landing group: this step and the runtime steps run on main
+# after it (owner, 31 December 2026).
 on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
-    "recipe.toml", "Cargo.*", ".cargo/**", "rust-toolchain*", "spec/**", "runtime/rust/**",
-    "runtime/hgraph/tests/*_cases.inc",
-    "crates/hgl_rust*/**", "crates/hgl_driver/**", "crates/hgl_runner/**",
-    "crates/hgl_lower/**", "crates/hgl_analyser/**", "crates/hgl_program/**", "crates/hgl_parser/**",
-    "crates/hgl_lexer/**", "crates/hgl_diagnostics/**", "crates/hgl_source/**",
-    "crates/hgl_value_rules/**", "crates/hgl_test_paths/**",
+    "recipe.toml", "Cargo.*", ".cargo/**", "rust-toolchain*", "spec/**",
+    "crates/*/Cargo.toml", "runtime/rust/Cargo.toml", "runtime/rust/*/Cargo.toml",
+    "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs",
+    "crates/hgl_analyser/src/brackets.rs",
+    "crates/hgl_analyser/src/call_inputs.rs", "crates/hgl_analyser/src/channel_sites.rs",
+    "crates/hgl_analyser/src/channels.rs", "crates/hgl_analyser/src/const_inputs.rs",
+    "crates/hgl_analyser/src/constant.rs", "crates/hgl_analyser/src/constant_terms.rs",
+    "crates/hgl_analyser/src/core_base.rs", "crates/hgl_analyser/src/cycles.rs",
+    "crates/hgl_analyser/src/declared.rs", "crates/hgl_analyser/src/denied.rs",
+    "crates/hgl_analyser/src/documentation.rs", "crates/hgl_analyser/src/expected_calls.rs",
+    "crates/hgl_analyser/src/formatting.rs", "crates/hgl_analyser/src/forms.rs",
+    "crates/hgl_analyser/src/instance.rs", "crates/hgl_analyser/src/key_types.rs",
+    "crates/hgl_analyser/src/known_constants.rs", "crates/hgl_analyser/src/laws.rs",
+    "crates/hgl_analyser/src/layout_applications.rs",
+    "crates/hgl_analyser/src/layout_queries.rs", "crates/hgl_analyser/src/lib.rs",
+    "crates/hgl_analyser/src/monomorphise.rs", "crates/hgl_analyser/src/obligations.rs",
+    "crates/hgl_analyser/src/open_calls.rs", "crates/hgl_analyser/src/ordinary.rs",
+    "crates/hgl_analyser/src/pack_slots.rs", "crates/hgl_analyser/src/pack_types.rs",
+    "crates/hgl_analyser/src/phases.rs", "crates/hgl_analyser/src/pipeline.rs",
+    "crates/hgl_analyser/src/pools.rs", "crates/hgl_analyser/src/read.rs",
+    "crates/hgl_analyser/src/service_instances.rs", "crates/hgl_analyser/src/services.rs",
+    "crates/hgl_analyser/src/signatures.rs", "crates/hgl_analyser/src/store_keys.rs",
+    "crates/hgl_analyser/src/substitution.rs", "crates/hgl_analyser/src/trace_order.rs",
+    "crates/hgl_analyser/src/type_parts.rs",
+    "crates/hgl_analyser/src/type_values.rs", "crates/hgl_analyser/src/typed_dump.rs",
+    "crates/hgl_analyser/src/values.rs", "crates/hgl_analyser/src/warnings.rs",
+    "crates/hgl_analyser/src/written.rs", "crates/hgl_analyser/src/written_use.rs",
+    "crates/hgl_analyser/src/constant/computed.rs",
+    "crates/hgl_analyser/src/constant/left_out.rs",
+    "crates/hgl_analyser/src/constant/operator_calls.rs",
+    "crates/hgl_analyser/src/constant/parts.rs", "crates/hgl_analyser/src/cycles/**",
+    "crates/hgl_analyser/src/ordinary/**", "crates/hgl_analyser/src/read/**",
+    "crates/hgl_analyser/src/signatures/**", "crates/hgl_analyser/src/values/*.rs",
+    "crates/hgl_analyser/src/values/anonymous/**",
+    "crates/hgl_analyser/src/values/calls/construction.rs",
+    "crates/hgl_analyser/src/values/calls/positions.rs",
+    "crates/hgl_analyser/src/values/calls/settling.rs",
+    "crates/hgl_analyser/src/values/calls/unstated.rs",
+    "crates/hgl_analyser/src/values/candidate_contracts/**",
+    "crates/hgl_analyser/src/values/candidates/adapting.rs",
+    "crates/hgl_analyser/src/values/candidates/admission.rs",
+    "crates/hgl_analyser/src/values/candidates/at_instance.rs",
+    "crates/hgl_analyser/src/values/candidates/binding.rs",
+    "crates/hgl_analyser/src/values/candidates/defaults.rs",
+    "crates/hgl_analyser/src/values/candidates/exact.rs",
+    "crates/hgl_analyser/src/values/candidates/inferred_bindings.rs",
+    "crates/hgl_analyser/src/values/candidates/listed.rs",
+    "crates/hgl_analyser/src/values/candidates/literals.rs",
+    "crates/hgl_analyser/src/values/candidates/pack_literals.rs",
+    "crates/hgl_analyser/src/values/candidates/packs.rs",
+    "crates/hgl_analyser/src/values/candidates/parent_order.rs",
+    "crates/hgl_analyser/src/values/candidates/public_conditions.rs",
+    "crates/hgl_analyser/src/values/candidates/report.rs",
+    "crates/hgl_analyser/src/values/candidates/sequence_readings.rs",
+    "crates/hgl_analyser/src/values/candidates/slices.rs",
+    "crates/hgl_analyser/src/values/candidates/success.rs",
+    "crates/hgl_analyser/src/values/candidates/tag_tests.rs",
+    "crates/hgl_analyser/src/values/candidates/trial_values.rs",
+    "crates/hgl_analyser/src/values/candidates/unselected.rs",
+    "crates/hgl_analyser/src/values/dispatch/**",
+    "crates/hgl_analyser/src/values/forwarded_packs/**",
+    "crates/hgl_analyser/src/values/inference/**",
+    "crates/hgl_analyser/src/values/requirements/**", "crates/hgl_analyser/src/written/**",
+    "crates/hgl_driver/src/*.rs", "crates/hgl_driver/src/launch/**",
+    "crates/hgl_lower/src/body.rs", "crates/hgl_lower/src/calls.rs",
+    "crates/hgl_lower/src/canonical.rs", "crates/hgl_lower/src/check.rs",
+    "crates/hgl_lower/src/choice.rs", "crates/hgl_lower/src/code.rs",
+    "crates/hgl_lower/src/codes.rs", "crates/hgl_lower/src/copies.rs",
+    "crates/hgl_lower/src/dropped_calls.rs", "crates/hgl_lower/src/each.rs",
+    "crates/hgl_lower/src/endpoints.rs", "crates/hgl_lower/src/equality.rs",
+    "crates/hgl_lower/src/graphs.rs", "crates/hgl_lower/src/instances.rs",
+    "crates/hgl_lower/src/lib.rs", "crates/hgl_lower/src/meshes.rs",
+    "crates/hgl_lower/src/nodes.rs", "crates/hgl_lower/src/numbered.rs",
+    "crates/hgl_lower/src/operations.rs", "crates/hgl_lower/src/optimise.rs",
+    "crates/hgl_lower/src/packs.rs", "crates/hgl_lower/src/pieces.rs",
+    "crates/hgl_lower/src/print.rs", "crates/hgl_lower/src/reasons.rs",
+    "crates/hgl_lower/src/references.rs", "crates/hgl_lower/src/rounds.rs",
+    "crates/hgl_lower/src/runs.rs", "crates/hgl_lower/src/selection.rs",
+    "crates/hgl_lower/src/services.rs", "crates/hgl_lower/src/simple.rs",
+    "crates/hgl_lower/src/sinks.rs", "crates/hgl_lower/src/statement.rs",
+    "crates/hgl_lower/src/store.rs", "crates/hgl_lower/src/types.rs",
+    "crates/hgl_lower/src/wire.rs", "crates/hgl_lower/src/wired_calls.rs",
+    "crates/hgl_lower/src/work.rs", "crates/hgl_lower/src/writes.rs",
+    "crates/hgl_lower/src/code/**", "crates/hgl_lower/src/each/**",
+    "crates/hgl_lower/src/nodes/**", "crates/hgl_lower/src/operations/**",
+    "crates/hgl_lower/src/print/**", "crates/hgl_lower/src/references/**",
+    "crates/hgl_lower/src/services/**", "crates/hgl_lower/src/types/**",
+    "crates/hgl_lower/src/wire/**",
+    "crates/hgl_program/src/*.rs", "crates/hgl_program/src/body/build.rs",
+    "crates/hgl_program/src/body/clean.rs", "crates/hgl_program/src/body/dump.rs",
+    "crates/hgl_program/src/body/input.rs", "crates/hgl_program/src/body/operators.rs",
+    "crates/hgl_program/src/body/origin.rs", "crates/hgl_program/src/body/owner.rs",
+    "crates/hgl_program/src/body/selected.rs", "crates/hgl_program/src/body/sites.rs",
+    "crates/hgl_program/src/body/terms.rs", "crates/hgl_program/src/body/verify.rs",
+    "crates/hgl_program/src/body/walk.rs", "crates/hgl_program/src/body/build/**",
+    "crates/hgl_rust/src/collections.rs", "crates/hgl_rust/src/composites.rs",
+    "crates/hgl_rust/src/graphs.rs", "crates/hgl_rust/src/lib.rs",
+    "crates/hgl_rust/src/names.rs", "crates/hgl_rust/src/natives.rs",
+    "crates/hgl_rust/src/nodes.rs", "crates/hgl_rust/src/program.rs",
+    "crates/hgl_rust/src/runtime.rs", "crates/hgl_rust/src/windows.rs",
+    "crates/hgl_rust/src/graphs/**", "crates/hgl_rust/src/natives/**",
+    "crates/hgl_rust/src/nodes/**",
+    "crates/hgl_diagnostics/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
+    "crates/hgl_runner/src/**", "crates/hgl_source/src/**", "crates/hgl_test_paths/src/**",
+    "crates/hgl_value_rules/src/**",
+    "runtime/rust/src/**", "runtime/rust/test_host/src/**", "runtime/rust/alloc_count/src/**",
+    "runtime/rust/tests/common/**", "runtime/rust/tests/baseline/**",
+    "runtime/rust/ci/passing_cases.toml", "runtime/hgraph/tests/*_cases.inc",
+    "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
+    "examples/pricing/pricing.hgl",
 ]
 # Without debug information Cargo strips each program. On macOS the rust-objcopy of Rust 1.100
 # does not find its libLLVM.dylib, and Cargo warns. The tests allow no warning.
@@ -284,9 +402,10 @@ parser = "lines"
 needs = ["sdk:hgraph-sdks", "tool:cargo", "tool:tar"]
 
 # The library that the plain SDK steps on Linux would each compile (#4138). `hgl` of the
-# test programs makes it and its key, so `env` is that of those steps. It has no `on` and no
-# `paths`, as each build packs its own library and takes none of another change. It has no
-# `cxx_cache`: `hgl` takes compiler launchers out of the environment of its CMake.
+# test programs makes it and its key, so `env` is that of those steps. It has the `on` of
+# `test-programs`, so no build of a single change makes it, and no `paths`, as each build packs
+# its own library and takes none of another change. It has no `cxx_cache`: `hgl` takes
+# compiler launchers out of the environment of its CMake.
 [[step]]
 name = "kept-runtime"
 compile = "build"
@@ -306,7 +425,8 @@ needs = ["step:test-programs", "step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph
 
 # Keep all four filters identical to their CTests in tests.toml. The
 # standalone CMake project reads the SDK pins and check-sdk-stamp, not
-# the emitter. In #3780, 49 unrelated build and CTest pairs ran anyway.
+# the emitter, a Cargo manifest or another script (#4899). In #3780, 49
+# unrelated build and CTest pairs ran anyway.
 # Full runs ignore paths, including nightly and release (#3791).
 # Caps marked #2975 are about 1.3 times the highest peak in v2's records of 117 Linux
 # builds (2026-12-03 to 12-22).
@@ -320,8 +440,9 @@ on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
-    "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
+    "crates/hgl_stamp_and_path/src/**", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
+    "scripts/keep-lto-objects.sh", "rust-toolchain.toml", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-linux", mode = "plain" }
 run = '''
@@ -353,8 +474,9 @@ on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
-    "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
+    "crates/hgl_stamp_and_path/src/**", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
+    "scripts/keep-lto-objects.sh", "rust-toolchain.toml", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-linux", mode = "sanitize" }
 run = '''
@@ -387,8 +509,9 @@ on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
-    "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
+    "crates/hgl_stamp_and_path/src/**", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
+    "scripts/keep-lto-objects.sh", "rust-toolchain.toml", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-macos", mode = "plain" }
 run = '''
@@ -420,8 +543,9 @@ on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
-    "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
+    "crates/hgl_stamp_and_path/src/**", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
+    "scripts/keep-lto-objects.sh", "rust-toolchain.toml", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-macos", mode = "sanitize" }
 run = '''

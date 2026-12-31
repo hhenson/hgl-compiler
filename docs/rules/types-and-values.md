@@ -533,7 +533,7 @@ hgl-rust: partial
 
 analyser: partial
 
-- Named collections of structs retain each list length for fixed-size checks, including nested rows of different lengths (UNIT-13, `constant_values`).
+- Named collections of structs retain each list length for fixed-size checks, including nested rows of different lengths. Shared rows are checked once per expected type position (UNIT-13, `constant_values`, `shared_rows_are_checked_once_per_expected_position`).
 - A comprehension over a struct connection has fixed size at the declaration. The instance supplies the field count. An unsized result rejects at the declaration (EXPR-17, GEN-7, #4359).
 - An input whose type settles in a graph instance keeps its fixed size at a declared, written or expected unsized list parameter. Two branches of a conditional argument still need one size (CTRL-13). The exception stops at the parameter itself. An earlier argument, including a callback result, fixes the inferred size (GEN-2b, GEN-7, #3115).
 - A list's extent is a value operand in its slot, `unbounded` included; an omitted extent has no edge, and a missing one is an empty gap in its slot (`values::sizes` skips both). A window's missing maximum leaves its minimum in its own slot.

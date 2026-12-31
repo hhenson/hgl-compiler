@@ -1117,14 +1117,33 @@ fn collection_shape(mut value: ConstantValue) -> Option<std::sync::Arc<ConstantV
 /// of `list<list<i64>>` holding `[[1, 2]]` is no `list<list<i64, 3>>`,
 /// though its type says no size.
 fn sizes_hold(value: &ConstantValue, expected: &Type) -> Result<(), Fault> {
+    check_sizes(value, expected, &mut HashSet::new())
+}
+
+/// TYPE-10, UNIT-13: check each shared shape once per expected type
+/// position. Two tuple fields may require different sizes of the same list.
+fn check_sizes(
+    value: &ConstantValue,
+    expected: &Type,
+    checked: &mut HashSet<(*const ConstantValue, *const Type)>,
+) -> Result<(), Fault> {
     match (value, expected) {
-        (_, Type::Nullable(inner)) => sizes_hold(value, inner),
+        (_, Type::Nullable(inner)) => check_sizes(value, inner, checked),
         (
             ConstantValue::Named {
                 shape: Some(shape), ..
             },
             _,
-        ) => sizes_hold(shape, expected),
+        ) => {
+            // Both trees live for this entire check. Use their addresses
+            // only as keys so the shared shape itself is never hashed.
+            let key = (std::sync::Arc::as_ptr(shape), std::ptr::from_ref(expected));
+            if !checked.contains(&key) {
+                check_sizes(shape, expected, checked)?;
+                checked.insert(key);
+            }
+            Ok(())
+        }
         (ConstantValue::List(values), Type::List { element, size }) => {
             if let Some(size) = size
                 && let ConstantValue::Int(count) = size.value
@@ -1141,21 +1160,21 @@ fn sizes_hold(value: &ConstantValue, expected: &Type) -> Result<(), Fault> {
             }
             values
                 .iter()
-                .try_for_each(|value| sizes_hold(value, element))
+                .try_for_each(|value| check_sizes(value, element, checked))
         }
         (ConstantValue::Tuple(values), Type::Tuple(elements)) if values.len() == elements.len() => {
             values
                 .iter()
                 .zip(elements)
-                .try_for_each(|(value, element)| sizes_hold(value, element))
+                .try_for_each(|(value, element)| check_sizes(value, element, checked))
         }
         (ConstantValue::Set(values, _), Type::Set(element)) => {
-            (values.iter()).try_for_each(|value| sizes_hold(value, element))
+            (values.iter()).try_for_each(|value| check_sizes(value, element, checked))
         }
         (ConstantValue::Dict(_, _), Type::Dict { key, value: of }) => {
             value.entries().try_for_each(|(name, value)| {
-                sizes_hold(name, key)?;
-                sizes_hold(value, of)
+                check_sizes(name, key, checked)?;
+                check_sizes(value, of, checked)
             })
         }
         _ => Ok(()),
@@ -2326,7 +2345,9 @@ fn constant_expression(
                 if computed::copied_parts(&value)
                     .any(|part| matches!(part, ConstantValue::Struct(..))) =>
             {
-                let mut read = named(ty, None);
+                // LEX-12, EXPR-6: a folded field knows which operands ran.
+                // Scan the source only if evaluation was incomplete.
+                let mut read = named(ty, worked_out(&value).then_some(needs_offset));
                 if let ConstantValue::Named { shape, .. } = &mut read.value {
                     *shape = collection_shape(value);
                 }
