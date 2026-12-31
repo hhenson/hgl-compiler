@@ -292,26 +292,35 @@ impl<'a> Typer<'a> {
                 instance_name: None,
                 ..
             } if dependent_projection(value) => {
-                let ty = self.declaration_child_type(base);
-                self.field_at(&ty, name)
-                    .and_then(|member| self.stepped_type(&ty, &Step::Field(member)))
-                    .unwrap_or(Type::Unknown)
+                self.member_type(&self.declaration_child_type(base), name)
             }
             ExprKind::Index { base, index } if dependent_projection(base) => {
-                let ty = self.declaration_child_type(base);
-                match &ty {
-                    Type::List { element, .. } | Type::Dict { value: element, .. } => {
-                        element.as_ref().clone()
-                    }
-                    _ => self
-                        .step(&ty, index)
-                        .and_then(|step| self.stepped_type(&ty, &step))
-                        .unwrap_or(Type::Unknown),
-                }
+                self.indexed_type(&self.declaration_child_type(base), index)
             }
             _ => value.ty.clone(),
         };
         self.singleton_type_bound(&ty).unwrap_or(ty)
+    }
+
+    /// The type of the field `name` of `receiver`, unknown where it has none.
+    pub(super) fn member_type(&self, receiver: &Type, name: &str) -> Type {
+        self.field_at(receiver, name)
+            .and_then(|member| self.stepped_type(receiver, &Step::Field(member)))
+            .unwrap_or(Type::Unknown)
+    }
+
+    /// The type of the child of `receiver` at `index`, unknown where it has
+    /// none.
+    pub(super) fn indexed_type(&self, receiver: &Type, index: &Expr) -> Type {
+        match receiver {
+            Type::List { element, .. } | Type::Dict { value: element, .. } => {
+                element.as_ref().clone()
+            }
+            _ => self
+                .step(receiver, index)
+                .and_then(|step| self.stepped_type(receiver, &step))
+                .unwrap_or(Type::Unknown),
+        }
     }
 
     /// TIME-9: a dependent dot needs a struct in at least one permitted
@@ -1688,12 +1697,6 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, ty);
         };
         self.child_in_start(at, &child);
-        // TIME-9: "`all_valid` takes only a type with children or a
-        // window; another endpoint, a set's among them, is rejected
-        // (`endpoint.argument`)".
-        if operation == EndpointOperation::AllValid {
-            self.check_child_all_valid(&child);
-        }
         // FN-16: a child of a `ref` parameter is an endpoint, and "the
         // endpoint operations take them (TIME-9), `delta_value` aside".
         let reference = self
@@ -1745,41 +1748,6 @@ impl<'a> Typer<'a> {
             },
             ty,
         )
-    }
-
-    /// TIME-9: check the recovered shape without settling the child HIR.
-    fn check_child_all_valid(&mut self, child: &Expr) {
-        let recovered;
-        let ty = if dependent_projection(child) {
-            recovered = self.declaration_child_type(child);
-            &recovered
-        } else {
-            &child.ty
-        };
-        if !collection(ty)
-            && !matches!(
-                ty,
-                Type::RollingWindow { .. } | Type::Parameter { .. } | Type::Unknown
-            )
-        {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Phase,
-                    codes::ENDPOINT_ARGUMENT,
-                    child.at,
-                    format!(
-                        "`all_valid` takes a type with children (a list, a tuple, a struct or a \
-                         dictionary) or a window, and `{}` is neither",
-                        ty
-                    ),
-                    "TIME-9",
-                )
-                .with_note(
-                    "a type with children is a list, a tuple, a struct or a dictionary; a window \
-                     is a `rolling_window`",
-                ),
-            );
-        }
     }
 
     /// `invalidate` of `argument`, where that is written as a place in the

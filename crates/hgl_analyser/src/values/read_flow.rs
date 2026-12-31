@@ -411,6 +411,21 @@ impl Flow {
         self.nothing_left
     }
 
+    /// The type of the parameter `at` in each combination that is left
+    /// (GEN-3b.5), none where the `requires` lists none for it.
+    pub(super) fn types_left(&self, at: Location) -> Vec<Type> {
+        let mut types: Vec<Type> = Vec::new();
+        for (of, given) in self.stated_trials.iter().flatten().flatten() {
+            if let Argument::Type(ty) = given
+                && *of == at
+                && !types.contains(ty)
+            {
+                types.push(ty.clone());
+            }
+        }
+        types
+    }
+
     /// The type of the parameter `at` in every combination that is left,
     /// where that is one type (GEN-3b.5).
     pub(super) fn only_type_left(&self, at: Location) -> Option<Type> {
@@ -643,6 +658,11 @@ impl Flow {
     /// The surrounding speculative read restores the enclosing bindings.
     pub(super) fn bind_symbolic_key(&mut self, key: Location, pack: Location) {
         self.symbolic_keys.push((key, pack));
+    }
+
+    /// GEN-7c.5: the key bindings whose values a pass will supply.
+    pub(super) fn symbolic_key_names(&self) -> impl Iterator<Item = Location> + '_ {
+        self.symbolic_keys.iter().map(|&(key, _)| key)
     }
 
     /// The pack whose key this iteration binding represents (GEN-17).
