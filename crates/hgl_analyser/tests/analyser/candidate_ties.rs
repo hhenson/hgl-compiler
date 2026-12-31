@@ -3983,12 +3983,43 @@ fn a_guard_can_require_two_options_in_either_declaration_order() {
     }
 }
 
-/// GEN-6h.2. Check the warnings before adding the ambiguous call.
+/// GEN-6h.2. A hint that repeats z's default must leave the full
+/// 256 trials available for the required options.
+#[test]
+fn an_existing_default_leaves_room_for_the_last_boolean_assignment() {
+    check_boolean_tie(
+        "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const z: bool = true",
+        " requires z && a && b && c && d && e && f && g && (h || !a)",
+        "a: true, b: true, c: true, d: true, e: true, f: true, g: true, h: true",
+    );
+}
+
+/// GEN-6e.4, GEN-6h.2. Either branch supplies the second true option,
+/// even when a is outside the first 256 assignments of the first signature.
+#[test]
+fn a_disjunction_can_supply_a_late_options_partner() {
+    let late = "const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const i: bool, const a: bool";
+    let early = "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const i: bool";
+    for (left, right) in [(late, late), (late, early), (early, late)] {
+        check_boolean_tie_orders(
+            left,
+            right,
+            " requires a && (b || c)",
+            "a: true, b: true, c: false, d: false, e: false, f: false, g: false, h: false, i: false",
+        );
+    }
+}
+
 fn check_boolean_tie(options: &str, guard: &str, arguments: &str) {
+    check_boolean_tie_orders(options, options, guard, arguments);
+}
+
+/// GEN-6h.2. Check the warnings before adding the ambiguous call.
+fn check_boolean_tie_orders(left: &str, right: &str, guard: &str, arguments: &str) {
     let declarations = format!(
         "operator pick(x: i64) -> i64\n\
-         impl const fn pick<{options}>(x: i64) -> i64{guard} => 1\n\
-         impl const fn pick<{options}>(x: i64) -> i64{guard} => 2\n"
+         impl const fn pick<{left}>(x: i64) -> i64{guard} => 1\n\
+         impl const fn pick<{right}>(x: i64) -> i64{guard} => 2\n"
     );
     let checked = module(&declarations);
     assert_eq!(checked.front_end_errors, 0, "{}", checked.report);

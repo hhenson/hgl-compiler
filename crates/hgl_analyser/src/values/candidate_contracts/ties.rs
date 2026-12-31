@@ -28,8 +28,8 @@ use crate::types::{
 use crate::values::call_terms::Wanted;
 use crate::values::candidates::{Chosen, Given, Key};
 use crate::values::fit::{open, whole};
-use crate::values::operands::default_at;
 use crate::values::operands::written_null;
+use crate::values::operands::{default_at, generic_default};
 use crate::values::requests::{from_place, public_inputs};
 use crate::values::requirements::{intersect_results, named_operator, trial_arguments};
 use crate::values::tables::BareReaders;
@@ -1486,9 +1486,7 @@ fn record_tied_call<'t>(
                 continue;
             }
             let values = witness_constants(typer, candidates, &key, ty);
-            if !values.is_empty()
-                && crate::values::operands::generic_default(program, candidate, generic).is_none()
-            {
+            if !values.is_empty() && generic_default(program, candidate, generic).is_none() {
                 required.push((key, ty, values));
             } else {
                 optional.push((key, ty, values));
@@ -1497,14 +1495,18 @@ fn record_tied_call<'t>(
         // GEN-6h.2: try a guard's values before a large product
         // exhausts the budget, including overrides of defaulted options.
         if (!optional.is_empty() || !product_fits(&required))
-            && let Some(inputs) =
+            && let Some(probes) =
                 guarded_options(typer, operator, candidate, signature, &required, &optional)
-            && !guarded.contains(&inputs)
         {
-            if !judge(typer, &inputs) {
-                return outcome;
+            for inputs in probes {
+                if guarded.contains(&inputs) {
+                    continue;
+                }
+                if !judge(typer, &inputs) {
+                    return outcome;
+                }
+                guarded.push(inputs);
             }
-            guarded.push(inputs);
         }
         let mut seeds: Vec<_> = required
             .iter()
@@ -1606,9 +1608,9 @@ fn product_fits(product: &[OptionDomain<'_>]) -> bool {
     }) <= MAX_CONFIG_TRIALS
 }
 
-/// GEN-6e.4, GEN-6h.2: use the candidate's guard to suggest one complete
-/// call. Independent domains are hints only. The normal matcher still
-/// checks the whole guard and ranks every candidate.
+/// GEN-6e.4, GEN-6h.2: the guard suggests complete calls. The normal
+/// matcher still checks the whole guard and ranks every candidate.
+/// `use<>` keeps the iterator independent of the reader it must call again.
 fn guarded_options(
     typer: &Typer<'_>,
     operator: OperatorRef,
@@ -1616,32 +1618,67 @@ fn guarded_options(
     signature: &Signature,
     required: &[OptionDomain<'_>],
     optional: &[OptionDomain<'_>],
-) -> Option<Vec<Given>> {
+) -> Option<impl Iterator<Item = Vec<Given>> + use<>> {
     let condition = candidate.written_condition(typer.env.program)?;
     let arguments = trial_arguments(&signature.generics, &vec![None; signature.generics.len()]);
     let context = DomainContext::new(typer, operator, signature, &arguments)?;
     let domains = extract_domains(&condition, true, &context)?;
+    let large = !product_fits(required);
     let mut inputs = Vec::new();
+    let mut alternatives = Vec::new();
     let mut changes = 0;
     for (index, (key, ty, values)) in required.iter().chain(optional).enumerate() {
-        let domain = &domains[key.generic_parameter(signature)?];
+        let slot = key.generic_parameter(signature)?;
+        let domain = &domains[slot];
         let fits = |value: &Constant| domain.matches(&Argument::Constant(value.clone()));
-        // Leave unrestricted defaults to the candidate.
-        if index >= required.len() && values.iter().all(fits) {
-            continue;
+        let defaulted = index >= required.len();
+        let default = if defaulted {
+            generic_default(typer.env.program, candidate, &signature.generics[slot])
+                .and_then(|node| context.constant_value(&node, Some(ty)))
+        } else {
+            None
+        };
+        let input = |value: &Constant| {
+            generic_input(typer.env.declaration.at, key.clone(), ty, value.clone())
+        };
+        // GEN-6h.2: leave a known fitting default to the candidate.
+        // Repeating it could displace the final required-only assignment.
+        let omitted = defaulted && (default.as_ref().is_some_and(fits) || values.iter().all(fits));
+        let chosen = if omitted {
+            default.as_ref()
+        } else {
+            let position = values.iter().position(fits)?;
+            changes += usize::from(position != 0);
+            inputs.push(input(&values[position]));
+            Some(&values[position])
+        };
+        // GEN-6e.4: b || c leaves both domains open. Their union retains
+        // the value from each branch, which can complete another conjunct.
+        if large && let DomainValues::Any { hints, .. } = domain {
+            for hint in hints {
+                if let Argument::Constant(value) = hint
+                    && Some(value) != chosen
+                    && values.contains(value)
+                {
+                    alternatives.push(input(value));
+                }
+            }
         }
-        let position = values.iter().position(fits)?;
-        changes += usize::from(position != 0);
-        inputs.push(generic_input(
-            typer.env.declaration.at,
-            key.clone(),
-            ty,
-            values[position].clone(),
-        ));
     }
-    // The regular schedule already covers the seed and single changes.
+    // Keep the original proposal and vary one disjunct at a time. Build
+    // each call only when the shared trial budget allows another probe.
     let overrides = inputs.len() > required.len();
-    (overrides || (changes > 1 && !product_fits(required))).then_some(inputs)
+    let base = (overrides || (changes > 1 && large)).then(|| inputs.clone());
+    let variants = alternatives.into_iter().map(move |alternative| {
+        let mut trial = inputs.clone();
+        if let Some(slot) = trial.iter_mut().find(|arg| arg.key == alternative.key) {
+            *slot = alternative;
+        } else {
+            trial.push(alternative);
+        }
+        trial
+    });
+    Some(base.into_iter().chain(variants))
 }
 
 /// GEN-6e.4: enumerate combinations without allocating the product.
