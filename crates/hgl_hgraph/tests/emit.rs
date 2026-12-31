@@ -116,6 +116,8 @@ mod returning_values;
 mod same_state;
 #[path = "emit/services.rs"]
 mod services;
+#[path = "emit/shared_results.rs"]
+mod shared_results;
 #[path = "emit/sources.rs"]
 mod sources;
 #[path = "emit/struct_names.rs"]

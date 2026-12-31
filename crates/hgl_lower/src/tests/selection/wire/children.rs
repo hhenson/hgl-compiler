@@ -1,6 +1,6 @@
 //! Inspect the flat graph runs for child reads, construction and rebinding.
 
-use super::{At, Operand, Output, Step, Temp, Wire, Wired, program, returned, steps, wire};
+use super::{At, Operand, Output, Step, Temp, Wire, Wired, lifted, program, returned, steps, wire};
 use crate::wire::{Follow, Parts, Position, Selector};
 use crate::work::{Work, counted};
 use hgl_analyser::hir::{ExprKind, Value};
@@ -626,15 +626,7 @@ fn a_form_of_a_connection_is_a_lifted_call_of_its_parts() {
     let program = program(&[("m.hgl", MADE)]);
     let admits = |name: &str| {
         let run = steps(&program, name);
-        let [
-            Step::Wire(Wire {
-                what: Wired::Lifted { lifted },
-                ..
-            }),
-        ] = run.as_slice()
-        else {
-            panic!("{name} is one lifted call: {run:#?}")
-        };
+        let lifted = lifted(&run);
         lifted
             .admits
             .iter()

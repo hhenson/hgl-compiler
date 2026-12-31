@@ -9,8 +9,8 @@ use hgl_source::SourceMap;
 
 use crate::instances::CallableLimits;
 use crate::runs::{Given, Trace};
-use crate::selection::Site;
-use crate::wire::{Builder, Run, Unwritten};
+use crate::selection::{Site, Step};
+use crate::wire::{Builder, Lifted, Run, Unwritten, Wired};
 
 mod check;
 mod conditions;
@@ -154,6 +154,18 @@ fn value(site: &Site, expr: &Expr) -> Result<Run, Unwritten> {
     });
     crate::check::debug_run(&run, site, 0);
     run
+}
+
+/// The lifted call that `steps`, a run of one step, holds.
+#[track_caller]
+fn lifted(steps: &[Step]) -> &Lifted {
+    let [Step::Wire(wire)] = steps else {
+        panic!("expected one wire: {steps:#?}")
+    };
+    let Wired::Lifted { lifted } = &wire.what else {
+        panic!("expected a lift: {wire:#?}")
+    };
+    lifted
 }
 
 /// The declaration index in a fixture with one declaration of this name.

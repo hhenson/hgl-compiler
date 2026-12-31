@@ -72,7 +72,12 @@ hgraph: partial
   share one node (#2033). Ordinary graph calls compose in that lifetime. A branch,
   capture, fixed reduction or map position gets a table of its own. The hgraph tests exercise reference
   switches, aliasing, signed zero, replay and hook counts.
-- Left: combining different result forms of one producer (#2156).
+- A result taken whole in one place and as a nullable in another is one node's, of a
+  declared node, a source or a lifted call: it publishes both, and each use takes its own
+  connection (ERR-15, #2156). Two uses of a held result as its nullable outside a node
+  share one reader. The hgraph test `shared_results` counts starts, checks and stops.
+- Left: a node given `quote(x)` as a nullable, and the same node given a saved `quote(x)`
+  as one, are two nodes. `quote` is one (#4585).
 - Emits calls in their analysed phase and wires supported ordinary values as constant
   connections. A supported fixed-size list publishes its positions together at graph start
   (TIME-7), whether written as a literal or made by a loop.
