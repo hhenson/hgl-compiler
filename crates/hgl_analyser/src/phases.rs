@@ -36,7 +36,8 @@ use crate::body::{
     BodyStore, OriginId, OwnerBody, OwnerId, OwnerRole, Policy, Slot, Term, TermId, TokenSite, Use,
     WrittenForm,
     terms::{
-        CollectionMode, Head, Hook, Literal, Operand, Primitive, Role as InputRole, TypeConstructor,
+        CollectionMode, Head, Hook, Input, Literal, Operand, Primitive, Role as InputRole,
+        TypeConstructor,
     },
 };
 use crate::program::{Declaration, DeclarationKind, Module, Phase, Program, Role};
@@ -211,7 +212,7 @@ pub(crate) fn holds_a_value(
             // TST-17: only a leading run_config is read in a test.
             Term::Apply {
                 head: Head::Primitive(Primitive::Capability),
-                ..
+                inputs,
             } => {
                 return program.module_of(owner).is_some_and(|module| {
                     module
@@ -219,7 +220,7 @@ pub(crate) fn holds_a_value(
                         .iter()
                         .any(|test| test.owner == owner && test.integration)
                 }) && leading_injections(body).any(|site| site == parent.at)
-                    && injects_run_config_alone(body, parent.at);
+                    && child.is_some_and(|term| configures_run(body, inputs, term));
             }
             Term::Bind { binder } if matches!(binder.policy, Policy::State | Policy::Cache) => {
                 return true;
@@ -339,6 +340,21 @@ pub(crate) fn node_only(
         return None;
     }
     keyword(body, used.at, file)
+}
+
+/// RUN-6, TST-17: each configuration entry belongs to the preceding
+/// binder, even when another capability in the same injection is invalid.
+fn configures_run(body: &OwnerBody, inputs: &[Input], child: TermId) -> bool {
+    let mut run_config = false;
+    for input in inputs {
+        if input.role == InputRole::Binder {
+            run_config = matches!(body.term(input.value.term), Term::Bind { binder }
+                if binder.name.as_ref().is_some_and(|name| &*name.text == RUN_CONFIG));
+        } else if input.value.term == child {
+            return run_config && matches!(input.role, InputRole::Configuration(_));
+        }
+    }
+    false
 }
 
 /// True for an `inject` of any capability but `global_state` (FN-2).

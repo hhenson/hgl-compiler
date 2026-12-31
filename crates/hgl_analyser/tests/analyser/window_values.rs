@@ -1020,6 +1020,12 @@ integration_test injected {
         1us
     }} pass(value: [7]) == [7]
 }
+integration_test mixed {
+    inject run_config{length: { #! phase/test.statement_phase TST-3
+        let v: Recent? = null #! type/type.not_ordinary TYPE-12
+        1us
+    }}, clock
+}
 "#,
     )]);
 }
