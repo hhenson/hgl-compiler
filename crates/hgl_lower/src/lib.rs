@@ -210,7 +210,7 @@ pub fn lower<'a>(
     Lowered {
         other_applications: others
             .iter()
-            .map(|view| lower(view, limits, passes, diagnostics))
+            .map(|view| in_view(diagnostics, |local| lower(view, limits, passes, local)))
             .collect(),
         program,
         instances,
@@ -226,6 +226,19 @@ pub fn lower<'a>(
     }
 }
 
+/// UNIT-14, ERR-9: keep a shared module's report once when planning
+/// the same declaration for more than one application.
+fn in_view<T>(diagnostics: &mut Diagnostics, plan: impl FnOnce(&mut Diagnostics) -> T) -> T {
+    let mut local = Diagnostics::new();
+    let result = plan(&mut local);
+    for report in local.as_slice() {
+        if !diagnostics.as_slice().contains(report) {
+            diagnostics.emit(report.clone());
+        }
+    }
+    result
+}
+
 /// Checks graph call statements (ERR-10) and the meshes that each application
 /// calls (MESH-10), and admits each run (SVC-11), for a tool that checks a
 /// program and writes none.
@@ -239,7 +252,9 @@ pub fn check_program(
         graph_plans(program, limits, passes, true, diagnostics);
     } else {
         for view in &program.application_views {
-            check_program(view, limits, passes, diagnostics);
+            in_view(diagnostics, |local| {
+                check_program(view, limits, passes, local)
+            });
         }
     }
 }
@@ -292,7 +307,7 @@ fn graph_plans(
 pub fn admit(program: &Program, limits: CallableLimits, diagnostics: &mut Diagnostics) {
     if !program.application_views.is_empty() {
         for view in &program.application_views {
-            admit(view, limits, diagnostics);
+            in_view(diagnostics, |local| admit(view, limits, local));
         }
         return;
     }

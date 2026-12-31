@@ -156,7 +156,13 @@ fn a_modules_list_size_belongs_to_each_application() {
     let lib = format!(
         "{LIB}const fn via(x: i64) -> i64 => o(x)\nconst base: i64 = via(3)\nexport const fn first_item(xs: list<i64, base>) -> i64 => xs[0]\n"
     );
-    let (p, q) = (application("p", &times(1)), application("q", &times(7)));
+    let caller = |name: &str, by: i64, size: usize| {
+        let items = vec!["1"; size].join(", ");
+        format!(
+            "application {name}\nuse lib::{{o, first_item}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nfn g() -> i64 => first_item([{items}])\neval g()\n"
+        )
+    };
+    let (p, q) = (caller("p", 1, 3), caller("q", 7, 21));
     let checked = check(&[("q.hgl", &q), ("lib.hgl", &lib), ("p.hgl", &p)]);
     assert_eq!(checked.summary(), NONE);
     let views = &checked.program.application_views;
@@ -174,6 +180,14 @@ fn a_modules_list_size_belongs_to_each_application() {
         };
         assert!(matches!(size.value, ConstantValue::Int(n) if n == expected));
     }
+    // TYPE-10: the first application's size must still fail in the second.
+    let wrong = caller("q", 7, 3);
+    let rejected = check(&[("p.hgl", &p), ("lib.hgl", &lib), ("q.hgl", &wrong)]);
+    let reports = rejected.summary();
+    assert!(
+        !reports.is_empty() && reports.iter().all(|line| line.starts_with("q.hgl:")),
+        "{reports:?}"
+    );
 }
 
 /// UNIT-8, UNIT-14, TYPE-5: either default alone requires its own view.

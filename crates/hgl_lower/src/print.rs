@@ -248,6 +248,19 @@ pub fn graphs(lowered: &Lowered, only: Option<usize>) -> String {
             .with_instances(&lowered.instances)
             .whole(&mut out, INDENT, body, typed);
     }
+    // UNIT-14: indices are local to each application's typed program.
+    for view in &lowered.other_applications {
+        let selected = match only {
+            Some(index) => {
+                let Some(module) = view.program.module_index(&program.modules[index].path) else {
+                    continue;
+                };
+                Some(module)
+            }
+            None => None,
+        };
+        out.push_str(&graphs(view, selected));
+    }
     out
 }
 
