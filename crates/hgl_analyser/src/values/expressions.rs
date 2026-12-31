@@ -945,7 +945,7 @@ impl<'a> Typer<'a> {
                 if self.is_reference(local) && self.reads_children() {
                     self.ref_read(local, None, RefRead::Value, at);
                 } else {
-                    self.payload_read(local, at);
+                    self.payload_read(local, node.view());
                 }
             }
         }

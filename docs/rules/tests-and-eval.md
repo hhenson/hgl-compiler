@@ -186,11 +186,11 @@ analyser: done
 
 runner: planned
 
-- Left: Report `trace.before_start` for input before the resolved start (ERR-19, #5075).
 - Sparse expectations match the actual ticks and times
 
 hgraph: done
 
+- An input before the resolved start fails construction with `trace.before_start` (ERR-19).
 - Emits timed replay from duration offsets or absolute times and compares a timed
   expectation at its recorded timestamps.
 - The C++ harness checks the order of absolute datetime keys in both input
@@ -198,7 +198,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- Reads literal duration and datetime keys relative to the simulation start. Expectations can compare keys before the start. Replay inputs must be at or after the start (CEVAL-2). Computed keys remain unsupported.
+- Reads literal duration and datetime keys relative to the simulation start. Expectations can compare keys before the start. Earlier replay inputs raise `trace.before_start` during construction (CEVAL-2, ERR-19). Computed keys remain unsupported.
 
 ## TST-8
 

@@ -511,9 +511,10 @@ hgraph: partial
   Left: a key removed and given again in one evaluation, its nested set or
   dictionary as it was, ticks there as in a list; alone it does not (TIME-7, #2026).
 - Holds a struct's field of a nullable bundled struct, `working: Order?`, in
-  its nominal bundle as hgraph's `Optional` of the struct's schema. Such a
+  its nominal bundle: as hgraph's `Optional` of the struct's schema in an atomic
+  whole, and as a child of the field's own form in a connection (#1605). Such a
   struct is an atomic struct's whole value, `atomic<Book>` (#1894), a
-  struct connection whose field is a `TS<Optional<Order>>` child, an eval's
+  struct connection, an eval's
   trace, a dictionary's atomic entry, and a window's and a fixed list's
   element, and takes partial deltas, the nullable field's among them.
 - Writes an atomic abstract struct, `atomic<Shape>`, alone, as `atomic<Shape?>`, in
@@ -539,8 +540,7 @@ hgraph: partial
   `zoned_time` and `any`, enums, optional scalars or enums, such bundled
   structs, or tuples of these (TYPE-14, #965, #1234, #1777, #2994); a
   nullable tuple with a collection or an atomic position is reported, and so is
-  a delta published to a nonempty nullable tuple (`tuple<>?` publishes whole,
-  since `delta<tuple<>>` is `tuple<>`), a key that is a set, a dictionary, a
+  a key that is a set, a dictionary, a
   fixed list or a nullable, or a tuple or list of one. The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
 
@@ -554,7 +554,7 @@ hgl-rust: partial
 
 analyser: partial
 
-- Left: Check fixed list size as part of the type (#5075).
+- A fixed size belongs to the list type. A delta cannot change it (TYPE-16e).
 - Named collections of structs retain each list length for fixed-size checks, including nested rows of different lengths. Shared rows are checked once per expected type position (UNIT-13, `constant_values`, `shared_rows_are_checked_once_per_expected_position`).
 - A present nullable named list checks its actual length at each fixed list dimension, including rows held by name. Null still fits a nullable list (TYPE-14, `constant_values`, `generic_arguments`, #5058).
 - A comprehension over a struct connection has fixed size at the declaration. The instance supplies the field count. An unsized result rejects at the declaration (EXPR-17, GEN-7, #4359).
@@ -816,12 +816,14 @@ hgraph: partial
   `T?`. Its output has the declared nullable schema (MAP-10).
 - Writes a nullable of a bundled struct whose fields (at any depth) are
   scalars, enums, optional scalars or enums, nested structs or atomic structs as
-  one endpoint, `TS<Optional<S>>`, that replays, records, reads, tests against
-  null, applies partial field deltas and refines in a graph (ERR-12) and a hook; a replayed null
+  `hglrt::null_or<S>`: S's own form, an endpoint for each field, with a null mark
+  beside it (TYPE-9, TIME-9, #1605). A partial delta makes the fields it names
+  valid and no other, after a null too, and is recorded as it was published. It
+  replays, records, reads, tests against null and refines in a graph (ERR-12) and a hook; a replayed null
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
 - Writes `Asked?` with a required `requestor_id`, `request_id` or
-  `tuple<requestor_id, request_id>` field as `TS<Optional<Asked>>`
+  `tuple<requestor_id, request_id>` field in the same form
   (TYPE-9, CSVC-6, #2854). The service fixture builds a present request
   from a delta and routes its reply by that key.
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
@@ -835,25 +837,15 @@ hgraph: partial
   positions such as `tuple<tuple<>, i64>?` (#2994) — whose positions (at any
   depth) are scalars other than `timezone`, `zoned_time` and `any`, enums,
   optional scalars or enums other than those three, bundled structs a nullable
-  struct may hold, or tuples of these as one endpoint,
-  `TS<Optional<std::tuple<...>>>`, that replays, records, tests against null in
+  struct may hold, or tuples of these in the same form, `null_or`, that replays, records, tests against null in
   a graph, compares two whole by each position's selected `==` with the test
   candidates in view (OPS-2), and refines in a graph and a hook, and replays a
   recording kept in a `let`. Because `delta<tuple<>>` is `tuple<>` (TYPE-16),
   `tuple<>?` publishes whole and accepts `delta<tuple<>?>` as a publication and
-  a trace cell. A nonempty nullable tuple is published whole or null: a delta a
-  declaration or a user's generic instance publishes, or writes as a trace cell,
-  to a nonempty nullable tuple or to a value that holds one at any depth (a
-  tuple position, a list element, a dictionary value, a struct field), is
-  reported; core's `replay` yields a test's cells, each whole or null, and the
-  library publishes a delta that gives every position as the whole value, one
-  that gives none as no tick, and fails on one that gives some (TYPE-16,
-  #1777).
-- A delta that removes a field of a nullable struct, or of a struct inside one, is reported where it
-  is written out with a constant name (UNIT-13): the nullable is held whole, and keeps no field's
-  validity, so an optional field with no value could not be told from a null one. The library fails
-  without a code on one that only the run gives, where the nullable has a value. From a null it
-  takes nothing (TYPE-16h, TYPE-16i).
+  a trace cell. A delta of a nonempty one publishes the positions it gives
+  (TYPE-16, #1605).
+- A delta that removes a field or a position withdraws it alone, and the last one
+  takes the value with it (TYPE-16i, END-7, #3908). Tests: `review.lost_children`.
 - Left: a standalone nullable tuple with service ID positions, a nullable
   of a struct with a tuple field other than the request key,
   an optional struct field (deferred in
@@ -861,13 +853,11 @@ hgraph: partial
   including behind an atomic field), and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
   `TS` source) are declined, as is a connection of a tuple given where its
-  `T?` is expected (#1605). A value function's `T?` takes either as it is
+  `T?` is expected (#5140). A value function's `T?` takes either as it is
   (FN-11), also from a fixed-size `map` (MAP-2, #1564). A tuple input with an atomic struct position can be
   omitted. Its `?` marks omission, and hgraph still declines a comparison
   of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
-  position, a delta published to a nonempty nullable tuple or to a value that
-  holds one, or written as a trace cell, even one that leaves the nonempty
-  nullable tuple unchanged, and its `timezone`, `zoned_time` and `any`
+  position, and its `timezone`, `zoned_time` and `any`
   positions, optional or not, are declined. Lifting T to `T?` is for a scalar
   and an enum. See TYPE-3 for generic applications that would nest nullability.
 
@@ -904,30 +894,33 @@ hgraph: partial
 - A graph's comparison of a nullable scalar or tuple connection with null
   publishes a Boolean on each input publication, including a published null
   (#1777), and reads one that loses its value as null (FN-11, #2584).
-- A graph's comparison of two connections of one nullable type publishes a
-  Boolean on each publication of either, two nullables compared whole, as a
-  lifted `eq_<T>` does.
+- A graph's comparison of two connections of one nullable type compares them
+  whole, as a lifted `eq_<T>` does. Of two nullable scalars it publishes a
+  Boolean on each publication of either. Of two `Quote?` it publishes nothing
+  while either is valid but not `all_valid`. A published null is `all_valid`
+  (TIME-9). It is compared as null, and so is one that is not valid, as before
+  its first publication (FN-11, #1605).
+- A graph's comparison of a `Quote?` with null publishes on each publication,
+  of a quote with only some fields valid too (ERR-12, #1605). Test:
+  `demo.nullable_children.hgl`.
 - Keeps a published null of a nullable struct, `Quote?`, or of a nullable
   tuple apart from silence: it replays and records a present value, a null,
   and a present value again (#1777).
-- An invalid or null nullable struct needs a complete delta to publish a
-  present value. A partial delta that sets a field fails, and a delta that
-  sets no field leaves the endpoint unchanged (TYPE-16, TIME-7, #3227).
+- A partial delta published to an invalid or null nullable struct makes the fields
+  it names valid, and one that sets no field leaves the endpoint unchanged
+  (TYPE-16, TIME-7, TIME-9, #1605).
 - The runtime reads a keyed nullable struct or tuple whole and packs its
-  payload through hgraph's value adapter. A partial struct delta uses the
-  entry's held fields, including those written earlier in the same evaluation
-  (TYPE-14, TYPE-16, TIME-7, #3229). The emitter still declines these
+  payload through hgraph's value adapter (TYPE-14, TIME-7, #3229). The emitter still declines these
   dictionary entries.
 - Left: a nullable of a struct with an optional struct field or a list field
-  (at any depth, including behind an atomic field), a graph's null test of a
-  `Quote?` connection and its comparison of two are declined (#965, #1234).
+  (at any depth, including behind an atomic field) is declined (#965, #1234).
   Unsupported optional field forms follow TYPE-9.
 
 ## TYPE-16
 
 analyser: partial
 
-- Left: Reject a fixed list size change, including at publication (TYPE-16e, ERR-18, #5075).
+- A constant change of fixed size reports `delta.size_mismatch`, including a reduction. A position error in the same phase takes precedence (TYPE-16e, ERR-18).
 - `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of a non-nullable atomic or a window (of a window of a nullable V, `delta<atomic<V>>`, which is `delta<V>` for a scalar V by TYPE-9), and a type of its own for a nullable, an `atomic<W?>`, a list, a set, a dictionary, a struct and a tuple with a position (`delta<tuple<>>` is `tuple<>`)
 - Proposed: a `Type`, or a tuple, collection, nullable or struct that stores one, has no delta (`delta.unsupported_shape`, TYPE-19). Original delta operands are retained until fields resolve, including applications that atomic, result or window normalization erases. Generic function and struct instances project those operands through the existing bounded GEN-7 traversal and reject forbidden substituted payloads. Ordinary struct layouts omit their auxiliary delta layout.
 - The `?` of an input that marks omission is no part of its `delta_value`, also where a struct's fields say so. A property of a generic `V?`'s delta is judged again in each instance, which may have no `value` (TYPE-14, GEN-7, #2064). Left: the `delta<V?>` that an instance forms from a written `delta<T?>` (#4197), which keeps the `?`. A property of a struct's own delta for a field `V?` leaves the `?` out too, where V is non-ordinary by a part of it or by a struct's fields (#4106). The hgraph target declines a generic struct whose argument makes a field's `?` such a mark, `Held<atomic<Quote>>` with a field `list<T>?`.
@@ -943,7 +936,7 @@ analyser: partial
   #4823). Tests: `membership_conversions`.
 - A `delta<V>` is a value where a `delta<V?>` is expected, and W where a `delta<atomic<W?>>` is expected, and null is neither (naming `delta<V?>()` or `delta<atomic<W?>>()` in the note)
 - A set's, a dictionary's or a list's delta that names one constant entry both as added or updated and as removed is `delta.overlap`, constants read by the one reader (`constant`) as values of the key's type: `-1`, an enum's member however written, `60s` and `1m`, an integer literal as an `f64` key. Two are compared by the language's `==` (`ConstantValue::equals`), as TYPE-16 has it, "and not by their sameness as constants (UNIT-13)": `0.0` and `-0.0` are one key, and two NaNs two
-- A constant position of a list's delta that is negative or past a fixed list's bounds is `delta.index_bounds`, and so is a constant `updated` position at or past the size a constant nonnegative `size_modified` of the same delta gives (TYPE-16f); a negative `size_modified` is a count to reduce by, whose new size the compiler does not see. A bound that names a generic value parameter is held in each instance, which reads the body with the parameter's argument in place (GEN-7)
+- A constant position of a list's delta that is negative or past a fixed list's bounds is `delta.index_bounds`, and so is a constant `updated` position at or past the size a constant nonnegative `size_modified` of the same delta gives (TYPE-16f); a reduction checks updated positions at publication. A bound that names a generic value parameter is held in each instance, which reads the body with the parameter's argument in place (GEN-7)
 - A set member, dictionary key or list position that a generic value parameter supplies is checked for overlap in each instance (TYPE-16h, GEN-7l).
 - A tuple of the type of `updated`, written out or held, is taken where the tuple's delta is expected, with nothing removed: a widening (GEN-5d). A `tuple<A, B>` itself is not (TYPE-16d)
 - A constant name in a struct's `removed` that is no field is `member.unknown`, a constant position in a tuple's outside it `delta.index_bounds`, and either beside a value that cannot be null `delta.overlap` (TYPE-16i). One that a generic value parameter gives is judged in each instance (GEN-7)
@@ -967,7 +960,8 @@ hgraph: partial
   delta whole: V for `atomic<V>`, the optional `delta<atomic<W?>>` for `atomic<W?>` (#1137).
 - The delta of a generic struct applied to an atomic holds the atomic's: `delta<Box<atomic<S>>>` has a whole S (`hglrt::applied_t`, #2593).
 - Removing an invalid list position preserves the size held by an inner growing list, in publication and trace replay (TYPE-16h.6).
-- List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed list checks updates against both its declared size and the resulting size, including reductions, before refusing a resize (TYPE-16e.3, TYPE-16f.3,7, END-3). A fixed-list size change alone fails without a code.
+- Publishing a computed fixed size change raises `value.size_mismatch` after position checks (TYPE-16e, ERR-18).
+- List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed list checks updates against both its declared size and the resulting size, including reductions, before refusing a resize (TYPE-16e.3, TYPE-16f.3,7, END-3).
 - Left: generic structs with a window in a type argument (TYPE-11, #1831) or a
   nullable substituted into an `atomic<T>` field are declined.
   Trace and publication support depend on TYPE-9.
