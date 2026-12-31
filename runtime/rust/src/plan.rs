@@ -315,7 +315,7 @@ fn after<P: Piece>(own: &mut P, done: &Result<(), Fault>, earliest: Time, cx: &m
 pub(crate) fn assemble(wiring: Wiring) -> Plan {
     let Wiring {
         mut layout,
-        graph,
+        mut graph,
         mut kinds,
         sinks,
         result,
@@ -329,6 +329,9 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     } = wiring;
     let ends = sinks.into_iter().chain(result.as_ref().map(|r| r.node));
     let mut used = used(&graph, ends);
+    if outer.is_none() {
+        graph.trim_forwarders(&used, result.as_ref().map(|r| r.node));
+    }
     kinds.connect_resolvers(&graph, &used);
     let ports = outer.as_ref().map_or(&[][..], |outer| &outer.ports);
     // They have readers and nothing else.

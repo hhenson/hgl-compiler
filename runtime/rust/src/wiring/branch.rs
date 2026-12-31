@@ -2,7 +2,8 @@
 //! but all ports are inputs of one host in the enclosing plan (CTRL-2).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::{Edge, Heard, HostPlace, Hosts, PendingHost, Sources, Uses, Wire, Wiring};
@@ -23,7 +24,7 @@ pub(super) type NestedHosts = Rc<RefCell<Vec<Nested>>>;
 pub trait BranchScalar: sealed::Scalar + Stored + Clone + Default {}
 
 /// What a switch selects by: a truth value, an integer or a text (CTRL-15).
-pub trait Selector: sealed::Selector + Stored + Clone + Eq {
+pub trait Selector: sealed::Selector + Stored + Clone + Eq + std::hash::Hash {
     /// The value as the path of a failure names it (ERR-4).
     fn name(&self) -> Box<str>;
 }
@@ -80,7 +81,9 @@ impl Selector for Str {
 /// Use [`Wiring::outer`] inside it to read a wire of the surrounding graph.
 pub struct Cases<'a, K, V> {
     around: &'a mut Wiring,
-    branches: Vec<(Option<K>, Wiring)>,
+    branches: Vec<Wiring>,
+    labels: HashMap<K, usize>,
+    default: Option<usize>,
     edges: Vec<Edge>,
     uses: Uses,
     /// All that the branches take, whether a node reads it or not ([`Wiring::taken`]).
@@ -91,7 +94,7 @@ pub struct Cases<'a, K, V> {
     result: std::marker::PhantomData<V>,
 }
 
-impl<K: Eq, V: Stored> Cases<'_, K, V> {
+impl<K: Selector, V: Stored> Cases<'_, K, V> {
     /// Adds a case. Equal labels are refused at wiring (CTRL-6).
     pub fn case(&mut self, label: K, wire: impl FnOnce(&mut Wiring) -> Wire<V>) {
         self.add(Some(label), wire);
@@ -103,10 +106,13 @@ impl<K: Eq, V: Stored> Cases<'_, K, V> {
     }
 
     fn add(&mut self, label: Option<K>, wire: impl FnOnce(&mut Wiring) -> Wire<V>) {
-        assert!(
-            self.branches.iter().all(|(key, _)| *key != label),
-            "duplicate case or default"
-        );
+        // CTRL-6. The index follows construction order, including the default.
+        let index = self.branches.len();
+        let previous = match label {
+            Some(key) => self.labels.insert(key, index),
+            None => self.default.replace(index),
+        };
+        assert!(previous.is_none(), "duplicate case or default");
         // ERR-17. Nothing wired after a failure can show.
         if self.around.fault.is_some() {
             return;
@@ -127,7 +133,7 @@ impl<K: Eq, V: Stored> Cases<'_, K, V> {
         self.uses.sink |= uses.sink;
         self.uses.stops |= uses.stops;
         self.uses.clocked |= uses.clocked;
-        self.branches.push((label, child));
+        self.branches.push(child);
     }
 }
 
@@ -196,6 +202,8 @@ impl Wiring {
         let mut cases = Cases {
             around: self,
             branches: Vec::new(),
+            labels: HashMap::new(),
+            default: None,
             edges: vec![selector],
             uses: Uses::default(),
             taken: Vec::new(),
@@ -205,6 +213,8 @@ impl Wiring {
         wire(&mut cases);
         let Cases {
             branches,
+            labels,
+            default,
             mut edges,
             mut uses,
             taken,
@@ -227,14 +237,15 @@ impl Wiring {
         hosts.push(Pending {
             desc,
             branches: Cell::new(branches),
+            labels: Cell::new(labels),
+            default,
             omitted_else,
             place: HostPlace::new(uses.stops),
         });
         // TIME-2, FN-3. The host depends on all that a branch takes, read or not:
         // that has its rank, and stays in the graph.
         // These come last, as the record reads only what is before them.
-        let mut seen: HashSet<u32> = edges.iter().map(|edge| edge.node()).collect();
-        edges.extend(taken.into_iter().filter(|input| seen.insert(input.node())));
+        Self::keep_arguments(&mut edges, taken);
         // In a branch itself, so does that one, whatever becomes of this result.
         for edge in &edges {
             self.take(edge.node());
@@ -246,7 +257,9 @@ impl Wiring {
 /// A host waiting for the surrounding graph to place its inputs.
 struct Pending<K, V> {
     desc: &'static NodeDesc,
-    branches: Cell<Vec<(Option<K>, Wiring)>>,
+    branches: Cell<Vec<Wiring>>,
+    labels: Cell<HashMap<K, usize>>,
+    default: Option<usize>,
     omitted_else: bool,
     place: HostPlace<V, State<K>>,
 }
@@ -271,12 +284,11 @@ impl<K: Selector, V: Stored + Clone + Default> PendingHost for Pending<K, V> {
             .branches
             .take()
             .into_iter()
-            .map(|(key, mut child)| {
+            .map(|mut child| {
                 let ports = child.branch_ports(from);
                 let (plan, nested) = child.plan_with_hosts();
                 let result = plan.result().expect("a branch has a result");
                 Branch {
-                    key,
                     plan,
                     ports,
                     result,
@@ -295,6 +307,8 @@ impl<K: Selector, V: Stored + Clone + Default> PendingHost for Pending<K, V> {
                     .max()
                     .unwrap_or(0),
                 branches,
+                labels: self.labels.take(),
+                default: self.default,
                 omitted_else: self.omitted_else,
             },
             readers.all,

@@ -351,9 +351,9 @@ fn plan_of(inner: impl FnOnce(&mut Wiring, Wire<i64>, Wire<i64>) -> Wire<i64>) -
     wiring.plan()
 }
 
-/// FN-3: a connection from outside that no used node of a member reads is none.
+/// FN-3 item 5. An unused port goes, but its argument stays.
 #[test]
-fn what_members_do_not_use_is_left_out() {
+fn unused_map_arguments_stay_live() {
     let used = plan_of(|inner, base, v| {
         let base = inner.outer(base);
         inner.node::<Told>((), (base, v))
@@ -364,7 +364,7 @@ fn what_members_do_not_use_is_left_out() {
         inner.node::<Step>(1, (base,));
         inner.node::<Step>(1, (v,))
     });
-    assert_eq!(unused.nodes(), 2);
+    assert_eq!(unused.nodes(), 3);
 }
 
 node! {

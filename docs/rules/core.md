@@ -1477,7 +1477,8 @@ hgl-rust: partial
 
 - Checks literal simulation bounds before wiring. A length gives an exclusive end and conflicts with a supplied end.
   The engine and test host share the exclusive ceiling even with no end (#3797).
-  Inheritance, computed bounds and real time remain unsupported.
+  The hand-wired real-time driver waits until the explicit end before stopping (#4825).
+  Inheritance, computed bounds and emitted real-time runs remain unsupported.
 
 ## CRUN-3
 
@@ -1523,6 +1524,7 @@ hgraph: done
 
 hgl-rust: partial
 
+- An explicit end keeps the real-time driver waiting after the last legal cycle. Overdue wakes before the end still run (#4825).
 - By hand, `hgl_io::Loop` waits once for the next wake or TCP completion. An absolute wall timer shares the socket wait on Linux and macOS. `Driver::RealTime` catches up one cycle a turn (#3578). No emitted real-time host yet.
 
 ## CRUN-6

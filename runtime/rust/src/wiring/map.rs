@@ -448,7 +448,7 @@ impl Wiring {
         );
 
         let rank = self.child_rank(&member);
-        let (edges, uses) = member.edges_around(split, |port| self.is_by_key(port));
+        let (edges, uses) = member.argument_edges(split, None, |port| self.is_by_key(port));
         let (kind, Hosts(hosts)) = self.kinds.of::<Hosts<HostOf<S::Key, V>>>();
         let of_kind = hosts.len() as u32;
         hosts.push(HostOf {
@@ -775,6 +775,29 @@ impl Wiring {
         by_key: impl Fn(u32) -> bool,
     ) -> (Vec<Edge>, Uses) {
         self.child_edges(split, None, by_key)
+    }
+
+    /// FN-3 item 5, TIME-2 item 3. Evaluate all supplied arguments outside
+    /// a live map or capture. Only the leading edges bind child ports.
+    pub(super) fn argument_edges(
+        &mut self,
+        split: usize,
+        capture: Option<bool>,
+        by_key: impl Fn(u32) -> bool,
+    ) -> (Vec<Edge>, Uses) {
+        let taken: Vec<_> = self.taken().collect();
+        let (mut edges, uses) = self.child_edges(split, capture, by_key);
+        Self::keep_arguments(&mut edges, taken);
+        (edges, uses)
+    }
+
+    /// Append missing dependencies without waking the host for them.
+    pub(super) fn keep_arguments(edges: &mut Vec<Edge>, taken: Vec<Edge>) {
+        if taken.is_empty() {
+            return;
+        }
+        let mut seen: std::collections::HashSet<_> = edges.iter().map(|e| e.node()).collect();
+        edges.extend(taken.into_iter().filter(|edge| seen.insert(edge.node())));
     }
 
     /// ERR-8. A restartable capture reads every supplied argument

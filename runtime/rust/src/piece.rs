@@ -189,7 +189,7 @@ impl<'r> Cx<'r> {
         if let Some(all) = &mut self.publications {
             let slot = self.host.as_ref().map_or(0, |host| host.0);
             all.record(slot, link, news);
-            T::parts(link, &mut |offset, _| all.part(slot, offset, news));
+            T::parts(link, None, &mut |offset, _| all.part(slot, offset, news));
         }
     }
 

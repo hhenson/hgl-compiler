@@ -207,6 +207,9 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
     fn put(&mut self, at: u32, value: V) {
         self.table.index.advance(&self.table.slots);
         self.table.edit(at, 0, HELD | VALID | WRITTEN).put(value);
+        if self.table.again {
+            self.table.later.visits.get_mut(&at).unwrap().given.clear();
+        }
     }
 
     /// TIME-7, TIME-9. A whole record can lose its last field while its
@@ -346,12 +349,30 @@ impl<K: Eq + Hash + Default, P: EntryParts> Dict<K, InPlace<P>> {
         let gives = P::gives(&change);
         let found = self.table.find(&key).filter(|&at| self.table.valid(at));
         let (at, valid) = if let Some(at) = found {
+            // TIME-3. A stamp alone cannot distinguish writes at the
+            // same time. A new entry or a whole write gives every valid leaf.
+            let mut partial = |delta: Option<&P::Change>| {
+                let visit = self.table.later.visits.entry(at).or_default();
+                if visit.marks & WRITTEN == 0 || !visit.given.is_empty() {
+                    visit.given.resize(P::LEAVES as usize, false);
+                    if let Some(delta) = delta {
+                        P::mark(delta, &mut visit.given);
+                    }
+                }
+            };
+            if self.table.again && gives {
+                partial(Some(&change));
+            }
             let Payload::Full(entry) = &mut self.table.slots[at].entry.0 else {
                 unreachable!("a valid entry has a value");
             };
             let parts = &mut entry.inside_mut().0;
             if !parts.change(change, now) {
                 return;
+            }
+            // Losing a sibling publishes no leaf. Leave a no-op untracked.
+            if self.table.again && !gives {
+                partial(None);
             }
             (at, parts.holds())
         } else if gives {
@@ -360,6 +381,11 @@ impl<K: Eq + Hash + Default, P: EntryParts> Dict<K, InPlace<P>> {
             let mut parts = P::emptied(old.place().map(|old| &old.inside().0), now);
             parts.change(change, now);
             self.table.slots[at].entry.put(InPlace(parts));
+            if self.table.again
+                && let Some(visit) = self.table.later.visits.get_mut(&at)
+            {
+                visit.given.clear();
+            }
             (at, true)
         } else {
             return;

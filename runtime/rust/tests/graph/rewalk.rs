@@ -426,3 +426,54 @@ fn a_later_walk_checks_each_kind_of_input() {
     }
     run.stop().unwrap();
 }
+
+use hgl_engine::composite::{InPlace, Leaf, Moved, Row};
+
+node! {
+    /// TIME-7. Change one price per walk.
+    Prices, 8, {step: i64 = 0}, () -> Dict<i64, InPlace<Row<Leaf<i64>, 2>>>,
+    |own, out, _cx| {
+        use Moved::{Given, Kept};
+        let (key, change) = match own.step {
+            1 => (2, [Kept, Given(3)]),
+            2 => (1, [Given(4), Kept]),
+            3 => (1, [Moved::Lost, Kept]),
+            _ => (1, [Kept, Given(2)]),
+        };
+        own.step += 1;
+        out.change_entry(key, Row(change), Self::DESC.at)?;
+    }
+}
+
+node! {
+    /// Record every publication of the chosen price.
+    PriceSink, 9, {}, (price: i64) -> (),
+    |_own, _out, _cx| { say(i64::whole(price)); }
+    const SINK: bool = true;
+}
+
+/// TIME-1, TIME-3, TIME-10. Only the chosen field wakes the sink.
+/// Equal writes publish again, and a move samples the new target.
+#[test]
+fn selected_price_hears_only_its_own_writes() {
+    let mut graph = Wiring::new();
+    let d = graph.node::<Prices>((), ());
+    let key = crate::common::members::value(&mut graph, vec![(1, 1), (2, 1), (3, 2)]);
+    let ask = graph.select_parts(d, key)[1];
+    graph.node::<PriceSink>((), (ask,));
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    said();
+    run.wake(key.node());
+    for expected in [vec!["2"], vec![], vec![], vec![], vec!["2"]] {
+        run.wake(d.node());
+        run.cycle(10).unwrap();
+        assert_eq!(said(), expected);
+    }
+    run.wake(key.node());
+    run.cycle(10).unwrap();
+    assert!(said().is_empty());
+    run.wake(key.node());
+    run.cycle(10).unwrap();
+    assert_eq!(said(), ["3"]);
+    run.stop().unwrap();
+}

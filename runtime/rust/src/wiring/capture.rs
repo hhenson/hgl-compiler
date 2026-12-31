@@ -62,7 +62,7 @@ impl Wiring {
         wire(&mut child);
         self.finish_child(&mut child);
         let rank = self.child_rank(&child);
-        let (edges, mut uses) = child.child_edges(0, Some(restart), |_| false);
+        let (edges, mut uses) = child.argument_edges(0, Some(restart), |_| false);
         uses.stops = true;
         let error = Rc::new(Cell::new(None));
         let (kind, Hosts(hosts)) = self.kinds.of::<Hosts<V>>();

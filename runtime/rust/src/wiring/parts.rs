@@ -120,11 +120,12 @@ type Follows<K, P, T> = fn((K, P, T)) -> (K, P, T);
 struct EntryLeaf<K, P, T> {
     /// The entry that it followed last.
     had: Option<EntryId>,
+    seen: crate::table::slots::Seen,
     of: PhantomData<Follows<K, P, T>>,
 }
 
 registered! {
-    [K: Key, P: EntryParts, T: Stored] EntryLeaf<K, P, T> { Self { had, of } }
+    [K: Key, P: EntryParts, T: Stored] EntryLeaf<K, P, T> { Self { had, seen, of } }
 }
 
 impl<K: Key, P: EntryParts, T: Stored + Default + Value> Piece for EntryLeaf<K, P, T> {
@@ -142,6 +143,7 @@ impl<K: Key, P: EntryParts, T: Stored + Default + Value> Piece for EntryLeaf<K, 
     fn init(_: &Nth) -> Result<Self, Fault> {
         Ok(EntryLeaf {
             had: None,
+            seen: Default::default(),
             of: PhantomData,
         })
     }
@@ -156,15 +158,21 @@ impl<K: Key, P: EntryParts, T: Stored + Default + Value> Piece for EntryLeaf<K, 
         let entry = key.value().and_then(|key| dict.designated(key));
         let now = entry.map(|(entry, _)| entry);
         let moved = std::mem::replace(&mut self.had, now) != now;
-        let mut nth = nth.0;
-        let leaf = entry.and_then(|(_, parts)| parts?.leaf(&mut nth));
+        // TIME-3, TIME-10. A key tick can re-read the same evaluation.
+        // A different evaluation at this time can publish a sibling alone.
+        let published = dict.value().is_some_and(|dict| {
+            let current = dict.slots().stamp();
+            let fresh = std::mem::replace(&mut self.seen, current) != current;
+            fresh && now.is_some_and(|entry| dict.gave_leaf(entry, nth.0))
+        });
+        let leaf = entry.and_then(|(_, parts)| parts?.leaf(nth.0));
         let leaf: Option<&Stamped<T>> = leaf.map(|leaf| {
             leaf.downcast_ref()
                 .expect("a leaf has the type of its wire")
         });
         match leaf.filter(|leaf| leaf.stamp() > NEVER) {
             // CTRL-13. An endpoint that is new to the readers ticks with what it holds.
-            Some(leaf) if moved || leaf.stamp() == cx.now() || !out.valid() => {
+            Some(leaf) if moved || (published && leaf.stamp() == cx.now()) || !out.valid() => {
                 out.write(leaf.inside().clone());
             }
             Some(_) => {}

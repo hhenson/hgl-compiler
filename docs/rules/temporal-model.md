@@ -89,8 +89,8 @@ hgl-rust: partial
 
 - The engine follows a reference within its producer's rank, before its
   readers (TIME-10, ERR-17, #3796).
-- A dictionary map counts even unread arguments for rank before dropping
-  unused ports (item 3, FN-3, #3796). Feedback is left.
+- A dictionary map or capture keeps unread arguments for rank and evaluation
+  after dropping unused ports (item 3, FN-3, #3796, #4825). Feedback is left.
 
 ## TIME-3
 
@@ -567,6 +567,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- On further engine walks at the same time, a selected field publishes for its own writes or a move. In the root graph, a chain forwarding only whole endpoint names leaves value notifications to the value reader (#4825).
 - A hand-wired key selection starts with a designation even for an absent
   key. Ordinary readers wake once on loss and sample the entry on recovery.
   See `graph::refs` and `graph::selections` (#3860).

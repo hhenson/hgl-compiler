@@ -101,7 +101,7 @@ fn a_wake_at_the_end_does_not_run() {
     let (mut run, _) = waking(&[49, 50], 150);
     // The end is what is left to wait for, and then there is nothing.
     assert_eq!(run.next(at(120)), Next::Wait(149));
-    assert_eq!(caught_up(&mut run, 149), (vec![149], Next::End));
+    assert_eq!(caught_up(&mut run, 149), (vec![149], Next::Wait(150)));
     assert_eq!(run.next(with_arrival(150)), Next::End);
     assert_eq!(run.next(Driver::Simulation), Next::End);
     log();

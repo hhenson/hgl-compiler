@@ -112,6 +112,48 @@ pub(super) struct References {
 }
 
 impl super::Graph {
+    /// TIME-10. After liveness and rank are fixed, a resolver used only
+    /// for its designation needs no value edges. Restrict this to the
+    /// root graph's ordinary endpoints, whose node numbers identify
+    /// distinct places. Ports can alias, and entries can expire.
+    pub(crate) fn trim_forwarders(&mut self, used: &[bool], result: Option<u32>) {
+        if self.refs.follows.is_empty() {
+            return;
+        }
+        let mut forward = vec![false; self.nodes.len()];
+        for &node in self.refs.follows.values() {
+            forward[node as usize] = used[node as usize]
+                && Some(node) != result
+                && self.refs.leads[&node]
+                    .iter()
+                    .flatten()
+                    .all(|c| c.keyed.is_none());
+        }
+        for node in crate::plan::numbers(used) {
+            for edge in self.inputs(node) {
+                if !edge.names() {
+                    forward[edge.node() as usize] = false;
+                }
+            }
+        }
+        // Compact in place. The first edge carries the producer's request.
+        let mut write = 0;
+        for (i, &only_name) in forward.iter().enumerate() {
+            let start = self.nodes[i].edges as usize;
+            let len = if only_name {
+                1
+            } else {
+                self.inputs(i as u32).len()
+            };
+            self.nodes[i].edges = write as u32;
+            if start != write {
+                self.edges.copy_within(start..start + len, write);
+            }
+            write += len;
+        }
+        self.edges.truncate(write);
+    }
+
     /// The resolver wired to follow this reference, if any.
     pub(crate) fn resolver(&self, node: u32) -> Option<u32> {
         self.refs.follows.get(&node).copied()
@@ -179,10 +221,17 @@ impl Sources<'_> {
         let refs = &self.graph.refs;
         if edge.names() {
             // The input's numbers need not be consecutive in this node.
-            let indices = refs.leads[&node]
-                .iter()
-                .map(|lead| refs.number(self.node, lead))
-                .collect();
+            // An extension of the same ordered candidates preserves
+            // their numbers. No translation table is needed in a pick chain.
+            let leads = &refs.leads[&node];
+            let indices = if leads.is_empty() || refs.results[&self.node].starts_with(leads) {
+                Box::default()
+            } else {
+                leads
+                    .iter()
+                    .map(|lead| refs.number(self.node, lead))
+                    .collect()
+            };
             NamedLink::Forward {
                 cell: self.link(node),
                 indices,
@@ -216,6 +265,9 @@ impl Sources<'_> {
 
     /// What the resolver at hand may be told to follow.
     fn candidates<T: Stored>(&mut self) -> Box<[refs::Candidate<T>]> {
+        if self.edges.len() == 0 {
+            return Box::default();
+        }
         let leads = &self.graph.refs.leads[&self.node];
         let candidates = leads.iter().map(|candidate| {
             let Some(candidate) = candidate else {
@@ -382,6 +434,25 @@ mod tests {
         assert_eq!(part.result::<bool>().unwrap().value(), Some(&true));
         assert_eq!(sched.next(&mut part, Driver::Simulation), Next::End);
         part.end(sched.given()).unwrap();
+    }
+
+    /// TIME-10. A saved designation stays on the original source when the
+    /// first pick changes. Its value ticks need only the final resolver.
+    #[test]
+    fn a_chain_of_distinct_candidates_only_follows_values_at_the_end() {
+        crate::trial::counts();
+        shows("1 _ 3", |w| {
+            let mut x = row(w, "1 _ 3");
+            for i in 0..128 {
+                let f = row(w, if i == 0 { "0 1" } else { "0" });
+                let other = row(w, "7");
+                let named = w.node::<Pick>((), (f, x, other));
+                x = w.follow(named);
+            }
+            x
+        });
+        // Initial names, one changed designation and one value tick.
+        assert_eq!(crate::trial::counts().resolved, 128 + 1 + 1);
     }
 
     /// TIME-10, FN-16. Check each layer before building the next, so a

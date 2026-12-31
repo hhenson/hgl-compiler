@@ -111,6 +111,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A live map or capture keeps even unread argument producers. Their failures remain outside the child (FN-3 item 5, TIME-2 item 3, #4825).
 - Within one graph, equal lifted scalar calls share the first call's output
   before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,
   policy, endpoints in parameter order and scalar binding. The sign of zero

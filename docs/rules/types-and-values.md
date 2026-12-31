@@ -164,6 +164,8 @@ hgl-rust: partial
 
 - A node puts a struct, a tuple or a fixed list together with every part
   written, and each part of the result is a connection of its own (#4543).
+  The engine indexes fixed-list positions by the number of leaves per element
+  when linking a result or following a dictionary field (#4825).
 - Value code puts together and reads a struct or a tuple of any ordinary values, a
   generic struct too, and a node gives one that a function made (#4683).
 - Left: a field left to its default, a write of a field of a local, and in a connection

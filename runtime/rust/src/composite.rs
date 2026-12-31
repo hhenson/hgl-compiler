@@ -78,8 +78,8 @@ registered! {
         true
     }
 
-    fn parts(whole: Link<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
-        P::leaves(whole.inside().parts(), show);
+    fn parts(whole: Link<Self>, nth: Option<u32>, show: &mut dyn FnMut(u32, &dyn Any)) {
+        P::leaves(whole.inside().parts(), nth, show);
     }
 
     // END-4, END-11. The parts go with the whole.
@@ -143,9 +143,9 @@ pub trait Placed: Stored + Sized {
     /// before the evaluation, and nothing has happened to them (END-5).
     #[doc(hidden)]
     fn lose(&mut self, now: Time, lost: bool);
-    /// Shows each leaf in order: its offset and its `Link`.
+    /// Shows one leaf by index or all in order, with offset and link.
     #[doc(hidden)]
-    fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any));
+    fn leaves(at: Spot<Self>, nth: Option<u32>, show: &mut dyn FnMut(u32, &dyn Any));
     /// The connections of the leaves, each the next one in order.
     #[doc(hidden)]
     fn wires(next: &mut PartWires) -> Self::Wires;
@@ -189,7 +189,8 @@ impl<T: Stored + Default> Placed for Stamped<T> {
         };
     }
 
-    fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
+    fn leaves(at: Spot<Self>, nth: Option<u32>, show: &mut dyn FnMut(u32, &dyn Any)) {
+        debug_assert!(nth.is_none_or(|i| i == 0));
         let link = at.link();
         show(link.offset(), &link);
     }
@@ -231,7 +232,7 @@ impl Placed for () {
 
     fn lose(&mut self, _: Time, _: bool) {}
 
-    fn leaves(_: Spot<Self>, _: &mut dyn FnMut(u32, &dyn Any)) {}
+    fn leaves(_: Spot<Self>, _: Option<u32>, _: &mut dyn FnMut(u32, &dyn Any)) {}
 
     fn wires(_: &mut PartWires) -> Self::Wires {}
 
@@ -277,9 +278,13 @@ impl<A: Placed, B: Placed> Placed for Both<A, B> {
         self.rest.lose(now, lost);
     }
 
-    fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
-        A::leaves(at.first(), show);
-        B::leaves(at.rest(), show);
+    fn leaves(at: Spot<Self>, nth: Option<u32>, show: &mut dyn FnMut(u32, &dyn Any)) {
+        if nth.is_none_or(|i| i < A::LEAVES) {
+            A::leaves(at.first(), nth, show);
+        }
+        if nth.is_none_or(|i| i >= A::LEAVES) {
+            B::leaves(at.rest(), nth.map(|i| i - A::LEAVES), show);
+        }
     }
 
     fn wires(next: &mut PartWires) -> Self::Wires {
@@ -340,9 +345,14 @@ impl<P: Placed, const N: usize> Placed for Row<P, N> {
         }
     }
 
-    fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
-        for nth in 0..N {
-            P::leaves(at.nth(nth), show);
+    fn leaves(at: Spot<Self>, nth: Option<u32>, show: &mut dyn FnMut(u32, &dyn Any)) {
+        if let Some(i) = nth {
+            // TYPE-9. Each element has the same number of leaves.
+            P::leaves(at.nth((i / P::LEAVES) as usize), Some(i % P::LEAVES), show);
+        } else {
+            for i in 0..N {
+                P::leaves(at.nth(i), None, show);
+            }
         }
     }
 
@@ -535,4 +545,33 @@ mod tests {
         evaluate(&mut place, 2, true, true);
         assert_eq!(seen(&place, 2), [false, true, true]);
     }
+}
+
+/// TYPE-5, TYPE-9. Planning all positions visits one link per request,
+/// including rows of nested pairs. Selection uses the same leaf order.
+#[cfg(test)]
+#[test]
+fn indexed_row_leaves() {
+    use crate::memory::{Layout, Node};
+    type Pair = Both<Leaf<i64>, Leaf<i64>>;
+    type List = Row<Pair, 128>;
+    let mut layout = Layout::new();
+    let at = layout.place::<Node<InPlace<List>, ()>>().link();
+    let list = List::of(Row(std::array::from_fn(|i| Both {
+        first: 2 * i as i64,
+        rest: 2 * i as i64 + 1,
+    })));
+    let mut offsets = Vec::new();
+    InPlace::parts(at, None, &mut |offset, _| offsets.push(offset));
+    assert_eq!(offsets.len(), 256);
+    let mut visits = 0;
+    for i in 0..256 {
+        InPlace::parts(at, Some(i), &mut |offset, _| {
+            visits += 1;
+            assert_eq!(offset, offsets[i as usize]);
+        });
+        let leaf = list.leaf(i).unwrap().downcast_ref::<Leaf<i64>>().unwrap();
+        assert_eq!(*leaf.inside(), i as i64);
+    }
+    assert_eq!(visits, 256);
 }

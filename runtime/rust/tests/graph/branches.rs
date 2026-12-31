@@ -792,3 +792,24 @@ fn further_walks_do_not_repeat_the_sample() {
 fn random_branches() {
     super::run_model(0, branches::random);
 }
+
+/// CTRL-6, CTRL-15. A default between labels must not shift the
+/// association between a label and its child plan.
+#[test]
+fn indexed_cases_keep_their_construction_order() {
+    let mut w = Wiring::new();
+    let key = w.replay((0..=256).map(|n| (n, n)).collect());
+    let values: Vec<_> = (0..=256).map(|n| w.replay(vec![(0, n)])).collect();
+    let selected = w.switch(SWITCH, key, |cases| {
+        for n in (0..256).rev() {
+            if n == 128 {
+                cases.default(|b| b.outer(values[256]));
+            }
+            cases.case(n as i64, |b| b.outer(values[n]));
+        }
+    });
+    w.result(selected);
+    let mut seen = Vec::new();
+    drive::<i64>(w, |_| {}, |_, v| seen.push(*v.value().unwrap())).unwrap();
+    assert_eq!(seen, (0..=256).collect::<Vec<_>>());
+}

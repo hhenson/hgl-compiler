@@ -103,13 +103,16 @@ pub trait EntryParts: Placed<Value: Clone + PartialEq + Send + Sync + 'static> {
     /// Whether a change gives any part a value (TIME-7).
     #[doc(hidden)]
     fn gives(change: &Self::Change) -> bool;
+    /// TIME-3. Accumulate leaf publications in wiring order for a later walk.
+    #[doc(hidden)]
+    fn mark(change: &Self::Change, given: &mut [bool]);
     /// The views of `parts` that a reader has who sees the entry as `entry`. Without
     /// parts each is that of what is not there.
     #[doc(hidden)]
     fn views<'c, V>(parts: Option<&'c Self>, entry: In<'c, V>) -> Self::Views<'c>;
-    /// The leaf that has `nth` before it, a `Stamped` value. It counts `nth` down.
+    /// The leaf that has `nth` before it, a `Stamped` value. Indices start at zero.
     #[doc(hidden)]
-    fn leaf(&self, nth: &mut u32) -> Option<&dyn Any>;
+    fn leaf(&self, nth: u32) -> Option<&dyn Any>;
     /// Adds a node for each leaf, in order, that follows it in the entry of a key.
     /// `W` is the whole entry, and `nth` the number of the first leaf in it.
     #[doc(hidden)]
@@ -183,16 +186,16 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
         matches!(change, Moved::Given(_))
     }
 
+    fn mark(change: &Self::Change, given: &mut [bool]) {
+        given[0] |= Self::gives(change);
+    }
+
     fn views<'c, V>(part: Option<&'c Self>, entry: In<'c, V>) -> In<'c, T> {
         part.map_or_else(In::absent, |part| entry.part(part))
     }
 
-    fn leaf(&self, nth: &mut u32) -> Option<&dyn Any> {
-        if *nth == 0 {
-            return Some(self);
-        }
-        *nth -= 1;
-        None
+    fn leaf(&self, nth: u32) -> Option<&dyn Any> {
+        (nth == 0).then_some(self)
     }
 
     fn select<K: Key, W: EntryParts>(
@@ -245,9 +248,11 @@ impl EntryParts for () {
         false
     }
 
+    fn mark(_: &(), _: &mut [bool]) {}
+
     fn views<'c, V>(_: Option<&'c Self>, _: In<'c, V>) -> Self::Views<'c> {}
 
-    fn leaf(&self, _: &mut u32) -> Option<&dyn Any> {
+    fn leaf(&self, _: u32) -> Option<&dyn Any> {
         None
     }
 
@@ -313,6 +318,12 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         A::gives(&change.first) || B::gives(&change.rest)
     }
 
+    fn mark(change: &Self::Change, given: &mut [bool]) {
+        let (first, rest) = given.split_at_mut(A::LEAVES as usize);
+        A::mark(&change.first, first);
+        B::mark(&change.rest, rest);
+    }
+
     fn views<'c, V>(parts: Option<&'c Self>, entry: In<'c, V>) -> Self::Views<'c> {
         Both {
             first: A::views(parts.map(|both| &both.first), entry),
@@ -320,10 +331,11 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         }
     }
 
-    fn leaf(&self, nth: &mut u32) -> Option<&dyn Any> {
-        match self.first.leaf(nth) {
-            Some(leaf) => Some(leaf),
-            None => self.rest.leaf(nth),
+    fn leaf(&self, nth: u32) -> Option<&dyn Any> {
+        if nth < A::LEAVES {
+            self.first.leaf(nth)
+        } else {
+            self.rest.leaf(nth - A::LEAVES)
         }
     }
 
@@ -446,12 +458,23 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
         change.0.iter().any(P::gives)
     }
 
+    fn mark(change: &Self::Change, given: &mut [bool]) {
+        for (change, given) in change
+            .0
+            .iter()
+            .zip(given.chunks_mut(P::LEAVES.max(1) as usize))
+        {
+            P::mark(change, given);
+        }
+    }
+
     fn views<'c, V>(parts: Option<&'c Self>, entry: In<'c, V>) -> Self::Views<'c> {
         std::array::from_fn(|nth| P::views(parts.map(|row| &row.0[nth]), entry))
     }
 
-    fn leaf(&self, nth: &mut u32) -> Option<&dyn Any> {
-        self.0.iter().find_map(|part| part.leaf(nth))
+    fn leaf(&self, nth: u32) -> Option<&dyn Any> {
+        let index = nth.checked_div(P::LEAVES)?;
+        self.0.get(index as usize)?.leaf(nth % P::LEAVES)
     }
 
     fn select<K: Key, W: EntryParts>(

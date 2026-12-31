@@ -204,3 +204,39 @@ fn an_unread_argument_counts_for_the_map_rank() {
     fail(&[]);
     assert_eq!((failed.first.code, failed.first.at.line), (TOLD, 5));
 }
+
+/// FN-3 item 5, TIME-2 item 3, ERR-7. Even when the child ignores
+/// its second argument, that producer can fail outside the host.
+#[test]
+fn unused_host_arguments_still_fail() {
+    use crate::common::members::{Act::Set, MAP, drive};
+    use crate::common::refs::{keyed, row};
+    use hgl_engine::Dict;
+
+    for capture in [false, true] {
+        let mut w = Wiring::new();
+        let x = row(&mut w, "0");
+        let unused = w.node::<Pass>(7, (x,));
+        fail(&["run 7"]);
+        let failed = if capture {
+            let c = w.capture_with_restart(MAP, false, |child| {
+                let first = child.outer(x);
+                child.outer(unused);
+                first
+            });
+            w.result(c.value);
+            drive::<i64>(w, |_| {}, |_, _| panic!("unexpected output"))
+        } else {
+            let d = keyed(&mut w, &[&[Set(1, 7)]]);
+            let first = w.map(MAP, hgl_engine::Join::Inner, (d,), |child, (v,)| {
+                child.outer(unused);
+                child.node::<Pass>(8, (v,))
+            });
+            w.result(first);
+            drive::<Dict<i64, i64>>(w, |_| {}, |_, _| panic!("unexpected output"))
+        }
+        .unwrap_err();
+        fail(&[]);
+        assert_eq!((failed.first.code, failed.first.at.line), (TOLD, 7));
+    }
+}

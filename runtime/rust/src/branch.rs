@@ -19,9 +19,8 @@ use crate::views::{NEVER, News};
 use crate::whole::{self, Whole, find, up};
 use crate::wiring::Selector;
 
-/// One fully linked child. A default has no label.
-pub(crate) struct Branch<K, V> {
-    pub(crate) key: Option<K>,
+/// One fully linked child, in construction order.
+pub(crate) struct Branch<V> {
     pub(crate) plan: Plan,
     pub(crate) ports: Box<[(Source, Tell)]>,
     pub(crate) result: Link<V>,
@@ -57,7 +56,9 @@ pub(crate) struct Host<K, V> {
     pub(crate) desc: &'static NodeDesc,
     pub(crate) at: Off<Node<V, State<K>>>,
     pub(crate) selector: Link<K>,
-    pub(crate) branches: Box<[Branch<K, V>]>,
+    pub(crate) branches: Box<[Branch<V>]>,
+    pub(crate) labels: std::collections::HashMap<K, usize>,
+    pub(crate) default: Option<usize>,
     pub(crate) omitted_else: bool,
     /// Size of the largest alternative, shared by all instances.
     pub(crate) frame_bytes: u64,
@@ -195,11 +196,7 @@ impl<K: Selector, V: Stored + Clone + Default> Host<K, V> {
         let Some(key) = value else {
             return Ok(());
         };
-        let index = self
-            .branches
-            .iter()
-            .position(|b| b.key.as_ref() == Some(key))
-            .or_else(|| self.branches.iter().position(|b| b.key.is_none()));
+        let index = self.labels.get(key).copied().or(self.default);
         let Some(index) = index else {
             if self.omitted_else {
                 return Ok(());

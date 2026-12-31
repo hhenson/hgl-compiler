@@ -179,6 +179,9 @@ impl Net {
 /// walk that found it. NONE fits because each list names a slot at most once.
 #[derive(Clone)]
 struct Visit {
+    /// TIME-3. On a partial re-publication, which leaves were given
+    /// on this walk. Empty for a whole write or no publication.
+    given: Vec<bool>,
     cycle: u32,
     walk: u32,
     marks: u32,
@@ -187,6 +190,7 @@ struct Visit {
 impl Default for Visit {
     fn default() -> Self {
         Self {
+            given: Vec::new(),
             cycle: NONE,
             walk: NONE,
             marks: 0,
@@ -428,6 +432,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
                 let visit = self.later.visits.get_mut(at).unwrap();
                 visit.walk = NONE;
                 visit.marks = 0;
+                visit.given.clear();
             }
             self.later.touched.clear();
         }

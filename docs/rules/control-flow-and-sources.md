@@ -283,7 +283,9 @@ hgraph: partial
 hgl-rust: partial
 
 - A scalar value function evaluates its selector once and tests labels in order. An unmatched selector with no default raises `switch.unmatched`.
-- A graph `switch` over a connection selects by a `bool`, an integer or a text, and a label may be computed. An unmatched value fails at the `switch`.
+- A graph `switch` over a connection selects by a `bool`, an integer or a text, and a label may be computed.
+  Wiring indexes the labels in construction order and keeps the default separately (#4825).
+  An unmatched value without a default fails at the `switch`.
 - Left: an enum selector over a connection, and a graph `switch` over an ordinary value.
 
 ## CTRL-7

@@ -101,7 +101,13 @@ impl To<i64> {
     /// Translate the input's candidate number to the forwarding node's
     /// list, where several inputs may share one candidate (FN-16).
     fn forwarded(self, indices: &[u32]) -> Self {
-        let index = |at: u32| indices[at as usize];
+        let index = |at: u32| {
+            if indices.is_empty() {
+                at
+            } else {
+                indices[at as usize]
+            }
+        };
         match self {
             // Whoever passes on what has expired names nothing.
             To::Nothing | To::Expired => To::Nothing,
@@ -271,7 +277,7 @@ pub enum NamedLink<T> {
     Forward {
         /// Where the designation lies.
         cell: Link<Name<T>>,
-        /// Indexed by the input designation's candidate number.
+        /// Indexed by the input designation's candidate number, empty for identity.
         indices: Box<[u32]>,
     },
 }
@@ -613,6 +619,15 @@ impl<T: Selected> Resolver<T> {
         had: Option<To<i64>>,
     ) -> Selection<'c, T> {
         let found = asked.map(|asked| self.find(lower, now, asked, said, had));
+        // TIME-10. A name-only forwarder retains the chosen identity,
+        // independent of later choices by any earlier resolver.
+        if self.candidates.is_empty() {
+            return Selection {
+                found,
+                target: None,
+                moved: found != had,
+            };
+        }
         let target = found.and_then(|found| self.target(lower, now, found));
         // Aliases such as `pick(flag, x, x)` are quiet (TIME-10). A split port
         // and an entry can share a place but only the entry expires (END-10).

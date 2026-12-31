@@ -14,6 +14,23 @@ use crate::table::reads::walked;
 use crate::views::{In, Out};
 
 impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
+    /// TIME-3. Is this leaf among the latest evaluation's publications?
+    pub(crate) fn gave_leaf(&self, entry: EntryId, nth: u32) -> bool {
+        if self.slots().look(entry.slot).news != crate::views::News::Value {
+            return false;
+        }
+        // Map members write whole results. Only a writer of individual
+        // dictionary fields can leave another field's cycle stamp in place.
+        if let Store::Own(dict) = &self.store
+            && dict.table.again
+            && let Some(visit) = dict.table.later.visits.get(&entry.slot)
+            && !visit.given.is_empty()
+        {
+            return visit.given[nth as usize];
+        }
+        true
+    }
+
     /// Its entries, each whole, for a reader who sees it as `view`. `None` where one
     /// has a part without a value.
     fn wholes<'c, V>(&'c self, view: In<'c, V>) -> Option<Vec<(K, P::Value)>> {
