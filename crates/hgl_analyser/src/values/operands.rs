@@ -1050,18 +1050,26 @@ impl Typer<'_> {
     }
 
     /// The same with the fit of the operand around it, as a part of a
-    /// literal is read. Retained operands and literal parts are read again
-    /// through here (R1, EXPR-5). A caller that also needs the source
-    /// occurrence calls [`Typer::expression_with_fit`] itself, as
-    /// `enum_from` does.
+    /// literal is read.
     pub(super) fn read_source_with_fit(
         &mut self,
         node: &SourceUse,
         expected: Option<&crate::Type>,
         fit: ExpressionFit,
     ) -> crate::hir::Expr {
+        self.read_source_use(node, expected, fit).0
+    }
+
+    /// The same, with the source occurrence that produced the value
+    /// ([`Typer::expression_with_fit`]). Retained operands, literal parts and
+    /// what a form of a lower layer holds are read through here (R1, EXPR-5).
+    pub(super) fn read_source_use(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&crate::Type>,
+        fit: ExpressionFit,
+    ) -> (crate::hir::Expr, Use) {
         self.expression_with_fit(node, expected, ValueUse::Required, fit)
-            .0
     }
 
     /// Dispatch a borrowed operand with the same expected type.

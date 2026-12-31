@@ -190,6 +190,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/expectations.rs",
     // Slice 5 (#1441), C4: dispatch and remaining helpers.
     "values/expressions.rs",
+    "values/expression_reader.rs",
     "values/null_tests.rs",
     "values/anonymous/flow.rs",
     "values/forms.rs",
@@ -431,7 +432,9 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // #1331: a declaration's `expect` lines (FN-20).
     ("values/expectations.rs", 0),
     // Slice 5 (#1441), C4: dispatch and remaining helpers.
-    ("values/expressions.rs", 2),
+    ("values/expressions.rs", 1),
+    // EXPR-1: each grouping passes its fit and use through one layer.
+    ("values/expression_reader.rs", 1),
     ("values/null_tests.rs", 0),
     ("values/anonymous/flow.rs", 0),
     ("values/forms.rs", 0),
