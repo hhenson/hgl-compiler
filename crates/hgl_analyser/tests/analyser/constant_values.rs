@@ -2483,7 +2483,7 @@ fn a_forwarded_struct_parameter_can_inherit_the_expected_type() {
         "const fn many<const VS: list<Base>>() -> i64 => 1\n",
         "const fn relay<const N: Child>() -> i64 => take<N>() + maybe<N>()\n",
         "const fn held<const N: Child>(h: Hold<N>) -> i64 => h.x\n",
-        "const fn run() -> i64 => relay<C>()\n",
+        "const fn entry() -> i64 => relay<C>()\n",
     );
     expect(shared, &[]);
     for bad in [

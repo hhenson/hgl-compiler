@@ -3,7 +3,9 @@
 use crate::constant::ConstantSubstitution;
 use hgl_diagnostics::{Category, Location};
 
-use crate::body::terms::{CollectionMode, Head, IterationKind, Policy, Predicate, Primitive, Term};
+use crate::body::terms::{
+    CollectionMode, Head, IterationKind, NameKey, Policy, Predicate, Primitive, Term,
+};
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerId, Slot, TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, NoDefault, Refused, Scope, Typed};
@@ -2355,9 +2357,15 @@ impl Reader<'_> {
             let Some(ty) = read else {
                 // A declared type is none of the built-in forms, whatever
                 // its arguments are.
-                if walk::form(row, written) == WrittenForm::NamedType
-                    && !matches!(pattern, Type::Named { .. } | Type::Parameter { .. })
-                {
+                let declared = matches!(
+                    row.term(walk::own(row, written).term),
+                    Term::Ref(NameKey::Lexical(_))
+                        | Term::Apply {
+                            head: Head::Primitive(Primitive::Specialize),
+                            ..
+                        }
+                );
+                if declared && !matches!(pattern, Type::Named { .. } | Type::Parameter { .. }) {
                     continue;
                 }
                 return Vec::new();

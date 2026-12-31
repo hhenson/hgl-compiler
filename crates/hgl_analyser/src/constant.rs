@@ -2267,11 +2267,17 @@ fn constant_expression(
                 Ok(read)
             }
             // TYPE-14: a type that applies a struct is not read yet. That it
-            // is nullable is told by its form.
+            // is nullable is told by its constructor.
             Ok(value) => Ok(Typed {
                 nullable_alias: ty.is_none()
                     && written.is_some_and(|written| {
-                        walk::form(body, written) == WrittenForm::NullableType
+                        matches!(
+                            body.term(own(body, written).term),
+                            Term::Apply {
+                                head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
+                                ..
+                            }
+                        )
                     }),
                 ..Typed::of(value, ty)
             }),
