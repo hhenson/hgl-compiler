@@ -275,30 +275,7 @@ impl GraphDestinations {
         // In source a later assignment may have a known category while
         // the initializer still awaits selection. The first value now
         // decides the category, including for a `var` with no initializer.
-        hir::walk_statement_nodes(&body.statements, &mut |node| match node {
-            Node::Statement(Stmt::Declare { local, .. }) => {
-                body.locals[*local].category = ValueCategory::Unsettled;
-            }
-            Node::Statement(Stmt::For { names, .. }) => {
-                for &local in names {
-                    body.locals[local].category = ValueCategory::Unsettled;
-                }
-            }
-            Node::Expression(Expr {
-                kind:
-                    ExprKind::ListComprehension {
-                        composition: true,
-                        names,
-                        ..
-                    },
-                ..
-            }) => {
-                for &binding in names {
-                    body.locals[binding].category = ValueCategory::Unsettled;
-                }
-            }
-            _ => {}
-        });
+        super::lifting::reset_binding_categories(body);
         let owner = &program.modules[module];
         let (written, calls) = if self.replay_source {
             super::tables(owner)

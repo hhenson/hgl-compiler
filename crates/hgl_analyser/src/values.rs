@@ -1847,8 +1847,14 @@ fn retry_module_patterns(
                 _ => empty.clone(),
             };
             if let Some(body) = &module.bodies[position]
-                && let Some(body) = retry(body, std::slice::from_ref(owner), &signature, Part::Body)
+                && let Some(mut body) =
+                    retry(body, std::slice::from_ref(owner), &signature, Part::Body)
             {
+                // FMT-6, FMT-9: a late clock place can turn a scalar into a
+                // connection. Refresh its consumers before instance checking.
+                if module.phases.get(position) == Some(&Some(Phase::Graph)) {
+                    lifting::refresh_clock_calls(program, &mut body);
+                }
                 bodies.push((position, body));
             }
             if let Some(value) = &module.constants[position]

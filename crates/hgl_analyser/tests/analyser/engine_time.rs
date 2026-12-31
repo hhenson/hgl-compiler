@@ -27,6 +27,26 @@ fn wall() -> str => format("{wall_time}")"#,
 }
 
 #[test]
+fn module_pattern_retry_lifts_the_clock_and_its_consumers() {
+    // FMT-6, FMT-9, UNIT-13: reading P needs the typed body of pat.
+    let checked = module(
+        r#"const fn pat(s: str) -> str => s
+const P: str = pat("{engine_time}")
+fn opened() -> str => format(P)
+fn labelled() -> str {
+    let stamp = format(P)
+    return format("at {}", stamp)
+}"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (name, count) in [("opened", 1), ("labelled", 2)] {
+        let mut calls = Vec::new();
+        common::visit_selected(&checked, name, |_, _, lifted| calls.push(lifted));
+        assert_eq!(calls, vec![true; count], "{name}");
+    }
+}
+
+#[test]
 fn graph_format_calls_admit_evaluation_time_as_a_datetime() {
     // FMT-9: reserved clock places consume none of the call's arguments.
     let checked = module(

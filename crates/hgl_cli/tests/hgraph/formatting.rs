@@ -895,9 +895,12 @@ test relayed_entry {{ assert first("<{{:.1f}}>", 2.5, "x") == "<2.5>\n" }}
     super::fixtures::run(&root, false);
 }
 
-// FMT-6, FMT-9: a graph clock needs a cycle even without a temporal input.
+// FMT-6, FMT-9, UNIT-13: the clock needs a cycle even when the pattern
+// becomes known only after the helper body has been checked.
 const OPENING: &str = r#"module opening
-fn opened() -> str => format("{engine_time}")
+const fn pat(s: str) -> str => s
+const P: str = pat("{engine_time}")
+fn opened() -> str => format(P)
 fn labelled() -> str => format("{engine_time:%H:%M} {} {engine_time:%S}", 7)
 fn escaped() -> str => format("{{engine_time}}")
 test opening_time {
