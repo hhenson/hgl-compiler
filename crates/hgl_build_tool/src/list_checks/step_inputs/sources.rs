@@ -351,12 +351,7 @@ impl File<'_, '_> {
         else {
             return false;
         };
-        let scope = self.walk.reads_from.unwrap();
-        if Path::new(scope).starts_with(&folder) {
-            self.open(scope);
-        } else {
-            self.open(&folder);
-        }
+        self.open(&folder);
         true
     }
 
@@ -408,7 +403,10 @@ impl File<'_, '_> {
                 let variable = first_text(read.mac.tokens.clone())?;
                 (variable == "CARGO_MANIFEST_DIR").then(|| self.walk.krate.to_owned())
             }
-            Expr::Lit(_) if self.walk.reads_from.is_some() => resolve("", &text_of(expression)?),
+            Expr::Lit(_) if self.walk.reads_from.is_some() => {
+                let text = text_of(expression)?;
+                (!text.contains(char::is_whitespace)).then(|| resolve("", &text))?
+            }
             // `Path::new(…)` and `PathBuf::from(…)`.
             Expr::Call(call) => {
                 let Expr::Path(function) = &*call.func else {
@@ -445,11 +443,14 @@ impl File<'_, '_> {
 
     /// Take a file that a test opens, or all of a folder.
     fn open(&mut self, place: &str) {
-        if let Some(folder) = self.walk.reads_from
-            && !Path::new(place).starts_with(folder)
-        {
-            return;
-        }
+        let place = match self.walk.reads_from {
+            None => place,
+            Some(folder) if Path::new(place).starts_with(folder) => place,
+            // A named parent directory may be walked recursively. An empty
+            // path here is the workspace handle from which paths are built.
+            Some(folder) if !place.is_empty() && Path::new(folder).starts_with(place) => folder,
+            Some(_) => return,
+        };
         if self.walk.tree.exists(place) {
             let files = self.walk.tree.files(place);
             self.walk.inputs.extend(files);
@@ -458,12 +459,18 @@ impl File<'_, '_> {
 
     /// A text that leads out of the crate and is no part of a path read above.
     fn text(&mut self, text: &str) {
-        if self.walk.reads_from.is_some() {
-            if let Some(place) = resolve("", text) {
-                self.open(&place);
-            }
-            if let Some(place) = resolve(self.walk.krate, text) {
-                self.open(&place);
+        if let Some(folder) = self.walk.reads_from {
+            // Command strings can contain paths among other arguments.
+            let words = text.split(|c: char| !c.is_alphanumeric() && !"/_.-".contains(c));
+            for word in words {
+                let word = word.replacen("runtime/engine/tests", "runtime/rust/tests", 1);
+                for root in ["", self.walk.krate] {
+                    if let Some(place) = resolve(root, &word)
+                        && Path::new(&place).starts_with(folder)
+                    {
+                        self.open(&place);
+                    }
+                }
             }
             return;
         }
@@ -514,6 +521,16 @@ impl File<'_, '_> {
 }
 
 impl<'ast> Visit<'ast> for File<'_, '_> {
+    fn visit_attribute(&mut self, attribute: &'ast Attribute) {
+        if self.walk.reads_from.is_some()
+            && attribute.path().is_ident("doc")
+            && matches!(&attribute.meta, Meta::NameValue(doc) if matches!(doc.value, Expr::Lit(_)))
+        {
+            return;
+        }
+        visit::visit_attribute(self, attribute);
+    }
+
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
         if !left_out(&item.attrs, self.walk.tests) {
             self.module(item);
@@ -596,6 +613,7 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
 
     fn visit_expr(&mut self, expression: &'ast Expr) {
         if (self.walk.tests || self.walk.reads_from.is_some())
+            && !matches!(expression, Expr::Lit(_))
             && let Some(place) = self.place(expression)
         {
             self.open(&place);

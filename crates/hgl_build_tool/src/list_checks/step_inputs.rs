@@ -586,20 +586,35 @@ fn each_way_to_name_an_input_is_found() {
 }
 
 #[test]
-fn the_native_reader_follows_external_modules_and_split_joins() {
+fn the_native_reader_follows_external_modules_and_reads() {
     let library = r#"
         #[path = "../../extra/reader.rs"]
         mod reader;
         fn contents() {
             let file = workspace().join("extra").join("in.txt");
             fs::read(file);
+            Command::new("sh").args(["-c", "cat extra/command.txt"]);
         }
     "#;
     let (_root, tree) = crate_with(library, "");
     fs::write(tree.0.join("extra/reader.rs"), "").unwrap();
+    fs::write(tree.0.join("extra/command.txt"), "").unwrap();
     let found = sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra");
     assert!(found.contains("extra/reader.rs"));
     assert!(found.contains("extra/in.txt"));
+    assert!(found.contains("extra/command.txt"));
+    assert!(!found.contains("extra/other.txt"));
+
+    let library = r#"
+        fn contents() {
+            collect(&workspace().join("extra"));
+        }
+    "#;
+    fs::create_dir(tree.0.join("extra/nested")).unwrap();
+    fs::write(tree.0.join("extra/nested/input.txt"), "").unwrap();
+    fs::write(tree.0.join("a/src/lib.rs"), library).unwrap();
+    let found = sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra/nested");
+    assert!(found.contains("extra/nested/input.txt"));
     assert!(!found.contains("extra/other.txt"));
 }
 
