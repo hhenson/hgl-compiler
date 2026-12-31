@@ -26,7 +26,9 @@ use super::forms::atomic_payload;
 use super::operands::{Read, SourceUse, ungrouped, written_generic_default};
 use super::pack_lengths::{exact_tuple_length, resolved_tuple_position, tuple_element};
 use super::{PackInputs, PackTypes, Typer};
-use crate::constant::{ConstantLiterals, Constants, Fault, Refused, Scope, Typed};
+use crate::constant::{
+    ConstantLiterals, ConstantSubstitution, Constants, Fault, Refused, Scope, Typed,
+};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{DefaultExpr, Expr, ExprKind, Form, Value, ValueCategory};
 use crate::program::{Binding, Declaration, Program};
