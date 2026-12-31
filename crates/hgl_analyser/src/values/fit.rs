@@ -1026,12 +1026,11 @@ impl<'a> Typer<'a> {
             })
         };
         let proven = match self.flow.stated_trials(&named) {
-            Some(trials) => trials.iter().all(|trial| {
-                let map: Vec<_> = trial.iter().map(|(at, given)| (*at, given)).collect();
+            Some(trials) => trials.iter().all(|map| {
                 holds(
-                    &substitute_within(left, &map),
-                    &substitute_within(right, &map),
-                ) || holds_symbolically(&map)
+                    &substitute_within(left, map),
+                    &substitute_within(right, map),
+                ) || holds_symbolically(map)
             }),
             None => holds_symbolically(&[]),
         };

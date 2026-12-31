@@ -153,6 +153,10 @@ pub(super) struct Flow {
 /// each where it is declared.
 pub(super) type Trial = Vec<(Location, Argument)>;
 
+/// A conversion map borrows each argument from its group so independent
+/// choices can reuse even a large constant across the product (GEN-7d).
+type BorrowedTrial<'a> = Vec<(Location, &'a Argument)>;
+
 /// GEN-17: a written member and the guard assumptions when it was read.
 #[derive(Clone, PartialEq)]
 #[cfg_attr(debug_assertions, derive(Debug))]
@@ -392,23 +396,29 @@ impl Flow {
     /// GEN-7d, GEN-3b.5: each combination that the `requires` leaves for the
     /// parameters `named`, with those related to them. `None` where it bounds
     /// none of them, or where there are more than can be tried.
-    pub(super) fn stated_trials(&self, named: &[Location]) -> Option<Vec<Trial>> {
+    pub(super) fn stated_trials(&self, named: &[Location]) -> Option<Vec<BorrowedTrial<'_>>> {
         // Every trial of a group gives the same parameters.
         let groups = self
             .stated_trials
             .iter()
             .filter(|trials| (trials.iter().take(1).flatten()).any(|(at, _)| named.contains(at)));
-        let mut all: Option<Vec<Trial>> = None;
+        let mut all: Option<Vec<BorrowedTrial<'_>>> = None;
         for group in groups {
             let so_far = all.unwrap_or_else(|| vec![Vec::new()]);
-            if so_far.len().saturating_mul(group.len()) > crate::INSTANCES {
+            let count = so_far.len().saturating_mul(group.len());
+            if count > crate::INSTANCES {
                 return None;
             }
-            all = Some(
-                (so_far.iter())
-                    .flat_map(|trial| group.iter().map(move |more| [&trial[..], more].concat()))
-                    .collect(),
-            );
+            let mut combined = Vec::with_capacity(count);
+            for trial in &so_far {
+                for more in group {
+                    let mut map = Vec::with_capacity(trial.len() + more.len());
+                    map.extend_from_slice(trial);
+                    map.extend(more.iter().map(|(at, given)| (*at, given)));
+                    combined.push(map);
+                }
+            }
+            all = Some(combined);
         }
         all
     }
@@ -1154,6 +1164,31 @@ mod tests {
     use crate::program::LocalKind;
     use crate::types::Scalar;
     use hgl_source::{SourceMap, Span};
+
+    // GEN-7d: both choices reuse the singleton group's original argument.
+    #[test]
+    fn independent_trials_borrow_the_same_argument() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "TU").unwrap();
+        let t = Location::new(file, Span::new(0, 1));
+        let u = Location::new(file, Span::new(1, 2));
+        let mut flow = Flow::default();
+        flow.state_trials(Some(vec![
+            vec![vec![(t, Argument::Type(Type::Scalar(Scalar::I64)))]],
+            vec![
+                vec![(u, Argument::Type(Type::Scalar(Scalar::I64)))],
+                vec![(u, Argument::Type(Type::Scalar(Scalar::F64)))],
+            ],
+        ]));
+
+        let trials = flow.stated_trials(&[t, u]).unwrap();
+        assert_eq!(trials.len(), 2);
+        for (trial, choice) in trials.iter().zip(&flow.stated_trials[1]) {
+            assert_eq!(trial.len(), 2);
+            assert!(std::ptr::eq(trial[0].1, &flow.stated_trials[0][0][0].1));
+            assert!(std::ptr::eq(trial[1].1, &choice[0].1));
+        }
+    }
 
     // CTRL-5, CTRL-11, EXPR-5 and TIME-8: a reread can keep effects on
     // existing locals while discarding new declarations and their facts.
