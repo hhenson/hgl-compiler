@@ -106,6 +106,7 @@ const one: i64 = 1
 const fn strip_null(x: i64) -> i64 => x
 struct Tag<const N: i64> { v: i64 }
 const fn tag_value(x: Tag<strip_null(one)>) -> i64 => x.v
+const fn same_tag(x: Tag<1>) -> i64 => tag_value(x)
 
 /** Return the input.
 Requires:
@@ -389,6 +390,12 @@ test value_code {
     let other: any = "3"
     let pair: any = (3, "3")
     assert boxed != other && pair != boxed
+    # TYPE-8, TYPE-11, TYPE-16b
+    let changes: any = delta<list<rolling_window<i64, 2>>>()
+    assert changes != delta<list<rolling_window<i64, 3>>>()
+    let batch = [delta<list<rolling_window<i64, 2>>>()]
+    let boxed_batch: any = batch
+    assert boxed_batch == batch
     assert (2 <=> 3) == CmpResult.less
     assert all_(true, 1 < 2) && any_(false, true) && !all_(true, false)
     assert abs(-3) == 3

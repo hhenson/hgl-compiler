@@ -20,7 +20,8 @@ hgraph: done
 
 analyser: done
 
-- Imports precede declarations, including a test context or named test, and bind in their file; they and `alias::name` reach public declarations only. A loop domain such as `arg_keys::rows()` uses the same qualified lookup (CTRL-12, GEN-17).
+- The analyser indexes imports per file and keeps written order for diagnostics. Test `selective_imports_keep_their_first_binding_and_written_order`.
+- Imports precede declarations, including a test context or named test, and bind in their file. They and `alias::name` reach public declarations only. A loop domain such as `arg_keys::rows()` uses the same qualified lookup (CTRL-12, GEN-17).
 
 hgraph: done
 

@@ -177,6 +177,19 @@ impl Shape {
         }
     }
 
+    /// GEN-17: reject incompatible callbacks and tell whether an earlier
+    /// callback already fixed the pack.
+    fn bound_by_prior(&self, seen: &[(usize, Shape)], index: usize) -> Result<bool, PackConflict> {
+        let mut bound = false;
+        for (_, earlier) in seen.iter().filter(|(parameter, _)| *parameter == index) {
+            if !earlier.meets(self, crate::declared::agree) {
+                return Err(PackConflict::Candidate);
+            }
+            bound |= !earlier.open;
+        }
+        Ok(bound)
+    }
+
     /// Every type and the length are settled.
     fn exact(&self) -> bool {
         !self.open && self.front.iter().all(|(_, ty)| whole(ty))
@@ -1391,13 +1404,7 @@ impl Typer<'_> {
 
             // GEN-17: a later tuple is not responsible for a conflict
             // between two callbacks that precede it.
-            let mut bound = false;
-            for (_, earlier) in seen.iter().filter(|(parameter, _)| *parameter == index) {
-                if !earlier.meets(&shape, crate::declared::agree) {
-                    return Err(PackConflict::Candidate);
-                }
-                bound |= !earlier.open;
-            }
+            let bound = shape.bound_by_prior(&seen, index)?;
             let mut pack = self.without_nested_splices(pack);
             // FN-8: count positional and named slots separately, even
             // when one of them has no entries.

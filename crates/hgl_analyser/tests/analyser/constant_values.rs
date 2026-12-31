@@ -3482,7 +3482,9 @@ fn computed_braces_are_checked_in_each_instance() {
             "18 set.duplicate_member",
             "19 set.duplicate_member",
             "20 set.duplicate_member",
-            "21 constant.failure",
+            // EXPR-2, EXPR-9: even an unread argument is evaluated. The
+            // instance makes the two written members of {M, 1} equal.
+            "21 set.duplicate_member",
             "22 constant.failure",
             "23 set.duplicate_member",
             "24 constant.failure",

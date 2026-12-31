@@ -272,8 +272,13 @@ impl Layout {
     /// GEN-14: a comma would settle whether `a<b>(c)` constructs or
     /// compares.
     fn may_add_comma(&self, node: &SyntaxNode) -> bool {
-        let undecided = |parent: SyntaxNode| parent.kind() == UndecidedConstructor;
-        allows_last_comma(node.kind()) && !node.parent().is_some_and(undecided)
+        // SVC-2, SVC-51: interface inputs end at the last parameter.
+        // FN-18 still permits a comma in the configuration before them.
+        allows_last_comma(node.kind())
+            && !node.parent().is_some_and(|parent| {
+                parent.kind() == UndecidedConstructor
+                    || node.kind() == ParamList && parent.kind() == InterfaceDecl
+            })
     }
 
     /// `f([…])`: an only item that is a list or a block shares the brackets.

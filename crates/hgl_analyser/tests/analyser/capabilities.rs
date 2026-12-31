@@ -859,7 +859,7 @@ fn store_key_checks_read_a_called_anonymous_function() {
         (
             "bound",
             &bound("run.output"),
-            &["17:63 injectable/store.reserved_key"],
+            &["17:55 injectable/store.reserved_key"],
         ),
         ("direct, two types", &(direct("a") + other), typed),
         ("bound, two types", &(bound("a") + other), typed),

@@ -1470,6 +1470,25 @@ fn candidate_pairs<'a>(
     Some(pairs)
 }
 
+/// GEN-6, GEN-8: start with the generic values shared with the operator.
+fn shared_value_arguments(
+    cand_sig: &Signature,
+    public: &Signature,
+    request: &Requested<'_>,
+) -> Vec<Option<Argument>> {
+    let mut found: Vec<Option<Argument>> = vec![None; cand_sig.generics.len()];
+
+    for (slot, generic) in found.iter_mut().zip(&cand_sig.generics) {
+        if matches!(generic.kind, GenericKind::Value(_)) {
+            let theirs = (public.generics.iter().zip(&request.found)).find(|(theirs, _)| {
+                theirs.name == generic.name && matches!(theirs.kind, GenericKind::Value(_))
+            });
+            *slot = theirs.and_then(|(_, given)| given.clone());
+        }
+    }
+    found
+}
+
 /// Bind candidate generics from requested types and named values (GEN-6, GEN-8).
 /// A signature mismatch rejects the candidate. An open binding can still
 /// match the signature, and a failed default leaves its value unknown.
@@ -1481,17 +1500,7 @@ fn bind_candidate_generics(
 ) -> Option<CandidateBinding> {
     let ((candidate, cand_sig), (operator, public)) = implementation;
     let open = request.open.as_slice();
-    let mut found: Vec<Option<Argument>> = vec![None; cand_sig.generics.len()];
-
-    // 1. Bind matching generic value parameters shared with the operator.
-    for (slot, generic) in found.iter_mut().zip(&cand_sig.generics) {
-        if matches!(generic.kind, GenericKind::Value(_)) {
-            let theirs = (public.generics.iter().zip(&request.found)).find(|(theirs, _)| {
-                theirs.name == generic.name && matches!(theirs.kind, GenericKind::Value(_))
-            });
-            *slot = theirs.and_then(|(_, given)| given.clone());
-        }
-    }
+    let mut found = shared_value_arguments(cand_sig, public, request);
 
     // 2. GEN-5: match the requested output before the inputs. What it
     // leaves open is the inputs' to say, and so is whether a candidate that

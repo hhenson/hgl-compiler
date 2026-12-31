@@ -1,20 +1,20 @@
 //! The name of a toolchain's directory in the cache: a hash of everything
 //! that what is made there depends on ([`Toolchain::try_key`]).
 
-use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use walkdir::WalkDir;
 
-use super::entry::TOOLCHAINS;
+use super::entry::toolchains_root;
+use super::library;
 use super::toolchain::Toolchain;
 use crate::hgraph::providers::sdk_headers;
 use crate::hgraph::stamp::file_digest;
 
 /// A version of what is made for a toolchain: raised when what this
 /// driver makes changes, so that what an older `hgl` made is not used.
-const FORMAT: u32 = 9;
+const FORMAT: u32 = 10;
 
 impl Toolchain {
     /// The name of the directory what is made for this toolchain is
@@ -55,15 +55,11 @@ impl Toolchain {
         ] {
             hash_file(&self.hgraph.sdk.join(file), &mut hash);
         }
-        // #2543: the header scan sees canonical paths through every alias.
-        // On a cold build the cache may not exist until preparation.
-        let toolchains = cache.join(TOOLCHAINS);
-        let root = match fs::canonicalize(&toolchains) {
-            Ok(path) => Some(path),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(format!("{}: {error}", toolchains.display())),
-        };
-        sdk_headers(&self.hgraph.sdk.join("include"), root)?.hash(&mut hash);
+        let root = toolchains_root(cache)?;
+        sdk_headers(&self.hgraph.sdk.join("include"), root.clone())?.hash(&mut hash);
+        let mut headers = blake3::Hasher::new();
+        library::dependency_headers(&mut headers, &self.hgraph.deps, root.as_deref())?;
+        headers.finalize().as_bytes().hash(&mut hash);
         hash_dependency_libraries(&self.hgraph.deps.join("lib"), &mut hash);
         runtime.hash(&mut hash);
         Ok(format!("{:016x}", hash.finish()))
@@ -116,9 +112,9 @@ mod tests {
 
     use super::super::choice::Build;
     use super::super::description::{DESCRIPTION, read_description};
-    use super::super::entry::{TOOLCHAIN_MARKER, mark_toolchain, toolchain_directory};
-    use super::super::fixtures::{release, toolchain};
-    use super::{TOOLCHAINS, sdk_headers};
+    use super::super::entry::{TOOLCHAIN_MARKER, TOOLCHAINS, mark_toolchain, toolchain_directory};
+    use super::super::fixtures::{install_fixture, release, toolchain};
+    use super::sdk_headers;
     use crate::hgraph::build::lock;
 
     #[test]
@@ -131,7 +127,7 @@ mod tests {
         let mut files = hgl_hgraph::runtime::FILES.to_vec();
         assert_eq!(key, tool.key_with_runtime(root, &files).unwrap());
         let directory = toolchain_directory(root, &key);
-        fs::create_dir_all(&directory).unwrap();
+        install_fixture(&directory);
         let description = read_description(
             r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
         )
@@ -141,6 +137,13 @@ mod tests {
             tool.prepared(root, &tool.try_key(root).unwrap()),
             Some(description)
         );
+
+        let installed = directory.join("runtime/lib/library");
+        fs::write(&installed, "changed").unwrap();
+        assert!(tool.prepared(root, &key).is_none());
+        fs::remove_file(installed).unwrap();
+        assert!(tool.prepared(root, &key).is_none());
+        install_fixture(&directory);
 
         // Change one byte of the actual embedded header, keeping its name and size.
         let (_, header) = files
@@ -192,6 +195,20 @@ mod tests {
 
             fs::write(&library, "replacement library").unwrap();
             assert_ne!(original, toolchain.key(), "{name}");
+        }
+    }
+
+    #[test]
+    fn dependency_headers_and_packages_key_the_local_toolchain() {
+        let bundle = release(None);
+        let tool = toolchain(&bundle.path().join("libexec"), Build::Optimised, false);
+        for name in ["include/fmt/format.h", "lib/cmake/fmt/fmt-config.cmake"] {
+            let path = tool.hgraph.deps.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "before").unwrap();
+            let before = tool.key();
+            fs::write(&path, "edited").unwrap();
+            assert_ne!(before, tool.key(), "{name}");
         }
     }
 
@@ -326,33 +343,52 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn sdk_ancestor_keeps_cold_and_warm_keys_equal_across_outputs() {
-        check_ancestor_outputs(false);
+        check_ancestor_outputs(false, false);
     }
 
     /// #2543: the same entries are visible via cache/toolchains and store.
     #[cfg(unix)]
     #[test]
     fn sdk_ancestor_keeps_keys_stable_with_a_linked_toolchains_directory() {
-        check_ancestor_outputs(true);
+        check_ancestor_outputs(true, false);
     }
 
     #[cfg(unix)]
-    fn check_ancestor_outputs(linked: bool) {
+    #[test]
+    fn dependency_ancestor_skips_the_linked_toolchain_store() {
+        check_ancestor_outputs(true, true);
+    }
+
+    #[cfg(unix)]
+    fn check_ancestor_outputs(linked: bool, dependency: bool) {
         use crate::hgraph::{Stamp, Workspace};
 
         let project = tempfile::tempdir().unwrap();
         let mut toolchain = toolchain(project.path(), Build::Optimised, false);
         toolchain.no_pch = true;
-        let include = toolchain.hgraph.sdk.join("include");
+        let (include, ancestor, up) = if dependency {
+            (
+                toolchain.hgraph.deps.join("include"),
+                toolchain.hgraph.deps.as_path(),
+                "..",
+            )
+        } else {
+            (
+                toolchain.hgraph.sdk.join("include"),
+                project.path(),
+                "../..",
+            )
+        };
         fs::create_dir_all(&include).unwrap();
-        std::os::unix::fs::symlink("../..", include.join("up")).unwrap();
+        std::os::unix::fs::symlink(up, include.join("up")).unwrap();
         let cache = project.path().join("cache");
+        let store = ancestor.join("store");
         if linked {
             fs::create_dir(&cache).unwrap();
-            fs::create_dir(project.path().join("store")).unwrap();
-            std::os::unix::fs::symlink("../store", cache.join(TOOLCHAINS)).unwrap();
+            fs::create_dir(&store).unwrap();
+            std::os::unix::fs::symlink(&store, cache.join(TOOLCHAINS)).unwrap();
         }
-        let out = project.path().join("build");
+        let out = ancestor.join("build");
         let workspace = Workspace::open(
             Some(&out),
             &[],
@@ -378,6 +414,7 @@ mod tests {
             let other = project.path().join("other-cache");
             assert_ne!(cold, toolchain.try_key(&other).unwrap());
         }
+        install_fixture(&entry);
         let description = read_description(
             r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
         )
@@ -403,7 +440,7 @@ mod tests {
 
         if linked {
             // A lock and a key-shaped name do not establish ownership.
-            let sibling = project.path().join("store/0123456789abcdef");
+            let sibling = store.join("0123456789abcdef");
             fs::create_dir(&sibling).unwrap();
             let _other = lock(&sibling).unwrap();
             let handwritten = sibling.join("config.h");

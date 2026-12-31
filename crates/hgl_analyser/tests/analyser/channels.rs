@@ -915,7 +915,7 @@ adaptor first_test serves heard {
     heard = wire(2) #! local:type/channel.call SVC-13
 }
 adaptor configured{enabled: bool} serves heard {
-    while enabled { let skipped = wire(1) }
+    while enabled { let received = wire(1) }
     heard = wire(2)
 }
 "#,
