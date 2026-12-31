@@ -23,9 +23,11 @@ mod format;
 mod functions;
 mod keyed;
 mod lists;
+mod ordinary;
 mod parts;
+mod repr;
 mod values;
-pub(crate) use functions::{Code, expression, function, test_code};
+pub(crate) use functions::{Code, constant, expression, function, test_code};
 
 /// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
 pub(crate) fn write(

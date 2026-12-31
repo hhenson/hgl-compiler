@@ -101,7 +101,7 @@ hgl-rust: partial
 - Emits immutable scalar and nullable-scalar locals in supported node handlers.
 - A `var` of a node's hook and what assigns it (#4543).
 - An assignment, plain or compound, to an element of a list or an entry of a
-  dictionary of scalars, in a local of a value function or a test (#4682).
+  dictionary, in a local of a value function or a test (#4682).
 - Left: a field, a tuple position or a nested place of a local, a place of a
   node's local, and other value types.
 
@@ -226,8 +226,11 @@ hgraph: partial
   emitted node counts negative positions from the current end and follows the child
   as the list changes. It designates no child while the list does not reach the
   position (GEN-21, TIME-10, TIME-1) (`emit/graphs/children.rs`).
-- Reads of one fixed list at one live index share the node that selects the element,
-  also in a child graph that is given the list twice (FN-3, #4372). Tested in
+- Reads of one list at one live index, of one dictionary at one key, and of one part of
+  an entry of an atomic dictionary share the node that selects it, also in a child graph
+  that is given the collection twice (FN-3, #4372, #4582). So do the fields of the struct
+  given for an abstract element (TIME-9a.1), also after a write at a live index or key
+  (IDX-7), and the key changes that wake a dictionary among them (SET-1). Tested in
   `demo.shared_calls`.
 - Writes ordinary checked list and dictionary indexing, tuple and struct projection,
   temporal child access, atomic struct projection, and keyed graph references.
@@ -264,6 +267,8 @@ hgl-rust: partial
 
 - Value code reads an element of a list of scalars and of a window it is given, from
   either end. An index outside fails with `value.index_out_of_range` (#4507).
+- Value code reads a field, a position of a tuple and the value of a dictionary's key. A key
+  that is not there fails with `value.missing_key` (#4683).
 - A graph selects a field of a struct connection (#3968).
 - A node reads an element of a fixed list it is given, from either end, and a graph one
   at a literal index or a position of a tuple (#4543).

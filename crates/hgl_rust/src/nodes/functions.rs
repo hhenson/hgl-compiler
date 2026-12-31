@@ -1,5 +1,5 @@
 //! FN-1, TST-4. Ordinary code shares the node handler expression writer.
-use super::{Nested, Writer, values::Repr};
+use super::{Nested, Writer};
 use crate::{
     graphs::Piece,
     names::{self, ProgramNames},
@@ -56,7 +56,7 @@ pub(crate) fn function(
         );
     }
     for (local, binding) in function.locals.iter().take(function.parameters).enumerate() {
-        let Some(ty) = Repr::of(&binding.ty) else {
+        let Some(ty) = writer.repr(&binding.ty) else {
             return Piece::left_out(
                 function.at,
                 format!("the parameter type `{}` of `{name}`", binding.ty),
@@ -66,7 +66,7 @@ pub(crate) fn function(
     }
     let result = match &function.result {
         Some(ty) => {
-            let Some(repr) = Repr::of(ty) else {
+            let Some(repr) = writer.repr(ty) else {
                 return Piece::left_out(function.at, format!("the result type `{ty}` of `{name}`"));
             };
             writer.result = Some(ty);
@@ -100,6 +100,35 @@ pub(crate) fn function(
     }
     text.push_str("}\n");
     writer.piece.text = text;
+    writer.finish()
+}
+
+/// UNIT-13. The function that gives the value of a computed constant. The first call
+/// works it out, and every call gives that one value, or the failure of working it out.
+pub(crate) fn constant(lowered: &Lowered, names: &ProgramNames, constant: &Function) -> Piece {
+    let id = constant.of.declaration;
+    let mut writer = Writer::ordinary(lowered, names, id.0, &constant.locals);
+    let name = names.function(id, None);
+    let ty = constant.result.as_ref().expect("a constant has a type");
+    let Some(repr) = writer.repr(ty) else {
+        return Piece::left_out(
+            constant.at,
+            format!("the constant `{name}` of the type `{ty}`"),
+        );
+    };
+    writer.result = Some(ty);
+    let given = format!(
+        "::std::result::Result<{}, ::hgl_engine::Fault>",
+        repr.text()
+    );
+    let body = writer.block(&constant.body, 2);
+    // `Names` keeps `HELD` from every local: a `let` cannot have the name of a static.
+    writer.piece.text = format!(
+        "#[allow(unused_parens, unused_braces)]\npub fn {name}() -> {given} {{\n    \
+         static HELD: ::std::sync::OnceLock<{given}> = ::std::sync::OnceLock::new();\n    \
+         let given = || -> {given} {{\n{body}    }};\n    \
+         HELD.get_or_init(given).clone()\n}}\n"
+    );
     writer.finish()
 }
 

@@ -58,7 +58,7 @@ analyser: partial
 hgl-rust: partial
 
 - Executes statements in order through the first failure. This includes ordinary assertions, `let`, `var`, assignments, expression statements, `if`, `for`, `while` and `switch`, with assertions and evals inside them (#4682).
-- Left: a `let` of a trace, a `bind`, and locals whose type is not a scalar, a nullable scalar, or a list, set or dictionary of scalars.
+- Left: a `let` of a trace, a `bind`, and locals of a type with no ordinary form there: an `any`, a `result`, an `atomic`, an abstract or a recursive struct, and what holds one.
 
 ## TST-4
 

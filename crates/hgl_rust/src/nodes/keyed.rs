@@ -15,7 +15,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::code::{Call, Changes, Collection, Part, Place as To, Step, Value, ValueKind};
 use hgl_lower::nodes::Role;
 
-use super::values::Repr;
+use super::repr::Repr;
 use super::{Writer, indent};
 use crate::collections::{Keyed, PATH};
 use crate::program::place;
@@ -91,8 +91,8 @@ impl Writer<'_> {
         }
         const LISTED: &str = "temp3.iter().any(|temp5| temp5.0 == temp4)";
         let entries = self.entries(&held.value.ty);
-        let (ty, listed) = match Repr::of(&held.value.ty) {
-            _ if let Some(entries) = &entries => (entries.key, LISTED),
+        let (ty, listed) = match self.repr(&held.value.ty) {
+            _ if let Some(entries) = &entries => (Box::new(Repr::Scalar(entries.key)), LISTED),
             Some(Repr::Elements(ty)) => (ty, "temp3.contains(&temp4)"),
             Some(Repr::Entries(ty, _)) => (ty, LISTED),
             _ => {
@@ -104,7 +104,8 @@ impl Writer<'_> {
             Some(view) => (view, "temp3.has(&temp4)"),
             None => (format!("&{}", self.list(&held.value, false, depth)), listed),
         };
-        let key = self.argument(key, Repr::Scalar(ty), depth);
+        let key = self.argument(key, &ty, depth);
+        let ty = ty.text();
         format!("{{ let temp3 = {from}; let temp4: {ty} = {key}; {test} }}")
     }
 
@@ -128,7 +129,7 @@ impl Writer<'_> {
         depth: usize,
     ) -> String {
         let result = self.bindings[of.root].role == Role::Out;
-        let key = self.fitted(key, Some(Repr::Scalar(ty)), depth);
+        let key = self.fitted(key, Some(&Repr::Scalar(ty)), depth);
         let (entry, valid, value) = if result {
             (format!("temp0.entry(&({key}))"), "is_some", "cloned")
         } else {
@@ -166,36 +167,39 @@ impl Writer<'_> {
         }
         match of {
             Collection::Set(members) => {
-                let Some(Repr::Elements(ty)) = Repr::of(&value.ty).filter(|_| hashed(value)) else {
+                let members_of = self.repr(&value.ty).filter(|_| hashed(value));
+                let Some(Repr::Elements(ty)) = members_of else {
                     return self.unheld(value);
                 };
                 let members: Vec<_> = members
                     .iter()
-                    .map(|member| self.fitted(member, Some(Repr::Scalar(ty)), depth))
+                    .map(|member| self.fitted(member, Some(&*ty), depth))
                     .collect();
+                let ty = ty.text();
                 format!("{PATH}::set::<{ty}>(::std::vec![{}])", members.join(", "))
             }
             Collection::Dict(entries) => {
-                let Some(Repr::Entries(key_ty, value_ty)) =
-                    Repr::of(&value.ty).filter(|_| hashed(value))
-                else {
+                let entries_of = self.repr(&value.ty).filter(|_| hashed(value));
+                let Some(Repr::Entries(key_ty, value_ty)) = entries_of else {
                     return self.unheld(value);
                 };
                 let entries: Vec<_> = entries
                     .iter()
                     .map(|(key, held)| {
-                        let key = self.fitted(key, Some(Repr::Scalar(key_ty)), depth);
-                        let held = self.fitted(held, Some(Repr::Scalar(value_ty)), depth);
+                        let key = self.fitted(key, Some(&*key_ty), depth);
+                        let held = self.fitted(held, Some(&*value_ty), depth);
                         format!("({key}, {held})")
                     })
                     .collect();
                 format!(
-                    "{PATH}::dict::<{key_ty}, {value_ty}>(::std::vec![{}])",
+                    "{PATH}::dict::<{}, {}>(::std::vec![{}])",
+                    key_ty.text(),
+                    value_ty.text(),
                     entries.join(", ")
                 )
             }
             Collection::Delta(properties) => {
-                let Some(Repr::Delta(keyed)) = Repr::of(&value.ty) else {
+                let Some(Repr::Delta(keyed)) = self.repr(&value.ty) else {
                     return self.unheld(value);
                 };
                 // EXPR-2, TYPE-16d. Each is evaluated where it is written, and one
@@ -207,10 +211,10 @@ impl Writer<'_> {
                         Changes::Given => (0, "temp3"),
                         Changes::Removed => (1, "temp4"),
                     };
-                    let Some(repr) = Repr::of(&from.ty) else {
+                    let Some(repr) = self.repr(&from.ty) else {
                         return self.unheld(from);
                     };
-                    let from = self.fitted(from, Some(repr), depth);
+                    let from = self.fitted(from, Some(&repr), depth);
                     let _ = write!(text, "let {name}: {} = {from}; ", repr.text());
                     parts[nth] = name;
                 }
@@ -233,7 +237,7 @@ impl Writer<'_> {
                 let Some(ty) = keyed else {
                     return self.missing(value.at, "an `invalidate` of this part of the result");
                 };
-                let key = self.fitted(key, Some(Repr::Scalar(ty)), depth);
+                let key = self.fitted(key, Some(&Repr::Scalar(ty)), depth);
                 format!("temp0.invalidate_entry({key})")
             }
         }
@@ -286,8 +290,8 @@ impl Writer<'_> {
         let place = place(self.lowered, self.module, at);
         if let ([Step::Key(key)], Keyed::Dict(key_ty, value_ty)) = (to.path.as_slice(), keyed) {
             // EXPR-2. The key, then the value, and both before the write.
-            let key = self.fitted(key, Some(Repr::Scalar(key_ty)), depth + 1);
-            let value = self.fitted(value, Some(Repr::Scalar(value_ty)), depth + 1);
+            let key = self.fitted(key, Some(&Repr::Scalar(key_ty)), depth + 1);
+            let value = self.fitted(value, Some(&Repr::Scalar(value_ty)), depth + 1);
             return format!(
                 "{tab}{{\n{tab}    let temp2: {key_ty} = {key};\n{tab}    \
                  let temp3: {value_ty} = {value};\n{tab}    \
@@ -298,12 +302,13 @@ impl Writer<'_> {
         if let Some(passed) = self.passed_on((to, value), same, ["delta", "apply"], at, depth) {
             return passed;
         }
+        let held = |ty| Box::new(Repr::Scalar(ty));
         let (repr, method) = match (&value.ty, keyed) {
             (Type::Delta(_), _) => (Repr::Delta(keyed), "apply"),
-            (_, Keyed::Set(member)) => (Repr::Elements(member), "replace"),
-            (_, Keyed::Dict(key, value)) => (Repr::Entries(key, value), "replace"),
+            (_, Keyed::Set(member)) => (Repr::Elements(held(member)), "replace"),
+            (_, Keyed::Dict(key, value)) => (Repr::Entries(held(key), held(value)), "replace"),
         };
-        let from = self.fitted(value, Some(repr), depth);
+        let from = self.fitted(value, Some(&repr), depth);
         format!(
             "{tab}let temp2: {} = {from};\n{tab}temp0.{method}(temp2, {place})?;\n",
             repr.text()

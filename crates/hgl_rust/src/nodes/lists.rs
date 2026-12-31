@@ -10,7 +10,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::code::{Call, Element, Step, Value, ValueKind};
 use hgl_lower::nodes::Role;
 
-use super::values::Repr;
+use super::repr::Repr;
 use super::{Updated, Writer, indent};
 use crate::collections::{Keyed, PATH};
 use crate::composites;
@@ -87,7 +87,8 @@ impl Writer<'_> {
     /// EXPR-7. The list and the index are each evaluated once, in the order
     /// written (EXPR-2). An index below zero counts from the end.
     pub(super) fn element(&mut self, of: &Element, value: &Value, depth: usize) -> String {
-        let Some(repr @ Repr::Elements(_)) = Repr::of(&of.list.ty) else {
+        let Some(repr) = (self.repr(&of.list.ty)).filter(|of| matches!(of, Repr::Elements(_)))
+        else {
             return self.missing(
                 value.at,
                 format_args!("an element of the type `{}`", of.list.ty),
@@ -137,19 +138,21 @@ impl Writer<'_> {
         depth: usize,
     ) -> String {
         let ty = &self.bindings[local].ty;
-        let (step, step_ty, value_ty) = match (path, Repr::of(ty)) {
-            ([Step::Position(index)], Some(Repr::Elements(element))) => (index, "i64", element),
+        let (step, step_ty, value_ty) = match (path, self.repr(ty)) {
+            ([Step::Position(index)], Some(Repr::Elements(element))) => {
+                (index, Box::new(Repr::Scalar("i64")), element)
+            }
             ([Step::Key(key)], Some(Repr::Entries(key_ty, value_ty))) => (key, key_ty, value_ty),
             _ => {
                 let what = format!("an assignment to this part of a local of the type `{ty}`");
                 return self.missing(at, what);
             }
         };
-        let step = self.fitted(step, Some(Repr::Scalar(step_ty)), depth + 1);
+        let step = self.fitted(step, Some(&*step_ty), depth + 1);
         // The value can hold another assignment, which has its own part.
         let updated = updates.map(|at| Updated { local, at });
         let around = std::mem::replace(&mut self.updated, updated);
-        let value = self.fitted(value, Some(Repr::Scalar(value_ty)), depth + 1);
+        let value = self.fitted(value, Some(&*value_ty), depth + 1);
         if std::mem::replace(&mut self.updated, around).is_some() {
             return self.missing(at, "a compound assignment that does not read its place");
         }
@@ -158,7 +161,7 @@ impl Writer<'_> {
         } else {
             format!("*{} = temp3", self.element_at(local, "get_mut", at))
         };
-        let tab = indent(depth);
+        let (tab, step_ty, value_ty) = (indent(depth), step_ty.text(), value_ty.text());
         format!(
             "{tab}{{\n{tab}    let temp2: {step_ty} = {step};\n\
              {tab}    let temp3: {value_ty} = {value};\n{tab}    {write};\n{tab}}}\n"
@@ -201,7 +204,7 @@ impl Writer<'_> {
         } else if let Some(held) = self.keyed_view(value) {
             format!("{held}.size()")
         } else if matches!(
-            Repr::of(&value.ty),
+            self.repr(&value.ty),
             Some(Repr::Elements(_) | Repr::Entries(..))
         ) || self.entries(&value.ty).is_some()
         {

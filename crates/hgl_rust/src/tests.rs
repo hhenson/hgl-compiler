@@ -504,13 +504,13 @@ fn test_refusals_name_the_statement() {
     let (_, said) = module(
         "module m
 fn input(const x: i64) {}
-test binding { let x = (1, 2)
+test binding { let x: any = 1
     eval input(1) }
 test checking { assert true }
 test raising { assert raises(\"numeric.out_of_range\") { assert true } }
 ",
     );
-    assert_eq!(said, ["3: the local type `tuple<i64, i64>`"]);
+    assert_eq!(said, ["3: the local type `any`"]);
 }
 
 /// TST-3, UNIT-12: ordinary statements are written where they stand, by the writer

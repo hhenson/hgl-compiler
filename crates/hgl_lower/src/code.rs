@@ -22,7 +22,7 @@ pub use element::Element;
 pub use format::{Format, FormatArgument, FormatPart};
 pub(crate) use function::locals;
 pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};
-pub use part::{Make, Part, Step};
+pub use part::{Compare, Make, Member, Part, Step};
 pub use value::{
     Constant, Flow, Propagation, Selection, Taken, Tested, Value, ValueKind, Values, null_only,
     question, struct_operand,
@@ -314,7 +314,7 @@ impl Reads for Lower<'_> {
     }
 
     fn plans_parts(&self) -> bool {
-        self.returns != Returns::Gives
+        true
     }
 
     fn effect(&self, expr: &Expr) -> Option<StatementKind> {
