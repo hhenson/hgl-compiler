@@ -1414,9 +1414,33 @@ last statement the test marked with `statement()`. A test held to a time
 limit (TST-17) is named `NAME@MICROSECONDS`: it runs on a thread of its
 own, and at its limit its runs are asked to stop, as a host stops a run in
 real time, and it has failed; one that has not ended five seconds later
-ends the process, with the status 3. Its entry unit can include `host.h`
-alone, which compiles in 0.06 s where `hglrt.h` through the precompiled
-header takes 0.57 s (GCC 15, `-O0`).
+ends the process, with the status 3.
+
+Each test entry includes only `host.h`. The compiler writes a string
+literal for each test identity (TST-15). The host copies that name into
+its registry. Taking the literal as `const char*` keeps `<string_view>`
+out of every entry, which compiles without a precompiled header.
+`tests/host_entry.cpp` builds with `-nostdinc++` to check this.
+
+For #4745, compiling the 22 files in
+`crates/hgl_hgraph/tests/goldens/*/tests/*.cpp` on Linux took the following
+processor seconds (median of three serial passes, user plus system) and
+peak KiB (largest compiler process across the passes). Each pass rebuilt
+all objects with C++23, `-O0 -ffunction-sections -fdata-sections -MD`.
+The host was busy. These figures cover entry compilation alone.
+
+| Compiler | With `<string_view>`, s | Without, s | Peak KiB before | Peak KiB after |
+| --- | ---: | ---: | ---: | ---: |
+| GCC 15.2 | 2.381 | 0.418 | 45,644 | 20,004 |
+| GCC 15.2 with `-g1` | 2.254 | 0.429 | 46,652 | 19,948 |
+| Clang 21.1 | 3.488 | 0.583 | 64,428 | 48,984 |
+
+One serial GCC pass over the 169 test entries emitted for the 17
+`fixtures::` directories in `gate.txt` took 24.26 CPU seconds before
+and 5.54 after. All 582 emitted C++ sources had distinct text, even
+after discounting include lines and quoted HGL filenames. This sample
+measures neither object reuse across the rest of the gate nor total
+gate time.
 
 Built with CMake, once for each SDK. A build is given:
 
