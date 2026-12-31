@@ -386,25 +386,15 @@ impl Program {
             .zip(generics)
             .collect();
         let packs = PackTypes::new(&signature.generics, inputs.type_packs);
-        let project = |ty: &Type| {
-            self.resolve_instance_type(packs.project(ty, &map).unwrap_or(Type::Unknown))
-        };
-        let mut taken = Signature {
-            generics: Vec::new(),
-            parameters: signature
-                .parameters
-                .iter()
-                .map(|parameter| Parameter {
-                    ty: project(&parameter.ty),
-                    ..parameter.clone()
-                })
-                .collect(),
-            result: signature.result_at_call(generics).map(project),
-            reference: signature.reference,
-        };
+        let project = |ty: &Type| packs.project_in_instance(self, ty, &map);
+        let mut taken = packs.signature_in_instance(self, signature, generics, &map);
         let mut body = body.clone();
         let temporal = declared.declarations[declaration].kind.role() == Some(Role::Temporal);
-        let functions = hidden_captures(self, inputs.functions, &mut taken, &mut body, temporal);
+        let (functions, entries) = hidden_captures(self, &inputs, &mut taken, &mut body, temporal);
+        let inputs = InstanceInputs {
+            pack_inputs: entries.as_deref(),
+            ..inputs
+        };
         let pending_forwards = inputs
             .pack_inputs
             .filter(|_| crate::values::has_forwarded_calls(&body));
@@ -1032,6 +1022,10 @@ impl Program {
         functions: &[(usize, Callee)],
     ) {
         if let Callee::Anonymous(function) = callee {
+            // FN-17: it belongs to the caller's context, already placed.
+            if function.given {
+                return;
+            }
             let functions = inherited_functions(function, functions);
             let template = Type::Function(Box::new(function.template.clone()));
             if let Type::Function(template) = instance.project(&template) {
@@ -1437,21 +1431,43 @@ fn carried_local(value: &Expr, name: String) -> Local {
 /// a service or mesh (SVC-3a item 3, MESH-9, FN-17) as ordinary parameters
 /// of the specialized function. Its compile-time identity is
 /// kept separately from the captures supplied by each invocation.
+///
+/// Gives the functions of the parameters and the entries of the packs, a
+/// function among either reading what it carries from those parameters. They
+/// stand in the order of the slots that a call reserves for them
+/// (`values::lifting`): by parameter, and in a pack by entry.
 fn hidden_captures(
     program: &Program,
-    functions: &[(usize, Callee)],
+    inputs: &InstanceInputs<'_>,
     signature: &mut Signature,
     body: &mut Body,
     temporal: bool,
-) -> Vec<(usize, Callee)> {
-    let mut functions = functions.to_vec();
-    functions.sort_by_key(|(parameter, _)| *parameter);
+) -> (Vec<(usize, Callee)>, Option<Vec<PackInput>>) {
+    let mut functions = inputs.functions.to_vec();
+    let mut entries = inputs.pack_inputs.map(<[PackInput]>::to_vec);
+    // `Arc::make_mut` copies a function that something else holds too.
+    let packed = (entries.iter_mut().flatten()).filter_map(|entry| {
+        let function = std::sync::Arc::make_mut(entry.function.as_mut()?);
+        Some((entry.parameter, function))
+    });
+    let mut carriers: Vec<(usize, &mut Callee)> = functions
+        .iter_mut()
+        .map(|(slot, callee)| (*slot, callee))
+        .chain(packed)
+        .collect();
+    carriers.sort_by_key(|(parameter, _)| *parameter);
     let original = signature.parameters.len();
     let mut locals = Vec::new();
     // Adds the parameter that hands on one value a function carries, and
     // gives its slot. `local` is the binding that takes it.
-    let mut hidden = |mut local: Local, slot: usize, index: usize| {
-        let mut name = format!("fn_capture_{slot}_{index}");
+    // Two functions of one pack share its slot, and count on from each other.
+    let mut counted = (usize::MAX, 0);
+    let mut hidden = |mut local: Local, slot: usize| {
+        if counted.0 != slot {
+            counted = (slot, 0);
+        }
+        let mut name = format!("fn_capture_{slot}_{}", counted.1);
+        counted.1 += 1;
         while body.locals.iter().any(|other| other.name == name) {
             name.push('_');
         }
@@ -1472,7 +1488,7 @@ fn hidden_captures(
         locals.push(local);
         signature.parameters.len() - 1
     };
-    for (slot, callee) in &mut functions {
+    for (slot, callee) in carriers {
         if let Callee::Function {
             module,
             declaration,
@@ -1490,7 +1506,7 @@ fn hidden_captures(
                 .zip(generics.iter())
                 .collect();
             let packs = PackTypes::new(&target.generics, type_packs);
-            for (index, (name, value)) in options.captured_options_mut().enumerate() {
+            for (name, value) in options.captured_options_mut() {
                 // Calls with the same option names share these slots, even
                 // where an invocation gives a narrower type (FN-18).
                 let parameter = target
@@ -1503,7 +1519,7 @@ fn hidden_captures(
                 );
                 value.widened = false;
                 let local = carried_local(value, String::new());
-                value.kind = ExprKind::Local(hidden(local, *slot, index));
+                value.kind = ExprKind::Local(hidden(local, slot));
             }
             continue;
         }
@@ -1512,9 +1528,10 @@ fn hidden_captures(
         };
         let start = function.template.parameters.len();
         for (index, capture) in function.captures.iter_mut().enumerate() {
-            *capture = hidden(function.body.locals[start + index].clone(), *slot, index);
+            *capture = hidden(function.body.locals[start + index].clone(), slot);
         }
         function.pack_captures.clear();
+        function.given = true;
     }
     if !locals.is_empty() {
         let added = locals.len();
@@ -1530,7 +1547,7 @@ fn hidden_captures(
         crate::values::remap_locals(body, &remapped);
         body.locals.splice(original..original, locals);
     }
-    functions
+    (functions, entries)
 }
 
 /// What an expression calls by requiring it directly or passing evidence on.

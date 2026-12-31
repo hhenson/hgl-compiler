@@ -1667,10 +1667,10 @@ fn generic(program: &Program, module: usize, declaration: usize) -> bool {
 }
 
 /// Read the static callable arguments by the original parameter index.
-fn function_arguments(
-    arguments: &[Argument],
-) -> impl Iterator<Item = (usize, &Arc<Callee>)> + Clone {
-    arguments.iter().filter_map(|argument| {
+fn function_arguments<'a>(
+    arguments: impl IntoIterator<Item = &'a Argument>,
+) -> impl Iterator<Item = (usize, &'a Arc<Callee>)> {
+    arguments.into_iter().filter_map(|argument| {
         let ExprKind::StaticCallable(target) = &argument.value.kind else {
             return None;
         };
@@ -1678,8 +1678,11 @@ fn function_arguments(
     })
 }
 
+/// The function given at each parameter of function type. One given as an
+/// entry of a pack is that entry's ([`crate::hir::PackInput::function`]).
 fn functions_of(arguments: &[Argument]) -> Vec<(usize, Arc<Callee>)> {
-    let mut functions: Vec<_> = function_arguments(arguments)
+    let fixed = arguments.iter().filter(|argument| argument.pack.is_none());
+    let mut functions: Vec<_> = function_arguments(fixed)
         .map(|(slot, target)| (slot, Arc::clone(target)))
         .collect();
     functions.sort_by_key(|(slot, _)| *slot);

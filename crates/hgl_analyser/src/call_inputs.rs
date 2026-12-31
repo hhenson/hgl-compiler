@@ -252,7 +252,8 @@ pub struct KeyedMap<'e> {
     /// The callback as the checked call names it. It lives as long as that
     /// call; [`Self::callback`] holds a copy.
     pub target: &'e Callee,
-    /// The callback applied to this child's bindings.
+    /// The callback applied to this child's bindings. A function given whole
+    /// (MAP-2, FN-17) is an argument with no source, after the others.
     pub callback: Expr,
     /// Each bound argument's source, in the callback call's argument order. The
     /// `path` of a service and the options of a mesh follow with none.
@@ -278,7 +279,8 @@ pub enum KeyedMapInput {
 pub enum KeyedMapProblem {
     /// The key is a connection, but this callback takes a constant.
     ConstantKey(Location),
-    /// A dependent argument supplies the child with a static callable.
+    /// A dependent argument supplies a child with a static callable that it
+    /// cannot take: an anonymous child, or one the checker still defers.
     FunctionArgument(Location),
 }
 
@@ -486,10 +488,12 @@ pub fn keyed_map_call<'e>(
         .enumerate()
         .filter(|(_, arg)| arg.parameter == Some(pack_parameter))
         .collect();
-    if let Some((_, argument)) = supplied
-        .iter()
-        .find(|(_, argument)| matches!(argument.value.ty, Type::Function(_)))
-    {
+    // FN-14, FN-17: an anonymous child has no instance to put a function in.
+    if let Some((_, argument)) = supplied.iter().find(|(_, argument)| {
+        matches!(argument.value.ty, Type::Function(_))
+            && (matches!(target, Callee::Anonymous(_))
+                || !matches!(argument.value.kind, ExprKind::StaticCallable(_)))
+    }) {
         return Some(Err(KeyedMapProblem::FunctionArgument(argument.value.at)));
     }
     let parameters: Vec<_> = map_parameters(&function.parameters).collect();
@@ -541,6 +545,8 @@ pub fn keyed_map_call<'e>(
     };
     let mut inputs = Vec::new();
     let mut bound = Vec::new();
+    // MAP-2: the functions given whole, each with the values it carries.
+    let mut functions: Vec<(usize, usize)> = Vec::new();
     let mut matched = 0;
     let mut splits = 0;
     for (parameter, item, arg_key) in parameters {
@@ -558,6 +564,10 @@ pub fn keyed_map_call<'e>(
                 continue;
             };
             matched += 1;
+            if matches!(arg.value.kind, ExprKind::StaticCallable(_)) {
+                functions.push((parameter, source));
+                continue;
+            }
             if item.declared().is_some_and(|parameter| parameter.constant) {
                 (
                     KeyedMapInput::Configuration(source),
@@ -618,6 +628,40 @@ pub fn keyed_map_call<'e>(
             }),
         });
     }
+    // FN-14, FN-17: the map's call holds what a function carries right after
+    // it. Each child is given the same values, in the parameters that its
+    // instance adds after its own, in the order of the functions.
+    if !functions.is_empty() {
+        let (module, declaration) = target.declaration()?;
+        let Detail::Callable(own) = &program.modules[module].details[declaration] else {
+            return None;
+        };
+        let carried = functions.iter().flat_map(|(_, source)| {
+            let after = arguments.iter().enumerate().skip(source + 1);
+            after.take_while(|(_, arg)| {
+                (arg.parameter).is_some_and(|slot| slot >= signature.parameters.len())
+            })
+        });
+        for (hidden, (source, arg)) in carried.enumerate() {
+            let value = if arg.value.is_connection() {
+                let local = inputs.len();
+                inputs.push(KeyedMapInput::Whole(source));
+                Expr {
+                    kind: ExprKind::Local(local),
+                    at: callback.at,
+                    ..arg.value.clone()
+                }
+            } else {
+                inputs.push(KeyedMapInput::Configuration(source));
+                arg.value.clone()
+            };
+            bound.push(Argument {
+                parameter: Some(own.parameters.len() + hidden),
+                pack: None,
+                value,
+            });
+        }
+    }
     // SVC-3a items 2 and 3: each child's call is a client, with the
     // options the service was given with. The `timeout` is evaluated where
     // the service is given, as an argument of its own of the map's call.
@@ -639,6 +683,13 @@ pub fn keyed_map_call<'e>(
             bound.push(option);
         }
     }
+    // A function is no input of a child: it follows those that `inputs` has a
+    // source for, and the `path` and options of a service or a mesh.
+    bound.extend(functions.into_iter().map(|(parameter, source)| Argument {
+        parameter: Some(parameter),
+        pack: None,
+        value: arguments[source].value.clone(),
+    }));
     // MAP-6: the join of several growing lists' lengths awaits #370.
     if splits == 0 || (key.is_none() && splits > 1) || supplied.len() != matched {
         return None;
