@@ -1768,3 +1768,93 @@ fn literals_rank_under_a_nullable_delta() {
         assert_eq!(call(&all), [format!("pick({})", all[3])]);
     }
 }
+
+/// GEN-5g, TYPE-5, TYPE-16: follow the literal's place through a
+/// named field or the nullable payload of an atomic delta.
+#[test]
+fn a_field_or_delta_supplies_the_bracket_reading() {
+    let checked = module(
+        r#"struct Bag<T> { items: T }
+operator bag(x: Bag<list<tuple<str, i64>>>) -> i64
+impl const fn bag(x: Bag<list<tuple<str, i64>>>) -> i64 => 1
+const fn field() -> i64 => bag({items: ["a": 1]})
+operator pick<T>(x: T) -> i64
+impl const fn pick(x: delta<atomic<list<i64>?>>) -> i64 => 1
+impl const fn pick(x: delta<atomic<set<i64>?>>) -> i64 => 2
+const fn call() -> i64 => pick([1])
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "field"),
+        ["bag(Bag<list<tuple<str, i64>>>)"]
+    );
+    assert_eq!(
+        selected(&checked, "call"),
+        ["pick(delta<atomic<list<i64>?>>)"]
+    );
+}
+
+/// GEN-5f, GEN-5k, ERR-12, ERR-14, ERR-15: count each implicit
+/// read at its own round, including a nullable success.
+#[test]
+fn a_nullable_result_place_and_a_nullable_success_avoid_reads() {
+    let checked = module(
+        r#"operator look<T>(x: T) -> str
+impl const fn look(x: result<i64, error>?) -> str => "whole"
+impl const fn look(x: i64) -> str => "read"
+fn probe(d: dict<str, i64>) -> str {
+    when valid(d) { return look(d["a"]) }
+}
+operator take<X>(x: X) -> str
+impl const fn take<T>(x: T?) -> str => "whole"
+impl const fn take(x: i64) -> str => "read"
+const fn run(r: result<i64?, error>) -> result<str, error> => ok(take(r))
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert!(
+        selected(&checked, "probe")
+            .iter()
+            .any(|name| name == "look(result<i64, error>?)"),
+        "{}",
+        checked.report
+    );
+    assert_eq!(selected(&checked, "run"), ["take(T?)"]);
+}
+
+/// GEN-5l.6, TYPE-7, CTRL-10: only an enum supplies a member's
+/// context. A null branch makes the whole expression nullable already.
+#[test]
+fn a_contextual_member_needs_an_enum_and_keeps_a_null_branch() {
+    let checked = module(
+        "enum Color { red, green }
+operator pick<T>(x: T) -> i64
+impl const fn pick(x: Color?) -> i64 => 1
+impl const fn pick(x: any) -> i64 => 2
+const fn direct() -> i64 => pick(.red)
+const fn branch(q: bool) -> i64 => pick(if q { .red } else { null })
+const fn omitted(q: bool) -> i64 => pick(if q { .red })
+",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    for name in ["direct", "branch", "omitted"] {
+        assert_eq!(selected(&checked, name), ["pick(Color?)"]);
+    }
+}
+
+/// CTRL-13, GEN-5l.6: a connection condition without an else keeps
+/// the member's type, so only the nullable candidate widens it.
+#[test]
+fn a_conditional_connection_keeps_the_exact_enum() {
+    let checked = module(
+        "enum Color { red, green }
+operator pick<T>(x: T) -> i64
+impl const fn pick(x: Color?) -> i64 => 1
+impl const fn pick(x: Color) -> i64 => 2
+fn choose(q: bool) -> i64 => pick(if q { .red })
+",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(selected(&checked, "choose"), ["lifted pick(Color)"]);
+}

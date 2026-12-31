@@ -4452,7 +4452,8 @@ pub(super) fn widenable(
         });
     }
     bare_parameter(pattern, generics).filter(|&generic| {
-        by_argument[generic] && matches!(&found[generic], Some(Argument::Type(Type::Named { .. })))
+        by_argument[generic]
+            && matches!(&found[generic], Some(Argument::Type(ty)) if possible_struct(ty))
     })
 }
 
@@ -4645,11 +4646,25 @@ fn read_only_to_widen(
 /// True where a later argument can widen what `found` says: a struct,
 /// or an atomic connection of one (TYPE-3).
 fn may_widen(found: &Option<Argument>) -> bool {
-    match found {
-        Some(Argument::Type(Type::Atomic(held))) => matches!(**held, Type::Named { .. }),
-        Some(Argument::Type(ty)) => matches!(ty, Type::Named { .. }),
-        _ => false,
-    }
+    // GEN-7d: keep a possible stated parent open until Typer::widens
+    // can check the later argument against the declaration's facts.
+    let Some(Argument::Type(ty)) = found else {
+        return false;
+    };
+    let ty = match ty {
+        Type::Atomic(held) => held.as_ref(),
+        other => other,
+    };
+    possible_struct(ty)
+}
+
+/// GEN-2b, GEN-2e, GEN-7d: a stated struct can be the first value
+/// at a bare parameter in either an argument or a field.
+fn possible_struct(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Named { .. } | Type::Parameter { .. } | Type::PackMember { .. }
+    )
 }
 
 /// GEN-16h, TYPE-10: [`counted`] for a requirement option, whose
