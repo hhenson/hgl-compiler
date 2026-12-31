@@ -421,3 +421,17 @@ fn a_type_too_large_to_make_denies_nothing() {
 "
     ));
 }
+
+/// GEN-3b.5, GEN-7d, GEN-10: repeated names of a long constant share
+/// storage and still connect both parameters for denial (#4989).
+#[test]
+fn repeated_long_values_still_rule_out_a_conversion() {
+    let text = "x".repeat(400_000);
+    let terms = vec!["S == big && big == T"; 24].join(" && ");
+    cases(&format!(
+        "const big: str = \"{text}\"
+const fn accept<R, V, const S: str, const T: str>(x: V) -> R requires R == V? && {terms} => x
+const fn deny<R, V, const S: str, const T: str>(x: V) -> R requires R == V? && {terms} && S != T => x #! type/type.mismatch EXPR-5
+"
+    ));
+}

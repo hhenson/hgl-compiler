@@ -10,7 +10,7 @@
 
 use crate::constant::contains_unknown;
 use crate::declared::{lone_parameter, same_type, types_may_meet};
-use crate::substitution::{placed, strip_null_where_resolved};
+use crate::substitution::{WEIGHT, placed, stored_weight, strip_null_where_resolved};
 use crate::type_facts::mentions;
 use crate::types::{Argument, Constant, Type};
 use hgl_diagnostics::Location;
@@ -248,22 +248,26 @@ impl EqualTypes {
                 return true;
             };
             // Each reading resolves the parameters inside a type as well.
-            let equal: Vec<Argument> = (self.readings(&[*first]).into_iter().flatten())
-                .filter_map(|(at, given)| (at == *first).then_some(given))
-                .collect();
-            let apart = (equal.iter().enumerate())
-                .any(|(index, left)| equal[..index].iter().any(|right| !slots.meet(left, right)));
+            let mut equal = Vec::new();
+            for (at, given) in self.readings(&[*first]).flatten() {
+                if at != *first || equal.contains(&given) {
+                    continue;
+                }
+                if equal.iter().any(|other| !slots.meet(&given, other)) {
+                    return false;
+                }
+                equal.push(given);
+            }
             let lists: Vec<_> = (class.names.iter())
                 .filter_map(|(at, _)| listed(*at))
                 .collect();
-            let left = lists.first().is_none_or(|choices| {
+            lists.first().is_none_or(|choices| {
                 choices.iter().any(|choice| {
                     equal.iter().all(|other| slots.meet(choice, other))
                         && (lists[1..].iter())
                             .all(|list| list.iter().any(|other| slots.meet(choice, other)))
                 })
-            });
-            !apart && left
+            })
         })
     }
 
@@ -276,7 +280,7 @@ impl EqualTypes {
     /// those that such a type names in turn. No other equality counts towards
     /// the limit on what is tried; past it there is no reading, which proves
     /// nothing.
-    pub(super) fn readings(&self, named: &[Location]) -> Vec<Reading> {
+    pub(super) fn readings(&self, named: &[Location]) -> impl Iterator<Item = Reading> {
         // The classes reached, those that a type of a reached one names too.
         let mut reached: Vec<usize> = Vec::new();
         let mut waiting: Vec<usize> = (self.classes.iter().enumerate())
@@ -298,30 +302,29 @@ impl EqualTypes {
                 }),
             );
         }
-        if reached.is_empty() {
-            return Vec::new();
-        }
         reached.sort_unstable();
-        let choices: Vec<(usize, Vec<Argument>)> = (reached.iter().enumerate())
-            .map(|(slot, index)| (slot, self.classes[*index].others.clone()))
+        // GEN-7d: count combinations with references. A long value common
+        // to every choice need only be copied for one reading at a time.
+        let choices: Vec<_> = (reached.iter().enumerate())
+            .map(|(slot, index)| (slot, self.classes[*index].others.iter().collect::<Vec<_>>()))
             .filter(|(_, written)| !written.is_empty())
             .collect();
-        let chosen = if choices.is_empty() {
+        let mut chosen = if choices.is_empty() && !reached.is_empty() {
             vec![Vec::new()]
         } else {
             combinations(&choices)
         };
         if chosen.len() > crate::INSTANCES {
-            return Vec::new();
+            chosen.clear();
         }
         // A class is reached by a parameter, so that each has a first one.
         let locations: Vec<_> = (reached.iter())
             .filter_map(|index| Some(self.classes[*index].names.first()?.0))
             .collect();
-        let read = |choice: Vec<(usize, Argument)>| {
+        chosen.into_iter().map(move |choice| {
             let mut shapes = vec![None; reached.len()];
             for (slot, argument) in choice {
-                shapes[slot] = Some(argument);
+                shapes[slot] = Some(argument.clone());
             }
             resolve_nested_shapes(&locations, &mut shapes);
             let mut reading = Reading::new();
@@ -332,14 +335,13 @@ impl EqualTypes {
                 let shape = shape.filter(known);
                 let given = shape.as_ref().unwrap_or(own);
                 for (at, _) in names {
-                    if shape.is_some() || at != first {
+                    if named.contains(at) && (shape.is_some() || at != first) {
                         reading.push((*at, given.clone()));
                     }
                 }
             }
             reading
-        };
-        chosen.into_iter().map(read).collect()
+        })
     }
 }
 
@@ -510,8 +512,82 @@ pub(super) fn resolve_nested_shapes(locations: &[Location], shapes: &mut [Option
                     .iter()
                     .filter_map(|&i| Some((locations[i], shapes[i].as_ref()?)))
                     .collect();
-                shapes[slot] = Some(put_in_place(shape, &map));
+                // GEN-7d, GEN-10: a single reading can double an expression
+                // or text at every step. Bound the copies before making
+                // them, including constants inside sizes and keys. Keep
+                // the written equality when expansion would be too large.
+                let heaviest = map
+                    .iter()
+                    .map(|(_, given)| stored_weight(given))
+                    .max()
+                    .unwrap_or(1);
+                if stored_weight(shape).saturating_mul(heaviest) <= WEIGHT {
+                    let placed = put_in_place(shape, &map);
+                    if !matches!(&placed, Argument::Constant(c) if crate::substitution::long_text(&c.value))
+                    {
+                        shapes[slot] = Some(placed);
+                    }
+                }
                 ready.push(slot);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Bounds on the readings used by finite admission and conversion.
+    use super::*;
+    use crate::hir::BinaryOperator;
+    use crate::types::ConstantValue;
+    use hgl_source::{SourceMap, Span};
+
+    /// GEN-7d, GEN-10: check storage directly with chains short enough
+    /// to fail the assertion safely even without the bound (#4989).
+    #[test]
+    fn nested_readings_bound_expression_nodes_and_text_bytes() {
+        let file = SourceMap::new().add("m.hgl", "x".repeat(22)).unwrap();
+        let locations: Vec<_> = (0..22)
+            .map(|i| Location::new(file, Span::new(i, i + 1)))
+            .collect();
+        let argument = |value| {
+            Argument::Constant(Constant {
+                text: String::new(),
+                value,
+            })
+        };
+        let name = |at| ConstantValue::Parameter {
+            name: "x".to_string(),
+            at,
+        };
+        for (start, count) in [
+            (name(locations[21]), 15),
+            (ConstantValue::Str("x".into()), 21),
+        ] {
+            let mut shapes = vec![Some(argument(start))];
+            for &at in &locations[..count] {
+                let twice = ConstantValue::Binary(
+                    BinaryOperator::Add,
+                    Box::new(name(at)),
+                    Box::new(name(at)),
+                );
+                shapes.push(Some(argument(twice)));
+            }
+            resolve_nested_shapes(&locations[..=count], &mut shapes);
+            assert!(shapes.iter().all(|shape| {
+                shape
+                    .as_ref()
+                    .is_some_and(|given| stored_weight(given) <= WEIGHT)
+            }));
+            if count == 21 {
+                assert_eq!(shapes[2], Some(argument(ConstantValue::Str("xxxx".into()))));
+                assert!(matches!(
+                    &shapes[11],
+                    Some(Argument::Constant(Constant {
+                        value: ConstantValue::Binary(..),
+                        ..
+                    }))
+                ));
             }
         }
     }

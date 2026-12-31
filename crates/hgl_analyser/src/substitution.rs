@@ -795,6 +795,12 @@ pub(crate) fn argument_weight(argument: &Argument) -> usize {
     argument_weight_with(argument, false)
 }
 
+/// GEN-10: storage for a reading of an equality, including the texts,
+/// sizes and keys that the ordinary type weight leaves out.
+pub(crate) fn stored_weight(argument: &Argument) -> usize {
+    argument_weight_with(argument, true)
+}
+
 /// [`argument_weight`], with `sizes` as [`weight_with`] has it.
 fn argument_weight_with(argument: &Argument, sizes: bool) -> usize {
     match argument {
@@ -1320,6 +1326,11 @@ fn substituted_weight(
 /// longer one stays the expression it is.
 const WORKED_OUT_TEXT: usize = 1024;
 
+/// GEN-7: whether a computed text should stay an expression in a reading.
+pub(crate) fn long_text(value: &ConstantValue) -> bool {
+    matches!(value, ConstantValue::Str(text) if text.len() > WORKED_OUT_TEXT)
+}
+
 /// The equalities of a `requires` while they are read, for
 /// [`EqualConstants`]. Each name of a module constant reads a copy of its
 /// value, so a short condition could ask for any number of long copies.
@@ -1385,6 +1396,12 @@ impl Equalities {
             Some((lighter, _)) => lighter.clone(),
             None => side,
         }
+    }
+
+    /// GEN-7d: the bounded pairs before simplification, so that type
+    /// equality classes can also join parameters with their written values.
+    pub(crate) fn into_pairs(self) -> Vec<(ConstantValue, ConstantValue)> {
+        self.pairs
     }
 
     /// What follows from all that were added.

@@ -1138,18 +1138,22 @@ impl Typer<'_> {
                 )
             };
             let told = |answer: Option<bool>| answer == Some(!positive);
+            if told(identity::one_type(node, written, same)) || told(self.one_value(node, equal)) {
+                return Some(());
+            }
+            // A value relation has no type to project. Do not expand its
+            // chain of equalities just to have one_type reject the subject.
+            written(&node.predicate_pair()?.0)?;
             let named: Vec<_> = node.generic_reads(self.env.program).collect();
-            let denied = told(identity::one_type(node, written, same))
-                || told(self.one_value(node, equal))
-                || equal.readings(&named).iter().any(|reading| {
-                    let map: Vec<_> = reading.iter().map(|(at, given)| (*at, given)).collect();
-                    // One too large to make is unknown, and proves nothing.
-                    let project = |node: &SourceUse| {
-                        let ty = substitute_within(&written(node)?, &map);
-                        whole(&ty).then(|| strip_null_where_resolved(ty))
-                    };
-                    told(identity::one_type(node, project, same))
-                });
+            let denied = equal.readings(&named).any(|reading| {
+                let map: Vec<_> = reading.iter().map(|(at, given)| (*at, given)).collect();
+                // One too large to make is unknown, and proves nothing.
+                let project = |node: &SourceUse| {
+                    let ty = substitute_within(&written(node)?, &map);
+                    whole(&ty).then(|| strip_null_where_resolved(ty))
+                };
+                told(identity::one_type(node, project, same))
+            });
             denied.then_some(())
         };
         said_by_sides(condition, true, &denied).is_some()

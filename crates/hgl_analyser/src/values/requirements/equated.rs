@@ -560,28 +560,31 @@ impl Typer<'_> {
                 state(at, choice);
             }
         }
-        for ([left, right], [one, other]) in self.constant_equalities(&condition) {
-            equalities.add(one, other, left.text().len() + right.text().len());
-        }
+        self.add_equalities(&condition, &mut equalities, false);
         equalities.follow()
     }
 
-    /// GEN-3, GEN-7: each equality that `condition` states of two constants,
-    /// as its operands and what [`Self::equal_constants`] reads them as.
-    fn constant_equalities(
+    /// GEN-3, GEN-7, GEN-10: charge each pair before reading the next.
+    /// A short name may stand for a long constant many times.
+    fn add_equalities(
         &self,
         condition: &SourceUse,
-    ) -> Vec<([SourceUse; 2], [ConstantValue; 2])> {
+        equalities: &mut Equalities,
+        only_parameters: bool,
+    ) {
         let mut relations = Vec::new();
         conjoined_relations(condition, &mut relations);
-        (relations.iter())
-            .filter(|relation| relation.predicate() == Some(Predicate::Equal))
-            .filter_map(|relation| {
-                let (left, right) = relation.predicate_pair()?;
-                let (one, other) = self.equal_constants(&left, &right)?;
-                Some(([left, right], [one, other]))
-            })
-            .collect()
+        for relation in relations {
+            if relation.predicate() == Some(Predicate::Equal)
+                && let Some((left, right)) = relation.predicate_pair()
+                && (!only_parameters
+                    || self.own_value_parameter(&left).is_some()
+                    || self.own_value_parameter(&right).is_some())
+                && let Some((one, other)) = self.equal_constants(&left, &right)
+            {
+                equalities.add(one, other, left.text().len() + right.text().len());
+            }
+        }
     }
 
     /// GEN-3, GEN-7: the values that the `requires` equates, each pair with a
@@ -590,11 +593,12 @@ impl Typer<'_> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Vec::new();
         };
-        (self.constant_equalities(&condition).into_iter())
-            .filter(|(operands, _)| {
-                (operands.iter()).any(|operand| self.own_value_parameter(operand).is_some())
-            })
-            .map(|(_, [one, other])| (unwritten(one), unwritten(other)))
+        let mut equalities = Equalities::new();
+        self.add_equalities(&condition, &mut equalities, true);
+        equalities
+            .into_pairs()
+            .into_iter()
+            .map(|(one, other)| (unwritten(one), unwritten(other)))
             .collect()
     }
 
