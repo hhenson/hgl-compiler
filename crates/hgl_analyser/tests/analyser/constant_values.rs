@@ -2055,6 +2055,37 @@ fn a_boolean_connective_short_circuits() {
     );
 }
 
+/// OPS-10, ERR-9: displacing a date starts at midnight. A known result
+/// outside the civil datetime range fails at the constant declaration.
+#[test]
+fn a_date_displacement_is_checked_at_midnight() {
+    expect(
+        "const FIRST: civil_datetime = @0001-01-01 - 0us\n\
+         const LAST: civil_datetime = 1us + @9999-12-31\n\
+         const fn take<const at: civil_datetime>() -> bool requires at == @0001-01-01T00:00 => true\n\
+         const fn at_midnight() -> bool => take<FIRST>()\n\
+         const fn take_last<const at: civil_datetime>() -> bool \
+         requires at == @9999-12-31T00:00:00.000001 => true\n\
+         const fn one_microsecond_later() -> bool => take_last<LAST>()\n\
+         const BAD: civil_datetime = @0001-01-01 - 1us\n\
+         const LATE: civil_datetime = @9999-12-31 + 1d\n",
+        &["8 constant.failure", "9 constant.failure"],
+    );
+}
+
+/// OPS-5, EXPR-20, ERR-9: a configured Boolean link evaluates both
+/// operands, while EXPR-6 lets the plain link skip its right operand.
+#[test]
+fn a_configured_boolean_link_keeps_operand_failures() {
+    expect(
+        "impl const fn or_{strict: bool}(lhs: bool, rhs: bool) -> bool => lhs\n\
+         const OK: bool = true || (1 // 0 > 0)\n\
+         const BAD: bool = true ||{strict: true} (1 // 0 > 0)\n\
+         const LEFT: bool = (1 // 0 > 0) ||{strict: true} true\n",
+        &["4 constant.failure", "5 constant.failure"],
+    );
+}
+
 /// TYPE-7, ERR-12: a constructor takes an `i64` or `str`, reading a
 /// nullable argument's payload. An enum member number requires an `i64`.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]

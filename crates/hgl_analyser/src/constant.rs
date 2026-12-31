@@ -78,9 +78,9 @@ use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::constant_terms::{operators_checked, temporal};
-use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
+use crate::hir::{BinaryOperator, Temporal, TypePackArgument, UnaryOperator, Value};
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
-use crate::type_facts::contains_query;
+use crate::type_facts::{contains_query, from_civil_parts};
 pub(crate) use crate::type_facts::{instant, temporal_type, type_has_instance_query};
 use crate::types::{
     Argument, ConstantValue, Detail, EnumOf, GenericKind, MemberOf, NamedKind, Scalar, Signature,
@@ -3968,7 +3968,8 @@ pub(crate) fn closed_requirement(used: (OwnerId, Use), scope: &Scope) -> Option<
 /// unrepresentable i64 result produces an HGL error"), a zero divisor
 /// of two `i64`, two durations or a duration by a number under the
 /// default `.fail` (NUM-12), a duration outside its range or scaled by
-/// a NaN or an infinity (OPS-10), and a tenor sum of two forms (TEN-2).
+/// a NaN or an infinity, a date displacement outside the civil range
+/// (OPS-10), and a tenor sum of two forms (TEN-2).
 pub(crate) fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) -> bool {
     use BinaryOperator as Op;
     use ConstantValue as V;
@@ -3977,6 +3978,11 @@ pub(crate) fn fails(operator: BinaryOperator, left: &ConstantValue, right: &Cons
         (operator, left, right)
     {
         return *count < 0;
+    }
+    if let (Op::Add | Op::Subtract, V::Temporal(date), V::Duration(_))
+    | (Op::Add, V::Duration(_), V::Temporal(date)) = (operator, left, right)
+    {
+        return temporal_type(date) == Scalar::Date;
     }
     matches!(
         (operator, left, right),
@@ -4478,6 +4484,13 @@ fn constant_arithmetic(
                 _ => None,
             }
         }
+        // OPS-10: a duration displaces a date from civil midnight.
+        (Op::Add | Op::Subtract, V::Temporal(date), V::Duration(micros))
+        | (Op::Add, V::Duration(micros), V::Temporal(date))
+            if temporal_type(date) == Scalar::Date =>
+        {
+            displaced_date(date, *micros, operator).map(V::Temporal)
+        }
         // TEN-2: "A sum, a difference, a negation, and a scaling apply
         // to each count. The operands of a sum or a difference are of
         // one form".
@@ -4492,6 +4505,32 @@ fn constant_arithmetic(
         _ => None,
     };
     worked_out.unwrap_or(V::Unevaluated)
+}
+
+/// OPS-10: apply core's checked date arithmetic and return the civil parts.
+fn displaced_date(date: &Temporal, micros: i64, operator: BinaryOperator) -> Option<Temporal> {
+    use rules::temporal::{Date, Duration};
+
+    let date = date.date?;
+    let date = Date::new(
+        i32::from(date.year),
+        i32::from(date.month),
+        i32::from(date.day),
+    )?;
+    let duration = Duration::from_micros(micros);
+    let civil = if operator == BinaryOperator::Subtract {
+        date.minus(duration)
+    } else {
+        date.plus(duration)
+    }
+    .ok()?;
+    let (year, month, day) = civil.date().parts();
+    Some(from_civil_parts(
+        year.into(),
+        month.into(),
+        day.into(),
+        civil.time().micros().into(),
+    ))
 }
 
 /// A duration of `count` microseconds divided by `divisor`: "the exact

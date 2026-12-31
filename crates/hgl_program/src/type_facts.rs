@@ -784,10 +784,9 @@ fn temporal_key(parts: &Temporal) -> String {
 
 /// The UTC `datetime` of an instant ([`instant`]).
 pub fn from_instant(instant: i128) -> Temporal {
-    let microsecond = instant.rem_euclid(1_000_000);
-    let seconds = instant.div_euclid(1_000_000);
-    let of_day = seconds.rem_euclid(86_400);
-    let mut days = seconds.div_euclid(86_400);
+    let micros_per_day = 86_400 * 1_000_000i128;
+    let micros_of_day = instant.rem_euclid(micros_per_day);
+    let mut days = instant.div_euclid(micros_per_day);
     // The year, then the month, counted off one at a time: a key is
     // made rarely, and this is plain to check.
     let mut year: i128 = 1;
@@ -823,12 +822,23 @@ pub fn from_instant(instant: i128) -> Temporal {
         days -= length;
         month += 1;
     }
-    // The `try_from`s cannot fail for an instant of a date TYPE-2 holds.
+    Temporal {
+        offset: Some(0),
+        ..from_civil_parts(year, month, days + 1, micros_of_day)
+    }
+}
+
+/// Assemble an offsetless temporal value from a calendar date and a
+/// microsecond count within that day (TYPE-2).
+pub fn from_civil_parts(year: i128, month: i128, day: i128, micros_of_day: i128) -> Temporal {
+    let of_day = micros_of_day / 1_000_000;
+    let microsecond = micros_of_day % 1_000_000;
+    // These conversions fit for a date and time that TYPE-2 holds.
     Temporal {
         date: Some(CalendarDate {
             year: u16::try_from(year).unwrap_or(u16::MAX),
             month: u8::try_from(month).unwrap_or(12),
-            day: u8::try_from(days + 1).unwrap_or(31),
+            day: u8::try_from(day).unwrap_or(31),
         }),
         time: Some(ClockTime {
             hour: u8::try_from(of_day / 3600).unwrap_or(0),
@@ -836,7 +846,7 @@ pub fn from_instant(instant: i128) -> Temporal {
             second: u8::try_from(of_day % 60).unwrap_or(0),
             microsecond: u32::try_from(microsecond).unwrap_or(0),
         }),
-        offset: Some(0),
+        offset: None,
         zone: None,
     }
 }
