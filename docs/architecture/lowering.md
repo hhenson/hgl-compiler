@@ -87,7 +87,9 @@ N3 (#3563) introduced lowered values for the written node hooks below.
 `wire::readers::Collector` numbers each input variant as a run or graph
 wires the call (ERR-12, ERR-15). This includes the fresh locals of each
 expanded loop pass (CTRL-5). Once wiring ends, `Readers` keeps the reads
-in that order for node planning and emission.
+in that order for node planning and emission. A held result taken as its
+nullable makes no variant. It is a read step before the call, so that the
+call is equal to one given the nullable by its producer (FN-3).
 
 `Lowered::nodes` holds one `Node` per concrete body and input variant.
 `NodeId` names its declaration, optional instance suffix (GEN-2) and

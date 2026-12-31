@@ -1,7 +1,10 @@
 //! Ordinary expressions in concrete bodies. A typed container can lower
 //! one value here, using the same decisions as a written hook (#3556).
 
-use super::{Block, Call, Calls, Collection, Element, Format, Lower, Make, Part, Reads, Source};
+use super::{
+    Block, Call, Calls, Collection, Compare, Element, Format, Lower, Make, Member, Part, Reads,
+    Source,
+};
 use crate::copies::{call_assigns, changes_in};
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
@@ -43,6 +46,10 @@ pub struct Value {
     /// TIME-1, TIME-9. The part of an input, or the entry of the result, that a
     /// typed value reads or asks.
     pub part: Option<Box<Part>>,
+    /// EXPR-7, EXPR-8. The part of an ordinary value that a typed value reads.
+    pub member: Option<Box<Member>>,
+    /// OPS-2, TYPE-14. The two operands of a typed `==` or `!=` of nullable values.
+    pub compare: Option<Box<Compare>>,
     /// TYPE-5, EXPR-8. What a typed construction is made of.
     pub make: Option<Box<Make>>,
     /// EXPR-9, TYPE-16. What a typed set, dictionary or change of one is.
@@ -170,8 +177,8 @@ impl Value {
                 .any(|argument| argument.value.leaves()),
             K::Typed(_) => {
                 let element = self.element.as_ref();
-                // The plans of a part, a construction and a collection are left out: the C++
-                // target asks this too, and its text does not depend on them.
+                // The other plans are left out: the C++ target asks this too, and its text
+                // does not depend on them.
                 element.is_some_and(|of| of.list.leaves() || of.index.leaves())
             }
             _ => false,
@@ -365,18 +372,18 @@ impl Values<'_> {
             // Not in `typed`, which ends a default that calls itself (UNIT-8).
             let element = self.element(expr).map(Box::new);
             // An element of a window has its plan, and needs no second one.
-            let (part, make, collection) = if self.reads.plans_parts() && element.is_none() {
-                (self.part(expr), self.make(expr), self.collection(expr))
-            } else {
-                (None, None, None)
-            };
-            Value {
+            let mut value = Value {
                 element,
-                part: part.map(Box::new),
-                make: make.map(Box::new),
-                collection: collection.map(Box::new),
                 ..self.typed(expr)
+            };
+            if self.reads.plans_parts() && value.element.is_none() {
+                value.part = self.part(expr).map(Box::new);
+                value.member = self.member(expr).map(Box::new);
+                value.compare = self.compare(expr).map(Box::new);
+                value.make = self.make(expr).map(Box::new);
+                value.collection = self.collection(expr).map(Box::new);
             }
+            value
         })
     }
 
@@ -424,6 +431,8 @@ impl Values<'_> {
             kind,
             element: None,
             part: None,
+            member: None,
+            compare: None,
             make: None,
             collection: None,
         }
@@ -548,7 +557,9 @@ impl Values<'_> {
                 }),
                 self.flow(expr, plain(then) && otherwise.as_deref().is_none_or(plain)),
             ),
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 let block = self.reads.value_block(statements, self.locals);
                 K::Do(
                     block,
