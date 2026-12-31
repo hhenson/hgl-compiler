@@ -23,6 +23,7 @@ fn a_repeat_read_late_is_not_folded_away() {
         declaration: program.modules[0].scope["H"][0],
         offset_left_out: false,
         nullable: false,
+        alias: None,
     };
     let field = |name: &str| {
         ConstantValue::Field(Box::new(held.clone()), name.to_string(), Default::default())
