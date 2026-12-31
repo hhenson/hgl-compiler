@@ -59,6 +59,7 @@ fn a_dictionary_with_octets_settles_and_can_be_read() {
             module: 0,
             declaration: 0,
             offset_left_out: false,
+            shape: None,
             nullable: false,
             alias: None,
         },
