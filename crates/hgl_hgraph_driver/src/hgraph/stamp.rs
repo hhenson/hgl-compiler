@@ -16,7 +16,7 @@ use super::build::{
     CORE_WRAPPER, Workspace, application_target, test_target_stem, write_if_changed,
 };
 use super::plan::Program;
-use super::providers::{Files, Root};
+use super::providers::{Files, Names, Root};
 use crate::LimitArgs;
 use crate::replace::Replacements;
 
@@ -787,7 +787,7 @@ fn remove(path: &Path) -> Result<(), String> {
 pub(super) fn key<'a>(
     sources: &[(String, Vec<u8>)],
     roots: impl Iterator<Item = Root>,
-    names: impl Iterator<Item = &'a BTreeSet<String>>,
+    names: impl Iterator<Item = Names<'a>>,
     providers: &Files,
     limits: LimitArgs,
     denied: &[Denied],
@@ -837,10 +837,14 @@ pub(super) fn key<'a>(
         add(&[kept]);
         add(root.as_bytes());
     }
-    for names in names {
-        add(&(names.len() as u64).to_le_bytes());
-        for name in names {
-            add(name.as_bytes());
+    // LIB-16: a hit skips the source loader's ownership check.
+    for scope in names {
+        add(scope.library.unwrap_or_default().as_bytes());
+        for names in scope.sets {
+            add(&(names.len() as u64).to_le_bytes());
+            for name in names {
+                add(name.as_bytes());
+            }
         }
     }
     // NATIVE-7: what a provider is compiled from. Which modules have one is
@@ -1043,7 +1047,7 @@ mod tests {
     #[test]
     fn a_source_is_keyed_with_its_providers_root() {
         let sources = [("m.hgl".to_string(), b"module m\n".to_vec())];
-        let named_key = |root: &Root, names: &BTreeSet<String>, denied: &[Denied]| {
+        let scoped_key = |root: &Root, scope: Names<'_>, denied: &[Denied]| {
             let limits = LimitArgs {
                 nesting_limit: 1,
                 tree_depth_limit: 1,
@@ -1056,7 +1060,7 @@ mod tests {
             super::key(
                 &sources,
                 std::iter::once(root.clone()),
-                std::iter::once(names),
+                std::iter::once(scope),
                 &Files::default(),
                 limits,
                 denied,
@@ -1069,6 +1073,16 @@ mod tests {
             .unwrap()
         };
         let none = BTreeSet::new();
+        let named_key = |root: &Root, names: &BTreeSet<String>, denied: &[Denied]| {
+            scoped_key(
+                root,
+                Names {
+                    library: None,
+                    sets: [names, &none, &none],
+                },
+                denied,
+            )
+        };
         let denied_key = |root: &Root, denied: &[Denied]| named_key(root, &none, denied);
         let key = |root: &Root| denied_key(root, &[]);
         let roots = [
@@ -1084,6 +1098,21 @@ mod tests {
         // LIB-12: nor is one made while the manifest named another library.
         let named = BTreeSet::from(["std".to_string()]);
         assert_ne!(named_key(&roots[0], &named, &[]), key(&roots[0]));
+
+        // LIB-16: a new owner or even a source-less transitive library
+        // can reject an unchanged module.
+        for scope in [
+            Names {
+                library: Some("pricing"),
+                sets: [&none; 3],
+            },
+            Names {
+                library: None,
+                sets: [&none, &none, &named],
+            },
+        ] {
+            assert_ne!(scoped_key(&roots[0], scope, &[]), key(&roots[0]));
+        }
 
         // A build made without `--deny` is not reused for one with it.
         let denied = denied_key(&roots[0], &[Denied::DebugPrint]);

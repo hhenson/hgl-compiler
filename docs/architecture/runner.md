@@ -117,6 +117,8 @@ Repeat `--test-path PATH` to select cases in several files or directories.
 A directory includes its subdirectories and sources reached through links
 within it, including when the selector uses an alias for a source root.
 A source reached through several paths contributes its cases once.
+Selection and test inventories share the source loader’s unique names,
+including escaped paths for non-UTF-8 filenames.
 Each path must exist within the source roots. The path and name filters
 combine when both are supplied.
 Declaration- and import-owned cases are independent of the name filter
@@ -185,7 +187,9 @@ not show it: it is for the compiler's own checks. The outcomes, what is
 printed and the exit status are those without it. `FILE` is made, or
 emptied, before anything is read, and written once the outcomes are known: a
 command that ends before then leaves it empty, which is no record. A record
-that cannot be written makes the status 1.
+that cannot be written makes the status 1. The writer takes an exclusive
+lock before clearing the file and holds it through the write. A competing
+writer fails without changing the record.
 
 The driver keeps complete lines from the host's results file after an
 interrupted run. Before clearing old results, it compares the results file

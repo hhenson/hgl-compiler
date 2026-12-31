@@ -700,7 +700,7 @@ it. Write the hgl version on a single line in `DIR/hgl-debug.txt`.
 A toolchain is prepared once and kept under the cache in
 `toolchains/<hash>`, the hash of which build of hgraph's libraries it
 links and whether it is a debug build's, the SDK's headers and libraries,
-and the dependency libraries. It also includes the compiler's contents,
+and the dependency headers, CMake packages and libraries. It also includes the compiler's contents,
 family and version, the build banner from the same predefined-macro probe,
 the selected `ld.lld` version, the flags, the runtime library's sources,
 the [precompiled header setting](cli.md#precompiled-c-header)
@@ -714,6 +714,10 @@ is the description every generated unit is built with
 header and checks for both `hgl_pch.h` and its compiled form on reuse
 (`hgl_pch.h.gch` for GCC or `hgl_pch.h.pch` for clang). With `--no-pch`,
 it skips that step and requires an explicit `null` header in the description.
+The driver checks the installed runtime against `runtime.digest` before
+reusing a program or toolchain. A mismatch triggers a fresh installation
+under the toolchain lock and invalidates descriptions for every optimisation
+level so their precompiled headers are rebuilt on demand.
 The toolchain key is part of the program stamp, so switching modes also
 updates the workspace's Ninja commands.
 
@@ -979,7 +983,8 @@ After Ninja succeeds, the driver records a stamp with the BLAKE3 digest of
 each built object and executable. The key includes the source contents,
 core, every file under `native/hgraph/` of each tree the sources are in and
 where each link to a directory there leads, where each source's providers
-are kept or why it has none, the libraries each source's manifest names, the checks `--deny` asked for, the HGL compiler version and executable
+are kept or why it has none, the libraries each source's manifest names,
+its module owner and reserved library prefixes (LIB-16), the checks `--deny` asked for, the HGL compiler version and executable
 contents, the prepared toolchain and flags, and any application
 replacements. Provider scans skip the selected toolchain's cache entry during
 preparation and recovery. Other entries need a local cache marker or a valid

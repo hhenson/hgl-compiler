@@ -32,7 +32,7 @@ const LIBRARIES: &str = "HGL_NATIVE_LIBRARIES";
 
 /// A version of how a kept library is built and laid out: raised when
 /// either changes, so that what an older `hgl` kept is not taken.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// The installed library, in an entry.
 const RUNTIME: &str = "runtime";
@@ -200,7 +200,7 @@ pub(super) fn key(toolchain: &Toolchain, runtime: &[(&str, &[u8])]) -> Result<St
     // The dependency prefix can hold other packages' libraries too.
     let deps = &toolchain.hgraph.deps;
     field(&mut hash, b"dependencies");
-    tree(&mut hash, &deps.join("include"))?;
+    dependency_headers(&mut hash, deps)?;
     let lib = deps.join("lib");
     let mut libraries: Vec<PathBuf> = fs::read_dir(&lib)
         .and_then(|entries| entries.map(|entry| Ok(entry?.path())).collect())
@@ -212,14 +212,29 @@ pub(super) fn key(toolchain: &Toolchain, runtime: &[(&str, &[u8])]) -> Result<St
         field(&mut hash, name.as_encoded_bytes());
         file(&mut hash, library)?;
     }
+    Ok(hash.finalize().to_hex().to_string())
+}
+
+/// Both the installed toolchain and the shared library depend on these files.
+pub(super) fn dependency_headers(hash: &mut blake3::Hasher, deps: &Path) -> Result<(), String> {
+    let include = deps.join("include");
+    if include
+        .try_exists()
+        .map_err(|error| format!("{}: {error}", include.display()))?
+    {
+        tree(hash, &include)?;
+    }
     for package in ["fmt", "spdlog", "simdjson"] {
-        let directory = lib.join("cmake").join(package);
-        field(&mut hash, package.as_bytes());
-        if directory.exists() {
-            tree(&mut hash, &directory)?;
+        let directory = deps.join("lib/cmake").join(package);
+        field(hash, package.as_bytes());
+        if directory
+            .try_exists()
+            .map_err(|error| format!("{}: {error}", directory.display()))?
+        {
+            tree(hash, &directory)?;
         }
     }
-    Ok(hash.finalize().to_hex().to_string())
+    Ok(())
 }
 
 /// Adds `bytes` with their length, so that two fields never read as one.
@@ -269,7 +284,7 @@ fn tree(hash: &mut blake3::Hasher, root: &Path) -> Result<(), String> {
 }
 
 /// The digest of the files under `root`.
-fn tree_digest(root: &Path) -> Result<String, String> {
+pub(super) fn tree_digest(root: &Path) -> Result<String, String> {
     let mut hash = blake3::Hasher::new();
     tree(&mut hash, root)?;
     Ok(hash.finalize().to_hex().to_string())

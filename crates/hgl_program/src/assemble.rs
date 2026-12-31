@@ -76,6 +76,7 @@ pub fn assemble(
                 file: header.file,
                 part: line.part.as_ref().map(|token| token.text.to_string()),
                 imports: Vec::new(),
+                bindings: Default::default(),
                 path_at,
                 header: index,
             },

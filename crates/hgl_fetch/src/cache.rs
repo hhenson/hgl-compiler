@@ -1,7 +1,7 @@
 //! The cache of library trees: `libraries/NAME/COMMIT/` (LIB-11).
 //!
 //! A tree is written under another name and renamed into place, so a fetch
-//! that stops half way leaves no tree. A tree in place is never changed.
+//! that stops half way leaves no tree. A verified tree is never changed.
 
 use std::fs;
 use std::io;
@@ -91,7 +91,25 @@ impl Cache {
 
     /// Whether the tree of `name` at `commit` is in place.
     pub fn has(&self, name: &str, commit: &str) -> bool {
-        self.tree(name, commit).is_dir()
+        let Ok(expected) = fs::read(self.inventory(name).join(commit)) else {
+            return false;
+        };
+        inventory(&self.tree(name, commit))
+            .is_ok_and(|actual| expected.as_slice() == actual.as_bytes())
+    }
+
+    /// Keep metadata outside the checkout, even when the release uses every filename.
+    fn inventory(&self, name: &str) -> PathBuf {
+        self.root.join(".inventory").join(name)
+    }
+
+    /// Supply the inventory for a synthetic checkout in a CLI test.
+    #[cfg(feature = "test_hooks")]
+    pub fn index_fixture(&self, name: &str, commit: &str) {
+        let metadata = self.inventory(name);
+        fs::create_dir_all(&metadata).unwrap();
+        let digest = inventory(&self.tree(name, commit)).unwrap();
+        fs::write(metadata.join(commit), digest.as_bytes()).unwrap();
     }
 
     /// A new staging directory for a tree of `name`, beside the trees of
@@ -105,15 +123,67 @@ impl Cache {
             .tempdir_in(directory)
     }
 
-    /// Renames the staged `tree` into place as the tree of `name` at
-    /// `commit`. A tree already in place, which another fetch may have put
-    /// there meanwhile, is kept as it is: it is the same commit.
+    /// LIB-11: only publish the inventory of a fresh checkout. Projects
+    /// sharing a cache may repair the same entry at the same time.
     pub(crate) fn install(&self, tree: &Path, name: &str, commit: &str) -> io::Result<()> {
+        let digest = inventory(tree)?;
+        let metadata = self.inventory(name);
+        fs::create_dir_all(&metadata)?;
+        let guard = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(metadata.join("install.lock"))?;
+        guard.lock()?;
+        if self.has(name, commit) {
+            return Ok(());
+        }
         let place = self.tree(name, commit);
-        match fs::rename(tree, &place) {
-            Ok(()) => Ok(()),
-            Err(_) if place.is_dir() => Ok(()),
-            Err(error) => Err(error),
+        // Move damage aside into a disposable directory on the same volume.
+        let old = self.stage(name)?;
+        match fs::rename(&place, old.path().join("old")) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        fs::rename(tree, place)?;
+        let mut staged = tempfile::NamedTempFile::new_in(&metadata)?;
+        io::Write::write_all(&mut staged, digest.as_bytes())?;
+        staged.persist(metadata.join(commit))?;
+        Ok(())
+    }
+}
+
+/// LIB-11: frame relative names, kinds and contents in deterministic order.
+/// Hash a link as a link, without walking out of the staged Git tree.
+fn inventory(root: &Path) -> io::Result<blake3::Hash> {
+    if !root.symlink_metadata()?.is_dir() {
+        return Err(io::Error::other("expected a library directory"));
+    }
+    let mut hash = blake3::Hasher::new();
+    for entry in walkdir::WalkDir::new(root).sort_by_file_name().min_depth(1) {
+        let entry = entry?;
+        let path = entry.path();
+        let name = path
+            .strip_prefix(root)
+            .map_err(io::Error::other)?
+            .as_os_str()
+            .as_encoded_bytes();
+        hash.update(&(name.len() as u64).to_le_bytes()).update(name);
+        let kind = entry.file_type();
+        if kind.is_dir() {
+            hash.update(b"d");
+        } else if kind.is_symlink() {
+            let target = fs::read_link(path)?;
+            hash.update(b"l")
+                .update(blake3::hash(target.as_os_str().as_encoded_bytes()).as_bytes());
+        } else if kind.is_file() {
+            let mut contents = blake3::Hasher::new();
+            contents.update_reader(fs::File::open(path)?)?;
+            hash.update(b"f").update(contents.finalize().as_bytes());
+        } else {
+            return Err(io::Error::other("unexpected library file type"));
         }
     }
+    Ok(hash.finalize())
 }

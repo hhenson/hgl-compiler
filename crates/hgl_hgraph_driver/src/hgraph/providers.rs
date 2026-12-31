@@ -86,17 +86,31 @@ pub(super) fn roots(trees: &SourceTrees) -> impl Iterator<Item = Root> {
         .map(|tree| tree.map_or(Err("no manifest"), kept))
 }
 
-/// The library names each source file is held to, `[dependencies]` and then,
-/// for one under `tests`, `[test-dependencies]`: a part of the build key for the same reason. A
-/// `use` can lose its entry while another manifest keeps the library in the
-/// build (LIB-12).
-pub(super) fn names(trees: &SourceTrees) -> impl Iterator<Item = &BTreeSet<String>> {
+/// LIB-12, LIB-16: the manifest inputs to import and ownership checks.
+/// A transitive library can reserve a prefix even with no source files.
+pub(super) struct Names<'a> {
+    /// Owner of a library module, where the tree is a library.
+    pub(super) library: Option<&'a str>,
+    /// Ordinary dependencies, applicable test dependencies and reserved prefixes.
+    pub(super) sets: [&'a BTreeSet<String>; 3],
+}
+
+/// Keep the scopes aligned with sources, including files outside a manifest.
+pub(super) fn names(trees: &SourceTrees) -> impl Iterator<Item = Names<'_>> {
     static NONE: BTreeSet<String> = BTreeSet::new();
-    trees.paths().iter().flat_map(|file| {
-        file.tree.iter().flat_map(|tree| {
-            let test_names = if file.tests { &tree.test_names } else { &NONE };
-            [&tree.names, test_names]
-        })
+    trees.paths().iter().map(|file| match &file.tree {
+        None => Names {
+            library: None,
+            sets: [&NONE; 3],
+        },
+        Some(tree) => Names {
+            library: tree.library.as_deref(),
+            sets: [
+                &tree.names,
+                if file.tests { &tree.test_names } else { &NONE },
+                &tree.uses,
+            ],
+        },
     })
 }
 

@@ -24,7 +24,7 @@ own manifest's tree. The driver implements the
 [project root and compiler checks](architecture/cli.md#project-roots)
 and [release selection for add and update](architecture/cli.md#fetching-libraries)
 of LIB-12 and LIB-13. [Libraries that use libraries](architecture/cli.md#fetching-libraries)
-(LIB-3, LIB-9, LIB-10), a locked tree that is missing (LIB-11),
+(LIB-3, LIB-9, LIB-10), a missing or damaged locked tree (LIB-11),
 [`hgl libraries`](architecture/cli.md#listing-libraries) (LIB-12), the
 [libraries a `use` may name](architecture/cli.md#project-roots) (LIB-12) and the
 module names of a library (LIB-16) are implemented. LIB-15 is partial: `hgl prepare`

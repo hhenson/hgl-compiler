@@ -265,7 +265,7 @@ fn cmake_ninja(ninja: &Path, _: &Path) -> Result<PathBuf, String> {
 
 /// A version of what is made for a toolchain: raised when what this
 /// driver makes changes, so that what an older `hgl` made is not used.
-const FORMAT: u32 = 9;
+const FORMAT: u32 = 10;
 
 /// The compiler flag for a generated program's optimisation level.
 fn optimisation_flag(level: Optimisation) -> String {
@@ -717,6 +717,9 @@ impl Toolchain {
             Err(error) => return Err(format!("{}: {error}", toolchains.display())),
         };
         sdk_headers(&self.hgraph.sdk.join("include"), root)?.hash(&mut hash);
+        let mut headers = blake3::Hasher::new();
+        library::dependency_headers(&mut headers, &self.hgraph.deps)?;
+        headers.finalize().as_bytes().hash(&mut hash);
         hash_dependency_libraries(&self.hgraph.deps.join("lib"), &mut hash);
         runtime.hash(&mut hash);
         Ok(format!("{:016x}", hash.finish()))
@@ -753,7 +756,9 @@ impl Toolchain {
         } else {
             BASE_DESCRIPTION
         });
-        if let Some(description) = read_cached_description(&described) {
+        if runtime_ready(&directory)
+            && let Some(description) = read_cached_description(&described)
+        {
             return Ok(description);
         }
         let cmake = which::which("cmake").map_err(|_| {
@@ -764,6 +769,23 @@ impl Toolchain {
         // A provider's include path can reach this cache before it is ready.
         mark_toolchain(&directory)?;
         let clock = super::timing::Timing::start();
+        // Invalidate all PCH descriptions before replacing their input headers.
+        // An interrupted repair must leave no usable description.
+        for path in [
+            directory.join(RUNTIME_DIGEST),
+            directory.join(BASE_DESCRIPTION),
+            directory.join(DESCRIPTION),
+            directory
+                .join(Optimisation::Normal.name())
+                .join(DESCRIPTION),
+            directory.join(Optimisation::Full.name()).join(DESCRIPTION),
+        ] {
+            if let Err(error) = fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!("{} could not be removed: {error}", path.display()));
+            }
+        }
         let kept = library::Kept::of(self);
         let installed = directory.join("runtime");
         let taken = kept.as_ref().is_some_and(|kept| kept.take(&installed));
@@ -790,6 +812,10 @@ impl Toolchain {
         if kept.is_some() {
             library::add_run_paths(&mut description.link, &description.libraries);
         }
+        write_text(
+            &directory.join(RUNTIME_DIGEST),
+            &library::tree_digest(&runtime)?,
+        )?;
         description.save(&described)?;
         Ok(description)
     }
@@ -797,7 +823,7 @@ impl Toolchain {
     /// Reads a toolchain that has already been prepared. Its description
     /// is published by an atomic rename after preparation succeeds.
     pub(super) fn prepared(&self, cache: &Path, key: &str) -> Option<Description> {
-        self.prepared_in(&toolchain_directory(cache, key))
+        self.prepared_in(&toolchain_directory(cache, key), Optimisation::None)
     }
 
     /// Reads the settings used to build a cached program.
@@ -808,7 +834,7 @@ impl Toolchain {
         level: Optimisation,
     ) -> Option<Description> {
         if !self.no_pch && level != Optimisation::None {
-            return self.prepared_in(&toolchain_directory(cache, key).join(level.name()));
+            return self.prepared_in(&toolchain_directory(cache, key), level);
         }
         let mut description = self.prepared(cache, key)?;
         if level != Optimisation::None {
@@ -818,8 +844,15 @@ impl Toolchain {
     }
 
     /// Read the description only if its precompiled header is ready too.
-    fn prepared_in(&self, directory: &Path) -> Option<Description> {
-        let description = cached_description(directory)?;
+    fn prepared_in(&self, root: &Path, level: Optimisation) -> Option<Description> {
+        if !runtime_ready(root) {
+            return None;
+        }
+        let description = if level == Optimisation::None {
+            cached_description(root)?
+        } else {
+            cached_description(&root.join(level.name()))?
+        };
         match &description.header {
             None if self.no_pch => Some(description),
             Some(header) if !self.no_pch => {
@@ -1049,14 +1082,16 @@ impl Toolchain {
         if self.no_pch {
             return Ok(description);
         }
-        let mut directory = toolchain_directory(cache, key);
+        let root = toolchain_directory(cache, key);
+        // Serialize every PCH publication with runtime repair.
+        let held = lock(&root)?;
+        let mut directory = root.clone();
         if level != Optimisation::None {
             directory.push(level.name());
         }
         fs::create_dir_all(&directory)
             .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
-        let held = lock(&directory)?;
-        if let Some(cached) = self.prepared_in(&directory) {
+        if let Some(cached) = self.prepared_in(&root, level) {
             return Ok(cached);
         }
         description.header = self.precompile(&directory, &description, &held, interrupt)?;
@@ -1721,6 +1756,17 @@ fn mark_toolchain(directory: &Path) -> Result<(), String> {
         .persist_noclobber(&marker)
         .map_err(|error| failed(error.error))?;
     Ok(())
+}
+
+/// Written only after installation and configuration have succeeded.
+const RUNTIME_DIGEST: &str = "runtime.digest";
+
+fn runtime_ready(directory: &Path) -> bool {
+    let path = directory.join(RUNTIME_DIGEST);
+    local_regular_file(&path)
+        && fs::read_to_string(path).is_ok_and(|expected| {
+            library::tree_digest(&directory.join("runtime")).is_ok_and(|actual| actual == expected)
+        })
 }
 
 /// Reads a finished description from a regular file in the cache entry.
@@ -2864,6 +2910,17 @@ mod tests {
         }
     }
 
+    fn install_fixture(directory: &Path) {
+        let runtime = directory.join("runtime");
+        fs::create_dir_all(runtime.join("lib")).unwrap();
+        fs::write(runtime.join("lib/library"), "library").unwrap();
+        fs::write(
+            directory.join(super::RUNTIME_DIGEST),
+            super::library::tree_digest(&runtime).unwrap(),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn an_edited_runtime_misses_the_shared_installation() {
         let cache = tempfile::tempdir().unwrap();
@@ -2875,6 +2932,7 @@ mod tests {
         assert_eq!(key, tool.key_with_runtime(root, &files).unwrap());
         let directory = super::toolchain_directory(root, &key);
         fs::create_dir_all(&directory).unwrap();
+        install_fixture(&directory);
         let description = read_description(
             r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
         )
@@ -2886,6 +2944,13 @@ mod tests {
             tool.prepared(root, &tool.try_key(root).unwrap()),
             Some(description)
         );
+
+        let installed = directory.join("runtime/lib/library");
+        fs::write(&installed, "changed").unwrap();
+        assert!(tool.prepared(root, &key).is_none());
+        fs::remove_file(installed).unwrap();
+        assert!(tool.prepared(root, &key).is_none());
+        install_fixture(&directory);
 
         // Change one byte of the actual embedded header, keeping its name and size.
         let (_, header) = files
@@ -3177,6 +3242,7 @@ mod tests {
         let key = plain.key();
         let entry = super::toolchain_directory(root.path(), &key);
         fs::create_dir_all(&entry).unwrap();
+        install_fixture(&entry);
         let description = read_description(
             r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
         )
@@ -3208,6 +3274,7 @@ mod tests {
             let key = plain.key();
             let directory = root.join("toolchains").join(&key);
             fs::create_dir_all(&directory).unwrap();
+            install_fixture(&directory);
             let described = directory.join(super::DESCRIPTION);
             let mut json = serde_json::json!({
                 "family": family.word(), "compiler": "c++",
@@ -3362,6 +3429,20 @@ mod tests {
 
             fs::write(&library, "replacement library").unwrap();
             assert_ne!(original, toolchain.key(), "{name}");
+        }
+    }
+
+    #[test]
+    fn dependency_headers_and_packages_key_the_local_toolchain() {
+        let bundle = release(None);
+        let tool = toolchain(&bundle.path().join("libexec"), Build::Optimised, false);
+        for name in ["include/fmt/format.h", "lib/cmake/fmt/fmt-config.cmake"] {
+            let path = tool.hgraph.deps.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "before").unwrap();
+            let before = tool.key();
+            fs::write(&path, "edited").unwrap();
+            assert_ne!(before, tool.key(), "{name}");
         }
     }
 
@@ -3548,6 +3629,7 @@ mod tests {
             let other = project.path().join("other-cache");
             assert_ne!(cold, toolchain.try_key(&other).unwrap());
         }
+        install_fixture(&entry);
         let description = read_description(
             r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
         )

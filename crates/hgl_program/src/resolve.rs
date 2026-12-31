@@ -1609,11 +1609,7 @@ impl<'a> Resolver<'a> {
             if generics.contains(&&*alias.text) {
                 return Vec::new();
             }
-            let Some(import) = declared.files[file]
-                .imports
-                .iter()
-                .find(|import| *import.name == *alias.text && import.kind == ImportKind::Alias)
-            else {
+            let Some(import) = declared.files[file].alias(&alias.text) else {
                 return Vec::new();
             };
             let Some(target) = import.module else {
@@ -1626,11 +1622,7 @@ impl<'a> Resolver<'a> {
         } else if generics.contains(&name) {
             // The struct's own generic parameter is no parent.
             Vec::new()
-        } else if let Some(import) = declared.files[file]
-            .imports
-            .iter()
-            .find(|import| import.name == name)
-        {
+        } else if let Some(import) = declared.files[file].import(name) {
             if import.kind == ImportKind::Alias {
                 return Vec::new();
             }
@@ -3097,10 +3089,7 @@ impl<'a> Resolver<'a> {
     /// The module, import or prelude name that a local hides, by where it is
     /// bound (UNIT-12).
     fn hidden_declaration(&self, name: &str) -> Option<Location> {
-        let import = self.module.files[self.file]
-            .imports
-            .iter()
-            .find(|import| import.name == name);
+        let import = self.module.files[self.file].import(name);
         match import {
             Some(import) => Some(import.at),
             None => self.module_or_prelude(name).map(|declared| declared.at),
@@ -3123,11 +3112,7 @@ impl<'a> Resolver<'a> {
 
     /// A module, import or prelude callable that an ordinary binding hides.
     fn hidden_callable(&self, name: &str) -> Option<Location> {
-        let declaration = if let Some(import) = self.module.files[self.file]
-            .imports
-            .iter()
-            .find(|import| import.name == name)
-        {
+        let declaration = if let Some(import) = self.module.files[self.file].import(name) {
             if import.kind == ImportKind::Alias {
                 return None;
             }
@@ -3375,10 +3360,7 @@ impl<'a> Resolver<'a> {
         }
 
         // A `use` of the file (UNIT-2: imports bind in their own file).
-        let import = self.module.files[self.file]
-            .imports
-            .iter()
-            .find(|import| import.name == name);
+        let import = self.module.files[self.file].import(name);
         if let Some(import) = import {
             if import.kind == ImportKind::Alias {
                 self.diagnostics.emit(
@@ -3582,10 +3564,7 @@ impl<'a> Resolver<'a> {
         if bound.is_none() && self.reject_default_name(alias) {
             return None;
         }
-        let import = self.module.files[self.file]
-            .imports
-            .iter()
-            .find(|import| *import.name == *alias.text && import.kind == ImportKind::Alias);
+        let import = self.module.files[self.file].alias(&alias.text);
         let Some(import) = import else {
             self.diagnostics.emit(
                 error(

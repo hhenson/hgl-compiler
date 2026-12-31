@@ -883,3 +883,30 @@ fn a_missing_lock_is_in_step_with_a_manifest_that_names_no_library() {
         Err(OutOfStep::NoLock)
     );
 }
+
+/// LIB-9, LIB-10: each new manifest exposes only its successor, even
+/// when the chain is reached through both dependency tables.
+#[test]
+fn a_chain_advances_one_lock_row_at_a_time() {
+    let entry = |i| format!("lib{i} = {{ git = 'https://e.org/lib{i}', release = '2026.1.1' }}\n");
+    let project = manifest(&format!(
+        "[dependencies]\n{}[test-dependencies]\n{}",
+        entry(0),
+        entry(0)
+    ));
+    let rows = (0..50)
+        .map(|i| row(&format!("lib{i}"), "2026.1.1", false))
+        .collect();
+    let lock = Lock::new(&project, rows);
+    let graph = LockGraph::new(&lock, &project).unwrap();
+    let mut known = BTreeMap::new();
+    let mut frontier = graph.frontier(&known, true).unwrap();
+    for i in 0..50 {
+        assert_eq!(frontier.take_new(), [i]);
+        let dependencies = if i == 49 { String::new() } else { entry(i + 1) };
+        let (name, parsed) = library(&format!("lib{i}"), &dependencies);
+        known.insert(name, parsed);
+        frontier.advance(&known, &[i]).unwrap();
+    }
+    assert!(frontier.take_new().is_empty());
+}

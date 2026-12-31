@@ -403,10 +403,7 @@ fn bind_implementations(program: &mut Program, index: usize, diagnostics: &mut D
         }
 
         // A selective import of the implementation's own file (UNIT-2).
-        let import = module.files[implementation.file]
-            .imports
-            .iter()
-            .find(|import| import.name == name);
+        let import = module.files[implementation.file].import(name);
         if let Some(import) = import {
             // An import that names nothing has been reported.
             let Some(target) = import.module else {
@@ -637,6 +634,56 @@ mod tests {
         assert!(found.into_iter().eq((0..ITEMS).rev()));
         // A search would make about a million comparisons.
         assert!(examined.get() <= 8 * ITEMS, "{}", examined.get());
+    }
+
+    /// UNIT-2: look up each imported wrapper target in its own file.
+    #[test]
+    fn selective_imports_keep_their_first_binding_and_written_order() {
+        use std::fmt::Write as _;
+        // A separator avoids primitive keywords such as f64.
+        let names: Vec<_> = (1..=200).map(|i| format!("f_{i}")).collect();
+        let mut exported = String::from("module b\n");
+        let mut consumer = format!(
+            "module a\nuse b::{{{}}}\nuse b::{{f_1}}\n",
+            names.join(", ")
+        );
+        for name in &names {
+            writeln!(exported, "export const fn {name}() -> i64 => 42").unwrap();
+            writeln!(consumer, "const fn wrap_{name}() -> i64 => {name}()").unwrap();
+        }
+        let mut sources = SourceMap::new();
+        let files = [
+            parsed(&mut sources, "a.hgl", &consumer),
+            parsed(&mut sources, "b.hgl", &exported),
+        ];
+        let store = build(&files);
+        let mut diagnostics = Diagnostics::new();
+        let mut program = crate::assemble::assemble(&store, &[], &mut diagnostics);
+        for module in &mut program.modules {
+            crate::declare::declare(module, &store, &[&[], &[]], &mut diagnostics);
+        }
+        super::resolve(&mut program, &mut diagnostics);
+        crate::resolve::resolve(&mut program, &store, &mut diagnostics);
+        let module = &program.modules[0];
+        let calls = module
+            .uses
+            .iter()
+            .filter(|used| {
+                matches!(
+                    used.binding,
+                    crate::program::Binding::Declarations { module: 1, .. }
+                )
+            })
+            .map(|used| &used.name);
+        assert!(calls.eq(&names));
+        let file = &module.files[0];
+        assert_eq!(file.imports.len(), 201);
+        for (index, name) in names.iter().enumerate() {
+            assert!(std::ptr::eq(
+                file.import(name).unwrap(),
+                &file.imports[index]
+            ));
+        }
     }
 
     /// UNIT-2, UNIT-3: a module that is imported often is one edge, and the

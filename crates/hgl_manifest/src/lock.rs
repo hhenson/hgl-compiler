@@ -273,9 +273,10 @@ fn read_libraries(reader: &mut Reader, value: &Value) -> Result<Vec<Library>, Er
         return Err(reader.refuse("library", "must be a list of `[[library]]` tables"));
     };
     let mut libraries: Vec<Library> = Vec::new();
+    let mut names = BTreeSet::new();
     for (index, item) in items.iter().enumerate() {
         let library = read_library(reader, &format!("library[{index}]"), item)?;
-        if libraries.iter().any(|held| held.name == library.name) {
+        if !names.insert(library.name.clone()) {
             return Err(reader.refuse(
                 &format!("library[{index}].name"),
                 format!("`{}` is locked twice", library.name),
@@ -501,15 +502,85 @@ pub struct LockGraph<'a> {
     /// The project's own entries.
     requirements: BTreeMap<String, Wanted>,
     /// The lock's libraries, by name.
-    rows: BTreeMap<&'a str, &'a Library>,
+    rows: BTreeMap<&'a str, usize>,
 }
 
 /// The libraries that one of the project's tables reaches.
+#[derive(Default)]
 struct Reach {
-    names: BTreeSet<String>,
-    /// Those of them whose manifest was not given. Where there is none, the
-    /// table reaches no others.
-    unread: BTreeSet<String>,
+    seen: BTreeSet<usize>,
+    unread: BTreeSet<usize>,
+}
+
+/// LIB-9, LIB-10: incremental reachability by lock row for an expanding
+/// collection of manifests. A row can be reached through both tables.
+pub struct Frontier<'g, 'a> {
+    graph: &'g LockGraph<'a>,
+    ordinary: Reach,
+    tests: Reach,
+    test: bool,
+    new: BTreeSet<usize>,
+    checked_ordinary: bool,
+    checked_all: bool,
+}
+
+impl Frontier<'_, '_> {
+    /// Newly requested indices in lock order, for cached-first scheduling.
+    pub fn take_new(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.new)
+            .into_iter()
+            .filter(|index| self.test || self.ordinary.unread.contains(index))
+            .collect()
+    }
+
+    /// Expand just the manifests added since the previous step.
+    pub fn advance(
+        &mut self,
+        manifests: &BTreeMap<String, Manifest>,
+        loaded: &[usize],
+    ) -> Result<(), OutOfStep> {
+        for (reach, ordinary) in [(&mut self.ordinary, true), (&mut self.tests, false)] {
+            let next = loaded
+                .iter()
+                .copied()
+                .filter(|index| reach.unread.remove(index))
+                .collect::<Vec<_>>();
+            for index in &next {
+                reach.seen.remove(index);
+            }
+            self.graph
+                .expand(reach, next, manifests, ordinary, &mut self.new)?;
+        }
+        self.check()
+    }
+
+    /// When ordinary reach is complete the test marks are decidable.
+    /// Only after both tables are complete can all orphans be ruled out.
+    fn check(&mut self) -> Result<(), OutOfStep> {
+        let whole = self.ordinary.unread.is_empty();
+        let all = whole && self.tests.unread.is_empty();
+        if (whole && !self.checked_ordinary) || (all && !self.checked_all) {
+            for (index, row) in self.graph.lock.libraries.iter().enumerate() {
+                if self.ordinary.seen.contains(&index) {
+                    continue;
+                }
+                if self.tests.seen.contains(&index) {
+                    if !row.test {
+                        return Err(OutOfStep::Library {
+                            name: row.name.clone(),
+                        });
+                    }
+                } else if all || !row.test {
+                    return Err(OutOfStep::Orphan {
+                        name: row.name.clone(),
+                    });
+                }
+            }
+            self.checked_ordinary = whole;
+            self.checked_all = all;
+        }
+        Ok(())
+    }
 }
 
 impl<'a> LockGraph<'a> {
@@ -530,8 +601,8 @@ impl<'a> LockGraph<'a> {
         }
         // A lock built in memory can bypass the reader, which refuses this.
         let mut rows = BTreeMap::new();
-        for row in &lock.libraries {
-            if rows.insert(row.name.as_str(), row).is_some() {
+        for (index, row) in lock.libraries.iter().enumerate() {
+            if rows.insert(row.name.as_str(), index).is_some() {
                 return Err(OutOfStep::Library {
                     name: row.name.clone(),
                 });
@@ -539,9 +610,10 @@ impl<'a> LockGraph<'a> {
         }
         let requirements = project.requirements();
         for (name, wanted) in &requirements {
-            let Some(row) = rows.get(name.as_str()) else {
+            let Some(&index) = rows.get(name.as_str()) else {
                 return Err(OutOfStep::NoLibrary { name: name.clone() });
             };
+            let row = &lock.libraries[index];
             // One that only `[test-dependencies]` name may still be reached
             // through an ordinary library; `unread` sees that.
             let marked = row.test && !wanted.test_only;
@@ -570,6 +642,20 @@ impl<'a> LockGraph<'a> {
         manifests: &BTreeMap<String, Manifest>,
         test: bool,
     ) -> Result<Vec<&'a Library>, OutOfStep> {
+        Ok(self
+            .frontier(manifests, test)?
+            .take_new()
+            .into_iter()
+            .map(|index| &self.lock.libraries[index])
+            .collect())
+    }
+
+    /// Check live path entries once and seed both dependency tables (LIB-10).
+    pub fn frontier(
+        &self,
+        manifests: &BTreeMap<String, Manifest>,
+        test: bool,
+    ) -> Result<Frontier<'_, 'a>, OutOfStep> {
         for library in &self.lock.libraries {
             let Source::Path { dependencies, .. } = &library.source else {
                 continue;
@@ -585,50 +671,51 @@ impl<'a> LockGraph<'a> {
                 });
             }
         }
-        let ordinary = self.reach(&self.project.dependencies, manifests)?;
-        let tests = self.reach(&self.project.test_dependencies, manifests)?;
-        let whole = ordinary.unread.is_empty();
-        for row in &self.lock.libraries {
-            let name = row.name.clone();
-            if ordinary.names.contains(&row.name) {
-                if row.test {
-                    return Err(OutOfStep::Library { name });
-                }
-            } else if whole && tests.names.contains(&row.name) {
-                if !row.test {
-                    return Err(OutOfStep::Library { name });
-                }
-            } else if whole && (tests.unread.is_empty() || !row.test) {
-                return Err(OutOfStep::Orphan { name });
-            }
-        }
-        let unread = |row: &&Library| {
-            ordinary.unread.contains(&row.name) || (test && tests.unread.contains(&row.name))
+        let mut frontier = Frontier {
+            graph: self,
+            ordinary: Reach::default(),
+            tests: Reach::default(),
+            test,
+            new: BTreeSet::new(),
+            checked_ordinary: false,
+            checked_all: false,
         };
-        Ok(self.lock.libraries.iter().filter(unread).collect())
+        for (entries, reach, ordinary) in [
+            (&self.project.dependencies, &mut frontier.ordinary, true),
+            (&self.project.test_dependencies, &mut frontier.tests, false),
+        ] {
+            // The constructor checked every direct requirement.
+            let next = entries
+                .keys()
+                .map(|name| self.rows[name.as_str()])
+                .collect();
+            self.expand(reach, next, manifests, ordinary, &mut frontier.new)?;
+        }
+        frontier.check()?;
+        Ok(frontier)
     }
 
-    /// The libraries `entries` of the project reach, each held to every
-    /// entry that names it on the way (LIB-3, LIB-9).
-    fn reach(
+    /// Check every incoming requirement but expand a row only once per table.
+    fn expand(
         &self,
-        entries: &Entries,
+        reach: &mut Reach,
+        mut next: Vec<usize>,
         manifests: &BTreeMap<String, Manifest>,
-    ) -> Result<Reach, OutOfStep> {
-        let mut reach = Reach {
-            names: BTreeSet::new(),
-            unread: BTreeSet::new(),
-        };
-        let mut next: Vec<&String> = entries.keys().collect();
-        while let Some(name) = next.pop() {
-            if !reach.names.insert(name.clone()) {
+        ordinary: bool,
+        new: &mut BTreeSet<usize>,
+    ) -> Result<(), OutOfStep> {
+        while let Some(index) = next.pop() {
+            if !reach.seen.insert(index) {
                 continue;
             }
-            let Some(row) = self.rows.get(name.as_str()) else {
-                return Err(OutOfStep::NoLibrary { name: name.clone() });
-            };
+            let row = &self.lock.libraries[index];
+            let name = &row.name;
+            if ordinary && row.test {
+                return Err(OutOfStep::Library { name: name.clone() });
+            }
             let Some(manifest) = manifests.get(name) else {
-                reach.unread.insert(name.clone());
+                reach.unread.insert(index);
+                new.insert(index);
                 continue;
             };
             for (dependency, entry) in &manifest.dependencies {
@@ -638,11 +725,12 @@ impl<'a> LockGraph<'a> {
                         name: dependency.clone(),
                     });
                 }
-                let Some(locked) = self.rows.get(dependency.as_str()) else {
+                let Some(&target) = self.rows.get(dependency.as_str()) else {
                     return Err(OutOfStep::NoLibrary {
                         name: dependency.clone(),
                     });
                 };
+                let locked = &self.lock.libraries[target];
                 let decided = self
                     .requirements
                     .get(dependency)
@@ -656,10 +744,10 @@ impl<'a> LockGraph<'a> {
                         name: dependency.clone(),
                     });
                 }
-                next.push(dependency);
+                next.push(target);
             }
         }
-        Ok(reach)
+        Ok(())
     }
 
     /// Whether the locked `source` serves a library's `entry` for `name`. The
