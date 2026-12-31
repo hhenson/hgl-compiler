@@ -385,3 +385,39 @@ const fn c<R, V, {declared}>(x: V, {taken}) -> R requires {equal} && R == T0? =>
 "
     ));
 }
+
+/// TYPE-10, TYPE-11, GEN-13, GEN-3b.5: a size and a value argument are parts of a type,
+/// so equal types have equal ones (#4395).
+#[test]
+fn equal_types_have_equal_sizes_and_value_arguments() {
+    cases(
+        "struct Grid<const K: i64> { cell: i64 }
+struct Scale<const K: f64> { cell: i64 }
+const fn a<P, T, const N: i64, const M: i64>(x: list<T, N>) -> P requires P == list<T, N> && P == list<T, M> && N != M => x #! type/type.mismatch EXPR-5
+const fn b<P, T, const N: i64, const M: i64>(x: list<T, N>) -> P requires N != M && P == list<T, M> && P == list<T, N> => x #! type/type.mismatch EXPR-5
+const fn c<P, T, const N: i64, const M: i64>(x: list<T, N>) -> P requires P == list<T, N> && P == list<T, M> => x
+const fn d<P, T, const N: i64, const M: i64>(x: list<T, M>) -> list<T, N> requires P == list<T, N> && P == list<T, M> => x
+const fn e<P, const N: i64, const M: i64>(x: Grid<N>) -> P requires P == Grid<N> && P == Grid<M> && N != M => x #! type/type.mismatch EXPR-5
+const fn f<P, const N: i64, const M: i64>(x: Grid<N>) -> P requires P == Grid<N> && P == Grid<M> && !(N in {M, 7}) => x #! type/type.mismatch EXPR-5
+const fn g<P, T, const N: i64>(x: list<T, N>) -> P requires P == list<T, N> && P == list<T, 2> && N != 2 => x #! type/type.mismatch EXPR-5
+const fn h<P, Q, T, const N: i64>(x: list<T, N>) -> P requires P == list<T, N> && P == list<T, 2> && Q == Grid<N> && Q == Grid<3> => x #! type/type.mismatch EXPR-5
+const fn i<P, T, const N: i64, const M: i64>(x: list<T, N>) -> P requires P == list<T, N> && N != M => x
+const fn m<P, R, V, T, const N: i64, const M: i64>(x: V) -> R requires P == rolling_window<T, N> && P == rolling_window<T, M> && N != M && R == V? => x #! type/type.mismatch EXPR-5
+const fn n<P, R, V, T, const N: i64, const M: i64>(x: V) -> R requires P == rolling_window<T, N, N> && P == rolling_window<T, M> && N == M && R == V? => x
+const fn k<P, T, const N: i64, const M: i64>(x: list<T, N>) -> P requires P == list<T, N> && P == list<T, M> && N == 2 && M == 3 => x #! type/type.mismatch EXPR-5
+const fn l<P, Q, T, const N: i64, const M: i64>(x: Q) -> P requires P == list<T, N> && Q == list<T, M> && N == M => x
+const fn j<P, const N: f64, const M: f64>(x: Scale<N>) -> P requires P == Scale<N> && P == Scale<M> && N != M => x
+",
+    );
+}
+
+/// GEN-13d, GEN-3b.5: a type too large to put in place is not known, and
+/// does not show that a condition fails (#4395).
+#[test]
+fn a_type_too_large_to_make_denies_nothing() {
+    let places = vec!["i64"; 5999].join(", ");
+    cases(&format!(
+        "const fn a<P, T, U, V, R>(x: V, u: U) -> R requires T == tuple<U, {places}> && P == list<T> && P != str && R == V? => x
+"
+    ));
+}

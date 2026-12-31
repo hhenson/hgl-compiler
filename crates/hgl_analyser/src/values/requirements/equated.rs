@@ -17,14 +17,15 @@ use super::{
     strip_null_where_resolved, substitute_within,
 };
 use crate::body::terms::Predicate;
+use crate::declared::symbolic_argument;
 use crate::hir::TypePackArgument;
 use crate::program::{Binding, Declaration};
 use crate::substitution::{EqualConstants, Equalities};
 use crate::type_facts::mentions_any;
 use crate::types::{
-    Argument, ConstantValue, GenericKind, GenericParameter, NamedKind, Scalar, Type,
+    Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Scalar, Type,
 };
-use crate::values::equal_types::resolve_nested_shapes;
+use crate::values::equal_types::{Slots, resolve_nested_shapes};
 use crate::values::{SourceUse, Typer};
 
 /// The arguments available to a positive quantifier during one
@@ -481,25 +482,32 @@ impl Typer<'_> {
     /// when a field loop introduces a new type for the current field.
     pub(in crate::values) fn refresh_conversion_bounds(&mut self) {
         let domains = self.conversion_domains();
-        let slots: Vec<_> = self
-            .env
-            .signature
-            .generics
-            .iter()
-            .filter(|generic| matches!(generic.kind, GenericKind::Type | GenericKind::Plain))
-            .map(|generic| (generic.at, generic.name.as_str()))
-            .chain(
-                self.flow
-                    .fields()
-                    .iter()
-                    .map(|field| (field.at, field.label.as_str())),
-            )
-            .collect();
+        let generics = &self.env.signature.generics;
         let is_pack = |at: Location| {
-            let mut generics = self.env.signature.generics.iter();
-            generics.any(|slot| slot.at == at && matches!(slot.kind, GenericKind::Pack { .. }))
+            (generics.iter())
+                .any(|slot| slot.at == at && matches!(slot.kind, GenericKind::Pack { .. }))
         };
-        let equal = domains.equal_types(&slots, &is_pack);
+        let types = generics.iter().filter(|generic| match &generic.kind {
+            GenericKind::Type | GenericKind::Plain => true,
+            GenericKind::Value(ty) => equal_as_one_constant(ty),
+            GenericKind::Pack { .. } => false,
+        });
+        // GEN-10h: a selected field participates like a type parameter.
+        let fields = self.flow.fields().iter().map(|field| {
+            let name = field.label.clone();
+            (
+                field.at,
+                Argument::Type(Type::Parameter { name, at: field.at }),
+            )
+        });
+        let slots = Slots {
+            parameters: types
+                .map(|generic| (generic.at, symbolic_argument(generic)))
+                .chain(fields)
+                .collect(),
+            is_pack: &is_pack,
+        };
+        let equal = domains.equal_types(self.equal_values(), &slots);
         // GEN-3b.5: equalities that exclude each other leave no combination.
         let trials = (equal.as_ref()).and_then(|equal| self.trials_stated(&domains, equal));
         self.flow.state_trials(trials);
@@ -562,10 +570,29 @@ impl Typer<'_> {
         equalities.follow()
     }
 
+    /// GEN-3, GEN-7: the values that the `requires` equates, each pair with a
+    /// parameter on one side or both: `N == M`, `N == 2`.
+    fn equal_values(&self) -> Vec<(Argument, Argument)> {
+        let mut relations = Vec::new();
+        if let Some(condition) = self.env.declaration.written_condition(self.env.program) {
+            conjoined_relations(&condition, &mut relations);
+        }
+        (relations.iter())
+            .filter(|relation| relation.predicate() == Some(Predicate::Equal))
+            .filter_map(|relation| {
+                let (left, right) = relation.predicate_pair()?;
+                let own = [&left, &right].map(|side| self.own_value_parameter(side));
+                own.iter().flatten().next()?;
+                let (left, right) = self.equal_constants(&left, &right)?;
+                Some((unwritten(left), unwritten(right)))
+            })
+            .collect()
+    }
+
     /// GEN-3, GEN-7: the constants that the operands of an equality come to,
     /// still naming the parameters they are computed from, where both are of
     /// one type whose `==` holds of one constant alone (GEN-3c, condition 4).
-    fn equal_constants(
+    pub(super) fn equal_constants(
         &self,
         left: &SourceUse,
         right: &SourceUse,
@@ -579,16 +606,7 @@ impl Typer<'_> {
             Some(_) => return None,
             None => self.typed_value(left.view(), None).ok()?.ty()?.clone(),
         };
-        // TYPE-7: two members of one enum are equal where they are the same
-        // member.
-        if !matches!(
-            ty,
-            Type::Scalar(Scalar::I64 | Scalar::Bool | Scalar::Str | Scalar::Duration)
-                | Type::Named {
-                    kind: NamedKind::Enum,
-                    ..
-                }
-        ) {
+        if !equal_as_one_constant(&ty) {
             return None;
         }
         let read = |operand: &SourceUse, own: Option<&GenericParameter>| {
@@ -607,6 +625,28 @@ impl Typer<'_> {
         };
         Some((read(left, own[0])?, read(right, own[1])?))
     }
+}
+
+/// `value` as an argument, for a comparison that does not read its text.
+pub(super) fn unwritten(value: ConstantValue) -> Argument {
+    Argument::Constant(Constant {
+        text: String::new(),
+        value,
+    })
+}
+
+/// GEN-3c, condition 4: whether `==` of two values of `ty` holds of one
+/// constant alone. It does not for an `f64`, which has two zeros and a NaN.
+/// TYPE-7: two members of one enum are equal where they are the same member.
+fn equal_as_one_constant(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Scalar(Scalar::I64 | Scalar::Bool | Scalar::Str | Scalar::Duration)
+            | Type::Named {
+                kind: NamedKind::Enum,
+                ..
+            }
+    )
 }
 
 /// A generic value parameter as the constant that names it.

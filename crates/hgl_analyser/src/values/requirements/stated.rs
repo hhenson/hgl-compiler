@@ -6,6 +6,7 @@
 //! condition: what the body states of a T holds for the callee, and lets it
 //! be given where an S is expected (GEN-7d).
 
+use super::equated::unwritten;
 use super::fields::FieldCondition;
 use super::options::written_options;
 use super::{
@@ -1029,29 +1030,56 @@ impl Typer<'_> {
         Some(if too_many { Vec::new() } else { groups })
     }
 
-    /// GEN-3b.5, GEN-7d.1: whether the types in `equal` make `condition`
-    /// false. That rules out every combination, even without a finite domain.
+    /// GEN-3b.5, GEN-7d.1: whether the types and values in `equal` make
+    /// `condition` false. That rules out every combination, even without a
+    /// finite domain.
     fn denies_equal_types(&self, condition: &SourceUse, equal: &EqualTypes) -> bool {
         let denied = |node: &SourceUse, positive: bool| {
             let written = |node: &SourceUse| {
                 let ty = self.env.written_of(node.owner, node.used)?;
                 whole(ty).then(|| ty.clone())
             };
-            let same = |left: &Type, right: &Type| equal.equates(left, right);
+            let same = |left: &Type, right: &Type| {
+                equal.equates(
+                    &Argument::Type(left.clone()),
+                    &Argument::Type(right.clone()),
+                )
+            };
             let told = |answer: Option<bool>| answer == Some(!positive);
             let named: Vec<_> = node.generic_reads(self.env.program).collect();
             let denied = told(identity::one_type(node, written, same))
+                || told(self.one_value(node, equal))
                 || equal.readings(&named).iter().any(|reading| {
                     let map: Vec<_> = reading.iter().map(|(at, given)| (*at, given)).collect();
+                    // One too large to make is unknown, and proves nothing.
                     let project = |node: &SourceUse| {
                         let ty = substitute_within(&written(node)?, &map);
-                        Some(strip_null_where_resolved(ty))
+                        whole(&ty).then(|| strip_null_where_resolved(ty))
                     };
                     told(identity::one_type(node, project, same))
                 });
             denied.then_some(())
         };
         said_by_sides(condition, true, &denied).is_some()
+    }
+
+    /// TYPE-10, GEN-3b.5: what the relation `node` comes to where its left
+    /// operand is one value by `equal` with the right, or with a member of the
+    /// set. `None` for any other, as in [`identity::one_type`].
+    fn one_value(&self, node: &SourceUse, equal: &EqualTypes) -> Option<bool> {
+        let (left, right) = node.predicate_pair()?;
+        let same = |other: &SourceUse| {
+            (self.equal_constants(&left, other))
+                .is_some_and(|(one, two)| equal.equates(&unwritten(one), &unwritten(two)))
+        };
+        match node.predicate()? {
+            Predicate::Equal => same(&right).then_some(true),
+            Predicate::NotEqual => same(&right).then_some(false),
+            Predicate::Membership if right.constraint_set() => {
+                right.parts().any(|member| same(&member)).then_some(true)
+            }
+            _ => None,
+        }
     }
 
     /// GEN-3e, GEN-7d: the structs that the `requires` of the declaration

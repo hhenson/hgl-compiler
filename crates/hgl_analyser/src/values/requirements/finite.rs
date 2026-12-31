@@ -15,7 +15,7 @@ use crate::program::Binding;
 use crate::type_facts::stays_atomic;
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
 use crate::values::Typer;
-use crate::values::equal_types::{EqualTypes, combinations};
+use crate::values::equal_types::{EqualTypes, Slots, combinations};
 use crate::values::fit::whole;
 use crate::values::inference::mentions;
 use crate::values::operands::DeclarationOperands;
@@ -870,18 +870,17 @@ pub(in crate::values) struct FiniteDomains {
 impl FiniteDomains {
     /// GEN-7d.1, GEN-10h.1: keep exact type relationships for parameters
     /// and selected fields even when there are no finite choices to enumerate.
-    /// `None` where no types satisfy all of them (GEN-3b.5).
+    /// `None` where nothing satisfies all of them (GEN-3b.5).
+    /// `equal` has the values that the `requires` equates.
     pub(super) fn equal_types(
         &self,
-        slots: &[(Location, &str)],
-        is_pack: &dyn Fn(Location) -> bool,
+        mut equal: Vec<(Argument, Argument)>,
+        slots: &Slots<'_>,
     ) -> Option<EqualTypes> {
         let parameter = |at: Location| {
-            let (_, name) = slots.iter().find(|(slot, _)| *slot == at)?;
-            let name = (*name).to_owned();
-            Some(Type::Parameter { name, at })
+            let (_, own) = slots.parameters.iter().find(|(slot, _)| *slot == at)?;
+            Some(own.clone())
         };
-        let mut equal = Vec::new();
         for group in &self.groups {
             let mut own = group.slots.iter().filter_map(|slot| match slot {
                 FiniteSlot::Parameter(at) => parameter(*at),
@@ -898,15 +897,15 @@ impl FiniteDomains {
             {
                 // `P == list<T> && P == list<i64>`: the one type listed for P
                 // is equal to what is written for it as well.
-                if let Some([Argument::Type(only)]) = self.parameter_choices(*at) {
+                if let Some([only @ Argument::Type(_)]) = self.parameter_choices(*at) {
                     equal.push((subject.clone(), only.clone()));
                 }
-                equal.push((subject, ty.clone()));
+                equal.push((subject, Argument::Type(ty.clone())));
             }
         }
-        let known = EqualTypes::of(equal, slots, is_pack)?;
+        let known = EqualTypes::of(equal, slots)?;
         let listed = |at| self.parameter_choices(at).map(<[_]>::to_vec);
-        known.admit(listed, is_pack).then_some(known)
+        known.admit(listed, slots).then_some(known)
     }
 
     fn group(&self, slot: &FiniteSlot) -> Option<usize> {
