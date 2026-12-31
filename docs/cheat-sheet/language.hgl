@@ -106,6 +106,8 @@ instantiate same<str>
 operator without_candidate<T>(value: T) -> i64
 # expect-error(operator, "operator.no_candidate")
 instantiate without_candidate<i64>
+# expect-error(operator, "operator.no_candidate")
+instantiate without_candidate<any>
 
 # GEN-3b, GEN-7b, GEN-13b. Every remaining type must support the operator.
 const fn smaller<T>(a: T, b: T) -> bool
