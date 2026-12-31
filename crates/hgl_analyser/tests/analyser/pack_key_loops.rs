@@ -116,6 +116,24 @@ fn the_issue_example_unrolls_one_pass_per_key() {
     assert_eq!(increments, 2, "one `count += 1` per key");
 }
 
+/// UNIT-10, LEX-10, GEN-17b: a later local leaves the pack view visible.
+#[test]
+fn a_later_arg_keys_local_does_not_hide_the_pack_view() {
+    let checked = module(concat!(
+        "const fn id(x: i64) -> i64 => x\n",
+        "const fn keys<...Ps>(f: const fn(...{Ps}) -> i64) -> str {\n",
+        "    var names = \"\"\n",
+        "    for k in arg_keys(Ps) { names += k }\n",
+        "    let arg_keys = names\n",
+        "    return arg_keys\n",
+        "}\n",
+        "test order { assert keys(id) == \"x\" }\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let instance = instance_with_keys(&checked, "keys", &[("x", Type::Scalar(Scalar::I64))]);
+    assert_eq!(string_literals(&instance), ["x"]);
+}
+
 /// GEN-17: a tuple that captures the caller's pack beside the function that
 /// names it keeps those names where the instance is made (#1976).
 #[test]
