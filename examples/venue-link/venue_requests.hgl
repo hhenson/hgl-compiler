@@ -11,7 +11,8 @@ struct Receipt {
 channel venue_requests(send: atomic<list<Query>>) -> atomic<Receipt>
 export native adaptor simulated_receipts serves venue_requests
 
-request submit(to: atomic<i64>) -> response<atomic<i64>, i64>
+# SVC-7: allow one second for each receipt.
+request submit{timeout: duration = 1s}(to: atomic<i64>) -> response<atomic<i64>, i64>
 
 fn queries(requests: dict<tuple<requestor_id, request_id>, atomic<i64>>) -> atomic<list<Query>> {
     when modified(requests) {
