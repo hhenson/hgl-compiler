@@ -1,6 +1,6 @@
 module review.first_written_fields
 
-# eval-run: compiler, 7 tests: the runtime notes a field's first value by the C++ view of its form #4613
+# eval-run: compiler, 8 tests: the runtime notes a field's first value by the C++ view of its form #4613
 # CTRL-13.2, END-3, TYPE-16i: the source gives a field its first value in the
 # cycle in which the reader leaves it. The reader never held the field, so its
 # delta does not name it in `removed`.
@@ -45,6 +45,29 @@ test a_window_first_written_as_the_reader_leaves {
     assert eval watch(pick: [true, false],
         left: [delta<Fields>(n: 1), delta<Fields>(last: 7)],
         right: [delta<Fields>(n: 2), _]) == [{,}, _]
+}
+
+# The program of #4613: the source writes the struct whole as the reader leaves.
+struct Book {
+    tags: set<str>
+    n: i64? = null
+}
+
+fn removed_from_book(b: Book) -> set<str> {
+    when modified(b) { return delta_value(b).removed }
+}
+
+fn books(pick: bool, left: Book, right: Book) -> set<str> {
+    let chosen = if pick { left } else { right }
+    return removed_from_book(chosen)
+}
+
+test a_struct_first_written_whole_as_the_reader_leaves {
+    assert eval books(
+        pick: [true, false],
+        left: [delta<Book>(n: 1), Book(tags: {"a",}, n: 1)],
+        right: [delta<Book>(n: 2), _],
+    ) == [{,}, _]
 }
 
 fn removed_positions(p: tuple<i64, set<str>>) -> set<i64> {
