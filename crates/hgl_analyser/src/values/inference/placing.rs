@@ -180,6 +180,7 @@ impl<'a> Typer<'a> {
             let contextual = placed.contextual.len();
             let value = given.values[position].take();
             let argument = match (assigned.slot, value) {
+                _ if assigned.omitted => None,
                 (Some(index), value) => {
                     // EXPR-9, ERR-9: read_without_place already discarded
                     // readings to repeat. Keep a literal that reported a
