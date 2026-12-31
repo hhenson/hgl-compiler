@@ -59,6 +59,8 @@ pub(super) struct Modes {
     type_query: bool,
     /// A query in a hook sees its payload types without reading endpoints (TYPE-18).
     query_payload: bool,
+    /// A dictionary tuple whose only context comes from its siblings (EXPR-9).
+    inferred_tuple: Option<Location>,
     /// The root of a child endpoint being named, such as `parts` in `valid(parts[1])` (TIME-9).
     naming: Option<Location>,
     /// The place read to diagnose a value given to a `ref` result (FN-16).
@@ -160,6 +162,9 @@ impl Modes {
     /// The cold operand of `type(...)` (TYPE-18).
     const TYPE_QUERY: Position<bool> = Position(|modes| &mut modes.type_query);
     const QUERY_PAYLOAD: Position<bool> = Position(|modes| &mut modes.query_payload);
+    /// A dictionary entry with partial tuple context (EXPR-9).
+    pub(super) const INFERRED_TUPLE: Position<Option<Location>> =
+        Position(|modes| &mut modes.inferred_tuple);
     /// A child endpoint being named (TIME-9).
     pub(super) const NAMING: Position<Option<Location>> = Position(|modes| &mut modes.naming);
     /// A value given to a `ref` result (FN-16).
@@ -252,6 +257,11 @@ impl Modes {
     /// Whether the enclosing hook supplies the query's local types (FN-12).
     pub(super) fn query_payload(&self) -> bool {
         self.query_payload
+    }
+
+    /// Whether the tuple has only its siblings to supply context (EXPR-9).
+    pub(super) fn inferred_tuple(&self, at: Location) -> bool {
+        self.inferred_tuple == Some(at)
     }
 
     /// The child endpoint being named (TIME-9).

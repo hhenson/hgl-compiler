@@ -538,6 +538,7 @@ test an_audit_row_is_held_in_a_struct {
     assert audit_row_names(row) == "minor;"
     assert audit_cells(row.cells) == ("GBP", 250)
     assert first_cell_filled(row.cells)
+    assert first_cell_filled(("minor;", 250, true))
     assert eval amount_cells(row: [null, row.cells]) == [_, ("GBP", 250)]
 }
 ```
@@ -553,11 +554,11 @@ const fn audit_header_width() -> i64 => 1
 export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[audit_header_width():]
 ```
 
-`first_cell_filled` gives the first of those cells to the operator
-`cell_filled`. The bound `{1:*}` makes sure that there is one, and the
-`each` states that the operator takes every type of the pack, so the
-call is accepted where the function is declared ([GEN-7b][generics],
-[GEN-10][generics]).
+The bound `{1:*}` guarantees at least one cell after the changed field
+names. `Ts[FIRST_CELL]` selects its type, so only that cell needs a
+`cell_filled` candidate. In `("minor;", 250, true)`, the amount passes
+the check and the trailing approval flag can be a `bool`
+([GEN-16][generics], [GEN-17b][generics]).
 
 ```hgl
 /** Whether one cell of an audit row holds a value. */
@@ -565,9 +566,12 @@ operator cell_filled<T>(cell: T) -> bool
 impl const fn cell_filled(cell: str) -> bool => cell != ""
 impl const fn cell_filled(cell: i64) -> bool => cell != 0
 
+# GEN-16, GEN-17b: position zero in Ts follows the changed field names.
+const FIRST_CELL: i64 = 0
+
 /** Whether the first cell after the changed field names holds a value. */
 export const fn first_cell_filled<...Ts{1:*}>(row: tuple<str, ...Ts>) -> bool
-    requires each T in types(Ts) { cell_filled(T) -> bool }
+    requires cell_filled(Ts[FIRST_CELL]) -> bool
 {
     let cells = audit_cells(row)
     return cell_filled(cells[0])

@@ -17,6 +17,7 @@ use crate::values::operands::SourceOperands;
 use easy_ext::ext;
 
 use super::lifting::sequence_element;
+use super::modes::Modes;
 use super::{SourceUse, Written};
 use crate::body::terms::{Literal, Operand, Predicate};
 use hgl_diagnostics::{Category, Location};
@@ -1577,10 +1578,14 @@ impl<'a> Typer<'a> {
                 // independently. A null entry can use the whole column.
                 let mut read = |part: &SourceUse, ty: &Type, has_null: &mut bool| {
                     *has_null |= branch_is_null(part);
-                    let placed = !unplaced
-                        || whole(ty)
-                        || matches!(ty, Type::Tuple(_))
-                        || branch_takes_its_type(part);
+                    let placed = !unplaced || whole(ty) || branch_takes_its_type(part);
+                    if !placed && matches!(ty, Type::Tuple(_)) {
+                        return self.with_position(
+                            Modes::INFERRED_TUPLE,
+                            Some(part.ungrouped().at()),
+                            |typer| typer.read_source_with_fit(part, Some(ty), fit),
+                        );
+                    }
                     self.read_source_with_fit(part, placed.then_some(ty), fit)
                 };
                 let key = read(&key, key_type, &mut key_null);
@@ -1706,6 +1711,11 @@ impl<'a> Typer<'a> {
             .map(|(index, item)| match expected {
                 Some(expected) => {
                     let ty = &expected[index];
+                    // EXPR-9, TYPE-14: a hole in an inferred dictionary
+                    // column supplies no place for this tuple entry.
+                    if self.modes.inferred_tuple(node.at()) && !whole(ty) {
+                        return self.expression(item, None);
+                    }
                     let element = self.read_source_with_fit(item, Some(ty), fit);
                     self.fit_literal_part(element, ty, "this element of the tuple", fit)
                 }

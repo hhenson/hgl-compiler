@@ -1485,6 +1485,22 @@ fn direct_dictionary_tuple_context() {
     }
 }
 
+/// EXPR-9, TYPE-14: neither a tuple's own inferred shape nor a
+/// second tuple with the same hole supplies a type for a null.
+#[test]
+fn dictionary_tuple_positions_without_context() {
+    for (entries, count) in [("1: (1, null)", 1), ("1: (1, null), 2: (2, null)", 2)] {
+        let checked = super::module(&format!(
+            "const fn direct() -> i64 {{\n    let d = {{{entries}}}\n    return 0\n}}\n"
+        ));
+        assert_eq!(checked.findings.len(), count, "{}", checked.report);
+        for finding in &checked.findings {
+            assert_eq!(finding.code, "type/null.context_type", "{}", checked.report);
+            assert_eq!(finding.primary, "null");
+        }
+    }
+}
+
 /// EXPR-5, EXPR-9, TYPE-14: a null typed inside a call or another
 /// dictionary leaves the later literal free to widen in the instance.
 #[test]
