@@ -40,11 +40,11 @@ struct WitnessInputs<'a> {
 
 /// GEN-7c, GEN-7d: parameters whose choices must be tried together.
 #[derive(Default)]
-pub(super) struct ParameterLinks(HashMap<Location, Vec<Location>>);
+pub(in crate::values) struct ParameterLinks(HashMap<Location, Vec<Location>>);
 
 impl ParameterLinks {
     /// Link a conjunct or equality class through its first parameter.
-    pub(super) fn connect(&mut self, mut reads: impl Iterator<Item = Location>) {
+    pub(in crate::values) fn connect(&mut self, mut reads: impl Iterator<Item = Location>) {
         let Some(first) = reads.next() else {
             return;
         };
@@ -55,7 +55,10 @@ impl ParameterLinks {
     }
 
     /// All parameters reachable from the given ones, including themselves.
-    pub(super) fn related(&self, seeds: impl IntoIterator<Item = Location>) -> HashSet<Location> {
+    pub(in crate::values) fn related(
+        &self,
+        seeds: impl IntoIterator<Item = Location>,
+    ) -> HashSet<Location> {
         let mut pending: Vec<_> = seeds.into_iter().collect();
         let mut related = HashSet::new();
         while let Some(at) = pending.pop() {
