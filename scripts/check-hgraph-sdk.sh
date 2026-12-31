@@ -9,11 +9,21 @@ if [[ ! $jobs =~ ^[1-9][0-9]*$ || ! $cases =~ ^[1-9][0-9]*$ || $cases -gt $jobs 
     exit 2
 fi
 unset MAKEFLAGS
-export CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / cases))
+export CMAKE_BUILD_PARALLEL_LEVEL=$jobs
 
 mode=--gate
 case "${HGL_CPP_FLAGS:-}" in *-fsanitize=*) mode=--full ;; esac
 case "${1:-}" in --gate|--gate-runtime|--gate-rest|--integration|--full) mode=$1; shift ;; esac
+# The packed pool lists a batch once, then launches one exact case per grant.
+inventory=
+if [[ ${1:-} = --inventory ]]; then
+    inventory=${2:?expected inventory path}
+    shift 2
+elif [[ ${1:-} = --case ]]; then
+    mode=--case
+    selected=${2:?expected case name}
+    shift 2
+fi
 part=
 if [[ ${1:-} = --part ]]; then
     part=${2:-}
@@ -117,7 +127,10 @@ check_run() {
     ' "$log" >> "$results/passed" || { echo 'SDK harness did not report a complete passing run' >&2; return 1; }
 }
 
-if [[ $mode = --integration ]]; then
+if [[ $mode = --case ]]; then
+    printf '%s\n' "$selected" > "$results/expected"
+    check_run "$results/log" 1 --exact -- "$selected"
+elif [[ $mode = --integration ]]; then
     integration=${gate%/*}/integration.txt
     [[ -s $integration ]] || { echo 'missing or empty SDK integration list' >&2; exit 1; }
     LC_ALL=C sort "$integration" > "$results/expected"
@@ -157,6 +170,10 @@ elif [[ $mode != --full ]]; then
     if [[ $mode != --gate ]]; then
         cp "$results/${batches[0]}" "$results/expected"
     fi
+    if [[ -n $inventory ]]; then
+        cp "$results/expected" "$inventory"
+        exit 0
+    fi
     for batch in "${batches[@]}"; do
         [[ -s $results/$batch ]] || continue
         names=()
@@ -177,6 +194,10 @@ else
     sed -n 's/: test$//p' "$results/list" | LC_ALL=C sort > "$results/expected"
     [[ -s $results/expected ]] || { echo 'no SDK cases selected' >&2; exit 1; }
     LC_ALL=C sort -cu "$results/expected"
+    if [[ -n $inventory ]]; then
+        cp "$results/expected" "$inventory"
+        exit 0
+    fi
     if [[ -z $part ]]; then
         check_run "$results/log" "$cases"
     else
