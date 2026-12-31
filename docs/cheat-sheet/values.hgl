@@ -341,6 +341,28 @@ test an_entry_of_an_atomic {
     assert raises("value.missing_key") { eval named_lots(lots: [lots], name: ["c"]) }
 }
 
+# GEN-3, GEN-7, GEN-19. Each listed type has an element at the index.
+const fn first_lot<T>(xs: T) -> i64 requires T in {list<i64>, tuple<i64, str>} => xs[0]
+
+struct Depot { code: str }
+const fn code_of<T>(x: T) -> str requires T in {Exchange, Depot} => x.code
+
+# GEN-7, GEN-20. Each listed type has a place at the index.
+const fn with_first<T>(xs: T, lot: i64) -> T requires T in {list<i64>, tuple<i64, str>} {
+    var next = xs
+    next[0] = lot
+    return next
+}
+
+test a_part_of_a_generic_value {
+    assert with_first([4, 5], 7) == [7, 5]
+    assert with_first((6, "a"), 7) == (7, "a")
+    assert first_lot([4, 5]) == 4
+    assert first_lot((6, "a")) == 6
+    assert code_of(Exchange(code: "X")) == "X"
+    assert code_of(Depot(code: "V")) == "V"
+}
+
 test a_position_of_an_atomic {
     impl const fn getitem_<C>(container: C, key: i64) -> i64 => 0
     const fn second<C>(xs: C) -> i64 => getitem_(xs, 1)
@@ -620,6 +642,11 @@ test value_code {
 }
 
 enum Side { buy, sell }
+
+# TYPE-7, NUM-12, OPS-1. A named policy must fit integer division.
+const policy: ZeroPolicy = .nan
+# expect-error(operator, "operator.no_candidate")
+enum Code { first = 6 //{zero: policy} 2 }
 
 test a_program_member {
     impl const fn getattr_(value: Side, const name: str) -> bool => value == Side.buy && name == "is_buy"
@@ -968,4 +995,25 @@ test a_struct_compared_with_a_computed_constant {
     assert ladder_of(5) == FIRST_LADDER
     assert ladder_of(6) != FIRST_LADDER
     assert FIRST_LADDER == Ladder(top: 5, sizes: [5, 10], notes: {"b": 2, "a": 1})
+}
+
+# MESH-1, EXPR-3. Only a mutable binding can be assigned.
+mesh quotes(symbol: str) -> result<i64, error> => ok(1)
+const fn write_quotes() -> i64 {
+    # expect-error(name, "binding.immutable")
+    quotes = 2
+    # expect-error(name, "binding.immutable")
+    quotes += 3
+    return 0
+}
+
+# EXPR-18. A connection needs the old binding before the right operand.
+fn late_count(input: i64) -> i64 {
+    var count: i64
+    # expect-error(name, "binding.unassigned")
+    count += {
+        count = input
+        2
+    }
+    return count
 }

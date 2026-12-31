@@ -201,8 +201,7 @@ analyser: partial
 - An index whose base has a known type outside lists, tuples, dictionaries, `str`, `bytes` and windows reports `type.mismatch`, including when that base settles in a graph instance or through concrete generic instantiations (direct, forwarded, or wrapped in `T?`, `atomic<T>`, or `result<T, E>`) (GEN-7). A set has no indexed place to assign (EXPR-3).
 - A member or an element of a nullable's payload is read where a null test proves it present (ERR-12), and a result's payload through its tag (ERR-3)
 - A structural projection of a `ref` parameter in a hook, `xs[i]` or `quote.bid`, selects its child, an endpoint, and reads no payload; an atomic projection of one, `quote.bid` of `ref quote: atomic<Quote>`, reads its payload and is `ref.read` (FN-16)
-- Left: A bare type parameter can still be indexed without a requirement
-  establishing a valid bracket base (GEN-7).
+- A bracket or a member of a type parameter that nothing bounds rejects where it is declared (GEN-7b, GEN-19).
 
 lowering: partial
 
@@ -490,7 +489,7 @@ parser: planned
 analyser: partial
 
 - A compound assignment to a place that is never written rejects: a module `const` (`binding.immutable`, EXPR-3) and `out` of a `ref` result (`binding.immutable`, FN-16); one outside a `when` reports what a write of `out` does (`out.lifecycle`, TIME-7).
-- A keyed right operand takes its schema as it does after a binary symbol (EXPR-10). An atomic `out` is updated as its payload and publishes the whole value (TYPE-9). A local holding a value is checked for definite assignment after the right operand. A connection must already be assigned before it, even when the operand first assigns it (EXPR-3, tests in `graphs.rs`).
+- A keyed right operand takes its schema as it does after a binary symbol (EXPR-10). An atomic `out` is updated as its payload and publishes the whole value (TYPE-9). A local holding a value is checked for definite assignment after the right operand. A connection must already be assigned before it, even when the operand first assigns it. A temporal pack entry establishes this immediately. A deferred candidate establishes it at graph placement (EXPR-3, FN-19, tests in `phases.rs` and `graphs.rs`).
 - Left: compound assignment operator identity binding and `var` endpoint calls (`#1051`).
 
 lowering: partial

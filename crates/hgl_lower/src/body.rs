@@ -224,24 +224,14 @@ impl Graphs {
             } else {
                 lower((signature, body))
             };
-            // MAP-7, MAP-10: the fixed candidates in core implement the
-            // callback with one top-level comprehension or statement loop.
-            // Mark that pass only, never the body of the supplied function.
+            // FN-3, MAP-7, RED-2: only fixed reductions isolate calls.
+            // Fixed map passes compose in the enclosing graph.
             if program.core() == Some(module)
                 && matches!(kind, DeclarationKind::Implementation(..))
                 && let Ok(body) = &mut lowered
             {
                 let name = &program.modules[module].declarations[declaration].name;
                 body.reduction = name == "reduce";
-                if name == "map" {
-                    for statement in &mut body.graph.body {
-                        for step in &mut statement.steps {
-                            if let crate::selection::Step::Each(each) = step {
-                                each.map_position = true;
-                            }
-                        }
-                    }
-                }
             }
             graphs.bodies.insert(id, lowered);
         }

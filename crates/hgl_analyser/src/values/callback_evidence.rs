@@ -1452,6 +1452,20 @@ impl Typer<'_> {
     }
 }
 
+/// GEN-10, FN-17c: keep each shared tuple width independently. A name
+/// in one arm can have the tuple type the other arm writes explicitly.
+fn shared_shape(left: Type, right: Type) -> Type {
+    match (left, right) {
+        (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => Type::Tuple(
+            a.into_iter()
+                .zip(b)
+                .map(|(x, y)| shared_shape(x, y))
+                .collect(),
+        ),
+        _ => Type::Unknown,
+    }
+}
+
 /// EXPR-8, CTRL-10: the tuples that `node` is written as, each entry that is
 /// no tuple unknown. CTRL-6, CTRL-10: only a shape shared by the arms
 /// supplies a width before their values are read.
@@ -1471,12 +1485,11 @@ fn written_shape(node: &SourceUse) -> Type {
             value: Some(value), ..
         } => return written_shape(&node.to(*value)),
         Term::Select { arms, .. } => {
-            let mut shapes = arms.iter().map(|arm| written_shape(&node.to(arm.body)));
-            if let Some(first) = shapes.next()
-                && shapes.all(|shape| shape == first)
-            {
-                return first;
-            }
+            return arms
+                .iter()
+                .map(|arm| written_shape(&node.to(arm.body)))
+                .reduce(shared_shape)
+                .unwrap_or(Type::Unknown);
         }
         _ => {}
     }

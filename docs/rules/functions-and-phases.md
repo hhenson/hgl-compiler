@@ -73,7 +73,8 @@ hgraph: partial
 
 - Within a wiring lifetime, equal declared nodes, sources, sinks, lifts and constants
   share one node (#2033). Ordinary graph calls compose in that lifetime. A branch,
-  capture, fixed reduction or map position gets a table of its own. The hgraph tests exercise reference
+  capture, fixed reduction or live map child gets a table of its own. Fixed map
+  positions share the caller’s table (MAP-7, #4818). The hgraph tests exercise reference
   switches, aliasing, signed zero, replay and hook counts.
 - A result taken whole in one place and as a nullable in another is one node's, of a
   declared node, a source or a lifted call: it publishes both, and each use takes its own
@@ -315,6 +316,7 @@ hgraph: partial
 parser: done
 
 - Where an arrow body ends
+- List recovery preserves a named function starting on the next line.
 - An operator around a bare lambda, `[!fn(x) => a<b, c>(d)]`, is refused, and the entry has no comparison fork (`Comparisons::entry_fork`, GEN-14, #4413). Test: `an_operator_around_a_lambda_is_no_argument`.
 
 ## FN-11
@@ -531,7 +533,7 @@ analyser: partial
 - A written anonymous function takes its instance identity from its module or part and its order among anonymous functions in that file. Calls it specializes use source declaration identities, keeping generated names stable across unrelated Core edits.
 - The declaration rejects a non-function, a required configuration parameter or a fixed mismatch in phase, inputs, names or result. A written generic prefix fixes the corresponding types. The known parts of inputs and results must agree on one set of generic arguments. A parameter with no inference source needs a written argument or a usable default. The declaration and instance resolve defaults together after inference, in either declaration order. A cycle alone supplies no value. A default that fails for fixed arguments is reported at the reference (GEN-1b, GEN-2d, GEN-7a, GEN-8c, #3115).
 - An open pack preserves the shape of its enclosing collection. Repeated tuple captures must agree and fit the pack bounds. Each captured type constrains its position in a value pack. The analyser checks member lookups in inputs and results once the pack and key are known (FN-8, GEN-10c, GEN-10d, GEN-17b, #3115).
-- A callback can return a tuple through an `if` or separate `switch` returns. The fixed positions type empty lists while the other entries determine the pack. A lifted reference uses its held inputs and written generic arguments to find the width (CTRL-6, CTRL-10, GEN-10, tests in `pack_replay.rs`).
+- A callback can return a tuple through an `if` or separate `switch` returns. A shared outer width survives when only one branch spells out a nested tuple. The fixed positions type empty lists while the other entries determine the pack. A lifted reference uses its held inputs and written generic arguments to find the width (CTRL-6, CTRL-10, GEN-10, tests in `pack_replay.rs`).
 - A callback that names a pack an earlier tuple settled still decides another pack it names, in an input or in its result, before a later argument does. The types the function type fixes beside that pack still give a generic function its arguments (GEN-2, FN-17d, #2100). A bare generic function or candidate that is lifted infers from the list it reads a window as (GEN-5d, FN-17a, #2480).
 - A graph instance expands settled tuple packs before selecting a callback, including a partially specialised operator, and holds a function whose type was already known to the settled pack (#2103). Callback results can supply an empty list’s element type or an earlier callback’s input. The instance retries in parameter order. Captures keep their evaluation order without shifting written arguments (FN-17a, FN-17b, FN-17d, FN-18, EXPR-9, GEN-2, GEN-7, GEN-8, GEN-10, GEN-17b, #3115).
 - An operator given where no candidate fits the function type reports `operator.no_candidate`, and one of which several fit equally `operator.ambiguous`, both where it is given. In a generic body so does one that the `requires` makes no candidate known for. A function that does not fit, and a written reference whose own type does not, stay `type.mismatch` (GEN-5, GEN-7b, #1292).

@@ -1610,3 +1610,31 @@ fn ordinary() -> i64 {
         checked.report
     );
 }
+
+/// EXPR-3, EXPR-18, GEN-7. The same first assignment is legal when
+/// selection makes it ordinary work and too late for a connection.
+#[test]
+fn placement_decides_when_a_compound_assignment_reads_its_var() {
+    let source = r#"operator initial<T>(x: T) -> i64
+impl const fn initial<T>(x: T) -> i64 => 1
+impl fn initial(x: i64) -> i64 { when { return x } }
+fn total<T>(const input: T) -> i64 {
+    var count: i64
+    count += {
+        count = initial(input)
+        2
+    }
+    return count
+}
+fn ordinary() -> i64 => total("a")
+"#;
+    let ordinary = module(source);
+    assert_eq!(ordinary.summary(), NONE, "{}", ordinary.report);
+    let live = module(&format!("{source}fn live() -> i64 => total(1)\n"));
+    assert_eq!(live.findings.len(), 1, "{}", live.report);
+    assert_eq!(
+        live.findings[0].code, "name/binding.unassigned",
+        "{}",
+        live.report
+    );
+}

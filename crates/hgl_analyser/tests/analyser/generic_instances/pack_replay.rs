@@ -2838,3 +2838,21 @@ fn lifted(a: atomic<tuple<i64>>) -> tuple<list<i64>, i64> => split_with(a, after
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// GEN-10, FN-17c, CTRL-10. A name and a literal can have the same
+/// tuple type. Their different spellings leave the outer width intact.
+#[test]
+fn callback_arms_share_the_outer_width_beside_a_nested_tuple() {
+    let declaration = "const fn review<...Qs, ...Ps>(input: tuple<...Qs>, check: const fn(tuple<...Qs>) -> tuple<list<str>, ...Ps>) -> bool => true";
+    for (left, right) in [("row", "(0,)"), ("(0,)", "row")] {
+        let call = format!(
+            "review((3,), fn(row) => if row[0] > 0 {{ ([], {left}) }} else {{ ([], {right}) }})"
+        );
+        let checked = early_pack_call(declaration, "1", &call);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        assert_eq!(
+            pack_types(body(&checked, "run_it")),
+            [["i64"], ["tuple<i64>"]]
+        );
+    }
+}

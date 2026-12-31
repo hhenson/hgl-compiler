@@ -1354,17 +1354,21 @@ impl<'a> Typer<'a> {
                     &[],
                     Some(expected),
                 );
-                // EXPR-3, EXPR-18: initialization in the operand can
-                // reveal that the earlier read was of a connection.
-                if self.modes.graph()
-                    && !assigned
-                    && self.flow.assigned()[local]
-                    && self.flow.locals()[local].category == ValueCategory::Connection
-                    && !self.modes.type_query()
-                {
-                    self.report_unassigned(local, place.at());
-                }
+                // EXPR-3, EXPR-18: the right operand may have assigned
+                // the local for the first time. Only a value can wait
+                // until then for the read. Remember the source place if
+                // the instance must decide. FN-19 already settles packs.
+                let initialized = !assigned && self.flow.assigned()[local];
                 let left = left.unwrap_or_else(|| self.read_local(local, &place));
+                if initialized && self.modes.graph() && !self.modes.type_query() {
+                    match self.constant_place_category(&left) {
+                        ValueCategory::Connection => self.report_unassigned(local, place.at()),
+                        ValueCategory::Unsettled => {
+                            self.retain_site(super::Read::UnassignedPlace, at, place.site());
+                        }
+                        ValueCategory::Value => {}
+                    }
+                }
                 let left = Given::read(0, place.clone(), left);
                 // What the sum is given to says what it is to be.
                 let (kind, result) = self.symbol(
@@ -1430,8 +1434,12 @@ impl<'a> Typer<'a> {
 
     /// GEN-20e: the outer member of a plain assignment needs only a setter.
     fn read_assignment_place(&mut self, place: &SourceUse, plain: bool) -> Expr {
-        let writing = plain.then(|| place.at());
-        self.with_position(Modes::WRITING_MEMBER, writing, |typer| {
+        let position = if plain {
+            Modes::WRITING_MEMBER
+        } else {
+            Modes::CHANGING_MEMBER
+        };
+        self.with_position(position, Some(place.at()), |typer| {
             typer.expression(place, None)
         })
     }

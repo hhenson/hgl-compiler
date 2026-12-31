@@ -1565,8 +1565,19 @@ fn check_control(
                 }
             }
             Node::Statement(Stmt::Assign {
-                local, value, at, ..
+                local,
+                value,
+                at,
+                operator,
             }) => {
+                // EXPR-3, EXPR-18: a connection needs the binding from
+                // before the right operand, even after generic selection.
+                if operator.is_some()
+                    && typer.flow.locals()[*local].category == ValueCategory::Connection
+                    && let Some(place) = typer.retained_operand(super::Read::UnassignedPlace, *at)
+                {
+                    typer.report_unassigned(*local, place.at());
+                }
                 runtime.check_write(typer, *local, *at, (value.category, value.at), false);
             }
             Node::Statement(Stmt::AssignPlace {

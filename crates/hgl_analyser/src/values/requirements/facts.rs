@@ -261,12 +261,17 @@ pub(super) enum CategorySubject<'a> {
 /// A non-negative key must be below the pack's effective minimum; a negative
 /// key counts from the end within that minimum when selected by position from
 /// a tuple expansion (`by_position`) or from a pack declared by position.
+/// While an operator is read, the entries that it is given are there
+/// ([`Program::given_entries`]).
 pub(super) fn guaranteed_member(
     program: &Program,
     pack: Location,
     key: &Constant,
     by_position: bool,
 ) -> bool {
+    if program.gives_entry(pack, &key.value) {
+        return true;
+    }
     let ConstantValue::Int(position) = key.value else {
         return false;
     };

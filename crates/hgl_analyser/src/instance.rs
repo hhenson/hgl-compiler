@@ -527,14 +527,28 @@ impl Program {
                 // parameter decides whether its captured call is temporal.
                 || (!functions.is_empty() && crate::instance_set::captures_function_parameter(&body)));
         let pending = |body: &Body, sources: Option<crate::values::ReadSources>| {
-            recheck.then(|| {
-                let mut sources = sources
-                    .or_else(|| {
-                        self.graph_sources
-                            .get(&declared.declarations[declaration].typing_owner())
-                            .cloned()
+            if !graph {
+                return None;
+            }
+            let sources = sources.or_else(|| {
+                self.graph_sources
+                    .get(&declared.declarations[declaration].typing_owner())
+                    .cloned()
+            });
+            // EXPR-18: a deferred first assignment needs its own check
+            // even when no other destination waits for this instance.
+            let compound = || {
+                sources
+                    .as_ref()
+                    .and_then(|sources| sources.records.as_ref())
+                    .is_some_and(|records| {
+                        records.keys().any(|(_, role, _)| {
+                            *role == crate::program_tables::Read::UnassignedPlace
+                        })
                     })
-                    .unwrap_or_default();
+            };
+            (recheck || compound()).then(|| {
+                let mut sources = sources.unwrap_or_default();
                 // GEN-7: what a kept entry relies on names the parameters too.
                 if let Some(entries) = &mut sources.entries {
                     let entries = std::sync::Arc::make_mut(entries);
@@ -572,9 +586,17 @@ impl Program {
                 arguments.parameter_sites.replace(reread.parameter_sites);
                 self.place_body(&mut body, &arguments, &functions);
             }
+            // ERR-9: a body already read for this instance repeats what that
+            // reading reported, whatever the selected result is.
+            let mut changed = Diagnostics::new();
+            for report in reports.as_slice() {
+                if !body_diagnostics.as_slice().contains(report) {
+                    changed.emit(report.clone());
+                }
+            }
             result_uses = Some(ResultUseChecks {
                 changed_results,
-                reports,
+                reports: changed,
             });
         }
         // CTRL-6: populate switch case values resolved by placement before
