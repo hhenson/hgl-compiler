@@ -328,8 +328,8 @@ fn keyed_dictionary_format_patterns_emit() {
     assert!(emitted.status.success(), "{}", text(&emitted.stderr));
 }
 
-/// FMT-2, GEN-13, UNIT-13: a chain of module constants of any length gives a
-/// pattern, and the text it gives has a limit. Keys count the decoded text.
+/// FMT-2, GEN-13, UNIT-13: a chain of 70 module constants gives a pattern, and
+/// the text a pattern gives has a limit. Keys count the decoded text.
 #[cfg(feature = "nightly")]
 #[test]
 fn bounds_const_format_pattern_reads() {

@@ -1629,12 +1629,18 @@ fn braces_in_the_selected_arm_of_an_if_are_judged() {
     let failing = uses("{width: 4 // 0}");
     assert_eq!(failing.len(), 1);
     assert!(failing[0].ends_with("type/constant.failure"), "{failing:?}");
-    assert_eq!(
-        uses("if true { {width: 4 // 0} } else { {width: 1} }"),
-        failing
-    );
-    assert_eq!(
-        uses("if true { {width: 1} } else { {width: 4 // 0} }"),
-        [""; 0]
-    );
+    for selected in [
+        "if true { {width: 4 // 0} } else { {width: 1} }",
+        "if false { {width: 1} } else if true { {width: 4 // 0} } else { {width: 1} }",
+        "if false { {width: 1} } else if false { {width: 1} } else { {width: 4 // 0} }",
+        "if true { if true { {width: 4 // 0} } else { {width: 1} } } else { {width: 1} }",
+    ] {
+        assert_eq!(uses(selected), failing, "{selected}");
+    }
+    for other in [
+        "if true { {width: 1} } else { {width: 4 // 0} }",
+        "if false { {width: 4 // 0} } else if true { {width: 1} } else { {width: 4 // 0} }",
+    ] {
+        assert_eq!(uses(other), [""; 0], "{other}");
+    }
 }

@@ -235,20 +235,16 @@ pub(crate) fn fails_in_part(
             match guard {
                 ConstantValue::Bool(true) => {
                     let taken = at.to(arm.body).own();
-                    let Term::Region {
-                        steps,
-                        tail: Some(tail),
-                    } = taken.term()
-                    else {
-                        return false;
+                    let given = match taken.term() {
+                        // CTRL-1: an `else if` is the arm itself, in no block.
+                        Term::Select { subject: None, .. } => taken.used,
+                        Term::Region {
+                            steps,
+                            tail: Some(tail),
+                        } if steps.is_empty() => tail_expression(at, *tail),
+                        _ => return false,
                     };
-                    return steps.is_empty()
-                        && fails_in_part(
-                            (at.owner, tail_expression(at, *tail)),
-                            expected,
-                            scope,
-                            waiting,
-                        );
+                    return fails_in_part((at.owner, given), expected, scope, waiting);
                 }
                 ConstantValue::Bool(false) => {}
                 guard => {
