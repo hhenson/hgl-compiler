@@ -440,6 +440,8 @@ struct Shared {
     friend bool operator==(const Shared&, const Shared&) = default;
 };
 
+struct Chosen;
+
 /// The kinds of service (SVC-4 to SVC-6, SVC-50), and a channel that an adaptor
 /// of HGL serves (SVC-12).
 enum class Kind { feed, subscribe, request, publish, channel };
@@ -460,6 +462,9 @@ struct Instance {
     std::function<void(hgraph::Wiring&, Instance&, Feedbacks)> choose{};
     std::size_t adaptor = 0;
     hglrt::detail::CaptureWiring::Watch watch_feed{};
+    /// The same of a call that may turn out to be in no graph that the part can
+    /// start. The part watches the feed where `Chosen` says so as the run starts.
+    std::function<hglrt::detail::CaptureWiring::Watch(std::shared_ptr<Chosen>)> watch_chosen{};
     std::shared_ptr<RequestBook> requests{};
     /// The `KeyBook` of its key type.
     std::shared_ptr<void> keys{};
@@ -1028,6 +1033,31 @@ struct Follow {
     }
 };
 
+/// [`Follow`] where the run chose a graph that reads the output, and otherwise a
+/// connection that never has a value. It is no client: the graph chosen has that.
+template <class S>
+struct FollowChosen {
+    static constexpr auto name = "hgl.service.follow_chosen";
+    static constexpr bool schedule_on_start = true;
+
+    static void start(InstanceOf<OutputBook> instance, hgraph::Scalar<"chosen", Shared<Chosen>> chosen,
+                      hgraph::State<requestor_id> id, hgraph::NodeView node, hgraph::Out<hgraph::REF<S>> out) {
+        if (chosen.value().book->call) {
+            Follow<S>::start(instance, std::move(id), std::move(node), std::move(out));
+        } else {
+            // No follower has this id.
+            id.set(requestor_id{});
+        }
+    }
+    static void eval(InstanceOf<OutputBook> instance, hgraph::Scalar<"chosen", Shared<Chosen>>,
+                     hgraph::State<requestor_id> id, hgraph::Out<hgraph::REF<S>> out) {
+        Follow<S>::eval(instance, std::move(id), std::move(out));
+    }
+    static void stop(InstanceOf<OutputBook> instance, hgraph::State<requestor_id> id) {
+        Follow<S>::stop(instance, std::move(id));
+    }
+};
+
 /// The object of the `keys` of `instance`.
 template <class K>
 Shared<KeyBook<K>> keys_of(const Instance& instance) {
@@ -1167,11 +1197,10 @@ struct Held {
 
 namespace detail {
 /// ERR-8, SVC-4: a feed in a child is an input of the part around it, also
-/// before the child starts. Keep its reader outside every enclosing part, up to
-/// the part `until`, where one is given.
-inline void watch_feed(const Instance& instance, const hglrt::detail::CaptureWiring* until = nullptr) {
+/// before the child starts. Keep its reader outside every enclosing part.
+inline void watch_feed(const Instance& instance) {
     if (instance.watch_feed) {
-        for (auto* scope = hglrt::detail::CaptureWiring::current; scope && scope != until; scope = scope->outer) {
+        for (auto* scope = hglrt::detail::CaptureWiring::current; scope; scope = scope->outer) {
             scope->watches.push_back(instance.watch_feed);
         }
     }
@@ -1188,6 +1217,16 @@ void open_feed(std::string_view name) {
                               hgraph::Wiring& parent, hglrt::detail::CaptureWiring::Pulse ticks) {
         auto source = detail::follow<S>(parent, instance, detail::in_child(parent, id, instance, false));
         return hgraph::wire<hglrt::detail::CaptureTick<S>>(parent, ticks, source);
+    };
+    instance.watch_chosen = [&instance](std::shared_ptr<detail::Chosen> chosen) {
+        return [&instance, chosen = std::move(chosen)](hgraph::Wiring& parent,
+                                                       hglrt::detail::CaptureWiring::Pulse ticks) {
+            const hgraph::Port<hgraph::REF<S>> source{
+                parent,
+                detail::add<detail::FollowChosen<S>>(parent, detail::Shared<detail::OutputBook>{instance.output},
+                                                     detail::Shared<detail::Chosen>{chosen})};
+            return hgraph::wire<hglrt::detail::CaptureTick<S>>(parent, ticks, source.template as<S>());
+        };
     };
 }
 

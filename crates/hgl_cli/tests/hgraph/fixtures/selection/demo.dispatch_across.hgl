@@ -1,4 +1,4 @@
-# eval-run: compiler, 11 tests: what the layouts of a round take across a call on a part: a service's client, a `signal`, an `any` and an abstract value (GEN-39g, #4513).
+# eval-run: compiler, 12 tests: what the layouts of a round take across a call on a part: a service's client, a `signal`, an `any` and an abstract value (GEN-39g, #4513).
 module demo.dispatch_across
 
 abstract struct Instrument { id: str }
@@ -151,6 +151,28 @@ test a_feed_restarts_a_captured_part {
     bind base
     let lent = Lent(id: "b", on: Share(id: "a"))
     assert eval rates(what: [lent], x: [8]) == [_, _, 8, 4]
+}
+
+# ERR-8, CTRL-15. The call on the round is written with a client of the feed. Where the
+# ordinary value leaves that out of every layout, the feed restarts nothing: one
+# failure, of the held x. Where it is composed, its first tick fails the part.
+fn inverse(x: i64) -> i64 { when { return 100 // x } }
+
+dispatch guarded(what: atomic<Instrument>, x: i64, const live: bool) -> i64 =>
+    if live { quoted(x, level()) } else { inverse(x) }
+
+impl fn guarded(what: atomic<Lent>, x: i64, const live: bool) -> i64 {
+    let inner = not_null(what.on)
+    return count(capture(guarded, inner, x, live).error)
+}
+
+fn failures(what: atomic<Instrument>, x: i64, const live: bool) -> i64 => guarded(what, x, live)
+
+test a_feed_left_out_restarts_nothing {
+    bind base
+    let lent = Lent(id: "b", on: Share(id: "a"))
+    assert eval failures(what: [lent], x: [0], live: false) == [1]
+    assert eval failures(what: [lent], x: [8], live: true) == [_, 1]
 }
 
 # ---- A signal (TYPE-12) -----------------------------------------------------------

@@ -36,12 +36,17 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <set>
 #include <source_location>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
+
+namespace hglrt::services::detail {
+struct Chosen;
+}
 
 namespace hglrt {
 
@@ -88,8 +93,10 @@ class Layouts : public std::enable_shared_from_this<Layouts> {
     void lay_out(hgraph::Wiring& wiring);
 
     /// ERR-8, SVC-4: has each captured part between a layout and a call in it watch
-    /// the feeds among `services`, which the layouts that the call chooses may read.
-    void watch(std::initializer_list<std::string_view> services) const;
+    /// the feeds among `services` that the layouts `chosen` by the call read, or
+    /// those that these choose in turn. Which do is known once all are made: an
+    /// ordinary value may leave a feed out of each (CTRL-15).
+    void watch(std::initializer_list<std::string_view> services, const std::vector<std::size_t>& chosen);
 
     /// The graph of the layout `number`, once it is laid out.
     [[nodiscard]] const hgraph::CompiledSubGraph& graph(std::size_t number) const;
@@ -106,13 +113,29 @@ class Layouts : public std::enable_shared_from_this<Layouts> {
         std::any values;
         Make make;
         std::optional<hgraph::CompiledSubGraph> graph;
+        /// The services that it has a client of, and the layouts its calls choose.
+        std::set<std::string, std::less<>> clients{};
+        std::set<std::size_t> chooses{};
     };
+    /// A feed that a captured part watches where a layout it can start reads it.
+    struct Watched {
+        std::string feed;
+        std::vector<std::size_t> chosen;
+        std::shared_ptr<services::detail::Chosen> read;
+    };
+
+    /// Whether one of `chosen`, or a layout that these choose in turn, has a client
+    /// of `service`.
+    [[nodiscard]] bool reads(std::vector<std::size_t> chosen, std::string_view service) const;
 
     std::size_t bound_;
     std::vector<Layout> laid_{};
     std::size_t made_ = 0;
     /// The innermost captured part around the call that lays them out.
     const CaptureWiring* around_ = nullptr;
+    /// The layout being made.
+    std::optional<std::size_t> making_{};
+    std::vector<Watched> watched_{};
     /// Tells the graphs around what the layouts told them as they were made.
     std::function<void()> again_{};
 };
@@ -182,6 +205,7 @@ class Round {
                                   held);
             },
             where);
+        chosen_.push_back(layout);
         hgraph::SwitchBranchGraph made;
         made.key = hgraph::Value{hgraph::Int{number}};
         made.boundary = hgraph::boundary_of<G>();
@@ -196,12 +220,12 @@ class Round {
         return made;
     }
 
-    /// ERR-8, SVC-4: says that what this call chooses can hold a client of each of
-    /// `services`, for the captured parts that the call stands in. One that an
-    /// ordinary value leaves out (CTRL-15) is watched too.
+    /// ERR-8, SVC-4: says that what this call chooses is written with a client of
+    /// each of `services`, for the captured parts that the call stands in. They watch
+    /// the feeds that its branches, given before this, turn out to read.
     void reads(std::initializer_list<std::string_view> services) const {
         if (!enters_) {
-            layouts_->watch(services);
+            layouts_->watch(services, chosen_);
         }
     }
 
@@ -219,6 +243,8 @@ class Round {
 
     std::shared_ptr<detail::Layouts> layouts_;
     bool enters_;
+    /// The layouts of the branches given so far.
+    mutable std::vector<std::size_t> chosen_{};
 };
 
 } // namespace hglrt

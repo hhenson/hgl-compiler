@@ -125,6 +125,7 @@ fn a_round_takes_clients_signals_and_values_of_unknown_type() {
         "a_client_in_a_branch_around_a_round",
         "a_client_in_a_branch_around_a_dispatch",
         "a_feed_restarts_a_captured_part",
+        "a_feed_left_out_restarts_nothing",
         "a_signal",
         "a_signal_of_separate_connections",
         "an_any_value",
@@ -194,7 +195,8 @@ fn a_generic_child_with_no_bundle_has_no_row() {
         .collect();
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(
-        rows.iter().all(|row| !row.contains("::hglrt::any")),
+        rows.iter()
+            .all(|row| !row.contains("::hglrt::any") && !row.contains("Packed")),
         "{rows:?}"
     );
 }

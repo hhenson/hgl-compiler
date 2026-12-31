@@ -7,6 +7,12 @@ struct Cash : Instrument { amount: f64 }
 
 struct Tagged<T> : Instrument { tag: T }
 
+# GEN-10. An empty pack leaves the struct generic with no argument.
+struct Packed<...Ts> : Instrument {
+    cells: tuple<...Ts>
+    tag: any
+}
+
 dispatch worth(what: atomic<Instrument>) -> f64 {
     return 0.0
 }
@@ -18,7 +24,13 @@ const fn scratch() -> str {
     return local.id
 }
 
+const fn packed() -> str {
+    let local = Packed(id: "pack", cells: (), tag: 1)
+    return local.id
+}
+
 test prices_cash {
     assert scratch() == "meta"
+    assert packed() == "pack"
     assert eval worth([Cash(id: "usd", amount: 5.0), Tagged<i64>(id: "t", tag: 2)]) == [5.0, 0.0]
 }

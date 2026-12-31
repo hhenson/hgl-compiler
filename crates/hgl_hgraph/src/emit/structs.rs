@@ -148,12 +148,18 @@ pub(super) fn unheld_leaf(program: &Program, ty: &Type) -> bool {
         match ty {
             Type::Scalar(Scalar::Any) => true,
             Type::Named {
+                module,
+                declaration,
                 arguments,
                 kind: NamedKind::Struct,
                 ..
             } => {
-                // A field of a struct that is not generic is held opaque instead.
-                if arguments.is_empty() || seen.contains(ty) {
+                // A field of a struct that is not generic is held opaque instead. One
+                // with a pack is generic with no argument too (GEN-10).
+                let details = program.modules[*module].details.get(*declaration);
+                let generic =
+                    matches!(details, Some(Detail::Struct(read)) if !read.generics.is_empty());
+                if !generic || seen.contains(ty) {
                     return false;
                 }
                 seen.push(ty.clone());
