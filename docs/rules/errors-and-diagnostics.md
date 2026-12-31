@@ -242,6 +242,7 @@ analyser: done
 
 lowering: done
 
+- ERR-8.3, MAP-2, TIME-10: a captured map watches value ticks of free connections and designation changes of whole arguments passed by reference (#4148).
 - The enclosing graph evaluates the option before the arguments of the covered call.
   Admission and cycle checks include its service calls (SVC-11, SVC-39).
   Its writes and possible failures count in argument order (EXPR-2, EXPR-3).
@@ -318,6 +319,7 @@ runner: done
 
 analyser: partial
 
+- A grouped constructor, a result payload (ERR-2) and a required operand under a unary operator or beside a deferred input still report `constant.failure`. A short-circuited operand is skipped (EXPR-6). Tests in `constant_parts`.
 - A type that is not known is reported once, and nothing is reported of its uses
 - A named test's helper that takes a name imported in any part is reported at its declaration (TST-2). It still binds in its test, so a use in a part without the import is of the helper and is not reported.
 - When a callback input lacks a type, `generic.unresolved` stands alone. A sibling argument that needs a reflected member reports `pack.name` only when the pack is known and lacks that key (FN-17, GEN-17, #495).
@@ -547,6 +549,7 @@ lowering: partial
 
 hgraph: partial
 
+- An operation in a callback emitted with core’s `map` retains its own line for a failed `expect` (ERR-17.3, FN-20). Tests in `checked_calls`.
 - A captured hook failure keeps its HGL raise site when it escapes during
   teardown or restart, including through an enclosing capture (ERR-8).
 - Value operations, hooks, yields and writes report their HGL places. A false

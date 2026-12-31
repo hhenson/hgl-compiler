@@ -104,6 +104,17 @@ pub(super) fn tuple_named_parameter(
     tuple_decides_names(inputs, signature.generics[generic].at).then_some(slot)
 }
 
+/// How much a declaration can check before the spread supplies its entries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SpreadCheck {
+    /// Check only that the names used are bound.
+    Names,
+    /// Check the arguments written before the dependent pack.
+    Prefix,
+    /// A tuple also establishes the pack whose keys are forwarded.
+    Tuple,
+}
+
 /// Pack destinations available after the fixed positional slots.
 struct PackRouting<'a> {
     /// The callable whose named pack can receive a whole spread.
@@ -182,6 +193,22 @@ impl<'a> Typer<'a> {
         .then_some(source)
     }
 
+    /// FN-19: both assignment and inference leave these entries for the instance.
+    pub(super) fn pending_spread(&self, list: &SourceUse, dependent: bool) -> bool {
+        self.deferred_computed_spread(list) || dependent && self.pending_named_spread(list)
+    }
+
+    /// GEN-7c, FN-19: a dependent pack waits for the callback's keys,
+    /// but the written prefix can already be checked.
+    fn pending_named_spread(&self, list: &SourceUse) -> bool {
+        self.env.inputs.pack_inputs.is_none()
+            && list.spreads().any(|spread| {
+                self.source_local(&spread.ungrouped())
+                    .and_then(|local| self.parameter_pack(self.pack_origin(local)))
+                    .is_some_and(|parameter| parameter.pack == Some(Pack::Named))
+            })
+    }
+
     /// FN-19. Functions and operators use the same declaration-time
     /// spread check. Only braces can supply generics beside a dependent pack.
     pub(super) fn spread_receiver<'s>(
@@ -190,18 +217,25 @@ impl<'a> Typer<'a> {
         unit: &'s crate::Module,
         declaration: usize,
         operator: Option<crate::program::OperatorRef>,
-    ) -> (Option<&'s Type>, bool) {
+    ) -> (Option<&'s Type>, SpreadCheck) {
         let Detail::Callable(signature) = &unit.details[declaration] else {
-            return (None, false);
+            return (None, SpreadCheck::Names);
         };
         if self.env.inputs.pack_inputs.is_some() || list.spreads().next().is_none() {
-            return (signature.result.as_ref(), false);
+            return (signature.result.as_ref(), SpreadCheck::Names);
         }
         let braces_only = super::dependent_packs::dependent_slot(unit, signature).is_some();
         let options =
             operator.map(|op| options_of(signature, &self.requirement_candidates(op, true)));
         let spread = self.named_tuple_spread(list, signature, braces_only, options.as_ref());
-        (signature.result.as_ref(), spread.is_some())
+        let check = if spread.is_some() {
+            SpreadCheck::Tuple
+        } else if braces_only && self.pending_named_spread(list) {
+            SpreadCheck::Prefix
+        } else {
+            SpreadCheck::Names
+        };
+        (signature.result.as_ref(), check)
     }
 
     /// GEN-7c, GEN-32. Before expansion a tuple and a whole spread can
@@ -691,7 +725,7 @@ impl<'a> Typer<'a> {
         };
         // FN-19: written arguments bind first. Forwarded names then
         // bind ahead of forwarded positions, which take the slots left.
-        let computed = self.deferred_computed_spread(list);
+        let computed = self.pending_spread(list, dependent.is_some());
         let spreads = if computed {
             Vec::new()
         } else {
