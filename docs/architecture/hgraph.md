@@ -1108,7 +1108,9 @@ keeps to its share: one compile for each processor takes up to 26 GB. Pass `--ga
 to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt`,
 `--integration` to run the names in the adjacent `integration.txt` one case
 at a time, or `--full` to run all SDK tests. By default the script selects the gate
-for plain builds and the full suite for sanitizer builds.
+for plain builds and the full suite for sanitizer builds. Keep each list in the
+order of `LC_ALL=C sort`: `check-lists` fails where a name is out of order or
+repeated.
 
 Each line of `crates/hgl_cli/tests/hgraph/fixture_folders.rs` is a suite that
 runs one folder under `hgraph/fixtures/` as a single HGL program. The file
