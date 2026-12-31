@@ -20,7 +20,8 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("reduction.rs", 4, 0),
     ("lists.rs", 20, 10),
     ("structs.rs", 24, 13),
-    ("nullables.rs", 8, 0),
+    // TIME-9 (#1605): a hook reads a child through a nullable, and its null mark.
+    ("nullables.rs", 8, 4),
     // TST-4: an assert can compare traces. TST-5: recognize typed null in a delta result.
     ("tests.rs", 12, 6),
     ("apps.rs", 1, 0),
@@ -35,7 +36,8 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     // GEN-20g follows a nullable receiver to check for abstract fields.
     ("calls.rs", 27, 5),
     // Includes the typed leaf for a materialized nullable generic value (GEN-8).
-    ("expressions.rs", 77, 34),
+    // A null test names the binding whose mark it asks (TIME-9, #1605).
+    ("expressions.rs", 77, 35),
     ("values.rs", 2, 0),
     ("windows.rs", 25, 15),
     ("types.rs", 0, 0),
