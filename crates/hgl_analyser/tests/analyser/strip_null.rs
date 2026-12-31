@@ -162,11 +162,10 @@ fn a_call_no_alternative_fits_excludes_every_candidate() {
     );
 }
 
-/// GEN-10, GEN-8: where no alternative can hold and none decides
-/// against, the `any` binds nothing, and the call leaves K unresolved
-/// (`generic.unresolved`).
+/// GEN-3c, GEN-7a, GEN-10b: both dictionary alternatives infer K
+/// from the caller's own T, even before any instance is known.
 #[test]
-fn an_any_whose_alternatives_leave_k_unresolved_rejects() {
+fn an_any_can_bind_the_callers_key_type() {
     let checked = module(concat!(
         "const fn sum_or(a: i64?, b: i64?) -> i64 => 1\n",
         "native const fn keyed<K, R, ...Ps, ...As>(\n",
@@ -179,14 +178,7 @@ fn an_any_whose_alternatives_leave_k_unresolved_rejects() {
         "    return out\n",
         "}\n",
     ));
-    assert!(
-        checked
-            .findings
-            .iter()
-            .any(|finding| finding.code == "type/generic.unresolved"),
-        "{}",
-        checked.report
-    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// GEN-10: where two alternatives could bind K to different types, the

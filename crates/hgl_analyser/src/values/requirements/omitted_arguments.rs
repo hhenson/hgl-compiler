@@ -215,7 +215,7 @@ impl Typer<'_> {
         loop {
             let before = state.iter().filter(|argument| argument.is_some()).count();
             quantifiers::bind_type_equalities(
-                self.env.program,
+                (self.env.program, Some(self)),
                 declaration,
                 generics,
                 packs,

@@ -1050,7 +1050,7 @@ impl Typer<'_> {
         let index = generics.iter().position(|g| g.at == source)?;
         let mut found = vec![None; generics.len()];
         super::quantifiers::bind_type_equalities(
-            self.env.program,
+            (self.env.program, None),
             self.env.declaration,
             generics,
             &[],
