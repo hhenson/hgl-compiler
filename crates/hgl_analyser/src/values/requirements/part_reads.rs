@@ -7,6 +7,7 @@
 
 use super::fields::field_view;
 use super::pack_predicates::quantified_type;
+use super::solving::{RED_ZONE, STACK_GROWTH};
 use super::{Categories, Requirement, RequirementSource, pack_view};
 use crate::body::terms::{CollectionMode, Predicate};
 use crate::declared::{names_parameter, same_type};
@@ -32,8 +33,20 @@ pub(in crate::values) struct PartUse<'r> {
     pub(in crate::values) member: bool,
     /// Whether the part is assigned: the call then gives the value too.
     pub(in crate::values) writing: bool,
+    /// Whether the part is a place that is assigned, by a compound assignment
+    /// too, which reads it first (GEN-20d).
+    pub(in crate::values) assigned: bool,
     /// The value that an assignment gives, where the identity is declared.
     pub(in crate::values) value: Option<Given>,
+}
+
+/// What one type has of a part that a generic body uses.
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::values) enum HasPart {
+    Yes,
+    /// It is read, and is not the place that the use assigns (GEN-20b).
+    ReadOnly,
+    No,
 }
 
 /// What a condition says of a part of the type used.
@@ -43,6 +56,9 @@ enum Said {
     Has,
     /// It names a type that has no such part.
     Lacks,
+    /// It names a type whose part is assigned here and only read (GEN-20b). No
+    /// requirement of a getter or a setter makes that a place.
+    ReadOnly,
     /// The type is a struct, and nothing says which: each instance has one,
     /// whose fields are all its members (GEN-19, condition 6).
     Struct,
@@ -55,7 +71,7 @@ impl Said {
     /// has none for being a struct.
     fn both_say(self, other: Self) -> Self {
         let either = |said| self == said || other == said;
-        [Self::Has, Self::Lacks, Self::Struct]
+        [Self::ReadOnly, Self::Has, Self::Lacks, Self::Struct]
             .into_iter()
             .find(|&said| either(said))
             .unwrap_or(Self::Nothing)
@@ -64,7 +80,7 @@ impl Said {
     /// What two conditions say of which one holds (GEN-7b, condition 2).
     fn either_says(self, other: Self) -> Self {
         let either = |said| self == said || other == said;
-        [Self::Lacks, Self::Nothing, Self::Struct]
+        [Self::ReadOnly, Self::Lacks, Self::Nothing, Self::Struct]
             .into_iter()
             .find(|&said| either(said))
             .unwrap_or(Self::Has)
@@ -83,7 +99,7 @@ impl PartUse<'_> {
 }
 
 /// GEN-3: whether a listed type has the part, as the reader of it answers.
-type Judge<'j, 'a> = dyn FnMut(&mut Typer<'a>, &Type) -> bool + 'j;
+type Judge<'j, 'a> = dyn FnMut(&mut Typer<'a>, &Type) -> HasPart + 'j;
 
 impl<'a> Typer<'a> {
     /// GEN-7b, condition 2: whether this declaration's `requires` makes the
@@ -93,17 +109,28 @@ impl<'a> Typer<'a> {
         &mut self,
         part: &PartUse<'_>,
         judge: &mut Judge<'_, 'a>,
-    ) -> bool {
+    ) -> HasPart {
         let program = self.env.program;
         let Some(condition) = self.env.declaration.written_condition(program) else {
-            return false;
+            return HasPart::No;
         };
         let left = self.finite_part_types(part.of);
         let mut said = self.types_say(left, judge);
-        if said != Said::Has {
-            said = said.both_say(self.term_says(&condition, part.of, part, judge));
+        if !matches!(said, Said::Has | Said::ReadOnly) {
+            // Where the types left are known, one that a single condition lists
+            // may be ruled out by another.
+            let settled = said != Said::Nothing;
+            let mut listed = |typer: &mut Self, ty: &Type| match judge(typer, ty) {
+                HasPart::ReadOnly if settled => HasPart::No,
+                has => has,
+            };
+            said = said.both_say(self.term_says(&condition, part.of, part, &mut listed));
         }
-        matches!(said, Said::Has | Said::Struct)
+        match said {
+            Said::Has | Said::Struct => HasPart::Yes,
+            Said::ReadOnly => HasPart::ReadOnly,
+            Said::Lacks | Said::Nothing => HasPart::No,
+        }
     }
 
     /// GEN-7b, condition 4: the type of the value that a named requirement of
@@ -171,12 +198,18 @@ impl<'a> Typer<'a> {
     /// a type of which nothing is known, supplies no evidence.
     fn types_say(&mut self, types: Vec<Type>, judge: &mut Judge<'_, 'a>) -> Said {
         if types.is_empty() || types.iter().any(bare_parameter) {
-            Said::Nothing
-        } else if types.iter().all(|ty| judge(self, ty)) {
-            Said::Has
-        } else {
-            Said::Lacks
+            return Said::Nothing;
         }
+        let mut said = Said::Has;
+        for ty in &types {
+            // A type can lead to another parameter, and that to a third.
+            match stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || judge(self, ty)) {
+                HasPart::Yes => {}
+                HasPart::ReadOnly => return Said::ReadOnly,
+                HasPart::No => said = Said::Lacks,
+            }
+        }
+        said
     }
 
     /// GEN-3b: the types that the whole `requires` leaves for `of`, without
@@ -240,7 +273,9 @@ impl<'a> Typer<'a> {
                 };
                 let first = self.term_says(&left, subject, part, judge);
                 let both = connective == Predicate::And;
-                if first == if both { Said::Has } else { Said::Lacks } {
+                // A type that is only read decides an assignment wherever it
+                // is listed.
+                if !part.assigned && first == if both { Said::Has } else { Said::Lacks } {
                     return first;
                 }
                 let second = self.term_says(&right, subject, part, judge);

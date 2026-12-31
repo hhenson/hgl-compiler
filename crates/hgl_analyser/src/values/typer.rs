@@ -106,10 +106,10 @@ pub(super) struct Typer<'a> {
     /// The parts being looked for in the types that the `requires` lists, by
     /// the type parameter and where each is written ([`Typer::known_part`]).
     pub(super) proving_parts: Vec<(Type, Location)>,
-    /// What was last known of each element of a type parameter, by where its
-    /// index is written. A key that is read again for a listed type takes the
-    /// answers of its first reading ([`Typer::known_part`]).
-    pub(super) known_elements: HashMap<Location, KnownElement>,
+    /// What was last known of each part of a type parameter, by where its index
+    /// or its name is written. A proof takes the answers that are here, so it
+    /// asks once for each type ([`Typer::known_part`]).
+    pub(super) known_parts: HashMap<Location, Vec<KnownPart>>,
     /// The slices that wait for their place while an operand is read for its
     /// type alone ([`Typer::sliced_operand`]).
     pub(super) placeless: Option<Placeless>,
@@ -303,7 +303,7 @@ impl<'a> Typer<'a> {
             left_to_instance: Vec::new(),
             checking_defaults: Vec::new(),
             proving_parts: Vec::new(),
-            known_elements: HashMap::new(),
+            known_parts: HashMap::new(),
             placeless: None,
             nullable_ties: NullableTies::default(),
             readings: Readings::default(),
@@ -745,16 +745,18 @@ pub(super) struct Mark {
     rollback: Box<RollbackState>,
 }
 
-/// What [`Typer::known_part`] answered for an element of a type parameter.
-pub(super) struct KnownElement {
-    /// The type parameter, or the member of a type pack.
-    pub(super) of: Type,
-    /// The type of the index.
+/// What [`Typer::known_part`] answered for a part of a type parameter.
+pub(super) struct KnownPart {
+    /// The type that has the part: the parameter, or a wrapper of it.
+    pub(super) base: Type,
+    /// The type of the index, or the `str` that a member's name is.
     pub(super) key: Type,
-    /// Whether the element is assigned (GEN-20a).
+    /// Whether the part is assigned (GEN-20a).
     pub(super) writing: bool,
-    /// The type of the element, `None` where nothing states it.
+    /// The type of the part, `None` where nothing states it.
     pub(super) known: Option<Type>,
+    /// Whether nothing states it because a type only reads it (GEN-20b).
+    pub(super) read_only: bool,
 }
 
 /// Every non-cache field whose value a taken-back reading must leave alone,

@@ -29,12 +29,12 @@ use super::forms::{atomic_payload, index_collection, index_result, received_type
 use super::held::held_type;
 use super::pack_lengths::pack_member_at;
 use super::read_state::{BoundPack, PackSlice};
-use super::requirements::PartUse;
+use super::requirements::{HasPart, PartUse};
 use super::unification::type_pack;
 
 use super::modes::{CapturePlace, Modes};
 use super::read_state::EntryKey;
-use super::typer::KnownElement;
+use super::typer::KnownPart;
 use super::{Read, SourceUse, Typer};
 use crate::constant::Fault;
 use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
@@ -79,15 +79,6 @@ enum Part<'r> {
         Option<(crate::body::OwnerId, crate::body::Use)>,
         bool,
     ),
-}
-
-/// What one type has of a part that a generic body uses.
-#[derive(Clone, Copy, PartialEq)]
-enum HasPart {
-    Yes,
-    /// It is read, and is not the place that the use assigns (GEN-20b).
-    ReadOnly,
-    No,
 }
 
 /// EXPR-7 and GEN-7i: the base type, list size or position may be known
@@ -1301,58 +1292,64 @@ impl<'a> Typer<'a> {
         {
             return Some(Type::Unknown);
         }
-        // The key of an element is read again as the key of each listed type.
-        // Its own parts were judged when it was first read.
-        if let Part::Element {
-            index,
-            key,
-            writing,
-            ..
-        } = part
-            && !self.proving_parts.is_empty()
-            && let Some(found) = self.known_elements.get(&index.at())
-            && (&found.of, &found.key, found.writing) == (of, &key.ty, *writing)
-        {
-            let known = found.known.clone();
-            if known.is_none() {
-                self.report_unknown_part(of, part, *writing, at);
-            }
-            return known;
-        }
         let text = Type::Scalar(Scalar::Str);
         let (key, writing) = match part {
             Part::Element { key, writing, .. } => (&key.ty, *writing),
             Part::Member(.., writing) => (&text, *writing),
         };
+        let written = part_location(part, at);
+        // A type listed for `of` may be a wrapper of `of` itself, `T == T?`,
+        // or of a parameter whose own types lead back: that is no evidence.
+        let proving = (of.clone(), at);
+        if self.proving_parts.is_empty() {
+            self.known_parts.remove(&written);
+        } else if let Some(found) = self.known_parts.get(&written).and_then(|found| {
+            found
+                .iter()
+                .find(|found| found.answers(&base.ty, key, writing))
+        }) {
+            // The key of an element is read again as the key of each listed
+            // type, and several conditions can lead to one type.
+            let known = found.known.clone();
+            if known.is_none() {
+                self.report_unknown_part(of, part, writing, at);
+            }
+            return known;
+        } else if self.proving_parts.contains(&proving) {
+            self.report_unknown_part(of, part, writing, at);
+            return None;
+        }
         let operator = self
             .selection
             .identity(self.env.program, part_identity(part, writing));
+        let place = match part {
+            Part::Element { index, .. } => index.retain().parent().map(|place| place.at()),
+            Part::Member(_, origin, _) => {
+                origin.map(|(owner, used)| self.env.program.operand_use(owner, used).at())
+            }
+        };
+        let changing = self.modes.changing_member();
         let wanted = PartUse {
             of,
             operator,
             key,
             member: matches!(part, Part::Member(..)),
             writing,
+            assigned: writing || changing.is_some() && changing == place,
             value: operator
                 .filter(|_| writing)
                 .and_then(|operator| self.assigned_value(operator, part)),
         };
-        // A type listed for `of` may be a wrapper of `of` itself, `T == T?`,
-        // or of a parameter whose own types lead back: that is no evidence.
-        let proving = (of.clone(), at);
-        let mut read_only = false;
-        let mut known = None;
-        if !self.proving_parts.contains(&proving) {
-            self.proving_parts.push(proving);
-            let stated = self.states_part(&wanted, &mut |typer: &mut Self, ty| {
-                let has = typer.type_has_part((base, ty), part, &wanted, at);
-                read_only |= has == HasPart::ReadOnly;
-                has == HasPart::Yes
-            });
-            if stated {
+        let before = self.known_parts.get(&written).map_or(0, Vec::len);
+        self.proving_parts.push(proving);
+        let stated = self.states_part(&wanted, &mut |typer: &mut Self, ty| {
+            typer.type_has_part((base, ty), part, &wanted, at)
+        });
+        let known = match stated {
+            HasPart::Yes => {
                 // TYPE-9: a part of an atomic is an atomic of its own type.
                 let atomic = matches!(not_null(Some(&base.ty)), Some(Type::Atomic(_)));
-                known = Some(if atomic {
+                Some(if atomic {
                     Type::Unknown
                 } else {
                     let unwrapped = Expr {
@@ -1360,25 +1357,29 @@ impl<'a> Typer<'a> {
                         ..base.clone()
                     };
                     self.stated_part(&unwrapped, part, &wanted, at)
-                });
-            } else if !read_only && self.candidate_takes_part(base, part, &wanted, at) {
-                known = Some(Type::Unknown);
+                })
             }
-            self.proving_parts.pop();
+            HasPart::ReadOnly => None,
+            HasPart::No => {
+                (self.candidate_takes_part(base, part, &wanted, at)).then_some(Type::Unknown)
+            }
+        };
+        self.proving_parts.pop();
+        let read_only = stated == HasPart::ReadOnly;
+        let found = self.known_parts.entry(written).or_default();
+        if known.is_some() {
+            // What failed since `of` was asked for may have failed for leading
+            // back to it, and is asked again.
+            let later = found.split_off(before.min(found.len()));
+            found.extend(later.into_iter().filter(|found| found.known.is_some()));
         }
-        // Inside a proof a type can lead back to itself, and what is not known
-        // there may be known elsewhere.
-        if let Part::Element { index, .. } = part
-            && (known.is_some() || self.proving_parts.is_empty())
-        {
-            let found = KnownElement {
-                of: of.clone(),
-                key: key.clone(),
-                writing,
-                known: known.clone(),
-            };
-            self.known_elements.insert(index.at(), found);
-        }
+        found.push(KnownPart {
+            base: base.ty.clone(),
+            key: key.clone(),
+            writing,
+            known: known.clone(),
+            read_only,
+        });
         if known.is_none() {
             self.report_unknown_part(of, part, writing || read_only, at);
         }
@@ -1541,14 +1542,7 @@ impl<'a> Typer<'a> {
             },
             ..base.clone()
         };
-        let place = match part {
-            Part::Element { index, .. } => index.retain().parent().map(|place| place.at()),
-            Part::Member(_, origin, _) => {
-                origin.map(|(owner, used)| self.env.program.operand_use(owner, used).at())
-            }
-        };
-        let changing = self.modes.changing_member();
-        let assigned = wanted.writing || changing.is_some() && changing == place;
+        let assigned = wanted.assigned;
         // GEN-20b: an element of a `str` or a `bytes` is read and not assigned.
         if assigned
             && matches!(part, Part::Element { .. })
@@ -1583,6 +1577,15 @@ impl<'a> Typer<'a> {
             if Self::read_only_below(&place, &base).is_some() {
                 return HasPart::ReadOnly;
             }
+        }
+        // The type may be another parameter, whose own types only read it.
+        if !has
+            && self
+                .known_parts
+                .get(&part_location(part, at))
+                .is_some_and(|found| found.iter().any(|found| found.read_only_of(ty)))
+        {
+            return HasPart::ReadOnly;
         }
         // A type that has only a setter is assigned and not read (GEN-20e).
         if has || wanted.writing && self.candidate_takes_part(&base, part, wanted, at) {
@@ -2123,6 +2126,26 @@ fn named_key(value: &ConstantValue) -> bool {
         }
         ConstantValue::Choice(parts) => parts.iter().any(named_key),
         _ => false,
+    }
+}
+
+impl KnownPart {
+    /// Whether this is the answer for a value of type `base`.
+    fn answers(&self, base: &Type, key: &Type, writing: bool) -> bool {
+        self.base == *base && self.key == *key && self.writing == writing
+    }
+
+    /// Whether it says that what `ty` wraps only reads the part (GEN-20b).
+    fn read_only_of(&self, ty: &Type) -> bool {
+        self.read_only && index_base_shape(&self.base) == index_base_shape(ty)
+    }
+}
+
+/// Where `part` is written: its index, or its name at `at`.
+fn part_location(part: &Part<'_>, at: Location) -> Location {
+    match part {
+        Part::Element { index, .. } => index.at(),
+        Part::Member(..) => at,
     }
 }
 

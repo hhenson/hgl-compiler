@@ -36,7 +36,20 @@ impl fmt::Display for TestFailure {
     }
 }
 
+/// What `?` makes of a failed operation in an ordinary statement of a test (TST-3).
+impl From<Fault> for TestFailure {
+    fn from(fault: Fault) -> Self {
+        Self::Value(fault)
+    }
+}
+
 impl Running<'_> {
+    /// TST-3. The test is at the ordinary statement numbered `statement`, where a
+    /// failure in it is reported.
+    pub fn reach(&mut self, statement: usize) {
+        self.statement = statement;
+    }
+
     /// TST-4. An execution failure may escape the assertion into a raises block.
     pub fn check(
         &mut self,

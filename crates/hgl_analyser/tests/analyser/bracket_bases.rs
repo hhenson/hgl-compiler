@@ -182,6 +182,47 @@ fn nested_keys_are_read_in_the_time_of_their_number() {
     );
 }
 
+/// GEN-7b: a type that several conditions lead to is asked for once, also
+/// where the answer is that it lacks the part. Each link is stated twice, so
+/// asking again for each would take 2^25 trials, and the test would not end.
+/// In the last two the chain leads back to its start.
+#[test]
+fn a_chain_of_wrapped_types_is_followed_once() {
+    let links = 25;
+    let generics = (0..=links).map(|link| format!("T{link}"));
+    let generics = generics.collect::<Vec<_>>().join(", ");
+    let likes = (1..=links).map(|link| format!(", like{link}: T{link}"));
+    let likes: String = likes.collect();
+    let chain = (0..links)
+        .map(|link| {
+            let next = link + 1;
+            format!("(T{link} == T{next}? && T{link} == T{next}?)")
+        })
+        .collect::<Vec<_>>()
+        .join(" && ");
+    let read = |name: &str, last: &str, result: &str, part: &str| {
+        format!(
+            "const fn {name}<{generics}>(v: T0{likes}) -> {result} requires {chain} && T{links} == {last} => v{part}\n"
+        )
+    };
+    let bodies = [
+        read("element", "bool", "i64", "[0]"),
+        read("member", "bool", "str", ".name"),
+        read("element_back", "T0?", "i64", "[0]"),
+        read("member_back", "T0?", "str", ".name"),
+    ];
+    let checked = module(&bodies.concat());
+    let expected: Vec<String> = (bodies.iter().zip(2..))
+        .map(|(body, line)| {
+            // A bracket reports at its base, and a member at its name.
+            let name = body.find("=> v.").map(|at| at + 6);
+            let column = name.or(body.find("=> v[").map(|at| at + 4)).unwrap();
+            format!("m.hgl:{line}:{column} operator/operator.no_candidate GEN-7, GEN-19")
+        })
+        .collect();
+    assert_eq!(checked.summary(), expected, "{}", checked.report);
+}
+
 /// GEN-7b, condition 4: the result that a named requirement states is the type
 /// of the read, and one that writes none says nothing of it. Two that write
 /// different results say nothing either (condition 7).
@@ -282,6 +323,27 @@ fn an_assigned_part_asks_for_the_setter() {
             " requires T == result<list<i64>, error>",
             "kept[0] = 1",
         ),
+        body(
+            "read_octet",
+            " requires T == bytes && getitem_(T, i64) -> i64",
+            "kept[0] += 1",
+        ),
+        body(
+            "read_day",
+            " requires getattr_(T, str) -> i64 && T == date",
+            "kept.month += 1",
+        ),
+        body(
+            "set_text",
+            " requires T in {list<str>, str} && setitem_(T, i64, str)",
+            "kept[0] = \"a\"",
+        ),
+        body(
+            "ruled_out",
+            " requires T in {list<i64>, bytes} && T != bytes && getitem_(T, i64) -> i64",
+            "kept[0] += 1",
+        ),
+        "const fn wrapped<T, U>(value: T, like: U) -> i64 requires T == U? && U == bytes && getitem_(T, i64) -> i64 { var kept = value\n    kept[0] += 1\n    return 1 }\n".to_string(),
     ]
     .concat();
     let declared = format!(
@@ -315,6 +377,10 @@ fn an_assigned_part_asks_for_the_setter() {
             "m.hgl:53:5 operator/operator.no_candidate GEN-7, GEN-20",
             "m.hgl:56:10 operator/operator.no_candidate GEN-7, GEN-20",
             "m.hgl:59:5 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:62:5 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:65:10 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:68:5 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:74:5 operator/operator.no_candidate GEN-7, GEN-20",
         ],
         "{report}"
     );
