@@ -96,6 +96,11 @@ fn note(price: i64) { when { debug_print("{}", price) } }
 fn noted(prices: dict<str, i64>) { map(note, prices) }
 fn noted_list(prices: list<i64>) { map(note, prices) }
 
+# MAP-2, FN-17: each child gets its price and the same function.
+fn charged(price: i64, charge: fn(i64) -> i64) -> i64 => charge(price)
+fn all_charged(prices: dict<str, i64>, fee: i64) -> dict<str, i64> =>
+    map(charged, prices, fn(price) => price + fee)
+
 # MAP-2, TYPE-14, UNIT-8: each child gets its quote and the same reference.
 struct Quote { bid: i64 }
 fn bid_spread(quote: atomic<Quote>?, reference: atomic<Quote>?) -> i64 {
