@@ -60,6 +60,8 @@ function compares two values of any struct field by field.
 - A size that a `const fn` computes from a constant,
   `flat_batch<readings_for(VENUES)>(2.5)` ([GEN-8][generics],
   [FN-1][functions]).
+- A comparison of a constant as a generic argument,
+  `report_label<VENUES<3>()` ([GEN-14][generics]).
 - The helper `start_batch` wraps a first reading in a list whose element type
   is the reading's type ([GEN-7d][generics]).
 - Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
@@ -88,6 +90,8 @@ function compares two values of any struct field by field.
 - An operator given as a function with the types of its pack written,
   `complete<str, i64>`, to check the cells of an audit row
   ([FN-17][functions], [GEN-8][generics], [GEN-10][generics]).
+- A generic node, `first_venue<T>`, that names a child of its input and gives
+  the name to an operator ([ERR-14][errors], [GEN-7][generics]).
 - `primary_update` publishes the primary reading's change from a pack of
   live readings. It uses `modified(readings[0])` to admit that entry's
   delta ([FN-19][functions], [TIME-4][temporal]).
@@ -99,6 +103,8 @@ function compares two values of any struct field by field.
   `larger_trade<T>` with `requires T is Trade` ([GEN-3][generics],
   [GEN-7][generics]), and one with a branch for one kind,
   `if T is ForwardTrade` ([CTRL-16][control]).
+- A parameter whose default tests the type of another argument,
+  `later: bool = T is DeferredTrade` ([GEN-13a][generics], [UNIT-8][units]).
 - A graph, `weighted`, whose loop over a constant range gives each position
   as a generic argument and to a constant `if` ([CTRL-16][control],
   [EXPR-17][expressions]).
@@ -391,6 +397,30 @@ fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
 fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
 ```
 
+`first_venue` names one child of its input, `let first = venues[0]`. The
+name holds the endpoint and reads nothing ([ERR-14][errors]). The operator
+call reads it, and each instance selects the candidate for its own `T`
+([GEN-7][generics]).
+
+```hgl
+/** The reading that leads a batch. */
+operator lead_reading<T>(readings: list<T>) -> T
+impl const fn lead_reading<T>(readings: list<T>) -> T requires T in {i64, f64} => readings[0]
+
+/** Publish the first venue's reading of each pair, whatever its type. */
+fn first_venue<T>(venues: list<T, 2>) -> T requires T in {i64, f64} {
+    when all_valid(venues) {
+        let first = venues[0]
+        return lead_reading([first])
+    }
+}
+
+test the_first_venue_leads {
+    assert eval first_venue(venues: [[3, 5], _, [4, 6]]) == [3, _, 4]
+    assert eval first_venue(venues: [[2.5, 1.0]]) == [2.5]
+}
+```
+
 Value tests check `Money`'s operator candidates and `larger` directly
 ([TST-3][tests]):
 
@@ -530,8 +560,26 @@ impl const fn batch_kind(values: list<f64, 2>) -> str => "open and close"
 impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
 ```
 
+For one or two readings, `reading_kind` uses the second key to distinguish
+an interval from a point. A single reading skips the arm that needs two
+types for `ReadingBounds`.
+
 ```hgl
+# CTRL-16, GEN-10c. Only an interval needs opening and closing types.
+const CLOSING: i64 = 1
+struct Interval<...Ts> { bounds: ReadingBounds<...Ts> }
+
+const fn reading_kind<...Ts>(values: ...Ts) -> str {
+    if CLOSING in arg_keys(Ts) {
+        let pending: Interval<...Ts>? = null
+        return "interval"
+    }
+    return "point"
+}
+
 test a_pair_of_readings_has_its_own_candidate {
+    assert reading_kind(2.0) == "point"
+    assert reading_kind(2.0, 5.0) == "interval"
     assert batch_kind([2.0, 5.0]) == "open and close"
     assert batch_kind([1.0, 2.0, 6.0]) == "series"
     # GEN-5h. The second candidate widens the differing literal in closing.
@@ -944,6 +992,26 @@ test a_forward_trade_alone_has_months {
 }
 ```
 
+A default can test the type too. `settlement_label` leaves `later` to the
+kind of trade, `T is DeferredTrade`, unless the call gives it
+([GEN-13a][generics], [UNIT-8][units]):
+
+```hgl
+/** A trade's book, and whether the trade settles now or later. */
+const fn settlement_label<T>(
+    trade: T, later: bool = T is DeferredTrade
+) -> str requires T is Trade =>
+    if later { trade.book + " later" } else { trade.book + " now" }
+
+test the_kind_of_a_trade_says_when_it_settles {
+    let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    let forward = ForwardTrade(book: "metals", quantity: 5, months: 6)
+    assert settlement_label(spot) == "rates now"
+    assert settlement_label(forward) == "metals later"
+    assert settlement_label(forward, false) == "metals now"
+}
+```
+
 To reverse a fill, `reverse_fills` passes `neg_` to `transform`. For an
 integer batch number, the `active_batch` node makes `lots` a connection
 of integers. The graph instance can then choose integer negation.
@@ -1061,6 +1129,22 @@ const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..
 test a_batch_size_is_computed_from_the_venues {
     let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
     assert mean(quiet) == 2.5
+}
+```
+
+`report_label` picks its heading from a comparison of the same constant.
+The first `>` closes the argument list, so the `<` after `VENUES` compares,
+with or without spaces ([GEN-14][generics]). A greater-than comparison there
+needs parentheses.
+
+```hgl
+/** Label a desk's report. `single` is settled as the program is compiled. */
+const fn report_label<const single: bool>() -> str =>
+    if single { "one page" } else { "page per venue" }
+
+test a_report_is_labelled_by_its_venue_count {
+    assert report_label<VENUES<3>() == "one page"
+    assert [report_label<VENUES<2>(), "summary"] == ["page per venue", "summary"]
 }
 ```
 

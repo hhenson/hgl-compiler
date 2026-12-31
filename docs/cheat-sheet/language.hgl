@@ -174,6 +174,10 @@ const fn counted(values: ...i64) -> i64 {
     return number
 }
 const fn latest(values: ...i64) -> i64 => values[-1]
+# FN-1, FN-3, FN-19. In a graph a pack entry is a connection, and a `const` parameter takes none.
+const fn scaled_by(value: i64, const factor: i64) -> i64 => value * factor
+# expect-error(phase, "connection.as_constant")
+fn scaled_by_last(values: ...i64{2}) -> i64 => scaled_by(values[0], values[-1])
 const fn counted_later(values: ...i64) -> i64 {
     let later = values[1:]
     return counted(...later) + counted(...values[1:])
@@ -375,3 +379,10 @@ test calendars {
     assert day_of_week(day) == DayOfWeek.friday
     assert never < earliest_start && latest_end < forever
 }
+
+# SDOC-5: `hgl format` leaves the rows of this one as they are.
+# format: off
+const unit_matrix: list<list<i64>> = [
+    [1, 0],
+    [0, 1]
+]
