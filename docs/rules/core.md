@@ -286,6 +286,7 @@ hgl-rust: partial
 analyser: partial
 
 - Constant arguments order dates by calendar fields, times by clock fields and datetimes by UTC instant (GEN-8c).
+- Structural equality requests core's default `eq_` for an abstract struct part, so its instance selects the held fields' candidates in the comparison's view (OPS-12, OPS-14, #4630).
 - Structural equality compares an atomic field by the equality of its held value, including in a recursive struct (TYPE-9, #3723).
 - In a value function, ordering between two of one ordered type and equality between two values of one type, by symbol and by name through core's candidates
 - Selects Core's unsigned-octet ordering candidates when both operands are `bytes`.
@@ -306,6 +307,10 @@ lowering: partial
 
 hgraph: partial
 
+- An abstract struct inside a structural comparison uses the same held field
+  candidates as a direct comparison (OPS-12, OPS-14, #4630). A cycle of
+  core defaults alone needs no structural helper (TYPE-6). Tests include
+  `emit` `parent_order` and SDK `audit.parent_equality`.
 - Writes core's ordered comparison and value equality, including zoned equality and the
   `utc` option.
 - Compares `bytes` lexicographically as unsigned octets (TYPE-1).
@@ -547,7 +552,7 @@ hgraph: partial
 
 - Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); only the abstract-struct candidate is emitted.
 - A type that such a comparison reaches at any depth, for which the program declares `compare_`, is compared by that candidate, and one with no order by the `==` the program declares for it or its parts (#1436). The analyser selects them (`values/part_orders.rs`) and the target gives them to `compare__S_S` by type. A test's candidate, and a field whose type a test declares, count in the comparison that its module's tests run, which has a view of its own (TST-1); an application's types count in its own comparisons alone, and not in those that a module's own code makes (UNIT-14). A part that candidates take, with no one selected, is reported at each comparison, `operator.ambiguous` for a tie (GEN-5). A list, tuple or concrete struct with a part that has no order counts by its `==`, wherever that part stands. Tests: `emit` `parent_order`, SDK `audit.parent_candidates`, `audit.parent_test_candidates`, `audit.parent_test_types`.
-- Left: the list, tuple, concrete struct, set and dictionary candidates await their core implementations. `==` of a list, a tuple, a nullable or a concrete struct that holds a value of an abstract struct compares the struct held by C++'s `==`, not by a candidate the program declares for a field (#4630).
+- Left: the list, tuple, concrete struct, set and dictionary candidates await their core implementations.
 
 hgl-rust: partial
 
