@@ -109,8 +109,8 @@ const fn by_key<...Us>(x: tuple<...Us>) -> i64 requires each j in arg_keys(Us) {
 }
 
 /// GEN-7c: with no such statement the wrapper rejects where it is declared,
-/// with no call of it (#693). One that may say how long its pack is, in
-/// another form, is left to the reader that takes the pack for one type (#4102).
+/// with no call of it (#693). Equivalent bounds on the wrapper, its
+/// argument or its operator still suffice (#4102).
 #[test]
 fn a_condition_on_the_keys_of_a_pack_passed_on_rejects_where_it_is_not_stated() {
     let source = |wrapper: &str| {
@@ -1095,5 +1095,88 @@ const fn first_equal<...Ts{1:*}>(items: tuple<...Ts>) -> Shape
     requires Round == Ts[FIRST]
 => items[0]
 "#,
+    );
+}
+
+/// GEN-7c, GEN-10d: each wrapper admits a third key (#4102).
+#[test]
+fn a_third_key_can_reach_the_callee() {
+    for wrapper in [
+        "const fn outer<...Us>(x: tuple<...Us>) -> i64 requires each j in arg_keys(Us) { j != 7 } => inner(x)",
+        "struct Row<...Rs> { r: tuple<...Rs> }\nconst fn outer<...Us>(row: Row<...Us>) -> i64 => inner(row.r)",
+        "operator op<...Us>(x: tuple<...Us>) -> i64\nimpl const fn op<...Us>(x: tuple<...Us>) -> i64 => inner(x)",
+    ] {
+        rejects(
+            &format!(
+                "module m\nconst fn inner<...Ts>(x: tuple<...Ts>) -> i64 requires each k in arg_keys(Ts) {{ k in {{0, 1}} }} => 1\n{wrapper}\n"
+            ),
+            "constraint/requires.unmet",
+        );
+    }
+}
+
+/// GEN-7c, GEN-10a: distinct entries can have different types even where
+/// only the caller knows their names (#4384).
+#[test]
+fn two_named_entries_need_not_have_the_same_type() {
+    for (given, received) in [("...{Us}", "...{Ts}"), ("...Us", "...Ts")] {
+        let source = format!("module m
+const fn need<...Ts>(xs: {received}) -> i64 requires each T in types(Ts) {{ each S in types(Ts) {{ T == S }} }} => 1
+const fn relay<...Us{{2}}>(xs: {given}) -> i64 => need(...xs)
+");
+        rejects(&source, "constraint/requires.unmet");
+        accepts(&source.replace("{2}", "{1}"));
+    }
+}
+
+/// FN-19b, GEN-10a: the fixed parameter leaves no witness (#4373).
+#[test]
+fn a_fixed_parameter_can_take_the_whole_pack() {
+    let source = "module m
+const fn need<H, ...Ts>(h: H, xs: ...Ts) -> i64 requires any T in types(Ts) { T == T } => 1
+const fn relay<...Us{1}>(xs: ...Us) -> i64 => need(...xs)
+";
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace("{1}", "{2}"));
+}
+
+/// GEN-7c, GEN-17: the written entries are known before reflection (#4213).
+#[test]
+fn written_entries_beside_a_reflected_pack_are_checked() {
+    let source = r#"module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each T in types(As) { T == i64 } => f(...args)
+const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R => need(f, 1, "a")
+"#;
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace("\"a\"", "2"));
+}
+
+/// GEN-3c.3, GEN-10b.5: a list cannot match the first integer (#4330).
+#[test]
+fn a_list_alternative_cannot_change_the_rank_of_an_integer() {
+    for set in ["list<K>, i64", "i64, list<K>"] {
+        accepts(&format!("module m
+const fn need<K, ...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) {{ T in {{{set}}} }} && any S in types(Ts) {{ S == list<K> }} => 1
+const fn relay<...Us>(xs: ...Us) -> i64 => need(7, [1], ...xs)
+const fn direct() -> i64 => need(7, [1])
+"));
+    }
+}
+
+/// GEN-7c, GEN-18b: a stated alternative suffices without the law (#2413).
+#[test]
+fn a_stated_each_can_settle_a_disjunction_with_a_law() {
+    let source = "module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires associative(f) || each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)
+const fn relay<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each k in arg_keys(As) { As[k] == Ps[k] } => need(f, ...args)
+const fn used() -> i64 => relay(add_<i64>, 2, 3)
+";
+    accepts(source);
+    rejects(
+        &source.replace("requires each k in arg_keys(As) { As[k] == Ps[k] } ", ""),
+        "constraint/requires.unmet",
     );
 }

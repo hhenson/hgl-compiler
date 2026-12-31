@@ -134,6 +134,15 @@ const fn relayed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}
 
 test a_stated_law_goes_on_with_the_pack { assert relayed(add_<i64>, 2, 3) == 5 }
 
+# GEN-7c, GEN-18b: the second alternative suffices.
+const fn apply_values<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires associative(f) || each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)
+
+const fn pass_values<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each k in arg_keys(As) { As[k] == Ps[k] } => apply_values(f, ...args)
+
+test a_stated_alternative { assert pass_values(add_<i64>, 2, 3) == 5 }
+
 const fn forward_named<...Us{1}>(rest: tuple<...Us>, named: ...{Us}) -> i64
     requires "a" in arg_keys(Us) => read_named_pack(rest, ...named)
 

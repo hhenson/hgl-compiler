@@ -901,7 +901,7 @@ impl<'a> Typer<'a> {
             // GEN-17: a function parameter's reflected shape is supplied
             // by the caller of the enclosing declaration. A law of the
             // function is not: the body states it or has it not (GEN-18b).
-            self.forwarded_laws_met(at, callee, (generics, type_packs), laws);
+            self.reflected_requirements(at, callee, (generics, type_packs), laws);
             return true;
         }
         let member_fault = std::cell::RefCell::new(None);
@@ -1694,29 +1694,56 @@ impl<'a> Typer<'a> {
         (laws, both_ways)
     }
 
-    /// The `requires` of `callee`, where it asks a law, at a call that passes
-    /// on a pack that only the body's own caller supplies. What turns on that
-    /// pack waits for the caller. A condition false whatever the pack is does
-    /// not (GEN-3), nor does one on a law that the `requires` cannot hold
-    /// without and the body does not state (GEN-18b).
-    fn forwarded_laws_met(
+    /// GEN-7c, GEN-18b: check independent conditions and laws while
+    /// reflection still waits for the caller's pack.
+    fn reflected_requirements(
         &mut self,
         at: Location,
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         laws: &[LawAnswer],
     ) {
-        if laws.is_empty() {
-            return;
-        }
         let program = self.env.program;
-        let Some((_, condition)) = required(program, callee) else {
+        let Some((parameters, condition)) = required(program, callee) else {
             return;
         };
         let cycles_before = self.solver.cycles();
-        // GEN-17: a quantifier over the pack can be false of the part of it
-        // that is known here, so it is left untold.
-        let refused = self.condition_refuses(callee, (generics, type_packs), &[], &condition);
+        let given = (generics, type_packs);
+        let stated = self.stated_parts(callee, given, &condition);
+        // GEN-7c, GEN-17: reflection leaves the function's inputs open,
+        // but the written arguments can already settle a separate conjunct.
+        let mut parts = Vec::new();
+        conjoined_terms(
+            &condition,
+            &|part| part.predicate() != Some(Predicate::And),
+            &mut parts,
+        );
+        let refused = parts.iter().any(|part| {
+            let depends = part.generic_reads(program).any(|at| {
+                type_packs.iter().any(|pack| {
+                    pack.forwarded_from.is_some()
+                        && !pack.holds_its_source()
+                        && parameters
+                            .get(pack.parameter)
+                            .is_some_and(|parameter| parameter.at == at)
+                })
+            });
+            if depends {
+                return self.condition_refuses(callee, given, &[], part);
+            }
+            self.requires_for_trial(
+                callee,
+                given,
+                None,
+                TrialFacts {
+                    stated: &stated,
+                    part: Some(part),
+                    supplied_packs: true,
+                    ..TrialFacts::default()
+                },
+            )
+            .is_some_and(|(_, held, _)| held == Some(false))
+        });
         // A repeat is not reported, but is rejected all the same (GEN-3).
         if unmet_reported(self.results.diagnostics, at) {
             if refused {
@@ -1734,19 +1761,41 @@ impl<'a> Typer<'a> {
             self.reject(report, callee, generics, type_packs);
             return;
         }
-        let mut asked = Vec::new();
-        conjoined_terms(
-            &condition,
-            &|term| {
-                term.predicate() != Some(Predicate::And)
-                    && term
-                        .operations()
-                        .any(|node| laws.iter().any(|(site, _)| *site == node.site()))
-            },
-            &mut asked,
-        );
-        for part in &asked {
-            let held = self.condition_part_holds(callee, (generics, type_packs), (laws, &[]), part);
+        if laws.is_empty() {
+            return;
+        }
+        // GEN-17: on an instance reread the spread already has concrete
+        // entries, but its callback can still name the original pack.
+        // Read both sides of a stated alternative in the same instance.
+        let mut placed = type_packs.to_vec();
+        if let Some(inputs) = self.env.inputs.type_packs {
+            for pack in &mut placed {
+                inputs.place_forwarded(pack);
+            }
+        }
+        for part in &parts {
+            if !part
+                .operations()
+                .any(|node| laws.iter().any(|(site, _)| *site == node.site()))
+            {
+                continue;
+            }
+            // GEN-18b: a stated alternative can settle a disjunction
+            // even when the body says nothing of the law.
+            let held = self
+                .requires_for_trial(
+                    callee,
+                    (generics, &placed),
+                    None,
+                    TrialFacts {
+                        stated: &stated,
+                        laws,
+                        part: Some(part),
+                        supplied_packs: true,
+                        ..TrialFacts::default()
+                    },
+                )
+                .and_then(|(_, held, _)| held);
             let report = match held {
                 Some(true) => continue,
                 Some(false) => unmet(program, callee, at, &condition),

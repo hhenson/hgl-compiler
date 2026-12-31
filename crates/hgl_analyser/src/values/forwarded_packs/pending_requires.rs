@@ -408,7 +408,26 @@ impl Typer<'_> {
             typer.read_source(value, None)
         });
         let keys = (self.env.declaration.owner).map_or_else(KeyReadings::new, |owner| {
-            self.env.program.deferred_keys_since(owner, before)
+            let program = self.env.program;
+            let mut keys = program.deferred_keys_since(owner, before);
+            // TYPE-25.7: rollback also drops the ordinary calls in this
+            // argument. Save their generic readings alongside deferred ones.
+            if self.declares_keys() {
+                read.walk(&mut |value| {
+                    crate::instance_set::visit_anonymous_bodies(value, &mut |call| {
+                        if let Some(arguments) = crate::values::call_key_arguments(program, call) {
+                            keys.push((
+                                call.at,
+                                arguments
+                                    .filter(|(_, ty)| names_parameter(ty))
+                                    .map(|(at, ty)| (at, ty.clone()))
+                                    .collect(),
+                            ));
+                        }
+                    })
+                });
+            }
+            keys
         });
         self.take_back(mark, false);
         Some((WrittenInput::Value(Box::new(read)), keys))
@@ -757,6 +776,17 @@ impl Typer<'_> {
             };
             let named = kind == Pack::Named;
             if fills {
+                // FN-19b, GEN-10a: where the fixed inputs consume the
+                // entire positional spread, an any has no witness.
+                if !named
+                    && entries.positional_left.is_empty()
+                    && let [source] = spreads.as_slice()
+                    && source.kind == Pack::Positional
+                    && let Some((at, _)) = &source.types
+                    && self.stated_widths(*at) == (position as u64, Some(position as u64))
+                {
+                    packs[slot] = Some(TypePackArgument::positional(slot, Vec::new()));
+                }
                 continue;
             }
             // FN-18: the pack of a function takes entries with no name too. Which

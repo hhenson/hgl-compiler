@@ -49,16 +49,45 @@ pub(super) fn states_a_member(program: &Program, pack: Location) -> bool {
         .is_some_and(|condition| implies_a_member(program, &condition, pack, true))
 }
 
-/// Whether nothing but its bounds says how many types `pack` has: it is one of
-/// a function whose `requires`, if any, does not name it, and that takes and
-/// gives no declared type written with it, `Row<...Us>`, which may have a
-/// `requires` of its own. An operator's speaks for its candidates (GEN-6).
+/// Whether the written bounds alone determine the lengths of `pack`.
+/// A declared type or the public operator of a candidate can impose
+/// additional constraints (GEN-6, GEN-10d).
 pub(super) fn only_bounded(program: &Program, pack: Location) -> bool {
+    bounded_except(program, pack, |_| false)
+}
+
+/// GEN-7c: as for only_bounded, also allowing a condition already
+/// accounted for by the caller's known lengths.
+pub(super) fn bounded_except(
+    program: &Program,
+    pack: Location,
+    accounted: impl Fn(&SourceUse) -> bool,
+) -> bool {
     let Some((Detail::Callable(signature), declaration)) = declaration_of(program, pack) else {
         return false;
     };
+    let constrained = |module: usize, index: usize| {
+        let unit = &program.modules[module];
+        if unit.declarations[index]
+            .written_condition(program)
+            .is_some()
+        {
+            return true;
+        }
+        let generics = match &unit.details[index] {
+            Detail::Callable(signature) => &signature.generics,
+            Detail::Struct(structure) => &structure.generics,
+            _ => return false,
+        };
+        generics.iter().any(|generic| {
+            type_pack_bounds(program, generic.at).is_some_and(|bounds| bounds != (0, None))
+        })
+    };
     let applied = |ty: &Type| {
-        let named = |part: &Type| matches!(part, Type::Named { .. }) && mentions(part, &[pack]);
+        let named = |part: &Type| {
+            matches!(part, Type::Named { module, declaration, .. }
+                if mentions(part, &[pack]) && constrained(*module, *declaration))
+        };
         ty.any_part(&named, &|_| false)
     };
     let named = |condition: &SourceUse| {
@@ -67,15 +96,18 @@ pub(super) fn only_bounded(program: &Program, pack: Location) -> bool {
                 Some(Binding::Local { at, .. }) if *at == pack)
         })
     };
-    matches!(
-        declaration.kind,
-        DeclarationKind::Function(_) | DeclarationKind::Mesh | DeclarationKind::Dispatch
-    ) && !signature.parameters.iter().any(|one| applied(&one.ty))
+    let unrestricted = match declaration.kind {
+        DeclarationKind::Function(_) | DeclarationKind::Mesh | DeclarationKind::Dispatch => true,
+        DeclarationKind::Implementation(_, Some(op)) => !constrained(op.module, op.declaration),
+        _ => false,
+    };
+    unrestricted
+        && !signature.parameters.iter().any(|one| applied(&one.ty))
         && !signature.result.as_ref().is_some_and(applied)
         && !declaration
             .written_condition(program)
             .as_ref()
-            .is_some_and(named)
+            .is_some_and(|condition| named(condition) && !accounted(condition))
 }
 
 /// Whether `pack` has a type wherever `node` holds, or, with `positive`

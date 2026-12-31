@@ -1542,27 +1542,11 @@ fn settled_keys(
         settled.insert(*at, found.collect());
     }
     walk_declared_calls(&program.modules[module], declaration, &mut |call| {
-        let hir::ExprKind::Call {
-            callee:
-                hir::Callee::Function {
-                    module,
-                    declaration,
-                    generics,
-                    ..
-                },
-            ..
-        } = &call.kind
-        else {
+        let Some(arguments) = call_key_arguments(program, call) else {
             return;
         };
-        let Detail::Callable(callee) = &program.modules[*module].details[*declaration] else {
-            return;
-        };
-        let found: Vec<_> = (callee.generics.iter().zip(generics))
-            .filter_map(|(generic, argument)| match argument {
-                crate::Argument::Type(ty) => in_instance(generic.at, ty),
-                _ => None,
-            })
+        let found: Vec<_> = arguments
+            .filter_map(|(at, ty)| in_instance(at, ty))
             .collect();
         // A body can hold several readings of one call. They have to agree.
         settled
@@ -1571,6 +1555,40 @@ fn settled_keys(
             .or_insert(found);
     });
     settled
+}
+
+/// TYPE-25.7: type arguments by callee parameter, shared by calls
+/// retained in the body and those read only in a spread argument trial.
+fn call_key_arguments<'a>(
+    program: &'a Program,
+    call: &'a hir::Expr,
+) -> Option<impl Iterator<Item = (Location, &'a Type)>> {
+    let hir::ExprKind::Call {
+        callee:
+            hir::Callee::Function {
+                module,
+                declaration,
+                generics,
+                ..
+            },
+        ..
+    } = &call.kind
+    else {
+        return None;
+    };
+    let Detail::Callable(callee) = &program.modules[*module].details[*declaration] else {
+        return None;
+    };
+    Some(
+        callee
+            .generics
+            .iter()
+            .zip(generics)
+            .filter_map(|(generic, argument)| match argument {
+                crate::Argument::Type(ty) => Some((generic.at, ty)),
+                _ => None,
+            }),
+    )
 }
 
 /// [`reread_instance_body`]'s reading of the body in `env`.
