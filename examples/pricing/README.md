@@ -285,6 +285,25 @@ test an_unknown_reference_is_told_from_a_known_one {
 }
 ```
 
+Each mark of a pair is measured from that opening reference. `map` splits
+the marks and gives the whole pair to each child, whose parameter may also
+be null ([MAP-2][core-mapping], [TYPE-14][types]).
+
+```hgl
+/** How far a mark is from the previous close, or zero while there is none. */
+const fn moved_from(mark: f64, reference: tuple<f64, str>?) -> f64 =>
+    if reference == null { 0.0 } else { mark - reference[0] }
+
+/** How far each of two marks is from the close that a session opens with. */
+export fn opening_moves(marks: list<f64, 2>, const previous_close: f64, const venue: str) -> list<f64, 2> =>
+    map(moved_from, marks, opening_reference(previous_close, venue))
+
+test each_mark_is_measured_from_the_opening_reference {
+    assert eval opening_moves(marks: [[101.0, 98.0], [100.5, 100.0]], previous_close: 100.0, venue: "XNYS") ==
+        [[1.0, -2.0], [0.5, 0.0]]
+}
+```
+
 A feed can update that pair as one delta of a struct. The delta's pair
 compares with a pair written out, which is read as the pair's own type
 ([TYPE-16][types], [OPS-2][core-scalar]).
@@ -504,3 +523,4 @@ ran examples.pricing.backtest on hgraph: 3 publications
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
 [mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [core-scalar]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md
+[core-mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md

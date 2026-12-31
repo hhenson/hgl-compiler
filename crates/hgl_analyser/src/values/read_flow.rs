@@ -11,7 +11,9 @@ use super::read_state::{BoundPack, ChildOrigin};
 use super::{CapturedOutput, Fact, SourceUse};
 use crate::{
     declared::same_type,
-    hir::{Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Local, LocalId, PackKey, Stmt, ValueCategory},
+    hir::{
+        Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Held, Local, LocalId, PackKey, Stmt, ValueCategory,
+    },
     program::LocalKind,
     substitution::EqualConstants,
     types::{Argument, Type},
@@ -290,6 +292,13 @@ impl Flow {
         &self.bound_children
     }
 
+    /// Whether `local` is a `let` that holds a child endpoint (ERR-14). The
+    /// locals of an instance say so themselves: where the child comes from is
+    /// known only while the body is read (GEN-7).
+    pub(super) fn holds_child(&self, local: LocalId) -> bool {
+        self.locals[local].holds == Some(Held::Child) || self.bound_children.contains_key(&local)
+    }
+
     /// What the `.value` of each bound capture is (ERR-7).
     pub(super) fn captures(&self) -> &HashMap<LocalId, CapturedOutput> {
         &self.captures
@@ -566,15 +575,19 @@ impl Flow {
         self.aliases.insert(local, capability);
     }
 
-    /// The local holds the child endpoint `origin` (ERR-14).
+    /// The local holds the child endpoint `origin` (ERR-14). A second name of
+    /// a whole input that is recorded here has that input's own type.
     pub(super) fn record_child(&mut self, local: LocalId, origin: ChildOrigin) {
+        if matches!(self.locals[local].ty, Type::Endpoint(_)) {
+            self.locals[local].holds = Some(Held::Child);
+        }
         self.bound_children.insert(local, origin);
     }
 
     /// The local holds the endpoint of the temporal input declared at
     /// `input` (ERR-14).
     pub(super) fn record_held_input(&mut self, local: LocalId, input: Location) {
-        self.locals[local].holds = Some(input);
+        self.locals[local].holds = Some(Held::Input(input));
     }
 
     /// The local holds a capture whose `.value` is `output` (ERR-7).

@@ -262,19 +262,11 @@ impl<'a> Typer<'a> {
     }
 
     /// The temporal input that `node` names whole, where an inferred `let`
-    /// holds its endpoint. A `ref` parameter (FN-16) and a `signal` (TYPE-12)
-    /// are still read there, and reported (hgl-compiler#2463). A pack is no
-    /// one endpoint (FN-19).
+    /// holds its endpoint: a `ref` parameter (FN-16) and a `signal` (TYPE-12)
+    /// among them, whose value no use reads. A pack is no one endpoint (FN-19).
     fn whole_input(&self, node: &SourceUse) -> Option<LocalId> {
         let local = node.is_name().then(|| self.source_local(node)).flatten()?;
-        (self.is_temporal_input(local)
-            && !self.is_reference(local)
-            && !self.names_pack(local)
-            && !matches!(
-                self.flow.locals()[local].ty.omission_removed(),
-                Type::Signal
-            ))
-        .then_some(local)
+        (self.is_temporal_input(local) && !self.names_pack(local)).then_some(local)
     }
 
     /// The temporal input `value` is rooted at, through fields and
@@ -1137,6 +1129,51 @@ impl<'a> Typer<'a> {
             category: ValueCategory::Unsettled,
             widened: false,
         }
+    }
+
+    /// Keeps what the guards of the generic body say of the child reads in
+    /// `value`, an operand as it is read there: which are checked when they
+    /// run ([`Typer::checked_again`]), and which a test proves are not null
+    /// ([`Typer::proved_again`]).
+    pub(super) fn keep_guarded_reads(&mut self, value: &Expr) {
+        value.walk(&mut |part| match part.kind {
+            ExprKind::CheckedChild { admitted, .. } => {
+                self.checked_reads.insert(part.at, admitted);
+            }
+            ExprKind::PresentChild(_) => {
+                self.proved_reads.insert(part.at, part.ty.clone());
+            }
+            _ => {}
+        });
+    }
+
+    /// The child read `value` of an operand that an instance reads again
+    /// (GEN-7), checked when it runs where the generic body's is (TIME-1).
+    pub(super) fn checked_again(&self, value: Expr) -> Expr {
+        match self.checked_reads.get(&value.at) {
+            Some(&admitted)
+                if matches!(
+                    value.kind,
+                    ExprKind::Index { .. } | ExprKind::Field { .. } | ExprKind::BoundChild(_)
+                ) =>
+            {
+                self.checked_child(value, admitted)
+            }
+            _ => value,
+        }
+    }
+
+    /// The type of `value`, a read of a held child that an instance reads
+    /// again (GEN-7), where a test of the generic body proves it is not null
+    /// (ERR-12). `None` where none does, and where the instance's types make
+    /// the two one: the `T?` of a `T` that is `i64?` was narrowed to that `T`.
+    pub(super) fn proved_again(&self, value: &Expr) -> Option<Type> {
+        if self.modes.hook().is_some() {
+            return None;
+        }
+        let ty = self.env.instance_type(self.proved_reads.get(&value.at)?);
+        let ty = held_type(self.env.program, &ty);
+        (ty != value.ty).then_some(ty)
     }
 
     /// TIME-9: true where `all_valid` of the collection the child `read` is

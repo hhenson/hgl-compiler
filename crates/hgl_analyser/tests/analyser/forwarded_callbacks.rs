@@ -80,3 +80,47 @@ fn captured_const_inputs_keep_independent_diagnostics() {
         checked.report
     );
 }
+
+/// FMT-3, MAP-2: a pattern that `map` hands to a named callback is checked
+/// in the callback's instance: written at the `map`, given through the
+/// enclosing function, and captured by a callback read once for each.
+#[test]
+fn a_pattern_handed_through_map_is_checked() {
+    let source = |tail: &str| {
+        format!(
+            "module mapped_patterns\n\
+             const fn shown(value: i64, const pattern: str) -> str => format(pattern, value)\n\
+             fn show(value: i64, const pattern: str) -> str {{ when {{ return shown(value, pattern) }} }}\n\
+             fn all(v: dict<str, i64>, const pattern: str) -> dict<str, str> => map(show, v, pattern)\n\
+             fn apply<...As>(f: fn(dict<str, i64>) -> dict<str, str>, values: ...As) -> dict<str, str> => f(...values)\n\
+             fn kept<...As>(const pattern: str, values: ...As) -> dict<str, str> => apply(fn(value) => map(show, value, pattern), ...values)\n\
+             {tail}"
+        )
+    };
+    let call = |name: &str, call: &str| {
+        format!("fn {name}(v: dict<str, i64>) -> dict<str, str> => {call}\n")
+    };
+    for (written, through) in [
+        ("map(show, v, PATTERN)", "written"),
+        ("all(v, PATTERN)", "through a parameter"),
+        ("kept(PATTERN, v)", "captured"),
+    ] {
+        let given = |name: &str, pattern: &str| call(name, &written.replace("PATTERN", pattern));
+        let good = given("good", "\"{:>4}\"");
+        let checked = check(&[("m.hgl", &source(&good))]);
+        assert_eq!(checked.summary(), [""; 0], "{through}: {}", checked.report);
+        let all = good + &given("kind", "\"{:q}\"") + &given("brace", "\"{\"");
+        let checked = check(&[("m.hgl", &source(&all))]);
+        let told: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|finding| (finding.at.split(':').nth(1).unwrap(), finding.code.as_str()))
+            .collect();
+        assert_eq!(
+            told,
+            [("8", "type/format.specifier"), ("9", "type/format.syntax")],
+            "{through}: {}",
+            checked.report
+        );
+    }
+}
