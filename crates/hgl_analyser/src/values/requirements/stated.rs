@@ -926,6 +926,50 @@ impl Typer<'_> {
         if source? != local(&own_pack)? {
             return Some(false);
         }
+        self.same_bound_body(callee, own, given, by_key)
+    }
+
+    /// GEN-3, GEN-10a: repeated questions about the same reflected pack
+    /// have one answer, even if they rename the bound entry.
+    pub(super) fn same_reflected_predicate(&self, left: &SourceUse, right: &SourceUse) -> bool {
+        let same =
+            |a: &SourceUse, b: &SourceUse| crate::values::written::same_operand(a.view(), b.view());
+        if left.quantifier().is_none() || left.quantifier() != right.quantifier() {
+            return same(left, right);
+        }
+        let domain = |node: &SourceUse| pack_view(node.iteration_domain()?);
+        let (Some((view, pack)), Some((other, source))) = (domain(left), domain(right)) else {
+            return false;
+        };
+        if view.bare_name() != other.bare_name() || !same(&pack, &source) {
+            return false;
+        }
+        if left.quantifier_name().map(|n| &n.text) == right.quantifier_name().map(|n| &n.text)
+            && let Some((a, b)) = left.iteration_body().zip(right.iteration_body())
+            && same(&a, &b)
+        {
+            return true;
+        }
+        let given = Given {
+            program: self.env.program,
+            parameters: &[],
+            generics: &[],
+            type_packs: &[],
+            names: Vec::new(),
+            follows: false,
+            field: None,
+        };
+        self.same_bound_body(left, right, &given, view.bare_name() == Some("arg_keys"))
+            == Some(true)
+    }
+
+    fn same_bound_body(
+        &self,
+        callee: &SourceUse,
+        own: &SourceUse,
+        given: &Given<'_>,
+        by_key: bool,
+    ) -> Option<bool> {
         let bound = |node: &SourceUse| {
             let name = node.quantifier_name()?;
             let at = Location::new(node.view().at().file, name.span);
@@ -1995,9 +2039,12 @@ fn declared_condition_with_field(
         arguments,
         condition,
         &Told {
+            named_types: &[],
             reads: None,
             field,
             stated: &[],
+            deferred: &[],
+            reflected_views: &[],
             value_types,
             used_value_type: None,
             options: &[],
