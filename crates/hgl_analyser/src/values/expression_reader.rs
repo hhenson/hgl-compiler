@@ -25,7 +25,7 @@ use crate::body::{
 };
 use crate::hir::{BinaryOperator, EndpointOperation, Expr, ExprKind, Value, ValueCategory};
 use crate::program::{Binding, DeclarationKind, OperatorRef};
-use crate::types::{Argument, Detail, Scalar, Type};
+use crate::types::{Argument, Detail, Type};
 use crate::{codes, error};
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Location};
