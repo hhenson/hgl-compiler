@@ -321,7 +321,9 @@ if only.sequence() && only.view().entries().next().is_none());
                 let published = (found.as_ref()).map(|child| self.omission_removed(&child.ty));
                 let published = published.cloned();
                 let given = only.view();
-                return self.child_operation(operation, at, given, (found, published), reported);
+                let read = self.child_operation(operation, at, given, (found, published), reported);
+                self.check_child_all_valid(&read.0);
+                return read;
             }
         }
         // END-11: `invalidate` takes a place in `out` too.
@@ -1033,11 +1035,29 @@ impl Typer<'_> {
     /// TIME-9, GEN-7q.2: whether `all_valid` takes an endpoint of `ty`. An
     /// input whose type is a type parameter is one only where the
     /// declaration makes it one, whatever a call gives (GEN-7 D1).
-    pub(super) fn takes_all_valid(&self, ty: &Type) -> bool {
+    fn takes_all_valid(&self, ty: &Type) -> bool {
         match ty {
             Type::Parameter { .. } => self.parameter_takes_all_valid(ty, &mut Vec::new()),
             Type::PackMember { .. } => self.requires_struct(ty),
             _ => ty.all_valid_shape(),
+        }
+    }
+
+    /// TIME-9: "`all_valid` takes only a type with children or a window;
+    /// another endpoint, a set's among them, is rejected
+    /// (`endpoint.argument`)", where `read` asks it of a child.
+    fn check_child_all_valid(&mut self, read: &ExprKind) {
+        let ExprKind::ChildEndpoint {
+            operation: EndpointOperation::AllValid,
+            child,
+        } = read
+        else {
+            return;
+        };
+        let ty = self.judged_child_type(child);
+        if !self.takes_all_valid(&ty) {
+            let report = invalid_all_valid_shape(&ty, child.at);
+            self.results.diagnostics.emit(report);
         }
     }
 
@@ -1132,7 +1152,7 @@ impl Typer<'_> {
 }
 
 /// TIME-9: the report where [`Typer::takes_all_valid`] does not hold.
-pub(super) fn invalid_all_valid_shape(ty: &Type, at: Location) -> Diagnostic {
+fn invalid_all_valid_shape(ty: &Type, at: Location) -> Diagnostic {
     let report = error(
         Category::Phase,
         codes::ENDPOINT_ARGUMENT,

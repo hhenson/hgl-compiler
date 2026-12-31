@@ -21,7 +21,6 @@
 
 use super::children;
 use super::constants::INTEGER;
-use super::endpoints::invalid_all_valid_shape;
 use super::modes::Initializer;
 use super::modes::Modes;
 use super::{SourceUse, Written};
@@ -1644,12 +1643,6 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, ty);
         };
         self.child_in_start(at, &child);
-        // TIME-9: "`all_valid` takes only a type with children or a
-        // window; another endpoint, a set's among them, is rejected
-        // (`endpoint.argument`)".
-        if operation == EndpointOperation::AllValid {
-            self.check_child_all_valid(&child);
-        }
         // FN-16: a child of a `ref` parameter is an endpoint, and "the
         // endpoint operations take them (TIME-9), `delta_value` aside".
         let reference = self
@@ -1703,18 +1696,13 @@ impl<'a> Typer<'a> {
         )
     }
 
-    /// TIME-9: check the recovered shape without settling the child HIR.
-    fn check_child_all_valid(&mut self, child: &Expr) {
-        let recovered;
-        let ty = if dependent_projection(child) {
-            recovered = self.declaration_child_type(child);
-            &recovered
+    /// TIME-9: the type an operation judges `child` by, recovered without
+    /// settling the child HIR.
+    pub(super) fn judged_child_type(&self, child: &Expr) -> Type {
+        if dependent_projection(child) {
+            self.declaration_child_type(child)
         } else {
-            &child.ty
-        };
-        if !self.takes_all_valid(ty) {
-            let report = invalid_all_valid_shape(ty, child.at);
-            self.results.diagnostics.emit(report);
+            child.ty.clone()
         }
     }
 
