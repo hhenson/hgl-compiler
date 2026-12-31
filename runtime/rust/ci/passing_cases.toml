@@ -317,8 +317,6 @@ passing = [
     "conformance.runtime::whole_set_assignment_restores_membership_before_a_later_write",
     "conformance.runtime::zero_policies_hold_as_operands_change",
     "conformance.type_identity.reader::one_type_through_an_alias_and_two_imports",
-    "core_conformance.abs_always_less::abs_ignores_an_order_that_always_holds",
-    "core_conformance.abs_never_less::abs_ignores_an_order_that_never_holds",
     "core_conformance.collection_arithmetic::dictionaries_are_subtracted_by_key",
     "core_conformance.collection_arithmetic::the_right_dictionary_value_is_kept",
     "core_conformance::a_chain_is_lifted_over_its_connections",

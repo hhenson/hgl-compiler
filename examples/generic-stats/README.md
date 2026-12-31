@@ -10,8 +10,8 @@ A desk tracks the same running summary (count, total and largest value
 seen so far) over several streams: integer fills, floating-point
 readings, and monetary amounts held in minor units of a currency.
 Writing a separate accumulator for each type duplicates the logic.
-Instead, `Money` supplies its own `+` and `<` candidates to core's
-operators, and one generic node summarizes any type that supports them.
+`Money` supplies `+` and `<=>`. Core derives `<` from `<=>`, so the same
+node can summarize any type that supports addition and ordering.
 
 The desk also keeps an audit trail of its amounts, which asks which fields
 changed. And it compares quotes by price, and trades of one kind by size.
@@ -19,7 +19,7 @@ changed. And it compares quotes by price, and trades of one kind by size.
 ## Features
 
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
-  core's `+` (`add_`) and `<` (`lt_`) operators for it
+  core's `+` (`add_`) and `<=>` (`compare_`) operators for it
   ([GEN-4][generics], [GEN-5][generics]).
 - A generic value function, `larger<T>`, with a named operator
   requirement `requires lt_(T, T) -> bool` ([FN-1][functions],
@@ -70,7 +70,7 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - A test that tries another desk for the argument a call leaves out, by
   declaring its own `booking_desk` candidate ([TST-1][tests],
   [UNIT-8][units]).
-- A struct with its own `eq_`, `Quote`, compared by it inside a tuple, a
+- A struct with its own `compare_`, `Quote`, compared by it inside a tuple, a
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
   generic function builds ([GEN-7][generics], [GEN-16][generics]).
@@ -93,7 +93,7 @@ export struct Money {
 }
 ```
 
-Core's `+` and `<` bind the nominal operators `add_` and `lt_`, in scope
+Core's `+` and `<=>` bind the nominal operators `add_` and `compare_`, in scope
 from the prelude. An `impl const fn` declares a value candidate for a
 named operator ([GEN-4][generics]); here each candidate takes two
 `Money` values:
@@ -104,12 +104,15 @@ impl const fn add_(lhs: Money, rhs: Money) -> Money =>
 ```
 
 ```hgl
-impl const fn lt_(lhs: Money, rhs: Money) -> bool => lhs.minor < rhs.minor
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult {
+    if lhs.currency != rhs.currency { return .unordered }
+    return lhs.minor <=> rhs.minor
+}
 ```
 
-When `+` or `<` is applied to two `Money` values, candidate selection
-picks these concrete candidates ([GEN-5][generics]). Equality (`==`)
-comes from core's structural equality on structs ([OPS-2][core-scalar]).
+Core derives `<` and `==` from `compare_` ([OPS-12][core-scalar]).
+Amounts in one currency compare by minor units. Amounts in different
+currencies are unordered and unequal.
 
 `larger` is a generic value function ([FN-1][functions],
 [GEN-1][generics]). A generic body is checked once at its declaration
@@ -189,6 +192,7 @@ test money_uses_its_own_operator_candidates {
     assert small + large == Money(currency: "GBP", minor: 400)
     assert small + ({currency: "GBP", minor: 100}) == large
     assert small < large
+    assert small != Money(currency: "EUR", minor: 150)
     assert (small<large, large.minor>(small.minor)) == (true, true)
     assert larger(small, large) == large
 }
@@ -231,7 +235,7 @@ test summary_runs_for_numbers {
 
 For `Money`, `summary<Money>` supplies the generic argument explicitly
 ([GEN-8][generics]), and the same node runs with `Money`'s `add_` and
-`lt_` candidates. In `is_one_pound`, the comparison takes the field names
+`compare_` candidates. In `is_one_pound`, the comparison takes the field names
 from the `Money` held by the atomic input ([FN-12][functions], [TYPE-5][types]).
 
 ```hgl
@@ -609,16 +613,16 @@ test a_feed_can_report_unknown_sizes {
 }
 ```
 
-A `Quote` declares its own `==`: two quotes match on their price,
-whichever venue sent them. A tuple, a list, a dictionary or a nullable
-that holds quotes compares each one by that candidate, not field by
-field ([OPS-2][core-scalar], [TYPE-14][types]).
+A `Quote` implements `<=>` by comparing prices, whichever venue sent
+them. A tuple, a list, a dictionary or a nullable that holds quotes
+uses that comparison ([OPS-12][core-scalar], [OPS-14][core-scalar],
+[TYPE-14][types]).
 The equality in `no_quote` fixes its result to `Quote?`, so the body
 can return `null` ([GEN-7d][generics]).
 
 ```hgl
 /** Two quotes match on their price, whichever venue sent them. */
-impl const fn eq_(lhs: Quote, rhs: Quote) -> bool => lhs.price == rhs.price
+impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => lhs.price <=> rhs.price
 
 const fn no_quote<Q>() -> Q requires Q == Quote? => null
 

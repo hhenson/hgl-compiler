@@ -1,5 +1,5 @@
 //! The hgraph target against the filters core writes in HGL (FILT-1 to
-//! FILT-6), and `abs` and `day_of_week` (NUM-13, TEN-11, TEN-12): a
+//! FILT-6), `abs` and calendar operations (NUM-13, TEN-10 to TEN-12): a
 //! program that calls them with no `use` is written whole. What they
 //! publish is checked by core's own cases, which `hgl_build_tool
 //! check-core` runs.
@@ -68,9 +68,9 @@ fn a_filter_of_a_nullable_dictionary_is_not_written_yet() {
     assert!(blocked.contains("dict<str, i64>?"), "{blocked}");
 }
 
-/// NUM-13: `abs` of each type core has a candidate for. TEN-11 and
-/// TEN-12: `day_of_week` of a date, an instant and a civil one, and the
-/// number of a weekday. Each lifts onto a connection (FN-6).
+/// NUM-13: `abs` of each type core has a candidate for. TEN-10: month ends.
+/// TEN-11 and TEN-12: weekdays of dates and datetimes, including a
+/// zoned instant whose local date differs from UTC, and weekday numbers.
 #[test]
 fn the_size_and_the_weekday_of_core_are_written() {
     let emitted = emit(concat!(
@@ -83,6 +83,10 @@ fn the_size_and_the_weekday_of_core_are_written() {
         "    assert eval size([-1.5]) == [1.5]\n",
         "}\n",
         "test weekdays {\n",
+        "    assert end_of_month(@2024-02-01) == @2024-02-29\n",
+        "    assert end_of_month(@2026-09-06T00:30) == @2026-09-30T00:30\n",
+        "    assert end_of_month(@2026-09-06T00:30+01:00) == @2026-09-30T23:30Z\n",
+        "    assert day_of_week(@2026-09-06T00:30+01:00[Europe/London]) == DayOfWeek.sunday\n",
         "    assert eval weekday([@2024-02-29]) == [DayOfWeek.thursday]\n",
         "    assert day_of_week(@2026-09-06T00:30) == DayOfWeek.sunday\n",
         "    assert day_of_week(@2026-09-06T00:30+01:00) == DayOfWeek.saturday\n",
