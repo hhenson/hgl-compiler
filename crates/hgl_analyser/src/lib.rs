@@ -101,6 +101,7 @@ use hgl_program::{
 
 #[cfg(test)]
 mod boundary;
+mod brackets;
 pub mod call_inputs;
 mod channel_sites;
 mod channels;
@@ -154,6 +155,7 @@ pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod values;
 mod warnings;
 pub mod written;
+mod written_use;
 
 // What later stages ask of a type of `hgl_program`, by trait: a method of its own
 // can only be written in its own crate.

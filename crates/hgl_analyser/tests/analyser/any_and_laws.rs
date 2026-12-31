@@ -3355,3 +3355,33 @@ fn the_entries_a_fixed_parameter_leaves_of_a_pack_are_known() {
         assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
     }
 }
+
+/// GEN-18b, GEN-7c, GEN-15: two negations preserve the caller's law.
+#[test]
+fn a_twice_negated_law_can_be_forwarded() {
+    let checked = common::module(concat!(
+        "const fn need(f: const fn(i64, i64) -> i64) -> i64\n",
+        "    requires associative(f) => f(1, 2)\n",
+        "const fn relay(f: const fn(i64, i64) -> i64) -> i64\n",
+        "    requires !(!associative(f)) => need(f)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-9a.3, GEN-13c.2: compare the converted constants, including the sign of zero.
+#[test]
+fn property_domains_use_constant_identity() {
+    let checked = common::module(concat!(
+        "struct Scaled<const k: f64> { value: f64 }\n",
+        "operator join<T>(a: T, b: T) -> T\n",
+        "    properties<Scaled<1>, Scaled<1.0>> { associative }\n",
+        "    properties<Scaled<-0.0>, Scaled<0.0>> { commutative }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:27 operator/property.duplicate GEN-9"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.findings[0].primary, "Scaled<1.0>");
+}

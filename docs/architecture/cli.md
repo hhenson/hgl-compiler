@@ -620,8 +620,9 @@ wrote hgl.lock
   says (LIB-11). A tree has no `.git`. It is written in a `.fetch-`
   directory beside the trees and renamed into place. Before reuse the driver
   checks its names, file contents and link targets against the staged digest
-  in `.inventory/NAME/COMMIT`. Links must be relative and resolve inside
-  the checkout at every step. The digest must be a regular file of the
+  in `.inventory/NAME/COMMIT`. Links must be relative and stay inside
+  the checkout at every step. A missing target leaves the link spelling
+  in the inventory. The digest must be a regular file of the
   expected size. A missing, malformed or mismatched digest counts as a
   missing tree. Offline commands refuse it and an online fetch restores
   the locked commit under a per-library lock.

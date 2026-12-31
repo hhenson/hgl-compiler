@@ -554,7 +554,8 @@ fn comprehension_results(graph: &Body) -> Vec<(String, ValueCategory)> {
 /// EXPR-16, EXPR-17, GEN-8c (#2605): a range with a bound that is no
 /// compile-time constant, a local or a `const` parameter among them, has a
 /// count known only when the graph is built, so the loop gives `list<T>`.
-/// A generic value parameter and a module constant keep the count.
+/// A generic value parameter, module constant or call on constants keeps
+/// the count. The tuple index also needs a constant in each pass (CTRL-16).
 #[test]
 fn composition_ranges_counted_when_built_give_unsized_lists() {
     let checked = module(concat!(
@@ -566,7 +567,10 @@ fn composition_ranges_counted_when_built_give_unsized_lists() {
         "    let n = 3\n",
         "    return [for i in 0..<n: offset + i]\n",
         "}\n",
-        "fn called(offset: i64) -> list<i64> => [for i in 0..<two(): offset + i]\n",
+        "fn called(offset: i64) -> list<i64, 2> => [for i in 0..<two(): offset + i]\n",
+        "const fn echo(n: i64) -> i64 => n\n",
+        "fn dynamic(x: i64, const n: i64) -> list<i64> => [for i in 0..<echo(n): x + i]\n",
+        "fn positions(p: tuple<i64, i64>) -> list<i64, 2> => [for i in 0..<two(): p[i]]\n",
         "fn ordinary(x: i64) -> i64 {\n",
         "    let n = 3\n",
         "    let _xs = [for i in 0..<n: i]\n",
@@ -585,7 +589,8 @@ fn composition_ranges_counted_when_built_give_unsized_lists() {
         ("ladder", "list<i64>", ValueCategory::Connection),
         ("lower", "list<i64>", ValueCategory::Connection),
         ("local", "list<i64>", ValueCategory::Connection),
-        ("called", "list<i64>", ValueCategory::Connection),
+        ("called", "list<i64, 2>", ValueCategory::Connection),
+        ("dynamic", "list<i64>", ValueCategory::Connection),
         ("ordinary", "list<i64>", ValueCategory::Value),
         ("nested", "list<i64>", ValueCategory::Connection),
         ("named", "list<i64, 2>", ValueCategory::Connection),

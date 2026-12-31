@@ -163,7 +163,7 @@ impl Cache {
 }
 
 /// LIB-11: frame relative names, kinds and contents in deterministic order.
-/// Each link must resolve within this inventory before and after publication.
+/// Every existing link target must stay inside the inventory.
 fn inventory(root: &Path) -> io::Result<blake3::Hash> {
     if !root.symlink_metadata()?.is_dir() {
         return Err(io::Error::other("expected a library directory"));
@@ -187,14 +187,21 @@ fn inventory(root: &Path) -> io::Result<blake3::Hash> {
             // Check each prefix so a path cannot leave the tree and return
             // through a mutable external link. Every internal link is checked
             // in turn, and its target file is hashed under its own name.
+            let outside =
+                || io::Error::other(format!("{} links outside the locked tree", path.display()));
+            if target.is_absolute() {
+                return Err(outside());
+            }
             let mut current = path.parent().unwrap_or(root).to_owned();
             for component in target.components() {
                 current.push(component);
-                if target.is_absolute() || !current.canonicalize()?.starts_with(&canonical) {
-                    return Err(io::Error::other(format!(
-                        "{} links outside the locked tree",
-                        path.display()
-                    )));
+                match current.canonicalize() {
+                    Ok(resolved) if !resolved.starts_with(&canonical) => return Err(outside()),
+                    Ok(_) => {}
+                    // A dangling link supplies no bytes. Hash its spelling
+                    // below and check every prefix again on reuse.
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error),
                 }
             }
             hash.update(b"l")

@@ -97,8 +97,11 @@ export const fn changed_fields<S>(before: S, after: S) -> str
 /** Read the changed field names from an audit row with any trailing values. */
 export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
 
+# EXPR-35, GEN-8c: the first cell holds the changed field names.
+const fn audit_header_width() -> i64 => 1
+
 /** Read the trailing values of an audit row, without the changed field names. */
-export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[1:]
+export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[audit_header_width():]
 
 /** Forward the currency and amount cells of a nullable audit row (TIME-9, GEN-21h). */
 export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
@@ -662,6 +665,19 @@ fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
 
 fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
 
+# CTRL-15, CTRL-16: select the numeric field of the whole amount.
+fn minor_change(sample: atomic<Money>, previous: i64) -> i64 {
+    var change = previous
+    for name, value in sample {
+        if name == "minor" { change = value - previous }
+    }
+    return change
+}
+
+test compares_the_published_amount {
+    assert eval minor_change(sample: [Money(currency: "GBP", minor: 150)], previous: [120]) == [30]
+}
+
 test publishes_the_named_field {
     assert eval observed_minor(sample: [Money(currency: "GBP", minor: 150)]) == [150]
 }
@@ -789,12 +805,32 @@ test audit_headings_follow_the_update_key {
     assert audit_heading((10,), 12) == "Value"
 }
 
+# GEN-17, GEN-6g: the default reads the forwarded callback's quantity type.
+const quantity_key: str = "quantity"
+const fn quantity_unit<T>(sample: T?) -> str => if T is i64 { "lots" } else { "units" }
+
+operator unit_label<...Ps>{unit: str = quantity_unit<Ps[quantity_key]>(null)}(
+    check: const fn(...{Ps}) -> bool,
+) -> str
+impl const fn unit_label<...Qs>{unit: str}(check: const fn(...{Qs}) -> bool) -> str => unit
+
+const fn report_unit<...Us>(check: const fn(...{Us}) -> bool) -> str
+    requires quantity_key in arg_keys(Us) => unit_label(check)
+
+const fn whole_lots(symbol: str, quantity: i64) -> bool => quantity > 0
+const fn measured_quantity(quantity: f64, symbol: str) -> bool => quantity > 0.0
+
+test units_follow_the_quantity_input {
+    assert report_unit(whole_lots) == "lots"
+    assert report_unit(measured_quantity) == "units"
+}
+
 # TYPE-16a: a count publishes its value, a set publishes its changes.
 struct Revision<T> { change: delta<T> }
 
 test records_a_count_and_a_change_of_symbols {
     let count = Revision<i64>(change: 3)
-    let symbols = Revision<set<str>>(change: delta<set<str>>(added: ["VOD.L"], removed: ["BP.L"]))
+    let symbols = Revision<set<str>>(change: delta<set<str>>(added: {"VOD.L",}, removed: {"BP.L",}))
     assert count.change == 3
     assert symbols.change.added == {"VOD.L",}
     assert symbols.change.removed == {"BP.L",}

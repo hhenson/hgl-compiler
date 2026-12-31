@@ -226,7 +226,8 @@ lowering: done
 
 hgraph: done
 
-- Emits an assertion and its `raises` block. A matching escaping failure passes after
+- Emits an assertion and its `raises` block. The whole code must match, including any U+0000 (ERR-16).
+  Assertion messages show a zero byte as `\u{0}` so the rest of the code stays visible. A matching escaping failure passes after
   successful teardown; a node whose `stop` fails after it fails the test, and is named. Assertion statements outside the harness have defensive reports.
 
 runner: planned
@@ -337,6 +338,11 @@ hgraph: partial
 runner: planned
 
 - The recorded trace as that value
+
+hgl-rust: partial
+
+- A count or duration window replays and records scalar arrivals. A departure
+  alone gives no trace cell. Passing a trace to a value function remains open (#4524).
 
 ## TST-17
 

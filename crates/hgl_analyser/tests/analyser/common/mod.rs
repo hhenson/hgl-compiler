@@ -201,6 +201,8 @@ pub struct Finding {
     pub rule: &'static str,
     /// The message.
     pub message: String,
+    /// The lines of help under the message, without the rule.
+    pub notes: Vec<String>,
 }
 
 /// What the compiler makes of a program.
@@ -427,6 +429,7 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
                         code: format!("{}{category}/{code}", if local { "local:" } else { "" }),
                         rule,
                         message: diagnostic.message.clone(),
+                        notes: diagnostic.notes.clone(),
                     }
                 })
                 .collect()
@@ -605,6 +608,7 @@ fn check_configured(
                     code: format!("{}{category}/{code}", if local { "local:" } else { "" }),
                     rule,
                     message: diagnostic.message.clone(),
+                    notes: diagnostic.notes.clone(),
                 }
             })
             .collect()
@@ -672,17 +676,24 @@ pub fn module(text: &str) -> Checked {
     check(&[("m.hgl", &format!("module m\n{text}"))])
 }
 
-/// The typed body of the function `name` of module `m`.
 /// Makes the instances `program` asks for (GEN-2, FN-17), under the
 /// hgraph target's limits.
 pub fn monomorphise(program: &Program) {
+    monomorphise_with_diagnostics(program, &mut Diagnostics::new());
+}
+
+/// Returns the instances and records their diagnostics under the same limits (GEN-2, FN-17).
+pub fn monomorphise_with_diagnostics(
+    program: &Program,
+    diagnostics: &mut Diagnostics,
+) -> hgl_analyser::Monomorphised {
     let limits = hgl_analyser::CallableLimits {
         size: 200_000,
         total: 2_000_000,
         depth: 512,
         growth: 64,
     };
-    hgl_analyser::monomorphise(program, limits, &mut Diagnostics::new());
+    hgl_analyser::monomorphise(program, limits, diagnostics)
 }
 
 /// The signature and body of the instance of `declaration` a call
@@ -702,6 +713,7 @@ pub fn instance(
     Some((made.signature().clone(), made.body().clone()))
 }
 
+/// The typed body of the function `name` of module `m`.
 pub fn body<'a>(checked: &'a Checked, name: &str) -> &'a Body {
     let module = checked.program.module("m").expect("module m exists");
     let index = module

@@ -27,7 +27,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `cache seen: list<i64> = []` | As `state`, but made anew at each start and never recorded | `STATE`; for `state`, `RECORDABLE_STATE` | [TIME-6][time] |
 | `append(seen, price)`, `extend(seen, [price, price])` | One entry, or each of a list, put at the end of a `var`, `state` or `cache` | none | [LIST-1][list], [LIST-2][list] |
 | `inject scheduler`, `schedule(scheduler, 2us, tag: "poll")` | A wake after a duration or at a `datetime`; the tag's last one replaces it | `SCHEDULER`, `.schedule` | [CAP-4][cap] |
-| `when scheduled() { return "woken" }` | The handler for that wake | `.is_scheduled_now` | [TIME-9][time] |
+| `when scheduled() { return "woken" }` | The handler for that wake. Bare `scheduled` without a binding gives `name.unknown`. | `.is_scheduled_now` | [TIME-9][time], [UNIT-10][unit] |
 | `un_schedule(scheduler)`, `un_schedule(scheduler, tag: null)`, `un_schedule(scheduler, tag: "poll")`, `reset(scheduler)` | An omitted or null tag cancels the earliest untagged pending wake, if any. A string cancels the wake under that tag. `reset` cancels all pending wakes. | `.un_schedule`, `.reset` | [CAP-4][cap], [CAP-8][cap] |
 | `inject alarm` | A cheaper scheduler: the earliest wake alone, no tag and no cancelling | none; `SCHEDULER` | [CAP-5][cap], [TIME-11][time] |
 | `inject clock`, `clock.evaluation_time` | This cycle's time; also `.now`, `.cycle_time` and `.next_cycle_evaluation_time` | `CLOCK`, `EvaluationClock` | [CAP-3][cap] |
@@ -37,7 +37,9 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `activate(price)`, `passivate(price)`, `is_active(price)` | Whether an input's ticks wake the node | `.make_active()`, `.make_passive()`, `.active` | [TIME-9][time] |
 | `when all_valid(quote) { return (quote.bid + quote.ask) / 2.0 }`, `return Level(bid: price - 1.0, ask: price + 1.0)`, `for size in sizes { sum += size }` | A node reads the parts of a struct, a tuple or a `list<f64, 3>` and gives one whole. On hgraph and hgl-rust, there for parts that are scalars, a struct in a struct, and a tuple or a list in either of those two. A node that writes one part, `out.bid = price`, runs on hgraph alone so far | `TSB`, `TSL` | [TYPE-5][types], [TIME-7][time], [TIME-9][time] |
 | `when all_valid(prices) { return prices[-1] - prices[0] }` | Of a `rolling_window`, the newest value less the oldest, once it holds its minimum; `len(prices)` is how many it holds. On hgraph and hgl-rust, there for a window of a scalar that a node gives to a node | `all_valid=` | [TYPE-11][types], [TIME-9][time] |
-| `removed_value(prices)` | Of a `rolling_window`, what left it in this cycle | `.removed_value` | [TYPE-11][types] |
+| `let gone: result<i64, error> = removed_value(prices)`, `delta_value(prices)` | A window gives the departure and arrival separately, even below its minimum. Test each result with `is_ok` before reading `.value`. Both work on hgraph and hgl-rust for scalar windows | `.removed_value`, `.delta_value` | [END-3][end], [END-9][end] |
+| `let held: list<i64> = out` | Read the node's own window after a write, oldest first. A second write replaces this cycle's arrival | `_output` | [TIME-7][time] |
+| `eval adjusted([2, 5, 6])` | A window result shows each arrival, here `[4, 9, 15]`. A departure alone adds no value | `eval_node` | [TST-16][tst] |
 | `fn chosen(ref low: i64, ref high: i64, first: bool) -> ref i64` | Passes on a connection. When a saved entry or list position leaves its collection, ordinary readers lose its value, including a valid empty collection, while a `ref` follower stays quiet | `REF[TS[int]]` | [FN-16][fn], [TIME-10][time], [END-10][end] |
 | `fn present<T>(ref input: T) -> bool` | A call cannot bind a `ref` input to a signal or a window, or a `ref` result to a window | `REF` | [FN-16][fn], [TYPE-12][types] |
 | `tick: signal` | Only that it ticked; any connection fits | `SIGNAL` | [TYPE-12][types] |
@@ -53,5 +55,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [list]: https://github.com/hhenson/hgl_core/blob/main/spec/list-operations.md
 [map]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [out]: https://github.com/hhenson/hgl_core/blob/main/spec/output.md
+[unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
+[tst]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md

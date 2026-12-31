@@ -128,7 +128,7 @@ impl Toolchain {
         mark_toolchain(&directory)?;
         let clock = timing::Timing::start();
         invalidate_descriptions(&directory)?;
-        let kept = library::Kept::of(self);
+        let kept = library::Kept::of(self, cache);
         let installed = directory.join("runtime");
         let taken = kept.as_ref().is_some_and(|kept| kept.take(&installed));
         let runtime = if taken {
@@ -140,7 +140,7 @@ impl Toolchain {
             // An input that changed meanwhile would leave the library under
             // the key of another, for every run to take.
             if let Some(kept) = &kept
-                && library::Kept::of(self).as_ref() == Some(kept)
+                && library::Kept::of(self, cache).as_ref() == Some(kept)
                 && let Err(reason) = kept.keep(&built)
             {
                 eprintln!("hgl: the runtime library is not kept for other runs: {reason}");

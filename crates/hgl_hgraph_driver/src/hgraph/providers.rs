@@ -222,10 +222,11 @@ pub(super) fn sdk_headers(
 pub(super) fn dependency_files(
     prefix: &Path,
     root: &Path,
+    toolchains_root: Option<&Path>,
 ) -> Result<BTreeMap<PathBuf, String>, String> {
     let base =
         fs::canonicalize(prefix).map_err(|error| format!("{}: {error}", prefix.display()))?;
-    header_files(root, None, Some(base))
+    header_files(root, toolchains_root.map(Path::to_owned), Some(base))
 }
 
 fn header_files(

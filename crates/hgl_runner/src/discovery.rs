@@ -18,7 +18,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hgl_analyser::{ParsedFile, Program, RejectionChecks, analyse, analyse_errors};
+use hgl_analyser::{ParsedFile, Program, RejectionChecks, analyse, analyse_errors, codes};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_source::{FileId, SourceMap};
 
@@ -411,9 +411,7 @@ impl Discovery {
     }
 
     /// Step 4 of TST-13: each case of `chosen`, positions in `candidates`
-    /// of owners, put back alone beside the surviving source. Gives the
-    /// outcome of each and the errors its annotations met, in the order
-    /// `chosen` gives them.
+    /// of owners, put back alone beside the surviving source.
     ///
     /// `checks` is the whole surviving source analysed in the tests'
     /// view, which every case is checked beside: a case meets what the
@@ -429,17 +427,37 @@ impl Discovery {
         chosen: &[usize],
         checks: &RejectionChecks<'_>,
         baseline: &Diagnostics,
-    ) -> Vec<(usize, Outcome, Vec<Diagnostic>)> {
+    ) -> CheckedCases {
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        // The places the baseline warns of are its own to report: a case's
+        // copy of one is not kept.
+        let known: HashSet<Location> = (brackets(baseline)).map(|found| found.primary).collect();
         let judge = |owner, case: &Restored<'_>, mut reported| {
             case.errors(&mut reported);
             let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
-            (owner, outcome, expected)
+            let new: Vec<Diagnostic> = (brackets(&reported))
+                .filter(|found| !known.contains(&found.primary))
+                .cloned()
+                .collect();
+            (owner, outcome, expected, new)
         };
         let mut outcomes = self.each_case(files, chosen, checks, threads.min(8), &judge);
         // Back in the order asked for.
-        outcomes.sort_by_key(|(owner, _, _)| chosen.iter().position(|of| of == owner));
-        outcomes
+        outcomes.sort_by_key(|(owner, ..)| chosen.iter().position(|of| of == owner));
+        // One place warns once, whichever cases met it.
+        let mut warnings = Vec::new();
+        let mut met = HashSet::new();
+        let outcomes = (outcomes.into_iter())
+            .map(|(owner, outcome, expected, found)| {
+                for warning in found {
+                    if met.insert(warning.primary) {
+                        warnings.push(warning);
+                    }
+                }
+                (owner, outcome, expected)
+            })
+            .collect();
+        CheckedCases { outcomes, warnings }
     }
 
     /// Puts each case of `chosen` back alone and gives it to `read`, with
@@ -547,6 +565,26 @@ impl Discovery {
     }
 }
 
+/// The warnings `reported` that brackets are read as a set or a dictionary
+/// (EXPR-9).
+fn brackets(reported: &Diagnostics) -> impl Iterator<Item = &Diagnostic> {
+    (reported.as_slice().iter())
+        .filter(|found| found.code.as_str() == codes::local::SEQUENCE_BRACES_EXPECTED)
+}
+
+/// What [`Discovery::check_cases`] finds.
+pub struct CheckedCases {
+    /// Each owner with its case's outcome and the errors its annotations
+    /// met, in the order the owners were given.
+    pub outcomes: Vec<(usize, Outcome, Vec<Diagnostic>)>,
+    /// The warnings that brackets are read as a set or a dictionary (EXPR-9)
+    /// which the baseline does not have, each place once: those in the cases'
+    /// own source, and those at a default that only a case's call makes one.
+    /// A case is asked for its errors alone, and its author is still to be
+    /// told what will be refused (#4064).
+    pub warnings: Vec<Diagnostic>,
+}
+
 /// A case put back beside the surviving source, not yet analysed.
 enum Restored<'a> {
     /// The source with the file that is the case (TST-18).
@@ -558,7 +596,8 @@ enum Restored<'a> {
 impl Restored<'_> {
     /// Adds the case's errors to `reported`. A case is judged by its errors
     /// (TST-13), so no ties between candidates are looked for, which only
-    /// warn (GEN-6h).
+    /// warn (GEN-6h). The warnings of brackets (EXPR-9) are still among what
+    /// it adds.
     fn errors(&self, reported: &mut Diagnostics) {
         match self {
             Restored::File(files) => analyse_errors(files, reported),

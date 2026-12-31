@@ -59,14 +59,18 @@ impl Kept {
     /// The place of `toolchain`'s library, or `None` where none is kept.
     /// Inputs that cannot be read give no key: the library is then built
     /// for this cache alone.
-    pub(super) fn of(toolchain: &Toolchain) -> Option<Kept> {
+    pub(super) fn of(toolchain: &Toolchain, cache: &Path) -> Option<Kept> {
         let store = std::env::var_os(LIBRARIES).filter(|named| !named.is_empty())?;
         let place = std::path::absolute(store)
             .map_err(|error| format!("{LIBRARIES}: {error}"))
             .and_then(|store| {
                 Ok(Kept::at(
                     &store,
-                    &key(toolchain, hgl_hgraph::runtime::FILES)?,
+                    &key(
+                        toolchain,
+                        hgl_hgraph::runtime::FILES,
+                        super::entry::toolchains_root(cache)?.as_deref(),
+                    )?,
                 ))
             });
         match place {
@@ -155,7 +159,11 @@ impl Kept {
 /// digest of the contents of all it is built from. The SDK, its
 /// dependencies and the compiler are known by their files, each named by
 /// its path in its own prefix, and not by where they are.
-pub(super) fn key(toolchain: &Toolchain, runtime: &[(&str, &[u8])]) -> Result<String, String> {
+pub(super) fn key(
+    toolchain: &Toolchain,
+    runtime: &[(&str, &[u8])],
+    toolchains_root: Option<&Path>,
+) -> Result<String, String> {
     let mut hash = blake3::Hasher::new();
     let environment: Vec<(&str, Option<OsString>)> = toolchain
         .family
@@ -203,7 +211,7 @@ pub(super) fn key(toolchain: &Toolchain, runtime: &[(&str, &[u8])]) -> Result<St
     // The dependency prefix can hold other packages' libraries too.
     let deps = &toolchain.hgraph.deps;
     field(&mut hash, b"dependencies");
-    dependency_headers(&mut hash, deps)?;
+    dependency_headers(&mut hash, deps, toolchains_root)?;
     let lib = deps.join("lib");
     let mut libraries: Vec<PathBuf> = fs::read_dir(&lib)
         .and_then(|entries| entries.map(|entry| Ok(entry?.path())).collect())
@@ -219,7 +227,11 @@ pub(super) fn key(toolchain: &Toolchain, runtime: &[(&str, &[u8])]) -> Result<St
 }
 
 /// Both the installed toolchain and the shared library depend on these files.
-pub(super) fn dependency_headers(hash: &mut blake3::Hasher, deps: &Path) -> Result<(), String> {
+pub(super) fn dependency_headers(
+    hash: &mut blake3::Hasher,
+    deps: &Path,
+    toolchains_root: Option<&Path>,
+) -> Result<(), String> {
     for part in [
         "include",
         "lib/cmake/fmt",
@@ -232,7 +244,9 @@ pub(super) fn dependency_headers(hash: &mut blake3::Hasher, deps: &Path) -> Resu
             .try_exists()
             .map_err(|error| format!("{}: {error}", root.display()))?
         {
-            for (path, digest) in crate::hgraph::providers::dependency_files(deps, &root)? {
+            for (path, digest) in
+                crate::hgraph::providers::dependency_files(deps, &root, toolchains_root)?
+            {
                 let relative = path.strip_prefix(&root).unwrap_or(&path);
                 field(hash, relative.as_os_str().as_encoded_bytes());
                 field(hash, digest.as_bytes());
@@ -396,7 +410,7 @@ mod tests {
         let tool = library_inputs(root.path());
         let include = tool.hgraph.deps.join("include");
         std::os::unix::fs::symlink(".", include.join("back")).unwrap();
-        let shared = || super::key(&tool, hgl_hgraph::runtime::FILES).unwrap();
+        let shared = || super::key(&tool, hgl_hgraph::runtime::FILES, None).unwrap();
         let local_before = tool.key();
         let shared_before = shared();
         let other_root = tempfile::tempdir().unwrap();
@@ -404,7 +418,7 @@ mod tests {
         std::os::unix::fs::symlink(".", other.hgraph.deps.join("include/back")).unwrap();
         assert_eq!(
             shared_before,
-            super::key(&other, hgl_hgraph::runtime::FILES).unwrap()
+            super::key(&other, hgl_hgraph::runtime::FILES, None).unwrap()
         );
         fs::write(include.join("fmt/format.h"), "second").unwrap();
         assert_ne!(local_before, tool.key());
@@ -420,24 +434,32 @@ mod tests {
         let files = hgl_hgraph::runtime::FILES;
         let [here, there] = [(); 2].map(|()| tempfile::tempdir().unwrap());
         let tool = library_inputs(here.path());
-        let original = key(&tool, files).unwrap();
-        assert_eq!(original, key(&library_inputs(there.path()), files).unwrap());
+        let original = key(&tool, files, None).unwrap();
+        assert_eq!(
+            original,
+            key(&library_inputs(there.path()), files, None).unwrap()
+        );
 
         for path in LIBRARY_INPUTS {
             let path = here.path().join(path);
             fs::write(&path, "second").unwrap();
-            assert_ne!(original, key(&tool, files).unwrap(), "{}", path.display());
+            assert_ne!(
+                original,
+                key(&tool, files, None).unwrap(),
+                "{}",
+                path.display()
+            );
             fs::write(&path, "first").unwrap();
-            assert_eq!(original, key(&tool, files).unwrap());
+            assert_eq!(original, key(&tool, files, None).unwrap());
         }
         // The same bytes under another name are another header.
         let header = here.path().join(LIBRARY_INPUTS[1]);
         fs::rename(&header, header.with_file_name("other.h")).unwrap();
-        assert_ne!(original, key(&tool, files).unwrap());
+        assert_ne!(original, key(&tool, files, None).unwrap());
         fs::rename(header.with_file_name("other.h"), &header).unwrap();
         // The library does not link the prefix's other packages.
         fs::write(tool.hgraph.deps.join("lib/libother.so"), "").unwrap();
-        assert_eq!(original, key(&tool, files).unwrap());
+        assert_eq!(original, key(&tool, files, None).unwrap());
 
         let changes: [fn(&mut Toolchain); 5] = [
             |tool| tool.flags.push("-fsanitize=address".to_string()),
@@ -449,7 +471,11 @@ mod tests {
         for (index, change) in changes.iter().enumerate() {
             let mut changed = tool.clone();
             change(&mut changed);
-            assert_ne!(original, key(&changed, files).unwrap(), "change {index}");
+            assert_ne!(
+                original,
+                key(&changed, files, None).unwrap(),
+                "change {index}"
+            );
         }
 
         for (name, same) in [
@@ -463,11 +489,15 @@ mod tests {
             let mut edited = bytes.to_vec();
             edited[0] ^= 1;
             *bytes = &edited;
-            assert_eq!(original == key(&tool, &files).unwrap(), same, "{name}");
+            assert_eq!(
+                original == key(&tool, &files, None).unwrap(),
+                same,
+                "{name}"
+            );
         }
 
         fs::remove_file(&tool.compiler).unwrap();
-        assert!(key(&tool, files).is_err());
+        assert!(key(&tool, files, None).is_err());
     }
 
     /// #4136: a copy is taken whole or not at all, and a damaged one is

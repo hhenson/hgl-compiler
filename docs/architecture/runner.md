@@ -164,9 +164,11 @@ Whole-file cases (TST-18) rebuild the tree with the missing file present.
 A case is judged by its errors, so the runner asks for those alone
 (`RejectionChecks::check_errors`, `analyse_errors`). That leaves out the
 search for candidates that tie, which can only warn (GEN-6h) and is about
-half the work where core is in the source. `RejectionChecks::check` gives
-every diagnostic. The two are compared on a sample by the tests of
-`hgl_runner`, and on core's conformance tree by its nightly ones.
+half the work where core is in the source. The runner reports a case's
+bracket warnings too (EXPR-9), which this check keeps.
+`RejectionChecks::check` gives every diagnostic. The two are compared on a
+sample by the tests of `hgl_runner`, and on core's conformance tree by its
+nightly ones.
 
 ## Case results
 
