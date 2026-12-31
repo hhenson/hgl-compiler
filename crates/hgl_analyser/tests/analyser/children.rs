@@ -868,6 +868,17 @@ fn sig_hook(tick: signal, a: i64) -> bool {
         return modified(s)
     }
 }
+fn sig_direct(tick: signal) -> i64 {
+    when valid(tick) {
+        return tick + 1 #! type/type.not_ordinary TYPE-12; operator/operator.no_candidate OPS-1
+    }
+}
+fn sig_read(tick: signal) -> i64 {
+    when valid(tick) {
+        let s = tick
+        return s + 1 #! type/type.not_ordinary TYPE-12; operator/operator.no_candidate OPS-1
+    }
+}
 fn ref_read(ref x: i64) -> i64 {
     when valid([]) {
         let y = x

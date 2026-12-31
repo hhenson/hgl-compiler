@@ -1170,6 +1170,10 @@ pub enum ExprKind {
         statements: Vec<Stmt>,
         /// The value.
         value: Option<Box<Expr>>,
+        /// Whether every path through it came to a `return` as it was read,
+        /// so that a tail it holds is not its value (CTRL-5, CTRL-10). Each
+        /// pass of a loop read once for each has blocks of its own (CTRL-16).
+        returns: bool,
     },
     /// `if condition { ... } else { ... }` (CTRL-10). A branch is a
     /// [`ExprKind::Block`], or the `If` of an `else if`.
@@ -1762,6 +1766,10 @@ pub struct ContextualArgument {
     /// whose entries differ, though they fit the first, has no type where one
     /// may yet be expected of it (EXPR-9).
     pub last: bool,
+    /// True where a block with state is among the arguments of the same call:
+    /// each argument is then read in its place alone, in written order, and
+    /// keeps no reading made before that (CTRL-10).
+    pub ordered: bool,
 }
 
 /// A fact about a binding, recorded by declaration location so it can be
@@ -2772,7 +2780,9 @@ impl Expr {
                     input.walk_nodes_at(child, visit)?;
                 }
             }
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 walk_statement_nodes_if_at(statements, child, visit)?;
                 if let Some(value) = value {
                     value.walk_nodes_at(child, visit)?;
@@ -2974,7 +2984,9 @@ impl Expr {
                     input.walk_nodes_mut(visit);
                 }
             }
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 walk_statement_nodes_mut(statements, visit);
                 if let Some(value) = value {
                     value.walk_nodes_mut(visit);

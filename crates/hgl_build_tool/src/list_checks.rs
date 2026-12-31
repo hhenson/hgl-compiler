@@ -96,6 +96,7 @@ const STATIC: &[Check] = &[
             "boundary::tests::no_file_hides_a_written_form",
             "boundary::tests::converted_readers_must_use_lexical_lookups",
             "boundary::tests::pipeline_names_parsed_files_only_in_its_entry_points",
+            "boundary::tests::core_is_parsed_on_exact_lines_of_its_own_file",
         ],
     },
     Check {
@@ -157,6 +158,7 @@ const STATIC: &[Check] = &[
             "every_example_has_its_sections",
             "the_index_links_every_example_once",
             "the_cheat_sheets_tables_show_its_sources",
+            "the_cheat_sheet_links_every_page",
             "documentation_links_and_headings_resolve",
             "architecture_index_links_every_stage_document",
         ],
@@ -185,6 +187,11 @@ const STATIC: &[Check] = &[
         krate: "hgl_doc",
         program: Program::Test("published"),
         tests: &["a_declarations_expect_lines_are_in_the_model"],
+    },
+    Check {
+        krate: "hgl_format",
+        program: Program::Test("dependencies"),
+        tests: &["the_formatter_uses_only_the_crates_below_it"],
     },
     Check {
         krate: "hgl_hgraph",

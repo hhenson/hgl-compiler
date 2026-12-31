@@ -153,6 +153,10 @@ pub(super) struct Typer<'a> {
     /// body proves is not null, by where it is, with the type it has there
     /// ([`Typer::proved_again`]).
     pub(super) proved_reads: HashMap<Location, Type>,
+    /// GEN-5: the most specific candidates that the last requirement answered
+    /// admits, where the reader asks for them: with no one of them selected,
+    /// they tell a failed selection from a type with no candidate.
+    pub(super) admitted: Option<Vec<(usize, usize)>>,
 }
 
 /// The pack arguments available while rereading an instance (FN-19).
@@ -272,6 +276,7 @@ impl<'a> Typer<'a> {
             delta_constants: HashMap::new(),
             checked_reads: HashMap::new(),
             proved_reads: HashMap::new(),
+            admitted: None,
             rereads,
             expressing: 0,
             construct: declaration.at,

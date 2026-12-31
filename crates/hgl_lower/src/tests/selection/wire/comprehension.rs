@@ -156,7 +156,10 @@ fn callback(xs: list<i64, 2>, ys: list<i64>, route: i64, const outer: i64) -> li
         let ExprKind::ListComprehension { entry, .. } = &returned(at.body).kind else {
             panic!("expected a comprehension")
         };
-        let ExprKind::Block { statements, value } = &entry.kind else {
+        let ExprKind::Block {
+            statements, value, ..
+        } = &entry.kind
+        else {
             panic!("expected a block entry")
         };
         if name == "callback" {
