@@ -23,21 +23,15 @@ use crate::views::{In, NEVER, Stamp, Time};
 use crate::wiring::{Wire, Wiring};
 
 /// What a change does to one leaf of an entry (TYPE-16).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Moved<T> {
     /// Nothing.
+    #[default]
     Kept,
     /// It was published with this value.
     Given(T),
     /// It lost its value (TYPE-16i).
     Lost,
-}
-
-// By hand: `derive` could ask that `T` has it.
-impl<T> Default for Moved<T> {
-    fn default() -> Self {
-        Moved::Kept
-    }
 }
 
 impl<T> From<Option<T>> for Moved<T> {
