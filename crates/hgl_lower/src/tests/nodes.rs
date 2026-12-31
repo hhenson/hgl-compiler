@@ -202,6 +202,11 @@ fn kept(x: i64) -> i64 {
     inject out
     when valid(x, out) { out += x }
 }
+fn summed(x: i64) -> i64 {
+    state sum: i64 = 7
+    when { sum += x
+        return sum }
+}
 ",
     )]);
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
@@ -232,6 +237,17 @@ fn kept(x: i64) -> i64 {
         })
     ));
     assert!(statements("kept")[0].plan.is_none());
+    // TIME-6: a cell is assigned as a `var` is, and has its first value lowered.
+    assert!(matches!(
+        statements("summed")[0].plan.as_deref(),
+        Some(StatementKind::Do {
+            effect: Effect::Store(_),
+            ..
+        })
+    ));
+    let summed = (module, declaration(&program.modules[module], "summed"));
+    let cells = &lowered.nodes.declared(summed, None)[0].cells;
+    assert!(cells[0].initial.is_some());
 }
 
 /// TIME-7, TYPE-16, EXPR-2, CTRL-12: a write of a part of an entry has the way to it,
