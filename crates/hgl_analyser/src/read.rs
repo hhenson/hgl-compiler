@@ -61,7 +61,9 @@ mod forms;
 pub(crate) mod lengths;
 mod packs;
 mod scan;
-pub(crate) use scan::{call_entries, generic_entries, generic_location, written_type_range};
+pub(crate) use scan::{
+    call_entries, entry_location, generic_entries, generic_location, written_type_range,
+};
 
 /// Reads the types of every module, filling in [`Module::details`] and
 /// [`Module::written`].
