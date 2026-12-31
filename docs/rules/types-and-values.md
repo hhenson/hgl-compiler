@@ -421,6 +421,15 @@ hgraph: partial
   in the same program (#2593). Left: a struct whose tuple field holds one,
   `part: tuple<i64, Box<atomic<S>>>`, is reported, as hgraph's `projected_bundle`
   takes no such field (#2732).
+- Holds an `atomic<S?>` field of a struct with no parent, child or generic
+  parameter as one value of the optional (`hglrt::whole_value`), so that struct is
+  a connection too (#4542). `S` may be a leaf that only its abstract parent holds. Left: such a field of any other struct, whose bundle
+  has it as one opaque value, and an optional or a collection atomic (#2871).
+- Holds a delta that a generic struct's type argument gives, `Box<delta<set<str>>>`,
+  as the one value its endpoint has (TYPE-16b, #4388).
+- Reports a set's element or a dictionary's key that is a struct with a `result`
+  at any depth, alone and in a struct's field: hgraph has no hash of one
+  (TYPE-1, #2873).
 - Writes an atomic growing list, `atomic<list<T>>`, as hgraph's `TS` of the whole list, of scalars, enums, bundled structs, a `result` of a scalar or an enum, or such lists: a `burst`'s result (SVC-16), a node's input and result, a constant and a trace.
 - Writes a dictionary of atomic structs, `dict<K, atomic<S>>`, nested in a
   dictionary too, as hgraph's `TSD` of each entry's `TS<S>`; its delta holds each
@@ -468,7 +477,8 @@ hgraph: partial
 - Left: Reports plain (non-atomic) abstract temporal structs (#2778 part 2), structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a
-  bundled list's or window's element,
+  bundled list's element, or as that of a window inside a field's tuple, list or
+  dictionary (a field that is the window holds it whole, TYPE-11),
   bundles with unsupported field or type argument schemas, atomic positions
   in tuple fields of structs, a nullable list, set or
   dictionary (#2351, #2587), nullable
@@ -606,6 +616,8 @@ hgraph: partial
   A dictionary entry, struct field, tuple position or fixed or growing list
   position can hold a window endpoint. Parent deltas carry the arrival,
   and the child exposes its own validity, held samples, delta and removed value (#1325).
+  A struct's field that is a window of a nullable, a collection or a tuple has
+  its samples whole in the struct's bundle too (`hglrt::window_value`, #4092).
   Windows start afresh after the enclosing output is invalidated or a
   list position is removed, including in a map child (END-4, END-9, #2140).
   A keyed child that clears its own window restarts both count and
@@ -623,8 +635,9 @@ hgraph: partial
 - Left: Windows of `timezone?` and `zoned_time?` are declined. Windows of nullable composites and nullable native
   types, of `any`, of structs whose TYPE-9 bundle is declined (an atomic tuple
   position, say) and of tuples and fixed lists that hold either are declined. So is a
-  temporal struct with a field that holds a window of a nullable, a collection
-  or a tuple: its bundle has another form of the samples (#4092). A generic
+  temporal struct with a window of a nullable, a collection or a tuple inside a
+  tuple, a list or a dictionary of a field: its bundle has another form of the
+  samples there (#4092). A generic
   struct's window maximum computed from its parameter (`N + 1`, `N * 1us`), in a
   field or a tuple position, has no spelling in its template: each application,
   and a struct that holds one, is declined as a temporal value (#1815).
