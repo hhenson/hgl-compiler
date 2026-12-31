@@ -19,7 +19,8 @@
 //! each leaf, since the parts of a connection may come from several nodes.
 //!
 //! An evaluation writes an output whole, and then every part ticks. A write or
-//! an `invalidate` of one part is not here yet (slice 3c, second part).
+//! an `invalidate` of one part is not here yet (slice 3c, second part). Only an
+//! entry of a dictionary is written by its parts (`entries`).
 
 use std::any::Any;
 use std::marker::PhantomData;
@@ -29,6 +30,9 @@ use crate::piece::Reader;
 use crate::stored::registered;
 use crate::views::{In, Out, Stamp, Time, Write};
 use crate::wiring::{Edges, PartWires, Sources, Wire};
+
+mod entries;
+pub use entries::{Described, EntryParts, Kind, Moved, Names};
 
 /// A part that readers can have: a value with its stamp.
 pub type Leaf<T> = Stamped<T>;
@@ -451,12 +455,23 @@ pub fn all_valid(input: &impl Seen) -> bool {
 /// EXPR-7. The element at `index`, from the end where that is below zero, or
 /// `None` where the list has none there.
 pub fn position<T: Copy>(parts: &[T], index: i64) -> Option<T> {
+    parts.get(place_of(parts.len(), index)?).copied()
+}
+
+/// The first `N` elements of an ordinary list, for a local of a fixed length. Panics
+/// if it has fewer.
+pub fn row<T: Clone, const N: usize>(list: &[T]) -> Row<T, N> {
+    Row(std::array::from_fn(|nth| list[nth].clone()))
+}
+
+/// EXPR-7. The place of `index` in a list of this length, counted in the same way.
+pub fn place_of(length: usize, index: i64) -> Option<usize> {
     let at = if index < 0 {
-        index.checked_add(i64::try_from(parts.len()).ok()?)?
+        index.checked_add(i64::try_from(length).ok()?)?
     } else {
         index
     };
-    parts.get(usize::try_from(at).ok()?).copied()
+    usize::try_from(at).ok().filter(|at| *at < length)
 }
 
 /// The parts go with the whole on each walk of a cycle.

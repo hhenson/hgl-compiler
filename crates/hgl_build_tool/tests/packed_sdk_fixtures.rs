@@ -81,6 +81,8 @@ fn launcher(root: &Path, seconds: &str) -> Command {
         .env("STARTED", root.join("started"))
         .env("HGL_CHANGED_FIXTURE_SECONDS", seconds)
         .env_remove("HGL_HGRAPH_SDK")
+        .env_remove("HGL_NATIVE_LIBRARIES")
+        .env_remove("HGL_CPP_FLAGS")
         .args(["packed", "sdk-fixtures", "--sdk", "sdk.tar"]);
     command
 }
@@ -121,6 +123,63 @@ echo "$HGL_FIXTURE_FILE ended" >> "$STARTED""#,
         assert!(!log.contains(&format!("{path} took")), "{log}");
     }
     assert!(log.contains("Ran 0 changed SDK fixtures"), "{log}");
+}
+
+/// #4138: the harness gets the runtime library that the build packed, marked
+/// so that `hgl` adds nothing. A build without one, or flags that it was not
+/// made with, leave the variable unset. The log says which.
+#[test]
+fn a_packed_runtime_library_is_named_to_the_harness() {
+    let packed = "The build packed a runtime library";
+    for (archive, flags, said) in [
+        (true, "", packed),
+        (false, "", "The build packed no runtime library"),
+        (
+            true,
+            "-fsanitize=address",
+            "No packed runtime library has these C++ flags",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        pack_sdk(&root);
+        unpacked(
+            &root,
+            &["calls/a.hgl"],
+            &["calls/a.hgl"],
+            r#"if [ "$1" = --list ]; then echo 'fixtures::calls: test'; exit 0; fi
+if [ -z "${HGL_NATIVE_LIBRARIES+x}" ]; then echo unset > "$STARTED"; exit 0; fi
+test -f "$HGL_NATIVE_LIBRARIES/.read-only"
+cat "$HGL_NATIVE_LIBRARIES/key/digest" > "$STARTED""#,
+        );
+        if archive {
+            let key = root.join("made/libraries/key");
+            fs::create_dir_all(&key).unwrap();
+            fs::write(key.join("digest"), "packed\n").unwrap();
+            fs::create_dir_all(root.join("artifacts/kept-runtime")).unwrap();
+            let made = Command::new("tar")
+                .current_dir(&root)
+                .args(["-cf", "artifacts/kept-runtime/kept-runtime.tar"])
+                .args(["-C", "made", "libraries"])
+                .status()
+                .unwrap();
+            assert!(made.success());
+        }
+        let output = launcher(&root, "60")
+            .env("HGL_CPP_FLAGS", flags)
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(log.matches(said).count(), 1, "{log}");
+        let started = fs::read_to_string(root.join("started")).unwrap();
+        let wanted = if said == packed {
+            "packed\n"
+        } else {
+            "unset\n"
+        };
+        assert_eq!(started, wanted, "{log}");
+    }
 }
 
 /// A harness that does not list its tests cannot hold the step.
