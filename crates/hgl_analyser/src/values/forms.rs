@@ -261,8 +261,9 @@ impl<'a> Typer<'a> {
     /// T is not nullable, it expects the `T?`: `checked(value) == null`
     /// tests for a failure. Where T is nullable that place expects T, and
     /// takes the T form: the comparison is of a success's value, and a
-    /// failure is raised"). A checked temporal read offers the same
-    /// forms (ERR-14).
+    /// failure is raised"). In composition a connection is not read: "A
+    /// comparison with `null` takes the nullable", null for a failure too. A
+    /// checked temporal read offers the same forms (ERR-14).
     pub(super) fn compared_with_null(
         &mut self,
         value: Expr,
@@ -291,7 +292,8 @@ impl<'a> Typer<'a> {
                 value: success,
                 error,
             } if whole(&value.ty) && !open(success) => {
-                if matches!(**success, Type::Nullable(_)) || **error != Type::Error {
+                let raised = matches!(**success, Type::Nullable(_)) && !self.composes(&value);
+                if raised || **error != Type::Error {
                     self.take_with(value, Taken::Value, context)
                 } else {
                     self.take_with(value, Taken::Nullable, context)

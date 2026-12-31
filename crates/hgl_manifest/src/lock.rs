@@ -10,7 +10,7 @@ use toml::Value;
 
 use crate::error::{Error, Reader, Warning};
 use crate::manifest::{
-    Entries, Manifest, Requirement, Wanted, check_address, check_commit, entries,
+    Entries, Manifest, Requirement, STD, STD_ADDRESS, Wanted, check_address, check_commit, entries,
 };
 use crate::release::Release;
 
@@ -55,6 +55,31 @@ pub struct Library {
     pub source: Source,
     /// Reached only through the project's `[test-dependencies]`.
     pub test: bool,
+}
+
+impl Library {
+    /// The line that names this very source in the project's manifest
+    /// (LIB-7): `NAME = VALUE`. std at its own address has the short form
+    /// (LIB-14).
+    pub fn entry(&self) -> String {
+        let requirement = match &self.source {
+            Source::Release { release, git, .. } => Requirement::Release {
+                git: (self.name != STD || git != STD_ADDRESS).then(|| git.clone()),
+                release: *release,
+            },
+            Source::Rev { rev, git, .. } => Requirement::Rev {
+                git: git.clone(),
+                rev: rev.clone(),
+            },
+            Source::Path { path, .. } => Requirement::Path { path: path.clone() },
+        };
+        let mut line = String::new();
+        write_entries(
+            &mut line,
+            &Entries::from([(self.name.clone(), requirement)]),
+        );
+        line.trim_end().to_owned()
+    }
 }
 
 /// The lock: what the project's two tables were resolved from, and the
