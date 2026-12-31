@@ -24,6 +24,21 @@ fn cases(text: &str) {
     marked(&[("m.hgl", &format!("{SHARED}{text}"))]);
 }
 
+/// GEN-7d, TYPE-16 (#4823): deciding P alone does not exclude null.
+/// A struct containing T is itself non-null in every instance.
+#[test]
+fn an_atomic_delta_needs_a_non_null_payload() {
+    cases(
+        "const fn bad_delta<P, T>(x: T) -> P requires P == delta<atomic<T?>> => x #! type/type.mismatch EXPR-5
+const fn witness<P, T>(x: T) -> P requires P == delta<atomic<T?>> && T == i64? => x #! type/type.mismatch EXPR-5
+const fn number<P, T>(x: T) -> P requires P == delta<atomic<T?>> && T == i64 => x
+const fn stamped<P, T>(x: Stamp<T>) -> P requires P == delta<atomic<Stamp<T>?>> => x
+const fn tag<T>(x: T) -> delta<atomic<T?>> requires T in enum => x
+const fn bounded<T>(x: T) -> delta<atomic<T?>> requires T in struct => x
+",
+    );
+}
+
 /// GEN-7d, conditions 1 and 2, TYPE-3: an application of T is given where a
 /// parent is expected as each listed type that is left admits.
 #[test]

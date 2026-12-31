@@ -1409,6 +1409,15 @@ pub(super) fn is_or_inherits_as_stated(
     Questions::new(program).answer(&read(ty), &read(parent), Question::Inherits)
 }
 
+/// GEN-7d, TYPE-16: a stated category fixes a non-null shape even
+/// when the particular struct or enum is still open.
+pub(in crate::values) fn non_null_payload(program: &Program, ty: &Type) -> bool {
+    let named = Categories::ANY_STRUCT.union(Categories::ENUM);
+    never_null(ty)
+        || matches!(ty, Type::StripNull(_))
+        || category_holds(program, ty, named) == Some(true)
+}
+
 /// Whether no instance can make a nullable type of `ty`.
 fn never_null(ty: &Type) -> bool {
     match ty {

@@ -71,6 +71,9 @@ test money_uses_its_own_operator_candidates {
 }
 
 test summary_runs_for_numbers {
+    # GEN-2e, TYPE-16: seed a nullable summary with one whole reading.
+    let first: delta<atomic<Summary<f64>?>> = Summary(count: 1, total: 2, largest: 2)
+    assert first.value != null
     assert eval summary(value: [2, _, 1, 5]) == [
         Summary(count: 1, total: 2, largest: 2),
         _,
