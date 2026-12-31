@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
 
-use super::{Pack, Program, Report, changed, checked, children, execute_harness, sdk_harness};
+use super::{Harness, Pack, Program, Report, changed, checked, children, sdk_harness};
 use crate::{
     Result,
     packed::{self, timing},
@@ -103,13 +103,17 @@ fn has_cases(file: &Path, case: Option<&Case>) -> Result<bool> {
 
 /// The SDK tests in the harness, or None where it did not list them in time.
 /// A filter that names no test would pass.
-fn listed(tree: &Path, program: &Program, deadline: Instant) -> Result<Option<BTreeSet<String>>> {
+fn listed(
+    tree: &Path,
+    program: &Program,
+    expired: impl Fn() -> bool,
+) -> Result<Option<BTreeSet<String>>> {
     let output = changed::discovery_output(
         Command::new(tree.join(&program.path))
             .current_dir(tree.join(&program.crate_dir))
             .env("HGL_TEST_ROOT", tree)
             .args(["--list", "--ignored", "--format=terse"]),
-        deadline,
+        expired,
     )?;
     let Some(output) = output else {
         return Ok(None);
@@ -157,7 +161,7 @@ fn selected(tree: &Path, landing: bool) -> Result<BTreeSet<PathBuf>> {
 
 /// Unpack the SDK and start again with it, only where [`selected`] names a
 /// file. Whether that file has a case is found out later.
-pub(super) fn start(root: &Path, sdk: &Path, landing: bool) -> Result<u8> {
+pub(super) fn start(root: &Path, sdk: &Path, landing: bool, pull_request: bool) -> Result<u8> {
     if selected(&root.join("tree"), landing)?.is_empty() {
         return Ok(0);
     }
@@ -165,7 +169,9 @@ pub(super) fn start(root: &Path, sdk: &Path, landing: bool) -> Result<u8> {
     checked(Command::new("tar").current_dir(root).arg("-xf").arg(sdk))?;
     Err(Command::new(root.join("with-sdk"))
         .arg(env::current_exe()?)
-        .args(["packed", "sdk-fixtures"])
+        .arg("packed")
+        .args(pull_request.then_some("--pull-request"))
+        .arg("sdk-fixtures")
         .args(landing.then_some("--landing"))
         .exec()
         .into())
@@ -187,7 +193,8 @@ pub(super) fn run(tree: &Path, pack: &Pack, landing: bool) -> Result<u8> {
         Err(error) => return Err(error.into()),
     };
     children::watch()?;
-    run_fixtures(tree, sdk_harness(pack)?, &fixtures, limit, landing)
+    let program = sdk_harness(pack)?;
+    run_fixtures(tree, program, &fixtures, limit, landing, &mut io::stdout())
 }
 
 fn run_fixtures(
@@ -196,54 +203,27 @@ fn run_fixtures(
     fixtures: &BTreeSet<PathBuf>,
     limit: Duration,
     landing: bool,
+    out: &mut impl Write,
 ) -> Result<u8> {
     let clock = Instant::now();
     let deadline = clock + limit;
+    let expired = || Instant::now() >= deadline;
     let start = timing::now();
     let timings = tempfile::tempdir()?;
     let store = packed::shares_objects()
         .then(tempfile::tempdir)
         .transpose()?;
     let launcher = env::current_exe()?;
-    let tests = listed(tree, program, deadline)?;
+    let tests = listed(tree, program, expired)?;
     let report = Report::default();
-    let mut ran = 0;
-    let mut failed = Vec::new();
-    let mut late = Vec::new();
-    for fixture in fixtures {
-        let shown = Path::new(FIXTURES).join(fixture);
-        let Some(tests) = tests.as_ref().filter(|_| Instant::now() < deadline) else {
-            late.push(shown);
-            continue;
-        };
-        let case = suite_case(fixture, tests);
-        if !has_cases(&tree.join(&shown), case.as_ref())? {
-            println!(
-                "not run here: {} (it has no case of its own)",
-                shown.display()
-            );
-            continue;
-        }
-        let Some(case) = case else {
-            failed.push(format!(
-                "{} has cases, and no line of {HARNESS}/fixture_folders.rs names its folder",
-                shown.display()
-            ));
-            continue;
-        };
-        // Reading the file took time too.
-        if Instant::now() >= deadline {
-            late.push(shown);
-            continue;
-        }
-        println!("Running {}", shown.display());
-        let began = Instant::now();
-        let code = execute_harness(
-            tree,
-            program,
-            &report,
-            Some(&case.test),
-            |command| {
+    let outcome = run_in_time(
+        tree,
+        fixtures,
+        tests.as_ref(),
+        Instant::now,
+        deadline,
+        |case, out| {
+            let harness = Harness::start(tree, program, Some(&case.test), |command| {
                 command
                     .env_remove(FILE)
                     .env_remove("HGL_PACKED_CXX")
@@ -259,42 +239,118 @@ fn run_fixtures(
                         .env("HGL_PACKED_CXX", &launcher)
                         .env("HGL_PACKED_OBJECTS", store.path());
                 }
-            },
-            |child| children::wait_until(child, deadline),
-        )
-        .map_err(|error| error.to_string())?;
-        let Some(code) = code else {
-            late.push(shown);
+            });
+            harness
+                .and_then(|harness| {
+                    let ended = harness.wait(|child| children::wait_until(child, expired));
+                    ended.record(&report, out)
+                })
+                .map_err(|error| error.to_string().into())
+        },
+        out,
+    )?;
+    let elapsed = clock.elapsed();
+    timing::report(timings.path(), start, elapsed, &mut *out)?;
+    writeln!(
+        out,
+        "Ran {} changed SDK fixtures in {elapsed:.2?}",
+        outcome.ran
+    )?;
+    outcome.conclude(landing, out)
+}
+
+/// What became of the fixtures of one run.
+#[derive(Debug, Default)]
+struct Outcome {
+    ran: usize,
+    failed: Vec<String>,
+    /// Those that the time limit stopped or left out.
+    late: Vec<PathBuf>,
+}
+
+impl Outcome {
+    /// Name what did not run or failed, and give the step's exit code.
+    fn conclude(mut self, landing: bool, out: &mut impl Write) -> Result<u8> {
+        for fixture in self.late {
+            let fixture = fixture.display();
+            if landing {
+                // No later step would run it.
+                self.failed
+                    .push(format!("{fixture} did not run in the step's time limit"));
+            } else {
+                writeln!(
+                    out,
+                    "not run here: {fixture} (the step's time limit; the landing gate runs it)"
+                )?;
+            }
+        }
+        for failure in &self.failed {
+            writeln!(out, "error: {failure}")?;
+        }
+        Ok(u8::from(!self.failed.is_empty()))
+    }
+}
+
+/// Run each fixture that `now` leaves time for before `deadline`. `execute`
+/// runs one and gives its exit code, or None where the limit stopped it.
+/// `tests` is None where the harness did not list its tests in time.
+fn run_in_time<W: Write>(
+    tree: &Path,
+    fixtures: &BTreeSet<PathBuf>,
+    tests: Option<&BTreeSet<String>>,
+    now: impl Fn() -> Instant,
+    deadline: Instant,
+    mut execute: impl FnMut(&Case, &mut W) -> Result<Option<u8>>,
+    out: &mut W,
+) -> Result<Outcome> {
+    let mut outcome = Outcome::default();
+    for fixture in fixtures {
+        let shown = Path::new(FIXTURES).join(fixture);
+        let Some(tests) = tests.filter(|_| now() < deadline) else {
+            outcome.late.push(shown);
             continue;
         };
-        ran += 1;
-        println!("{} took {:.2?}", shown.display(), began.elapsed());
+        let case = suite_case(fixture, tests);
+        if !has_cases(&tree.join(&shown), case.as_ref())? {
+            writeln!(
+                out,
+                "not run here: {} (it has no case of its own)",
+                shown.display()
+            )?;
+            continue;
+        }
+        let Some(case) = case else {
+            outcome.failed.push(format!(
+                "{} has cases, and no line of {HARNESS}/fixture_folders.rs names its folder",
+                shown.display()
+            ));
+            continue;
+        };
+        // Reading the file took time too.
+        let began = now();
+        if began >= deadline {
+            outcome.late.push(shown);
+            continue;
+        }
+        writeln!(out, "Running {}", shown.display())?;
+        let Some(code) = execute(&case, out)? else {
+            outcome.late.push(shown);
+            continue;
+        };
+        outcome.ran += 1;
+        writeln!(out, "{} took {:.2?}", shown.display(), now() - began)?;
         if code != 0 {
-            failed.push(format!("{} failed", shown.display()));
+            outcome.failed.push(format!("{} failed", shown.display()));
         }
     }
-    let elapsed = clock.elapsed();
-    timing::report(timings.path(), start, elapsed, io::stdout().lock())?;
-    println!("Ran {ran} changed SDK fixtures in {elapsed:.2?}");
-    for fixture in late {
-        let fixture = fixture.display();
-        if landing {
-            // No later step would run it.
-            failed.push(format!("{fixture} did not run in the step's time limit"));
-        } else {
-            println!("not run here: {fixture} (the step's time limit; the landing gate runs it)");
-        }
-    }
-    for failure in &failed {
-        println!("error: {failure}");
-    }
-    Ok(u8::from(!failed.is_empty()))
+    Ok(outcome)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixtures::executable::publish_executable;
     use super::*;
+    use crate::executable::publish_executable;
+    use std::cell::Cell;
     use std::os::unix::fs::PermissionsExt;
 
     const PASSES: &str = "module m\ntest passes { assert true }\n";
@@ -391,14 +447,101 @@ esac
         let (root, program) = pack(&fixtures)?;
         let tree = root.path();
         let limit = Duration::from_secs(600);
-        let run =
-            |fixtures: &[(&str, &str)]| run_fixtures(tree, &program, &all(fixtures), limit, false);
+        let run = |fixtures: &[(&str, &str)]| {
+            let fixtures = all(fixtures);
+            run_fixtures(tree, &program, &fixtures, limit, false, &mut Vec::new())
+        };
         assert_eq!(run(&fixtures)?, 1);
         assert_eq!(
             fs::read_to_string(tree.join("ran"))?,
             "fixtures::calls bad.hgl\nfixtures::full_graph good.hgl\n"
         );
         assert_eq!(run(&fixtures[1..])?, 0);
+        Ok(())
+    }
+
+    /// #4701: at the limit the running fixture is stopped, and it and the
+    /// next are left to the landing gate. The clock is the test's: each
+    /// fixture takes ten seconds of it. No process starts.
+    #[test]
+    fn at_the_limit_the_running_fixture_and_the_next_are_deferred() -> Result<()> {
+        let fixtures = [
+            ("calls/a.hgl", PASSES),
+            ("calls/slow.hgl", PASSES),
+            ("calls/z.hgl", PASSES),
+        ];
+        let (root, _) = pack(&fixtures)?;
+        let tests = BTreeSet::from(["fixtures::calls".to_owned()]);
+        let start = Instant::now();
+        // The limit, how many ran to their end, and how many were started.
+        for (limit, ended, started) in [
+            (0, 0, 0),
+            (15, 1, 2),
+            // The second ends exactly at the limit, so its result counts.
+            (20, 2, 2),
+            (40, 3, 3),
+        ] {
+            let deadline = start + Duration::from_secs(limit);
+            for landing in [false, true] {
+                let clock = Cell::new(start);
+                let mut files = Vec::new();
+                let mut out = Vec::new();
+                let outcome = run_in_time(
+                    root.path(),
+                    &all(&fixtures),
+                    Some(&tests),
+                    || clock.get(),
+                    deadline,
+                    |case, _| {
+                        files.push(case.file.clone().unwrap());
+                        let end = clock.get() + Duration::from_secs(10);
+                        clock.set(end.min(deadline));
+                        Ok((end <= deadline).then_some(0))
+                    },
+                    &mut out,
+                )?;
+                assert_eq!(outcome.ran, ended);
+                assert_eq!(outcome.late.len(), fixtures.len() - ended);
+                let late = ended < fixtures.len();
+                assert_eq!(
+                    outcome.conclude(landing, &mut out)?,
+                    u8::from(landing && late)
+                );
+                let names = ["a.hgl", "slow.hgl", "z.hgl"].map(PathBuf::from);
+                assert_eq!(files, names[..started]);
+                let log = String::from_utf8(out)?;
+                for (index, (path, _)) in fixtures.iter().enumerate() {
+                    let path = format!("{FIXTURES}/{path}");
+                    let took = log.contains(&format!("{path} took 10.00s"));
+                    assert_eq!(took, index < ended, "{log}");
+                    let deferred = if landing {
+                        format!("error: {path} did not run in the step's time limit")
+                    } else {
+                        format!("not run here: {path} (the step's time limit;")
+                    };
+                    assert_eq!(log.contains(&deferred), index >= ended, "{log}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A harness that does not list its tests in time defers every fixture.
+    #[test]
+    fn without_a_listing_every_fixture_is_deferred() -> Result<()> {
+        let fixtures = [("calls/a.hgl", PASSES), ("calls/b.hgl", PASSES)];
+        let (root, _) = pack(&fixtures)?;
+        let start = Instant::now();
+        let outcome = run_in_time(
+            root.path(),
+            &all(&fixtures),
+            None,
+            || start,
+            start + Duration::from_secs(1),
+            |_, _| unreachable!("a fixture ran without a listing"),
+            &mut Vec::new(),
+        )?;
+        assert_eq!((outcome.ran, outcome.late.len()), (0, 2));
         Ok(())
     }
 
@@ -409,7 +552,9 @@ esac
             let fixtures = [("unknown/other.hgl", source)];
             let (root, program) = pack(&fixtures)?;
             let limit = Duration::from_secs(600);
-            let code = run_fixtures(root.path(), &program, &all(&fixtures), limit, false)?;
+            let fixtures = all(&fixtures);
+            let out = &mut Vec::new();
+            let code = run_fixtures(root.path(), &program, &fixtures, limit, false, out)?;
             assert_eq!(code, 1);
             assert!(!root.path().join("ran").exists());
         }
@@ -427,14 +572,14 @@ esac
         let mut left = all(&fixtures);
         left.retain(|fixture| suite_case(fixture, &gate).is_none());
         assert_eq!(left, all(&fixtures[1..]));
-        assert_eq!(
-            run_fixtures(tree, &program, &left, Duration::ZERO, true)?,
-            1
-        );
-        assert_eq!(
-            run_fixtures(tree, &program, &left, Duration::ZERO, false)?,
-            0
-        );
+        for (landing, code) in [(true, 1), (false, 0)] {
+            let out = &mut Vec::new();
+            let limit = Duration::ZERO;
+            assert_eq!(
+                run_fixtures(tree, &program, &left, limit, landing, out)?,
+                code
+            );
+        }
         assert!(!tree.join("ran").exists());
         Ok(())
     }

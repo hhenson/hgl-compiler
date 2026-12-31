@@ -12,6 +12,7 @@
 //! | --- | --- |
 //! | A lifted call, `scaled(value, factor: 2)` (FN-6) | a node of its own, a struct `lifted_00_` in the graph's struct, wired with `::hglrt::shared_node<lifted_00_>(wiring_, value, ::hgraph::Int{2})`: each argument that is a connection an input, and each other configuration, an `hgraph::Scalar`; its `eval` calls the function and publishes what it gives, each time it is evaluated; one that gives nothing is a sink |
 //! | One that gives a `result<T, error>`, taken whole or as a `T?` (FN-3, ERR-15) | one node whose output is a bundle of both, and `::hglrt::field_port<0>` or `<1>` of it: the calls that take either share the node |
+//! | A saved result given to a lifted call as a `T?` (FN-3, ERR-15) | the nullable its call publishes, `::hglrt::result_nullable<read_00_, ...>(wiring_, r)`, so that the lifted node is the one given the call itself; where no family writes a connection of the `T?`, the lifted node reads the result |
 //! | An input that must be valid (FN-11) | `hgraph::In<"value", S>`, which hgraph evaluates the node only once valid, and read checked (TIME-1) |
 //! | An input whose parameter has a default, or admits null (FN-11) | `hgraph::In<"factor", S, InputValidity::Unchecked>` under a name of its own, `input_00_`, and the value bound to the parameter's name at the top of `eval`: `::hglrt::fn_valid(input_00_) ? T{read} : T{default}`; T the parameter's `T?` where the input is a connection of T (TYPE-14) |
 //! | A dictionary given to one, whose entries can have a size and no value (TIME-3, END-7) | the call runs only for a wake: `if (!(::hglrt::ticked(view) \|\| ...)) return;`, with a `::hglrt::LossWatch` of each input that has a default or admits null, kept in the node's state |
@@ -48,11 +49,18 @@ use hgl_diagnostics::Location;
 use hgl_lower::reasons as lower;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::Output;
-use hgl_lower::wire::{self, Capture, Lifted, Operand, Read, ReadKind, watches_failure};
+use hgl_lower::types::may_hold_back;
+use hgl_lower::wire::{self, Admits, Capture, Lifted, Operand, Read, ReadKind, watches_failure};
 
 /// The whole value that a node making a success of its input has read, an
 /// optional (ERR-15).
 const WHOLE: &str = "whole_";
+
+/// FN-3, ERR-15: a held result read as its nullable and no more. This read
+/// cannot fail, so no place of a failure tells two of them apart.
+fn is_shared_nullable(reads: &[Read]) -> bool {
+    matches!(reads, [read] if read.kind == ReadKind::OrNull)
+}
 
 impl Emitter<'_> {
     /// Fail on a new null or Err before checking admission or running
@@ -187,8 +195,7 @@ impl Emitter<'_> {
         }
         let value = self.apply_reader_chain(reads, &input);
         // FN-3: two uses of one result as its nullable are one endpoint.
-        // This read cannot fail, so no place of a failure tells two apart.
-        let shared = reads.len() == 1 && first.kind == ReadKind::OrNull;
+        let shared = is_shared_nullable(reads);
         Some(self.read_node(last, port, input_schema, output_schema, &value, shared))
     }
 
@@ -349,6 +356,21 @@ impl Emitter<'_> {
         value
     }
 
+    /// FN-3, ERR-15: the type of the nullable that a lifted call is given in
+    /// place of the held result of `input`, read by a node of its own or
+    /// published by the result's call. The lifted node is then the one given
+    /// the nullable by a call. `None` keeps the read in the lifted node: one
+    /// that can fail, whose place its failure names (ERR-17), and one of a
+    /// nullable that has no connection here, as a list's.
+    fn nullable_apart<'a>(&mut self, input: &'a wire::Input, admit: &Admits) -> Option<&'a Type> {
+        // An input with no fallback applies its read in the lifted body.
+        if !is_shared_nullable(&input.reads) || admit.fallback.is_none() {
+            return None;
+        }
+        let ty = &input.reads[0].ty;
+        self.temporal_schema_of(ty).map(|_| ty)
+    }
+
     /// FN-6: print a lifted helper with the supplied physical ports and
     /// the ordinary body that lowering built from them.
     pub(super) fn lifted_step(
@@ -394,6 +416,8 @@ impl Emitter<'_> {
         let mut bindings = String::new();
         let indent = INDENT.repeat(2);
         let mut held_back = Vec::new();
+        // FN-3: the parameters given a nullable read ahead of this node.
+        let mut apart = Vec::new();
         // TIME-3: what woke the node, asked where a dictionary given to it can
         // change with no wake: the tests, and the watches of the inputs whose
         // loss the call runs for (LIFT-8).
@@ -412,11 +436,17 @@ impl Emitter<'_> {
             let name = lifted_scope.local(id);
             let label = lifted_scope.scalar_label(id);
             let watched = watches_failure(&input.reads);
+            let nullable = admit
+                .as_ref()
+                .and_then(|admit| self.nullable_apart(input, admit));
+            if nullable.is_some() {
+                apart.push(input.parameter);
+            }
             let argument = match admit {
                 Some(admit) => {
-                    let ty = &admit.input;
+                    let ty = nullable.unwrap_or(&admit.input);
                     let schema = self.temporal_schema(ty, at)?;
-                    let whole = admit.holds_back;
+                    let whole = nullable.map_or(admit.holds_back, |ty| may_hold_back(program, ty));
                     let admitted = format!("::{}::fn_admitted", runtime::NAMESPACE);
                     let valid = format!("::{}::fn_valid", runtime::NAMESPACE);
                     let ticked = format!("::{}::ticked", runtime::NAMESPACE);
@@ -486,7 +516,11 @@ impl Emitter<'_> {
                             // parameter written `T?` binds a `T?`, the value
                             // read or its fallback.
                             let raw = self.temporal_read(ty, &view, at);
-                            let mut value = self.apply_reader_chain(&input.reads, &raw);
+                            let mut value = if nullable.is_some() {
+                                raw
+                            } else {
+                                self.apply_reader_chain(&input.reads, &raw)
+                            };
                             if let Some(list) = &admit.entries {
                                 let Some(list_cpp) = self.named_type(list) else {
                                     return Some(self.missing_reason(
@@ -514,6 +548,9 @@ impl Emitter<'_> {
                         }
                     }
                     let mut port = printer.supply(self, scope, &input.from);
+                    if nullable.is_some() {
+                        port = self.read_port(&input.reads, &port)?;
+                    }
                     // TIME-9a.3: a structure query waits for concrete fields
                     // only where the graph knows a whole collection.
                     let form = given.get(id).copied().unwrap_or(Given::AsDeclared);
@@ -544,11 +581,14 @@ impl Emitter<'_> {
                     )
                 }
             };
-            wired.push(if sequenced && !printer.holds(&input.from) {
-                Printer::hold(self, scope, "argument", "auto", argument)
-            } else {
-                argument
-            });
+            // EXPR-2: a read ahead of this node is wired in its argument's turn.
+            wired.push(
+                if sequenced && (nullable.is_some() || !printer.holds(&input.from)) {
+                    Printer::hold(self, scope, "argument", "auto", argument)
+                } else {
+                    argument
+                },
+            );
         }
         // FN-3, FN-11: only some arguments have an extra admission port.
         // Keep those ports in written order for eval, but look them up in
@@ -603,6 +643,15 @@ impl Emitter<'_> {
             let schema = self.temporal_schema(result, at)?;
             parameters.push(format!("::hgraph::Out<{schema}> {OUT}"));
         }
+        // FMT-6, FMT-9: a lift driven only by the cycle clock has no
+        // input to wake it. Schedule its single publication like FN-3.
+        if lifted.admits.iter().all(Option::is_none)
+            && hgl_analyser::formatting::renderer(program, &lifted.call.callee).is_some()
+        {
+            start.push_str(&format!(
+                "{INDENT}static constexpr bool schedule_on_start = true;\n"
+            ));
+        }
         let mut context = Context::new(Kind::Lifted, roles.len(), lifted_scope.local_names.clone());
         context.roles = roles;
         context.result = result.cloned();
@@ -638,7 +687,7 @@ impl Emitter<'_> {
         });
         let graph = &program.modules[self.module].path;
         let line = self.line_of(at);
-        let key = lifted.identity(self.program, self.instances);
+        let key = lifted.identity(self.program, self.instances, &apart);
         let next = self.lifts.len();
         let specialization = names::string(&self.lifts.entry(key).or_insert(next).to_string());
         let permutation = if slots.iter().copied().eq(0..slots.len()) {

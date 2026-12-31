@@ -1,10 +1,10 @@
-//! Count a node's actions on its keyed result along evaluation paths: one that
+//! Count a node's actions on its result along evaluation paths: one that
 //! can make two holds them, and publishes their net change (TIME-7, END-5).
 //! Part of lowering.
 
 use hgl_analyser::hir::{BinaryOperator, EndpointOperation, Expr, ExprKind, Stmt};
 
-/// How many keyed output actions (writes or `invalidate(out)`) a path can make
+/// How many output actions (writes or `invalidate(out)`) a path can make
 /// before it finishes or reaches the next statement. We only need to
 /// distinguish zero, one and many.
 #[derive(Clone, Copy)]

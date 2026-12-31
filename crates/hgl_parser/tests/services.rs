@@ -536,6 +536,12 @@ fn contextual_service_words_continue_at_file_scope() {
         "TestDecl[\"test\" \"t\" Block[\"{\" LocalDecl[\"let\" \"feed\" \"=\" Literal[\"1\"]] \
          ExprStmt[NameExpr[\"feed\"]] ExprStmt[CallExpr[NameExpr[\"f\"] ArgList[\"(\" \")\"]]] \"}\"]]"
     );
+    // SVC-20: a test's bare name still ends its own statement.
+    let separate = run(
+        Entry::Declarations,
+        "test t { bind\n{max_pending: 100} market }",
+    );
+    assert!(!separate.outline().contains("BindStmt["));
     // LEX-5: a blank line always separates, so `export` takes no word
     // after one; a single line break is crossed, as for `export fn`.
     assert_eq!(
@@ -555,6 +561,11 @@ fn contextual_service_words_continue_at_file_scope() {
         ("native", "adaptor fix serves ticks"),
         ("native adaptor", "fix serves ticks"),
         ("bind", "market::fix"),
+        // LEX-10, SVC-20: a file-level bind can continue with options.
+        (
+            "bind",
+            "{max_pending: 100} market::fix{first: 100.0, quotes: 5}",
+        ),
     ] {
         assert_eq!(
             declarations(&format!("{head}\n{tail}")),

@@ -1,5 +1,5 @@
 module demo.places_in_out
-# eval-run: compiler, 21 tests: assignments to a position or an entry of `out`, on the hgraph runtime
+# eval-run: compiler, 22 tests: assignments to a position or an entry of `out`, on the hgraph runtime
 
 # TIME-7, GEN-20: `out[i] = v` and `out[key] = v` publish that child, and a list
 # that grows is extended by a position past its end (TYPE-16).
@@ -128,3 +128,14 @@ test after_a_list { assert raises("value.write_after_invalidate") { eval after_l
 test loops { assert eval looped(values: [[1, 2]]) == [{1: 2, 2: 4}] }
 test returns { assert eval returning(k: [1, 2], v: [1, -1]) == [{1: 1}, _] }
 test fails { assert raises("numeric.division_by_zero") { eval failed_value(k: [1], v: [0]) } }
+
+# EXPR-7, ERR-6, TIME-7: keep the entry alive until publication.
+const fn one(x: str) -> dict<i64, str> => {0: x}
+fn publish_temporary_entry(x: str) -> list<str, 1> {
+    inject out
+    when { out[0] = one(x)[0] }
+}
+test entry_from_temporary {
+    let text = "abcdefghijklmnopqrstuvwxyz"
+    assert eval publish_temporary_entry(x: [text]) == [delta<list<str, 1>>(updated: {0: text})]
+}

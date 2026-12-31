@@ -1,0 +1,12 @@
+application sheet.live
+
+use sheet.link as link
+
+inject run_config{length: 500ms}
+
+bind link::quoted{symbols: {"VOD.L", "BT.L"}}
+# LEX-5, SVC-20: options can start on the next line at file scope.
+bind
+{max_pending: 500, max_status_pending: 50} link::socket{host: "venue.example"}
+
+run link::prices()

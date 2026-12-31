@@ -423,12 +423,15 @@ test an_audit_row_is_held_in_a_struct {
 }
 ```
 
-`audit_cells` leaves the changed names out: a slice of a tuple is the
-tuple of the positions it takes, here one of the pack's types
-([EXPR-35][expressions]).
+`audit_header_width()` gives the constant start of the slice. `audit_cells`
+skips the changed names and returns the remaining cells as a tuple
+([EXPR-35][expressions], [GEN-8c][generics]).
 
 ```hgl
-export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[1:]
+const fn audit_header_width() -> i64 => 1
+
+/** Read the trailing values of an audit row, without the changed field names. */
+export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[audit_header_width():]
 ```
 
 `amount_cells` forwards the currency and amount as connections. A null

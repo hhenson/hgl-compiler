@@ -180,14 +180,13 @@ needs = ["tool:git"]
 # What the steps pack or start stands in scripts/pack and not here as a here-document: the
 # shell of a Mac writes each of those to a shared temporary directory, which the builder's
 # sandbox does not allow.
-# It serves steps with different `on` and `paths`, so it has neither and always runs. On
-# macOS the dependencies are at opt-level=3, as in v2 (release.yml `cpp-macos`).
+# On macOS the dependencies are at opt-level=3, as in v2 (release.yml `cpp-macos`).
 #
 # hgl-tests passes the unpacked tree as HGL_TEST_ROOT to the programs.
 # hgl_test_paths resolves Cargo paths there without modifying executables.
-# Since 31 December 2026 builds of single changes and of landing groups only check the
-# format and compile with clippy. Drop this `on` and that of `check-lists` once the open
-# changes are in.
+# Single changes and landing groups only compile during the owner's pause.
+# Afterwards restore train here and on kept-runtime and check-lists. Generate
+# the separate pull-request producer with generate-pr-steps (#4900).
 [[step]]
 name = "test-programs"
 compile = "suites"
