@@ -859,3 +859,56 @@ fn caller(x: Win) -> i64 => configured(x) + wrapped(x) + passed(x)",
         checked.report
     );
 }
+
+/// GEN-1a, FN-1: a temporal signature can nest or return a value callback.
+#[test]
+fn nested_value_callbacks_require_ordinary_arguments() {
+    for signature in [
+        "fn apply<T>(x: T, f: (const fn(T) -> T)? = null) -> T => x",
+        "fn apply<T>(x: T) -> (const fn(T) -> T)? => null",
+    ] {
+        let checked = module(&format!(
+            "struct Quote {{ bid: i64 }}
+{signature}
+fn caller(x: atomic<Quote>) {{ let ignored = apply(x) }}"
+        ));
+        assert!(
+            checked
+                .judging()
+                .any(|f| f.code == "type/type.not_ordinary"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-1a, TYPE-12, TYPE-16: only the first pack position is ordinary.
+#[test]
+fn a_pack_member_can_stand_only_inside_a_delta() {
+    let checked = module(
+        "const FIRST: i64 = 0
+const SECOND: i64 = 1
+struct Changes<...Ts> { first: Ts[FIRST]
+    change: delta<Ts[SECOND]> }
+const fn read_change<T>(x: Changes<i64, T>?) -> i64 => 1
+const OK: i64 = read_change<rolling_window<f64, 5>>(null)",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// EXPR-9, GEN-2: a complete sibling supplies the nested collection type.
+#[test]
+fn an_empty_collection_inside_an_entry_can_take_a_sibling_type() {
+    for (ty, empty, full) in [
+        ("dict<str, set<T>>", r#"["a": []]"#, r#"["b": [1, 2]]"#),
+        ("tuple<i64, set<T>>", "(1, [])", "(2, [1, 2])"),
+        ("list<set<T>>", "[[]]", "[[1, 2]]"),
+    ] {
+        let checked = module(&format!(
+            "const fn deep<T>(values: list<{ty}>) -> i64 => 1
+const A: i64 = deep([{empty}, {full}])
+const B: i64 = deep([{full}, {empty}])"
+        ));
+        assert!(checked.summary().is_empty(), "{}", checked.report);
+    }
+}

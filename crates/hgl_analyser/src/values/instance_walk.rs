@@ -2077,8 +2077,8 @@ fn stops_pack_growth(
     grows
 }
 
-/// The structs with a `requires`, those with a field that selects a member of
-/// a pack (GEN-17), and those whose fields apply one of either at any depth. `passed` has what each declaration makes with its own parameters.
+/// Expand packs for requirements, member selection (GEN-17) and parent
+/// agreements (TYPE-4), including through intermediate structs.
 fn judging_structs(
     program: &Program,
     passed: &HashMap<(usize, usize), Vec<Made>>,
@@ -2092,7 +2092,7 @@ fn judging_structs(
     let applied = || passed.values().flatten().map(|call| call.callee);
     let selects = |(module, declaration): (usize, usize)| {
         matches!(&program.modules[module].details[declaration], Detail::Struct(read)
-            if crate::declared::selects_pack_members(read))
+            if !read.field_agreements.is_empty() || crate::declared::selects_pack_members(read))
     };
     let mut judging: HashSet<_> = applied()
         .filter(|&callee| is_struct(callee))

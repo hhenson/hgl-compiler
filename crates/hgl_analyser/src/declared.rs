@@ -2416,6 +2416,45 @@ impl Structs<'_> {
 
     // ---- Recursion (TYPE-6) ----
 
+    /// GEN-17, TYPE-6: only entries that can reach the selected index
+    /// can make a field recursive. Count from the end for a negative key.
+    fn field_choices<'t>(&self, ty: &'t Type) -> Vec<&'t Type> {
+        let Type::PackMember {
+            sequence: Some(types),
+            key,
+            ..
+        } = ty
+        else {
+            return vec![ty];
+        };
+        let ConstantValue::Int(index) = key.value else {
+            return types.iter().collect();
+        };
+        let offset = if index < 0 {
+            index.unsigned_abs() - 1
+        } else {
+            index as u64
+        };
+        let mut choices = Vec::new();
+        let (mut least, mut most) = (0_u64, 0_u64);
+        let mut remaining = types.iter();
+        while least <= offset {
+            let entry = if index < 0 {
+                remaining.next_back()
+            } else {
+                remaining.next()
+            };
+            let Some(entry) = entry else { break };
+            let (min, max) = pack_of(entry, &self.packs).unwrap_or((1, Some(1)));
+            most = most.saturating_add(max.unwrap_or(u64::MAX));
+            if most > offset && max != Some(0) {
+                choices.push(entry);
+            }
+            least = least.saturating_add(min);
+        }
+        choices
+    }
+
     /// The structs a value of type `ty` holds, each with whether it is
     /// reached through the elements of a collection: a list, a set, a
     /// dictionary or a window.
@@ -2624,6 +2663,15 @@ impl Structs<'_> {
                 }
                 path.pop();
             }
+            // TYPE-6, GEN-17: the parent can select a type supplied after
+            // an expansion. Keep its recursive edges while the key is open.
+            Type::PackMember {
+                sequence: Some(_), ..
+            } => {
+                for element in self.field_choices(ty) {
+                    self.walk(element, in_collection, may_be_empty, found, path, budget);
+                }
+            }
             Type::Tuple(elements) => {
                 for element in elements {
                     self.walk(element, in_collection, may_be_empty, found, path, budget);
@@ -2717,23 +2765,26 @@ impl Structs<'_> {
                 continue;
             };
             for field in &fields.all {
-                let mut named = self.holds(&field.ty);
-                named.retain(|held| judged.contains(&held.id));
-                if !named.is_empty() {
-                    edges.push(FieldEdge {
-                        owner: id,
-                        name: field.name.clone(),
-                        origin: field.origin,
-                        at: field.at,
-                        via: field.via,
-                        ty: field.ty.clone(),
-                        // TYPE-6: optional, so that the recursion can
-                        // end. The type is the one this struct has the
-                        // field with, its parents' arguments in place.
-                        in_form: is_optional(&field.ty) != Some(false),
-                        kept: !field.declared_null || field.null_default,
-                        named,
-                    });
+                // TYPE-6: a selected entry can itself be optional.
+                for choice in self.field_choices(&field.ty) {
+                    let mut named = self.holds(choice);
+                    named.retain(|held| judged.contains(&held.id));
+                    if !named.is_empty() {
+                        edges.push(FieldEdge {
+                            owner: id,
+                            name: field.name.clone(),
+                            origin: field.origin,
+                            at: field.at,
+                            via: field.via,
+                            ty: choice.clone(),
+                            // TYPE-6: optional, so that the recursion can
+                            // end. The type is the one this struct has the
+                            // field with, its parents' arguments in place.
+                            in_form: is_optional(choice) != Some(false),
+                            kept: !field.declared_null || field.null_default,
+                            named,
+                        });
+                    }
                 }
             }
         }
@@ -3291,7 +3342,12 @@ pub(crate) fn grown(ty: &Type, own: &[Location], in_group: &dyn Fn(Id) -> bool) 
                 Argument::Constant(_) | Argument::NoResult => None,
             })
         }
-        Type::Tuple(elements) => elements
+        // TYPE-6: follow the same inherited types as Structs::walk.
+        Type::PackMember {
+            sequence: Some(elements),
+            ..
+        }
+        | Type::Tuple(elements) => elements
             .iter()
             .find_map(|element| grown(element, own, in_group)),
         Type::List { element, .. } => grown(element, own, in_group),

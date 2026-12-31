@@ -183,6 +183,14 @@ impl<'a> Written<'a> {
         ) && self.inputs().is_empty()
     }
 
+    /// EXPR-9, GEN-2: an empty part of a tuple, pair or collection
+    /// can take its type from the corresponding part of another entry.
+    pub(super) fn contains_empty_collection(self) -> bool {
+        let value = self.ungrouped();
+        value.empty_collection()
+            || value.aggregate().is_some() && value.entries().any(Self::contains_empty_collection)
+    }
+
     /// EXPR-17 and CTRL-10: only these values inherit a collection context.
     pub(super) fn contextual_values(self) -> impl Iterator<Item = Self> {
         let mut one = None;

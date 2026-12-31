@@ -69,21 +69,41 @@ fn select_pass(
     // declaration, so the walk order cannot choose the value of a case local.
     let mut declarations = vec![0; body.locals.len()];
     walk_statement_nodes_mut(&mut body.statements, &mut |node| {
-        if let NodeMut::Statement(Stmt::Declare { local, .. }) = node {
-            declarations[*local] += 1;
+        if let NodeMut::Statement(Stmt::Declare { local, .. }) = node
+            && let Some(count) = declarations.get_mut(*local)
+        {
+            *count += 1;
         }
     });
-    walk_statement_nodes_mut(&mut body.statements, &mut |node| match node {
-        NodeMut::Statement(Stmt::Declare {
-            local,
-            value: Some(value),
-        }) if declarations[*local] == 1 && body.locals[*local].kind == LocalKind::Let => {
-            if !value.is_connection()
-                && let Some(value) = program.known_value(value, &known)
+    // CTRL-10: the walk visits an initializer before its block locals.
+    // Retry unresolved lets while another declaration supplies a value.
+    let mut settled = vec![false; declarations.len()];
+    loop {
+        let before = known.len();
+        let mut pending = false;
+        walk_statement_nodes_mut(&mut body.statements, &mut |node| {
+            if let NodeMut::Statement(Stmt::Declare {
+                local,
+                value: Some(value),
+            }) = node
+                && declarations.get(*local) == Some(&1)
+                && !settled[*local]
+                && body.locals[*local].kind == LocalKind::Let
+                && !value.is_connection()
             {
-                known.push((*local, Rc::new(value)));
+                if let Some(value) = program.known_value(value, &known) {
+                    known.push((*local, Rc::new(value)));
+                    settled[*local] = true;
+                } else {
+                    pending = true;
+                }
             }
+        });
+        if !pending || known.len() == before {
+            break;
         }
+    }
+    walk_statement_nodes_mut(&mut body.statements, &mut |node| match node {
         NodeMut::Expression(value) => {
             changed |= select_if(program, value, &known);
             let callee = match &mut value.kind {
