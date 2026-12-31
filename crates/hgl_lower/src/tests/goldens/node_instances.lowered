@@ -474,23 +474,6 @@
   materialized/pack_use:
     (false, None)
 === readers
---- m readers `observe` @0:243..250 line 11
-  variant 0:
-    [
-      Reading {
-        parameter: 1,
-        reads: [
-          Read {
-            kind: OrNull,
-            input: Result { value: Scalar(I64), error: Error },
-            input_at: @0:407..408,
-            ty: Nullable(Scalar(I64)),
-            at: @0:407..408,
-            test_candidates: None,
-          },
-        ],
-      },
-    ]
 === runs 0
 === graphs 3
 --- m graph `number` @0:104..110 line 7
@@ -530,7 +513,8 @@
 --- m graph `both` @0:357..361 line 14
   graph inputs [x#0] configured [] stores [] gives [return: bool]
     steps
-      return: bool = call m.observe [0] variant 0 (p0@0 x#0, p1@1 x#0 reads [OrNull result<i64, error> @0:407..408 -> i64? @0:407..408]) @0:396..409
+      %0: i64? = read x#0 [OrNull result<i64, error> @0:407..408 -> i64? @0:407..408] @0:407..408
+      return: bool = call m.observe [0] (p0@0 x#0, p1@1 %0) @0:396..409
           [0] callee:
             Function {
               module: 1,
@@ -544,7 +528,7 @@
               test_candidates: None,
               options: None,
             }
-=== nodes 4
+=== nodes 3
 --- m node of `i64` `echo` @0:48..52 line 4
   value#0: i64 Input
   input #0 active valid
@@ -560,12 +544,5 @@
   maybe#1: i64? Input
   input #0 active valid
   input #1 active valid
-  output bool
-  when @0:305..351 valid [0, 1]
---- m node reader 0 `observe` @0:243..250 line 11
-  whole#0: result<i64, error> Input
-  maybe#1: i64? Input
-  input #0 active valid
-  input #1 active valid read OrNull result<i64, error> -> i64? @0:407..408
   output bool
   when @0:305..351 valid [0, 1]

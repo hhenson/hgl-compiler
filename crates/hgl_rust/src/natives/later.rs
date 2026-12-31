@@ -33,7 +33,9 @@ const OUTPUT: &str = "Value calls and run output (2b)";
 #[cfg(test)]
 const ZONES: &str = "Time zone data (V3b)";
 #[cfg(test)]
-const STRUCTURAL: &str = "Structural equality and order (3a, 3c)";
+const EQUALITY: &str = "Written in value code (`nodes::ordinary`). A lifted call waits";
+#[cfg(test)]
+const STRUCTURAL: &str = "The order of abstract structs (3a, 3c)";
 #[cfg(test)]
 const TYPES: &str = "Enum and Type representation (3c)";
 #[cfg(test)]
@@ -232,7 +234,7 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     ("native impl const fn add_(lhs: zoned_datetime, rhs: duration) -> zoned_datetime", ZONES),
     ("native impl const fn sub_(lhs: zoned_datetime, rhs: duration) -> zoned_datetime", ZONES),
     (r#"native impl const fn eq_<T>(lhs: T, rhs: T) -> bool
-    requires !compare_(T, T)"#, STRUCTURAL),
+    requires !compare_(T, T)"#, EQUALITY),
     ("native impl const fn eq_(lhs: zoned_datetime, rhs: zoned_datetime, utc: bool = false) -> bool", ZONES),
     (r#"native impl const fn compare_<S>(lhs: S, rhs: S) -> CmpResult
     requires S in abstract struct"#, STRUCTURAL),
