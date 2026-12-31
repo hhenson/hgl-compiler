@@ -549,7 +549,7 @@ analyser: partial
 - A `for` over a connection of a tuple, or of `list<T>`, `list<T, unbounded>`, `set<T>` or `dict<K, V>`, nullable or not, is `for.sequence` at the sequence, and so is a loop form over one (EXPR-17). It is reported alone, whatever the number of names, an outer assignment or a `return` in the body.
 - A sequence that settles to such a connection only in an instance is reported there (GEN-7).
 - CTRL-15 allows an outer `var` to carry across passes over a connection of `list<T, N>` or a range (EXPR-16). Each pass rebinds the `var` at wiring time (EXPR-15).
-- Graph statements visit parent fields first, then the declared fields. The name is constant and the optional second binding has the projected type and category, including over an atomic struct (EXPR-7). Generic layouts expand in the instance (GEN-7 I6). Tests in `graphs` and `field_types`.
+- Graph statements visit parent fields first, then the declared fields. The name is constant and the optional second binding has the projected type and category, including over an atomic struct (EXPR-7). An input’s omission marker leaves its published layout intact (TYPE-14). Generic layouts expand in the instance, including when a temporal condition first gives a loop its struct type there (CTRL-13, GEN-7 I6). Tests in `graphs`, `field_types` and `graph_settlement`.
 - An atomic list or a window keeps `type.mismatch`.
 
 lowering: partial

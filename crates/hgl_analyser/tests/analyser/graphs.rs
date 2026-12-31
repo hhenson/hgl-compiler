@@ -1459,6 +1459,23 @@ fn sum(quote: {ty}, other: {ty}, price: f64) -> f64 {{
     }
 }
 
+/// TYPE-14, CTRL-15: omission leaves the published atomic fields intact.
+#[test]
+fn graph_struct_passes_over_an_omissible_input() {
+    for (names, read) in [("name", "getattr_(q, name)"), ("name, value", "value")] {
+        let checked = module(&format!(
+            "struct Quote {{ bid: i64 }}
+fn price(q: atomic<Quote>?) -> i64 {{
+    for {names} in q {{ let projected = {read} }}
+    return q.bid
+}}
+"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        assert!(locals(&checked, "price").contains(&"projected: i64 (connection)".to_string()));
+    }
+}
+
 /// CTRL-15, GEN-7 I6: the instance supplies the layout.
 #[test]
 fn generic_graph_struct_passes() {

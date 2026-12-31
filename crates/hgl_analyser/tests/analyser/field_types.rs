@@ -1340,6 +1340,35 @@ fn graph_field_statement_accepts_a_struct_requirement() {
     assert!(checked.judged().is_empty(), "{}", checked.report);
 }
 
+/// GEN-7, GEN-19b, EXPR-7: both spellings project the symbolic field
+/// from the atomic receiver before checking the declaration.
+#[test]
+fn atomic_field_reads_check_the_projected_type() {
+    for (names, read) in [("name", "getattr_(row, name)"), ("name, value", "value")] {
+        let lists = "each F in field_types(S) { F is list<i64> }";
+        for (bounds, expected, accepts) in [
+            ("S in struct", "bool", false),
+            (lists, "atomic<list<i64>>", true),
+            (lists, "list<i64>", false),
+        ] {
+            let checked = module(&format!(
+                "fn inspect<S>(row: atomic<S>) -> i64 requires {bounds} {{
+    for {names} in row {{ let projected: {expected} = {read} }}
+    return 0
+}}
+"
+            ));
+            let reports = checked.summary();
+            assert_eq!(reports.len(), usize::from(!accepts), "{}", checked.report);
+            assert!(
+                accepts || reports[0].contains("type.mismatch"),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// EXPR-17, TYPE-10, GEN-7: even before counting fields, the result is fixed.
 #[test]
 fn graph_field_list_requires_a_sized_result() {

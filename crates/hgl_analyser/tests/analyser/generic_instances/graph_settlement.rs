@@ -557,6 +557,30 @@ fn graph_instances_fit_aggregate_members() {
     );
 }
 
+/// GEN-7, CTRL-13, CTRL-15: only the selected temporal predicate gives
+/// the no-else expression a struct layout. Its instance expands both passes.
+#[test]
+fn graph_instance_expands_a_late_struct_loop() {
+    let checked = late(
+        "struct Quote { bid: i64\n    ask: i64 }
+fn inspect<T>(const input: T) -> i64 {
+    for name in (if predicate(input) { Quote(bid: 1, ask: 2) }) {}
+    return 0
+}
+fn run_it() -> i64 => inspect(1)
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let mut names = Vec::new();
+    walk_statements(&instance.statements, &mut |expr| {
+        if let ExprKind::Literal(hgl_analyser::hir::Value::Str(name)) = &expr.kind {
+            names.push(name.clone());
+        }
+    });
+    assert_eq!(names, ["bid", "ask"]);
+}
+
 /// GEN-7 and CTRL-15: a specialized sequence decides each loop binding's
 /// category before FN-3 consumers are checked. A sequence whose members
 /// change rejects, and its body adds no report.

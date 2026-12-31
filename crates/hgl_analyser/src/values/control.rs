@@ -1076,6 +1076,12 @@ impl<'a> Typer<'a> {
         }
         let names = node.iteration_names();
         let sequence = self.loop_iterable(&domain);
+        // CTRL-13, CTRL-15, GEN-7: a deferred graph selection can first
+        // reveal a struct in the instance. Reread the body there so the
+        // loop can expand before the collection-only For check.
+        if self.modes.graph() && open(&sequence.ty) && matches!(names.len(), 1 | 2) {
+            self.results.defer_field_loop();
+        }
         // CTRL-7, CTRL-15: compose one lexical block per field.
         if let Some(members) = self.iteration_fields(&sequence, &names) {
             let body = node.iteration_body();
@@ -1126,7 +1132,7 @@ impl<'a> Typer<'a> {
         // CTRL-12, GEN-7: check a category-bound loop without assuming any
         // field type. The instance reads this syntax with its nominal layout.
         let mut field_item = None;
-        let layout = self.iteration_layout(sequence);
+        let (layout, atomic) = self.iteration_layout(sequence);
         let generic_fields = matches!(names.len(), 1 | 2)
             && matches!(layout, Type::Parameter { .. } | Type::PackMember { .. })
             && self.requires_struct(layout);
@@ -1143,9 +1149,12 @@ impl<'a> Typer<'a> {
             };
             let at = Location::new(self.env.file, bound.span);
             field_item = Some((at, shown.clone(), layout.clone()));
+            // EXPR-7: field_types describes the declared field, while
+            // the second binding reads its projection from the receiver.
+            let field = Type::Parameter { name: shown, at };
             vec![
                 Type::Scalar(Scalar::Str),
-                Type::Parameter { name: shown, at },
+                if atomic { Type::atomic(field) } else { field },
             ]
         } else {
             self.loop_bindings(sequence, names.len())
@@ -1376,15 +1385,16 @@ impl<'a> Typer<'a> {
         pass_block(passes, at)
     }
 
-    /// CTRL-15: take the layout from the payload, keeping the original
-    /// connection for each atomic field projection (EXPR-7).
-    fn iteration_layout<'b>(&self, sequence: &'b Expr) -> &'b Type {
-        if self.modes.graph()
-            && let Type::Atomic(payload) = &sequence.ty
-        {
-            return payload;
+    /// CTRL-15, TYPE-14: the layout and whether its fields project
+    /// atomically. Input omission does not change the published fields.
+    pub(super) fn iteration_layout<'b>(&self, sequence: &'b Expr) -> (&'b Type, bool) {
+        if !self.modes.graph() {
+            return (&sequence.ty, false);
         }
-        &sequence.ty
+        match self.omission_removed(&sequence.ty) {
+            Type::Atomic(payload) => (payload, true),
+            ty => (ty, false),
+        }
     }
 
     /// CTRL-12, EXPR-17: only a nominal struct with one or two
@@ -1400,7 +1410,7 @@ impl<'a> Typer<'a> {
                 declaration,
                 kind: NamedKind::Struct,
                 ..
-            } = self.iteration_layout(sequence)
+            } = self.iteration_layout(sequence).0
             && let Some(Detail::Struct(layout)) =
                 self.env.program.modules[*module].details.get(*declaration)
         {

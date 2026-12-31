@@ -206,8 +206,11 @@ impl<'a> Typer<'a> {
         }) {
             return Some((ExprKind::Unread, Type::Unknown));
         }
-        let ty = if base.ty == over {
-            self.membership_type(item)
+        // GEN-19b, EXPR-7: the layout identifies the field, but the
+        // receiver of this read determines how that field is published.
+        let (layout, atomic) = self.iteration_layout(&base);
+        let ty = if *layout == over {
+            self.membership_type(if atomic { Type::atomic(item) } else { item })
         } else {
             Type::Unknown
         };
