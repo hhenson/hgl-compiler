@@ -623,17 +623,31 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn an_ended_programs_output_is_drained_and_not_waited_for() {
+        /// A pipe that gives three bytes a read, so that a few take several.
+        struct Short(io::PipeReader);
+        impl Read for Short {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let most = buffer.len().min(3);
+                self.0.read(&mut buffer[..most])
+            }
+        }
+
         let (from, mut held) = io::pipe().unwrap();
-        // More than one read takes, so that `later` is there for the next.
-        let written = [b"x".repeat(10_000), b"\nlast".to_vec()].concat();
-        held.write_all(&written).unwrap();
+        held.write_all(b"one\ntwo").unwrap();
         let mut passed = Vec::new();
         let ended = AtomicBool::new(true);
-        let line_begun = pass_on_output(from, &ended, readable, queued, |part| {
-            held.write_all(b"later\n")?;
-            passed.write_all(part)
-        });
-        assert_eq!(passed, written);
+        let line_begun = pass_on_output(
+            Short(from),
+            &ended,
+            |from| readable(&from.0),
+            |from| queued(&from.0),
+            |part| {
+                // There for the next read.
+                held.write_all(b"later\n")?;
+                passed.write_all(part)
+            },
+        );
+        assert_eq!(passed, b"one\ntwo");
         assert!(line_begun);
     }
 
