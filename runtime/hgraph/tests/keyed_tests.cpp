@@ -292,30 +292,42 @@ TEST_CASE("a reference split distinguishes invalidation from an empty publicatio
 
 // ---- The dictionary that a split set reads as ---------------------------------
 
-using OwnMembers = hglrt::dict<i64, i64>;
-using OwnMembersDelta = hglrt::dict_delta<i64, i64>;
-using OwnMembersSchema = hgraph::TSD<i64, hgraph::TS<i64>>;
+/// What a reader of the dictionary of the form `Schema` saw.
+template <class Schema>
+using SeenSplit = Seen<typename hglrt::keyed_form<Schema>::type,
+                       hglrt::delta_t<typename hglrt::keyed_form<Schema>::type>>;
 
-struct ReadOwnMembers {
-    static constexpr auto name = "test::read_own_members";
-    static inline std::vector<Seen<OwnMembers, OwnMembersDelta>> seen;
+template <class Schema>
+struct ReadSplit {
+    static constexpr auto name = "test::read_split";
+    static inline std::vector<SeenSplit<Schema>> seen;
 
-    static void eval(hgraph::In<"members", OwnMembersSchema, hgraph::InputValidity::Unchecked> members,
-                     hgraph::DateTime now) {
+    static void eval(hgraph::In<"members", Schema, hgraph::InputValidity::Unchecked> members, hgraph::DateTime now) {
         seen.push_back(seen_of(now, members));
     }
 };
 
-TEST_CASE("a split set reads as the dictionary of its members, each ticking as it enters (MAP-2, MAP-5, TIME-9)") {
-    ReadOwnMembers::seen.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        const auto members = hgraph::wire<WriteMembers>(wiring, replayed(wiring, Dense<i64>{1, 2, 5, 4, 6, 1}));
-        const auto split = hglrt::map_members<OwnMembersSchema>(wiring, members.erased());
+/// What a reader saw of the set that `Writer` publishes by `commands`, split
+/// into the dictionary of the form `Schema`.
+template <class Schema, class Writer>
+std::vector<SeenSplit<Schema>> watch_split(const Dense<i64>& commands) {
+    ReadSplit<Schema>::seen.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        const auto members = hgraph::wire<Writer>(wiring, replayed(wiring, commands));
+        const auto split = hglrt::map_members<Schema>(wiring, members.erased());
         // Its keys and entries are a node's own, which a map can split as they are.
         CHECK(hglrt::key_sets_detail::owned_dictionary(split));
-        hgraph::wire<ReadOwnMembers>(wiring, hgraph::Port<OwnMembersSchema>{wiring, split});
+        hgraph::wire<ReadSplit<Schema>>(wiring, hgraph::Port<Schema>{wiring, split});
     });
-    CHECK(ReadOwnMembers::seen ==
+    return ReadSplit<Schema>::seen;
+}
+
+using OwnMembers = hglrt::dict<i64, i64>;
+using OwnMembersDelta = hglrt::dict_delta<i64, i64>;
+using OwnMembersSchema = hgraph::TSD<i64, hgraph::TS<i64>>;
+
+TEST_CASE("a split set reads as the dictionary of its members, each ticking as it enters (MAP-2, MAP-5, TIME-9)") {
+    CHECK(watch_split<OwnMembersSchema, WriteMembers>(Dense<i64>{1, 2, 5, 4, 6, 1}) ==
           std::vector<Seen<OwnMembers, OwnMembersDelta>>{
               {start, true, true, OwnMembers{{1, 1}}, OwnMembersDelta{{{1, 1}}, {}}},
               {start + 1us, true, true, OwnMembers{{1, 1}, {2, 2}}, OwnMembersDelta{{{2, 2}}, {}}},
@@ -350,23 +362,7 @@ struct WriteGroups {
     }
 };
 
-struct ReadOwnGroups {
-    static constexpr auto name = "test::read_own_groups";
-    static inline std::vector<Seen<OwnGroups, OwnGroupsDelta>> seen;
-
-    static void eval(hgraph::In<"groups", OwnGroupsSchema, hgraph::InputValidity::Unchecked> groups,
-                     hgraph::DateTime now) {
-        seen.push_back(seen_of(now, groups));
-    }
-};
-
 TEST_CASE("a split set of sets has each of its sets as the entry of its own key (MAP-2, TYPE-1)") {
-    ReadOwnGroups::seen.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        const auto groups = hgraph::wire<WriteGroups>(wiring, replayed(wiring, Dense<i64>{1, 2, 3}));
-        const auto split = hglrt::map_members<OwnGroupsSchema>(wiring, groups.erased());
-        hgraph::wire<ReadOwnGroups>(wiring, hgraph::Port<OwnGroupsSchema>{wiring, split});
-    });
     const Members pair{1, 2};
     const Members three{3};
     OwnGroups first;
@@ -381,11 +377,12 @@ TEST_CASE("a split set of sets has each of its sets as the entry of its own key 
     joins.updated.emplace(three, MembersDelta{{3}, {}});
     OwnGroupsDelta leaves;
     leaves.removed.insert(pair);
-    CHECK(ReadOwnGroups::seen == std::vector<Seen<OwnGroups, OwnGroupsDelta>>{
-                                     {start, true, true, first, enters},
-                                     {start + 1us, true, true, both, joins},
-                                     {start + 2us, true, true, last, leaves},
-                                 });
+    CHECK(watch_split<OwnGroupsSchema, WriteGroups>(Dense<i64>{1, 2, 3}) ==
+          std::vector<Seen<OwnGroups, OwnGroupsDelta>>{
+              {start, true, true, first, enters},
+              {start + 1us, true, true, both, joins},
+              {start + 2us, true, true, last, leaves},
+          });
 }
 
 // ---- A dictionary whose values are nullable ---------------------------------
