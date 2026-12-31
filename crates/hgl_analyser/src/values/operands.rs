@@ -995,12 +995,18 @@ pub(super) fn field_needs_argument_place(node: &SourceUse) -> bool {
     written_null(&tail) || tail.implied() || tail.empty_collection()
 }
 
-/// CTRL-10, EXPR-9: a branch needs an outer type when none of its
-/// own value arms can supply one. An empty collection, `[]`, `{:}` or `{,}`,
-/// can take a sibling's type.
+/// CTRL-10, EXPR-9, GEN-2: one complete arm or collection entry can
+/// supply the type of its siblings. A tuple or pair needs every position.
+/// Look through blocks and conditionals at each level of nesting.
 pub(super) fn branch_needs_context(branch: &SourceUse) -> bool {
     !branch_has_tail(branch, |tail| {
-        !(takes_its_type(tail) || tail.empty_collection())
+        let value = tail.view();
+        let supplies_type = |entry: Written<'_>| !branch_needs_context(&entry.retain());
+        match value.aggregate() {
+            Some(Aggregate::Product) => value.entries().all(supplies_type),
+            Some(Aggregate::Sequence | Aggregate::Braces) => value.entries().any(supplies_type),
+            None => !takes_its_type(tail),
+        }
     })
 }
 

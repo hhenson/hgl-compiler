@@ -34,6 +34,11 @@ fn floored(price: f64, floor: f64?) -> f64
 {
     when modified(price) && valid(price) { return price }
 }
+fn braced{floor: f64?}(price: f64) -> f64
+    expect floor != null raises "order.floor"
+{
+    when modified(price) && valid(price) { return price }
+}
 const fn stepped(step: i64) -> result<i64, error>
     expect step > 0 raises "numeric.out_of_range"
 {
@@ -139,6 +144,17 @@ fn each_row_that_compiles() {
     ] {
         assert_eq!(found(&format!("{call}\n")), NONE, "{call}");
     }
+}
+
+/// FN-18, FN-20, UNIT-8. A missing braced input never publishes. A written
+/// null supplies an ordinary value that the condition can reject.
+#[test]
+fn braced_inputs_distinguish_omission_from_null() {
+    assert_eq!(found("fn f(x: f64) -> f64 => braced(x)\n"), NONE);
+    assert_eq!(
+        found("fn f(x: f64) -> f64 => braced{floor: null}(x)\n"),
+        ["1 constraint/order.floor braced{floor: null}(x)"]
+    );
 }
 
 /// FN-20: the "report gives the condition as written and names the line of

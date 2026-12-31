@@ -430,3 +430,60 @@ fn configured(x: i64, const row: list<i64>, const i: i64) -> i64 =>
         "{text}"
     );
 }
+
+/// ERR-17.3, FN-20: a callback emitted with core's map enters each
+/// user call at its own line, for a lifted value and for a node.
+#[test]
+fn map_callbacks_keep_their_own_call_sites() {
+    let source = r#"module demo
+
+errors {
+    "demo.not_positive",
+}
+
+const fn positive(x: i64) -> i64
+    expect x > 0 raises "demo.not_positive"
+=> x
+
+fn step(x: i64) -> i64
+    expect x > 0 raises "demo.not_positive"
+{
+    when { return x }
+}
+
+fn via_lifted(xs: list<i64, 2>) -> list<i64, 2> =>
+    map(fn(x: i64) -> i64 => positive(x), xs)
+
+fn via_node(xs: list<i64, 2>) -> list<i64, 2> =>
+    map(
+        fn(x: i64) -> i64 {
+            return step(x)
+        },
+        xs,
+    )
+
+test lifted_place { let r = eval via_lifted(xs: [[0, 1]]) }
+test node_place   { let r = eval via_node(xs: [[0, 1]]) }
+"#;
+    let emitted = super::emit_named(
+        &[("demo.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+        true,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for (line, call) in [(18, "positive_hgl("), (23, "step_hgl(")] {
+        assert!(
+            emitted.output.files.iter().any(|file| {
+                file.text
+                    .lines()
+                    .zip(file.text.lines().skip(1))
+                    .any(|(directive, body)| {
+                        directive.contains(&format!("#line {line} "))
+                            && body.contains("CallSite call_site_")
+                            && body.contains(call)
+                    })
+            }),
+            "missing call at line {line}"
+        );
+    }
+}
