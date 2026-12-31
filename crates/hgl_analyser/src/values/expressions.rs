@@ -17,10 +17,7 @@ use easy_ext::ext;
 
 use super::lifting::sequence_element;
 use super::{SourceUse, Written};
-use crate::body::{
-    Term,
-    terms::{CoreName, Head, Literal, Operand, Predicate},
-};
+use crate::body::terms::{Literal, Operand, Predicate};
 use hgl_diagnostics::{Category, Location};
 
 use super::constants::ConstantExpressions;
@@ -646,16 +643,7 @@ impl<'a> Typer<'a> {
                 DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
             ) {
                 // The resolver already reports the malformed generic application (GEN-14).
-                let rejected_application = declared.kind == DeclarationKind::Struct
-                    && self
-                        .env
-                        .tree()
-                        .owner(declared.typing_owner())
-                        .declaration
-                        .generic_list
-                        .is_some()
-                    && node.before_less(false);
-                if !rejected_application {
+                if !self.rejected_application(node) {
                     self.reject_type_name_value(name.text.as_ref(), at, declared.at);
                 }
                 return unread;
@@ -668,15 +656,7 @@ impl<'a> Typer<'a> {
             // GEN-14: a generic one before an adjacent `<` is already
             // rejected as a malformed application.
             let declared = &self.env.program.modules[module].declarations[first];
-            let applied = self
-                .env
-                .tree()
-                .owner(declared.typing_owner())
-                .declaration
-                .generic_list
-                .is_some()
-                && node.before_less(true);
-            if !applied {
+            if !self.rejected_application(node) {
                 let operator = declared.kind == DeclarationKind::Operator;
                 self.reject_function_name_value(name.text.as_ref(), operator, at, declared.at);
             }
@@ -2144,23 +2124,6 @@ impl SourceUse {
         } else {
             None
         }
-    }
-
-    /// GEN-14, LEX-27: a rejected generic application suppresses a second
-    /// bare-name diagnostic. A function's opening angle must touch its name.
-    fn before_less(&self, attached: bool) -> bool {
-        self.parent().is_some_and(|parent| {
-            matches!(
-                parent.term(),
-                Term::Apply {
-                    head: Head::Identity(CoreName::Binary(_)),
-                    ..
-                }
-            ) && parent.operand(Operand::Left).as_ref() == Some(self)
-                && parent
-                    .tokens()
-                    .any(|t| t.is_less_than() && (!attached || t.span.start == self.span().end))
-        })
     }
 }
 

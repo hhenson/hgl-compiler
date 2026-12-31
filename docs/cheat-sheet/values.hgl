@@ -784,6 +784,15 @@ test a_nullable_generic_value {
     assert has_limit<null>() == false
 }
 
+# GEN-14c: the first `>` closes the argument list, so the `<` compares.
+const TIGHT: i64 = 2
+const fn is_on<const on: bool>() -> bool => on
+
+test a_comparison_as_a_generic_argument {
+    assert is_on<TIGHT<3>()
+    assert is_on<(TIGHT > 3)>() == false
+}
+
 # GEN-8, EXPR-9: braces give a generic value parameter a dictionary or a set.
 const fn price_of<const book: dict<str, i64>>(side: str) -> i64 => book[side]
 const fn levels<const sizes: set<i64>>() -> i64 => len(sizes)
