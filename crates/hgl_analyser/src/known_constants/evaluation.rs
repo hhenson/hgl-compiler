@@ -2,14 +2,13 @@
 //! budget and lexical frames shared by its calls, defaults and statements.
 //! Expression operations and written admission stay in the parent module.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use hgl_diagnostics::Location;
 
-use super::{Declaration, builtin_operation, is_core_length, key_value};
+use super::{Declaration, builtin_operation, callback_arguments, is_core_length, key_value};
 use crate::constant::ConstantSubstitution;
 use crate::hir::{
     Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value, selected_case,
@@ -104,14 +103,10 @@ pub(crate) trait ValueCalls {
     fn key_fields(&self, ty: &Type) -> Option<Vec<Type>>;
     /// The instance `call` makes, where its callee is generic or read in a
     /// test's view and the call says all of its arguments (GEN-7, TST-1).
-    fn instance(&self, call: &Expr) -> Option<Arc<Instance>>;
-    /// FN-17, FN-18: the arguments of a parameter call in the slots of
-    /// the function supplied, whose configuration the template omits.
-    fn callback_arguments<'a>(
-        &self,
-        target: &Callee,
-        arguments: &'a [Argument],
-    ) -> Cow<'a, [Argument]>;
+    /// During typing only the declared body is available.
+    fn instance(&self, _call: &Expr) -> Option<Arc<Instance>> {
+        None
+    }
     /// What `callee` gives `parameter`, at `slot`, where the call leaves it
     /// out (UNIT-8): a default its operator owns, and one read for this
     /// call's generic arguments, among them.
@@ -153,7 +148,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// FN-20: project the evaluated condition onto a boolean.
+    /// FN-20, FN-19a.3: project the evaluated condition onto a boolean.
     pub(crate) fn condition_value(
         self,
         calls: &'a dyn ValueCalls,
@@ -269,6 +264,19 @@ impl<'a> Reader<'a> {
         else {
             return Err(Unread);
         };
+        // FN-14, FN-19a.3: a direct anonymous call in a constant
+        // guard can close over constants already substituted by the typer.
+        if let Callee::Anonymous(function) = callee
+            && function.captures.is_empty()
+        {
+            let (frame, functions) = self.argument_values(arguments, depth, generics)?;
+            let caller = self.frame.replace(frame);
+            let outer = std::mem::replace(&mut self.functions, Rc::new(functions));
+            let result = self.body_value(&[], &function.body, depth, generics);
+            self.functions = outer;
+            self.frame = caller;
+            return result;
+        }
         // FN-17, FN-20: evaluate the outer condition with the function
         // given, keeping the arguments written at the parameter call.
         let supplied;
@@ -293,10 +301,7 @@ impl<'a> Reader<'a> {
                 self.frame = caller;
                 return result;
             }
-            placed_arguments = self
-                .value_calls
-                .ok_or(Unread)?
-                .callback_arguments(target, arguments);
+            placed_arguments = callback_arguments(self.program, target, arguments);
             (
                 supplied.function.as_ref(),
                 target.as_ref(),

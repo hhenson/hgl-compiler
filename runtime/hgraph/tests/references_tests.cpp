@@ -740,6 +740,63 @@ TEST_CASE("an entry with a source of its own is measured by what it held in a se
     CHECK(change.removed.empty());
 }
 
+// CTRL-13.1, TYPE-16c: the position was in range before it held a value.
+TEST_CASE("a second sample loses the first empty set at an existing list position (#4991)") {
+    using Rows = hgraph::TSL<IdsSchema>;
+    const auto next = start + 1us;
+    Relayed<Rows> rows;
+    const auto publish_empty = [&](datetime now, std::size_t index) {
+        const auto part = rows.source.view(now).indexed_child_at(index);
+        const auto empty = hglrt::keyed_form<IdsSchema>::whole(Ids{});
+        REQUIRE(part.as_set().begin_mutation(now).copy_value_from(empty.view()));
+    };
+    rows.source.view(start).as_list().resize(2);
+    publish_empty(start, 0);
+    rows.select(start);
+    REQUIRE(rows.delta(start).updated.contains(0));
+    REQUIRE_FALSE(rows.reader(start).indexed_child_at(1).valid());
+
+    publish_empty(next, 1);
+    REQUIRE(rows.reader(next).indexed_child_at(1).valid());
+    hglrt::detail::note_held(rows.relay.view(next));
+    REQUIRE(rows.relay.view(next).resample_forwarding_target());
+
+    // The first value should give an update with an empty delta.
+    const auto change = rows.delta(next);
+    CHECK(change.updated.empty());
+    CHECK(change.removed.empty());
+    CHECK_FALSE(change.size_modified.has_value());
+}
+
+// CTRL-13.1, TYPE-16c: a list position can follow the output of a map child.
+TEST_CASE("a second sample repeats an unchanged set that a list position follows (#4991)") {
+    using Rows = hgraph::TSL<IdsSchema>;
+    const auto next = start + 1us;
+    const auto* ids = hgraph::schema_descriptor<IdsSchema>::ts_meta();
+    hgraph::TSOutput held{ids};
+    Relayed<Rows> rows{hgraph::TSEndpointSchema::non_peered_list(
+        hgraph::schema_descriptor<Rows>::ts_meta(), hgraph::TSEndpointSchema::peered(ids))};
+    const auto value = hglrt::keyed_form<IdsSchema>::whole(Ids{1, 2});
+    REQUIRE(held.view(start).as_set().begin_mutation(start).copy_value_from(value.view()));
+    rows.source.view(start).as_list().resize(1);
+    rows.source.view(start).indexed_child_at(0).bind_forwarding_target_sampled(held.view(start));
+    rows.select(start);
+    REQUIRE(rows.delta(start).updated.contains(0));
+
+    held.view(next).as_set().begin_mutation(next).touch();
+    REQUIRE(rows.reader(next).indexed_child_at(0).last_modified_time() == next);
+    hglrt::detail::note_held(rows.relay.view(next));
+    REQUIRE(rows.relay.view(next).resample_forwarding_target());
+
+    // This position held the same set before the cycle and should be omitted.
+    const auto change = rows.delta(next);
+    REQUIRE(change.updated.size() == 1);
+    REQUIRE(change.updated.contains(0));
+    CHECK(change.updated.at(0) == hglrt::set_delta<i64>{});
+    CHECK(change.removed.empty());
+    CHECK_FALSE(change.size_modified.has_value());
+}
+
 /// A growing list driven by `step`: 1 publishes [1, 2] whole, 2 shrinks it
 /// to [1], 3 publishes a delta that names no change, 4 grows it to [1, 5],
 /// 5 publishes [] whole, 7 publishes [3, 8], and any other step publishes [7] whole.

@@ -117,7 +117,7 @@ hgl-rust: partial
 - Of an `if` or a `switch` over a connection one child runs, in the host's turn. Another
   selector value, or its loss, stops it, and the next starts fresh. The host depends on each
   connection that a branch takes, read or not.
-- Left: a branch that takes a connection other than a scalar.
+- Left: a branch that takes a growing list, a window or a reference.
 
 ## CTRL-3
 
@@ -138,7 +138,7 @@ hgl-rust: partial
 
 - An `if` over a connection with no `else` has one branch, and no value while the condition is
   false. One with no result keeps only its sinks.
-- Left: results other than scalars (CTRL-13).
+- Left: the results that CTRL-13 names.
 
 ## CTRL-4
 
@@ -273,8 +273,11 @@ lowering: partial
 
 - A value function's `Switch` records the selector, ordered labels, escaping case bindings (UNIT-12) and the default, coverage or failure at the switch (#4426).
 - A `switch` over a connection wires every case and the written `default` (FN-3, FN-9).
-  A covered default contributes no exit or assignment. An ordinary switch folded
-  to a single default keeps that body (#4814).
+  A covered default contributes no exit or assignment, including to an
+  enclosing temporal selection. Its writes still wire within the default
+  and leave the incoming designation available after the selection
+  (CTRL-14, FN-16, #4988). An ordinary switch folded to a single default
+  keeps that body (#4814).
 - An ordinary switch with no matching case and no default raises
   `switch.unmatched` in wiring, in a temporal arm that is never selected too
   (`audit.wiring_switch_in_temporal_arm`, FN-3, #1501, #2429).
@@ -299,8 +302,8 @@ hgraph: partial
 hgl-rust: partial
 
 - A scalar value function evaluates its selector once and tests labels in order. An unmatched selector with no default raises `switch.unmatched`.
-- A graph `switch` over a connection selects by a `bool`, an integer or a text, and a label may be computed. An unmatched value fails at the `switch`.
-- Left: an enum selector over a connection, and a graph `switch` over an ordinary value.
+- A graph `switch` over a connection selects by a `bool`, an integer, a text or an enum, and a label may be computed. An unmatched value fails at the `switch`.
+- Left: a graph `switch` over an ordinary value.
 
 ## CTRL-7
 
@@ -506,10 +509,14 @@ hgraph: partial
   `review.moved_members`, `demo.branch_samples`, `references_tests.cpp`, which has hgraph's part alone.
   An entry that follows a source of its own, as a map's result, is measured by the slots that got a first value in the
   cycle (`entry_held_before`), and one that moves in that cycle by what its link followed (`sampled_again`).
-- Left: a position of a growing list that follows a source of its own and is published again with no change in the
-  cycle of such a sample keeps an update with an empty delta (CTRL-13.1): its index is not known there. A position
-  that had no value and gets an empty set or dictionary from a writer that is not the library's has no update: only
-  the library's writers note the vacancy (`writing_position`; #4991).
+- Left (CTRL-13.1, TYPE-16c, #4991): `references_tests.cpp` exercises two growing-list positions under a repeat
+  sample. A vacant position given its first empty set by a direct hgraph writer loses its update. The same
+  loss is expected for a first empty dictionary, which these cases do not exercise. A position
+  following its own source keeps an empty update when that source republishes an unchanged set. The reader
+  needs the position's index in the list even when the position forwards, and whether that index held a
+  value at the start of the cycle. hgraph's previous size only tells which indices existed. The library's
+  `writing_position` records vacancies only for writes it handles. A per-position first-value marker like
+  dictionary `slot_added` would let direct writes supply the missing history.
 - Left: a struct, a tuple, a list or a dictionary with a sampled window in it keeps its update in what holds it after
   a move, also where its delta is empty, as on the far side of a `publish` that crosses a feedback (`keeps_update`
   in `endpoints.h`; CTRL-13.5, SVC-53, TYPE-16c). Test: `publish_crossing_tuples_tests.cpp`.
@@ -526,9 +533,13 @@ hgl-rust: partial
 - On a key change the hand-wired resolver samples valid fields and removes
   previously held fields missing from the new entry, recursively. See
   `graph::selections` for `examples.changed_endpoint.by_key` (#3860).
-- Whole struct and list references and branch samples of composites remain open.
+- A branch gives a struct, a tuple, a fixed list, or a set or a dictionary of scalars. At a
+  change of branch each part and key of the new result ticks, and one that it lacks is removed
+  (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).
+- Whole struct and list references remain open.
 - A new selection copies the held scalar once. A branch with no value loses the old one.
-- Left: a result that is a struct, a collection, a window or a reference.
+- Left: a result that is a nullable, a dictionary of structs, a growing list, an `atomic`, a
+  window or a reference.
 
 ## CTRL-14
 
@@ -613,7 +624,7 @@ analyser: partial
 
 - A field-name guard can read a qualified enum member or index a generic constant. The instance checks the selected arm (GEN-7j).
 - When a graph loop's sequence type awaits an instance, a guard on the first name waits too. The instance checks the selected branch for each struct field and both branches for a runtime list element (GEN-7, `graph_settlement`).
-- A computed pack reads only the branch selected in each concrete pack-key pass. A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
+- A computed pack reads only the branch selected in each concrete pack-key pass. The condition can call a value function, evaluate a block or index a literal with the pass key in scope (FN-19a, #4776). An inner type query can select a call that reads a `const` parameter (TYPE-18, FN-1). A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
 - In a selected type branch, list sizes, collection keys and deltas are checked only in arms and loop bodies reached in that pass. The reaching pass supplies the key in a member type such as `Us[k]` and in size expressions. An empty pack contributes no passes (GEN-7j, GEN-17, #5012). Tests: `declared`, `is_tests`.
 - A written struct application in a pack-key arm or loop checks its spread count and `requires` only where an instance selects the arm or supplies a pass. Inside a selected type branch, the inner guard must hold in the same pass. A loop with no keys checks no applications, even concrete ones (GEN-10c, GEN-7a, GEN-7j, #4719).
 - A standalone `for key in arg_keys(Ps)` in a body unrolls into its passes only where the instance supplies the pack's keys, one pass per key in the pack's order. In a pass the key is a constant, a constant condition or membership selects its branch, and the loop is left unread at the declaration (GEN-7, GEN-17).

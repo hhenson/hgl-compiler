@@ -50,7 +50,7 @@ pub(super) struct BuildRequest<'a> {
 /// Whether to reuse a stamped build or prepare its sources. A toolchain
 /// failure is retained on a miss so source diagnostics can take precedence.
 pub(super) enum BuildStart {
-    Hit(BuildSession, BuiltProgram),
+    Hit(BuildSession, Box<BuiltProgram>, ProgramSources),
     Miss(ProgramSources, Result<(BuildSession, String), String>),
 }
 
@@ -240,7 +240,7 @@ impl<'a> BuildRequest<'a> {
                     Request::Build(self.tests)
                 };
                 if let Some(built) = session.reused(&key, request, self.compile_commands) {
-                    return Ok(BuildStart::Hit(session, built));
+                    return Ok(BuildStart::Hit(session, Box::new(built), inputs));
                 }
                 if let Some(reason) = session.workspace.production_error {
                     return Ok(BuildStart::Miss(inputs, Err(reason)));
@@ -248,7 +248,7 @@ impl<'a> BuildRequest<'a> {
                 if self.running
                     && let Some(built) = session.run_inventory(&key, request)
                 {
-                    return Ok(BuildStart::Hit(session, built));
+                    return Ok(BuildStart::Hit(session, Box::new(built), inputs));
                 }
                 session.begin().map(|()| (session, key))
             }
@@ -259,14 +259,18 @@ impl<'a> BuildRequest<'a> {
 
     fn build(&self, interrupt: &Interrupt) -> Result<(BuildSession, BuiltProgram), ExitCode> {
         let (inputs, session) = match self.start(None, interrupt, None)? {
-            BuildStart::Hit(session, built) => {
-                built.program.warnings.show()?;
+            BuildStart::Hit(session, built, inputs) => {
+                if self.tests {
+                    self.recheck(&inputs, &built.program, None, TestFailure::Summary)?;
+                } else {
+                    built.program.warnings.show()?;
+                }
                 interrupt.finish().map_err(build_error)?;
-                return Ok((session, built));
+                return Ok((session, *built));
             }
             BuildStart::Miss(inputs, session) => (inputs, session),
         };
-        let (written, program, chosen) = self.prepare(&inputs, TestFailure::Summary)?;
+        let (written, program, chosen) = self.prepare(&inputs, None)?;
         if (self.running || self.debug)
             && let Some(path) = &chosen
         {
@@ -301,7 +305,7 @@ impl<'a> BuildRequest<'a> {
     pub(super) fn prepare(
         &self,
         inputs: &ProgramSources,
-        failure: TestFailure,
+        selection: Option<&Selection>,
     ) -> Result<(Written, plan::Program, Option<String>), ExitCode> {
         let limits = self.limits.limits();
         let has_replacements =
@@ -314,7 +318,7 @@ impl<'a> BuildRequest<'a> {
                 &parsed.diagnostics,
                 &inputs.trees,
                 None,
-                failure,
+                selection,
             );
         }
         let checked = crate::prepare_program(
@@ -333,7 +337,7 @@ impl<'a> BuildRequest<'a> {
                 &checked.front_end,
                 &inputs.trees,
                 checked.original_source.as_ref(),
-                failure,
+                selection,
             );
         }
         let (written, warnings) = self.lower(
@@ -352,6 +356,88 @@ impl<'a> BuildRequest<'a> {
         Ok((written, program, checked.chosen))
     }
 
+    /// Shows diagnostics for the current use of the native inventory.
+    /// A build with tests checks every owner. A test run checks its selection.
+    pub(super) fn recheck(
+        &self,
+        inputs: &ProgramSources,
+        program: &plan::Program,
+        selection: Option<&Selection>,
+        failure: TestFailure,
+    ) -> Result<Vec<hgl_driver::cases::TestCase>, ExitCode> {
+        if let Some(selection) = selection {
+            let problems = program.unknown(selection);
+            if !problems.is_empty() {
+                program.warnings.show()?;
+                if matches!(failure, TestFailure::DiagnosticsOnly) {
+                    crate::write_problems(&SourceMap::new(), &problems);
+                    return Err(ExitCode::from(EXIT_FAILED));
+                }
+                let report = hgl_runner::Report {
+                    problems,
+                    ..Default::default()
+                };
+                return Err(crate::print_test_prevention(
+                    &SourceMap::new(),
+                    &report,
+                    true,
+                ));
+            }
+        } else if let Some(warnings) = &program.build_owner_warnings {
+            program.warnings.show_with(warnings)?;
+            return Ok(Vec::new());
+        }
+        if !program
+            .rejection_owners
+            .iter()
+            .flatten()
+            .any(|owner| selection.is_none_or(|selection| owner.selected(selection)))
+        {
+            program.warnings.show()?;
+            return Ok(Vec::new());
+        }
+        let parsed = crate::parse_sources(inputs, self.limits.limits(), None, true)?;
+        let checked = Self::check_tests(
+            &parsed.sources,
+            &parsed.files,
+            &parsed.diagnostics,
+            selection,
+            self.denied,
+        );
+        if checked.program.is_none() {
+            return Err(crate::print_test_prevention(
+                &parsed.sources,
+                &checked.report,
+                matches!(failure, TestFailure::Summary),
+            ));
+        }
+        program
+            .warnings
+            .show_with(&Warnings::new(&parsed.sources, &checked.rejection_warnings))?;
+        Ok(checked
+            .report
+            .cases
+            .iter()
+            .filter(|case| selection.is_some() && case.kind == hgl_runner::CaseKind::Rejection)
+            .map(|case| hgl_driver::cases::TestCase::from_runner(case, &parsed.sources, || None))
+            .collect())
+    }
+
+    fn check_tests(
+        sources: &SourceMap,
+        files: &[hgl_analyser::ParsedFile],
+        front_end: &Diagnostics,
+        selection: Option<&Selection>,
+        denied: &[Denied],
+    ) -> hgl_runner::PreparedRun {
+        match selection {
+            Some(selection) => {
+                hgl_runner::prepare_all(sources, files, front_end, selection, denied)
+            }
+            None => hgl_runner::prepare_build(sources, files, front_end, denied),
+        }
+    }
+
     fn prepare_tests(
         &self,
         sources: SourceMap,
@@ -359,20 +445,18 @@ impl<'a> BuildRequest<'a> {
         front_end: &Diagnostics,
         trees: &SourceTrees,
         original_source: Option<&(hgl_source::SourceFile, crate::replace::SourceEdits)>,
-        failure: TestFailure,
+        selection: Option<&Selection>,
     ) -> Result<(Written, plan::Program, Option<String>), ExitCode> {
-        let checked = hgl_runner::prepare_all(
-            &sources,
-            files,
-            front_end,
-            &Selection::default(),
-            self.denied,
-        );
-        let Some(program) = checked.program else {
+        let mut checked = Self::check_tests(&sources, files, front_end, selection, self.denied);
+        let Some(program) = checked.program.take() else {
+            if selection.is_some() && checked.unknown_selectors {
+                crate::write_problems(&sources, &checked.report.problems);
+                return Err(ExitCode::from(EXIT_FAILED));
+            }
             return Err(crate::print_test_prevention(
                 &sources,
                 &checked.report,
-                matches!(failure, TestFailure::Summary),
+                selection.is_none(),
             ));
         };
         let (written, warnings) = self.lower(
@@ -383,9 +467,12 @@ impl<'a> BuildRequest<'a> {
             original_source,
             None,
         );
-        warnings.show()?;
-        let program =
-            plan::Program::new(&written.output, Some(&checked.report), &sources, warnings);
+        let owner_warnings = Warnings::new(&sources, &checked.rejection_warnings);
+        warnings.show_with(&owner_warnings)?;
+        let mut program = plan::Program::new(&written.output, Some(checked), &sources, warnings);
+        if selection.is_none() {
+            program.build_owner_warnings = Some(owner_warnings);
+        }
         let chosen = self
             .replacements
             .application
@@ -610,7 +697,7 @@ fn legacy_debug(
 ) -> Result<serde_json::Value, ExitCode> {
     let interrupt = Interrupt::watch(None).map_err(build_error)?;
     let inputs = ProgramSources::read(request.roots)?;
-    let (output, program, chosen) = request.prepare(&inputs, TestFailure::Summary)?;
+    let (output, program, chosen) = request.prepare(&inputs, None)?;
     let chosen =
         chosen.ok_or_else(|| build_error("the program has no application to run".into()))?;
     let app = runnable_application(&program, &chosen, true)?;

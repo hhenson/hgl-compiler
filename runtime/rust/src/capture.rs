@@ -43,13 +43,14 @@ impl Default for CapturedError {
 
 /// A result that a capture can retain independently of its child frame.
 pub trait CaptureValue: Stored + Default {
-    /// Copy a publication to the host. Return whether keys alone changed.
+    /// Copy a publication to the host. `ticked` says that its value changed, and
+    /// not only keys. Return whether keys alone changed.
     #[doc(hidden)]
-    fn retain(input: In<'_, Self>, out: &mut Out<'_, Self>, replace: bool) -> bool;
+    fn retain(input: In<'_, Self>, ticked: bool, out: &mut Out<'_, Self>, replace: bool) -> bool;
 }
 
 impl<T: Stored + Default + Clone> CaptureValue for T {
-    fn retain(input: In<'_, Self>, out: &mut Out<'_, Self>, _: bool) -> bool {
+    fn retain(input: In<'_, Self>, _: bool, out: &mut Out<'_, Self>, _: bool) -> bool {
         if let Some(value) = input.value() {
             out.write(value.clone());
         } else {
@@ -60,8 +61,8 @@ impl<T: Stored + Default + Clone> CaptureValue for T {
 }
 
 impl<K: Key, V: Stored + Clone> CaptureValue for Dict<K, V> {
-    fn retain(input: In<'_, Self>, out: &mut Out<'_, Self>, replace: bool) -> bool {
-        out.retain_dict(input, replace) == News::Keys
+    fn retain(input: In<'_, Self>, ticked: bool, out: &mut Out<'_, Self>, replace: bool) -> bool {
+        out.retain_dict(input, ticked, replace) == News::Keys
     }
 }
 
@@ -170,10 +171,13 @@ impl<V: CaptureValue> Host<V> {
             host,
             cx,
             self.ports.iter().map(|(source, tell, _)| (*source, tell)),
-            self.result,
-            |input, event, _| {
+            |gave| {
+                let Some(result) = self.result else {
+                    return;
+                };
+                let (input, event) = gave.of(result);
                 if event != News::None && (!part.replacing || input.valid()) {
-                    let keys = V::retain(input, out, !part.copied);
+                    let keys = V::retain(input, event == News::Value, out, !part.copied);
                     part.copied = true;
                     part.replacing = false;
                     if out.changed() {
