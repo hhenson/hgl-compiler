@@ -3528,3 +3528,38 @@ fn late_reads_in_braces_are_checked_in_each_instance() {
         ],
     );
 }
+
+/// OPS-12, GEN-5, UNIT-13. The concrete comparison determines the type.
+#[test]
+fn a_boolean_type_argument_uses_the_selected_integer_comparison() {
+    expect(
+        "impl const fn lt_(lhs: i64, rhs: i64) -> bool => true
+struct Flag<const B: bool> { v: i64 }
+const fn keep(x: Flag<(2 < 1)>) -> Flag<true> => x
+",
+        &[],
+    );
+}
+
+/// OPS-10, ERR-9. Midnight on the first date is the earliest civil instant.
+#[test]
+fn a_required_constant_rejects_displacement_before_the_first_date() {
+    expect(
+        "const FIRST: civil_datetime = @0001-01-01 - 0us
+const BAD: civil_datetime = @0001-01-01 - 1us
+",
+        &["3 constant.failure"],
+    );
+}
+
+/// OPS-5, EXPR-20, ERR-9. Only the plain link skips the failing operand.
+#[test]
+fn a_configured_boolean_call_evaluates_even_an_unused_operand() {
+    expect(
+        "impl const fn or_{strict: bool}(lhs: bool, rhs: bool) -> bool => lhs
+const OK: bool = true || (1 // 0 > 0)
+const BAD: bool = true ||{strict: true} (1 // 0 > 0)
+",
+        &["4 constant.failure"],
+    );
+}
