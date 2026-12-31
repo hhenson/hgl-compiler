@@ -247,7 +247,7 @@ fn types_are_read_wherever_they_are_written() {
         "        let boxed: Box<i64> = Box<i64>(value: 1)\n",
         "        var total: i64\n",
         "        let change = delta<set<i64>>(added: {,})\n",
-        "        let adder = fn(x: i64) -> i64 => x + 1\n",
+        "        let added = (fn(x: i64) -> i64 => x + 1)(1)\n",
         "        return 0\n",
         "    }\n",
         "}\n",
@@ -806,6 +806,7 @@ fn signal_is_the_whole_type_of_an_input() {
             "m.hgl:6:87 type/signal.position TYPE-12",
             "m.hgl:9:15 type/signal.position TYPE-12",
             "m.hgl:9:24 name/name.unknown UNIT-10",
+            "m.hgl:10:16 type/function.value FN-17",
             "m.hgl:10:22 type/signal.position TYPE-12",
         ]
     );
@@ -2593,6 +2594,9 @@ fn key_parts_follow_the_selected_entry_of_a_pack() {
         "fn last(x: Indexed<0, i64, Bond with key {.id}>) {}\n",
         "fn through(x: Through<1, Bond with key {.id}, i64>) {}\n",
         "fn named(x: Fixed<Bond with key {.id}, Bond with key {.id}>) {}\n",
+        "const LAST: i64 = -(SECOND)\n",
+        "struct Final<...Ts> { items: set<Ts[LAST]>\n rest: tuple<...Ts> }\n",
+        "fn final_entry(x: Final<Bond with key {.id}, Bond with key {.id}>) {}\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     for (name, ty) in [
@@ -2602,11 +2606,46 @@ fn key_parts_follow_the_selected_entry_of_a_pack() {
         ("last", "Indexed<0, i64, Bond with key {.id}>"),
         ("through", "Through<1, Bond, i64>"),
         ("named", "Fixed<Bond, Bond with key {.id}>"),
+        ("final_entry", "Final<Bond, Bond with key {.id}>"),
     ] {
         let Detail::Callable(signature) = detail(&checked, name) else {
             panic!()
         };
         assert_eq!(signature.parameters[0].ty.to_string(), ty, "{name}");
+    }
+}
+
+/// TYPE-25.8, GEN-10, GEN-17 (#4614): which entry an index selects, and which
+/// parameter takes an argument, is known once each pack is expanded.
+#[test]
+fn key_parts_wait_for_a_pack_yet_to_be_expanded() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "struct Pick<const k: i64, ...Ts> { keys: set<Ts[k]>\n all: tuple<...Ts> }\n",
+        "struct Last<...Xs, A> { first: tuple<...Xs>\n rest: set<A> }\n",
+        "struct Third<...Rest> { inner: Pick<2, ...Rest, Bond with key {.id}> }\n",
+        "struct First<...Rest> { inner: Pick<0, ...Rest, Bond with key {.id}> }\n",
+        "struct End<...Rest> { inner: Last<...Rest, Bond with key {.id}> }\n",
+        "struct Start<...Rest> { inner: Last<Bond with key {.id}, ...Rest> }\n",
+        "const fn third(x: Third<i64, i64>) -> Pick<2, i64, i64, Bond with key {.id}> => x.inner\n",
+        "const fn first(x: First<i64, i64>) -> Pick<0, i64, i64, Bond> => x.inner\n",
+        "const fn end(x: End<i64>) -> Last<i64, Bond with key {.id}> => x.inner\n",
+        "const fn start(x: Start<i64>) -> Last<Bond, i64> => x.inner\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (name, ty) in [
+        ("third", "Pick<2, i64, i64, Bond with key {.id}>"),
+        ("first", "Pick<0, i64, i64, Bond>"),
+        ("end", "Last<i64, Bond with key {.id}>"),
+        ("start", "Last<Bond, i64>"),
+    ] {
+        let mut fields = Vec::new();
+        hgl_analyser::hir::walk_statements(&common::body(&checked, name).statements, &mut |expr| {
+            if matches!(expr.kind, hgl_analyser::hir::ExprKind::Field { .. }) {
+                fields.push(expr.ty.to_string());
+            }
+        });
+        assert_eq!(fields, [ty], "{name}");
     }
 }
 

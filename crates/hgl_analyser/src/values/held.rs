@@ -259,7 +259,9 @@ pub(super) fn temporal_ordinary_position_rejection(
 }
 
 /// GEN-1a: test the parts of a temporal signature type that require an
-/// ordinary value type. A nullable temporal input can mark omission.
+/// ordinary value type. The `?` of a nullable temporal input can mark
+/// omission (TYPE-14), that of an input of a temporal callback among them
+/// (FN-17), and a `delta<V?>` of such a V is a `delta<V>` (TYPE-16a).
 fn nested_ordinary_position_rejection(
     position: &Type,
     omissible: bool,
@@ -267,8 +269,26 @@ fn nested_ordinary_position_rejection(
     unfit: &impl Fn(&Type) -> bool,
 ) -> Option<&'static str> {
     let rule = Cell::new(None);
+    // The parts whose own `?` may mark omission, by address: a part is tested
+    // before those inside it, which it adds here.
+    let omitted = RefCell::new(Vec::new());
+    if omissible {
+        omitted.borrow_mut().push(std::ptr::from_ref(position));
+    }
     position.any_part(
         &|part| {
+            match part {
+                Type::Function(function) if !function.value => {
+                    let inputs = (function.parameters.iter()).filter(|input| {
+                        (input.declared())
+                            .is_none_or(|input| !input.constant && input.pack.is_none())
+                    });
+                    (omitted.borrow_mut())
+                        .extend(inputs.map(|input| std::ptr::from_ref(input.ty())));
+                }
+                Type::Delta(of) => omitted.borrow_mut().push(std::ptr::from_ref(&**of)),
+                _ => {}
+            }
             let rejected = match part {
                 Type::Function(function) if function.value && function.types().any(unfit) => {
                     Some("FN-1")
@@ -283,7 +303,7 @@ fn nested_ordinary_position_rejection(
                 Type::Dict { key, .. } if unfit(key) => Some("GEN-1a, TYPE-9"),
                 Type::Nullable(payload)
                     if nullables
-                        && (!omissible || !std::ptr::eq(position, part))
+                        && !omitted.borrow().contains(&std::ptr::from_ref(part))
                         && unfit(payload) =>
                 {
                     Some("GEN-1a, TYPE-14")

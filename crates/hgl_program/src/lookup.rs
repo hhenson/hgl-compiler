@@ -7,10 +7,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::{FileId, Span};
 
-use crate::body::operators::UnaryOperator;
-use crate::body::terms::{
-    CoreName, Head, Input, Literal, Operand, Primitive, Term, TypeConstructor,
-};
+use crate::body::terms::{Head, Input, Operand, Primitive, Term, TypeConstructor};
 use crate::body::{BodyStore, OwnerBody, OwnerId, Site, Slot, TermId, TermKey, Use, walk};
 use crate::program::{
     Binding, Decision, Declaration, DeclarationKind, HiddenDeclaration, Module, NameUse,
@@ -258,20 +255,36 @@ struct Given {
     widths: Vec<usize>,
     /// The integer it is, where that is known: `Ts[k]` selects by it (GEN-17).
     integers: Vec<Option<i64>>,
+    /// Whether a pack has yet to be expanded among the arguments. How many
+    /// entries a pack here holds, and which, is then not known.
+    open: bool,
+}
+
+/// One argument of an application.
+#[derive(Clone, Copy)]
+struct Entry {
+    /// The integer it is, where that is known.
+    integer: Option<i64>,
+    /// Whether it is of a pack yet to be expanded, which can give any number
+    /// of arguments (GEN-10).
+    open: bool,
 }
 
 impl Given {
-    /// What parameters that take `widths` are given of arguments that are
-    /// `integers`, where they are known ones.
-    fn new(widths: Vec<usize>, integers: &[Option<i64>]) -> Self {
+    /// What parameters that take `widths` of `entries` are given.
+    fn new(widths: Vec<usize>, entries: &[Entry]) -> Self {
         let mut start = 0;
         let own = widths.iter().map(|&width| {
-            let first = integers.get(start).copied().flatten();
+            let first = entries.get(start).and_then(|entry| entry.integer);
             start += width;
             first.filter(|_| width == 1)
         });
         let integers = own.collect();
-        Self { widths, integers }
+        Self {
+            widths,
+            integers,
+            open: entries.iter().any(|entry| entry.open),
+        }
     }
 }
 
@@ -300,6 +313,34 @@ fn applied(
         before += width;
     }
     found
+}
+
+/// GEN-10c: which of `count` parameters, the pack among them at `pack`, can
+/// take the entry at `index` of `entries`, some of which are open: such an
+/// entry stands for any number of arguments, none among them.
+fn takers(count: usize, pack: Option<usize>, entries: &[Entry], index: usize) -> Vec<usize> {
+    let Some(entry) = entries.get(index) else {
+        return Vec::new();
+    };
+    let (before, after) = (&entries[..index], &entries[index + 1..]);
+    // The fewest arguments on a side, and whether that is how many there are.
+    let side = |side: &[Entry]| {
+        let fewest = side.iter().filter(|entry| !entry.open).count();
+        (fewest, !entry.open && fewest == side.len())
+    };
+    let ((front, front_known), (back, back_known)) = (side(before), side(after));
+    let (leading, trailing) = match pack {
+        Some(pack) => (pack, count - 1 - pack),
+        None => (count, count),
+    };
+    let slots = if front_known && front < leading {
+        front..front + 1
+    } else if back_known && back < trailing {
+        (count - 1 - back)..(count - back)
+    } else {
+        front.min(leading)..count.saturating_sub(back.min(trailing))
+    };
+    slots.collect()
 }
 
 /// The integer that a generic argument is, if it is a known one.
@@ -353,11 +394,12 @@ impl Program {
         {
             return;
         }
-        let given = self.given((module, declaration), arguments, widths);
+        let declared = (module, declaration);
+        let entries = self.entries(arguments);
         for (index, argument) in arguments.iter_mut().enumerate() {
             if let Argument::Type(ty) = argument
                 && holds_key_parts(ty)
-                && !self.any_in_key(applied((module, declaration), &given, index..index + 1))
+                && !self.any_in_key(self.taken(declared, &entries, index..index + 1, widths))
             {
                 *ty = ty.without_key_parts();
             }
@@ -372,24 +414,93 @@ impl Program {
         (index, arguments): (usize, &[Argument]),
         widths: Option<&[usize]>,
     ) -> bool {
-        let given = self.given(declared, arguments, widths);
-        self.any_in_key(applied(declared, &given, index..index + 1))
+        let entries = self.entries(arguments);
+        self.any_in_key(self.taken(declared, &entries, index..index + 1, widths))
     }
 
-    /// What `arguments` give each parameter of `declared`.
-    fn given(
+    /// What is known of each of `arguments`.
+    fn entries(&self, arguments: &[Argument]) -> Vec<Entry> {
+        let entry = |argument| Entry {
+            integer: integer_of(argument),
+            open: matches!(argument, Argument::Type(ty) if self.is_unexpanded(ty)),
+        };
+        arguments.iter().map(entry).collect()
+    }
+
+    /// Whether `ty`, among type arguments, stands for the entries of a pack:
+    /// `...list<Ts>`, or `...Ts`, which is held as the pack's parameter.
+    fn is_unexpanded(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Expansion { .. } => true,
+            Type::Parameter { at, .. } => self.modules.iter().any(|module| {
+                module.declarations.iter().any(|declared| {
+                    module.files[declared.file].file == at.file
+                        && declared.owner.is_some_and(|owner| {
+                            let generics = &self.body_tree.owner(owner).declaration.generics;
+                            generics.iter().any(|binder| {
+                                is_type_pack(binder)
+                                    && (binder.parameter_name())
+                                        .is_some_and(|name| name.span == at.span)
+                            })
+                        })
+                })
+            }),
+            _ => false,
+        }
+    }
+
+    /// The applications of `declared` to `entries` that take those at
+    /// `places`. GEN-10d: `widths`, an inferred split, names the parameter of
+    /// each argument.
+    fn taken(
         &self,
         declared: (usize, usize),
-        arguments: &[Argument],
+        entries: &[Entry],
+        places: std::ops::Range<usize>,
         widths: Option<&[usize]>,
-    ) -> Given {
-        // GEN-10d: an inferred split names each argument's parameter.
-        let widths = match widths {
-            Some(widths) => widths.to_vec(),
-            None => self.written_widths(declared, arguments.len()),
+    ) -> Vec<Application> {
+        if let Some(widths) = widths {
+            return applied(declared, &Given::new(widths.to_vec(), entries), places);
+        }
+        let Some(owner) = self.modules[declared.0].declarations[declared.1].owner else {
+            return Vec::new();
         };
-        let integers = arguments.iter().map(integer_of).collect::<Vec<_>>();
-        Given::new(widths, &integers)
+        let generics = &self.body_tree.owner(owner).declaration.generics;
+        let pack = generics.iter().position(is_type_pack);
+        // GEN-10c: a pack takes the arguments that the others leave.
+        let mut widths = vec![1; generics.len()];
+        if let Some(pack) = pack {
+            widths[pack] = (entries.len() + 1).saturating_sub(generics.len());
+        }
+        let mut given = Given::new(widths, entries);
+        if !given.open {
+            return applied(declared, &given, places);
+        }
+        // Until each pack is expanded, only an argument with none before it,
+        // or none after it, has a known place.
+        if let Some(pack) = pack {
+            given.widths[pack] = given.widths[pack].max(1);
+        }
+        given.integers = vec![None; generics.len()];
+        for (index, entry) in entries.iter().enumerate() {
+            if entry.integer.is_some()
+                && let [slot] = takers(generics.len(), pack, entries, index).as_slice()
+            {
+                given.integers[*slot] = entry.integer;
+            }
+        }
+        // The entries at `places` are of one argument.
+        takers(generics.len(), pack, entries, places.start)
+            .into_iter()
+            .map(|slot| Application {
+                count: given.widths.iter().sum(),
+                declared,
+                slot,
+                start: 0,
+                end: given.widths[slot],
+                given: given.clone(),
+            })
+            .collect()
     }
 
     /// TYPE-25.8: a service instance uses the same binder rule for a
@@ -410,6 +521,9 @@ impl Program {
         let given = Given {
             widths,
             integers: arguments.iter().map(integer_of).collect(),
+            open: packs.iter().any(|pack| {
+                pack.forwarded_from.is_some() || pack.types.iter().any(|ty| self.is_unexpanded(ty))
+            }),
         };
         let normalize = |ty: &mut Type, slot, offset| {
             if holds_key_parts(ty)
@@ -435,20 +549,6 @@ impl Program {
                 normalize(ty, pack.parameter, offset);
             }
         }
-    }
-
-    /// How many of the `count` arguments of a written application each
-    /// parameter takes: a pack those that the others leave (GEN-10c).
-    fn written_widths(&self, (module, declaration): (usize, usize), count: usize) -> Vec<usize> {
-        let Some(owner) = self.modules[module].declarations[declaration].owner else {
-            return Vec::new();
-        };
-        let generics = &self.body_tree.owner(owner).declaration.generics;
-        let mut widths = vec![1; generics.len()];
-        if let Some(pack) = generics.iter().position(is_type_pack) {
-            widths[pack] = (count + 1).saturating_sub(generics.len());
-        }
-        widths
     }
 
     /// TYPE-25.8: follow arguments through field and base types until one
@@ -490,17 +590,18 @@ impl Program {
                     // same of the pack: all, `...tuple<...Ts>`, or `Ts[k]`.
                     let mut whole = false;
                     while let Some((parent, edge)) = body.parents.parent(child) {
+                        let term = body.term(parent.term);
                         let Term::Apply {
                             head: Head::Primitive(head),
                             inputs,
-                        } = body.term(parent.term)
+                        } = term
                         else {
                             break;
                         };
                         match head {
                             Primitive::Type(TypeConstructor::Keyed) => break,
                             Primitive::Type(TypeConstructor::PackMember) => {
-                                if !self.selects(owner, &application, inputs) {
+                                if !self.selects(owner, &application, term) {
                                     break;
                                 }
                                 whole = true;
@@ -544,13 +645,14 @@ impl Program {
         false
     }
 
-    /// GEN-17: whether the `Ts[k]` of `inputs`, written in the body of
-    /// `owner`, can be one of the entries that `application` follows. It can
-    /// be any where `k` is not known.
-    fn selects(&self, owner: OwnerId, application: &Application, inputs: &[Input]) -> bool {
-        let key = inputs
-            .iter()
-            .find(|input| input.role == crate::body::terms::Role::Operand(Operand::Key));
+    /// GEN-17: whether `member`, a `Ts[k]` written in the body of `owner`, can
+    /// be one of the entries that `application` follows. It can be any where
+    /// `k` is not known, and until each pack given is expanded.
+    fn selects(&self, owner: OwnerId, application: &Application, member: &Term) -> bool {
+        if application.given.open {
+            return true;
+        }
+        let key = member.operand(Operand::Key);
         let Some(index) =
             key.and_then(|key| self.known_integer(owner, key.value, &application.given))
         else {
@@ -562,60 +664,61 @@ impl Program {
     }
 
     /// The integer that `used`, in the body of `owner`, is by its form alone:
-    /// one written out, a parameter that is `given` one, or a constant whose
-    /// value is so. The tables of values may still be incomplete here.
+    /// one written out, a parameter that is `given` one, a constant whose value
+    /// is so, or the minus of one. The evaluator reads each of these by the
+    /// same rules of [`walk`]. It needs types, which may still be incomplete
+    /// here, so what it alone works out is not known.
     fn known_integer(&self, owner: OwnerId, used: Use, given: &Given) -> Option<i64> {
         let (mut owner, mut used, mut given) = (owner, used, Some(given));
-        let mut negative = false;
+        let mut minuses = 0;
         let mut constants = HashSet::new();
-        loop {
+        let value = loop {
             let body = self.body_tree.owner(owner);
+            if let Some(operand) = walk::negated(body, used) {
+                if walk::is_least_magnitude(body, operand) {
+                    break i64::MIN;
+                }
+                minuses += 1;
+                used = operand;
+                continue;
+            }
             used = walk::own(body, used);
             match body.term(used.term) {
-                Term::Atom(Literal::Integer(text)) => {
-                    let value = i128::from(hgl_lexer::literal::decode_integer(text).ok()?);
-                    return i64::try_from(if negative { -value } else { value }).ok();
-                }
-                Term::Apply {
-                    head: Head::Identity(CoreName::Unary(UnaryOperator::Negate)),
-                    inputs,
-                } => {
-                    negative = !negative;
-                    used = inputs.first()?.value;
-                }
-                Term::Ref(_) => {
-                    if let Some(slot) = self.named_parameter(owner, used) {
-                        let value = (*given?.integers.get(slot)?)?;
-                        return if negative {
-                            value.checked_neg()
-                        } else {
-                            Some(value)
-                        };
-                    }
-                    let Some(Binding::Declarations {
-                        module,
-                        declarations,
-                    }) = self.binding_of(owner, used)
-                    else {
-                        return None;
-                    };
-                    let &[declaration] = declarations.as_slice() else {
-                        return None;
-                    };
-                    let declared = &self.modules[*module].declarations[declaration];
-                    // A constant that comes back to itself is rejected.
-                    if declared.kind != DeclarationKind::Constant
-                        || !constants.insert((*module, declaration))
-                    {
-                        return None;
-                    }
-                    owner = declared.owner?;
-                    let roots = &self.body_tree.owner(owner).roots;
-                    used = roots.iter().find(|(slot, _)| *slot == Slot::Value)?.1;
-                    given = None;
-                }
+                Term::Atom(atom) => break walk::integer(atom)?,
+                Term::Ref(_) => {}
                 _ => return None,
             }
+            if let Some(slot) = self.named_parameter(owner, used) {
+                break (*given?.integers.get(slot)?)?;
+            }
+            let Some(Binding::Declarations {
+                module,
+                declarations,
+            }) = self.binding_of(owner, used)
+            else {
+                return None;
+            };
+            let &[declaration] = declarations.as_slice() else {
+                return None;
+            };
+            let declared = &self.modules[*module].declarations[declaration];
+            // A constant that comes back to itself is rejected.
+            if declared.kind != DeclarationKind::Constant
+                || !constants.insert((*module, declaration))
+            {
+                return None;
+            }
+            owner = declared.owner?;
+            let roots = &self.body_tree.owner(owner).roots;
+            used = roots.iter().find(|(slot, _)| *slot == Slot::Value)?.1;
+            given = None;
+        };
+        match minuses {
+            0 => Some(value),
+            // NUM-2: the negation of the least `i64` is no `i64`.
+            _ if value == i64::MIN => None,
+            _ if minuses % 2 == 0 => Some(value),
+            _ => Some(-value),
         }
     }
 
@@ -686,19 +789,24 @@ impl Program {
             };
             return targets.map(past).collect();
         }
-        let integers: Vec<_> = (inputs.iter())
+        let entries: Vec<_> = (inputs.iter())
             .flat_map(|input| {
-                let known = (!input.is_expansion())
-                    .then(|| self.known_integer(owner, input.value, &application.given))
-                    .flatten();
-                std::iter::repeat_n(known, width(input))
+                let entry = if input.is_expansion() {
+                    Entry {
+                        integer: None,
+                        open: application.given.open && expanded(input).is_some(),
+                    }
+                } else {
+                    Entry {
+                        integer: self.known_integer(owner, input.value, &application.given),
+                        open: false,
+                    }
+                };
+                std::iter::repeat_n(entry, width(input))
             })
             .collect();
         targets
-            .flat_map(|declared| {
-                let given = Given::new(self.written_widths(declared, count), &integers);
-                applied(declared, &given, places.clone())
-            })
+            .flat_map(|declared| self.taken(declared, &entries, places.clone(), None))
             .collect()
     }
 

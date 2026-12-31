@@ -113,6 +113,16 @@ pub enum Term {
 }
 
 impl Term {
+    /// The input of an application in the operand slot `slot`.
+    pub fn operand(&self, slot: Operand) -> Option<&Input> {
+        match self {
+            Term::Apply { inputs, .. } => inputs
+                .iter()
+                .find(|input| input.role == Role::Operand(slot)),
+            _ => None,
+        }
+    }
+
     /// The uses the term holds, its edges to other terms: inputs and a
     /// callable head, steps and tail, a binding's written type and
     /// initializer, a lambda's parameter types, result and body, a

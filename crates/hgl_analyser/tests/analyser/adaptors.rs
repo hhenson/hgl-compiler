@@ -208,7 +208,7 @@ fn a_member_is_read_in_the_body_alone() {
         r#"adaptor cold{seed: set<i64> = scaled.keys} serves scaled { scaled = {:} } #! local:name/adaptor.member SVC-10
 adaptor called{n: dict<i64, i64> = tenfold(scaled.keys)} serves scaled { scaled = {:} } #! local:name/adaptor.member SVC-10
 adaptor inner serves scaled {
-    let read = fn() => scaled.keys
+    let read = (fn() => scaled.keys)()
     scaled = tenfold(scaled.keys)
 }
 "#,

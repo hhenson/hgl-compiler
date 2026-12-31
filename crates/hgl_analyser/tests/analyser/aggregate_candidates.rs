@@ -1661,6 +1661,8 @@ fn literals_rank_under_a_nullable_delta() {
             "delta<tuple<atomic<tuple<A, B>>, str>>",
             "(pair(1, 2), \"x\")",
         ),
+        // ERR-15: the delta that a result holds is read from it.
+        ("list<delta<result<tuple<A, B>, str>?>>", "[raised(1, 2)]"),
     ] {
         let of = |a: &str, b: &str| whole.replace('A', a).replace('B', b);
         let mixed = [of("f64", "i64"), of("i64", "f64"), of("f64", "f64")];
@@ -1673,6 +1675,8 @@ fn literals_rank_under_a_nullable_delta() {
                  const fn pair<A, B>(a: A, b: B) -> tuple<A, B> => (a, b)\n\
                  const fn changed<A, B>(a: A, b: B) -> delta<result<tuple<A, B>, str>?> => \
                  ok((a, b))\n\
+                 const fn raised<A, B>(a: A, b: B) -> \
+                 result<delta<result<tuple<A, B>, str>?>, error> => ok(changed(a, b))\n\
                  operator pick<T>(value: T) -> i64\n\
                  {candidates}const fn call() -> i64 => pick({given})\n"
             ));

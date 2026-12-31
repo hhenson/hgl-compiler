@@ -601,24 +601,27 @@ pub(super) fn literal_call_places(
 
 impl GenericParts<'_, '_> {
     /// GEN-2b: infer the function's generic arguments from the expected result.
-    /// TYPE-16: a function that gives a delta gives it whole, and any other
-    /// gives the value that a delta at `ty` takes.
+    /// TYPE-16: a function that gives a delta, or whatever its place asks for,
+    /// gives what `ty` is, and any other the value that a delta there takes.
     fn result_bindings(&self, ty: &Type) -> Option<Vec<Option<Argument>>> {
+        let own = not_null(Some(ty))?;
+        let taken = written_place(own);
+        let given_for = |given: &Type| match not_null(Some(given)) {
+            Some(Type::Delta(_) | Type::Parameter { .. }) => own,
+            _ => &taken,
+        };
         let mut result = self.result?;
-        let generics = self.generics;
-        let taken = written_place(ty);
+        // ERR-15: the place takes a result whole only where it is one for
+        // what the function gives, and otherwise reads its value.
         if let Type::Result { value, .. } = result
-            && !matches!(taken, Type::Result { .. })
+            && !matches!(given_for(value), Type::Result { .. })
         {
             result = value;
         }
-        let mut found = vec![None; generics.len()];
+        let mut found = vec![None; self.generics.len()];
+        let place = given_for(result);
         let result = not_null(Some(result)).unwrap_or(result);
-        let place = match result {
-            Type::Delta(_) => not_null(Some(ty))?,
-            _ => &taken,
-        };
-        infer(result, place, generics, &mut found);
+        infer(result, place, self.generics, &mut found);
         Some(found)
     }
 

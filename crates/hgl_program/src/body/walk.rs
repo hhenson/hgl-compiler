@@ -15,10 +15,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::origin::{OriginId, TokenSite, WrittenForm};
+use hgl_lexer::literal::{MAX_INTEGER_MAGNITUDE, decode_integer};
+
+use super::operators::UnaryOperator;
+use super::origin::{OriginId, TokenRole, TokenSite, WrittenForm};
 use super::owner::{OwnerBody, Slot};
 use super::terms::{
-    Head, Literal, NameKey, Operand, Primitive, Role, Term, TermId, TypeConstructor, Use,
+    CoreName, Head, Literal, NameKey, Operand, Primitive, Role, Term, TermId, TypeConstructor, Use,
 };
 
 /// A term reached from the roots of a walk.
@@ -246,6 +249,85 @@ pub fn tokens(body: &OwnerBody, used: Use) -> impl Iterator<Item = &TokenSite> {
         .tokens
         .iter()
         .map(|(_, token)| token)
+}
+
+/// The symbol of the operation `used`, `-` or `+` (EXPR-10).
+pub fn operator_token(body: &OwnerBody, used: Use) -> Option<&TokenSite> {
+    body.origin(own(body, used).at)
+        .tokens
+        .iter()
+        .find(|(role, _)| *role == TokenRole::Operator)
+        .map(|(_, token)| token)
+}
+
+/// Whether the unary or binary operation `used` is given configuration,
+/// `-{twice: true} x`: an option may change what it computes.
+/// An empty `{}` is configuration too: its written
+/// node stands among the operation's own, before its last operand.
+pub fn configured(body: &OwnerBody, used: Use) -> bool {
+    let Term::Apply { inputs, .. } = body.term(used.term) else {
+        return false;
+    };
+    if inputs
+        .iter()
+        .any(|input| matches!(input.role, Role::Configuration(_)))
+    {
+        return true;
+    }
+    // The configuration stands after the operator and before the
+    // operand it comes before.
+    let Some(operator) = operator_token(body, used) else {
+        return false;
+    };
+    let Some(after) = inputs.last() else {
+        return false;
+    };
+    let before = body.origin(after.at).span.start;
+    written_within(body, used, operator.span.end, before)
+        .any(|origin| origin.form == WrittenForm::OperatorConfig)
+}
+
+/// The value of an integer literal, an `i64` (TYPE-1). `None` for another
+/// literal, and for one that the lexer has reported.
+pub fn integer(atom: &Literal) -> Option<i64> {
+    match atom {
+        Literal::Integer(text) => decode_integer(text)
+            .ok()
+            .and_then(|value| i64::try_from(value).ok()),
+        _ => None,
+    }
+}
+
+/// True when `used`, written in `body`, is the integer literal 2^63.
+/// LEX-7: "Minus is an operator, not part of a numeric literal", and the
+/// least `i64` is written as a minus before 2^63, the one magnitude
+/// that is an integer only there.
+pub fn is_least_magnitude(body: &OwnerBody, used: Use) -> bool {
+    let used = own(body, used);
+    // A literal the lexer rejected has been reported there.
+    body.origin(used.at).form == WrittenForm::Integer
+        && matches!(
+            body.term(used.term),
+            Term::Atom(Literal::Integer(text)) if decode_integer(text) == Ok(MAX_INTEGER_MAGNITUDE)
+        )
+}
+
+/// The operand of `used` where that is core's own minus, with no
+/// configuration.
+pub fn negated(body: &OwnerBody, used: Use) -> Option<Use> {
+    let used = ungrouped(body, used);
+    let term = body.term(used.term);
+    let minus = matches!(
+        term,
+        Term::Apply {
+            head: Head::Identity(CoreName::Unary(UnaryOperator::Negate)),
+            ..
+        }
+    );
+    (minus && !configured(body, used))
+        .then(|| term.operand(Operand::Sole))
+        .flatten()
+        .map(|input| input.value)
 }
 
 /// The references under one use (UNIT-10). Walk terms, since several

@@ -889,21 +889,12 @@ impl<'a> Typer<'a> {
             } else {
                 self.modes.binding_child()
             };
-            // FN-7: a local with no written type still takes an anonymous
-            // function (#2445). One with a type takes a value of it.
-            let holding_function = if annotation.is_none() {
-                Some(value.ungrouped().at())
-            } else {
-                self.modes.holding_function()
-            };
             let holding_capture = initializer
                 .filter(|_| binds_capture)
                 .map(CapturePlace::Call);
             let value = self.with_position(Modes::BINDING_CHILD, binding, |typer| {
-                typer.with_position(Modes::HOLDING_FUNCTION, holding_function, |typer| {
-                    typer.with_position(Modes::HOLDING_CAPTURE, holding_capture, |typer| {
-                        typer.expression(value, annotation.as_ref())
-                    })
+                typer.with_position(Modes::HOLDING_CAPTURE, holding_capture, |typer| {
+                    typer.expression(value, annotation.as_ref())
                 })
             });
             self.fit_initializer(value, annotation.as_ref())
