@@ -45,6 +45,10 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `` /** Checks `whole_lots`. */ `` before `test documented_lots {` | In private HTML documentation, the code span links to `whole_lots` in that named test. | [SDOC-8][sdoc], [SDOC-10][sdoc] |
 | `` /** Uses `double_lots`. */ `` | In HTML documentation, the code span links to both the value and temporal functions named `double_lots`. | [SDOC-8][sdoc], [FN-4][fn] |
 
+| Write | Get | Default | Rule |
+| --- | --- | --- | --- |
+| `hgl check --deny missing-docs`, with `/** The lots of one block trade. */` before `export const BLOCK_LOTS: i64 = 100` | Accepted. An export without a comment is [`denied.missing_docs`](../architecture/cli.md#checks-a-project-can-switch-on), and so is its field, enum member or native property without one | off: no comment is needed | [SDOC-1][sdoc], [SDOC-10][sdoc] |
+
 [ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [err]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md

@@ -266,3 +266,16 @@ test trades_and_indications_share_a_feed {
     assert eval marked_price(mark: [trade, quote]) == [100.0, 100.5]
     assert [trade_size(trade), trade_size(quote)] == [50, null]
 }
+
+/** The fair price of each instrument: its own mid, moved by the skew that all of them share. */
+export fn fair_prices(mids: dict<str, f64>, skew_bps: f64) -> dict<str, f64> => map(shifted, mids, skew_bps)
+
+# MAP-2, MAP-7: a new mid moves one price, a new skew moves all, and a price goes with its instrument.
+test one_skew_moves_every_instrument {
+    assert eval fair_prices(
+        mids:     [{"VOD": 100.0, "BP": 200.0}, delta<dict<str, f64>>(updated: {"VOD": 300.0}), _,
+                   delta<dict<str, f64>>(removed: {"BP",})],
+        skew_bps: [50.0, _, 100.0, _],
+    ) == [{"VOD": 100.5, "BP": 201.0}, delta<dict<str, f64>>(updated: {"VOD": 301.5}),
+          {"VOD": 303.0, "BP": 202.0}, delta<dict<str, f64>>(removed: {"BP",})]
+}
