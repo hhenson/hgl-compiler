@@ -183,6 +183,26 @@ test covered {
     assert eval picked([true, false], [Quote(bid: 1, ask: 2), _], [Quote(bid: 3, ask: 4), _], [9, _]) == [1, 3]
     assert eval quoted_bid([true, false], [5, _], [6, _], [Quote(bid: 1, ask: 2), _]) == [5, 6]
 }
+# TYPE-5, CTRL-14. A tuple and a list in a `var`, in a branch of a branch, and handed to
+# another graph.
+fn turned(on: bool, a: tuple<i64, i64>) -> i64 {
+    var last = a
+    if on { last = (last[1], last[0]) }
+    return last[0]
+}
+fn chosen(on: bool, a: list<i64, 2>, b: list<i64, 2>) -> list<i64, 2> => if on { a } else { b }
+fn inner(on: bool, up: bool, a: list<i64, 2>, b: list<i64, 2>) -> i64 {
+    var last = b
+    if on {
+        if up { last = chosen(up, a, last) } else { last = [last[1], a[1]] }
+    }
+    let made = chosen(on, last, a)
+    return made[0]
+}
+test stored {
+    assert eval turned([true, false], [(1, 2), _]) == [2, 1]
+    assert eval inner([true, _, false], [true, false, _], [[1, 2], _, _], [[3, 4], _, _]) == [1, 4, 1]
+}
 # TIME-2, FN-3. A question of the type alone keeps the producer.
 test asked {
     assert eval kind_of([true, false], [7, _], ["a", _]) == [1, 3]

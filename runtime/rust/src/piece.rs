@@ -43,6 +43,8 @@ registered! {
 pub struct Fault {
     /// The execution code.
     pub code: &'static str,
+    /// FN-20. The failed expectation as written, when there is one.
+    pub message: Option<&'static &'static str>,
     /// The operation that failed (ERR-17).
     pub at: Place,
 }
@@ -50,7 +52,18 @@ pub struct Fault {
 impl Fault {
     /// The failure `code` of the operation at `at`.
     pub const fn new(code: &'static str, at: Place) -> Self {
-        Fault { code, at }
+        Fault {
+            code,
+            at,
+            message: None,
+        }
+    }
+
+    /// FN-20. Include the condition in the failure report. A reference to
+    /// the static string slice keeps the extra field to one machine word.
+    pub const fn with_message(mut self, message: &'static &'static str) -> Self {
+        self.message = Some(message);
+        self
     }
 }
 

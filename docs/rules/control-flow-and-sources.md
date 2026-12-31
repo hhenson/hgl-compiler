@@ -104,7 +104,7 @@ hgraph: partial
   connections, a `map`'s result), included. A selection that samples the source its reader
   has already keeps the removal (`before_cycle` in `timing.cpp`, #2049; CTRL-13.2,
   END-3). Tests: `review.split_inputs`. For what is left see CTRL-13.
-- Left: several split growing lists (#370).
+- Each split growing list in a positional join samples its positions when its source changes (`copy_positions`, MAP-6, TIME-10). The left join keeps children across a switch to a shorter peer (`demo.map_boundaries.hgl`).
 
 hgl-rust: partial
 
@@ -240,7 +240,10 @@ hgraph: partial
 hgl-rust: partial
 
 - What follows an early `return` is wired in each branch that goes on. A failure there comes
-  after one in the work of a later branch (ERR-17).
+  after one in the work of a later branch (ERR-17). Later branches skip the
+  failed continuation when they reach it, even inside another selection.
+  Tested in `a_failed_continuation_is_not_wired_twice` and
+  `a_nested_branch_stops_at_the_failed_continuation`.
 - Left: the forms the `lowering` entry reports.
 
 ## CTRL-6

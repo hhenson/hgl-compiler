@@ -371,7 +371,12 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let known = (program, &self.constants);
-            let Some(unvalued) = crate::constant::unvalued_when_given(&value, &given, known) else {
+            let Some(unvalued) = crate::constant::unvalued_when_given(
+                &value,
+                &given,
+                known,
+                Some(crate::values::part_equalities::core_equality),
+            ) else {
                 continue;
             };
             let (code, why) = unvalued.for_a_call();

@@ -215,6 +215,7 @@ fn engine_order_on_the_sdk() {
         ("split_departure", "close 1 7 8 9\narrival\n"),
         ("other_key_before_removal", "quiet 7 1\n"),
         ("equal_switch", "switched 7 1\n"),
+        ("equal_books", "switched 7 1\n"),
         ("price_repeat", "repeat 7 1\n"),
         ("captured_arrival", "captured arrival\n"),
         ("sold_behind", "separate 9 1\n"),

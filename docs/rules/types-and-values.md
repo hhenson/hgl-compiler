@@ -120,6 +120,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- TYPE-4, GEN-17: parent field agreements use the expanded arguments even through a wrapper or generic call (#4148).
 - A field's type, and so its optionality, agrees between a struct and its parents, and between parents; `name = value` overrides a parent's field; one member to a name; a default of null only on an optional field
 - A default is read as a value of what its field's type publishes: the field's type, an `atomic<...>` of a composite's whole payload (TYPE-9) or a window's arrival, or the delta of one for a window of nullable values (TYPE-11, TIME-7); `name = value` as one of the parent's field (`type.mismatch`). It is kept for the stages after, `Module::defaults`; each field a struct has says which default a construction takes
 - Reading a composite `atomic<V>` or `atomic<V>?` field of an ordinary struct value yields its payload (`V` or `V?`), while a temporal connection and hook endpoint operations keep the field's `atomic<...>` boundary (TYPE-9, TIME-9).
@@ -144,7 +145,8 @@ hgraph: partial
   and implicit nulls.
 - A written null leaves an `atomic<V>?` or a window field with no value, as
   omission does, and a connected null of an `atomic<W?>?` is a value
-  (`hglrt::omitted_value`, #2871). Fixture `demo.omitted_fields`.
+  (`hglrt::omitted_value`, #2871). This includes fields declared on a generic
+  struct and fields inherited from a generic parent. Fixture `demo.omitted_fields`.
 - Writes omitted field defaults in their defining scope, including statement blocks
   and defaults whose type is supplied by a generic struct application.
 - A one-field aggregate receives its written argument or default as a field
@@ -158,9 +160,8 @@ hgraph: partial
   valid, where the default is null once evaluated too (`hglrt::left_out`). A connection of another type that the field takes (ERR-15) is adapted
   to it before the port is made (#1328).
 - Left: Reports defaults whose specialization cannot be emitted (#2871), and a
-  constructor whose struct has no temporal form here (TYPE-9): a generic struct,
-  or one with a parent or a child, that has an optional window, an optional
-  atomic or an atomic collection field, among them (#2871). Cold evaluation
+  constructor whose struct has no temporal form here (TYPE-9): for example, an atomic
+  collection field without an outer `?` on a generic struct (#2871). Cold evaluation
   of failures is tracked separately (#240).
 
 hgl-rust: partial
@@ -176,6 +177,7 @@ hgl-rust: partial
 
 analyser: done
 
+- Cycle and growth checks follow the pack entries that can reach the selected index. Repeated expansions share one length (GEN-10d). A selected nullable field can end recursion inside `atomic` (TYPE-6). Pack arguments also undergo key, extent and arity checks (TYPE-1, TYPE-10, TYPE-11, GEN-10c, #4148).
 - No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant
 - A collection on the path is inside an `atomic<...>`, or is an unsized list or a dictionary whose elements are each an `atomic<...>`: `dict<str, atomic<Folder>>`.
 - A recursive field names a struct of another module, by which it holds its own, inside an `atomic<...>` at every place. Such a field makes no field of another module recursive: each module's fields are judged without those of the others.
@@ -216,12 +218,15 @@ hgraph: partial
   reported. Fixture `given.own_kind`.
 - Writes an `atomic<Node?>`, an `atomic<Node>?` and an `atomic<list<Node>>` field
   of `Node`, the list as a `std::vector` of the incomplete struct. As a
-  connection the first and the last are one endpoint of the whole value, opaque in
-  the bundle, and an atomic tuple takes a position `Link?` (#1357). Another struct
+  connection each is one endpoint of the whole value. A standalone struct's
+  `atomic<Node>?` uses opaque storage for the link in the bundle and on the
+  wire. Its trace leaves an omitted link invalid. An external dictionary
+  of `atomic<Node>` reads and publishes each whole node as its entry and
+  entry delta. An atomic tuple takes a position `Link?` (#1357). Another struct
   takes an `atomic<Node>?` or an `atomic<Node?>?` field of such a `Node`.
   Fixture `demo.recursive_atomics`.
-- Left: Reports uses of the missing delta or bundle, a connection or a trace
-  of a struct with an `atomic<Node>?` field of its own kind, and layouts that
+- Left: Reports uses of the missing delta or bundle, recursive atomic links
+  through generic or inherited layouts, and layouts that
   need the struct complete, such as `atomic<dict<str, Node>>` and
   `atomic<list<tuple<i64, Node>>>` fields of `Node` (#1357). A generic struct whose field is
   written `T?`, applied to a recursive struct, is reported as that
@@ -443,9 +448,10 @@ hgraph: partial
 - Holds an `atomic<S?>` field of a struct with no parent, child or generic
   parameter as one value of the optional (`hglrt::whole_value`), so that struct is
   a connection too (#4542). `S` may be a leaf that only its abstract parent holds.
-  An atomic collection or tuple field and the field of an `atomic<V>?` or of an
-  optional window are held so too (#2871). Left: such fields of any other struct,
-  whose bundle has them as one opaque value (#2871).
+  An atomic collection or tuple field is held so too. Fields declared as
+  `atomic<V>?` or optional windows keep their child form in generic and
+  inherited bundles too (#2871). Left: atomic collection, tuple or nullable
+  fields without the outer mark on generic or inherited structs.
 - Takes a type argument with a list of tuples in it where each field that uses it
   is a window, which holds each sample whole (TYPE-11, #4607). Fixture
   `demo.window_elements`.
@@ -546,7 +552,8 @@ analyser: partial
   a fixed-size list at an unsized `list<T>` parameter when the element type
   agrees. A value candidate does in a lifted call too, as Core's `join` of a
   `map` result. A `list<T>?` parameter takes it too, and so does either as
-  a parameter's default (GEN-5d, #2376).
+  a parameter's default (GEN-5d, #2376). A nullable fixed list fits a declared
+  nullable unsized parameter whole, without widening (GEN-5d, #4821).
 - A fixed-size connection does at an input declared `list<T>` or `list<T>?` of
   a node, a graph or a lifted value function, and at a `T` or `T?` that the
   call writes, its place expects, or a function type gives as such a list. An
@@ -567,6 +574,7 @@ analyser: partial
 
 lowering: partial
 
+- Left to lower and emit is the conversion of a nullable fixed list to a nullable unsized list when present (#2467).
 - A fixed list given to an unsized ordinary parameter, or to a nullable of one, by the call or by a default, gives its entries, and a composition loop gives the extent its result needs, zero included (`hgl_lower::wire`, `each`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -746,6 +754,8 @@ parser: done
 
 analyser: partial
 
+- A written `null` that becomes omission in a generic caller takes the parameter’s default in lowering (UNIT-8). Tests in `omitted`.
+- An operator infers and checks a fixed list without its omission mark even when a struct field supplies the window. Tests in `omission_shapes`. The hgraph target still lacks this list shape (#4750).
 - A generic hook reads the held value when substitution makes an input's `?` mark omission. An implicit read drops the omission marker and keeps any nullable atomic payload. A null test on a window below its minimum sees null (ERR-12, ERR-14, ERR-15, #3723).
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
 - Whether a `?` marks omission is read from the whole shape of the type, the fields of a struct at any depth among them: `list<Recent>?`, with a window in a field of `Recent`, is left out by a bare `null`, publishes no null, and has the delta of a `list<Recent>`. A generic input is judged once the call's arguments are known, written or inferred (TYPE-9, TYPE-12, TYPE-16a, TST-5, UNIT-8, #2064). A graph gives such a connection to a place with or without the `?` as it is: no null is read and nothing is widened (ERR-12). A generic graph's own forwarding is settled in each instance (GEN-7), and a `list<Recent, 2>?` is given where a `list<Recent>` is taken (TYPE-10). Tests: `omission_shapes`, and `omitted` in `hgl_lower`.

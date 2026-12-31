@@ -105,8 +105,7 @@ impl Typer<'_> {
                     return None;
                 }
                 let default = defaults.get(index)?.as_ref()?;
-                let argument =
-                    defaulted_argument(self.env.program, default.clone(), index, &own, found);
+                let argument = defaulted_argument(self, default.clone(), index, &own, found);
                 defaulted[index] = argument.is_some();
                 argument
             },
@@ -370,7 +369,7 @@ impl Typer<'_> {
                 // A pending view can still bind this slot before a default.
                 if any.iter().any(|term| {
                     self.witness_can_supply_value(term, generics, index)
-                        && !witnesses.membership_rules_out_binding(term, state, index)
+                        && !witnesses.membership_rules_out_binding(term, found, index)
                 }) {
                     return None;
                 }
@@ -379,7 +378,7 @@ impl Typer<'_> {
                     return None;
                 }
                 let read = self.read_default(&default, ty, (&own, found));
-                let argument = defaulted_argument(program, read.constant, index, &own, found)?;
+                let argument = defaulted_argument(self, read.constant, index, &own, found)?;
                 let Argument::Constant(value) = &argument else {
                     return None;
                 };

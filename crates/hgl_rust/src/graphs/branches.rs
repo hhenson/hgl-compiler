@@ -26,7 +26,7 @@ use hgl_lower::choice::Block;
 use hgl_lower::selection::{Branch, Form, Key, Output, Selection};
 
 use super::structs::{silent_wires, struct_of};
-use super::{STR, Writer, indent, keyword, scalar_type, single_type};
+use super::{STR, Writer, composite_input, indent, keyword, scalar_type, single_type};
 use crate::collections::Keyed;
 use crate::composites::{Shape, port_type};
 use crate::program::place;
@@ -39,6 +39,11 @@ pub(super) struct Apart {
     silent: String,
     /// The wires of the fields of `whole`.
     fields: String,
+}
+
+/// The Rust that makes `made` outside the graph's frame, in a box (RUN-4).
+fn stored(made: &str) -> String {
+    format!("::hgl_engine::composite::stored(|| {made})")
 }
 
 impl Writer<'_> {
@@ -81,6 +86,15 @@ impl Writer<'_> {
             None => made,
         };
         let gives = selection.gives.first();
+        // FN-3, RUN-4. A local or a temporary of a tuple or a list has it in storage of
+        // its own.
+        let made = match gives {
+            Some(Output::Var(local)) if self.boxed.contains(local) => stored(&made),
+            Some(Output::Value { ty, .. }) if composite_input(ty) => {
+                format!("&*{}", stored(&made))
+            }
+            _ => made,
+        };
         text.push_str(&self.placed(gives, false, &made, depth, ends));
         if !matches!(gives, Some(Output::Returned(_))) {
             text.push_str(&self.checked(depth));
@@ -261,11 +275,20 @@ impl Writer<'_> {
                 ("", "outer")
             };
             let from = if self.whole(local) {
-                format!("{take}_whole(&{name})")
+                format!("wiring.{take}_whole({})", self.reference(local))
             } else {
-                format!("{take}({name})")
+                format!("wiring.{take}({name})")
             };
-            let _ = writeln!(text, "{tab}let {mutable}{name} = wiring.{from};");
+            // The branch has it as the graph around it does: a parameter by reference,
+            // another tuple or list in a box.
+            let from = if self.boxed.contains(&local) {
+                stored(&from)
+            } else if self.borrowed.contains(&local) {
+                format!("&*{}", stored(&from))
+            } else {
+                from
+            };
+            let _ = writeln!(text, "{tab}let {mutable}{name} = {from};");
         }
         for &local in &branch.declares {
             if captures.configured.contains(&local) {
@@ -319,13 +342,23 @@ impl Writer<'_> {
         let lines = reads.into_iter().map(|local| {
             let name = &self.locals[local];
             let read = if self.whole(local) {
-                format!("reads_whole(&{name})")
+                format!("reads_whole({})", self.reference(local))
             } else {
                 format!("reads({name})")
             };
             format!("{}wiring.{read};\n", indent(depth))
         });
         lines.collect()
+    }
+
+    /// A reference to the connection `local`, in whichever form the graph has it.
+    fn reference(&self, local: usize) -> String {
+        let name = &self.locals[local];
+        if self.boxed.contains(&local) || self.borrowed.contains(&local) {
+            format!("&*{name}")
+        } else {
+            format!("&{name}")
+        }
     }
 
     /// Whether the connection `local` can be one of each part (TYPE-5).
@@ -341,16 +374,20 @@ impl Writer<'_> {
         // ERR-17, CTRL-5: the copy of what follows a selection is wired after the
         // work of all its branches, as the source has it.
         if let Some(follows) = block.shared.and_then(|mark| self.follows(mark)) {
-            let _ = writeln!(body, "{tab}    wiring.continues({follows});");
+            let _ = writeln!(
+                body,
+                "{tab}    if !wiring.continues({follows}) {{ {} }}",
+                self.abort
+            );
         }
         body.push_str(&self.statements(&block.body, depth + 1, ends && block.from.is_none()));
         let Some(from) = &block.from else {
             return format!("{tab}{{\n{body}{tab}}}\n");
         };
-        let from = self.operand(from, block.at);
+        let from = self.scope_tail(from, block.at, block.gives.as_ref());
         body.push_str(&self.noted(depth + 1));
         let made = format!("{{\n{body}{tab}    {from}\n{tab}}}");
-        self.placed(block.gives.as_ref(), false, &made, depth, ends)
+        self.scope_result(block.gives.as_ref(), made, depth, ends)
     }
 
     /// How many selections, the innermost first, the block marked `mark` follows
@@ -365,7 +402,10 @@ impl Writer<'_> {
     /// CTRL-14: a `var` of a connection that each path gives its value later.
     pub(super) fn reserved(&mut self, local: usize, at: Location, depth: usize) -> String {
         let ty = self.types[local].clone();
-        let ty = self.wire_type(&ty, at);
+        let mut ty = self.wire_type(&ty, at);
+        if self.boxed.contains(&local) {
+            ty = format!("::std::boxed::Box<{ty}>");
+        }
         format!("{}let mut {}: {ty};\n", indent(depth), self.locals[local])
     }
 }

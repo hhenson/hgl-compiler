@@ -18,7 +18,7 @@ pub use hgl_value_rules::structs::UnknownStruct;
 use crate::memory::Stored;
 use crate::piece::{Fault, NodeDesc, Place};
 use crate::wiring::{Bring, NodeId, Wire, Wiring};
-use crate::{Failure, Path, Phase};
+use crate::{Failure, Phase};
 
 /// A struct type as graph construction asks of it (TYPE-3). Two are the same
 /// struct where their names are equal, in whatever order each lists its parents.
@@ -277,14 +277,8 @@ impl Wiring {
 
     /// The first failure of the graph's construction.
     pub fn failure(&self) -> Option<Failure> {
-        self.fault.map(|Fault { code, at }| Failure {
-            code,
-            at,
-            node: GRAPH,
-            phase: Phase::Build,
-            path: Path::default(),
-            panic: None,
-        })
+        self.fault
+            .map(|fault| Failure::new(fault, GRAPH, Phase::Build))
     }
 }
 

@@ -153,7 +153,13 @@ fn copied(n: i64, ended: bool, x: i64) -> i64 {
     assert!(!early.contains("continues("), "{early}");
     holds(early, &["let twice = crate::doubled(wiring, x);"]);
     assert_eq!(copied.matches("let twice = ").count(), 2, "{copied}");
-    holds(copied, &["wiring.continues(1);", "wiring.continues(2);"]);
+    holds(
+        copied,
+        &[
+            "if !wiring.continues(1) { return ",
+            "if !wiring.continues(2) { return ",
+        ],
+    );
 }
 
 /// CTRL-7, CTRL-13, TYPE-5: a struct comes in with all its fields, leaves its branch as
@@ -182,6 +188,34 @@ fn paired(on: bool, a: tuple<i64, i64>) -> tuple<i64, i64> => if on { a }
         "let mut last = wiring.held_whole(&last);",
         "wiring.reads_whole(&last);",
         "wiring.if_then(const {",
+    ];
+    holds(&text, &parts);
+}
+
+/// TYPE-5, CTRL-7, CTRL-14, RUN-4: a branch has a tuple or a list as the graph around it
+/// does, a parameter by reference and a local in a box. So does what takes its result.
+#[test]
+fn a_tuple_keeps_its_storage_in_a_branch() {
+    let (text, said) = written(
+        "fn turned(on: bool, a: tuple<i64, i64>) -> i64 {
+    var last = a
+    if on { last = (last[1], last[0]) }
+    return last[0]
+}
+fn first(on: bool, a: list<i64, 2>, b: list<i64, 2>) -> i64 {
+    let made = if on { a } else { b }
+    return made[0]
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let parts = [
+        "let mut last = ::hgl_engine::composite::stored(|| wiring.held_whole(&*last));",
+        "wiring.reads_whole(&*last);",
+        "last = ::hgl_engine::composite::stored(|| wiring.if_else(",
+        "let a = &*::hgl_engine::composite::stored(|| wiring.outer_whole(&*a));",
+        "let temp0 = &*::hgl_engine::composite::stored(|| wiring.if_else(",
+        "let made = ::hgl_engine::composite::stored(|| *temp0);",
     ];
     holds(&text, &parts);
 }

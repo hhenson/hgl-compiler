@@ -99,13 +99,18 @@ impl<K: Eq, W: BranchWires> Cases<'_, K, W> {
             return;
         }
         let mut child = self.around.child(None);
+        // CTRL-5. A later arm can still fail before the pending failure.
+        // Stop only where it reaches another copy of the failed work.
+        let pending = self.late.map_or(u32::MAX, |(_, around)| around);
+        child.skip_from = pending.min(self.around.skip_from).saturating_add(1);
         let result = wire(&mut child);
         self.around.finish_child(&mut child);
         // CTRL-5. The work of a later branch comes before what follows.
         if let Some(fault) = child.fault
             && let Some(around) = child.late.checked_sub(1)
+            && self.late.is_none_or(|(_, first)| around < first)
         {
-            self.late.get_or_insert((fault, around));
+            self.late = Some((fault, around));
         }
         child.branch_result(result);
         self.taken.extend(child.taken());
@@ -123,8 +128,11 @@ impl Wiring {
     /// around this branch, the innermost first. Each branch that goes on has a
     /// copy of it. So a failure in it is not the first one while a later branch
     /// of theirs fails in its own work (ERR-17).
-    pub fn continues(&mut self, selections: u32) {
+    /// Returns false when an earlier copy has already failed and the
+    /// branch should return immediately.
+    pub fn continues(&mut self, selections: u32) -> bool {
         self.follows = self.follows.max(selections);
+        self.follows < self.skip_from
     }
 
     /// A temporal switch with fixed cases (CTRL-2, CTRL-6, CTRL-15).
