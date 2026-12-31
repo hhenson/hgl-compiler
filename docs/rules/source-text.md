@@ -31,6 +31,7 @@ parser: done
 parser: done
 
 - A line break is ignored in a list, in an incomplete statement, and before a token that cannot begin one; two or more always separate
+- One line break may precede a keyword field’s separator after a default, or the options of a file-level `bind` (LEX-9, SVC-20).
 - Outside lists, a pack-key test continues after `in` across one line break (GEN-17).
 - An inject name and a constraint call’s result arrow can continue across one line break.
 - A body's opening brace may follow its incomplete header across one line break. A brace after a complete statement begins a separate statement.
@@ -97,8 +98,8 @@ lexer: done
 analyser: partial
 
 - No value is known of a `zoned_datetime` written without its offset, nor of a constant computed from one, by an operator, a construction or a call: it is `generic.argument_constant`, `switch.label_constant`, `list.size`, `rolling_window.size_kind`, `tuple.index` or `enum.value` where one is required, and the message says to write the offset. It is no duplicate key or member, and no `==` that reads it is folded. A side that a known left operand of `&&` or `||` skips is not read (EXPR-6), and its types are checked all the same: in a constant and in the default of a generic value parameter by the typing pass, elsewhere by this reader, which takes two types that core's operators do not only where a candidate declares exactly those, with no `requires` and no generic parameter (OPS-12). A part of a struct that holds one is read as ever. A call of an operator is followed into each candidate that its reader sees and that the types written at it admit (`constant/operator_calls.rs`), that of a block and of an `if` whose branches are of one type among them (CTRL-10); one whose types are not plain from the source is taken to admit it (`constant/left_out.rs`, tested in `tests/analyser/left_out_offsets.rs`).
-- A default that skips a call which reads such a literal, `true || late(@2026-09-03T09:30[Europe/London])`, keeps its value, where the call is of a function with no generic parameter, configuration, `requires` or `expect` and is given the literal itself (EXPR-6, GEN-2d.8, #4444). A constant's call of an operator is asked of the candidates that its labels and options, which are the operator's, leave (GEN-4, GEN-6a). One with an option that the call leaves out and no default gives is not asked (GEN-6f, GEN-6g, FN-18). Tests: `left_out_offsets`.
-- Left: a skipped call of an operator or of a generic function, or one given a part of the literal, and a struct's default that another default skips (#4715).
+- A generic argument or default can skip a Boolean call on the literal or a clock property, including a generic function or operator with one inferred type. A struct default can make that choice after substitution (EXPR-6, GEN-2d, #4715). The reader still needs a known signature and a unique implementation for these operator calls.
+- The reader follows candidates admitted by the operator's labels and options (GEN-4, GEN-6a, FN-18). For a named constant inherited as an option default it compares collection elements, tuple entries and explicit struct type arguments (GEN-6f, GEN-6g, #4752). It leaves candidates possible where sizes, packs or unresolved arguments prevent that comparison. Tests in `left_out_offsets` cover both paths.
 - Left: the compiler's own warning of a choice, from its own zone data (#2560).
 
 lowering: partial

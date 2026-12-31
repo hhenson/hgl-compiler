@@ -329,6 +329,7 @@ impl<'a> Typer<'a> {
                 }
                 let expected = context.or(expected);
                 let literal = self.sequence(node, expected, fit);
+                self.warn_brackets(node, &literal.1);
                 self.written_identity(node, expected, literal, reported)
             }
             Term::Apply {
@@ -491,6 +492,16 @@ impl<'a> Typer<'a> {
             return (self.child_read(node.view(), value), node.used);
         }
         (value, node.used)
+    }
+
+    /// EXPR-9: warns where the brackets `node` are read as `ty`, a set or a
+    /// dictionary. Deferred: a reading that is tried and taken back says
+    /// nothing.
+    #[inline(never)]
+    fn warn_brackets(&mut self, node: &SourceUse, ty: &Type) {
+        if let Some(warning) = crate::brackets::warning(node.view(), ty) {
+            self.results.diagnostics.defer_warning(warning);
+        }
     }
 
     /// FN-17: an anonymous function read as a value. Out of line, as

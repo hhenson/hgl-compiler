@@ -1282,6 +1282,8 @@ mod tests {
             "1.5M",
             "9223372036854775807Y",
             "9223372036854775808D",
+            "9223372036854775808B",
+            "768614336404564650Y8M",
         ] {
             assert_eq!(
                 invalid_code(decode_tenor, text),
@@ -1289,7 +1291,18 @@ mod tests {
                 "{text}"
             );
         }
-        // The largest counts that fit.
+        // LEX-28: the business-day count and the combined month count.
+        assert_eq!(
+            decode_tenor("9223372036854775807B"),
+            Ok(Tenor::BusinessDays(i64::MAX))
+        );
+        assert_eq!(
+            decode_tenor("768614336404564650Y7M"),
+            Ok(Tenor::Moves {
+                months: i64::MAX,
+                days: 0
+            })
+        );
         assert_eq!(
             decode_tenor("9223372036854775807D"),
             Ok(Tenor::Moves {

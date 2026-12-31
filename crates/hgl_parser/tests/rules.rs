@@ -4477,12 +4477,29 @@ fn capture_configuration() {
 }
 
 #[test]
+fn strip_null_in_generic_arguments_depends_on_requires() {
+    // LEX-10, GEN-3d, GEN-14a: the same tokens can name a function or a type.
+    let value = declarations("struct S { x: Tag<strip_null(one)> }");
+    assert!(value.contains("CallExpr["), "{value}");
+    let requirement = declarations("struct S<T, U> requires T in {Tag<strip_null(U)>} { x: T }");
+    assert!(requirement.contains("StripNullType["), "{requirement}");
+}
+
+#[test]
 fn field_defaults_stop_before_keyword_member_names() {
     // LEX-5, LEX-9: these names can start a field or continue an expression.
     for (value, name) in [("1", "is"), ("if true { 1 }", "else")] {
         let single = format!("struct S {{ x: i64 = {value}\n{name}: i64 }}");
         let blank = format!("struct S {{ x: i64 = {value}\n\n{name}: i64 }}");
         same_tree(Entry::Declarations, &single, &blank);
+        for separator in [": i64 = 2", "= 2"] {
+            let prefix = format!("struct S {{ x: i64 = {value}\n{name}");
+            same_tree(
+                Entry::Declarations,
+                &format!("{prefix}{separator} }}"),
+                &format!("{prefix}\n{separator} }}"),
+            );
+        }
         assert_eq!(declarations(&single).matches("StructMember[").count(), 2);
     }
     assert!(statements("x\nis S").contains("IsExpr["));
