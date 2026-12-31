@@ -713,7 +713,7 @@ fn all_valid_of_a_child_is_judged_in_each_listed_receiver() {
              struct C {{\n    bid: list<i64, 2>\n}}\n\
              struct D {{\n    bid: A\n}}\n\
              struct E<V> {{\n    bid: V\n}}\n\
-             fn held<T, U>(q: T, other: U) -> bool requires {requires} {{\n    \
+             fn held<T, U, V>(q: T, other: U, third: V) -> bool requires {requires} {{\n    \
                  when valid([]) {{ return all_valid(q.bid) }}\n\
              }}\n{call}"
         ))
@@ -731,6 +731,8 @@ fn all_valid_of_a_child_is_judged_in_each_listed_receiver() {
         "T == E<U> && U == i64 || T == C",
         "(T == E<U> && U in {i64, A} && T != E<A>) || T == C",
         "(T in {E<i64>, E<A>} && T == E<U> && U != A) || T == C",
+        // GEN-3b.5, GEN-7q, TIME-9: narrowing V also narrows U and E<U>.
+        "(T == E<U> && U in {i64, A} && V in {i64, B} && V != i64 && U != V) || T == C",
     ] {
         let checked = checked(requires, "");
         assert_eq!(
@@ -750,12 +752,14 @@ fn all_valid_of_a_child_is_judged_in_each_listed_receiver() {
         "(T == E<U> && U in {i64, A} && T != E<i64>) || T == C",
         "T == E<U> && U in {i64, A} && T != E<i64>",
         "(T in {E<i64>, E<A>} && T == E<U> && U != i64) || T == C",
+        // GEN-3b.5, GEN-7q, TIME-9: narrowing V also narrows U and E<U>.
+        "(T == E<U> && U in {i64, A} && V in {i64, B} && V != B && U != V) || T == C",
         "(T == E<U> && T in {E<A>, E<C>}) || T == C",
     ] {
         let checked = checked(requires, "");
         assert_eq!(checked.summary(), NONE, "{requires}: {}", checked.report);
     }
-    let call = "fn scalar(q: A) -> bool => held(q, 1)\n";
+    let call = "fn scalar(q: A) -> bool => held(q, 1, 2)\n";
     let open = checked("T in struct", call);
     assert_eq!(open.findings.len(), 1, "{}", open.report);
     assert_eq!(open.findings[0].code, "phase/endpoint.argument");

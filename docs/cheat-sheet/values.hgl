@@ -222,6 +222,14 @@ fn all_there<T>(value: T) -> bool requires T in struct {
 }
 fn quote_there(quote: Quote) -> bool => all_there(quote)
 
+# GEN-3b.5, GEN-7q, TIME-9: V is i64 in the first arm, so U is Order.
+struct BidOf<T> { bid: T }
+struct Bids { bid: list<i64, 2> }
+fn bids_there<T, U, V>(q: T, other: U, third: V) -> bool
+    requires (T == BidOf<U> && U in {i64, Order} && V in {i64, Quote} && V != Quote && U != V) || T == Bids {
+    when valid([]) { return all_valid(q.bid) }
+}
+
 test valid_and_all_valid {
     assert eval started(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [true, true]
     assert eval complete(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [false, true]
@@ -848,7 +856,10 @@ test a_nullable_generic_value {
 const TIGHT: i64 = 2
 const fn is_on<const on: bool>() -> bool => on
 
+const fn flag_count<const on: bool>() -> i64 => if on { 1 } else { 0 }
+
 test a_comparison_as_a_generic_argument {
+    assert flag_count<TIGHT<3>() >(0)
     assert is_on<TIGHT<3>()
     assert is_on<(TIGHT > 3)>() == false
 }

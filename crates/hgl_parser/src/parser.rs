@@ -457,7 +457,12 @@ impl<'a> Parser<'a> {
 
     /// Keep a successful trial across rollback (GEN-14). Its marks
     /// become local to a fragment starting at the original name.
-    pub(crate) fn retain_comparison(&mut self, snapshot: &Snapshot, split: bool) {
+    pub(crate) fn retain_comparison(
+        &mut self,
+        snapshot: &Snapshot,
+        split: bool,
+        nested_call: Option<(usize, usize)>,
+    ) {
         let first = snapshot.events;
         let mut events = vec![Event::Start(SyntaxKind::Fragment)];
         events.extend(self.events[first..].iter().map(|event| match *event {
@@ -483,6 +488,7 @@ impl<'a> Parser<'a> {
                 snapshot.position,
                 self.position,
                 snapshot.context.comma_list,
+                nested_call,
             ),
             Trial {
                 events,
@@ -496,7 +502,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn undecided(&mut self, start: usize) {
         self.runs.push((
             self.events.len(),
-            (start, self.position, self.context.comma_list),
+            (start, self.position, self.context.comma_list, None),
         ));
     }
 

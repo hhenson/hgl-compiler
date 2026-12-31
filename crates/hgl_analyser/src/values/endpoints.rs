@@ -1259,53 +1259,62 @@ impl Typer<'_> {
     fn leave_admitted(&self, arm: &[ArmTerm], facts: &mut ArmFacts) -> Option<()> {
         let own = self.env.generic_locations();
         let fixed = |ty: &Type| whole(ty) && !mentions(ty, &own);
-        // GEN-3e: `T is Shape` leaves the structs that inherit from it too.
-        let equations: Vec<_> = (facts.relations.iter())
-            .filter_map(|(at, types, predicate)| match types.as_slice() {
-                [only] if *predicate != Predicate::Is => Some((*at, only.clone())),
-                _ => None,
-            })
-            .collect();
-        let mut derived = Vec::new();
-        for (at, types, predicate) in &mut facts.relations {
-            if *predicate == Predicate::Is {
-                continue;
-            }
-            let mut trials = Vec::new();
-            types.retain(|ty| {
-                if !fixed(ty) {
-                    return true;
+        // GEN-3b.5: a list reduced to one type settles another equation.
+        // Retry all lists with it before keeping any derived receivers.
+        loop {
+            let mut settled = false;
+            // GEN-3e: `T is Shape` leaves the structs that inherit from it too.
+            let equations: Vec<_> = (facts.relations.iter())
+                .filter_map(|(at, types, predicate)| match types.as_slice() {
+                    [only] if *predicate != Predicate::Is => Some((*at, only.clone())),
+                    _ => None,
+                })
+                .collect();
+            let mut derived = Vec::new();
+            for (at, types, predicate) in &mut facts.relations {
+                if *predicate == Predicate::Is {
+                    continue;
                 }
-                let trial = self.completed_trial((*at, ty), &equations, &facts.same);
-                let admitted = self.admits_trial_in(&trial, arm);
-                if admitted {
-                    trials.push(trial);
+                let multiple = types.len() > 1;
+                let mut trials = Vec::new();
+                types.retain(|ty| {
+                    if !fixed(ty) {
+                        return true;
+                    }
+                    let trial = self.completed_trial((*at, ty), &equations, &facts.same);
+                    let admitted = self.admits_trial_in(&trial, arm);
+                    if admitted {
+                        trials.push(trial);
+                    }
+                    admitted
+                });
+                if types.is_empty() {
+                    return None;
                 }
-                admitted
-            });
-            if types.is_empty() {
-                return None;
-            }
-            // What each type that is left gives another parameter bounds it.
-            if trials.len() == types.len() {
-                for generic in &self.env.signature.generics {
-                    let given = trials.iter().map(|trial| {
-                        trial.iter().find_map(|(of, given)| match given {
-                            Argument::Type(ty) if *of == generic.at && fixed(ty) => Some(ty),
-                            _ => None,
-                        })
-                    });
-                    if generic.at != *at
-                        && let Some(given) = given.collect::<Option<Vec<_>>>()
-                    {
-                        let given = given.into_iter().cloned().collect();
-                        derived.push((generic.at, given, Predicate::Membership));
+                settled |= multiple && types.len() == 1;
+                // What each type that is left gives another parameter bounds it.
+                if trials.len() == types.len() {
+                    for generic in &self.env.signature.generics {
+                        let given = trials.iter().map(|trial| {
+                            trial.iter().find_map(|(of, given)| match given {
+                                Argument::Type(ty) if *of == generic.at && fixed(ty) => Some(ty),
+                                _ => None,
+                            })
+                        });
+                        if generic.at != *at
+                            && let Some(given) = given.collect::<Option<Vec<_>>>()
+                        {
+                            let given = given.into_iter().cloned().collect();
+                            derived.push((generic.at, given, Predicate::Membership));
+                        }
                     }
                 }
             }
+            if !settled {
+                facts.relations.extend(derived);
+                return Some(());
+            }
         }
-        facts.relations.extend(derived);
-        Some(())
     }
 
     /// The trial that gives a parameter a type, with all that the

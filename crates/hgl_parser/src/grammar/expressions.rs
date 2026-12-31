@@ -960,6 +960,7 @@ impl Parser<'_> {
         if self.context.no_gt && !attached {
             return Verdict::No;
         }
+        let open = self.position;
         let shape = self.generic_args_unchecked(true);
         if self.errors != errors || !shape.closed {
             return Verdict::No;
@@ -973,8 +974,35 @@ impl Parser<'_> {
             return Verdict::No;
         }
         attached &= self.adjacent_at(0);
+        let outer = self.position - 1;
         self.arg_list(ArgMode::Call);
         let end = self.position;
+
+        // GEN-14.2, GEN-14c, LEX-27: the second `>(...)` can compare
+        // the result of a shorter call. Keep both until the inner name
+        // resolves. The outer name has its own comparison trial below.
+        if attached && let Some((name, closer)) = self.shorter_call(open, outer) {
+            self.rollback(&snapshot);
+            let applications = self.applications.len();
+            let stop = self.comparison_end.replace(end);
+            let expression = self.mark();
+            let call = self.mark();
+            self.name();
+            self.start(GenericArgs);
+            self.arguments_up_to(closer, Self::generic_entry);
+            self.finish();
+            self.call_suffix();
+            self.wrap(call, TypedConstructor);
+            if self.position == outer && self.errors == errors {
+                self.binary_tail(expression, COMPARISON, false, false);
+                if self.position == end && self.errors == errors {
+                    self.retain_comparison(&snapshot, false, Some((name, outer)));
+                }
+            }
+            self.comparison_end = stop;
+            self.applications.truncate(applications);
+            self.rollback(&snapshot);
+        }
 
         // The comparison reading of the same tokens, up to `end`. With one
         // generic argument it is one expression, `a<b>(c)` as `a < b >
@@ -1024,7 +1052,7 @@ impl Parser<'_> {
             // generic index targets still parse as `Place::Local`.
             (true, true) if slice_split && self.context.place_slice => Verdict::No,
             (true, true) => {
-                self.retain_comparison(&snapshot, split || slice_split);
+                self.retain_comparison(&snapshot, split || slice_split, None);
                 Verdict::Both
             }
             (false, true) => Verdict::No,

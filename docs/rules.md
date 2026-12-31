@@ -157,7 +157,8 @@ The parser reads `value_type` and its variants as `type`. Which types are
 value types is the analyser's to check (TYPE-12, TYPE-14). Both tuple
 productions accept type expansions, as do generic argument lists (GEN-10).
 When both readings of `name<…>(…)` parse, the parser retains both trees
-and the analyser selects one by name binding (GEN-14). Overlapping
+and the analyser selects one by name binding (GEN-14). The name inside an argument can decide whether
+a later `>` compares the call result (GEN-14c, #5004). Overlapping
 choices are subject to the local `generic.choice_limit` during lowering.
 
 ## Chapters
