@@ -220,6 +220,28 @@ fn many_alternatives_are_read_one_by_one() {
     );
 }
 
+/// GEN-7b.2, GEN-19: dropping alternatives at the expansion limit must
+/// not hide Other behind the general struct bound. Check both a product
+/// of 128 and 64 arms and a nested disjunction of 4096 arms plus one.
+#[test]
+fn incomplete_alternatives_cannot_hide_a_missing_member() {
+    let structs = ["(T in struct || T in struct)"; 7].join(" && ");
+    let choices = ["(T == Depot || T == Other)"; 6].join(" && ");
+    for condition in [
+        format!("({structs}) && ({choices})"),
+        format!("T in struct && (({choices} && {choices}) || T == Depot)"),
+    ] {
+        let checked = module(&format!(
+            "struct Depot {{ code: str }}\n\
+             struct Other {{ size: i64 }}\n\
+             const fn read<T>(x: T) -> str requires {condition} => x.code\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{condition}: {}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+        assert_eq!(checked.findings[0].rule, "GEN-7, GEN-19");
+    }
+}
+
 /// GEN-7b, GEN-19: the key of an element is read once for each type that the
 /// element is tried as, however deep keys nest. A second reading of a key by
 /// each level would take 2^30 readings here, and the test would not end.

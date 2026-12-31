@@ -169,7 +169,14 @@ impl<'a> Typer<'a> {
         part: &PartUse<'_>,
         listed: &mut Listed<'_, 'a>,
     ) -> Said {
-        condition_arms(condition, true)
+        let expanded = condition_arms(condition);
+        // GEN-19: a dropped term may list a receiver without this member.
+        // Leave the direct judgement in place until every arm is known.
+        if !expanded.complete {
+            return Said::Nothing;
+        }
+        expanded
+            .arms
             .iter()
             .filter_map(|arm| {
                 let facts = self.arm_facts(arm)?;

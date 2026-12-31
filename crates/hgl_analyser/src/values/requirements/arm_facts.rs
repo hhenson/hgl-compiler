@@ -19,8 +19,11 @@ impl Typer<'_> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return vec![ArmFacts::default()];
         };
-        let arms = condition_arms(&condition, true);
-        arms.iter().filter_map(|arm| self.arm_facts(arm)).collect()
+        condition_arms(&condition)
+            .arms
+            .iter()
+            .filter_map(|arm| self.arm_facts(arm))
+            .collect()
     }
 
     /// What the relations of `arm` say of the type parameters. `None` where
