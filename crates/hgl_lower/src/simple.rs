@@ -101,6 +101,14 @@ pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<Leave
             }
             updated
         }
+        (ExprKind::Delta { arguments }, Type::Tuple(positions)) => {
+            let entries = updated_positions(arguments)?;
+            let entries = entries.iter().zip(positions).enumerate();
+            entries
+                .filter(|(_, (entry, _))| !null(entry))
+                .map(|(place, (entry, ty))| (place.to_string(), ty.clone(), entry))
+                .collect()
+        }
         (ExprKind::Construct { arguments, .. }, _) => {
             let fields = fields_of(program, &value.ty)?;
             // TYPE-5: a default that a whole value takes is evaluated, not written.
@@ -190,6 +198,27 @@ fn named<'a>(
         Some((field.name.clone(), ty.clone(), &argument.value))
     });
     given.collect()
+}
+
+/// What a tuple's change gives for each position, null where it has no update
+/// (TYPE-16c). `None` where that is not written out, and where the change takes a
+/// value away.
+pub(crate) fn updated_positions(arguments: &[Argument]) -> Option<&[Expr]> {
+    let argument = match arguments {
+        [] => return Some(&[]),
+        [argument] => argument,
+        _ => return None,
+    };
+    // TYPE-16d: `updated` is the first property.
+    match (argument.parameter?, &argument.value.kind) {
+        (0, ExprKind::Tuple(entries)) => Some(entries),
+        _ => None,
+    }
+}
+
+/// Whether `value` is a null that is written out.
+fn null(value: &Expr) -> bool {
+    matches!(value.kind.placed_literal(), Some(Value::Null))
 }
 
 /// Whether a part of the type `ty` has parts of its own in a trace.
