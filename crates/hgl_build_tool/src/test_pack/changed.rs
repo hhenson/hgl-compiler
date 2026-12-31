@@ -530,10 +530,19 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
         })?;
         Ok(Some(move || {
             let ended = harness.wait(|child| children::wait_until(child, deadline));
-            move |record: &mut fs::File| ended.record(report, record)
+            // The runner needs an error of the wait before the record is written.
+            let waited = match &ended.state {
+                Ok(Err(error)) => Err(error.to_string().into()),
+                _ => Ok(()),
+            };
+            (waited, move |record: &mut fs::File| {
+                ended.record(report, record)
+            })
         }))
     };
-    let (failed, deferred_edits) = runner::run_cases(&plan, pack, jobs, io::stdout(), launch)?;
+    let scratch = tree.join("target/tmp");
+    let (failed, deferred_edits) =
+        runner::run_cases(&plan, pack, jobs, &scratch, io::stdout(), launch)?;
     println!(
         "Changed Rust test check took {:.2?} with {jobs} jobs",
         start.elapsed()
@@ -698,16 +707,23 @@ mod tests {
         let Plan::Compared { cases, .. } = Plan::read(&tree)? else {
             panic!("expected a compared plan");
         };
-        let ran = || |_: &mut fs::File| Ok(Some(0));
+        let ran = || (Ok(()), |_: &mut fs::File| Ok(Some(0)));
+        let scratch = tempfile::tempdir()?;
         let mut finished = Vec::new();
-        let (failed, deferred_edits) =
-            runner::run_cases(&cases, &pack, 1, io::sink(), |_, name, _| {
+        let (failed, deferred_edits) = runner::run_cases(
+            &cases,
+            &pack,
+            1,
+            scratch.path(),
+            io::sink(),
+            |_, name, _| {
                 // Model a deadline reached after two cases without depending on wall time.
                 Ok((finished.len() < 2).then(|| {
                     finished.push(name.to_owned());
                     ran
                 }))
-            })?;
+            },
+        )?;
         assert_eq!(
             finished,
             [
@@ -723,7 +739,7 @@ mod tests {
         };
         assert_eq!(cases.len(), 3);
         let (failed, deferred_edits) =
-            runner::run_cases(&cases, &pack, 1, io::sink(), |_, _, _| {
+            runner::run_cases(&cases, &pack, 1, scratch.path(), io::sink(), |_, _, _| {
                 Ok(false.then_some(ran))
             })?;
         assert!(!failed);

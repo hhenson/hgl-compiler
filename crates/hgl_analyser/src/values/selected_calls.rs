@@ -31,7 +31,7 @@ use crate::types::{
 };
 use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
-use crate::values::operands::SourceOperands;
+use crate::values::operands::{DeclarationOperands, SourceOperands};
 use crate::{codes, error, hir};
 use hgl_diagnostics::{Category, Location};
 use std::collections::HashSet;
@@ -873,6 +873,38 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// GEN-3, GEN-7, GEN-8: the generic arguments written at a call of
+    /// `operator`, as `said` has them, that name one of `own` and that the
+    /// operator's `requires` reads. It then depends on the instance even where
+    /// no operand does.
+    fn required_writing(
+        &self,
+        operator: OperatorRef,
+        said: Option<&[Option<Argument>]>,
+        own: &[Location],
+    ) -> Vec<Argument> {
+        let program = self.env.program;
+        let declaration = &program.modules[operator.module].declarations[operator.declaration];
+        let (Some(said), Some(public), Some(condition)) = (
+            said,
+            program_callable(program, operator),
+            declaration.requirement(program),
+        ) else {
+            return Vec::new();
+        };
+        let read: Vec<_> = condition.generic_reads(program).collect();
+        (public.generics.iter().zip(said))
+            .filter(|(generic, _)| read.contains(&generic.at))
+            .filter_map(|(_, argument)| argument.as_ref())
+            .filter(|argument| match argument {
+                Argument::Type(ty) => mentions(ty, own),
+                Argument::Constant(constant) => constant.value.names_one_of(own),
+                Argument::NoResult => false,
+            })
+            .cloned()
+            .collect()
+    }
+
     /// GEN-7b, GEN-10h: the type of a value bound by a generic field loop
     /// also makes candidate selection depend on the instance's layout.
     pub(super) fn uses_generic_field(&self, given: &[Given], place: Option<&Type>) -> bool {
@@ -938,7 +970,12 @@ impl<'a> Typer<'a> {
         if own.is_empty() {
             return Settled::Elsewhere;
         }
+        // GEN-8: `g<T>()` names T in what it writes alone. The operator's
+        // `requires` is of that T, which only the instance knows (GEN-3).
         if !self.generic_operands(given, &own)
+            && self
+                .required_writing(operator, wanted.said, &own)
+                .is_empty()
             && !wanted.place.is_some_and(|place| mentions(place, &own))
             && !result_sets.iter().flatten().any(|ty| mentions(ty, &own))
             && !(wanted.lifted.as_ref()).is_some_and(|lifted| mentions(&lifted.place, &own))
@@ -1063,29 +1100,23 @@ impl<'a> Typer<'a> {
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
         let own = self.stated_for();
+        let written = self.required_writing(operator, wanted.said, &own);
         let generic_operands = self.generic_operands(given, &own)
+            || !written.is_empty()
             || result_sets.iter().flatten().any(|ty| mentions(ty, &own));
+        let arguments = [operator_generics, &written].concat();
         let evidence_types: Vec<_> = given
             .iter()
             .map(Given::ty)
             .chain(wanted.place)
             .chain(wanted.lifted.as_ref().map(|lifted| &lifted.place))
             .chain(result_sets.iter().flatten())
-            .chain(
-                operator_generics
-                    .iter()
-                    .filter_map(|argument| match argument {
-                        Argument::Type(ty) => Some(ty),
-                        Argument::Constant(_) | Argument::NoResult => None,
-                    }),
-            )
+            .chain(arguments.iter().filter_map(|argument| match argument {
+                Argument::Type(ty) => Some(ty),
+                Argument::Constant(_) | Argument::NoResult => None,
+            }))
             .collect();
-        let uses_member = evidence_types.iter().any(|ty| {
-            ty.any_part(
-                &|part| matches!(part, Type::PackMember { pack, .. } if own.contains(pack)),
-                &|_| false,
-            )
-        });
+        let uses_member = names_member(&evidence_types, &own);
         // A value supplied as a key argument can restrict its possible values.
         // A key occurring only in a projected type identifies that pack member.
         let supplied: Vec<_> = given
@@ -1102,7 +1133,7 @@ impl<'a> Typer<'a> {
                     || supplied
                         .iter()
                         .any(|value| value.names_one_of(&[*parameter]))
-                    || passes_value_on(operator_generics, *parameter)
+                    || passes_value_on(&arguments, *parameter)
             })
             .collect();
         let member_dependencies = self.stated_member_dependencies(&evidence_types, &values);
@@ -1744,4 +1775,14 @@ impl<'a> Typer<'a> {
             lifted: false,
         }
     }
+}
+
+/// GEN-17: whether one of `types` names a member of a pack of `own`.
+fn names_member(types: &[&Type], own: &[Location]) -> bool {
+    types.iter().any(|ty| {
+        ty.any_part(
+            &|part| matches!(part, Type::PackMember { pack, .. } if own.contains(pack)),
+            &|_| false,
+        )
+    })
 }
