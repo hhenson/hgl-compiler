@@ -81,6 +81,62 @@ fn digest(tool: &str, bytes: &[u8]) -> String {
     String::from_utf8(output.stdout).unwrap()[..64].to_string()
 }
 
+/// #4138: what `scripts/pack/keep-runtime` packs is the one library that the
+/// packed `hgl` kept, and nothing of an earlier build.
+#[test]
+fn keep_runtime_packs_the_one_library_that_hgl_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let at = |path: &str| root.path().join(path);
+    for directory in ["tree/target/debug", "build/kept-runtime/libraries/stale"] {
+        std::fs::create_dir_all(at(directory)).unwrap();
+    }
+    // Stands in for hgl.
+    let hgl = r#"#!/bin/sh
+set -eu
+test "$1" = build
+for source do :; done
+test -f "$source"
+if [ -n "$KEEPS_NOTHING" ]; then exit 0; fi
+mkdir -p "$HGL_NATIVE_LIBRARIES/key/runtime/lib"
+printf '%s' "$HGL_HGRAPH_SDK" > "$HGL_NATIVE_LIBRARIES/key/digest"
+"#;
+    let program = at("tree/target/debug/hgl");
+    std::fs::write(&program, hgl).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let tar = |arguments: &[&str]| {
+        let status = Command::new("tar")
+            .current_dir(root.path())
+            .args(arguments)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{arguments:?}");
+    };
+    tar(&["-czf", "build/test-programs.tar.gz", "tree"]);
+    let run = |keeps_nothing: &str| {
+        shell()
+            .arg(workspace().join("scripts/pack/keep-runtime"))
+            .current_dir(root.path())
+            .env("HGL_AI_BUILD_DIR", at("build"))
+            .env("HGL_AI_HGRAPH_TAG", "test")
+            .env("HGL_SDK_HGRAPH_SDKS", "sdks")
+            .env("HGL_SDK_HGRAPH_DEPS", "deps")
+            .env("KEEPS_NOTHING", keeps_nothing)
+            .output()
+            .unwrap()
+    };
+    let output = run("");
+    assert!(output.status.success(), "{output:?}");
+    tar(&["-xf", "build/kept-runtime.tar"]);
+    let digest = std::fs::read_to_string(at("libraries/key/digest")).unwrap();
+    assert_eq!(digest, "sdks/hgraph-sdk-test");
+    assert_eq!(std::fs::read_dir(at("libraries")).unwrap().count(), 1);
+
+    assert!(!run("yes").status.success());
+    assert!(!at("build/kept-runtime.tar").exists());
+}
+
 const RELEASE: &str = "hgl-9.9.9-linux-x86_64.tar.gz";
 const DEBUG: &str = "hgl-debug-9.9.9-linux-x86_64.tar.gz";
 

@@ -161,6 +161,25 @@ test one_entry {
         [{"a": 1.0}, delta<dict<str, f64>>(updated: {"b": 2.0})]
 }
 
+/** Each name's two prices: one field of one entry is written, and the other stays. */
+struct Sides {
+    bid: f64
+    ask: f64
+}
+fn last_sides(name: str, bid: f64, ask: f64) -> dict<str, Sides> {
+    inject out
+    when {
+        if modified(ask) { out[name] = Sides(bid: bid, ask: ask) } else { out[name].bid = bid }
+    }
+}
+
+test one_field_of_an_entry {
+    assert eval last_sides(name: ["a", "a"], bid: [1.0, 2.0], ask: [3.0, _]) == [
+        {"a": Sides(bid: 1.0, ask: 3.0)},
+        delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: 2.0)}),
+    ]
+}
+
 /** The price while it is one: a negative price clears the result. */
 fn priced(price: f64) -> f64 {
     inject out

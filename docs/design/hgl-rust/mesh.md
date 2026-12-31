@@ -574,6 +574,9 @@ passes. The trial stops the mesh there. What follows is proposed. The architect 
    one of them, and all stop in the cycle in which the last one lets go.
 4. **In a later cycle in which one of its members is due,** the edges inside are set aside, and each member looks again. If the circle closes again, nothing ticks.
    Otherwise each member that is on none any more shows its own result as it then stands, or none (section 2).
+5. **A `capture` in a member can end an ask of the circle in the cycle that closes it** (MESH-6, item 6). The target loses the hold at once, so it can stop in that
+   cycle. The edge stays in the order until the end of the host's turn, so the circle is whole for whoever still has to read it, in any order. Then the edge goes, the
+   members that are left get their ranks, and the host asks for a turn one smallest step later. In that turn each of them is due, and point 4 holds.
 
 A mesh without a circle pays nothing for this but the field.
 
