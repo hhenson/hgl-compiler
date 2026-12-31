@@ -267,6 +267,25 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// GEN-2d, CTRL-10: evaluate a conditional default or its guard with
+    /// the supplied arguments in place, before selecting a branch.
+    pub(super) fn computed_default_part(
+        &self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        given: &[(Location, &Argument)],
+    ) -> Result<Typed, Fault> {
+        self.value_scope(node.view(), |used, scope| {
+            // A recursive call may bind the same parameter as the caller.
+            let arguments: Vec<_> = given.iter().chain(scope.arguments).copied().collect();
+            let scope = Scope {
+                arguments: &arguments,
+                ..*scope
+            };
+            crate::constant::computed_default(used, expected, &scope)
+        })
+    }
+
     /// EXPR-9: warns of each set and dictionary that the constant `node`
     /// writes in brackets, read as a value of `expected`.
     pub(super) fn warn_constant_brackets(&mut self, node: Written<'_>, expected: Option<&Type>) {

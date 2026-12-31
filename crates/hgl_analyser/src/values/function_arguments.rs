@@ -897,10 +897,18 @@ impl<'a> Typer<'a> {
             for (index, (parameter, argument)) in
                 public.generics.iter().zip(&explicit.generics).enumerate()
             {
-                let (GenericKind::Value(ty), Argument::Constant(value)) =
-                    (&parameter.kind, argument)
-                else {
+                let Argument::Constant(value) = argument else {
                     continue;
+                };
+                // FN-17d.5, GEN-13a.4: a reference supplies a plain
+                // parameter's value and type just as a direct call does.
+                let ty = match &parameter.kind {
+                    GenericKind::Value(ty) => packs.project(ty, &map).unwrap_or(Type::Unknown),
+                    GenericKind::Plain => {
+                        crate::constant::given_type(self.env.program, &value.value)
+                            .unwrap_or(Type::Unknown)
+                    }
+                    _ => continue,
                 };
                 let written = slots.iter().position(|&slot| slot == index);
                 let written = written.and_then(|at| explicit.sources.get(at).copied().flatten());
@@ -920,7 +928,7 @@ impl<'a> Typer<'a> {
                 requested_values.push(CallbackOption {
                     name: &parameter.name,
                     value,
-                    ty: packs.project(ty, &map).unwrap_or(Type::Unknown),
+                    ty,
                     source,
                 });
             }

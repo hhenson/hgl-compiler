@@ -473,15 +473,7 @@ impl<'a> Typer<'a> {
             // before it is a connection: a capture's `.value` is one.
             let read_only = parameter.var && self.read_only_inside(&argument.value).is_some();
             if !read_only && self.category(&argument.value) == ValueCategory::Connection {
-                reports.push(error(
-                    Category::Phase,
-                    codes::CONNECTION_AS_CONSTANT,
-                    at,
-                    format!(
-                        "`{callee}` has a `var` parameter and is not lifted: this is a connection, and it takes an ordinary value"
-                    ),
-                    "FN-15",
-                ));
+                reports.push(super::lifting::var_connection(callee, at));
                 continue;
             }
             if !parameter.var {

@@ -2003,3 +2003,56 @@ fn a_field_or_a_dictionary_value_that_never_fits_is_reported_once() {
         assert_eq!(codes, [MISMATCH[0]; 6], "{}", checked.report);
     }
 }
+
+/// GEN-2b.6, GEN-7, TYPE-10: the instance uses the same nested parent
+/// evidence as a direct call, even with another open parameter.
+#[test]
+fn a_late_list_can_supply_a_parent() {
+    check(
+        "const fn choose<V>(a: V, b: list<V>) -> bool => true\n\
+         const fn both<V, W>(a: V, b: tuple<list<V>, W>) -> bool => true\n\
+         const fn repeated<V>(a: V, b: tuple<V, list<V>>) -> bool => true",
+        &[
+            ("[as_base()]", "choose(Child(count: 1), chosen)", &[]),
+            ("([as_base()], 2)", "both(Child(count: 1), chosen)", &[]),
+            (
+                "[as_base()]",
+                "repeated(Child(count: 1), (Child(count: 2), chosen))",
+                &[],
+            ),
+        ],
+    );
+}
+
+/// GEN-2b.6, GEN-7, GEN-10: the parent is visible only after the last
+/// argument fixes the first pack's width. Check both direct and late calls.
+#[test]
+fn a_later_pack_width_exposes_a_parent() {
+    check(
+        "const fn split<T, ...Us, ...Vs>(a: T, b: tuple<...Us, list<T>, ...Vs>, c: tuple<...Us>) -> bool => true",
+        &[(
+            "(1, [as_base()], true)",
+            "split(Child(count: 1), chosen, (1,))",
+            &[],
+        )],
+    );
+}
+
+/// GEN-2b.6, GEN-7: the first tuple entry widens Round to Solid.
+/// The second still has to settle and widens Solid to Shape in replay.
+#[test]
+fn a_partial_tuple_can_widen_the_same_parameter_twice() {
+    check(
+        "abstract struct Shape { id: i64 }\n\
+         abstract struct Solid : Shape {}\n\
+         struct Round : Solid {}\n\
+         const fn as_solid() -> Solid => Round(id: 1)\n\
+         const fn as_shape() -> Shape => Round(id: 2)\n\
+         const fn repeated<V>(a: V, b: tuple<V, list<V>>) -> bool => true",
+        &[(
+            "[as_shape()]",
+            "repeated(Round(id: 0), (as_solid(), chosen))",
+            &[],
+        )],
+    );
+}

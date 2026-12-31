@@ -499,6 +499,19 @@ pub(super) fn assignment_category(
     )
 }
 
+/// FN-15, GEN-5b.3: a changing function or operator needs ordinary values.
+pub(super) fn var_connection(callee: &str, at: Location) -> Diagnostic {
+    error(
+        Category::Phase,
+        codes::CONNECTION_AS_CONSTANT,
+        at,
+        format!(
+            "`{callee}` has a `var` parameter and is not lifted: this is a connection, and it takes an ordinary value"
+        ),
+        "FN-15",
+    )
+}
+
 /// SVC-3a, MESH-9: a configured function fixes its options at wiring time,
 /// including when only a generic instance reveals a connection (GEN-7).
 pub(super) fn reference_connection(name: &str, mesh: bool, word: &str, at: Location) -> Diagnostic {
