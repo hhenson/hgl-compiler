@@ -232,12 +232,39 @@ template <class N>
 concept whole_optional = whole_optional_schema<hgraph::TS<N>>::value;
 } // namespace detail
 
+/// The temporal form of a `V?` whose V has parts, `Quote?` or
+/// `tuple<i64, str>?` (TYPE-9: "A temporal `V?` of a composite V has V's
+/// temporal form, and may hold a null in place of a V"): V's own form, `S`,
+/// with a null mark beside it. The mark is valid only while a null is held and
+/// is never false. So V's children are endpoints of their own, and a null is
+/// told from a V with no value. What reads and publishes one is in structs.h.
+template <class S>
+using null_or = hgraph::UnNamedTSB<hgraph::Field<"null", hgraph::TS<hgraph::Bool>>, hgraph::Field<"held", S>>;
+
+namespace detail {
+template <class S>
+struct nullable_schema<null_or<S>> : std::true_type {};
+
+/// Whether `S` is the form of a `V?` whose V has parts, and V's own form.
+template <class S>
+struct null_or_schema : std::false_type {};
+template <class S>
+struct null_or_schema<null_or<S>> : std::true_type {
+    using held = S;
+};
+} // namespace detail
+
 /// The value schema of a struct's field that may be left out, a `V?` of an
 /// atomic or a window (TYPE-5, TYPE-14): that of the V, `Schema`, as the field's
 /// child holds it. A null in the struct leaves the field unset (structs.h,
 /// `detail::may_be_left_out`).
 template <class Schema>
 struct omitted_value {};
+
+template <class S>
+struct schema_value<null_or<S>> {
+    using type = std::optional<schema_value_t<S>>;
+};
 
 /// How a temporal value of the schema `S` is read whole: a static
 /// `read(view)` gives its value, a `schema_value_t<S>`, or nothing where it
@@ -534,7 +561,7 @@ auto checked_whole(const E& endpoint, std::source_location where = std::source_l
         // TIME-9: a field or position the parent holds reads as null when
         // invalid. A missing position or an invalid dictionary entry fails.
         if constexpr (detail::nullable_schema<S>::value || detail::whole_optional_schema<S>::value) {
-            if (detail::present(endpoint) && !detail::entry(endpoint) && !endpoint.valid()) {
+            if (detail::present(endpoint) && !detail::entry(endpoint) && !fn_valid(endpoint)) {
                 read.emplace();
             }
         }
@@ -616,8 +643,17 @@ class BoundChild {
         requires (!std::is_same_v<std::remove_cvref_t<Select>, BoundChild>
                   && std::is_invocable_v<const Select&, std::source_location>)
     BoundChild(Select& select, detail::taking mode = detail::taking::kept)
-        : select_(&select), taking_(mode), project_([](const void* binding, std::source_location at) {
-        const auto child = (*static_cast<const Select*>(binding))(at);
+        : select_(&select), taking_(mode), project_([](const void* binding, std::source_location at,
+                                                               [[maybe_unused]] bool reads) {
+        const auto& bound = *static_cast<const Select*>(binding);
+        const auto child = [&] {
+            // A child bound through a nullable is told whether its value is read.
+            if constexpr (std::is_invocable_v<const Select&, std::source_location, bool>) {
+                return bound(at, reads);
+            } else {
+                return bound(at);
+            }
+        }();
         if (!detail::present(child)) {
             return Child<View>{};
         }
@@ -638,14 +674,17 @@ class BoundChild {
     /// Borrow the parent input of a child that the helper binds.
     template <hgraph::fixed_string Name, auto... Policy>
     BoundChild(const hgraph::In<Name, S, Policy...>& input, detail::taking mode = detail::taking::kept)
-        : select_(&input), taking_(mode), project_([](const void* binding, std::source_location) {
+        : select_(&input), taking_(mode), project_([](const void* binding, std::source_location, bool) {
             const auto& view = *static_cast<const hgraph::In<Name, S, Policy...>*>(binding);
             return Child<View>{View{view.base().borrowed_ref()}};
         }) {}
 
-    /// Resolve the selected endpoint at this consuming use.
-    [[nodiscard]] Child<View> operator()(std::source_location at) const {
-        return project_(select_, at);
+    /// Resolve the selected endpoint at this consuming use. Where the use
+    /// `reads` a value, a null held on the way to the child fails it
+    /// (`value.null`); an operation that asks about the endpoint reads none
+    /// (TIME-9, ERR-12).
+    [[nodiscard]] Child<View> operator()(std::source_location at, bool reads = false) const {
+        return project_(select_, at, reads);
     }
 
     /// The capturing reader's standing to the child's list this cycle
@@ -659,7 +698,7 @@ class BoundChild {
   private:
     const void* select_;
     detail::taking taking_ = detail::taking::kept;
-    Child<View> (*project_)(const void*, std::source_location);
+    Child<View> (*project_)(const void*, std::source_location, bool);
 };
 
 /// `all_valid<T>(input: endpoint<T>) -> bool` (END-7, END-9): whether every
@@ -966,6 +1005,20 @@ Before child_before_cycle(const E& parent, std::size_t index) {
     }
 }
 
+/// Whether hgraph tells that `child`, which has no value now, was cleared in the
+/// cycle: a scalar, and a form that says so of its parts
+/// (`endpoint_read::invalidated`). Other forms do not tell (#2026).
+template <class E>
+    requires(requires(const E& child) { child.invalidated(); } ||
+             requires(const E& child) { endpoint_read<schema_of<E>>::invalidated(child); })
+bool invalidated_in_cycle(const E& child) {
+    if constexpr (requires { endpoint_read<schema_of<E>>::invalidated(child); }) {
+        return endpoint_read<schema_of<E>>::invalidated(child);
+    } else {
+        return child.invalidated();
+    }
+}
+
 /// Whether the delta of `parent` names its child `child`, at `index`, in
 /// `removed` (TYPE-16i): it has no value, and the reader held one before the
 /// cycle (END-3). A reader that moved lost what the source it left held there,
@@ -974,12 +1027,12 @@ Before child_before_cycle(const E& parent, std::size_t index) {
 /// a write that the same evaluation cleared (#2026).
 template <class P, class E>
 bool lost(const P& parent, const E& child, std::size_t index) {
-    if constexpr (requires { child.invalidated(); }) {
+    if constexpr (requires { invalidated_in_cycle(child); }) {
         if (fn_valid(child)) {
             return false;
         }
         const Before before = child_before_cycle(parent, index);
-        return before == Before::Held || (before == Before::Unmoved && child.invalidated());
+        return before == Before::Held || (before == Before::Unmoved && invalidated_in_cycle(child));
     } else {
         return false;
     }

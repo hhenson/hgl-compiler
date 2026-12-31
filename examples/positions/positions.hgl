@@ -315,6 +315,11 @@ export fn open_exposure(position: i64, price: f64) -> f64 {
     return exposure(if position == 0 { return 0.0 } else { position }, price)
 }
 
+# NUM-2. Keep the last unit of the position until the exposure is rounded.
+test a_large_position_keeps_its_last_unit {
+    assert eval open_exposure(position: [9007199254740993], price: [3.0]) == [27021597764222980.0]
+}
+
 test a_flat_position_has_no_exposure {
     assert eval open_exposure(position: [100, 0, -40], price: [10.0, 10.0, 10.5]) == [1000.0, 0.0, -420.0]
 }

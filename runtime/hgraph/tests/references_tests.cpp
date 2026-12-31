@@ -722,7 +722,8 @@ TEST_CASE("an entry with a source of its own is measured by what it held in a se
 
     // The source of 1 publishes again with no change. The one of 2 publishes for the
     // first time. 3 moves to another source, and 4 is new and follows the one of 1.
-    held.view(next).as_set().begin_mutation(next).touch();
+    auto held_next = held.view(next);
+    held_next.as_set().begin_mutation(next).touch();
     publish(late, next, {});
     follow(next, 3, taken);
     follow(next, 4, held);
@@ -750,7 +751,8 @@ TEST_CASE("a second sample loses the first empty set at an existing list positio
         const auto empty = hglrt::keyed_form<IdsSchema>::whole(Ids{});
         REQUIRE(part.as_set().begin_mutation(now).copy_value_from(empty.view()));
     };
-    rows.source.view(start).as_list().resize(2);
+    auto source = rows.source.view(start);
+    source.as_list().resize(2);
     publish_empty(start, 0);
     rows.select(start);
     REQUIRE(rows.delta(start).updated.contains(0));
@@ -777,13 +779,16 @@ TEST_CASE("a second sample repeats an unchanged set that a list position follows
     Relayed<Rows> rows{hgraph::TSEndpointSchema::non_peered_list(
         hgraph::schema_descriptor<Rows>::ts_meta(), hgraph::TSEndpointSchema::peered(ids))};
     const auto value = hglrt::keyed_form<IdsSchema>::whole(Ids{1, 2});
-    REQUIRE(held.view(start).as_set().begin_mutation(start).copy_value_from(value.view()));
-    rows.source.view(start).as_list().resize(1);
+    auto held_start = held.view(start);
+    REQUIRE(held_start.as_set().begin_mutation(start).copy_value_from(value.view()));
+    auto source = rows.source.view(start);
+    source.as_list().resize(1);
     rows.source.view(start).indexed_child_at(0).bind_forwarding_target_sampled(held.view(start));
     rows.select(start);
     REQUIRE(rows.delta(start).updated.contains(0));
 
-    held.view(next).as_set().begin_mutation(next).touch();
+    auto held_next = held.view(next);
+    held_next.as_set().begin_mutation(next).touch();
     REQUIRE(rows.reader(next).indexed_child_at(0).last_modified_time() == next);
     hglrt::detail::note_held(rows.relay.view(next));
     REQUIRE(rows.relay.view(next).resample_forwarding_target());

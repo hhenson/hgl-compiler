@@ -510,9 +510,10 @@ hgraph: partial
   Left: a key removed and given again in one evaluation, its nested set or
   dictionary as it was, ticks there as in a list; alone it does not (TIME-7, #2026).
 - Holds a struct's field of a nullable bundled struct, `working: Order?`, in
-  its nominal bundle as hgraph's `Optional` of the struct's schema. Such a
+  its nominal bundle: as hgraph's `Optional` of the struct's schema in an atomic
+  whole, and as a child of the field's own form in a connection (#1605). Such a
   struct is an atomic struct's whole value, `atomic<Book>` (#1894), a
-  struct connection whose field is a `TS<Optional<Order>>` child, an eval's
+  struct connection, an eval's
   trace, a dictionary's atomic entry, and a window's and a fixed list's
   element, and takes partial deltas, the nullable field's among them.
 - Writes an atomic abstract struct, `atomic<Shape>`, alone, as `atomic<Shape?>`, in
@@ -538,8 +539,7 @@ hgraph: partial
   `zoned_time` and `any`, enums, optional scalars or enums, such bundled
   structs, or tuples of these (TYPE-14, #965, #1234, #1777, #2994); a
   nullable tuple with a collection or an atomic position is reported, and so is
-  a delta published to a nonempty nullable tuple (`tuple<>?` publishes whole,
-  since `delta<tuple<>>` is `tuple<>`), a key that is a set, a dictionary, a
+  a key that is a set, a dictionary, a
   fixed list or a nullable, or a tuple or list of one. The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
 
@@ -815,12 +815,14 @@ hgraph: partial
   `T?`. Its output has the declared nullable schema (MAP-10).
 - Writes a nullable of a bundled struct whose fields (at any depth) are
   scalars, enums, optional scalars or enums, nested structs or atomic structs as
-  one endpoint, `TS<Optional<S>>`, that replays, records, reads, tests against
-  null, applies partial field deltas and refines in a graph (ERR-12) and a hook; a replayed null
+  `hglrt::null_or<S>`: S's own form, an endpoint for each field, with a null mark
+  beside it (TYPE-9, TIME-9, #1605). A partial delta makes the fields it names
+  valid and no other, after a null too, and is recorded as it was published. It
+  replays, records, reads, tests against null and refines in a graph (ERR-12) and a hook; a replayed null
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
 - Writes `Asked?` with a required `requestor_id`, `request_id` or
-  `tuple<requestor_id, request_id>` field as `TS<Optional<Asked>>`
+  `tuple<requestor_id, request_id>` field in the same form
   (TYPE-9, CSVC-6, #2854). The service fixture builds a present request
   from a delta and routes its reply by that key.
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
@@ -834,25 +836,15 @@ hgraph: partial
   positions such as `tuple<tuple<>, i64>?` (#2994) — whose positions (at any
   depth) are scalars other than `timezone`, `zoned_time` and `any`, enums,
   optional scalars or enums other than those three, bundled structs a nullable
-  struct may hold, or tuples of these as one endpoint,
-  `TS<Optional<std::tuple<...>>>`, that replays, records, tests against null in
+  struct may hold, or tuples of these in the same form, `null_or`, that replays, records, tests against null in
   a graph, compares two whole by each position's selected `==` with the test
   candidates in view (OPS-2), and refines in a graph and a hook, and replays a
   recording kept in a `let`. Because `delta<tuple<>>` is `tuple<>` (TYPE-16),
   `tuple<>?` publishes whole and accepts `delta<tuple<>?>` as a publication and
-  a trace cell. A nonempty nullable tuple is published whole or null: a delta a
-  declaration or a user's generic instance publishes, or writes as a trace cell,
-  to a nonempty nullable tuple or to a value that holds one at any depth (a
-  tuple position, a list element, a dictionary value, a struct field), is
-  reported; core's `replay` yields a test's cells, each whole or null, and the
-  library publishes a delta that gives every position as the whole value, one
-  that gives none as no tick, and fails on one that gives some (TYPE-16,
-  #1777).
-- A delta that removes a field of a nullable struct, or of a struct inside one, is reported where it
-  is written out with a constant name (UNIT-13): the nullable is held whole, and keeps no field's
-  validity, so an optional field with no value could not be told from a null one. The library fails
-  without a code on one that only the run gives, where the nullable has a value. From a null it
-  takes nothing (TYPE-16h, TYPE-16i).
+  a trace cell. A delta of a nonempty one publishes the positions it gives
+  (TYPE-16, #1605).
+- A delta that removes a field or a position withdraws it alone, and the last one
+  takes the value with it (TYPE-16i, END-7, #3908). Tests: `review.lost_children`.
 - Left: a standalone nullable tuple with service ID positions, a nullable
   of a struct with a tuple field other than the request key,
   an optional struct field (deferred in
@@ -860,13 +852,11 @@ hgraph: partial
   including behind an atomic field), and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
   `TS` source) are declined, as is a connection of a tuple given where its
-  `T?` is expected (#1605). A value function's `T?` takes either as it is
+  `T?` is expected (#5140). A value function's `T?` takes either as it is
   (FN-11), also from a fixed-size `map` (MAP-2, #1564). A tuple input with an atomic struct position can be
   omitted. Its `?` marks omission, and hgraph still declines a comparison
   of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
-  position, a delta published to a nonempty nullable tuple or to a value that
-  holds one, or written as a trace cell, even one that leaves the nonempty
-  nullable tuple unchanged, and its `timezone`, `zoned_time` and `any`
+  position, and its `timezone`, `zoned_time` and `any`
   positions, optional or not, are declined. Lifting T to `T?` is for a scalar
   and an enum. See TYPE-3 for generic applications that would nest nullability.
 
@@ -903,23 +893,26 @@ hgraph: partial
 - A graph's comparison of a nullable scalar or tuple connection with null
   publishes a Boolean on each input publication, including a published null
   (#1777), and reads one that loses its value as null (FN-11, #2584).
-- A graph's comparison of two connections of one nullable type publishes a
-  Boolean on each publication of either, two nullables compared whole, as a
-  lifted `eq_<T>` does.
+- A graph's comparison of two connections of one nullable type compares them
+  whole, as a lifted `eq_<T>` does. Of two nullable scalars it publishes a
+  Boolean on each publication of either. Of two `Quote?` it publishes nothing
+  while either is valid but not `all_valid`. A published null is `all_valid`
+  (TIME-9). It is compared as null, and so is one that is not valid, as before
+  its first publication (FN-11, #1605).
+- A graph's comparison of a `Quote?` with null publishes on each publication,
+  of a quote with only some fields valid too (ERR-12, #1605). Test:
+  `demo.nullable_children.hgl`.
 - Keeps a published null of a nullable struct, `Quote?`, or of a nullable
   tuple apart from silence: it replays and records a present value, a null,
   and a present value again (#1777).
-- An invalid or null nullable struct needs a complete delta to publish a
-  present value. A partial delta that sets a field fails, and a delta that
-  sets no field leaves the endpoint unchanged (TYPE-16, TIME-7, #3227).
+- A partial delta published to an invalid or null nullable struct makes the fields
+  it names valid, and one that sets no field leaves the endpoint unchanged
+  (TYPE-16, TIME-7, TIME-9, #1605).
 - The runtime reads a keyed nullable struct or tuple whole and packs its
-  payload through hgraph's value adapter. A partial struct delta uses the
-  entry's held fields, including those written earlier in the same evaluation
-  (TYPE-14, TYPE-16, TIME-7, #3229). The emitter still declines these
+  payload through hgraph's value adapter (TYPE-14, TIME-7, #3229). The emitter still declines these
   dictionary entries.
 - Left: a nullable of a struct with an optional struct field or a list field
-  (at any depth, including behind an atomic field), a graph's null test of a
-  `Quote?` connection and its comparison of two are declined (#965, #1234).
+  (at any depth, including behind an atomic field) is declined (#965, #1234).
   Unsupported optional field forms follow TYPE-9.
 
 ## TYPE-16
