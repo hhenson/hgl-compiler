@@ -65,7 +65,16 @@ const fn read_lots(decode: const fn(i64) -> i64?, fills: i64) -> i64 {
     return if lots == null { 0 } else { lots }
 }
 
+# FN-15 keeps the position resolved before the list grows.
+const fn grow(var xs: list<i64>, var elem: i64) {
+    append(xs, 99)
+    elem = 42
+}
+
 test a_function_written_in_place {
+    var xs: list<i64> = [1, 2]
+    grow(xs, xs[-1])
+    assert xs == [1, 42, 99]
     assert read_lots(signed_lots, 5) == -5
     assert reverse(3) == -3
     # FN-17c, GEN-2b: the body supplies the open result type.

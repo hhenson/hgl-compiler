@@ -2265,15 +2265,20 @@ impl<'a> Typer<'a> {
             {
                 self.literal_key_extent(node, ty, items.len())
             }
-            (ExprKind::Sequence(_), ty) => {
-                let constant = self.given_constant(node, Some(ty)).ok()?;
+            (ExprKind::Sequence(_) | ExprKind::Call { .. }, ty) => {
+                // GEN-8c.3, EXPR-17: a constant call has the count of its result.
+                let constant = if matches!(sequence.kind, ExprKind::Call { .. }) {
+                    self.checked_value(node.view(), Some(ty)).ok()?
+                } else {
+                    self.given_constant(node, Some(ty)).ok()?
+                };
                 if !crate::constant::worked_out(&constant) {
                     return None;
                 }
                 match constant {
-                    ConstantValue::List(items) | ConstantValue::Set(items, _) => {
-                        Self::pass_count(items.len())
-                    }
+                    ConstantValue::List(items)
+                    | ConstantValue::Set(items, _)
+                    | ConstantValue::Dict(items, _) => Self::pass_count(items.len()),
                     ConstantValue::StringSet(items) => Self::pass_count(items.len()),
                     _ => None,
                 }

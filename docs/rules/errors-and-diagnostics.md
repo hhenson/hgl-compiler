@@ -528,6 +528,7 @@ parser: done
 
 analyser: done
 
+- A warning code such as `node.no_activation` can be declared and matched by `assert raises` on a user error. The warning itself never satisfies the assertion (TST-10).
 - A module's first block is its registry; its accepted codes are the catalogue's execution codes, its registry and the registries of the modules it imports, directly or through their imports.
 - GEN-42 adds `impl.unmatched` and `graph.instance_limit` to the execution catalogue. Both are accepted in `error(...)` without a declaration and rejected in `errors { ... }` (`name/error_code.duplicate`).
 - `struct.unknown` is reserved the same way. Lowering identifies the TIME-9a failure. Both targets fail with it as the graph is built (#3967, #3968).

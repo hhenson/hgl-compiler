@@ -217,6 +217,10 @@ TEST_CASE("a list's cells are its delta or a whole value, which replaces what it
     const Recording<ValuesDelta> changes{start, recorded.entries};
     CHECK(hglrt::testing::same(recorded, changes));
     CHECK(hglrt::testing::same(changes, recorded));
+    // TST-4, TST-16: a different origin can give the same recorded instants.
+    const Recording<ValuesDelta> earlier{start - 1us, recorded.entries};
+    CHECK(hglrt::testing::same(earlier, recorded));
+    CHECK(hglrt::testing::same(recorded, earlier));
     const Recording<ValuesDelta> different{
         start, {{start, grown}, {start + 1us, grown}, {start + 2us, shrunk}}};
     CHECK_FALSE(hglrt::testing::same(recorded, different));

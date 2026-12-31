@@ -7,6 +7,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `module sheet.nodes part capabilities` | A second file of one module | none | [UNIT-1][unit] |
 | `module sheet.nodes.test`, `application sheet.backtest.test`, `module sheet..nodes` | A reserved word or an empty segment gives a syntax error. The file joins no module and claims no application path | none | [UNIT-1][unit], [UNIT-14][unit] |
 | `use sheet.tests::{beats}`, `use sheet.nodes as nodes` | Names marked `export` in another module: by themselves, or as `nodes::costed` | `import` | [UNIT-2][unit], [UNIT-3][unit] |
+| `grow(xs, xs[-1])` | On hgraph, appending 99 and setting the original last element to 42 gives `[1, 42, 99]` from `[1, 2]` | parameter order | [FN-15][fn] |
 | `const count: i64 = 7`, `const fn bump(var count: i64) { count += 1 }` | The mutable parameter hides the constant throughout the function without a warning. | none | [UNIT-12][unit], [FN-15][fn] |
 | `use sheet.nodes as scheduled` | The alias reports `name.duplicate`. | none | [UNIT-15][unit] |
 | `application sheet.backtest` | Before the final run, use `bind`, `inject run_config`, `inject global_state` and `put` on the store. A `let`, an assignment or a call such as `bind<i64>{limit: 2}(1)` reports `application.statement`. | `evaluate_graph` | [UNIT-14][unit] |

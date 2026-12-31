@@ -40,4 +40,11 @@ integration_test two_links_of_one_channel {
     bind channels::flaky at "b"
     let seen = run{length: 100ms} channels::listened()
 }
+# SVC-13, SVC-40. Neither written call supplies the unconditional reads.
+integration_test no_link_composed {
+    bind two_links{a: false, b: false}
+    bind channels::flaky at "a"
+    bind channels::flaky at "b"
+    let seen = run{length: 100ms} channels::listened()
+}
 # eval-run: compiler, 0 tests: Emitted runs of channels that fail as they are built (SVC-13, SVC-16, SVC-20, #2001)

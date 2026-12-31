@@ -1108,11 +1108,13 @@ class Composing {
 /// connect the host to the surrounding graph (TIME-2).
 class SelectionReads {
   public:
-    SelectionReads() : previous_(std::exchange(current_, this)) {
+    explicit SelectionReads(bool members = false) : previous_(std::exchange(current_, this)) {
         if (const auto set = detail::composing()) {
             // Only inspected plans call begin_adaptor. The entry composes
             // after the last end_adaptor, when the current group is empty.
-            tracing_ = set->adaptor_count != 0;
+            // SVC-40: conditional member reads also need tracing when
+            // service ordering itself requires no inspection.
+            tracing_ = members || set->adaptor_count != 0 || (previous_ && previous_->tracing_);
         }
     }
     ~SelectionReads() { current_ = previous_; }

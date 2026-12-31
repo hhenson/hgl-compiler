@@ -46,6 +46,9 @@ fn total(base: i64, pair: list<i64, 2>) -> i64 {
     for price in pair { total = total + price }
     return total
 }
+# GEN-8c.3, EXPR-17 count a constant call.
+const fn sizes() -> list<i64> => [1, 2]
+fn shifted_sizes(offset: i64) -> list<i64, 2> => [for size in sizes(): size + offset]
 fn above(offset: i64, const sizes: list<i64>) -> list<i64> => [for size in sizes: size + offset]
 fn ladder(offset: i64, const n: i64) -> list<i64> => [for i in 0..<n: offset + i]
 fn both(pair: list<i64, 2>) -> list<i64, 2> => [for price in pair: twice(price)]
@@ -261,6 +264,7 @@ test in_a_graph {
     assert eval priced(lots: [{"a": 1, "b": 2}], price: [5]) == [{"a": 6, "b": 7}]
     assert eval total(base: [10, _], pair: [[1, 2], [5, 2]]) == [13, 17]
     assert eval both(pair: [[1, 2]]) == [[2, 4]]
+    assert eval shifted_sizes([10]) == [[11, 12]]
     assert eval above(offset: [10], sizes: [1, 2, 3]) == [[11, 12, 13]]
     assert eval ladder(offset: [10], n: 3) == [[10, 11, 12]]
     assert eval fixed_prices(prices: [[1, 2]]) == [[2, 4]]

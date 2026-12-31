@@ -329,8 +329,7 @@ pub enum Composed {
     /// second one then fails the graph's construction (RUN-4), which is
     /// the target's to do.
     CountedAtConstruction,
-    /// A skipped site retained solely for its member input if no call
-    /// is composed. It never sends or selects a receiving form.
+    /// A skipped site retained for its port slot (SVC-13). It never sends or selects a receiving form.
     MemberOnly,
 }
 
@@ -520,7 +519,7 @@ pub struct Sites {
     /// True where one of [`Sites::unread`] or [`Sites::unmade`] stands in it
     /// at any depth, or a choice needs the run's view.
     pub(super) reaches_unknown: bool,
-    /// Channel sites in an adaptor, including any fallback member inputs.
+    /// Channel sites in an adaptor, including any skipped member slots.
     pub channels: Vec<ChannelCall>,
     /// SVC-16: written bounds to check without registering a caller.
     pub(super) skipped_bursts: Vec<ChannelCall>,
@@ -1261,8 +1260,8 @@ impl<'a, 't> Walk<'a, 't> {
         });
     }
 
-    /// Preserve the first written member input if construction might
-    /// select no call. The zero-site rule remains open (#4862).
+    /// Keep a port for a conditional read. SVC-13 requires wiring to
+    /// reject the read if no call is composed.
     fn keep_member_inputs(&mut self, body: &Body) {
         if self.skipped.is_empty() {
             return;
@@ -1292,11 +1291,8 @@ impl<'a, 't> Walk<'a, 't> {
             if first.is_some_and(|i| self.sites.channels[i].at.span.start < call.at.span.start) {
                 continue;
             }
-            if let Some(at) = call.unread_path {
-                self.sites.unread.push(at);
-                continue;
-            }
-            // Keep the fallback first, before any conditional sites.
+            // A silent port occupies this slot until wiring checks the read.
+            // SVC-13: no server or path is needed for a skipped site.
             let place = first.unwrap_or(self.sites.channels.len());
             self.sites.channels.insert(place, call);
         }

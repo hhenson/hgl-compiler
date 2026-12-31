@@ -1274,14 +1274,14 @@ hgraph: done
 - Supplies scheduler state and writes schedule, cancellation and reset using the SDK
   adapter. Distinguishes due scheduler wakes from input ticks. A cancellation
   with an omitted or null tag removes only the earliest untagged pending wake.
-- Drops a nonfuture dated request in graph time, except for the node's first
+- Drops a nonfuture dated request on either clock, except for the node's first
   evaluation when asked at the current time in `start`. Logs the node's
   display name and the requested time on its first drop, then counts later
   drops at stop (TIME-8).
 
 hgl-rust: partial
 
-- A dated wall-clock request checks the clock and the resulting wake before
+- After the evaluation-time check (TIME-8), a dated wall-clock request checks the clock and the resulting wake before
   replacing a pending wake (TYPE-2). Emitting scheduler calls remains open.
 
 ## CAP-5

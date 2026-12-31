@@ -1883,6 +1883,24 @@ adaptor again serves heard {
 
 // ---- What is read through a channel's name ----
 
+/// SVC-13, SVC-40: an ordinary choice can leave a read with no call.
+/// A temporal branch still composes its call, even when never selected.
+#[test]
+fn only_a_composed_channel_call_supplies_members() {
+    channels(
+        r#"fn state_of(x: channel_status) -> i64 { when modified(x) { return 1 } }
+adaptor absent serves heard {
+    if false { sink(1) }
+    heard = state_of(sink.status) #! local:type/channel.call SVC-13
+}
+adaptor present serves heard {
+    if open() { sink(1) }
+    heard = state_of(sink.status)
+}
+"#,
+    );
+}
+
 /// SVC-17 and SVC-33: `status` is a connection of `channel_status` and
 /// `error` one of `error`, of the channel the body calls. SVC-32: what is
 /// sent on a channel it serves is read by the parameter's name.
