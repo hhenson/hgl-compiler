@@ -289,9 +289,8 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// [`Self::source_constant`] of what a call gives a function's generic
-    /// value parameter by its name (GEN-8c), as the same argument written
-    /// after the function's name is read.
+    /// Like [`Self::source_constant`], following value calls when needed for
+    /// a named generic argument (GEN-8c) or a timed trace key (TST-7).
     pub(super) fn computed_constant(
         &self,
         node: &SourceUse,

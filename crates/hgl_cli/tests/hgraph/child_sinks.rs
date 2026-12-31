@@ -71,6 +71,11 @@ fn mapped(d: dict<str, i64>) -> dict<str, i64> {
     return d
 }
 
+# DBG-7, MAP-12: both members tick in the same cycle.
+fn tell(id: str) { when { debug_print("<{}:{}>", id, id) } }
+fn show(ids: set<str>) { map(tell, ids) }
+test member_lines { eval show([{"A", "B"}]) }
+
 # Branch in a branch.
 fn nested_arm(x: i64) -> i64 {
     let ignored = if x >= 0 {
@@ -331,7 +336,7 @@ fn child_sinks_run_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let run = printed_cases("child_sinks", "probe.sinks", SOURCE, 24);
+    let run = printed_cases("child_sinks", "probe.sinks", SOURCE, 25);
 
     // FN-3: neither an unused configuration nor an empty recording
     // changes the number of readers. Each eval starts a fresh graph.
@@ -357,6 +362,13 @@ fn child_sinks_run_on_the_sdk() {
     assert_eq!(run("cap_sink_case"), "paid 1\npaid 2\n");
     assert_eq!(run("cap_restart_case"), "paid a\n");
     assert_eq!(run("mapped_case"), "paid 1\npaid 2\n");
+
+    // DBG-7, MAP-12: independent members can print in either order.
+    let lines = run("member_lines");
+    assert!(
+        matches!(lines.as_str(), "<A:A>\n<B:B>\n" | "<B:B>\n<A:A>\n"),
+        "{lines:?}"
+    );
 
     // Branch in a branch, `let b = a + 1`, generic children, unread no-sink `if`.
     assert_paid_and_charge("nested_arm_case", &run("nested_arm_case"), &[1, 2]);

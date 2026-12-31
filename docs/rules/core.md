@@ -1349,7 +1349,7 @@ hgl-rust: partial
 
 analyser: done
 
-- A call of `make_buffer_pool` whose known settings condition 5 fails is `constant.failure` (UNIT-13, #2825). Tests: `buffer_pools`.
+- The analyser checks known settings of `make_buffer_pool`, including results of value calls, against condition 5. Invalid settings report `constant.failure` in constants, adaptor defaults and binds (UNIT-13, UNIT-8, ERR-9). Tests include `buffer_pools`.
 
 hgraph: done
 
@@ -2125,7 +2125,7 @@ hgraph: done
 
 hgraph: done
 
-- The lines of one cycle stand in the order their nodes are evaluated, a node after those it reads, and the trace is that of the program without them.
+- The lines of one cycle stand in the order their nodes are evaluated, a node after those it reads, and the trace is that of the program without them. Independent map members print whole lines in either order (MAP-12, `child_sinks`).
 
 ## DBG-8
 

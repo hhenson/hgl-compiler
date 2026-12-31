@@ -320,7 +320,13 @@ enum Provider {
     Unknown,
 }
 
-/// What the program says of the calls a condition makes.
+/// UNIT-13: evaluate a constant argument with the selected value functions
+/// and their defaults, for both FN-20 conditions and CAP-9 pool settings.
+pub(crate) fn evaluated_argument(program: &Program, value: &Expr) -> Evaluated<Expr> {
+    constant_argument(program, &Calls(program), value)
+}
+
+/// What the program says of the calls a constant makes.
 struct Calls<'a>(&'a Program);
 
 impl ValueCalls for Calls<'_> {
@@ -685,7 +691,7 @@ impl Check<'_> {
     /// `value`, what a call gives or leaves a parameter to, as a compile-time
     /// constant whose value needs no provider (NATIVE-7).
     fn constant(&self, value: &Expr) -> Given {
-        match constant_argument(self.program, &Calls(self.program), value) {
+        match evaluated_argument(self.program, value) {
             Evaluated::None => Given::Open,
             // Asked of what is written: a call that the evaluation skips
             // needs one all the same.

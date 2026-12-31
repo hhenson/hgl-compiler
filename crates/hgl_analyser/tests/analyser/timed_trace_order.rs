@@ -27,6 +27,37 @@ fn findings(trace: &str, expectation: bool) -> Vec<String> {
     .summary()
 }
 
+/// TST-7, CEVAL-2: compare value calls on both sides of an eval.
+#[test]
+fn computed_keys_are_compared_at_the_second_key() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+const fn one() -> duration => 1us
+const fn later() -> datetime => @2026-01-01T00:00:02Z
+fn pass(x: i64) -> i64 => x
+test order {
+    eval pass([one(): 7, 1us: 9])
+    assert eval pass([0us: 7]) == [one(): 7, 1us: 9]
+    eval pass([later(): 7, @2026-01-01T00:00:01Z: 9])
+    assert eval pass([0us: 7]) == [later(): 7, @2026-01-01T00:00:01Z: 9]
+    eval pass([one(): 7, 2us: 9])
+    let dynamic = 1us
+    eval pass([dynamic: 7, dynamic: 9])
+}
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:26 type/trace.key_order TST-7",
+            "m.hgl:7:46 type/trace.key_order TST-7",
+            "m.hgl:8:28 type/trace.key_order TST-7",
+            "m.hgl:9:48 type/trace.key_order TST-7",
+        ]
+    );
+}
+
 /// TST-7: keys strictly increase in inputs and expectations, using
 /// instant ordering for datetimes rather than their written local time.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]

@@ -207,7 +207,7 @@ impl Typer<'_> {
         // TST-7: "Keys strictly increase". Compare absolute keys by their
         // UTC instant (TYPE-2), using the same normalization as constants.
         // A mixed key type is already reported above and has no order here.
-        let now = match self.source_constant(node, None) {
+        let now = match self.computed_constant(node, None) {
             Ok(ConstantValue::Duration(now)) if *key == Some(Scalar::Duration) => {
                 Some(i128::from(now))
             }
