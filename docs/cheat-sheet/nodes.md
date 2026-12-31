@@ -27,7 +27,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `cache seen: list<i64> = []` | As `state`, but made anew at each start and never recorded | `STATE`; for `state`, `RECORDABLE_STATE` | [TIME-6][time] |
 | `append(seen, price)`, `extend(seen, [price, price])` | One entry, or each of a list, put at the end of a `var`, `state` or `cache` | none | [LIST-1][list], [LIST-2][list] |
 | `inject scheduler`, `schedule(scheduler, 2us, tag: "poll")` | A wake after a duration or at a `datetime`; the tag's last one replaces it | `SCHEDULER`, `.schedule` | [CAP-4][cap] |
-| `when scheduled() { return "woken" }` | The handler for that wake | `.is_scheduled_now` | [TIME-9][time] |
+| `when scheduled() { return "woken" }` | The handler for that wake. Bare `scheduled` without a binding gives `name.unknown`. | `.is_scheduled_now` | [TIME-9][time], [UNIT-10][unit] |
 | `un_schedule(scheduler)`, `un_schedule(scheduler, tag: null)`, `un_schedule(scheduler, tag: "poll")`, `reset(scheduler)` | An omitted or null tag cancels the earliest untagged pending wake, if any. A string cancels the wake under that tag. `reset` cancels all pending wakes. | `.un_schedule`, `.reset` | [CAP-4][cap], [CAP-8][cap] |
 | `inject alarm` | A cheaper scheduler: the earliest wake alone, no tag and no cancelling | none; `SCHEDULER` | [CAP-5][cap], [TIME-11][time] |
 | `inject clock`, `clock.evaluation_time` | This cycle's time; also `.now`, `.cycle_time` and `.next_cycle_evaluation_time` | `CLOCK`, `EvaluationClock` | [CAP-3][cap] |
@@ -53,5 +53,6 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [list]: https://github.com/hhenson/hgl_core/blob/main/spec/list-operations.md
 [map]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [out]: https://github.com/hhenson/hgl_core/blob/main/spec/output.md
+[unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md

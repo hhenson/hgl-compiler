@@ -815,17 +815,12 @@ fn raises_code(
     let Term::Apply { inputs, .. } = body.term(assertion.term) else {
         return;
     };
-    // What stands between the parentheses: every child written but the
-    // block, in written order, those the grammar has no place for last.
+    // TST-10: a block can itself be the code argument. Exclude the
+    // protected body by its role, keeping any extra arguments for recovery.
     let extras = extras(body);
     let arguments: Vec<Use> = inputs
         .iter()
-        .filter(|input| {
-            matches!(
-                input.role,
-                InputRole::Operand(Operand::Code) | InputRole::Operand(Operand::Body)
-            )
-        })
+        .filter(|input| matches!(input.role, InputRole::Operand(Operand::Code)))
         .map(|input| input.value)
         .chain(
             extras
@@ -834,11 +829,7 @@ fn raises_code(
                 .flat_map(|rest| rest.iter().copied()),
         )
         .map(|argument| own(body, argument))
-        .filter(|argument| {
-            let origin = body.origin(argument.at);
-            // TST-10: the block is the assertion's body, no argument.
-            origin.is_written() && origin.form != WrittenForm::Block
-        })
+        .filter(|argument| body.origin(argument.at).is_written())
         .collect();
     let Some(first) = arguments.first() else {
         // The parser already reported a missing argument.
