@@ -821,8 +821,8 @@ fn normalize_result(ty: &mut Type, forms: &[Vec<Type>]) {
 }
 
 /// GEN-3c, GEN-6d.1, TYPE-14: mutually nullable parameters can form a
-/// satisfiable cycle. Leave only the cycle open so a dependent binding
-/// such as `A == list<B>` still contributes its outer shape.
+/// satisfiable cycle. Each nullable binding guarantees a wrapper even
+/// when its payload is unknown. Dependents keep that shape too.
 fn open_result_cycles(pending: &mut [(Location, Argument)]) {
     let mut graph = petgraph::graph::DiGraph::new();
     let nodes: Vec<_> = pending.iter().map(|_| graph.add_node(())).collect();
@@ -839,7 +839,10 @@ fn open_result_cycles(pending: &mut [(Location, Argument)]) {
     for component in petgraph::algo::kosaraju_scc(&graph) {
         if component.len() > 1 || graph.contains_edge(component[0], component[0]) {
             for member in component {
-                pending[member.index()].1 = Argument::Type(Type::Unknown);
+                match &mut pending[member.index()].1 {
+                    Argument::Type(Type::Nullable(payload)) => **payload = Type::Unknown,
+                    binding => *binding = Argument::Type(Type::Unknown),
+                }
             }
         }
     }

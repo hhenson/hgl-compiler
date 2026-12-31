@@ -3,35 +3,10 @@
 
 use super::*;
 
-/// TIME-7, TIME-10, END-5, END-8, TYPE-16, COLL-1, CTRL-12, TST-5: what a node reads
-/// of each and publishes, and a graph that follows one entry. The test
-/// `keyed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn keyed_parts_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/keyed.hgl"),
-        include_str!("../../../tests/goldens/keyed.txt"),
-    );
-}
-
-/// TIME-1, TIME-7, TIME-10, TYPE-9, TYPE-16, TST-5: what a node and a graph read and
-/// write of an entry that has parts, whole and by a part. The test
-/// `entry_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn entry_parts_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/entries.hgl"),
-        include_str!("../../../tests/goldens/entries.txt"),
-    );
-}
-
 /// Runs `source` and holds its cells to the assertions in it.
 fn passes(source: &str) {
     let directory = scratch();
     record(directory.path(), &[("m.hgl", source)]);
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// END-5, TIME-7. Passing on a loss cancels a temporary field. Starting

@@ -1452,7 +1452,7 @@ fn dependent_result_equalities_apply_transitively() {
 }
 
 /// GEN-3c, GEN-6d.1, TYPE-14. B and C can both be `i64?`. Their
-/// cycle leaves the element open, but A must still be a list.
+/// cycle leaves the payload open, but A must have nullable elements.
 #[test]
 fn nullable_cycle_preserves_dependent_result_shape() {
     for guard in [
@@ -1460,6 +1460,8 @@ fn nullable_cycle_preserves_dependent_result_shape() {
         "C == B? && B == C? && A == list<B>",
     ] {
         check_keep_result("T", guard, "i64", "0", false);
+        check_keep_result("T", guard, "list<i64>", "[]", false);
+        check_keep_result("T", guard, "list<B>", "[]", true);
         check_keep_result("T", guard, "A", "x", true);
     }
 }
