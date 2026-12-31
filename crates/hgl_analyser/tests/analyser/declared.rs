@@ -2352,6 +2352,20 @@ fn empty_braced_default_ends_recursive_collection_fields() {
             "type/type.mismatch",
         ]
     );
+    // EXPR-9: the diagnostic names the empty literal for the field's
+    // collection type, including for an inherited field.
+    assert_eq!(
+        wrong
+            .findings
+            .iter()
+            .filter(|finding| finding.code == "type/field.recursive")
+            .map(|finding| finding.message.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "`entries` is a recursive field, and its default is `null` or the empty collection `{:}`",
+            "`members` is a recursive field, and its default is `null` or the empty collection `{,}`",
+        ]
+    );
 }
 
 // ---- Inherited defaults (UNIT-9) ----

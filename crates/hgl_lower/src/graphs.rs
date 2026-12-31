@@ -513,7 +513,20 @@ pub fn continued(program: &Program, statements: &[Stmt], rest: &[Stmt]) -> Vec<S
 /// that they do not declare themselves: the `var`s of what encloses
 /// them that they change.
 pub fn assigned_outside(statements: &[Stmt], value: Option<&Expr>) -> Vec<usize> {
-    use hgl_analyser::hir::{Node, walk_statement_nodes};
+    outside_writes(statements, value, true)
+}
+
+/// CTRL-6, CTRL-14: writes that can supply a selection's outgoing bindings.
+/// A covered default can use storage while wiring, but has no selected exit.
+pub(crate) fn escaping_writes(statements: &[Stmt], value: Option<&Expr>) -> Vec<usize> {
+    outside_writes(statements, value, false)
+}
+
+fn outside_writes(
+    statements: &[Stmt],
+    value: Option<&Expr>,
+    include_covered_defaults: bool,
+) -> Vec<usize> {
     let mut assigned = Vec::new();
     let mut declared = Vec::new();
     let mut visit = |node: Node| match node {
@@ -527,14 +540,41 @@ pub fn assigned_outside(statements: &[Stmt], value: Option<&Expr>) -> Vec<usize>
         }
         _ => {}
     };
-    walk_statement_nodes(statements, &mut visit);
-    if let Some(value) = value {
-        value.walk_nodes(&mut visit);
+    if include_covered_defaults {
+        walk_statement_nodes(statements, &mut visit);
+        if let Some(value) = value {
+            value.walk_nodes(&mut visit);
+        }
+    } else {
+        walk_selected_writes(statements, value, &mut visit);
     }
     assigned.retain(|local| !declared.contains(local));
     assigned.sort_unstable();
     assigned.dedup();
     assigned
+}
+
+/// Visits the selector and named cases of a covered switch, including switches
+/// nested in their expressions and bodies (CTRL-6).
+fn walk_selected_writes(statements: &[Stmt], value: Option<&Expr>, visit: &mut dyn FnMut(Node)) {
+    walk_block_nodes_if(statements, value, &mut |node| {
+        if let Node::Statement(Stmt::Switch {
+            selector,
+            cases,
+            default: Some(_),
+            covered: true,
+            ..
+        }) = node
+        {
+            walk_selected_writes(&[], Some(selector), visit);
+            for case in cases {
+                walk_selected_writes(&case.body, Some(&case.label), visit);
+            }
+            return false;
+        }
+        visit(node);
+        true
+    });
 }
 
 /// Adds what `node`, a part of a child graph's statements, names to

@@ -8,17 +8,15 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use hgl_driver::cases::{Action, TestCase};
-use hgl_driver::launch::select_tests;
 use hgl_driver::tree::SourcePath;
 use hgl_runner::{CaseKind, Selection};
-use hgl_source::SourceMap;
 use serde::Serialize;
 
 use super::application::{DebugLaunch, debug_path};
 use super::commands::{BuildRequest, TestFailure, build_error};
 use super::{BuildPlan, BuildSession, Description, Interrupt, sdk, stamp::Coverage};
 use crate::case_outcome::CaseOutcome;
-use crate::{EXIT_FAILED, EXIT_REJECTED, ProgramSources, TestArgs, write_problems};
+use crate::{EXIT_REJECTED, ProgramSources, TestArgs};
 
 /// The JSON contract read by IDEs. A launch never starts in this command.
 #[derive(Serialize)]
@@ -65,11 +63,7 @@ struct Selected<'a> {
 }
 
 impl<'a> Selected<'a> {
-    fn from_cases(cases: &'a [TestCase], selection: &Selection) -> Result<Self, ExitCode> {
-        let chosen = select_tests(cases, selection).map_err(|problems| {
-            write_problems(&SourceMap::new(), &problems);
-            ExitCode::from(EXIT_FAILED)
-        })?;
+    fn from_cases(chosen: Vec<&'a TestCase>) -> Self {
         let mut selected = Self {
             modules: BTreeMap::new(),
             skipped: Vec::new(),
@@ -110,7 +104,7 @@ impl<'a> Selected<'a> {
                 }
             }
         }
-        Ok(selected)
+        selected
     }
 
     fn stems(&self) -> BTreeSet<&str> {
@@ -213,29 +207,37 @@ fn prepare(
         && let Some(previous) = &session.previous
         && let Some(program) = previous.test_inventory(key)
     {
-        let selected =
-            Selected::from_cases(program.tests.as_deref().unwrap_or_default(), selection)?;
-        if selected.modules.is_empty() {
-            program.warnings.show()?;
-            interrupt.finish().map_err(build_error)?;
-            return Ok(selected.plan(Vec::new()));
-        }
-        if previous.tests_reusable(&session.workspace, key, &selected.stems())
-            && let Some(description) = session
+        let native = Selected::from_cases(program.chosen(&[], selection));
+        let description = if native.modules.is_empty() {
+            None
+        } else if previous.tests_reusable(&session.workspace, key, &native.stems()) {
+            session
                 .toolchain
                 .prepared(&session.workspace.cache, &session.toolchain_key)
-        {
-            hgl_driver::progress::build_reused();
-            program.warnings.show()?;
+        } else {
+            None
+        };
+        if native.modules.is_empty() || description.is_some() {
+            let rejections = request.recheck(
+                &inputs,
+                program,
+                Some(selection),
+                TestFailure::DiagnosticsOnly,
+            )?;
+            let selected = Selected::from_cases(program.chosen(&rejections, selection));
             interrupt.finish().map_err(build_error)?;
-            return selected
-                .describe(session, &description)
-                .map_err(build_error);
+            if let Some(description) = description {
+                hgl_driver::progress::build_reused();
+                return selected
+                    .describe(session, &description)
+                    .map_err(build_error);
+            }
+            return Ok(selected.plan(Vec::new()));
         }
     }
 
-    let (written, program, _) = request.prepare(&inputs, TestFailure::DiagnosticsOnly)?;
-    let selected = Selected::from_cases(program.tests.as_deref().unwrap_or_default(), selection)?;
+    let (written, program, _) = request.prepare(&inputs, Some(selection))?;
+    let selected = Selected::from_cases(program.chosen(&program.rejections, selection));
     if selected.modules.is_empty() {
         interrupt.finish().map_err(build_error)?;
         return Ok(selected.plan(Vec::new()));

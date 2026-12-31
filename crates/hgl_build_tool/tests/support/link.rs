@@ -56,9 +56,9 @@ impl Link {
         }
     }
 
-    /// TERM lets the launcher stop its own process groups. A launcher that
-    /// does not end either is killed.
-    fn give_up(&mut self, child: &mut Child, why: &str) -> ! {
+    /// Stop and reap the launcher before reporting a fixture failure.
+    /// TERM lets it stop its own process groups. If it stays alive, kill it.
+    pub(crate) fn give_up(&mut self, child: &mut Child, why: &str) -> ! {
         let _ = kill_process(Pid::from_child(child), Signal::TERM);
         let _ = self.rest();
         let _ = child.kill();
