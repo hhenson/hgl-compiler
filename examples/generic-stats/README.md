@@ -912,9 +912,12 @@ An `eval` application returning `atomic<Summary<Money>>` is left out:
 `hgl run` currently fails reading an `atomic` struct's output
 (hgl-compiler#1346).
 
-A generic default that takes the zero of each type, chosen by its result,
-is left out: `hgl check` accepts one, and no target writes a call that
-takes it yet ([hgl-compiler#4747](https://github.com/hhenson/hgl-compiler/issues/4747)).
+A generic default can also select an operator by its input. For example,
+in `const on: bool = true || probe(nothing<T>())`, if `nothing<T>()` returns
+`T?` and `probe` accepts only `i64?`, omitting `on` works for `i64` and
+rejects for `str` (UNIT-8, GEN-8d, EXPR-6). This example leaves out both
+that default and a zero chosen by its result. No target writes a call
+that takes either yet ([hgl-compiler#4747](https://github.com/hhenson/hgl-compiler/issues/4747)).
 
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md

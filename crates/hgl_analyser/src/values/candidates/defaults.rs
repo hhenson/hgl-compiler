@@ -54,6 +54,72 @@ fn takes_default_result(
     })
 }
 
+/// GEN-8: a generic construction carries its own name instead of a callee.
+fn default_callee<'p>(program: &'p Program, call: &SourceUse) -> Option<&'p Binding> {
+    call.callee()
+        .and_then(|callee| program.binding_of(callee.owner, callee.used))
+        .or_else(|| {
+            let callee = crate::body::walk::written_callee(call.body(), call.used)?;
+            program.binding_of(call.owner, callee)
+        })
+}
+
+/// UNIT-8, GEN-8: a written type can decide an operand through a nested
+/// call's result. Use the current reading so nothing<T>() becomes concrete
+/// at omission. A call with a fixed result hides its inputs from its parent.
+fn open_operand_type(
+    program: &Program,
+    operation: &SourceUse,
+    written: &WrittenArguments<'_>,
+) -> bool {
+    let mut open = false;
+    operation.visit(|call| {
+        if open {
+            return false;
+        }
+        let root = call.used.term == operation.used.term;
+        let callee = default_callee(program, call);
+        if !root && callee.is_none() {
+            return true;
+        }
+        let given = written(call).map_or(&[][..], |args| &args.arguments);
+        let unresolved = |(_, arg): &(Location, Argument)| {
+            matches!(arg, Argument::Type(ty) if names_parameter(ty))
+        };
+        if root {
+            open = given.iter().any(unresolved);
+            return !open;
+        }
+        let Some(Binding::Declarations { module, declarations }) = callee
+        else {
+            return true;
+        };
+        let mut descend = false;
+        for &index in declarations {
+            match &program.modules[*module].details[index] {
+                Detail::Callable(signature) => {
+                    let Some(result) = &signature.result else {
+                        continue;
+                    };
+                    descend |= names_parameter(result);
+                    open |= signature.written_generics().into_iter().zip(given).any(
+                        |(slot, arg)| {
+                            unresolved(arg) && mentions(result, &[signature.generics[slot].at])
+                        },
+                    );
+                }
+                Detail::Struct(_) => {
+                    open |= given.iter().any(unresolved);
+                    descend = true;
+                }
+                _ => descend = true,
+            }
+        }
+        descend && !open
+    });
+    open
+}
+
 /// GEN-2: a function infers from its result before reading arguments.
 /// For `pass<U>(v: U) -> U`, the requested U also selects a call in v, and
 /// so does the T of `pass<T>(..)`, whatever result is requested (GEN-8). A
@@ -69,13 +135,7 @@ fn call_passes_result(
     let Some(Binding::Declarations {
         module,
         declarations,
-    }) = call
-        .callee()
-        .and_then(|callee| program.binding_of(callee.owner, callee.used))
-        .or_else(|| {
-            let callee = crate::body::walk::written_callee(call.body(), call.used)?;
-            program.binding_of(call.owner, callee)
-        })
+    }) = default_callee(program, call)
     else {
         return false;
     };
@@ -203,7 +263,7 @@ pub(in crate::values) fn settled_operator_error(
     if takes_default_result((program, written), default, expected, operand) {
         return false;
     }
-    !reads_open_value(program, generics, operand)
+    !reads_open_value(program, generics, operand) && !open_operand_type(program, operand, written)
 }
 
 /// GEN-13: a value can be unknown while its declared type is already fixed.

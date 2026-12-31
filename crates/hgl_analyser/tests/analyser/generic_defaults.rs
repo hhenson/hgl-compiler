@@ -1161,3 +1161,40 @@ const fn size<U>(v: U) -> i64 => 3
         );
     }
 }
+
+/// GEN-7 condition 4, UNIT-8, GEN-8d, EXPR-6: skipping evaluation still
+/// requires a candidate for the operand type supplied by the omitting call.
+#[test]
+fn a_written_type_decides_an_operator_operand_in_a_default() {
+    let head = "\
+operator probe<T>(v: T) -> bool
+impl const fn probe(v: i64?) -> bool => true
+const fn nothing<U>() -> U? => null
+";
+    let declared = format!(
+        "{head}const fn n<T, const on: bool = true || probe(nothing<T>())>() -> bool => on\n"
+    );
+    let checked = module(&format!(
+        "{declared}const fn good() -> bool => n<i64>()\n\
+         const fn given() -> bool => n<str, false>()\n"
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+
+    let checked = module(&format!("{declared}const fn bad() -> bool => n<str>()\n"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "operator/operator.no_candidate");
+    assert!(finding.at.starts_with("m.hgl:6:"), "{}", checked.report);
+
+    // UNIT-8: neither a concrete argument nor a fixed result depends on T.
+    for operand in ["nothing<str>()", "fixed<T>()"] {
+        let checked = module(&format!(
+            "{head}const fn fixed<U>() -> str? => null\n\
+             const fn n<T, const on: bool = true || probe({operand})>() -> bool => on\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert_eq!(finding.primary, "probe", "{}", checked.report);
+    }
+}
