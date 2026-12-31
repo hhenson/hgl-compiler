@@ -84,6 +84,25 @@ fn by_number(n: i64, x: i64) -> i64 {
     assert_eq!(text.matches("cases.default(").count(), 1, "{text}");
 }
 
+/// CTRL-6: a `switch` with no result says so, as one with no label has nothing else
+/// from which Rust could tell.
+#[test]
+fn a_switch_without_a_result_names_its_type() {
+    let (text, said) = written(
+        "fn empty(route: i64, x: i64) -> i64 {
+    switch route { }
+    return x
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let parts = [
+        "wiring.switch::<_, ()>(const {",
+        ", route, |cases| {\n    });\n",
+    ];
+    holds(&text, &parts);
+}
+
 /// TIME-2, FN-3, CTRL-14: a branch says where it reads a `var` of the graph around
 /// it, and before the step that does.
 #[test]

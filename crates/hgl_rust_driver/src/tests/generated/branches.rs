@@ -110,7 +110,20 @@ test results {
     assert eval repeated([true, false], [1, _], 2) == [4, 1]
     assert eval named([true, false, true], \"on\") == [\"on\", \"off\", \"on\"]
 }
+fn empty(route: i64, x: i64) -> i64 {
+    switch route { }
+    return x
+}
+fn routed(route: i64, x: i64) {
+    switch route {
+        case 1: check(x)
+        default: check(1)
+    }
+}
 test no_result {
+    assert eval empty([_, _], [1, 2]) == [1, 2]
+    eval routed([2], [0])
+    assert raises(\"numeric.division_by_zero\") { eval routed([1], [0]) }
     eval checked([false], [0])
     assert raises(\"numeric.division_by_zero\") { eval checked([false, true], [0]) }
     eval left([true], [0])

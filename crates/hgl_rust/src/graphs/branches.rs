@@ -160,7 +160,14 @@ impl Writer<'_> {
             let _ = writeln!(cases, "{tab}    cases.{label}{body});");
         }
         let _ = write!(cases, "{tab}}}");
-        ("switch", cases)
+        // CTRL-6: one with no label and no `default` has no closure that says what it
+        // gives, and Rust has to be told.
+        let method = if result == NOTHING {
+            "switch::<_, ()>"
+        } else {
+            "switch"
+        };
+        (method, cases)
     }
 
     /// The closure that wires `branch`, whose text goes on at `depth`.
