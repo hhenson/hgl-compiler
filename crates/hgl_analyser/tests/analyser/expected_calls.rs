@@ -1216,3 +1216,76 @@ const fn b() -> i64 => positive({-2, 1}) + positive({,}) + positive({1,})
         ]
     );
 }
+
+/// FN-20, TYPE-8: equal contents in different boxes are distinct keys,
+/// including when a box is a field of a key.
+#[test]
+fn boxed_keys_keep_their_payload_types() {
+    let source = r#"const NUMBERS: list<i64> = []
+const WORDS: list<str> = []
+struct Wrapped { item: any }
+const fn members(a: any, b: any) -> set<any> => {a, b}
+const fn entries(a: any, b: any) -> dict<Wrapped, i64> =>
+    {Wrapped(item: a): 1, Wrapped(item: b): 2}
+const fn distinct(a: any, b: any) -> i64
+    expect len(members(a, b)) == 2 raises "order.lot"
+    expect len(entries(a, b)) == 2 raises "order.floor"
+    expect false raises "order.price"
+=> 1
+const fn check_boxes() -> i64 => distinct(NUMBERS, WORDS) + distinct(NUMBERS, NUMBERS)
+"#;
+    assert_eq!(
+        found_deep(source),
+        [
+            "12 constraint/order.price distinct(NUMBERS, WORDS)",
+            "12 constraint/order.lot distinct(NUMBERS, NUMBERS)",
+        ]
+    );
+}
+
+/// TYPE-1, FN-20, ERR-9: inserting an unstable box fails the evaluation
+/// of that line. It cannot hide a later false line.
+#[test]
+fn unstable_boxed_keys_fail_at_insertion() {
+    let source = r#"const fn bad_set(x: any) -> i64
+    expect len({x,}) == 0 raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn bad_dict(x: any) -> i64
+    expect len({x: 1}) == 0 raises "order.floor"
+    expect false raises "order.price"
+=> 1
+const FLOATS: list<f64> = []
+const fn check_set() -> i64 => bad_set(1.0) + bad_set(1)
+const fn check_dict() -> i64 => bad_dict(1.0) + bad_dict(FLOATS)
+"#;
+    assert_eq!(
+        found_deep(source),
+        [
+            "10 constraint/order.price bad_set(1.0)",
+            "10 constraint/order.lot bad_set(1)",
+            "11 constraint/order.price bad_dict(1.0)",
+            "11 constraint/order.price bad_dict(FLOATS)",
+        ]
+    );
+}
+
+/// TYPE-25, FN-20: the id alone distinguishes items. Until the reader
+/// projects nested keys it must leave this comparison to the run.
+#[test]
+fn a_projected_collection_inside_a_key_is_not_compared_by_all_fields() {
+    let source = r#"struct Item {
+    id: i64
+    quantity: i64
+}
+struct Bucket { items: set<Item with key {.id}> }
+const fn same(a: Bucket, b: Bucket) -> i64
+    expect len({a, b}) == 1 raises "order.lot"
+=> 1
+const fn trial() -> i64 => same(
+    Bucket(items: {Item(id: 1, quantity: 2),}),
+    Bucket(items: {Item(id: 1, quantity: 3),})
+)
+"#;
+    assert_eq!(found_deep(source), NONE);
+}
