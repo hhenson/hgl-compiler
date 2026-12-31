@@ -201,7 +201,11 @@ impl Typer<'_> {
     /// the type its arrow states, with `binding` in place of a
     /// quantifier's name. `None` for one that names no operator, or is
     /// supplied with what is no type.
-    fn requirement_of(&self, call: &SourceUse, binding: &[(Location, Argument)]) -> Option<Tested> {
+    pub(super) fn requirement_of(
+        &self,
+        call: &SourceUse,
+        binding: &[(Location, Argument)],
+    ) -> Option<Tested> {
         // What the `read` pass said a type written here means, with a
         // quantifier's name in place.
         self.requirement_read(call, &|node| {
@@ -533,12 +537,11 @@ impl Typer<'_> {
             return Vec::new();
         };
         let mut requirements = self.requirements();
-        // GEN-7b, GEN-10: the speculative loop pass has no fixed
-        // requirement slot. Its each evidence lasts only for this read.
-        if self.modes.admitting_branch() {
-            let types: Vec<_> = given.iter().map(|argument| argument.ty()).collect();
-            requirements.extend(self.member_requirements(&types));
-        }
+        // GEN-7b, GEN-10h: what an `each` states of the pack's members it
+        // states of each one that this use gives. No position among the
+        // requirements answers it: each instance selects (GEN-7e).
+        let types: Vec<_> = given.iter().map(|argument| argument.ty()).collect();
+        requirements.extend(self.member_requirements(&types));
         if !requirements
             .iter()
             .any(|requirement| requirement.operator == operator)
