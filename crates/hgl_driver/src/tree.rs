@@ -6,7 +6,8 @@
 //! what a library keeps beside its manifest for one of its modules, and
 //! knows whether the tree is the user's own. The lookup is by file: a
 //! project that is no library has modules of any name but its libraries'
-//! (LIB-16).
+//! (LIB-16). The tree also has the names its manifest declares, to which the
+//! `use` lines of its files are held (LIB-12).
 
 use std::collections::BTreeSet;
 use std::io;
@@ -45,7 +46,15 @@ pub struct Tree {
     /// For the project, the names of the libraries this command reads with
     /// it, one with no source file among them (LIB-16). Empty for a library.
     pub uses: BTreeSet<String>,
+    /// The names in the manifest's own `[dependencies]` (LIB-12).
+    pub names: BTreeSet<String>,
+    /// For the project, the names in its `[test-dependencies]`, which only
+    /// its files under `tests` may use (LIB-12). Empty for a library.
+    pub test_names: BTreeSet<String>,
 }
+
+/// LIB-14: what a project that does not name `std` is told.
+pub const MISSING_STD: &str = "`std` is missing from `hgl.toml`. Run `hgl add std`";
 
 impl Tree {
     /// Whether a file of this tree may be of `module`, a dotted path (LIB-16).
@@ -71,6 +80,96 @@ impl Tree {
             )),
             _ => Ok(()),
         }
+    }
+
+    /// The name of the library this tree is; `None` for the project's own,
+    /// which no manifest of the build names.
+    fn as_library(&self) -> Option<&str> {
+        match self.kind {
+            TreeKind::Project | TreeKind::Tests => None,
+            TreeKind::Path | TreeKind::Fetched => self.library.as_deref(),
+        }
+    }
+
+    /// Whether both trees are of one manifest: the project's `source` and its
+    /// `tests` are.
+    fn same_owner(&self, other: &Tree) -> bool {
+        self.directory == other.directory
+    }
+
+    /// LIB-12: whether a file of this tree may name a module of `other` in a
+    /// `use`: one of its own manifest, or of a library the manifest names.
+    pub(crate) fn may_use(&self, other: &Tree) -> bool {
+        self.same_owner(other)
+            || other.as_library().is_some_and(|library| {
+                self.names.contains(library)
+                    || (self.kind == TreeKind::Tests && self.test_names.contains(library))
+            })
+    }
+
+    /// Why a file of this tree may not `use` the `module` of `other`, and the
+    /// notes that say what to do. `all` are the trees of the program.
+    pub(crate) fn refusal<'a>(
+        &self,
+        module: &str,
+        other: &Tree,
+        all: impl Iterator<Item = &'a Tree>,
+    ) -> (String, Vec<String>) {
+        let manifest = self.manifest.display();
+        let Some(library) = other.as_library() else {
+            let message = format!(
+                "module `{module}` is the project's, and {manifest} is a library's: a library \
+                 uses only its own modules and those of the libraries its manifest names"
+            );
+            return (message, Vec::new());
+        };
+        let for_tests = self.test_names.contains(library);
+        let named = if for_tests {
+            "names in `[test-dependencies]` only: a file under `source` cannot use it"
+        } else {
+            "does not name"
+        };
+        let message =
+            format!("module `{module}` is of the library `{library}`, which {manifest} {named}");
+        let mut notes = Vec::new();
+        // A set, as a tree is given once for each of its files.
+        let through: BTreeSet<String> = all
+            .filter(|tree| !self.same_owner(tree))
+            .filter(|tree| tree.names.contains(library) || tree.test_names.contains(library))
+            .map(|tree| match tree.as_library() {
+                Some(name) => format!("the library `{name}`"),
+                None => "the project".to_string(),
+            })
+            .collect();
+        if !through.is_empty() {
+            let through: Vec<String> = through.into_iter().collect();
+            notes.push(format!(
+                "the build has `{library}` through {}",
+                through.join(" and ")
+            ));
+        }
+        let project = matches!(self.kind, TreeKind::Project | TreeKind::Tests);
+        notes.push(if self.kind == TreeKind::Fetched {
+            // LIB-11: its tree is never changed, so its user cannot repair it.
+            format!(
+                "a fetched library is not edited: a release of `{}` has to name `{library}`",
+                self.library.as_deref().unwrap_or_default()
+            )
+        } else if library == "std" && project && !for_tests {
+            MISSING_STD.to_string()
+        } else if library == "std" {
+            format!(
+                "`std` is missing from `[dependencies]` in {manifest}. Run `hgl add std` in that \
+                 directory"
+            )
+        } else {
+            // `hgl add NAME` finds `std` alone by its name (LIB-4).
+            format!(
+                "name it in `[dependencies]` in {manifest}: run `hgl add --git ADDRESS` in that \
+                 directory, or write `{library} = {{ path = \"DIRECTORY\" }}` there"
+            )
+        });
+        (message, notes)
     }
 }
 
@@ -187,6 +286,8 @@ mod tests {
             release: None,
             kind,
             uses: BTreeSet::new(),
+            names: BTreeSet::new(),
+            test_names: BTreeSet::new(),
         })
     }
 
@@ -291,6 +392,60 @@ mod tests {
                 assert_eq!(file.slice(diagnostic.primary.span), "pricingx.curve");
             }
         }
+    }
+
+    /// LIB-12: a file uses its own manifest's modules and those of the
+    /// libraries it names. Only the project's tests have its test names, and
+    /// no library has a module of the project.
+    #[test]
+    fn a_tree_uses_what_its_own_manifest_names() {
+        let set = |names: &[&str]| -> BTreeSet<String> {
+            names.iter().map(ToString::to_string).collect()
+        };
+        let make = |at: &str, library: Option<&str>, kind, names: &[&str], test_names: &[&str]| {
+            let mut tree = Arc::unwrap_or_clone(tree(Path::new(at), library, kind));
+            tree.names = set(names);
+            tree.test_names = set(test_names);
+            tree
+        };
+        let source = make("p", None, TreeKind::Project, &["a"], &["b"]);
+        let tests = make("p", None, TreeKind::Tests, &["a"], &["b"]);
+        let a = make("a", Some("a"), TreeKind::Path, &["c"], &[]);
+        let b = make("b", Some("b"), TreeKind::Fetched, &[], &[]);
+        let c = make("c", Some("c"), TreeKind::Path, &[], &[]);
+        for (from, to, taken) in [
+            (&source, &source, true),
+            (&source, &tests, true),
+            (&tests, &source, true),
+            (&source, &a, true),
+            (&tests, &a, true),
+            (&source, &b, false),
+            (&tests, &b, true),
+            (&source, &c, false),
+            (&tests, &c, false),
+            (&a, &a, true),
+            (&a, &c, true),
+            (&a, &b, false),
+            (&b, &c, false),
+            (&a, &source, false),
+            (&a, &tests, false),
+        ] {
+            assert_eq!(from.may_use(to), taken, "{from:?} {to:?}");
+        }
+
+        let all = || [&source, &tests, &a, &b, &c].into_iter();
+        let (message, notes) = source.refusal("c.m", &c, all());
+        assert!(message.ends_with("hgl.toml does not name"), "{message}");
+        assert_eq!(notes[0], "the build has `c` through the library `a`");
+        assert!(notes[1].contains("hgl add --git"), "{notes:?}");
+        let (message, _) = source.refusal("b", &b, all());
+        assert!(message.contains("`[test-dependencies]` only"), "{message}");
+        let (_, notes) = b.refusal("a", &a, all());
+        assert_eq!(notes[0], "the build has `a` through the project");
+        assert!(notes[1].contains("a release of `b`"), "{notes:?}");
+        let (message, notes) = a.refusal("app", &source, all());
+        assert!(message.contains("is the project's"), "{message}");
+        assert!(notes.is_empty(), "{notes:?}");
     }
 
     /// A path library inside the project's source root owns its files in

@@ -11,7 +11,7 @@ use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, CommandFactory};
 use hgl_driver::EXIT_FAILED;
 use hgl_driver::target::PrepareArgs;
-use hgl_driver::tree::{SourcePath, Tree, TreeKind};
+use hgl_driver::tree::{MISSING_STD, SourcePath, Tree, TreeKind};
 use hgl_fetch::{Cache, Event, Missing};
 use hgl_manifest::{MANIFEST_FILE, Manifest, Source, compiler_release, find_manifest};
 
@@ -220,13 +220,18 @@ fn source(manifest: &Manifest) -> Result<&[PathBuf], String> {
 }
 
 /// The tree `manifest` heads, with the names of the libraries it `uses` where
-/// it is the project's.
+/// it is the project's. A library's `[test-dependencies]` are for its own
+/// tests, which no user of it reads.
 fn tree(
     manifest: &Manifest,
     kind: TreeKind,
     release: Option<String>,
     uses: BTreeSet<String>,
 ) -> Arc<Tree> {
+    let test_names = match kind {
+        TreeKind::Project | TreeKind::Tests => manifest.test_dependencies.keys().cloned().collect(),
+        TreeKind::Path | TreeKind::Fetched => BTreeSet::new(),
+    };
     Arc::new(Tree {
         directory: manifest.directory().to_path_buf(),
         manifest: manifest.file.clone(),
@@ -234,6 +239,8 @@ fn tree(
         release,
         kind,
         uses,
+        names: manifest.dependencies.keys().cloned().collect(),
+        test_names,
     })
 }
 
@@ -259,7 +266,7 @@ fn missing_std(
     let first = path
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .next();
-    (first == Some("std")).then_some("`std` is missing from `hgl.toml`. Run `hgl add std`")
+    (first == Some("std")).then_some(MISSING_STD)
 }
 
 #[cfg(test)]
@@ -373,6 +380,14 @@ mod tests {
                 &["far", "local"]
             };
             let uses: BTreeSet<String> = names.iter().map(ToString::to_string).collect();
+            let declared = |kind: TreeKind, names: &[&str]| -> BTreeSet<String> {
+                match kind {
+                    TreeKind::Project | TreeKind::Tests => {
+                        names.iter().map(ToString::to_string).collect()
+                    }
+                    TreeKind::Path | TreeKind::Fetched => BTreeSet::new(),
+                }
+            };
             let mut wanted: Vec<_> = wanted
                 .into_iter()
                 .map(|(source, (name, directory, kind))| SourcePath {
@@ -387,6 +402,8 @@ mod tests {
                             TreeKind::Project | TreeKind::Tests => uses.clone(),
                             TreeKind::Path | TreeKind::Fetched => BTreeSet::new(),
                         },
+                        names: declared(*kind, &["far", "local"]),
+                        test_names: declared(*kind, &["probe"]),
                     })),
                 })
                 .collect();

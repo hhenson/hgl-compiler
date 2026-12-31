@@ -17,12 +17,17 @@ use walkdir::WalkDir;
 
 use crate::EXIT_FAILED;
 use crate::progress::{self, Phase};
-use crate::tree::{SourcePath, SourceTrees, closeness};
+use crate::tree::{SourcePath, SourceTrees, Tree, closeness};
 
 /// The local code of a module outside the names its manifest gives it, or in
 /// those of a library of the build (LIB-16). The specification catalogues
 /// none: the library rules are not its own.
 pub const MODULE_OWNER: &str = "module.owner";
+
+/// The local code of a `use` of a library's module where the manifest of the
+/// file does not name the library (LIB-12). The specification catalogues
+/// none, as for [`MODULE_OWNER`].
+pub const IMPORT_UNDECLARED_LIBRARY: &str = "import.undeclared_library";
 
 /// The path of core's module (UNIT-11).
 pub const CORE_MODULE: &str = Program::CORE;
@@ -506,6 +511,7 @@ fn parse_sources_inner(
         files.push(parsed);
     }
     check_owners(&inputs.trees, &files, &mut diagnostics);
+    check_uses(&inputs.trees, &files, &mut diagnostics);
     // A program that brings its own `module core` is checked with that
     // one: this is how core itself is checked. A file whose `module core`
     // line is annotated owns a rejection case and is omitted from the
@@ -582,6 +588,51 @@ fn check_owners(trees: &SourceTrees, files: &[ParsedFile], diagnostics: &mut Dia
             Diagnostic::error(Category::Module, Code::Local(MODULE_OWNER), at, message)
                 .with_rule("LIB-16"),
         );
+    }
+}
+
+/// LIB-12: a `use` names a module of the file's own manifest, of Core, or of
+/// a library that manifest names. This is the only check: what an exported
+/// declaration reaches is used without an entry, as a file names another
+/// module in a `use` only (UNIT-2, UNIT-3). A module that no file declares is
+/// the analyser's to report. A file under a root given on the command line
+/// has no manifest, and is not checked.
+fn check_uses(trees: &SourceTrees, files: &[ParsedFile], diagnostics: &mut Diagnostics) {
+    let mut owners: HashMap<String, Vec<&Tree>> = HashMap::new();
+    for file in files {
+        if let (Some(tree), Some(module)) = (trees.tree(file.file), declared_module(file)) {
+            owners.entry(module).or_default().push(tree);
+        }
+    }
+    for file in files {
+        let Some(tree) = trees.tree(file.file) else {
+            continue;
+        };
+        let paths = file
+            .root
+            .children()
+            .filter_map(ast::UseDecl::cast)
+            .filter_map(|import| import.path())
+            .filter(ast::ModulePath::is_complete);
+        for path in paths {
+            let module = path.dotted();
+            let Some(owners) = owners.get(&module) else {
+                continue;
+            };
+            // They differ only where `check_owners` has reported one.
+            if module == CORE_MODULE || owners.iter().any(|owner| tree.may_use(owner)) {
+                continue;
+            }
+            let (message, notes) = tree.refusal(&module, owners[0], trees.all());
+            let refused = Diagnostic::error(
+                Category::Module,
+                Code::Local(IMPORT_UNDECLARED_LIBRARY),
+                Location::new(file.file, path.syntax().span()),
+                message,
+            )
+            .with_rule("LIB-12");
+            diagnostics.emit(notes.into_iter().fold(refused, Diagnostic::with_note));
+        }
     }
 }
 

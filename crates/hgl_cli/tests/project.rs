@@ -612,6 +612,184 @@ fn a_module_outside_its_librarys_names_is_refused() {
     run(dir, &["check"], 0);
 }
 
+/// Writes the path library `name` in a directory of its name, with one
+/// source file.
+fn path_library(dir: &Path, name: &str, tables: &str, source: &str) {
+    write(
+        dir,
+        &format!("{name}/hgl.toml"),
+        &format!("source = ['lib']\n[library]\nname = '{name}'\n{tables}"),
+    );
+    write(dir, &format!("{name}/lib/m.hgl"), source);
+}
+
+/// Runs a command that refuses one `use` (LIB-12) and gives what it says.
+fn undeclared(dir: &Path, args: &[&str]) -> String {
+    let error = text(&run(dir, args, 1).stderr);
+    let count = error.matches("import.undeclared_library").count();
+    assert_eq!(count, 1, "{args:?}: {error}");
+    error
+}
+
+/// LIB-12: a library's file uses what that library's own manifest names. That
+/// the project names it too is not enough. Roots given are not checked.
+#[test]
+fn a_library_names_the_libraries_it_uses() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    write(
+        dir,
+        "hgl.toml",
+        &format!("{SOURCE}[dependencies]\na = {{ path = 'a' }}\nb = {{ path = 'b' }}\n"),
+    );
+    write(
+        dir,
+        "src/app.hgl",
+        "module app\nuse a::{twice}\nuse b::{one}\nconst fn two() -> i64 => twice(one())\n",
+    );
+    let source = "module a\nuse b::{one}\nexport const fn twice(x: i64) -> i64 => x + one()\n";
+    path_library(dir, "a", "", source);
+    path_library(
+        dir,
+        "b",
+        "",
+        "module b\nexport const fn one() -> i64 => 1\n",
+    );
+    run(dir, &["fetch"], 0);
+    let manifest = Path::new("a").join("hgl.toml").display().to_string();
+    for args in COMMANDS {
+        let error = undeclared(dir, args);
+        assert!(
+            error.contains(&manifest)
+                && error.contains("the library `b`")
+                && error.contains("through the project")
+                && error.contains("hgl add --git"),
+            "{args:?}: {error}"
+        );
+    }
+    run(dir, &["check", "src", "a/lib", "b/lib"], 0);
+
+    path_library(dir, "a", "[dependencies]\nb = { path = '../b' }\n", source);
+    run(dir, &["fetch"], 0);
+    run(dir, &["check"], 0);
+}
+
+/// LIB-12: `[test-dependencies]` are for the files under `tests` only.
+#[test]
+fn a_test_dependency_is_used_in_tests_only() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    write(
+        dir,
+        "hgl.toml",
+        &format!("{SOURCE}tests = ['cases']\n[test-dependencies]\na = {{ path = 'a' }}\n"),
+    );
+    path_library(
+        dir,
+        "a",
+        "",
+        "module a\nexport const fn one() -> i64 => 1\n",
+    );
+    write(dir, "src/app.hgl", "module app\n");
+    write(dir, "cases/t.hgl", "module cases\nuse a::{one}\n");
+    run(dir, &["fetch"], 0);
+    run(dir, &["test"], 0);
+
+    write(dir, "src/app.hgl", "module app\nuse a::{one}\n");
+    let error = undeclared(dir, &["test"]);
+    assert!(
+        error.contains("app.hgl") && error.contains("`[test-dependencies]` only"),
+        "{error}"
+    );
+    // Without the tests the library is in no root (UNIT-2).
+    let error = text(&run(dir, &["check"], 1).stderr);
+    assert!(
+        error.contains("import.unknown_module") && !error.contains("undeclared_library"),
+        "{error}"
+    );
+}
+
+/// LIB-12, UNIT-11: a file's own tree and the prelude need no entry.
+#[test]
+fn a_projects_own_modules_and_the_prelude_need_no_entry() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    write(dir, "hgl.toml", SOURCE);
+    write(
+        dir,
+        "src/own.hgl",
+        "module own.part\nexport const fn one() -> i64 => 1\n",
+    );
+    write(
+        dir,
+        "src/app.hgl",
+        "module app\nuse own.part::{one}\nconst fn two() -> i64 => one() + 1\n",
+    );
+    write(
+        dir,
+        "src/prelude.hgl",
+        "module plain\nconst fn size(x: i64) -> i64 => abs(x)\n",
+    );
+    run(dir, &["check"], 0);
+}
+
+/// LIB-12, LIB-14, UNIT-3: what an exported signature reaches is used with no
+/// entry for its library. A `use` of that library needs one.
+#[test]
+fn a_librarys_types_are_used_without_naming_their_library() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    local(dir, "[dependencies]\nstd = { path = '../std' }\n");
+    path_library(
+        dir,
+        "std",
+        "",
+        "module std.stream\nexport struct Reading { value: i64 }\n\
+         export const fn reading(x: i64) -> Reading => Reading(value: x)\n",
+    );
+    write(
+        dir,
+        "local/lib/p.hgl",
+        "module pricing.curve\nuse std.stream::{Reading, reading}\n\
+         export const fn mid(x: i64) -> Reading => reading(x)\n\
+         export const fn spread(from: Reading) -> i64 => from.value\n",
+    );
+    let app = "module app\nuse pricing.curve::{mid, spread}\n";
+    let body = "const fn both() -> i64 => spread(mid(1)) + mid(2).value\n";
+    write(dir, "src/app.hgl", &format!("{app}{body}"));
+    run(dir, &["fetch"], 0);
+    run(dir, &["check"], 0);
+
+    write(
+        dir,
+        "src/app.hgl",
+        &format!("{app}use std.stream::{{reading}}\n{body}"),
+    );
+    for args in COMMANDS {
+        let error = undeclared(dir, args);
+        assert!(
+            error.contains("the build has `std` through the library `pricing`"),
+            "{error}"
+        );
+        assert_eq!(error.matches(HINT).count(), 1, "{error}");
+    }
+    let json = run(dir, &["check", "--json"], 1);
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let notes = report["diagnostics"][0]["notes"].as_array().unwrap();
+    assert!(notes.iter().any(|note| note == HINT), "{notes:?}");
+    run(dir, &["check", "src", "local/lib", "std/lib"], 0);
+
+    write(
+        dir,
+        "hgl.toml",
+        &format!(
+            "{SOURCE}[dependencies]\npricing = {{ path = 'local' }}\nstd = {{ path = 'std' }}\n"
+        ),
+    );
+    run(dir, &["fetch"], 0);
+    run(dir, &["check"], 0);
+}
+
 /// LIB-6, LIB-10, LIB-11: fetch cannot repair an invalid lock or an
 /// unreadable or invalid manifest in a tree that is already present.
 #[test]
