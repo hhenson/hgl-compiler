@@ -141,6 +141,21 @@ impl<'a> Typer<'a> {
             let Some(ty) = ty else {
                 return Ok(false);
             };
+            // GEN-5d, GEN-16: a text conversion may take an existing
+            // optional delta, but its parameter cannot create one by
+            // contextualising the operand (TYPE-14, TYPE-16g).
+            if let Type::Delta(inner) = ty
+                && (matches!(inner.as_ref(), Type::Nullable(_))
+                    || matches!(inner.as_ref(), Type::Atomic(t) if matches!(t.as_ref(), Type::Nullable(_))))
+                && place == Place::Parameter(0)
+                && signature.result == Some(Type::Scalar(Scalar::Str))
+                && Some(operator.module) == self.env.program.core()
+                && self.env.program.modules[operator.module].declarations[operator.declaration].name
+                    == "convert"
+                && given.ty() != ty
+            {
+                return Ok(false);
+            }
             if !self.candidate_argument_admits(
                 given,
                 place,

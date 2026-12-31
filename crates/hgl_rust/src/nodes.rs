@@ -54,6 +54,9 @@ pub(crate) fn write(
         module,
         names,
         bindings: &node.locals,
+        buffers: Default::default(),
+        dictionaries: Default::default(),
+        indexed: Default::default(),
         result: None,
         arrives: false,
         inline_time: false,
@@ -342,6 +345,12 @@ struct Writer<'a> {
     module: usize,
     names: &'a ProgramNames,
     locals: Vec<String>,
+    /// Mutable text locals held as growable strings until read.
+    buffers: std::collections::HashSet<LocalId>,
+    /// Ordinary dictionary parameters that cannot change (FN-15).
+    dictionaries: std::collections::HashSet<LocalId>,
+    /// Those for which the body requests an index, in declaration order.
+    indexed: std::collections::BTreeSet<LocalId>,
     piece: Piece,
 }
 

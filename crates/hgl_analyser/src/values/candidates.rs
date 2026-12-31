@@ -4,7 +4,7 @@
 //! name both select here. `selected_calls` makes the call of the one
 //! selected.
 
-use super::call_terms::{CallbackOption, CallbackOptionSource, CallbackRequest, Place, Wanted};
+use super::call_terms::{CallbackRequest, Place, Wanted};
 use super::law_calls::given_for;
 use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
 use crate::declared::{
@@ -36,8 +36,8 @@ pub(crate) use at_instance::in_instance;
 mod binding;
 mod defaults;
 pub(super) use defaults::{
-    FailedDefault, Implementation, Read, TakenDefault, declared_arguments, reads_open_value,
-    reads_type, settled_operator_error,
+    Implementation, Read, TakenDefault, declared_arguments, reads_open_value, reads_type,
+    settled_operator_error,
 };
 mod exact;
 use exact::callback_input_from_arguments;
@@ -132,8 +132,8 @@ use super::fit::{
 };
 use super::forms::Taken;
 use super::inference::{
-    defaulted_argument, infer_from_place, mentions, pack_bounds, resized_list, unsaid,
-    widening_input,
+    defaulted_argument, infer_from_place, mentions, pack_bounds, resized_list,
+    settle_argument_tuples, unsaid, widen_inputs,
 };
 use super::lifting::preferred_call_role;
 use super::operators::ReflectedCall;
@@ -703,29 +703,6 @@ impl<'a> Typer<'a> {
         )
     }
 
-    fn admit_candidates(
-        &mut self,
-        operator: OperatorRef,
-        candidates: &[Candidate<'a>],
-        given: &[Given],
-        wanted: &Wanted,
-        options: AdmissionOptions<'_>,
-    ) -> Selection<'a> {
-        let sequence = (!options.requirement_probe
-            && sequence_readings::may_compete(self.env.program, candidates, given, wanted))
-        .then(|| self.sequence_candidates(operator, candidates, given, wanted, options))
-        .flatten();
-        let selection = sequence.unwrap_or_else(|| {
-            let group = CandidateGroup::all(candidates);
-            self.admit_reading(operator, group, given, wanted, options)
-        });
-        let (selected, untold) = &selection.0;
-        if selected.len() > 1 && !untold {
-            self.tied_repeat(operator, options.frame, selected);
-        }
-        selection
-    }
-
     /// Ordinary admission and ranking within one reading (GEN-5).
     fn admit_reading(
         &mut self,
@@ -1153,8 +1130,9 @@ impl<'a> Typer<'a> {
                 argument.reads_child()
                     || !argument.by_place && matches!(argument.ty(), Type::Result { .. })
             })
-            && (given.iter())
-                .any(|argument| !argument.by_place && matches!(argument.ty(), Type::Nullable(_)));
+            && given
+                .iter()
+                .any(|argument| matches!(argument.ty(), Type::Nullable(_)));
         let of_core = self.slices_a_row(operator, public, given);
         let kept = |module: usize| !of_core || Some(module) == program.core();
         for &candidate in group.candidates.iter().filter(|of| kept(of.0)) {
@@ -2219,19 +2197,23 @@ impl<'a> Typer<'a> {
                     return None;
                 }
                 // A bare operator with no matching function target is
-                // a nonmatch of the outer call (GEN-5). A named
-                // function's type or an anonymous body's own error is
-                // still reported against this candidate (FN-17).
+                // a nonmatch of the outer call (GEN-5). So is a temporal
+                // function where only a value candidate can take the
+                // call and it needs a value function (GEN-6j.2).
                 let node = given.node.as_ref()?.ungrouped();
-                if node.is_name()
+                // FN-17d: resolve a specialized function by the same
+                // role preference as a bare name. An explicit operator
+                // reference keeps its own template diagnostic.
+                if (node.is_name() || node.reference())
                     && self.source_local(&node).is_none()
-                    && let Some((module, names)) = self.named_declarations(&node)
-                    && names.iter().any(|&index| {
-                        self.env.program.modules[module].declarations[index].kind
-                            == crate::program::DeclarationKind::Operator
-                    })
+                    && let Some((module, index)) = self.named_callback(&node, template.value)
                 {
-                    errors.retain(|error| !super::fit::misfit(error));
+                    let kind = program.modules[module].declarations[index].kind;
+                    if node.is_name() && kind == DeclarationKind::Operator
+                        || template.value && value_candidate && kind.role() == Some(Role::Temporal)
+                    {
+                        errors.retain(|error| !super::fit::misfit(error));
+                    }
                 }
                 return Some(Err(Failure {
                     diagnostics: errors,
@@ -2379,32 +2361,6 @@ fn exact_dictionary_fallback(signature: &Signature, given: &[Given], bound: &[Pl
             && !argument.node.as_ref().is_some_and(written_null)
             && dictionary_fallback_type(argument, &signature.parameters[2].ty)
     })
-}
-
-impl CallbackOption<'_> {
-    fn fit(&self, typer: &Typer<'_>, expected: &Type) -> Result<ConstantValue, Fault> {
-        if let CallbackOptionSource::Written(node) = &self.source {
-            return typer.given_constant(node, Some(expected));
-        }
-        let read = crate::constant::Typed::of(self.value.value.clone(), Some(self.ty.clone()));
-        crate::constant::fit(read, Some(expected), typer.env.program).or_else(|fault| {
-            // EXPR-5 contextualizes literals in the candidate's type.
-            // Read in the definition scope so a named constant keeps its type.
-            if let CallbackOptionSource::Default {
-                node,
-                generics,
-                arguments,
-            } = &self.source
-                && let Ok(value) =
-                    typer.instance_default_value(node.view(), expected, (generics, arguments))
-                && literals::widens_default_literals(&self.value.value, &value)
-            {
-                Ok(value)
-            } else {
-                Err(fault)
-            }
-        })
-    }
 }
 
 impl CallbackRequest<'_> {

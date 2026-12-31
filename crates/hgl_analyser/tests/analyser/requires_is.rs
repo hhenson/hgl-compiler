@@ -406,19 +406,29 @@ fn graph(r: Round) -> Round? => widen(r)
     }
 }
 
-/// GEN-3e.3, TYPE-14: Box<U> is concrete before U is known.
+/// GEN-3e.3, GEN-7d, TYPE-14: a concrete parent can name an open
+/// type or a constant fixed by the same requirement.
 #[test]
 fn a_dependent_concrete_bound_retains_the_nullable_widening() {
-    let checked = common::module(
+    for source in [
         "struct Box<U> { item: U }
 fn widen<T, U>(x: T, y: U) -> Box<U>? requires T is Box<U> => x
 fn graph(x: Box<i64>) -> Box<i64>? => widen(x, 1)
 ",
-    );
-    assert!(!checked.rejected, "{}", checked.report);
-    let mut widened = false;
-    hgl_analyser::hir::walk_statements(&common::body(&checked, "widen").statements, &mut |value| {
-        widened |= value.widened;
-    });
-    assert!(widened);
+        "struct Box<const N: i64> { item: i64 }
+fn widen<T, const N: i64>(x: T) -> Box<N>? requires N == 3 && T is Box<N> => x
+fn graph(x: Box<3>) -> Box<3>? => widen<Box<3>, 3>(x)
+",
+    ] {
+        let checked = common::module(source);
+        assert!(!checked.rejected, "{}", checked.report);
+        let mut widened = false;
+        hgl_analyser::hir::walk_statements(
+            &common::body(&checked, "widen").statements,
+            &mut |value| {
+                widened |= value.widened;
+            },
+        );
+        assert!(widened, "{source}");
+    }
 }

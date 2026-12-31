@@ -599,10 +599,10 @@ fn f<T>(a: atomic<T>, b: atomic<T>, c: atomic<T>) -> i64 {{ when {{ return 1 }} 
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// TYPE-3: "a `list<Child>` is no `list<Base>`", so a parameter written
-/// as a `list<T>` is not widened, in either order.
+/// GEN-2b.6, TYPE-3: T becomes Shape in either order. The list stays
+/// invariant, so the mismatch belongs to x even when it comes first.
 #[test]
-fn a_listed_parameter_is_not_widened_in_either_order() {
+fn the_child_list_fails_in_either_order_after_widening() {
     let checked = module(&format!(
         "{SHAPES}\
 fn f<T>(a: atomic<list<T>>, b: atomic<list<T>>) -> i64 {{ when {{ return 1 }} }}
@@ -613,7 +613,7 @@ fn parent(x: atomic<list<Round>>, y: atomic<list<Shape>>) -> i64 => f(y, x)
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:6:73 type/type.mismatch EXPR-5",
+            "m.hgl:6:70 type/type.mismatch EXPR-5",
             "m.hgl:7:74 type/type.mismatch EXPR-5",
         ],
         "{}",
@@ -679,4 +679,76 @@ fn parent(s: atomic<Shape>) -> i64 => tag(s)
             checked.report
         );
     }
+}
+
+/// GEN-2b.6–7, GEN-5, EXPR-9: a parent under a list widens T for
+/// functions and operators alike. An open dictionary key still infers.
+#[test]
+fn nested_parents_and_open_dictionary_keys() {
+    let checked = module(&format!(
+        "{SHAPES}\
+const fn keyed<T, K>(x: T, d: dict<K, T>) -> i64 => 1
+const fn pair<T>(a: T, b: tuple<T, list<T>>) -> i64 => 1
+operator tag<T>(a: T, b: list<T>) -> i64
+impl const fn tag<T>(a: T, b: list<T>) -> i64 => 1
+const fn key(x: Round) -> i64 => keyed(x, {{1: x}})
+const fn wider_value(x: Round, y: Shape) -> i64 => keyed(x, {{1: y}})
+const fn wider_pair(x: Round, y: Shape) -> i64 => keyed(x, [1: y])
+const fn repeated(x: Round, xs: list<Shape>) -> i64 => pair(x, (x, xs))
+const fn by_operator(x: Round, xs: list<Shape>) -> i64 => tag(x, xs)
+"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2b.7, GEN-5: operator input inference cannot widen a written
+/// parameter or one decided by the expected result.
+#[test]
+fn nested_operator_parents_leave_fixed_bindings_alone() {
+    for (call, result) in [("pick<Round>(x, xs)", "Shape"), ("pick(x, xs)", "Round")] {
+        let checked = module(&format!(
+            "{SHAPES}\
+operator pick<T>(a: T, b: list<T>) -> T
+impl const fn pick<T>(a: T, b: list<T>) -> T => a
+const fn fixed(x: Round, xs: list<Shape>) -> {result} => {call}
+"
+        ));
+        assert!(
+            checked.report.contains("operator.no_candidate"),
+            "{call}: {}",
+            checked.report
+        );
+    }
+}
+
+/// EXPR-9, GEN-2b.7: inferring the dictionary key leaves the written
+/// value parameter fixed.
+#[test]
+fn a_dictionary_value_cannot_widen_a_written_type() {
+    let checked = module(&format!(
+        "{SHAPES}\
+const fn keyed<T, K>(x: T, d: dict<K, T>) -> i64 => 1
+const fn fixed(x: Round, y: Shape) -> i64 => keyed<Round>(x, {{1: y}})
+"
+    ));
+    assert!(
+        checked.report.contains("type.mismatch"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2b.6–7, GEN-5, GEN-10: the third tuple fixes the split of
+/// both earlier tuples. One decides T and the other supplies its parent.
+#[test]
+fn operator_tuples_can_decide_then_widen_a_type_after_splitting() {
+    let signature = "tag<T, ...Us, ...Vs>(a: tuple<...Us, T, ...Vs>, b: tuple<...Us, list<T>, ...Vs>, c: tuple<...Us>) -> i64";
+    let checked = module(&format!(
+        "{SHAPES}\
+operator {signature}
+impl const fn {signature} => 1
+const fn choose(x: Round, xs: list<Shape>) -> i64 => tag((1, x, true), (1, xs, true), (1,))
+"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

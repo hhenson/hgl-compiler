@@ -647,7 +647,10 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
         withdraw_tail(target, size);
     }
     const auto both = std::min(size, target.data_view().indexed_child_count());
-    for (std::size_t index = 0; index < both; ++index) {
+    const auto visit = [&](std::size_t index) {
+#ifdef HGLRT_COUNT_COPY_VISITS
+        ++copy_visits().withdrawals;
+#endif
         const auto child = source.indexed_child_at(index);
         if (moved || child.modified() || child.delta_is_sampled_rebind()) {
             if (schema->kind == hgraph::TSTypeKind::TSL) {
@@ -655,6 +658,26 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
                 writing_position(target, index, PositionWrite::Invalidate);
             }
             withdraw_lost(target.indexed_child_at(index), child);
+        }
+    };
+    if (schema->is_unbounded_tsl() && !moved) {
+        // MAP-6, TYPE-16: the tail was withdrawn above. Only overlapping
+        // positions need a record of their previous value before the copy.
+        const auto list = source.as_list();
+        for (const auto& [index, child] : list.modified_items()) {
+            static_cast<void>(child);
+            if (index < both) {
+                visit(index);
+            }
+        }
+        for (const std::size_t index : list.removed_positions()) {
+            if (index < both) {
+                writing_position(target, index, PositionWrite::Invalidate);
+            }
+        }
+    } else {
+        for (std::size_t index = 0; index < both; ++index) {
+            visit(index);
         }
     }
 }
