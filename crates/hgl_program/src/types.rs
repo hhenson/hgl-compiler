@@ -1041,6 +1041,22 @@ pub struct ProjectionType {
     pub dictionary: Option<Box<ConstantValue>>,
 }
 
+/// EXPR-9: the origin of a set member or dictionary key stays with it
+/// when the collection is sorted and generic arguments are substituted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EntryOrigin {
+    /// The source position determines which dictionary value is last.
+    pub at: Location,
+    /// A local or ordinary parameter read is never a written constant.
+    pub local: bool,
+}
+
+impl From<Location> for EntryOrigin {
+    fn from(at: Location) -> Self {
+        Self { at, local: false }
+    }
+}
+
 /// What a compile-time constant comes to (GEN-8, UNIT-13): a value of
 /// the type its place gives it, held as that value and not as it is
 /// written. `1.0` and `1.00`, `"\u{61}"` and `"a"`, `60s` and `1m`,
@@ -1110,11 +1126,11 @@ pub enum ConstantValue {
     Tuple(Vec<ConstantValue>),
     /// A `set<T>` that is no resolved `set<str>`, its members in the order
     /// [`ConstantValue::set`] gives them, and where each is written.
-    Set(Vec<ConstantValue>, Vec<Location>),
+    Set(Vec<ConstantValue>, Vec<EntryOrigin>),
     /// A `dict<K, V>`: each entry a tuple of its key and its value, in the
     /// order [`ConstantValue::dictionary`] gives them, and where each is
     /// written.
-    Dict(Vec<ConstantValue>, Vec<Location>),
+    Dict(Vec<ConstantValue>, Vec<EntryOrigin>),
     /// `unbounded`, the size sentinel of a list (TYPE-10).
     Unbounded,
     /// A generic value parameter of the declaration it is written in:
