@@ -69,8 +69,10 @@ impl<'a> Typer<'a> {
             Some(slice) => slice,
             None => self.whole_pack(written.base)?,
         };
+        let walk = self.known_walk(&written);
+        let extent = walk.map_or((0, base.extent.1), |walk| walk.extent(base.extent));
         let taken = base.taken.and_then(|entries| {
-            let walk = self.known_walk(&written)?;
+            let walk = walk?;
             let taken = walk.taken(i64::try_from(entries.len()).ok()?);
             let entry = |position| entries.get(usize::try_from(position).ok()?).copied();
             taken.positions().map(entry).collect()
@@ -78,6 +80,7 @@ impl<'a> Typer<'a> {
         Some(PackSlice {
             origin: base.origin,
             taken,
+            extent,
         })
     }
 
@@ -95,7 +98,13 @@ impl<'a> Typer<'a> {
                 .map(|(position, _)| position)
                 .collect()
         });
-        Some(PackSlice { origin, taken })
+        let generics = &self.env.signature.generics;
+        let extent = super::unification::pack_bounds(self.parameter_pack(origin)?, generics, None);
+        Some(PackSlice {
+            origin,
+            taken,
+            extent,
+        })
     }
 
     /// The walk of the brackets `written`, where this pass or instance gives
