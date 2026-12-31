@@ -4,8 +4,7 @@
 //! the change of a struct or a tuple put together from its parts (TYPE-5, TYPE-16,
 //! EXPR-8, EXPR-9) and an `==` of nullable values (TYPE-14, OPS-2).
 //!
-//! Each stays a typed leaf ([`super::ValueKind::Typed`]), as an
-//! [element](super::Element) does. What it evaluates stands beside it in
+//! Each stays a typed leaf ([`super::ValueKind::Typed`]) with its plan in
 //! [`Value::part`], [`Value::member`], [`Value::make`] and [`Value::compare`], for a
 //! target that reads no typed expression. A part of a local can have both of the first
 //! two. Of the writes of a part of `out`, that of a dictionary's entry and that of a part

@@ -1643,8 +1643,15 @@ impl<'a> Typer<'a> {
         // GEN-5k (R4): whether it reads the T of a `T?` operand.
         let reads_nullable = given.iter().zip(bound).any(|(given, &place)| {
             // CTRL-10: an `if` its place types can be a `T?` too.
-            parameter_type(&taken.signature, &taken.type_packs, place)
-                .is_some_and(|ty| self.taken(ty, given.ty()) == Some(Taken::Read))
+            parameter_type(&taken.signature, &taken.type_packs, place).is_some_and(|ty| {
+                // FN-3, ERR-12, ERR-15: count the nullable read even
+                // after taking a result or before wiring a constant.
+                let payload = self.wired_atomic(ty, &given.value);
+                matches!(
+                    self.taken(payload.as_ref().unwrap_or(ty), given.ty()),
+                    Some(Taken::Read | Taken::ValueRead)
+                )
+            })
         });
         let valued_anonymous_parameters = given
             .iter()
@@ -2430,7 +2437,9 @@ pub(super) fn keeps_function_read(
         return false;
     };
     matches!(value.kind, ExprKind::StaticCallable(_))
-        && whole(&value.ty)
+        // GEN-2, FN-17: an omitted size agrees with any size but
+        // still needs the candidate's reading before applying defaults.
+        && !super::unification::incomplete(&value.ty)
         && template.value == actual.value
         && template.parameters.iter().all(|input| whole(input.ty()))
         && template.result.as_ref().is_none_or(whole)

@@ -305,8 +305,9 @@ fn one(x: i64, p: i64) -> i64 {
     return x
 }
 fn both(xs: list<i64, 2>, p: i64) -> list<i64, 2> => map(one, xs, p)
-fn tell(x: i64, p: i64) { receipt(p) }
-fn tell_both(xs: list<i64, 2>, p: i64) { map(tell, xs, p) }
+# UNIT-5: this temporal callback has its own name.
+fn tell_position(x: i64, p: i64) { receipt(p) }
+fn tell_both(xs: list<i64, 2>, p: i64) { map(tell_position, xs, p) }
 test fixed_sinks {
     assert eval both([[1, 2]], [7]) == [[1, 2]]
     eval tell_both([[1, 2]], [8])

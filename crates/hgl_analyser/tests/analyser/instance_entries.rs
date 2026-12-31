@@ -675,6 +675,244 @@ const fn mismatched<...Us{1}>(tag: tuple<...Us>) -> bool => take<SAVED, ...Us>(t
     }
 }
 
+/// GEN-7, GEN-8, GEN-10, GEN-13a, EXPR-5: these declarations have no
+/// callers. Only the positions taken by an open splice can wait.
+#[test]
+fn open_packs_do_not_hide_wrong_constant_arguments() {
+    let checked = findings(
+        r#"struct Many<...Ts> { items: tuple<...Ts> }
+struct Other { x: i64 }
+const fn many<const M: Many<...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn head<const M: Many<i64, ...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn take<const M: tuple<i64, ...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn scalar<const N: i64, ...Us>(xs: tuple<...Us>) -> bool => many<N>(xs)
+const fn other<const N: Other, ...Us>(xs: tuple<...Us>) -> bool => many<N, ...Us>(xs)
+const fn prefix<const N: Many<str, ...Us>, ...Us>(xs: tuple<...Us>) -> bool => head<N, ...Us>(xs)
+const fn nested<const N: tuple<list<tuple<...Us>>, ...Us>, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+const fn literal<...Us>(xs: tuple<...Us>) -> bool => take<"wrong", ...Us>(xs)
+const fn pair<...Us{1}>(xs: tuple<...Us>) -> bool => take<("wrong", "x"), ...Us>(xs)
+const fn expression<...Us>(xs: tuple<...Us>) -> bool => take<(1 + 2), ...Us>(xs)
+const fn good<const N: Many<i64, ...Us>, ...Us>(xs: tuple<...Us>) -> bool => head<N, ...Us>(xs)
+const fn possible<const N: Many<i64, str>, ...Us>(xs: tuple<...Us>) -> bool => many<N, ...Us>(xs)
+"#,
+    );
+    assert_eq!(checked.len(), 7, "{checked:?}");
+    for (diagnostic, line) in checked.iter().zip(6..=12) {
+        assert!(
+            diagnostic.starts_with(&format!("{line}:"))
+                && diagnostic.ends_with(" type/type.mismatch"),
+            "{checked:?}"
+        );
+    }
+}
+
+/// GEN-7, GEN-10, GEN-13a, TYPE-3, TYPE-10: an existing aggregate
+/// keeps its fixed arguments, extents and element types beside a splice.
+#[test]
+fn forwarded_pack_values_keep_fixed_aggregate_parts() {
+    for (given, wanted) in [
+        ("Slot<1, ...Us>", "Slot<2, ...Ps>"),
+        ("Many<i64, ...Us>", "Many<i64?, ...Ps>"),
+        ("list<tuple<...Us>, 2>", "list<tuple<...Ps>, 3>"),
+        ("list<tuple<...Us>>", "list<tuple<...Ps>, 3>"),
+        ("set<tuple<str, ...Us>>", "set<tuple<i64, ...Ps>>"),
+        ("set<list<tuple<...Us>, 2>>", "set<list<tuple<...Ps>>>"),
+        (
+            "dict<str, list<tuple<...Us>, 2>>",
+            "dict<str, list<tuple<...Ps>>>",
+        ),
+        ("Many<list<i64, 2>, ...Us>", "Many<list<i64>, ...Ps>"),
+        (
+            "set<tuple<list<i64, 2>, ...Us>>",
+            "set<tuple<list<i64>, ...Ps>>",
+        ),
+        (
+            "dict<str, tuple<str, ...Us>>",
+            "dict<str, tuple<i64, ...Ps>>",
+        ),
+    ] {
+        let checked = findings(&format!(
+            "struct Slot<const K: i64, ...Ts> {{ items: tuple<...Ts> }}
+struct Many<...Ts> {{ items: tuple<...Ts> }}
+const fn take<const M: {wanted}, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<const N: {given}, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+"
+        ));
+        assert_eq!(checked.len(), 1, "{given}: {checked:?}");
+        assert!(
+            checked[0].starts_with("4:") && checked[0].ends_with(" type/type.mismatch"),
+            "{given}: {checked:?}"
+        );
+    }
+}
+
+/// TYPE-10, GEN-10: a whole fixed list can fill a growing list slot
+/// even when the elements contain an open pack.
+#[test]
+fn a_forwarded_whole_list_can_drop_its_extent() {
+    let checked = module(
+        "const fn take<const M: list<tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<const N: list<tuple<...Us>, 2>, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// EXPR-5: a mismatch at the whole tuple describes both whole types.
+#[test]
+fn a_pack_literal_mismatch_describes_the_whole_argument() {
+    let checked = module(
+        r#"const fn take<const M: tuple<i64, ...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<...Us{1}>(xs: tuple<...Us>) -> bool => take<("wrong", "x"), ...Us>(xs)
+"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let message = &checked.findings[0].message;
+    assert!(
+        message.contains("`tuple<str, str>`") && message.contains("parameter `M` is `tuple<i64,"),
+        "{message}"
+    );
+}
+
+/// EXPR-5, EXPR-9, GEN-10: fitting the keys can reveal a duplicate
+/// while the caller's pack still determines the dictionary values.
+#[test]
+fn dictionary_keys_are_compared_after_fitting_beside_an_open_pack() {
+    let checked = module(
+        r#"const fn take<const M: dict<f64, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn good<...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {1: ("x",), 2.0: ("y",)})
+const fn bad<...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {1: ("x",), 1.0: ("y",)})
+"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let duplicate = &checked.findings[0];
+    assert_eq!(duplicate.code, "type/dict.duplicate_key");
+    assert_eq!(duplicate.primary, "1.0");
+    assert!(duplicate.at.starts_with("m.hgl:4:"), "{}", checked.report);
+}
+
+/// GEN-7, GEN-10, GEN-13a, EXPR-9: a fixed dictionary destination
+/// checks the arguments of both open and concrete struct keys.
+#[test]
+fn open_dictionary_keys_are_checked_against_fixed_destinations() {
+    let checked = findings(
+        "struct Many<...Ts> { items: tuple<...Ts> }
+const fn take<const M: dict<tuple<i64, str>, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<const K: tuple<...Us>, ...Us{2}>(xs: tuple<...Us>) -> bool => take(xs, M: {K: K})
+const fn many<const M: dict<Many<i64, str>, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn bad<const K: Many<str, ...Us>, ...Us{1}>(xs: tuple<...Us>) -> bool => many(xs, M: {K: (1,)})
+const fn concrete<const K: Many<str, str>, ...Us{1}>(xs: tuple<...Us>) -> bool => many(xs, M: {K: (1,)})
+const fn good<const K: Many<i64, str>, ...Us{1}>(xs: tuple<...Us>) -> bool => many(xs, M: {K: (1,)})
+",
+    );
+    assert_eq!(checked.len(), 2, "{checked:?}");
+    for (diagnostic, line) in checked.iter().zip([5, 6]) {
+        assert!(
+            diagnostic.starts_with(&format!("{line}:"))
+                && diagnostic.ends_with(" type/type.mismatch"),
+            "{checked:?}"
+        );
+    }
+}
+
+/// GEN-8, ERR-9: a bare generic key must not hide evaluation failure
+/// or cause a second diagnostic when the open pack is checked.
+#[test]
+fn a_dependent_dictionary_reports_failed_entries_once() {
+    let checked = findings(
+        "const fn take<const M: dict<i64, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<const K: i64, ...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {K: (1 // 0,)})
+",
+    );
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(
+        checked[0].starts_with("2:") && checked[0].ends_with(" type/constant.failure"),
+        "{checked:?}"
+    );
+}
+
+/// EXPR-5, EXPR-9: a key waiting on a pack leaves the other keys
+/// subject to the same duplicate check after conversion.
+#[test]
+fn an_open_dictionary_key_does_not_hide_settled_duplicates() {
+    let checked = module(
+        "const fn take<const M: dict<tuple<f64>, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<const K: tuple<...Us>, ...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {(1,): K, K: K, (1.0,): K})
+",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/dict.duplicate_key");
+    assert_eq!(checked.findings[0].primary, "(1.0,)");
+}
+
+/// GEN-10, EXPR-5, TYPE-7, TYPE-10, TYPE-14: keep each literal entry
+/// until its own destination is known, including through list brackets.
+#[test]
+fn known_literal_positions_receive_their_context_beside_a_splice() {
+    let checked = findings(
+        r#"enum Color { red, green }
+struct Many<...Ts> { items: tuple<...Ts> }
+const fn rows<const M: list<tuple<f64, ...Ps>, 1>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn paint<const M: tuple<Color, ...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn take<const M: tuple<Many<...Ps>, ...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn good<...Us{1}>(xs: tuple<...Us>) -> bool => rows(xs, M: [(1, "x")])
+const fn short<...Us{1}>(xs: tuple<...Us>) -> bool => rows(xs, M: [])
+const fn long<...Us{1}>(xs: tuple<...Us>) -> bool => rows(xs, M: [(1, "x"), (2, "y")])
+const fn absent<...Us{1}>(xs: tuple<...Us>) -> bool => take<(null, "x"), ...Us>(xs)
+const fn bad<...Us{1}>(xs: tuple<...Us>) -> bool => paint<(.missing, "x"), ...Us>(xs)
+const fn valid_color<...Us{1}>(xs: tuple<...Us>) -> bool => paint<(.red, "x"), ...Us>(xs)
+"#,
+    );
+    assert_eq!(checked.len(), 4, "{checked:?}");
+    for (diagnostic, line) in checked.iter().zip(7..=10) {
+        let code = if line == 10 {
+            "name/member.unknown"
+        } else {
+            "type/type.mismatch"
+        };
+        assert!(
+            diagnostic.starts_with(&format!("{line}:")) && diagnostic.ends_with(code),
+            "{checked:?}"
+        );
+    }
+}
+
+/// GEN-10: matching singleton wrappers must not multiply the work
+/// of comparing the innermost open pack at each level.
+#[test]
+fn nested_singleton_tuples_compare_the_forwarded_pack_once() {
+    let nested = |pack| format!("{}tuple<...{pack}>{}", "tuple<".repeat(15), ">".repeat(15));
+    let checked = findings(&format!(
+        "const fn take<const M: {}, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<const N: {}, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+",
+        nested("Ps"),
+        nested("Us")
+    ));
+    assert!(checked.is_empty(), "{checked:?}");
+}
+
+/// GEN-8, ERR-9: even before the tuple pack settles, a named argument
+/// must be constant and evaluate successfully. Report each fault once.
+#[test]
+fn named_constants_are_checked_before_pack_instantiation() {
+    let checked = findings(
+        "const fn take<const M: tuple<i64, ...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn local<...Us>(xs: tuple<...Us>) -> bool => take(xs, M: xs)
+const fn fails<...Us>(xs: tuple<...Us>) -> bool => take(xs, M: 1 // 0)
+",
+    );
+    assert_eq!(checked.len(), 2, "{checked:?}");
+    assert!(
+        checked[0].ends_with(" type/generic.argument_constant"),
+        "{checked:?}"
+    );
+    assert!(
+        checked[1].ends_with(" type/constant.failure"),
+        "{checked:?}"
+    );
+}
+
 /// GEN-10, EXPR-5: two occurrences of a pack have the same width as
 /// one only where the pack can be empty.
 #[test]
@@ -696,6 +934,129 @@ const fn odd_width<const N: tuple<...Us, ...Us, ...Us>, ...Us>(tag: tuple<...Us>
             "{checked:?}"
         );
     }
+}
+
+/// GEN-10, TYPE-10: where prefixes meet suffixes, a fixed list fits
+/// a growing slot. The opposite conversion fails at every possible length.
+#[test]
+fn crossing_pack_positions_keep_the_list_conversion_direction() {
+    for (given, wanted) in [
+        ("...Us, G, G", "W, W, ...Ps"),
+        ("G, G, ...Us", "...Ps, W, W"),
+    ] {
+        let lists = |pattern: &str, slot: char, pack: &str, size: &str| {
+            pattern.replace(slot, &format!("list<tuple<...{pack}>{size}>"))
+        };
+        let checked = findings(&format!(
+            "const fn fixed<const M: tuple<{}>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn growing<const M: tuple<{}>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn bad<const N: tuple<{}>, ...Us{{0:1}}>(xs: tuple<...Us>) -> bool => fixed<N, ...Us>(xs)
+const fn good<const N: tuple<{}>, ...Us{{0:1}}>(xs: tuple<...Us>) -> bool => growing<N, ...Us>(xs)
+",
+            lists(wanted, 'W', "Ps", ", 2"),
+            lists(wanted, 'W', "Ps", ""),
+            lists(given, 'G', "Us", ""),
+            lists(given, 'G', "Us", ", 2"),
+        ));
+        assert_eq!(checked.len(), 1, "{checked:?}");
+        assert!(
+            checked[0].starts_with("3:") && checked[0].ends_with(" type/type.mismatch"),
+            "{checked:?}"
+        );
+    }
+}
+
+/// GEN-7, GEN-10: every use of Us in one constant must have one
+/// width, whether the constant is forwarded or written as a literal.
+#[test]
+fn sibling_tuples_share_the_required_pack_width() {
+    let checked = findings(
+        r#"const fn take<const M: tuple<tuple<...Ps>, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn bad<const N: tuple<tuple<i64>, tuple<i64, str>>, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+const fn literal<...Us>(xs: tuple<...Us>) -> bool => take<((1, "x"), (1,)), ...Us>(xs)
+const fn good<const N: tuple<tuple<i64>, tuple<i64>>, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+const fn matching<...Us>(xs: tuple<...Us>) -> bool => take<((1,), (2,)), ...Us>(xs)
+"#,
+    );
+    assert_eq!(checked.len(), 2, "{checked:?}");
+    for (diagnostic, line) in checked.iter().zip([2, 3]) {
+        assert!(
+            diagnostic.starts_with(&format!("{line}:"))
+                && diagnostic.ends_with(" type/type.mismatch"),
+            "{checked:?}"
+        );
+    }
+}
+
+/// GEN-7, GEN-10: the nested tuple meets the first slot only at
+/// width zero. It cannot independently choose width one to fit.
+#[test]
+fn a_crossing_fixes_the_width_inside_its_nested_tuple() {
+    let checked = findings(
+        "const fn take<const M: tuple<tuple<...Ps>, i64, ...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn bad<const N: tuple<...Us, tuple<i64>, i64>, ...Us{0:1}>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+const fn good<const N: tuple<...Us, tuple<>, i64>, ...Us{0:1}>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+",
+    );
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(
+        checked[0].starts_with("2:") && checked[0].ends_with(" type/type.mismatch"),
+        "{checked:?}"
+    );
+}
+
+/// GEN-7, GEN-10: the short sibling excludes width zero and the long
+/// one excludes width one, even though their total lengths differ.
+#[test]
+fn sibling_crossings_exclude_pack_widths_in_either_order() {
+    let short = ("tuple<...Us, str>", "tuple<i64, ...Ps>");
+    let long = ("tuple<...Us, i64, str>", "tuple<i64, str, ...Ps>");
+    for ((a, x), (b, y)) in [(short, long), (long, short)] {
+        let checked = findings(&format!(
+            "const fn take<const M: tuple<{x}, {y}>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<const N: tuple<{a}, {b}>, ...Us{{0:1}}>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+",
+        ));
+        assert_eq!(checked.len(), 1, "{checked:?}");
+        assert!(
+            checked[0].starts_with("2:") && checked[0].ends_with(" type/type.mismatch"),
+            "{checked:?}"
+        );
+    }
+}
+
+/// GEN-10: the crossing rules out only the interior width one.
+/// The second sibling requires that width or a surviving endpoint.
+#[test]
+fn a_later_tuple_cannot_require_an_excluded_interior_width() {
+    let checked = findings(
+        "const fn take<const M: tuple<tuple<i64, str, ...Ps>, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn bad<const N: tuple<tuple<...Us, i64, str>, tuple<i64>>, ...Us{0:2}>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+const fn good<const N: tuple<tuple<...Us, i64, str>, tuple<i64, str>>, ...Us{0:2}>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+",
+    );
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(
+        checked[0].starts_with("2:") && checked[0].ends_with(" type/type.mismatch"),
+        "{checked:?}"
+    );
+}
+
+/// GEN-10: the second tuple fixes whether opposite ends of the first
+/// meet. Its empty pack makes str and i64 occupy the same position.
+#[test]
+fn later_siblings_can_force_a_crossing_in_an_earlier_tuple() {
+    let checked = findings(
+        "const fn take<const M: tuple<tuple<i64, ...Ps>, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn bad<const N: tuple<tuple<...Us, str>, tuple<>>, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+const fn good<const N: tuple<tuple<...Us, i64>, tuple<i64>>, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+",
+    );
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(
+        checked[0].starts_with("2:") && checked[0].ends_with(" type/type.mismatch"),
+        "{checked:?}"
+    );
 }
 
 /// GEN-10, EXPR-5: an integer literal can take the type of a fixed

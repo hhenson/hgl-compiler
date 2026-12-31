@@ -250,12 +250,26 @@ mod tests {
             given("delta<m::Quote>(bid: 1, removed: {\"ask\",})")
         );
         assert_eq!(text(Moved::Kept, Moved::Lost), Moved::Lost);
+        // TST-16. At the root a remaining bid keeps this result valid.
+        let lost = change(Moved::Kept, Moved::Lost);
+        let record = crate::composite::PartsRecord::<Quote, Quotes>::delta(lost);
+        assert_eq!(record.to_text(), r#"delta<m::Quote>(removed: {"ask",})"#);
         assert_eq!(text(Moved::Kept, Moved::Kept), Moved::Kept);
         let pair = Names {
             ty: "tuple<i64, i64>",
             kind: Kind::Tuple,
             parts: &[("", NUMBER), ("", NUMBER)],
         };
+        // FMT-5. An empty tuple expectation omits the all-null update.
+        assert_eq!(
+            <Quote as EntryParts>::describe_change(
+                &change(Moved::Kept, Moved::Kept),
+                &pair,
+                true,
+                &[]
+            ),
+            given("delta<tuple<i64, i64>>()")
+        );
         assert_eq!(<Quote as EntryParts>::text(&quote(1, 2), &pair), "(1, 2)");
         assert_eq!(
             <Quote as EntryParts>::change_text(&change(Moved::Lost, Moved::Given(2)), &pair),

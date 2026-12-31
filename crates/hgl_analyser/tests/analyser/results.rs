@@ -2096,3 +2096,33 @@ const fn tagged(c: bool, other: result<i64, error>, e: error) -> result<i64, err
     );
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
+
+/// ERR-7, FN-7, FN-14. Placement settles the enclosing local and the
+/// function parameter used inside a directly invoked graph.
+#[test]
+fn graph_captures_use_the_settled_enclosing_instance() {
+    let declarations = r#"operator helper<T>(x: T) -> i64
+impl const fn helper<T>(x: T) -> i64 => 3
+impl fn helper(x: i64) -> i64 { when { return x } }
+const fn ordinary(x: i64) -> i64 => x + 1
+fn apply(f: fn(i64) -> i64?, x: i64) -> i64? => f(x)
+fn wraps<T>(const input: T, x: i64) -> i64? {
+    let derived = helper(input)
+    return apply(fn(y: i64) => capture(ordinary, derived).value, x)
+}
+fn wired(step: const fn(i64) -> i64, x: i64) -> i64? =>
+    (fn(y: i64) => capture(step, 3).value)(x)
+"#;
+    for use_site in [
+        r#"fn bad_a(x: i64) -> i64? => wraps("s", x)"#,
+        "fn bad_b(x: i64) -> i64? => wired(ordinary, x)",
+    ] {
+        let checked = module(&format!("{declarations}{use_site}\n"));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(
+            checked.findings[0].code, "phase/capture.phase",
+            "{}",
+            checked.report
+        );
+    }
+}

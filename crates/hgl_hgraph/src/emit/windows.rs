@@ -340,10 +340,14 @@ pub(crate) fn add_window_overloads(modules: &mut [super::Written]) {
 impl Emitter<'_> {
     /// TYPE-11, EXPR-7: direct inputs are stable through index evaluation.
     /// Other operands, including writable outputs, retain ordinary reads.
-    pub(super) fn index_operand(&mut self, scope: &mut Scope, base: &Expr) -> String {
+    pub(super) fn index_operand(
+        &mut self,
+        scope: &mut Scope,
+        base: &hgl_lower::code::Value,
+    ) -> String {
         let locals = &scope.body.locals;
         if reads_endpoints(self.kind())
-            && let Some(local) = base.local_read()
+            && let Some(local) = base.local()
             && self.role(local) == Role::Input
             && self.input_reader(local).is_none()
             && let Some(ty) = window_type(self, locals, local)
@@ -354,7 +358,7 @@ impl Emitter<'_> {
             scope.acted = true;
             return format!("{}({view})", library("borrow_window"));
         }
-        self.expression(scope, base)
+        self.code_value(scope, base)
     }
 
     /// FN-12, TYPE-11: plan direct inputs by parameter. The call printer

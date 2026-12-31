@@ -312,3 +312,100 @@ fn which_declarations_are_sources_is_said() {
         [("two_values", true), ("counted", false), ("wired", false)]
     );
 }
+
+/// SOURCE-1: the generator block must contain every yield, including
+/// when a cache initializer is itself a block.
+#[test]
+fn a_cache_initializer_cannot_yield() {
+    let checked = module(
+        r#"fn misplaced() -> i64 {
+    cache n: i64 = {
+        yield 0us: 7
+        1
+    }
+    { yield 1us: n }
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:9 phase/source.statement SOURCE-1"],
+        "{}",
+        checked.report
+    );
+}
+
+/// SOURCE-2, GEN-3b.5: the inequality rules out the only non-time type.
+#[test]
+fn a_yield_time_can_be_narrowed_by_an_inequality() {
+    let checked = module(
+        r#"fn later<T>(const t: T) -> i64 requires T in {duration, i64} && T != i64 {
+    yield t: 7
+}
+test narrowed { assert eval later(t: 1us) == [_, 7] }
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// SOURCE-2, GEN-3b.5: either order of equality proves the time type.
+#[test]
+fn a_yield_time_parameter_can_stand_on_the_right_of_equality() {
+    let checked = module("fn later<T>(const t: T) -> i64 requires duration == T { yield t: 7 }\n");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// SOURCE-2, GEN-3b.5: neither choice of U admits T = i64.
+#[test]
+fn a_related_finite_parameter_can_narrow_a_yield_time() {
+    for time in ["T in {duration, i64}", "(T == duration || T == i64)"] {
+        for other in ["U in {str, bool}", "(U == str || U == bool)"] {
+            let checked = module(&format!(
+                "fn later<T, U>(const t: T, const u: U) -> i64 requires {other} && {time} && (T != i64 || U == duration) {{ yield t: 7 }}\n",
+            ));
+            assert_eq!(
+                checked.summary(),
+                NONE,
+                "{time}, {other}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// SOURCE-2, GEN-3b.5: the second alternative still admits i64 when
+/// U is duration. A partial trial cannot discard that candidate.
+#[test]
+fn an_open_requirement_cannot_rule_out_a_non_time_type() {
+    let checked = module(
+        r#"fn later<T, U>(const t: T, const u: U) -> i64 requires T in {duration, i64} && (T != i64 || U == duration) {
+    yield t: 7
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:11 type/yield.time_type SOURCE-2"],
+        "{}",
+        checked.report
+    );
+}
+
+/// SOURCE-2, GEN-3b.5: an empty membership proves no time type.
+#[test]
+fn excluding_every_time_type_does_not_authorize_a_yield() {
+    let checked = module(
+        r#"fn later<T>(const t: T) -> i64 requires T in {duration, datetime} && T != duration && T != datetime {
+    yield t: 7
+}
+"#,
+    );
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/yield.time_type"),
+        "{}",
+        checked.report
+    );
+}

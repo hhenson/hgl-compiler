@@ -666,9 +666,7 @@ impl Emitter<'_> {
     fn local_storage_type(&mut self, scope: &Scope, local: LocalId) -> Option<String> {
         let declared = &scope.body.locals[local];
         self.storage_type(&declared.ty, declared.at, |plan| {
-            plan.trace_origin(local, &scope.body.locals)
-                .into_iter()
-                .collect()
+            plan.local_origins(local, &scope.body.locals)
         })
     }
 

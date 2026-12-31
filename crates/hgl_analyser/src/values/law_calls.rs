@@ -129,6 +129,11 @@ pub(super) fn paired_sites(
             groups.push(vec![(site, value)]);
         }
     }
+    opposite_sites(groups)
+}
+
+/// GEN-3: keep groups whose sites cannot all take their preferred answers.
+pub(super) fn opposite_sites(groups: Vec<Vec<(Site, bool)>>) -> Vec<Vec<Site>> {
     groups
         .into_iter()
         .filter(|sites| sites.iter().any(|(_, answer)| *answer != sites[0].1))
@@ -654,11 +659,19 @@ pub(super) fn verdicts(
 /// GEN-3: each constraint call `condition` writes, and the answer to it that
 /// lets the condition hold: that it does not hold, for one under a `!`.
 pub(super) fn wanted(condition: &SourceUse) -> Vec<(SourceUse, bool)> {
+    wanted_leaves(condition, &|node| node.predicate() == Some(Predicate::Call))
+}
+
+/// GEN-3: follow Boolean connectives to the selected predicates. A
+/// quantifier can itself be selected when its domain awaits reflection.
+pub(super) fn wanted_leaves(
+    condition: &SourceUse,
+    select: &dyn Fn(&SourceUse) -> bool,
+) -> Vec<(SourceUse, bool)> {
     let mut found = Vec::new();
     let mut left = vec![(condition.condition_term(), true)];
     while let Some((node, wanted)) = left.pop() {
         match node.predicate() {
-            Some(Predicate::Call) => found.push((node, wanted)),
             Some(Predicate::Not) => left.extend(
                 node.operand(Operand::Sole)
                     .map(|negated| (negated.condition_term(), !wanted)),
@@ -669,6 +682,7 @@ pub(super) fn wanted(condition: &SourceUse) -> Vec<(SourceUse, bool)> {
                     .filter_map(|side| node.operand(side))
                     .map(|side| (side.condition_term(), wanted)),
             ),
+            _ if select(&node) => found.push((node, wanted)),
             None if node.quantifier().is_some() => left.extend(
                 node.iteration_body()
                     .map(|body| (body.condition_term(), wanted)),
