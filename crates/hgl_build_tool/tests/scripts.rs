@@ -343,3 +343,30 @@ fn the_debug_release_check_binds_checksums_before_unpacking() {
     let unpacked = script.find("tar -x").expect("the archives are unpacked");
     assert!(checked < unpacked);
 }
+
+// #5103. The operator supplies the pin while its reference script still exists.
+#[test]
+#[ignore = "set RULE_HEAD_ROOT to the pinned checkout with Python 3 available"]
+fn rule_heads_match_python_on_pin_and_hidden_fault() {
+    let root = std::path::PathBuf::from(std::env::var_os("RULE_HEAD_ROOT").unwrap());
+    let seed = tempfile::tempdir().unwrap();
+    let bad = seed.path().join("hidden.md");
+    std::fs::write(&bad, "~~~md\n- **BAD-1. Title.** Hidden.\n~~~\n").unwrap();
+    for (extra, expected) in [(None, 0), (Some(&bad), 1)] {
+        let mut reference = Command::new("python3");
+        reference
+            .arg("-B")
+            .arg(root.join("scripts/check_rule_heads.py"));
+        let mut tool = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool"));
+        tool.args(["check-rule-heads", "--nested-dir", "spec"]);
+        let run = |command: &mut Command| {
+            let output = command.arg(root.join("spec")).args(extra).output().unwrap();
+            assert_eq!(output.status.code(), Some(expected), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        assert_eq!(
+            run(&mut tool),
+            run(&mut reference).replace("check_rule_heads:", "check-rule-heads:")
+        );
+    }
+}

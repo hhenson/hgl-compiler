@@ -20,6 +20,9 @@ mod packed;
 mod pr_steps;
 mod records;
 mod release;
+#[path = "../../hgl_cli/tests/common/rule_head.rs"]
+mod rule_head;
+mod rule_heads;
 #[cfg(unix)]
 mod test_pack;
 
@@ -98,6 +101,15 @@ enum Mode {
     },
     /// Run a selection of SDK and Core checks in a relocated pack.
     PackedSdk { suite: packed::Suite },
+    /// Check raw Markdown rule heads, including those hidden in code.
+    CheckRuleHeads {
+        /// Only descend into this subdirectory of each repository.
+        #[arg(long)]
+        nested_dir: PathBuf,
+        /// Markdown files or directories to check together.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
     /// Run the pinned core's suite roots, each alone, and compare them with the recorded gaps.
     CheckCore {
         hgl: PathBuf,
@@ -266,6 +278,9 @@ fn run(mode: Mode) -> Result<u8> {
             packed::objects::compare_logs(&previous, &current, other_gate.as_deref())?;
         }
         Mode::PackedSdk { suite } => return packed::sdk(suite, &std::env::current_dir()?, None),
+        Mode::CheckRuleHeads { nested_dir, paths } => {
+            return Ok(rule_heads::check(&paths, &nested_dir));
+        }
         Mode::CheckCore {
             hgl,
             core,

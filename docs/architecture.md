@@ -221,6 +221,14 @@ nothing the target reported.
 specification revision this compiler implements. Tests read HGL from them;
 no test depends on a file outside this repository.
 
+`hgl_build_tool check-rule-heads --nested-dir spec PATH...` checks raw
+Markdown, including code, for malformed or duplicate rule heads. Give files
+or directories. At a repository boundary only the named subdirectory is
+read. Exit 1 indicates bad heads and 2 an input error. The rule table shares
+the heading parser and also checks visible Markdown spans. To compare with
+the pinned script while it exists, run
+`RULE_HEAD_ROOT="$PWD/spec/hgl_core" cargo test -p hgl_build_tool --test scripts rule_heads_match_python_on_pin_and_hidden_fault -- --ignored`.
+
 ## Dependencies
 
 An established tool is preferred to hand-written code. A tool that cannot do
@@ -235,7 +243,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `serde` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_runner`, `hgl_build_tool`, `hgl_release_notes` | documentation, generated source records, built test records and release metadata |
 | `serde_json` | `hgl_net_tcp` trial, `hgl_cli`, `hgl_driver`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_build_tool` | TCP trial results, test outcomes, check diagnostics, progress events, API documentation, native build records, what Cargo says of a build and release metadata as JSON |
 | `blake3` | `hgl_fetch`, `hgl_build_tool`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_cli`'s tests | content fingerprints for locked library trees and native build reuse, cleanup of generated Rust sources and stable filenames for long documentation module names |
-| `regex` | `hgl_build_tool` | release path and binary checks |
+| `regex` | `hgl_build_tool` | release path, binary and raw rule heading checks |
 | `sha2` | `hgl_build_tool` | SHA-256 fingerprints for the native release cache |
 | `toml` | `hgl_manifest`, `hgl_build_tool`, `hgl_release_notes`, the tests of `hgl_analyser`, `hgl_rust` and `hgl_rust_driver` | the manifest, source ranges for edits and the lock file, workspace version, pin check paths and Core conformance inventory; the manifests of a generated Rust program; the analyser's layer table ([layers](architecture/analyser-layers.md)) |
 | `codespan-reporting` | `hgl_diagnostics` | source excerpts and underlines in rendered diagnostics |
