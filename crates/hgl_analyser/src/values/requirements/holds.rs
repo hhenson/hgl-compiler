@@ -156,6 +156,10 @@ pub(super) struct Told<'t> {
     pub(super) field: Option<(&'t TokenSite, &'t Type)>,
     /// GEN-7c: the parts of the condition the caller states too.
     pub(super) stated: &'t [crate::body::Site],
+    /// GEN-7c: answers for unresolved reflected predicates in a trial.
+    pub(super) deferred: &'t [PredicateAnswer],
+    /// GEN-10a: trial entries visible only to types(), without placing keys.
+    pub(super) reflected_views: &'t [hir::TypePackArgument],
     /// GEN-7c: the stated type of each forwarded value by callee slot.
     pub(super) value_types: &'t [(usize, Type)],
     /// GEN-7c: whether the proof used any of those types.
@@ -182,6 +186,8 @@ pub(super) struct Told<'t> {
     pub(super) open_alternatives: bool,
     /// The types each pack parameter takes at the call (GEN-10).
     pub(super) type_packs: &'t [hir::TypePackArgument],
+    /// GEN-10a: ordered types for views and expansions whose keys remain symbolic.
+    pub(super) named_types: &'t [hir::TypePackArgument],
     /// See [`PackScope::caller_pack`].
     pub(super) caller_pack: &'t CallerPack<'t>,
     /// A failed pack member lookup while judging this condition.
@@ -269,14 +275,25 @@ pub(super) fn requires_holds(
             return None;
         };
         let parameter = parameters.iter().position(|generic| generic.at == *at)?;
-        // GEN-17: a pack the caller's own pack completes is known once the
-        // caller is: what it says of this pack is unknown, and the rest of
-        // the condition is still tested.
+        if view.bare_name() == Some("types")
+            && let Some(types) = place
+                .named_types
+                .iter()
+                .find(|pack| pack.parameter == parameter)
+        {
+            return Some(types);
+        }
+        // GEN-17: types can already visit the fixed inputs before the
+        // caller supplies the suffix. Key placement still needs the instance.
         place
             .type_packs
             .iter()
             .find(|pack| pack.parameter == parameter)
-            .filter(|pack| pack.forwarded_from.is_none() || pack.holds_its_source())
+            .filter(|pack| {
+                view.bare_name() == Some("types")
+                    || pack.forwarded_from.is_none()
+                    || pack.holds_its_source()
+            })
     };
     let takes_names = |pack: &hir::TypePackArgument| {
         let Some(Detail::Callable(signature)) = declared_in.details.get(declaration) else {
@@ -284,7 +301,11 @@ pub(super) fn requires_holds(
         };
         pack_keys::takes_names(signature, parameters[pack.parameter].at)
     };
-    let pack_types = super::super::dependent_packs::PackTypes::new(parameters, place.type_packs);
+    let pack_types = super::super::dependent_packs::PackTypes::with_sequences(
+        parameters,
+        place.type_packs,
+        place.named_types,
+    );
     let projected = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
         let read = program.written_of(node.owner, node.used)?;
         // GEN-10b, GEN-15a: inside a quantifier, keep a bare value
@@ -445,9 +466,11 @@ pub(super) fn requires_holds(
         reads: place.reads,
         file,
         pack: &pack,
+        suffixes: place.reflected_views,
         annotation: &keyed_type,
         symbolic: &symbolic,
         stated: place.stated,
+        deferred: place.deferred,
         callable: &callable,
         constant: place.constant,
         caller_pack: place.caller_pack,
@@ -465,21 +488,21 @@ pub(super) fn requires_holds(
 
 /// What a requirement's GEN-18 predicate, by its site, says of the
 /// function a call gives: `None` where that is not known.
-pub(in crate::values) type LawAnswer = (crate::body::Site, Option<bool>);
+pub(in crate::values) type LawAnswer = PredicateAnswer;
 
-/// `laws` with what is `chosen` for the laws asked at `sites`, in their order.
+/// Apply each choice to every site asking the same predicate (GEN-3).
 pub(super) fn answered(
-    laws: &[LawAnswer],
+    favourable: &[PredicateAnswer],
     sites: &[Vec<crate::body::Site>],
     chosen: &[Option<bool>],
-) -> Vec<LawAnswer> {
-    let mut laws = laws.to_vec();
+) -> Vec<PredicateAnswer> {
+    let mut answers = favourable.to_vec();
     for (sites, choice) in sites.iter().zip(chosen) {
-        for (_, answer) in laws.iter_mut().filter(|(site, _)| sites.contains(site)) {
+        for (_, answer) in answers.iter_mut().filter(|(site, _)| sites.contains(site)) {
             *answer = choice.or(*answer);
         }
     }
-    laws
+    answers
 }
 
 /// Why a condition is not told for want of a law (GEN-18b).
@@ -624,12 +647,16 @@ pub(super) struct PackScope<'a> {
     pub(super) file: FileId,
     /// The types of a pack of this declaration.
     pub(super) pack: &'a PackView<'a>,
+    /// GEN-17: possible suffixes following fixed reflected inputs.
+    pub(super) suffixes: &'a [hir::TypePackArgument],
     /// A written type, this declaration's generic arguments in place.
     pub(super) annotation: &'a KeyedType<'a>,
     /// A written type that names a generic parameter of the caller.
     pub(super) symbolic: &'a KeyedType<'a>,
     /// See [`Told::stated`].
     pub(super) stated: &'a [crate::body::Site],
+    /// GEN-7c: answers for unresolved reflected predicates in a trial.
+    pub(super) deferred: &'a [PredicateAnswer],
     /// Whether a requirement inside a quantifier holds.
     pub(super) callable: &'a KeyedCall<'a>,
     /// See [`Told::constant`].
@@ -739,13 +766,34 @@ pub(super) fn holds_with_packs(
     scope: Option<&PackScope<'_>>,
     keys: &[ConstraintKey<'_>],
 ) -> Option<bool> {
+    let judge = || {
+        holds_subtree(node, of, scope, keys).or_else(|| {
+            let deferred = scope?.deferred;
+            if deferred.is_empty() {
+                return None;
+            }
+            let term = node.condition_term();
+            let answer = deferred
+                .iter()
+                .find(|(at, _)| *at == term.site())
+                .and_then(|(_, answer)| *answer)?;
+            // GEN-10a: a true any or a false each needs a witness.
+            if let Some(mode) = term.quantifier()
+                && (mode == CollectionMode::Any) == answer
+            {
+                return type_pass::reflected_witness(&term, of, scope?, keys)
+                    .filter(|held| *held == answer);
+            }
+            Some(answer)
+        })
+    };
     let Some(member) = scope.and_then(|scope| scope.nested_member) else {
-        return holds_subtree(node, of, scope, keys);
+        return judge();
     };
     // Preserve a sibling's fault, but keep this subtree's fault only
     // while its own answer is still needed (GEN-15, GEN-17b.5).
     let earlier = member.take();
-    let held = holds_subtree(node, of, scope, keys);
+    let held = judge();
     let nested = member.take();
     member.set(earlier.or(nested.filter(|_| held.is_none())));
     held

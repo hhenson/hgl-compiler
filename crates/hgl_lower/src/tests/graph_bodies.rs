@@ -308,3 +308,48 @@ fn pick(b: bool, c: bool, x: i64) -> i64 {{
         assert!(graph(&lower(1), "pick").unwrap().is_ok());
     }
 }
+
+/// CTRL-6, CTRL-14: only a selectable arm can rebind a variable after the
+/// enclosing selection. The default's assignments still wire (#4988).
+#[test]
+fn nested_covered_default_writes_stay_in_the_default() {
+    for (arm, expected_outputs) in [("{}", 0), ("y = x", 1)] {
+        let source = format!(
+            "module m
+fn pick(a: bool, b: bool, x: i64) -> i64 {{
+    var y = x
+    var z = x
+    if a {{
+        switch b {{
+            case true: {arm}
+            case false: {{}}
+            default: {{
+                y = -x
+                z = -x
+            }}
+        }}
+    }}
+    return y + z
+}}
+"
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let lowered = crate::lower(&program, LIMITS, 0, &mut Diagnostics::new());
+        let body = &graph(&lowered, "pick")
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .graph
+            .body;
+        let Some(Step::Selection(outer)) = body[2].steps.last() else {
+            panic!("expected a temporal if");
+        };
+        assert_eq!(outer.gives.len(), expected_outputs);
+        let Some(Step::Selection(inner)) = outer.branches[0].body.body[0].steps.last() else {
+            panic!("expected a temporal switch");
+        };
+        assert_eq!(inner.gives.len(), expected_outputs);
+        let default = inner.branches.last().unwrap();
+        assert_eq!(default.body.body.len(), 2 + expected_outputs);
+    }
+}

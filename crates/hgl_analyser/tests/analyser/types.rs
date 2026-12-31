@@ -3068,10 +3068,11 @@ fn a_list_of_keys_gives_a_helper_the_key_of_the_instance() {
         "impl const fn kept<T, ...As>(items: set<T>, args: ...As) -> i64 {\n",
         "    let direct = empty_like(none_like<T>())\n",
         "    let spread = spread_like(none_like<T>(), ...args)\n",
+        "    let ordinary = spread_count(empty_like(none_like<T>()), ...args)\n",
         "    let nested = spread_count(spread_like(none_like<T>(), ...args), ...args)\n",
         "    let inside = spread_inside(none_like<T>(), ...args)\n",
         "    let packed = spread_all(spread_inside(none_like<T>(), ...args), ...args)\n",
-        "    return len(direct) + len(spread) + nested + inside + packed\n",
+        "    return len(direct) + len(spread) + ordinary + nested + inside + packed\n",
         "}\n",
         "const fn uses(a: set<Bond with key {.id}>) -> i64 => kept(a, 1, \"x\")\n",
     ));
