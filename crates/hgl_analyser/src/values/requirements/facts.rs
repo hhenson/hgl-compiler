@@ -244,10 +244,15 @@ pub(in crate::values) fn category_holds(
 /// The symbolic type whose declaration may state a category (GEN-3, GEN-17).
 #[derive(Clone, Copy)]
 pub(super) enum CategorySubject<'a> {
+    /// A generic parameter, or a name a quantifier binds, by its site.
     Parameter(Location),
+    /// A member of a type pack (GEN-17).
     Member {
+        /// The site that declares the pack.
         pack: Location,
+        /// The member's key.
         key: &'a Constant,
+        /// Whether the pack must have it ([`guaranteed_member`]).
         guaranteed: bool,
     },
 }

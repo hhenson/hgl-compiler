@@ -956,6 +956,7 @@ pub(in crate::values) fn determined_public_result(public: &Signature) -> Option<
 /// where it is written, the type its arrow states, and what else it asks.
 pub(super) type Read = (OperatorRef, Vec<(SourceUse, Type)>, Option<Type>, Asking);
 
+/// The type that an operand or an arrow of a requirement means where it is read.
 pub(super) type RequirementType<'a> = dyn Fn(&SourceUse) -> Option<Type> + 'a;
 
 /// The operator a constraint call names (GEN-16), through the binding

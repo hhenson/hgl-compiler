@@ -61,6 +61,8 @@ pub(in crate::values) struct Condition<'c> {
 }
 
 impl Condition<'_> {
+    /// Records why a comparison is not told, keeping the greater of two
+    /// reasons ([`Condition::unvalued`]).
     pub(super) fn note_unvalued(&self, why: Unvalued) {
         self.unvalued.set(self.unvalued.get().max(Some(why)));
     }
@@ -123,6 +125,9 @@ pub(in crate::values) struct GuardFacts {
     pub(in crate::values) options: Vec<CandidateOption>,
 }
 
+/// Whether a named operator requirement inside a quantifier holds: the
+/// call, how its operands are typed on this pass, and the pack entries the
+/// quantifiers around it bind (GEN-10, GEN-16).
 pub(super) type QuantifiedCall<'a> =
     dyn Fn(&SourceUse, &RequirementType<'_>, &[PackEntry]) -> Option<bool> + 'a;
 
@@ -145,6 +150,7 @@ pub(super) fn after_unresolved(
 /// What the place a `requires` is tested at says of it, beyond the
 /// generic arguments ([`requires_holds`]).
 pub(super) struct Told<'t> {
+    /// Where the parts of the condition that are read are recorded (GEN-10a).
     pub(super) reads: Option<&'t PredicateReads>,
     /// GEN-10h: try a selected field against its universal predicate.
     pub(super) field: Option<(&'t TokenSite, &'t Type)>,
@@ -168,6 +174,7 @@ pub(super) struct Told<'t> {
     pub(super) callable: &'t dyn Fn(&SourceUse) -> Option<bool>,
     /// Read a requirement using this iteration's bound type or key.
     pub(super) quantified: &'t QuantifiedCall<'t>,
+    /// See [`Condition::field_category`].
     pub(super) field_category: &'t dyn Fn(&Type, Categories) -> Option<bool>,
     /// See [`Condition::unvalued`].
     pub(super) unvalued: &'t std::cell::Cell<Option<Unvalued>>,
@@ -523,8 +530,11 @@ pub(in crate::values) fn holds(node: &SourceUse, of: &Condition) -> Option<bool>
 /// A compile-time key bound by a GEN-17 quantifier.
 #[derive(Clone)]
 pub(super) struct ConstraintKey<'a> {
+    /// The name as the condition writes it.
     pub(super) name: &'a str,
+    /// Where the quantifier declares it.
     pub(super) at: Location,
+    /// The key, or the type, it stands for on this pass.
     pub(super) argument: Argument,
     /// GEN-10: the pack entry the name is bound to on a pass over `types(Ps)`.
     pub(super) entry: Option<PackEntry>,
@@ -535,6 +545,7 @@ pub(super) struct ConstraintKey<'a> {
 }
 
 impl ConstraintKey<'_> {
+    /// The constant it stands for; `None` where it stands for a type.
     pub(super) fn value(&self) -> Option<&ConstantValue> {
         match &self.argument {
             Argument::Constant(constant) => Some(&constant.value),
@@ -566,25 +577,38 @@ pub(super) fn constraint_constant(
         .or_else(|| (scope?.constant)(operand, None))
 }
 
+/// The types that a pack view, `types(Ts)` or `arg_keys(Ts)`, ranges over at
+/// the call: given the view and the pack, both as written (GEN-10).
 pub(super) type PackView<'a> =
     dyn Fn(&SourceUse, &SourceUse) -> Option<&'a hir::TypePackArgument> + 'a;
+/// The type an operand means with these quantifier keys in place.
 pub(super) type KeyedType<'a> = dyn Fn(&SourceUse, &[ConstraintKey<'_>]) -> Option<Type> + 'a;
+/// Whether a named operator requirement holds with these quantifier keys in
+/// place (GEN-16).
 pub(super) type KeyedCall<'a> = dyn Fn(&SourceUse, &[ConstraintKey<'_>]) -> Option<bool> + 'a;
+/// What the caller states of its own type pack, by the site that declares it.
 pub(super) type CallerPack<'a> = dyn Fn(Location) -> StatedPack + 'a;
+/// What a written constant comes to, as a value of the type where one is given.
 pub(super) type ScopedConstant<'a> =
     dyn Fn(&SourceUse, Option<&Type>) -> Option<ConstantValue> + 'a;
 
 /// The known packs and written types of a declaration being specialized.
 pub(super) struct PackScope<'a> {
+    /// See [`Told::reads`].
     pub(super) reads: Option<&'a PredicateReads>,
+    /// The file the condition is written in.
     pub(super) file: FileId,
+    /// The types of a pack of this declaration.
     pub(super) pack: &'a PackView<'a>,
+    /// A written type, this declaration's generic arguments in place.
     pub(super) annotation: &'a KeyedType<'a>,
     /// A written type that names a generic parameter of the caller.
     pub(super) symbolic: &'a KeyedType<'a>,
     /// See [`Told::stated`].
     pub(super) stated: &'a [crate::body::Site],
+    /// Whether a requirement inside a quantifier holds.
     pub(super) callable: &'a KeyedCall<'a>,
+    /// See [`Told::constant`].
     pub(super) constant: &'a ScopedConstant<'a>,
     /// What the caller says of a type pack of its own.
     pub(super) caller_pack: &'a CallerPack<'a>,

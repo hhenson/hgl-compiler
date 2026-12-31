@@ -448,17 +448,24 @@ pub(super) type MemberChoices = ((Location, Constant), Vec<Type>);
 
 /// A reflected member type stated by a positive requirement (GEN-17).
 pub(super) struct StatedPackMember {
+    /// The type pack, by the site that declares it.
     pub(super) pack: Location,
+    /// The member the requirement speaks of.
     pub(super) key: StatedPackKey,
+    /// What it says the member's type is.
     pub(super) types: StatedMemberTypes,
 }
 
+/// What a requirement says a pack member's type is (GEN-3).
 pub(super) enum StatedMemberTypes {
+    /// This type, by `==`.
     Equal(Type),
+    /// One of these, by `in`.
     Alternatives(Vec<Type>),
 }
 
 impl StatedMemberTypes {
+    /// The types admitted, one or more.
     pub(super) fn values(&self) -> &[Type] {
         match self {
             Self::Equal(ty) => std::slice::from_ref(ty),
@@ -469,6 +476,8 @@ impl StatedMemberTypes {
 
 /// One declared key, or the key parameter of a universal requirement.
 pub(super) enum StatedPackKey {
+    /// The member under this key.
     One(Constant),
+    /// Each member: the site that declares the quantified key.
     Every(Location),
 }
