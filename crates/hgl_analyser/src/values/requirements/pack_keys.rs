@@ -263,7 +263,7 @@ fn reads_key(program: &Program, operand: &SourceUse, keys: &[Location]) -> bool 
 
 /// GEN-17a: whether the keys are settled, even if all types are known.
 pub(super) fn exact(pack: &TypePackArgument) -> bool {
-    pack.key_source.is_none()
+    !pack.keys_pending()
         && pack
             .types
             .iter()
@@ -303,8 +303,11 @@ fn has_key(
     if pack.keys_from_arguments {
         return Some(pack.keys.contains(&key));
     }
-    // The call writes this entry, beside a pack that it gives on.
-    if matches!(key, PackKey::Name(_)) && pack.keys.contains(&key) {
+    // GEN-17a: the callback's fixed inputs have known keys even
+    // where the positions standing for a forwarded tail do not.
+    if (matches!(key, PackKey::Name(_)) || pack.pending_keys.is_some())
+        && pack.known_keys().contains(&key)
+    {
         return Some(true);
     }
     // A pack with no entry has no key, by name or by position.
@@ -352,6 +355,11 @@ impl Typer<'_> {
     /// GEN-10, GEN-17c. Distinct required keys each occupy one entry.
     pub(in crate::values) fn stated_widths(&self, source: Location) -> (u64, Option<u64>) {
         self.stated_pack(source).lengths()
+    }
+
+    /// GEN-17a: keys guaranteed by positive evidence, in no particular order.
+    pub(in crate::values) fn stated_keys(&self, source: Location) -> Vec<PackKey> {
+        present(&self.stated_pack(source).keys).cloned().collect()
     }
 
     /// What the body states of `pack`, a type pack of its own.

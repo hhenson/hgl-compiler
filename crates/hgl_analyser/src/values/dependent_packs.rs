@@ -1525,6 +1525,19 @@ mod tests {
         let supplied = TypePackArgument::keyed(0, vec![entry("a", Scalar::I64)]);
         let mut bound = TypePackArgument::positional(0, supplied.types.clone());
         bound.key_source = Some(signature.generics[0].at);
+        bound.pending_keys = Some(Box::new(crate::hir::PendingPackKeys {
+            start: 0,
+            present: supplied.keys.clone(),
+        }));
+        // GEN-17b: a placeholder has no key, even at a known position.
+        assert!(bound.member(&ConstantValue::Int(0)).is_none());
+        let named = ConstantValue::Str("a".into());
+        assert_eq!(bound.member(&named), supplied.types.first());
+        // GEN-17b: the name alone gives no position in a mixed pack.
+        let mut mixed = bound.clone();
+        mixed.types.push(Type::Scalar(Scalar::Bool));
+        mixed.keys.push(PackKey::Position(1));
+        assert!(mixed.member(&named).is_none());
         let key = ConstantValue::Int(0);
         assert!(crate::constant::known_pack_membership(&bound, &key).is_none());
         PackTypes::new(&signature.generics, std::slice::from_ref(&supplied))

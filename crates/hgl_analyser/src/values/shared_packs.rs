@@ -667,9 +667,19 @@ impl Typer<'_> {
             let bound = equal.map_or(pack, |bound| self.without_nested_splices(bound));
             return (bound, bounded, range);
         }
-        // GEN-7a.1: compare a forwarded tuple using its stated entries
-        // above, then keep its symbolic type for fitting in the caller.
+        // GEN-7a.1, GEN-17a: a stated tuple equal to the naming
+        // callback's inputs takes its concrete keys in either order.
         if pack.forwarded_from.is_some() {
+            if let Some(callback) = callbacks.first()
+                && callback.original.forwarded_from.is_none()
+                && let Some(bound) = callback.bound()
+                && let Some(types) = self.known_tuple_entries(&pack.types)
+            {
+                let bound = self.without_nested_splices(bound);
+                if bound.types == types {
+                    return (bound, true, range);
+                }
+            }
             return (pack, false, range);
         }
         match lead.and_then(|callback| callback.bound().map(|bound| (callback, bound))) {
@@ -1548,7 +1558,7 @@ impl Typer<'_> {
                         )
                 });
                 let mut reflected = Cow::Borrowed(original);
-                let range = self.complete_reflection(&mut reflected, own);
+                let range = self.complete_reflection(&mut reflected, own, key_source);
                 let fixed = reflected.types.len() as u64;
                 let known_tail =
                     reflected.forwarded_from.is_some() && range == (fixed, Some(fixed));
@@ -1571,6 +1581,7 @@ impl Typer<'_> {
         &self,
         pack: &mut Cow<'_, TypePackArgument>,
         own: (u64, Option<u64>),
+        key_source: Option<Location>,
     ) -> (u64, Option<u64>) {
         let range = self.reflection_range(pack, own);
         let Some(entries) = pack.forwarded_from.and_then(|at| self.stated_entries(at)) else {
@@ -1578,6 +1589,12 @@ impl Typer<'_> {
         };
         if !entries.is_empty() {
             let pack = pack.to_mut();
+            // GEN-17a: keep positions for representative passes, but
+            // never let those positions prove a callback's actual keys.
+            pack.pending_keys = Some(Box::new(hir::PendingPackKeys {
+                start: pack.types.len(),
+                present: key_source.map_or_else(Vec::new, |source| self.stated_keys(source)),
+            }));
             let end = pack.types.len() + entries.len();
             pack.keys
                 .extend((pack.types.len()..end).map(PackKey::Position));
@@ -1668,7 +1685,7 @@ impl Typer<'_> {
             });
             let prefix = pack.types.len();
             let mut pack = Cow::Owned(pack);
-            let range = self.complete_reflection(&mut pack, own);
+            let range = self.complete_reflection(&mut pack, own, key_source);
             let pack = pack.into_owned();
             let mut shape = self.reflected_shape(&pack, range);
             shape.range = intersect(shape.range, reflected_bounds(reflects, generic));

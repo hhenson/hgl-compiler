@@ -43,6 +43,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `need_label((xs[0],), f)`, `...Us{1}` | Rebuilding the tuple keeps the key `"label"` supplied by `f` when `tuple<...Us> == tuple<i64>` states the type | none | [GEN-17a][gen], [GEN-7a][gen] |
 | `check_inputs(("tag", xs[0]), f)`, `tuple<...Us> == tuple<T>` | The tag supplies the fixed `str` input and the projected entry supplies `T` | none | [GEN-7a][gen], [FN-17][fn] |
 | `check_label(f)`, `"label" in arg_keys(Us)` | The callback passes on the key even when a tuple equality states all input types | none | [GEN-17a][gen] |
+| `check_cell(f, 1)`, `x: Ts[label_key]` | The caller proves the key `"label"` is present. Both inputs are `i64`, so the named input takes `1` | none | [GEN-17b][gen] |
 | `forward_after<...Us{2}>(xs: ...Us)`, `key_after(...xs)` | `head` takes the first entry, and the other binds `n`: `forward_after("header", 7)` gives 0 | `*args` | [GEN-7c][gen], [GEN-10b][gen], [FN-19][fn] |
 | `tuple_keys((10,), 20)` | The tuple supplies the type. The operator candidate sees the unnamed entry `20` under key `0` | `*args` | [GEN-17a][gen], [GEN-32][gen] |
 | `forward_named<...Us{1}>`, `requires "a" in arg_keys(Us)`, `read_named_pack(rest, ...named)` | The only key is `a`, so forwarding cannot supply `rest` twice | `requires=` | [GEN-17a][gen], [GEN-17c][gen] |

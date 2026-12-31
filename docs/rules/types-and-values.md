@@ -8,7 +8,7 @@ analyser: partial
 
 - An inferred key that always holds an `f64` rejects at the literal, even when another component is generic (GEN-7).
 - Scalar type identities
-- Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
+- Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes either side of a result, window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
 - A widened constructor checks the fields of its concrete type too, including a nested descendant in an optional atomic field (#4477).
 - Written entries, dictionary indexes and subscription arguments check for a concrete descendant that holds an `f64` before widening (#3878). A written key type warns when a known unstable descendant can occupy an abstract part. This report and the rejection suggest the parts that the key can go by, `Instrument with key {.id}` (TYPE-25), in a tuple and through a field too. A key with parts is asked only for those. The run-time failure suggests no parts yet (#4408). The written parts that a key can go by stay. For each struct in the key, a search adds at most eight more fields, the nearest first, and leaves out one that no path can lead through, such as a list of the abstract struct. Tests: `types::a_part_with_no_path_onward_gives_way_to_other_fields`, `types::a_suggestion_is_small_where_paths_double_at_each_level`, `types::an_unstable_key_suggests_its_parts`, `types::stable_parts_of_an_abstract_key_accept_an_unstable_struct`.
 - A generic field's set element or dictionary key is checked through nested applications, even when another argument is still free (TYPE-14, #3422).
@@ -318,6 +318,9 @@ hgraph: partial
   operand as `hglrt::any`. `may_fail` treats non-empty set/dictionary literals
   whose keys may hold `any` as fallible so `key.unstable` preserves EXPR-2
   order.
+- Boxed list deltas retain window bounds for equality and hashing, including
+  inside lists and when a present nullable payload widens to `any?`. An
+  omitted minimum equals the maximum (TYPE-11, TYPE-14, TYPE-16b).
 - A whole nullable boxed as `any` keeps its exact nullable type. At an
   `any?` place a nullable widens its payload and preserves absence, including
   a recursive field. A value can publish as `delta<any?>` or
@@ -919,7 +922,7 @@ hgraph: partial
   delta whole: V for `atomic<V>`, the optional `delta<atomic<W?>>` for `atomic<W?>` (#1137).
 - The delta of a generic struct applied to an atomic holds the atomic's: `delta<Box<atomic<S>>>` has a whole S (`hglrt::applied_t`, #2593).
 - Removing an invalid list position preserves the size held by an inner growing list, in publication and trace replay (TYPE-16h.6).
-- List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed-list size change alone fails without a code.
+- List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed list checks updates against both its declared size and the resulting size, including reductions, before refusing a resize (TYPE-16e.3, TYPE-16f.3,7, END-3). A fixed-list size change alone fails without a code.
 - Left: generic structs with a window in a type argument (TYPE-11, #1831) or a
   nullable substituted into an `atomic<T>` field are declined.
   Trace and publication support depend on TYPE-9.

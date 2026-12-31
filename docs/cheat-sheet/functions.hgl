@@ -159,6 +159,13 @@ const fn check_label<...Ts>(f: const fn(...{Ts}) -> i64) -> i64
 const fn forward_label<...Us>(f: const fn(...{Us}) -> i64) -> i64
     requires tuple<...Us> == tuple<i64> && "label" in arg_keys(Us) => check_label(f)
 
+# GEN-17b. Each possible position gives the named input the same type.
+const label_key: str = "label"
+const fn check_cell<...Ts>(f: const fn(...{Ts}) -> i64, x: Ts[label_key]) -> i64
+    requires "label" in arg_keys(Ts) => 1
+const fn forward_cell<...Us>(f: const fn(...{Us}) -> i64) -> i64
+    requires tuple<...Us> == tuple<i64, i64> && "label" in arg_keys(Us) => check_cell(f, 1)
+
 # GEN-17a/c: the whole spread carries the keys of the caller's named pack.
 const fn read_named_pack<...Ts>(rest: tuple<...Ts>, named: ...{Ts}) -> i64
     requires "a" in arg_keys(Ts) => 1

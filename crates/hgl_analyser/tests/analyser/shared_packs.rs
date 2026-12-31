@@ -790,6 +790,18 @@ fn a_forwarded_tuple_keeps_the_types_and_keys_of_the_function_it_follows() {
     // The matching tuple, with the empty packs around it, is accepted, and
     // the function's keys reach the requirement in either order.
     let requires = " requires any k in arg_keys(Ps) { k == \"scale\" }";
+    // GEN-17a: the equality supplies types and scaled supplies names.
+    for source in both_orders(
+        "...Vs{2}",
+        "xs: tuple<...Vs>",
+        ["xs, scaled", "scaled, xs"],
+        requires,
+    ) {
+        accepts(&source.replace(
+            "=> sample",
+            "requires tuple<...Vs> == tuple<f64, i64> => sample",
+        ));
+    }
     for source in both_orders(
         "...Us{0}, ...Vs{0}",
         "xs: tuple<...Us, f64, i64, ...Vs>",
@@ -3046,10 +3058,45 @@ const fn probe<...Us>(g: const fn(...{Us}) -> bool) -> bool
 test named { assert probe(first) }
 "#;
     accepts(source);
+    // GEN-17a/b: either input named by the proved key has type i64.
+    let keyed = source
+        .replace("module m\n", "module m\nconst key: str = \"a\"\n")
+        .replace(
+            "h: const fn(...{Ps}) -> bool)",
+            "h: const fn(...{Ps}) -> bool, x: Ps[key])",
+        )
+        .replace("sample(g, first)", "sample(g, first, 1)");
+    accepts(&keyed);
     rejects(
         &source.replace(r#" && "a" in arg_keys(Us)"#, ""),
         "constraint/requires.unmet",
     );
+}
+
+#[test]
+fn a_second_callback_does_not_prove_positional_keys() {
+    // GEN-17a: g names Us. The stated types cannot prove h has key 0.
+    let signature =
+        "sample<...Ps>(f: const fn(...{Ps}) -> bool, other: const fn(...{Ps}) -> bool) -> bool";
+    let needs = " requires 0 in arg_keys(Ps)";
+    for (declaration, code) in [
+        (
+            format!("const fn {signature}{needs} => true"),
+            "constraint/requires.unmet",
+        ),
+        (
+            format!("operator {signature}{needs}\nimpl const fn {signature} => true"),
+            "operator/operator.no_candidate",
+        ),
+    ] {
+        let source = format!(
+            "module m\nconst fn first(a: i64, b: i64) -> bool => true\n{declaration}\nconst fn probe<...Us>(g: const fn(...{{Us}}) -> bool, h: const fn(...{{Us}}) -> bool) -> bool requires tuple<...Us> == tuple<i64, i64> => sample(h, first)\n"
+        );
+        rejects(&source, code);
+        let stated = source.replace("=> sample", "&& 0 in arg_keys(Us) => sample");
+        rejects(&stated, code);
+        accepts(&stated.replace("sample(h, first)", "sample(g, first)"));
+    }
 }
 
 #[test]

@@ -74,6 +74,7 @@ impl<'p> PackTypes<'p> {
         {
             pack.keys.clone_from(&given.keys);
             pack.key_source = given.key_source;
+            pack.pending_keys.clone_from(&given.pending_keys);
             pack.keys_from_arguments = given.keys_from_arguments;
         }
         if !pack.tuple_sources.is_empty() {
@@ -296,7 +297,10 @@ impl<'p> PackTypes<'p> {
                     if let Some(ty) = found {
                         return Some(ty.clone());
                     }
-                    if pack.forwarded_from.is_some() {
+                    // GEN-17a/b: a type equality says nothing about the
+                    // missing names. Leave an unresolved lookup for the
+                    // instance that supplies those keys.
+                    if pack.forwarded_from.is_some() || (!by_position && pack.keys_pending()) {
                         return None;
                     }
                     MemberFault::Missing {

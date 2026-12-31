@@ -1282,7 +1282,8 @@ pub enum ExprKind {
     },
     /// An `i64` taken as the `f64` of the same number, where an `f64`
     /// is wanted (EXPR-5, NUM-1), or a typed value boxed whole as `any`
-    /// (TYPE-8, GEN-5k). The source writes nothing for it.
+    /// (TYPE-8, GEN-5k), or a nullable whose present payload is boxed
+    /// for `any?` (TYPE-14). The source writes nothing for it.
     Widen(Box<Expr>),
     /// A nullable generic value materialized from its payload or a null
     /// literal (TYPE-14, GEN-8). The expression has the parameter's type.
@@ -2286,6 +2287,18 @@ pub struct TypePackArgument {
     /// already be known from a tuple equality even while the keys depend
     /// on the naming callback. In that case there is no remaining splice.
     pub key_source: Option<Location>,
+    /// GEN-17a: entries supplied by a type equality have no keys of
+    /// their own. Their positions in `keys` only align passes with types.
+    pub pending_keys: Option<Box<PendingPackKeys>>,
+}
+
+/// What the declaration knows about keys of a reflected tail (GEN-17a).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingPackKeys {
+    /// The fixed inputs before the forwarded tail have their own keys.
+    pub start: usize,
+    /// Keys proved present by the caller, without assuming their order.
+    pub present: Vec<PackKey>,
 }
 
 /// The prefix of a function's inputs covered by the fixed part of a template.
@@ -2316,6 +2329,7 @@ impl TypePackArgument {
             keys,
             keys_from_arguments: false,
             key_source: None,
+            pending_keys: None,
         }
     }
 
@@ -2333,6 +2347,7 @@ impl TypePackArgument {
             keys,
             keys_from_arguments: false,
             key_source: None,
+            pending_keys: None,
         }
     }
 
@@ -2419,22 +2434,53 @@ impl TypePackArgument {
         }
     }
 
+    /// GEN-17a: the keys whose positions are known at this call.
+    pub fn known_keys(&self) -> &[PackKey] {
+        if let Some(pending) = &self.pending_keys {
+            &self.keys[..pending.start.min(self.keys.len())]
+        } else if self.key_source.is_some() {
+            // A named spread may follow explicit arguments (GEN-32).
+            let prefix = self
+                .types
+                .iter()
+                .position(|ty| self.element_source(ty).0.is_some())
+                .unwrap_or(0);
+            &self.keys[..prefix.min(self.keys.len())]
+        } else {
+            &self.keys
+        }
+    }
+
+    /// GEN-17a: a stated sequence can still be awaiting callback keys.
+    pub fn keys_pending(&self) -> bool {
+        self.key_source.is_some() || self.pending_keys.is_some()
+    }
+
     /// The type named by a compile-time key (GEN-17).
     pub fn member(&self, key: &crate::types::ConstantValue) -> Option<&Type> {
         use crate::types::ConstantValue;
 
-        self.keys
-            .iter()
-            .zip(&self.types)
-            .find_map(|(entry, ty)| match (entry, key) {
-                (PackKey::Name(name), ConstantValue::Str(given)) if name == given => Some(ty),
-                (PackKey::Position(pos), ConstantValue::Int(given))
-                    if usize::try_from(*given) == Ok(*pos) =>
-                {
-                    Some(ty)
-                }
-                _ => None,
-            })
+        let matches = |entry: &PackKey| match (entry, key) {
+            (PackKey::Name(name), ConstantValue::Str(given)) => name == given,
+            (PackKey::Position(pos), ConstantValue::Int(given)) => {
+                usize::try_from(*given) == Ok(*pos)
+            }
+            _ => false,
+        };
+        if let Some(index) = self.known_keys().iter().position(matches) {
+            return self.types.get(index);
+        }
+        // GEN-17a/b: a proved integer key specifies its position. A
+        // name alone selects a type only if all possible entries agree.
+        let pending = self.pending_keys.as_ref()?;
+        let entry = pending.present.iter().find(|entry| matches(entry))?;
+        match entry {
+            PackKey::Position(index) => self.types.get(*index),
+            PackKey::Name(_) => {
+                let (first, rest) = self.types.get(pending.start..)?.split_first()?;
+                rest.iter().all(|ty| ty == first).then_some(first)
+            }
+        }
     }
 
     /// GEN-17a, condition 5: in a pack declared by position, a negative
