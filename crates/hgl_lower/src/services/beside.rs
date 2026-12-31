@@ -93,7 +93,9 @@ fn blocks(statements: &mut Vec<Stmt>, visit: &mut dyn FnMut(&mut Vec<Stmt>, Opti
             }
         }
         NodeMut::Expression(Expr {
-            kind: ExprKind::Block { statements, value },
+            kind: ExprKind::Block {
+                statements, value, ..
+            },
             ..
         }) => visit(statements, value.as_deref_mut()),
         _ => {}
