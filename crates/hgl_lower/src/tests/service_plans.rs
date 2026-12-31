@@ -112,6 +112,7 @@ fn golden(name: &str, files: &[(&str, &str)]) {
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let printed = printed(&sources, &lowered);
+    let printed = super::golden::name_core_declarations(&program, &printed);
     let file = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("src/tests/goldens")
         .join(format!("services_{name}.lowered"));
