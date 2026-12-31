@@ -21,7 +21,8 @@
 //! * [`check`] compares the printed text with the source.
 //!
 //! No text leaves [`format`] unless that comparison finds the same tokens,
-//! comments, line breaks and tree. A fault of the formatter is then an
+//! comments, line breaks and tree, and no `# expect-error` moved to another
+//! line. A fault of the formatter is then an
 //! error, and never a damaged file.
 //!
 //! `docs/design/formatter.md` is the design. What of it is not there yet is
@@ -35,7 +36,7 @@ mod tokens;
 use std::fmt;
 
 use hgl_diagnostics::Diagnostics;
-use hgl_lexer::lex;
+use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, SyntaxNode, parse};
 use hgl_source::{FileId, SourceError, SourceMap};
 
@@ -135,6 +136,9 @@ fn read(
     // A sink of its own: the caller's may hold the errors of other files.
     let mut found = Diagnostics::new();
     let tokens = lex(sources, file, &mut found);
+    // The lexer checks a literal's shape only: `@2026-02-30` is a syntax
+    // error found here.
+    literal::validate_literals(sources, file, &tokens, &mut found);
     let parsed = parse(
         sources,
         file,

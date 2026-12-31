@@ -13,23 +13,19 @@ use hgl_diagnostics::Diagnostics;
 use hgl_format::{Options, Outcome, format};
 use hgl_parser::Limits;
 use hgl_source::SourceMap;
+use walkdir::WalkDir;
 
 /// Where the repository keeps HGL. Build output is under none of these.
 const ROOTS: [&str; 5] = ["spec", "examples", "docs", "crates", "runtime"];
 
-/// Collects the `.hgl` files under `directory`, in name order.
+/// Collects the `.hgl` files under `directory`, in name order. No link is
+/// followed.
 fn sources_under(directory: &Path, found: &mut Vec<PathBuf>) {
-    let entries =
-        fs::read_dir(directory).unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-    let mut entries: Vec<_> = entries.map(|entry| entry.expect("an entry")).collect();
-    entries.sort_by_key(fs::DirEntry::file_name);
-    for entry in entries {
+    for entry in WalkDir::new(directory).sort_by_file_name() {
+        let entry = entry.unwrap_or_else(|error| panic!("{error}"));
         let path = entry.path();
-        // A link's own kind is asked, so none is followed.
-        if entry.file_type().expect("a file type").is_dir() {
-            sources_under(&path, found);
-        } else if path.extension().is_some_and(|extension| extension == "hgl") {
-            found.push(path);
+        if entry.file_type().is_file() && path.extension().is_some_and(|end| end == "hgl") {
+            found.push(entry.into_path());
         }
     }
 }

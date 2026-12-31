@@ -66,6 +66,11 @@ impl Document {
                     out.extend(std::iter::repeat_n(' ', spaces));
                     out.push_str(comment);
                 }
+                // LEX-15: a carriage return and the line feed directly after
+                // it are one break. The space keeps them two.
+                if out.ends_with('\r') && line.end.starts_with('\n') {
+                    out.push(' ');
+                }
                 out.push_str(&line.end);
             }
         }
@@ -133,6 +138,17 @@ mod tests {
         document.spaces(0);
         document.line_break("\n".into());
         assert_eq!(document.print(), "f(\r\n    a)\n");
+    }
+
+    #[test]
+    fn a_carriage_return_and_a_line_feed_stay_two_breaks() {
+        let mut document = Document::default();
+        document.text("a".into());
+        document.line_break("\r".into());
+        document.line_break("\n".into());
+        document.text("\\\r".into());
+        document.line_break("\n".into());
+        assert_eq!(document.print(), "a\r \n\\\r \n");
     }
 
     #[test]

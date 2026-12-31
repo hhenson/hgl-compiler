@@ -522,12 +522,17 @@ The exit status is 1 where a file has a syntax error, or with `--check` would
 change. It is 2 where a file cannot be read, formatted or written. A file with
 a syntax error is reported and not touched, and the others are formatted.
 
+A file is replaced as a whole by a new one with its permissions. Other hard
+links keep the old text, and access control lists and extended attributes are
+not carried over. A file that was saved while it was formatted is left as it is.
+
 [Formatter](../design/formatter.md) is the design. So far `hgl_format` sets the
 indentation, the spaces between tokens, blank lines, comments and the ends of
 lines; [SDOC-5](../rules/source-documentation.md#sdoc-5) lists what is left.
 Before a file is replaced, the result
 is parsed and compared with the source. A lost or changed token, comment or
-line break, or another tree, is a fault of the formatter: the file is left as
+line break, another tree, or an `# expect-error` that names another line
+(TST-12) is a fault of the formatter: the file is left as
 it is.
 
 ## Fetching libraries

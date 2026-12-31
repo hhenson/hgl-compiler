@@ -5,19 +5,37 @@
 //! that a manifest does not name cannot be used, so the manifests are all
 //! there is to read.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
 /// All that `hgl_format` may depend on.
 const ALLOWED: [&str; 4] = ["hgl_diagnostics", "hgl_lexer", "hgl_parser", "hgl_source"];
 
-/// Every crate a manifest depends on, for any platform and for a build
-/// script too. What only the tests use is left out.
-fn dependencies(manifest: &str) -> BTreeSet<String> {
-    let manifest: Table = manifest.parse().expect("a manifest is TOML");
-    let mut tables = vec![&manifest];
+/// The crates that a manifest depends on: the name of each package, with
+/// its directory if a path leads to it.
+type Dependencies = BTreeMap<String, Option<PathBuf>>;
+
+/// The root of the workspace, where its manifest is.
+fn root() -> PathBuf {
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..")
+}
+
+/// The manifest in `directory`.
+fn manifest(directory: &Path) -> Table {
+    let path = directory.join("Cargo.toml");
+    let text =
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    text.parse().expect("a manifest is TOML")
+}
+
+/// Every crate that `manifest`, in `directory`, depends on, for any platform
+/// and for a build script too. What only the tests use is left out. An entry
+/// with `workspace = true` is the one of `workspace`, the root's manifest.
+fn dependencies(manifest: &Table, directory: &Path, workspace: &Table) -> Dependencies {
+    let mut tables = vec![manifest];
     if let Some(Value::Table(targets)) = manifest.get("target") {
         tables.extend(targets.values().filter_map(Value::as_table));
     }
@@ -28,42 +46,48 @@ fn dependencies(manifest: &str) -> BTreeSet<String> {
         .filter_map(Value::as_table)
         .flatten()
         .map(|(name, value)| {
+            let inherited = value.get("workspace").and_then(Value::as_bool) == Some(true);
+            let (value, directory) = if inherited {
+                (&workspace["workspace"]["dependencies"][name], root())
+            } else {
+                (value, directory.to_path_buf())
+            };
             // `other = { package = "hgl_analyser" }` renames a crate.
             let package = value.get("package").and_then(Value::as_str);
-            package.unwrap_or(name).to_string()
+            let path = value.get("path").and_then(Value::as_str);
+            (
+                package.unwrap_or(name).to_string(),
+                path.map(|path| directory.join(path)),
+            )
         })
         .collect()
 }
 
-/// The manifest of a crate of the workspace; `None` for one from elsewhere.
-fn manifest(name: &str) -> Option<String> {
-    let crates = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("..");
-    fs::read_to_string(crates.join(name).join("Cargo.toml")).ok()
-}
-
-/// The crates of the workspace that `manifest` reaches, at any remove.
-fn reached(manifest_text: &str) -> BTreeSet<String> {
+/// The crates that `direct` leads to by a path, at any remove.
+fn reached(direct: &Dependencies, workspace: &Table) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
-    let mut left = dependencies(manifest_text);
-    while let Some(name) = left.pop_first() {
-        if let Some(next) = manifest(&name)
+    let mut left = direct.clone();
+    while let Some((name, directory)) = left.pop_first() {
+        // One without a path is from elsewhere, and uses no crate of ours.
+        if let Some(directory) = directory
             && found.insert(name)
         {
-            left.extend(dependencies(&next));
+            left.extend(dependencies(&manifest(&directory), &directory, workspace));
         }
     }
     found
 }
 
-/// What is wrong with the dependencies of a manifest of `hgl_format`.
-fn problems(manifest_text: &str) -> Vec<String> {
+/// What is wrong with the dependencies of `own`, a manifest of `hgl_format`.
+fn problems(own: &Table, workspace: &Table) -> Vec<String> {
     let mut problems = Vec::new();
-    let direct = dependencies(manifest_text);
-    if direct != BTreeSet::from(ALLOWED.map(str::to_string)) {
-        problems.push(format!("hgl_format depends on {direct:?}, not {ALLOWED:?}"));
+    let direct = dependencies(own, &root().join("crates/hgl_format"), workspace);
+    if !direct.keys().eq(ALLOWED) {
+        let names: Vec<_> = direct.keys().collect();
+        problems.push(format!("hgl_format depends on {names:?}, not {ALLOWED:?}"));
     }
     // A crate that uses the analyser brings it along.
-    if reached(manifest_text).contains("hgl_analyser") {
+    if reached(&direct, workspace).contains("hgl_analyser") {
         problems.push("hgl_format reaches hgl_analyser".to_string());
     }
     problems
@@ -71,24 +95,44 @@ fn problems(manifest_text: &str) -> Vec<String> {
 
 #[test]
 fn the_formatter_uses_only_the_crates_below_it() {
-    let own = manifest("hgl_format").expect("the crate's manifest");
-    assert_eq!(problems(&own), [""; 0]);
+    let directory = root().join("crates/hgl_format");
+    let (own, workspace) = (manifest(&directory), manifest(&root()));
+    assert_eq!(problems(&own, &workspace), [""; 0]);
     // The search follows the manifests: only the lexer names this one.
-    assert!(reached(&own).contains("hgl_value_rules"));
+    let direct = dependencies(&own, &directory, &workspace);
+    assert!(reached(&direct, &workspace).contains("hgl_value_rules"));
 }
 
 #[test]
 fn a_dependency_on_the_analyser_is_found() {
-    let own = manifest("hgl_format").expect("the crate's manifest");
-    let added = |line: &str| own.replace("[dependencies]\n", &format!("[dependencies]\n{line}\n"));
-    for manifest in [
-        added("hgl_analyser.workspace = true"),
-        // `hgl_doc` uses the analyser.
-        added("hgl_doc.workspace = true"),
-        added("names = { package = \"hgl_analyser\", path = \"../hgl_analyser\" }"),
-        format!("{own}\n[build-dependencies]\nhgl_analyser.workspace = true\n"),
-        format!("{own}\n[target.'cfg(unix)'.dependencies]\nhgl_analyser.workspace = true\n"),
+    let own = manifest(&root().join("crates/hgl_format"));
+    // Two names that a crate could inherit: the analyser, and `hgl_doc`,
+    // which uses it.
+    let mut workspace = manifest(&root());
+    let aliases = "names = { package = \"hgl_analyser\", path = \"crates/hgl_analyser\" }
+        pages = { package = \"hgl_doc\", path = \"crates/hgl_doc\" }";
+    workspace["workspace"]["dependencies"]
+        .as_table_mut()
+        .expect("a table")
+        .extend(aliases.parse::<Table>().expect("TOML"));
+    for (table, line) in [
+        ("dependencies", "hgl_analyser.workspace = true"),
+        ("dependencies", "hgl_doc.workspace = true"),
+        ("dependencies", "names.workspace = true"),
+        ("dependencies", "pages.workspace = true"),
+        (
+            "dependencies",
+            "other = { package = \"hgl_analyser\", path = \"../hgl_analyser\" }",
+        ),
+        ("build-dependencies", "hgl_analyser.workspace = true"),
+        ("target", "unix.dependencies.hgl_analyser.workspace = true"),
     ] {
-        assert_eq!(problems(&manifest).len(), 2, "{manifest}");
+        let mut own = own.clone();
+        own.entry(table)
+            .or_insert_with(|| Value::Table(Table::new()))
+            .as_table_mut()
+            .expect("a table")
+            .extend(line.parse::<Table>().expect("TOML"));
+        assert_eq!(problems(&own, &workspace).len(), 2, "{table}: {line}");
     }
 }

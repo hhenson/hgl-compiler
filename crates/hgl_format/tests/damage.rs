@@ -43,7 +43,6 @@ fn whitespace_and_blank_lines_are_no_damage() {
     assert_eq!(changed("}\n\nconst A", "}\nconst A"), Ok(()));
     assert_eq!(changed("module m\n", "\n\nmodule m\n\n"), Ok(()));
     assert_eq!(changed("= 1\n", "= 1"), Ok(()));
-    assert_eq!(changed("# beside\n", "# beside  \n"), Ok(()));
     assert_eq!(changed("\\\n", "\\  \n"), Ok(()));
 }
 
@@ -74,6 +73,7 @@ fn a_comment_lost_added_changed_or_moved_is_found() {
         ("  # beside", ""),
         ("return c", "/* new */ return c"),
         ("# beside", "# besides"),
+        ("# beside\n", "# beside  \n"),
         ("let c = a - b  # beside", "# beside\n    let c = a - b"),
         (
             "# above\n/** Says what it is. */",
@@ -108,6 +108,20 @@ fn a_line_break_lost_added_or_rewritten_is_found() {
 }
 
 #[test]
+fn an_annotation_that_names_another_line_is_found() {
+    // TST-12: it names the line below it, blank or not.
+    let blank = "module m\n\ntest t {\n    # expect-error(name, \"a.b\")\n\n}\n";
+    let brace = blank.replace("\n\n}", "\n}");
+    for (before, after) in [(blank, &*brace), (&*brace, blank)] {
+        let damage = compare(&tree(before), &tree(after));
+        assert!(
+            matches!(damage, Err(Damage::LineBreak { .. })),
+            "{damage:?}"
+        );
+    }
+}
+
+#[test]
 fn the_same_tokens_in_another_tree_are_found() {
     // GEN-14, LEX-27: apart, `<` and `>` compare. Touching, they may hold
     // the arguments of a type.
@@ -118,10 +132,12 @@ fn the_same_tokens_in_another_tree_are_found() {
 
 #[test]
 fn a_file_with_a_syntax_error_is_refused_and_reported() {
-    // The first is the parser's to report, the second the lexer's.
+    // The parser reports the first, the lexer the second, and the check of
+    // literals the third.
     for text in [
         "module m\nconst fn f( => 1\n",
         "module m\nconst A: str = \"open\n",
+        "module m\nconst A: date = @2026-02-30\n",
     ] {
         let mut sources = SourceMap::new();
         let file = sources.add("test.hgl", text).unwrap();

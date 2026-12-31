@@ -527,6 +527,7 @@ dependencies = [
  "hgl_source",
  "hgl_test_paths",
  "toml",
+ "walkdir",
 ]
 
 [[package]]

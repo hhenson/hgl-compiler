@@ -31,12 +31,24 @@ impl Written {
         matches!(self.kind(), LineComment | BlockComment | DocComment)
     }
 
-    /// The text to print. A line comment loses the spaces at its end, and a
-    /// continuation those between its `\` and its line break (LEX-26).
+    /// True for a line comment that begins `expect-error`. It names the
+    /// line below it, also where that is a blank one (TST-12).
+    pub(crate) fn is_annotation(&self) -> bool {
+        self.kind() == LineComment
+            && self
+                .token
+                .text()
+                .trim_start_matches('#')
+                .trim_start_matches([' ', '\t'])
+                .starts_with("expect-error")
+    }
+
+    /// The text to print. A comment keeps its own, with any spaces at its
+    /// end. A continuation loses those between its `\` and its line break
+    /// (LEX-26).
     pub(crate) fn text(&self) -> String {
         let text = self.token.text();
         match self.kind() {
-            LineComment => text.trim_end_matches([' ', '\t']).to_string(),
             LineContinuation => {
                 let form = text
                     .trim_start_matches('\\')

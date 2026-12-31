@@ -125,9 +125,15 @@ fn print_counts(counts: &Counts) {
 /// or with `check` says that it would.
 fn one_file(path: &Path, check: bool, options: Options, counts: &mut Counts) {
     let name = path.display().to_string();
+    // Found before it is read, so that `replace` sees a link that is moved
+    // in between.
+    let found = path.canonicalize();
     // Where a step fails, its reason has been printed.
-    let outcome = read_source(path).and_then(|text| formatted(&name, text, options));
-    match outcome {
+    let Ok(before) = read_source(path) else {
+        counts.failed += 1;
+        return;
+    };
+    match formatted(&name, before.clone(), options) {
         Err(_) => counts.failed += 1,
         Ok(Outcome::Rejected) => counts.rejected += 1,
         Ok(Outcome::Unchanged) => counts.unchanged += 1,
@@ -135,16 +141,18 @@ fn one_file(path: &Path, check: bool, options: Options, counts: &mut Counts) {
             outln!("would change: {name}");
             counts.changed += 1;
         }
-        Ok(Outcome::Changed(text)) => match replace(path, &text) {
-            Ok(()) => {
-                outln!("{name}");
-                counts.changed += 1;
+        Ok(Outcome::Changed(text)) => {
+            match found.and_then(|found| replace(path, &found, &before, &text)) {
+                Ok(()) => {
+                    outln!("{name}");
+                    counts.changed += 1;
+                }
+                Err(error) => {
+                    eprintln!("hgl: cannot write {name}: {error}");
+                    counts.failed += 1;
+                }
             }
-            Err(error) => {
-                eprintln!("hgl: cannot write {name}: {error}");
-                counts.failed += 1;
-            }
-        },
+        }
     }
 }
 
@@ -176,18 +184,26 @@ fn formatted(name: &str, text: Vec<u8>, options: Options) -> Result<Outcome, Exi
 
 /// Replaces the file at `path` in one step, so that it never holds a part of
 /// `text`. A link stays a link, and the file keeps its permissions.
-fn replace(path: &Path, text: &str) -> io::Result<()> {
-    let path = path.canonicalize()?;
-    let directory = path.parent().unwrap_or(Path::new("."));
+///
+/// `found` is the file that `path` led to and `before` what it held when it
+/// was read. Where either is another by now, someone else has written it, and
+/// it is left as it is. A save between that look and the replacement is not
+/// seen: no system call compares and replaces a file at once.
+fn replace(path: &Path, found: &Path, before: &[u8], text: &str) -> io::Result<()> {
+    let directory = found.parent().unwrap_or(Path::new("."));
     let mut written = NamedTempFile::new_in(directory)?;
     written.write_all(text.as_bytes())?;
-    let permissions = fs::metadata(&path)?.permissions();
+    let permissions = fs::metadata(found)?.permissions();
     // A file that may not be written is not replaced either.
     if permissions.readonly() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     written.as_file().set_permissions(permissions)?;
-    written.persist(&path)?;
+    // The last step before the replacement, to leave little time for a save.
+    if path.canonicalize()? != found || fs::read(found)? != before {
+        return Err(io::Error::other("it changed while it was formatted"));
+    }
+    written.persist(found)?;
     Ok(())
 }
 
@@ -214,5 +230,42 @@ fn standard_input(arguments: &FormatArgs, options: Options) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_saved_meanwhile_is_not_replaced() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("a.hgl");
+        fs::write(&path, "saved").unwrap();
+        let found = path.canonicalize().unwrap();
+        assert!(replace(&path, &found, b"read", "new").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"saved");
+        replace(&path, &found, b"saved", "new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        let left = fs::read_dir(directory.path()).unwrap().count();
+        assert_eq!(left, 1, "no temporary file stays");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_moved_meanwhile_is_not_followed() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let at = |name: &str| directory.path().join(name);
+        fs::write(at("one"), "same").unwrap();
+        fs::write(at("two"), "same").unwrap();
+        symlink(at("one"), at("link")).unwrap();
+        let found = at("link").canonicalize().unwrap();
+        fs::remove_file(at("link")).unwrap();
+        symlink(at("two"), at("link")).unwrap();
+        assert!(replace(&at("link"), &found, b"same", "new").is_err());
+        assert_eq!(fs::read(at("one")).unwrap(), b"same");
+        assert_eq!(fs::read(at("two")).unwrap(), b"same");
     }
 }

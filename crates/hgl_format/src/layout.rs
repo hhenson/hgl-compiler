@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use hgl_parser::SyntaxKind::{self, *};
 use hgl_parser::{SyntaxNode, SyntaxToken};
+use hgl_source::line_break_length;
 
 use crate::document::Document;
 use crate::tokens::{
@@ -22,14 +23,7 @@ const INDENT: usize = 4;
 /// Lays out the file whose tree is `root`.
 pub(crate) fn lay_out(root: &SyntaxNode) -> Document {
     let (all, trailing) = written(root);
-    // SDOC-5: a line break that is added takes the form of the first.
-    let form = all
-        .iter()
-        .flat_map(|one| &one.breaks)
-        .chain(&trailing)
-        .next()
-        .cloned()
-        .unwrap_or_else(|| "\n".to_string());
+    let form = first_break(&root.text().to_string());
     let mut next = vec![None; all.len()];
     let mut following = None;
     for index in (0..all.len()).rev() {
@@ -55,6 +49,18 @@ pub(crate) fn lay_out(root: &SyntaxNode) -> Document {
         document.line_break(last);
     }
     document
+}
+
+/// The form of the first line break of `text`, also one inside a comment, a
+/// text block or a continuation, or LF. SDOC-5: a break that is added takes
+/// it.
+fn first_break(text: &str) -> String {
+    (0..text.len())
+        .find_map(|at| {
+            let length = line_break_length(&text.as_bytes()[at..])?;
+            Some(text[at..at + length].to_string())
+        })
+        .unwrap_or_else(|| "\n".to_string())
 }
 
 /// A bracket that is open where the layout has come to.
@@ -150,8 +156,9 @@ impl Layout<'_> {
             return Vec::new();
         };
         let mut forms: Vec<String> = one.breaks.iter().take(2).cloned().collect();
-        if left.kind() == LineContinuation {
-            // It ends in a line break of its own.
+        // A continuation ends in a line break of its own. An annotation
+        // names the line below it, so a blank one there stays (TST-12).
+        if left.kind() == LineContinuation || left.is_annotation() {
             return forms;
         }
         let blank = self.blanks.get(&index);
@@ -382,9 +389,10 @@ fn blanks(all: &[Written]) -> HashMap<usize, Blank> {
             Some(Blank::Removed) => found.extend(between.map(|place| (place, Blank::Removed))),
             Some(Blank::Added) => {
                 // A blank line below a documentation comment goes, and is
-                // none.
+                // none. One below an annotation would be what it names.
                 let mut places = between
                     .filter(|&place| place > 0 && all[place - 1].kind() != DocComment)
+                    .filter(|&place| !all[place - 1].is_annotation() || all[place].breaks.len() > 1)
                     .filter(|&place| !all[place].breaks.is_empty());
                 if places.clone().all(|place| all[place].breaks.len() < 2)
                     && let Some(place) = places.next()
@@ -404,6 +412,13 @@ fn blank_before(token: &SyntaxToken) -> Option<Blank> {
     while let Some(item) = node {
         if first(&item) != Some(start(token)) {
             return None;
+        }
+        // SDOC-5: clauses follow "without intervening blank lines".
+        if matches!(
+            item.kind(),
+            RequiresClause | ExpectClause | OperatorProperties
+        ) {
+            return Some(Blank::Removed);
         }
         if let Some(before) = item.prev_sibling() {
             let kinds = [before.kind(), item.kind()];
@@ -557,8 +572,8 @@ mod tests {
             let/* x */b=2\n      # last\t\n}\n";
         assert_eq!(
             formatted(source),
-            "module m\n\nconst fn f() -> i64 {\n    let a = 1  # one\n\
-             \x20   let /* x */ b = 2\n    # last\n}\n"
+            "module m\n\nconst fn f() -> i64 {\n    let a = 1  # one  \n\
+             \x20   let /* x */ b = 2\n    # last\t\n}\n"
         );
     }
 
@@ -569,6 +584,43 @@ mod tests {
         assert_eq!(
             formatted(source),
             "module m\r\nconst A: i64 = 1 + \\\r\n    2\n\r\nconst B: i64 = 1\r\n"
+        );
+    }
+
+    #[test]
+    fn an_added_break_takes_the_form_of_one_inside_a_comment() {
+        let source =
+            "/* a\r\nb */\nmodule m\n\nconst fn f() -> i64 {\nreturn 1\n}\nconst A: i64 = 1\n";
+        assert_eq!(
+            formatted(source),
+            "/* a\r\nb */\nmodule m\n\nconst fn f() -> i64 {\n    return 1\n}\n\r\nconst A: i64 = 1\n"
+        );
+    }
+
+    #[test]
+    fn a_blank_line_between_two_forms_of_break_stays() {
+        let source = "module m\r \nconst A: i64 = 1\n";
+        assert_eq!(formatted(source), source);
+    }
+
+    #[test]
+    fn a_clause_has_no_blank_line_above() {
+        let source = "module m\n\nconst fn f<T>(a: T) -> T\n\n    requires T in {i64, f64}\n{\n    return a\n}\n";
+        assert_eq!(formatted(source), source.replace("T\n\n", "T\n"));
+    }
+
+    #[test]
+    fn an_annotation_names_the_same_line() {
+        // TST-12: the first names a blank line, the second a definition.
+        let blank =
+            "module m\n\ntest t {\n    assert true\n    # expect-error(name, \"a.b\")\n\n}\n";
+        assert_eq!(formatted(blank), blank);
+        let source = "module m\nconst fn f() -> i64 {\nreturn 1\n}\n\
+            # expect-error(name, \"a.b\")\nconst A: i64 = 1\n";
+        assert_eq!(
+            formatted(source),
+            "module m\nconst fn f() -> i64 {\n    return 1\n}\n\n\
+             # expect-error(name, \"a.b\")\nconst A: i64 = 1\n"
         );
     }
 

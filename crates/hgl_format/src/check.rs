@@ -3,7 +3,8 @@
 //! Formatting changes whitespace and nothing else, so everything but that
 //! is held against the source: the tokens, the comments and where they
 //! stand, the line breaks but for blank lines, and the shape of the tree
-//! (SDOC-5). The comparison knows nothing of how the layout is made.
+//! (SDOC-5). So is the line that an `# expect-error` names (TST-12). The
+//! comparison knows nothing of how the layout is made.
 
 use std::fmt;
 
@@ -30,7 +31,8 @@ pub enum Damage {
         place: usize,
     },
     /// Two things share a line that did not, or the reverse, or a line
-    /// break has another form (LEX-15).
+    /// break has another form (LEX-15), or an `# expect-error` names
+    /// another line (TST-12).
     LineBreak {
         /// The token the line break stands before, or stood before.
         place: usize,
@@ -103,7 +105,7 @@ pub fn compare(before: &SyntaxNode, after: &SyntaxNode) -> Result<(), Damage> {
     }
     // Both have the same things written now, in the same order.
     let mut place = 0;
-    let mut continued = false;
+    let mut counts = false;
     for (index, (old, new)) in source.written.iter().zip(&result.written).enumerate() {
         place += usize::from(old.is_significant());
         // What stands before the first are blank lines.
@@ -117,11 +119,12 @@ pub fn compare(before: &SyntaxNode, after: &SyntaxNode) -> Result<(), Damage> {
             return Err(Damage::LineBreak { place });
         }
         // A blank line after a continuation is a line break to the parser
-        // (LEX-26), so none is added or lost there.
-        if continued && old.breaks.len().min(2) != new.breaks.len().min(2) {
+        // (LEX-26), and one after an annotation is the line it names
+        // (TST-12), so none is added or lost there.
+        if counts && old.breaks.len().min(2) != new.breaks.len().min(2) {
             return Err(Damage::LineBreak { place });
         }
-        continued = old.kind() == LineContinuation;
+        counts = old.kind() == LineContinuation || old.is_annotation();
     }
     if outline(before) != outline(after) {
         return Err(Damage::Tree);
