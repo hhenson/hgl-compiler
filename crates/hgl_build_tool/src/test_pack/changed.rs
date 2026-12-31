@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{Read, Seek};
+use std::io::{self, Read, Seek};
 use std::num::NonZeroU64;
 use std::ops::RangeInclusive;
 use std::os::unix::ffi::OsStrExt;
@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syn::visit::{self, Visit};
 
-use super::{Pack, Program, Report, Result, children, execute_harness, relocate};
+use super::{Harness, Pack, Program, Report, Result, children, relocate, step_jobs};
+
+mod runner;
 
 const LIMIT: Duration = Duration::from_secs(180);
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(120);
@@ -507,60 +509,48 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
             cases
         }
     };
+    let jobs = step_jobs()?;
     let start = Instant::now();
     let deadline = start + LIMIT;
     let tree = relocate(root)?;
     children::watch()?;
     let report = Report::default();
-    let (failed, deferred_edits) = run_cases(plan, pack, |program, name| {
+    let report = &report;
+    let launch = |program, name, threads: usize| {
         if Instant::now() >= deadline {
             return Ok(None);
         }
-        execute_harness(
-            &tree,
-            program,
-            &report,
-            Some(name),
-            |command| {
-                command.args(["--exact", "--color=never", "--", name]);
-            },
-            |child| children::wait_until(child, deadline),
-        )
-        .map_err(|error| error.to_string().into())
-    })?;
-    println!("Changed Rust test check took {:.2?}", start.elapsed());
+        let threads = threads.to_string();
+        let harness = Harness::start(&tree, program, Some(name), |command| {
+            // A case can start threads or builds of its own.
+            command
+                .env("RUST_TEST_THREADS", &threads)
+                .env("CARGO_BUILD_JOBS", &threads)
+                .args(["--exact", "--color=never", "--", name]);
+        })?;
+        Ok(Some(move || {
+            let ended = harness.wait(|child| children::wait_until(child, deadline));
+            // The runner needs an error of the wait before the record is written.
+            let waited = match &ended.state {
+                Ok(Err(error)) => Err(error.to_string().into()),
+                _ => Ok(()),
+            };
+            (waited, move |record: &mut fs::File| {
+                ended.record(report, record)
+            })
+        }))
+    };
+    let scratch = tree.join("target/tmp");
+    let (failed, deferred_edits) =
+        runner::run_cases(&plan, pack, jobs, &scratch, io::stdout(), launch)?;
+    println!(
+        "Changed Rust test check took {:.2?} with {jobs} jobs",
+        start.elapsed()
+    );
     for line in deferred_edits {
         println!("{line}");
     }
     Ok(u8::from(failed))
-}
-
-fn run_cases(
-    plan: Vec<PlannedCase>,
-    pack: &Pack,
-    mut execute: impl FnMut(&Program, &str) -> Result<Option<u8>>,
-) -> Result<(bool, Vec<String>)> {
-    let mut failed = false;
-    let mut deferred_edits = Vec::new();
-    for PlannedCase {
-        program,
-        name,
-        edited,
-    } in plan
-    {
-        let program = pack
-            .programs
-            .get(program)
-            .ok_or("changed-test plan refers to a missing harness")?;
-        if let Some(code) = execute(program, &name)? {
-            failed |= code != 0;
-        } else if edited {
-            deferred_edits.push(format!("Deferred (edited test): {} {name}", program.label));
-        } else {
-            println!("Deferred: {} {name}", program.label);
-        }
-    }
-    Ok((failed, deferred_edits))
 }
 
 #[cfg(test)]
@@ -717,15 +707,23 @@ mod tests {
         let Plan::Compared { cases, .. } = Plan::read(&tree)? else {
             panic!("expected a compared plan");
         };
+        let ran = || (Ok(()), |_: &mut fs::File| Ok(Some(0)));
+        let scratch = tempfile::tempdir()?;
         let mut finished = Vec::new();
-        let (failed, deferred_edits) = run_cases(cases, &pack, |_, name| {
-            // Model a deadline reached after two cases without depending on wall time.
-            if finished.len() == 2 {
-                return Ok(None);
-            }
-            finished.push(name.to_owned());
-            Ok(Some(0))
-        })?;
+        let (failed, deferred_edits) = runner::run_cases(
+            &cases,
+            &pack,
+            1,
+            scratch.path(),
+            io::sink(),
+            |_, name, _| {
+                // Model a deadline reached after two cases without depending on wall time.
+                Ok((finished.len() < 2).then(|| {
+                    finished.push(name.to_owned());
+                    ran
+                }))
+            },
+        )?;
         assert_eq!(
             finished,
             [
@@ -740,7 +738,10 @@ mod tests {
             panic!("expected a compared plan");
         };
         assert_eq!(cases.len(), 3);
-        let (failed, deferred_edits) = run_cases(cases, &pack, |_, _| Ok(None))?;
+        let (failed, deferred_edits) =
+            runner::run_cases(&cases, &pack, 1, scratch.path(), io::sink(), |_, _, _| {
+                Ok(false.then_some(ran))
+            })?;
         assert!(!failed);
         assert_eq!(
             deferred_edits,
