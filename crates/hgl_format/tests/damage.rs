@@ -95,6 +95,7 @@ fn a_line_break_lost_added_or_rewritten_is_found() {
         ("{\n    let", "{ let"),
         ("let c = a", "let c =\n a"),
         ("# above\n/**", "# above\r\n/**"),
+        ("i64 = 1\n", "i64 = 1\r\n"),
         ("}\n\nconst A", "} const A"),
         // After a continuation a blank line is a line break (LEX-26).
         ("\\\n", "\\\n\n"),
@@ -122,9 +123,10 @@ fn an_annotation_that_names_another_line_is_found() {
 }
 
 #[test]
-fn a_line_added_below_a_last_annotation_is_found() {
+fn a_change_below_a_last_annotation_is_found() {
     let last = "module m\n\nconst A: i64 = 1\n# expect-error(name, \"a.b\")";
-    let ends = ["", "\n", "\n\n"].map(|end| tree(&format!("{last}{end}")));
+    let ends =
+        ["", "\n", "\r\n", "\n\n", "\n\r\n", "\r\n\n"].map(|end| tree(&format!("{last}{end}")));
     for (before, one) in ends.iter().enumerate() {
         for (after, other) in ends.iter().enumerate() {
             assert_eq!(compare(one, other).is_ok(), before == after);

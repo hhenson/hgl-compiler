@@ -64,8 +64,8 @@ struct Facts {
     tokens: Vec<(SyntaxKind, String)>,
     comments: Vec<Comment>,
     written: Vec<Written>,
-    /// How many line breaks follow the last of `written`.
-    trailing: usize,
+    /// The line breaks after the last of `written`, each in its written form.
+    trailing: Vec<String>,
 }
 
 impl Facts {
@@ -89,7 +89,7 @@ impl Facts {
             tokens,
             comments,
             written,
-            trailing: trailing.len(),
+            trailing,
         }
     }
 }
@@ -144,7 +144,14 @@ pub fn compare(before: &SyntaxNode, after: &SyntaxNode) -> Result<(), Damage> {
     // Whether a line follows an annotation at the end of the file, and
     // whether that is the last one, says what it names (TST-12).
     let annotated = source.written.last().is_some_and(Written::is_annotation);
-    if annotated && source.trailing.min(2) != result.trailing.min(2) {
+    let ends = [&source, &result].map(|facts| &facts.trailing[..facts.trailing.len().min(2)]);
+    let same = match ends {
+        _ if annotated => ends[0] == ends[1],
+        // One may be added or lost, and one that stays keeps its form.
+        [[old, ..], [new, ..]] => old == new,
+        _ => true,
+    };
+    if !same {
         return Err(Damage::LineBreak { place: place + 1 });
     }
     if outline(before) != outline(after) {
