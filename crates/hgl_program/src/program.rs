@@ -1307,11 +1307,42 @@ pub struct ModuleFile {
     /// The names its `use` lines bind. They bind in this file only
     /// (UNIT-2).
     pub imports: Vec<Import>,
+    /// UNIT-2: first binding and first alias, indexed into the written list.
+    pub(crate) import_indices: HashMap<String, (usize, Option<usize>)>,
     /// The module or application path from the file header (UNIT-14).
     pub(crate) path_at: Location,
     /// The position of the file's header in the body store
     /// (`crate::body::BodyStore::files`).
     pub header: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// UNIT-2: binding candidates read by the resolver through the file index.
+    pub(crate) static IMPORT_CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl ModuleFile {
+    fn indexed_candidate(&self, index: usize) -> &Import {
+        #[cfg(test)]
+        IMPORT_CANDIDATES.set(IMPORT_CANDIDATES.get() + 1);
+        &self.imports[index]
+    }
+
+    /// UNIT-2: keep the first occurrence even when duplicates are diagnosed.
+    pub(crate) fn import(&self, name: &str) -> Option<&Import> {
+        self.import_indices
+            .get(name)
+            .map(|&(index, _)| self.indexed_candidate(index))
+    }
+
+    /// A qualified name searches only module aliases (UNIT-2).
+    pub(crate) fn alias(&self, name: &str) -> Option<&Import> {
+        self.import_indices
+            .get(name)?
+            .1
+            .map(|index| self.indexed_candidate(index))
+    }
 }
 
 /// One name bound by a `use` line.
