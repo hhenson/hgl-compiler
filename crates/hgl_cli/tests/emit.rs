@@ -182,13 +182,13 @@ fn nothing_is_written_for_what_cannot_be() {
     assert!(text(&output.stderr).contains("error[type/type.mismatch]"));
     assert!(!out.exists());
 
-    // A set of lists, whose element is no scalar, is not written yet.
+    // A set of dictionaries is not written yet.
     let unwritten = write(
         &directory,
         "unwritten.hgl",
         concat!(
             "module unwritten\n",
-            "fn pass(value: set<set<bool>>) -> set<set<bool>> {\n",
+            "fn pass(value: set<dict<i64, bool>>) -> set<dict<i64, bool>> {\n",
             "    when { return value }\n",
             "}\n",
         ),
@@ -201,7 +201,7 @@ fn nothing_is_written_for_what_cannot_be() {
     );
     assert!(
         text(&output.stderr).contains(
-            "error[build/target.unsupported]: the hgraph target does not write a temporal value of `set<set<bool>>` yet"
+            "error[build/target.unsupported]: the hgraph target does not write a temporal value of `set<dict<i64, bool>>` yet"
         ),
         "{}",
         text(&output.stderr)

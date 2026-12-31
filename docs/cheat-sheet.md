@@ -102,6 +102,7 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
 | `sized_by<twice_of(RUNGS)>(3)`, `stepped(3, step: twice_of(RUNGS))` | A `const fn` or an `if` of constants where a call needs a constant: a generic value argument, or a `const` parameter in value code or a hook | [GEN-8][gen], [FN-1][fn] |
 | `flag<(!(LEFT == RIGHT))>()` | A Boolean generic argument negates the comparison of two `any?` values. If both calls return `null`, the comparison is true and the flag is false | [EXPR-6][expr], [GEN-8][gen], [TYPE-14][types] |
+| `flag<(!(LEFT == RIGHT) && (LEFT != OTHER))>()` | `&&` and `\|\|` join such comparisons in a Boolean generic argument, and short-circuit as elsewhere | [EXPR-6][expr], [GEN-8][gen] |
 | `has_limit<3>()`, `has_limit<null>()` | A generic parameter declared `const limit: i64?` takes a payload or `null`. A comparison with `null` distinguishes them | [GEN-8][gen], [TYPE-14][types] |
 | `price_of<{"bid": 3, "ask": 4}>("ask")`, `levels<{1, 2}>()` | A dictionary or a set in braces is a constant for `const book: dict<str, i64>` or `const sizes: set<i64>`, by name too. `{1,}` is a set of one | [GEN-8][gen], [EXPR-9][expr] |
 | `struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }` | A default can name a later parameter. The bare type `W` resolves to `W<3, 2, 2>` | [GEN-2d][gen] |
@@ -121,6 +122,7 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `count_one(r)`, `count_one(r.prices)` | With `r: RecentPrices` and a window field `prices`, the generic value function rejects `r` with `type.not_ordinary`. It takes `r.prices` as a list. | [TYPE-11][types], [TYPE-12][types] |
 | `sides: atomic<tuple<i64, i64>>?`, `sides[0]`, `sides[-1]` | The input may be omitted. A position of the tuple or of an `atomic<list<T>>` ticks with every whole publication. Negative positions count from the end | [TYPE-9][types], [TYPE-14][types], [EXPR-7][expr] |
 | `lots: atomic<dict<str, Order>>`, `lots[name].lots` | An entry of an atomic dictionary, or a field of one, in a graph. The key may be a connection. It ticks with every whole publication and with the key. A key that is not there raises `value.missing_key` | [TYPE-9][types], [EXPR-7][expr], [GEN-21][gen] |
+| `let order = lots[name]`, `order.lots` | The entry kept as a connection of its own, which follows the key. Its struct may have a field `atomic<S?>` | [TYPE-9][types], [EXPR-7][expr] |
 | `side.is_buy`, `getattr_(side, "is_buy")` | On an enum value, both spellings can select a program's member candidate | [GEN-19][gen] |
 | `getitem_<list<i64>, i64, i64>(sizes, 0)`, `getattr_<Quote, i64>(quote, "bid")` | The reads `sizes[0]` and `quote.bid` check the types you write. The first type guides inference for literals, constructors and nested calls. The last type names the result of the read | [GEN-8][gen], [GEN-19][gen] |
 | `const fn second<C>(xs: C) -> i64 => getitem_(xs, 1)` | A generic candidate can admit this call. When `C` is a list, the instance reads `xs[1]` even if that candidate would return zero. The same holds in a graph | [GEN-7][gen], [GEN-19][gen] |
@@ -141,6 +143,7 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `next[symbol] = price`, `next[0] = price` | In a graph, replace a dictionary entry or a position of a growing list. When the key moves, the old entry returns to what the original holds | [GEN-21g][gen] |
 | `count(prices)`, `delta_value(prices).updated` | Of the whole value held; what this cycle changed | [TIME-1][time], [END-3][end] |
 | `struct Slot<T> { value: delta<T> }` | `Slot<i64>` holds an integer. `Slot<set<str>>` holds the added and removed names | [TYPE-16a][types], [TYPE-3][types] |
+| `struct Kept<T> { value: T }`, `kept: Kept<delta<set<str>>>` | A delta as the type argument. As a connection, `kept.value` carries each change whole | [TYPE-16][types], [TYPE-3][types] |
 | `delta<Quote>(ask: 3)`<br>`const fn empty_change<T>() -> delta<T> => delta<T>()`<br>`empty_change<set<str>>()` | Write a change explicitly or construct it in a generic function. The type argument determines whether the delta has a constructor and which properties it takes. A window given as `T` in a generic `delta<T>` publishes its arriving value. | [TYPE-16][types], [GEN-1][gen] |
 | `fn membership_change(members: set<str>) -> delta<set<str>>` | Pass each change whole between nodes and read its properties downstream | [TYPE-16][types] |
 | `delta<Quote>(bid: 1, removed: {"ask",})`<br>`delta<tuple<i64, i64>>(updated: (1, null), removed: {1,})` | A change that also takes a field's or a position's value.<br>`delta_value(q).removed` is what lost its value | [TYPE-16][types], [END-3][end] |
@@ -153,7 +156,8 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `get(prices, "b", 0)` | The entry or `0`; without the `0`, a `result` | [IDX-4][idx] |
 | `prices["b"]` | The entry; in value code, a missing one raises `value.missing_key` | [IDX-4][idx] |
 | `when all_valid(prices) { let r: result<i64, error> = prices["b"]`<br>`let r: result<i64, error>? = prices["b"]` | In a hook, a missing entry gives an `err` in either result slot. A nullable payload gets `null`. A plain payload read fails with `value.unset_read`. | [ERR-14][err] |
-| `book: dict<Side, i64>`, `book[Side.buy]` | The entry of an enum. A struct, a tuple or a list may be a key too; a `subscribe` takes a struct as an `atomic` | [TYPE-1][types], [SVC-42][svc] |
+| `book: dict<Side, i64>`, `book[Side.buy]` | The entry of an enum. A struct, a tuple, a list or a set may be a key too, as in `rates[pair]` for a `dict<set<str>, i64>`; a `subscribe` takes a struct as an `atomic` | [TYPE-1][types], [SVC-42][svc] |
+| `outcomes: set<Outcome>` | A connection whose key is a struct with a `result` in it. The checker accepts it. Execution is **not yet** supported (#2873) | [TYPE-1][types] |
 | `let held: set<Asset> = {asset,}` | An abstract key checks the concrete struct. If that struct holds an `f64`, the operation fails with `key.unstable`. A known unstable descendant also triggers a warning at the written key type | [TYPE-1][types] |
 | `held: set<Bond with key {type, .id}>` | A key can select the actual struct and its identifier. The checker accepts this form. Execution is **not yet** supported (#3966) | [TYPE-25][types] |
 
@@ -176,13 +180,14 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `rolling_window<f64, 2s, 0s>` | The last 2 seconds, read from the first tick | [TYPE-11][types] |
 | `let window = convert<rolling_window<f64, 3>>(price)` | A window of the written sizes, by your own `impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min>` | [GEN-8][gen], [TYPE-11][types] |
 | `rolling_window<f64?, 3, 1>`, `rolling_window<set<i64>, 3, 1>` | A price that can be null: a null takes its place and counts. A set, list, dictionary or tuple is held whole | [TYPE-11][types] |
+| `struct Asks { prices: rolling_window<f64?, 3, 1> }` | The same window as a struct's field: `asks.prices` keeps each arrival, a null too | [TYPE-9][types], [TYPE-11][types] |
 | `fn count_held(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)` | Count the held readings once the window reaches its minimum. An omitted window gives no count | [TYPE-11][types], [TYPE-14][types], [FN-12][fn] |
 | `delta_value(xs).size_modified`, `eval length_change(xs: null)` | Of `xs: list<rolling_window<i64, 2>>?`: the list's new length where this cycle changed it (2 for a list cut from 3 to 2), otherwise null. In a test, a bare `null` leaves the input out, and `[null]` rejects. The same holds of a list of structs that have a window. A `list<i64>?` can publish a null: its delta has just `value`, and it takes `[null]` | [TYPE-14][types], [TYPE-16][types], [TST-5][tst] |
 | `const fn sum_a(prices: dict<str, list<f64>>) -> f64 => total(prices["a"])` | Pass a dictionary of windows to a value function. Each valid window must reach its minimum before the function receives the lists | [TYPE-11][types], [FN-12][fn] |
 | `fn sum_recent(price: f64) -> f64 => total(recent(price))` | Pass the window that an operator gives to a value function that takes a list. It waits for the window's minimum | [GEN-5c][gen], [FN-12][fn] |
 | `from_two(price)[-1]` | The newest value of a window, in a graph too; `[0]` the oldest. Waits for its minimum. Read the same way of a `rolling_window<...>?` parameter, `prices[-1]`: never, if it is left out | [TYPE-11][types], [GEN-21][gen] |
 | `fn previous(price: f64) -> f64 {`<br>&nbsp;&nbsp;`state held: f64? = null`<br>&nbsp;&nbsp;`when { let before = held`<br>&nbsp;&nbsp;&nbsp;&nbsp;`held = price`<br>&nbsp;&nbsp;&nbsp;&nbsp;`if before != null { return before } } }` | A node and its `state`, kept between ticks.<br>It gives the value before: there is no `lag` ([std 1][s1]) | [TIME-6][time] |
-| `inject out`<br>`when modified(price) { out[name] = price }` | One entry of the result, and the others stay; `out[0] = price` a position of a list, `out.bid = price` a field | [TIME-7][time] |
+| `inject out`<br>`when modified(price) { out[name] = price }` | One entry of the result, and the others stay; `out[0] = price` a position of a list, `out.bid = price` a field. On hgraph, and an entry of a dictionary of scalars on hgl-rust | [TIME-7][time] |
 | `out = price`<br>`if price < 0.0 { invalidate(out) }` | A node's result cleared, after a write or alone.<br>A write after `invalidate(out)` in one evaluation is an error | [TIME-7][time] |
 | `out.bid = 1.0`<br>`invalidate(out.ask)` | One field's value cleared, as `invalidate(out[1])` does a position's. The others stay | [END-11][end] |
 | `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time] |
@@ -233,8 +238,9 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `width([for i in 0..<3: i])` | For a parameter `list<i64, N>`, the three passes give `N` its value. A runtime bound cannot supply `N` | [EXPR-17][expr], [GEN-5d][gen] |
 | `[for i in 0..<n: offset + i]` | In a graph, `n` a `const` parameter or a local: a `list<T>` with no size.<br>With a compile-time constant for `n`, a `list<T, N>` | [EXPR-16][expr], [EXPR-17][expr] |
 | `[for i in 0..<2: legs[i]]`<br>`for i in 0..<2 { if i == 0 { total = total + legs[i] } }`<br>`for i in 0..<5000 { if i < 2 { subtotal = subtotal + xs[i] } }` | In a graph, over a range of constant bounds, `i` is a constant in each unrolled pass. It indexes a tuple, and an `if` on it checks only the selected branch.<br>When a `for` statement needs more than 4096 passes, the compiler reads `i` as an ordinary `i64`. Here the runtime guard keeps the index within `xs: list<f64, 2>`. | [CTRL-16][ctrl], [EXPR-16][expr], [EXPR-7][expr] |
-| `for name, price in prices { debug_print("{}: {}", name, price) }`, `[for price in prices: twice(price)]` | In a graph, over a connection of a `list<T>`, `set<T>`, `dict<K, V>` or tuple: refused, `for.sequence`.<br>Use `map`, for a list or a dictionary | [CTRL-7][ctrl], [CTRL-15][ctrl] |
+| `for name, price in prices { debug_print("{}: {}", name, price) }`, `[for price in prices: twice(price)]` | In a graph, over a connection of a `list<T>`, `set<T>`, `dict<K, V>` or tuple: refused, `for.sequence`.<br>Use `map`, for a list, a set or a dictionary | [CTRL-7][ctrl], [CTRL-15][ctrl] |
 | `map(twice, prices)` | In a graph, of a list or a dictionary: a child for each member, started as it enters and stopped as it leaves | [MAP-1][map], [MAP-7][map] |
+| `map(letters, names)` | Of a `set<str>`, where `letters` takes a `str`: a child for each member, and a dictionary by member. A dictionary or `keys` may stand beside the set | [MAP-2][map], [MAP-5][map] |
 | `quote: atomic<Quote>?`, `map(bid_spread, quotes, reference: reference)` | Each child gets one quote and the whole reference connection. The atomic input's `?` allows omission. An ordinary `i64?` can publish `null` | [MAP-2][map], [TYPE-14][types], [UNIT-8][unit] |
 | `map(note, prices)` | Of a function that gives no result, over a list or a dictionary: a statement, with a child for each member too | [MAP-10][map] |
 
@@ -492,7 +498,6 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | --- | --- | --- |
 | `first_price(pair)` | A connection of a `list<T, N>` given to a `list<T>` of a node or a graph: its run is **not yet** ([1045][i1045]). A `const fn` takes it, once every entry is there | [TYPE-10][types] |
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
-| `struct Asks { prices: rolling_window<f64?, 3, 1> }` | A temporal struct that holds a window of a nullable, a collection or a tuple: **not yet** ([4092][i4092]) | [TYPE-11][types] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
 | `3 in sizes` | Whether it is there; hgraph's `contains_`. **Not yet** ([1339][i1339]) | [COLL-6][coll] |
 | `end_of_month(day)` | **Not yet** ([core 744][c744]) | [TEN-10][ten] |
@@ -542,6 +547,5 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
 [i3905]: https://github.com/hhenson/hgl-compiler/issues/3905
 [i4586]: https://github.com/hhenson/hgl-compiler/issues/4586
-[i4092]: https://github.com/hhenson/hgl-compiler/issues/4092
 [p645]: https://github.com/hhenson/hgl_spec/issues/645
 [s1]: https://github.com/hhenson/hgl_std/issues/1

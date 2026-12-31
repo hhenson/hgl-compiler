@@ -116,6 +116,8 @@ mod returning_values;
 mod same_state;
 #[path = "emit/services.rs"]
 mod services;
+#[path = "emit/shared_results.rs"]
+mod shared_results;
 #[path = "emit/sources.rs"]
 mod sources;
 #[path = "emit/struct_names.rs"]
@@ -155,6 +157,20 @@ impl Emitted {
             .filter(|file| file.path.starts_with(&prefix) && file.path.ends_with(".cpp"))
             .map(|file| file.text.as_str())
             .collect()
+    }
+
+    /// Asserts that some file written holds each of `parts`.
+    #[track_caller]
+    fn writes(&self, parts: &[&str]) {
+        for part in parts {
+            assert!(
+                self.output
+                    .files
+                    .iter()
+                    .any(|file| file.text.contains(part)),
+                "missing `{part}`"
+            );
+        }
     }
 
     /// A place as `file:line:column`.
@@ -3658,7 +3674,7 @@ fn a_keyed_form_not_written_yet_is_reported() {
                 "\n",
                 "enum Side { buy, sell }\n",
                 "\n",
-                "fn sides(values: dict<set<Side>, i64>) -> i64 {\n",
+                "fn sides(values: dict<dict<Side, i64>, i64>) -> i64 {\n",
                 "    when { return 1 }\n",
                 "}\n",
                 "\n",
@@ -3671,7 +3687,7 @@ fn a_keyed_form_not_written_yet_is_reported() {
                 "fn child_a(book: dict<str, i64>) -> i64 => book[\"A\"]\n",
                 "\n",
                 "test enum_keys {\n",
-                "    assert eval sides(values: [{{Side.buy,}: 1}]) == [1]\n",
+                "    assert eval sides(values: [{{Side.buy: 1}: 1}]) == [1]\n",
                 "}\n",
                 "\n",
                 "test a_constant_set {\n",
@@ -3692,7 +3708,7 @@ fn a_keyed_form_not_written_yet_is_reported() {
     assert_eq!(
         emitted.blocked("enum_keys").as_deref(),
         Some(
-            "m.hgl:18:31 the hgraph target does not write a temporal value of `dict<set<Side>, i64>` yet"
+            "m.hgl:18:31 the hgraph target does not write a temporal value of `dict<dict<Side, i64>, i64>` yet"
         )
     );
     assert_eq!(emitted.blocked("a_constant_set"), None);
@@ -4365,7 +4381,7 @@ fn a_temporal_form_not_written_yet_is_reported() {
             concat!(
                 "module m\n",
                 "\n",
-                "fn first(values: set<set<i64>>) -> i64 {\n",
+                "fn first(values: set<dict<i64, i64>>) -> i64 {\n",
                 "    when { return 1 }\n",
                 "}\n",
                 "\n",
@@ -4380,7 +4396,7 @@ fn a_temporal_form_not_written_yet_is_reported() {
                 "}\n",
                 "\n",
                 "test a_list {\n",
-                "    assert eval first(values: [{{1, 2},}]) == [1]\n",
+                "    assert eval first(values: [{{1: 2},}]) == [1]\n",
                 "}\n",
                 "\n",
                 "test a_scheduler {\n",
@@ -4397,7 +4413,7 @@ fn a_temporal_form_not_written_yet_is_reported() {
     assert_eq!(
         emitted.blocked("a_list").as_deref(),
         Some(
-            "m.hgl:18:31 the hgraph target does not write a temporal value of `set<set<i64>>` yet"
+            "m.hgl:18:31 the hgraph target does not write a temporal value of `set<dict<i64, i64>>` yet"
         )
     );
     // CAP-4: the scheduler is written (`scheduling`).
@@ -6820,24 +6836,32 @@ fn anonymous_value_helper_parameters_match_disambiguated_captures() {
 
 /// UNIT-14, RUN-1, RUN-6 (#1950, #2069): the entry argument and bounds
 /// read the same configuration even when a comprehension binds
-/// `run_config` first and the store disambiguates the injection.
+/// `run_config` first and the store disambiguates the injection. TYPE-8,
+/// GEN-5k (#2082): an `any` boxes the field, a `T?`, whole.
 #[test]
 fn an_applications_arguments_and_bounds_read_the_run_config_its_store_binds() {
     // EXPR-2: the first case is wired inline. The second is
     // held before wiring because the block runs a statement.
-    for (argument, read) in [
+    let inline = "run_config.length";
+    let block = "{ let length = run_config.length\n length }";
+    let held = "length_hgl = (run_config_hgl).length();";
+    for (ty, argument, read) in [
         (
-            "run_config.length",
+            "duration?",
+            inline,
             "ticks_hgl(wiring_, (run_config_hgl).length())",
         ),
+        ("duration?", block, held),
         (
-            "{ let length = run_config.length\n length }",
-            "length_hgl = (run_config_hgl).length();",
+            "any",
+            inline,
+            "::hglrt::any::box_nullable((run_config_hgl).length())",
         ),
+        ("any", block, held),
     ] {
         let source = format!(
             "application m\n\
-             fn ticks(const len: duration?) -> i64 {{ yield 1s: 1 }}\n\
+             fn ticks(const len: {ty}) -> i64 {{ yield 1s: 1 }}\n\
              inject run_config{{length: [for run_config in 3..<5: run_config * 1s][0]}}\n\
              eval ticks(len: {argument})\n"
         );
@@ -6875,6 +6899,11 @@ fn an_applications_arguments_and_bounds_read_the_run_config_its_store_binds() {
                 "{bounds}\n{text}"
             );
         }
+        assert_eq!(
+            text.contains("::hglrt::any::box_nullable("),
+            ty == "any",
+            "{text}"
+        );
     }
 }
 

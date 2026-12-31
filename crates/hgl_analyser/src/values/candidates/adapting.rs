@@ -9,7 +9,7 @@
 //! (GEN-5d), as a tuple written out is (GEN-5h, GEN-5l).
 
 use super::exact::widening_order;
-use super::{GivenOperands, Place, Specific};
+use super::{GivenOperands, Place, Specific, constructor_field_places};
 use crate::body::terms::{Role, Term};
 use crate::declared::{agree, mentions};
 use crate::hir::{self, Callee, Expr, ExprKind, Stmt};
@@ -19,7 +19,7 @@ use crate::type_facts::mentions_where;
 use crate::types::{
     Argument, Constant, Detail, FunctionType, GenericParameter, Scalar, Signature, Type,
 };
-use crate::values::fit::{not_null, open, whole};
+use crate::values::fit::{arithmetic, negated, not_null, open, whole};
 use crate::values::inference::given_slots;
 use crate::values::operands::{SourceOperands, has_ordered_block};
 use crate::values::shared_packs::{is_pack, with_written_packs};
@@ -76,22 +76,30 @@ impl Typer<'_> {
             // One that can never be is not read: along a chain of calls
             // each reading would read all those inside it again.
             && !(settled(self.env.program, &given.value) && apart(alone, ty))
-            && !(whole(alone) && self.awaits_probed_call(alone, ty))
+            && !(whole(alone) && self.awaits_probed_call(given, alone, ty))
             && self.fits_argument_place(given, ty, widening)
     }
 
-    /// FN-4, FN-17: whether a value of type `alone` differs from `ty` where
-    /// that names what a call whose role is being probed has yet to decide.
-    /// The probe reads a callback under the template as it is declared, so the
-    /// `n` of `ap(fn(n) => n + ap(..., 1), 1)` is of the `T` of `ap` there. The
-    /// inner call, an `i64` alone, is not read again as that `T`: the reading
-    /// would tell nothing of the role, and each level of nested callbacks would
-    /// read all those inside it again (#4508). A parameter of the declaration
-    /// being read is left to the ordinary reading (GEN-7).
-    fn awaits_probed_call(&self, alone: &Type, ty: &Type) -> bool {
+    /// FN-4, FN-17: whether `given`, of type `alone`, differs from `ty` where
+    /// that names what a call whose role is being probed has yet to decide,
+    /// and is not to be read again there. The probe reads a callback under the
+    /// template as it is declared, so the `n` of `ap(fn(n) => n + ap(..., 1), 1)`
+    /// is of the `T` of `ap` there.
+    ///
+    /// A [`settled`] value is none of that `T` in any place. One that holds an
+    /// anonymous function is not read again either, as the inner `ap(..., 1)`:
+    /// each level of nested callbacks would read all those inside it again
+    /// (#4508). Any other is read there, as it is where the callback writes its
+    /// type: the call of an operator in it can select another candidate, so the
+    /// `Box<i64>` of `Box(value: pick(n))` can be a `Box<T>` (GEN-5, #4579).
+    /// A parameter of the declaration being read is left to the ordinary
+    /// reading (GEN-7).
+    fn awaits_probed_call(&self, given: &Given, alone: &Type, ty: &Type) -> bool {
         let own = &self.env.signature.generics;
         self.selection.probing_pair_role > 0
             && differs_where(alone, ty, &|at| own.iter().all(|generic| generic.at != at))
+            && (settled(self.env.program, &given.value)
+                || given.node.as_ref().is_none_or(holds_callback))
     }
 
     /// `operand` of an `==` beside one of type `other`. TYPE-14, OPS-2: beside
@@ -122,20 +130,141 @@ pub(in crate::values) fn undecided(given: &Given) -> bool {
 }
 
 /// GEN-5h (R3): whether `given` is a value of `ty` only with an integer literal
-/// taken as an `f64`: alone it has an `i64` where `ty` has an `f64`. The types
-/// tell, wherever the literal is, one in a callback's body among them, and
-/// whatever a generic body's own candidate read the argument as (GEN-7).
-pub(super) fn widened(given: &Given, ty: &Type) -> bool {
-    fn part(alone: &Type, place: &Type) -> bool {
-        match (alone, place) {
-            (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::F64)) => true,
-            (Type::Nullable(alone), place) => part(alone, place),
-            (alone, Type::Nullable(place)) => part(alone, place),
-            _ => parts_alike(alone, place)
-                .is_some_and(|parts| parts.into_iter().any(|(alone, place)| part(alone, place))),
+/// taken as an `f64`: alone it has an `i64` where `ty` has an `f64`, and that is
+/// not the answer of an operator's call ([`floats_literal`]).
+pub(super) fn widened(program: &Program, given: &Given, ty: &Type) -> bool {
+    (given.alone.as_ref()).is_some_and(|alone| floats_literal(program, &given.value, alone, ty))
+}
+
+/// GEN-5h.2: whether an `i64` of `value`, of type `alone`, that is an `f64` in
+/// `place` counts as an integer literal there. The types tell, whatever a
+/// generic body's own candidate read the value as (GEN-7). One that an
+/// operator's call gives does not count: in `Box(value: pick(n, 0))` the
+/// operator can select a candidate that gives an `f64` there, and what is
+/// written in that call is the call's own, as in
+/// [`widens_an_entry`](super::literals::widens_an_entry) (#4579). Where nothing
+/// tells what gives it, a literal of a callback's body say, it counts.
+fn floats_literal(program: &Program, value: &Expr, alone: &Type, place: &Type) -> bool {
+    if !floats(alone, place) {
+        return false;
+    }
+    if let Some(values) = value.kind.branch_values() {
+        let mut values = values.into_iter();
+        return values.any(|value| floats_literal(program, value, alone, place));
+    }
+    // The parts of the value, each with its type alone and its place.
+    let mut parts: Vec<(&Expr, Type, Type)> = Vec::new();
+    let mut add = |value, alone: Option<&Type>, place: Option<&Type>| {
+        if let (Some(alone), Some(place)) = (alone, place) {
+            parts.push((value, alone.clone(), place.clone()));
+        }
+    };
+    let payloads = (not_null(Some(alone)), not_null(Some(place)));
+    match &value.kind {
+        // EXPR-9: a dictionary written out is read as pairs or as a sequence.
+        ExprKind::Pairs(_) | ExprKind::Sequence(_)
+            if matches!(payloads, (Some(Type::Dict { .. }), Some(Type::Dict { .. }))) =>
+        {
+            if let (
+                Some(Type::Dict { key, value: item }),
+                Some(Type::Dict {
+                    key: place_key,
+                    value: place_item,
+                }),
+            ) = payloads
+            {
+                for (entry_key, entry_item) in hir::dictionary_entries(value) {
+                    add(entry_key, Some(&**key), Some(&**place_key));
+                    add(entry_item, Some(&**item), Some(&**place_item));
+                }
+            }
+        }
+        ExprKind::Construct {
+            module,
+            declaration,
+            arguments,
+            ..
+        } => {
+            let fields = |ty| constructor_field_places(program, (*module, *declaration), ty);
+            if let (Some(alone), Some(place)) = (fields(alone), fields(place)) {
+                for argument in arguments {
+                    let field = argument.parameter.unwrap_or(usize::MAX);
+                    add(&argument.value, alone.get(field), place.get(field));
+                }
+            }
+        }
+        ExprKind::Call {
+            callee: Callee::Function { .. },
+            arguments,
+            ..
+        } => {
+            let callback =
+                |given: &hir::Argument| matches!(given.value.kind, ExprKind::StaticCallable(_));
+            if arguments.iter().any(callback) {
+                return true;
+            }
+            let places = |ty| call_places(program, value, ty).into_iter();
+            for (argument, (alone, place)) in arguments.iter().zip(places(alone).zip(places(place)))
+            {
+                add(&argument.value, alone.as_ref(), place.as_ref());
+            }
+        }
+        ExprKind::Tuple(entries) => {
+            if let (Some(Type::Tuple(alone)), Some(Type::Tuple(place))) = payloads {
+                for (index, entry) in entries.iter().enumerate() {
+                    add(entry, alone.get(index), place.get(index));
+                }
+            }
+        }
+        ExprKind::Sequence(entries) => {
+            if let (
+                Some(Type::List { element: alone, .. } | Type::Set(alone)),
+                Some(Type::List { element: place, .. } | Type::Set(place)),
+            ) = payloads
+            {
+                for entry in entries {
+                    add(entry, Some(&**alone), Some(&**place));
+                }
+            }
+        }
+        _ => {
+            // Core's own arithmetic is read in the place of the whole.
+            if let Some(operand) = negated(value) {
+                add(operand, Some(alone), Some(place));
+            } else if let Some((_, left, right)) = arithmetic(value) {
+                add(left, Some(alone), Some(place));
+                add(right, Some(alone), Some(place));
+            } else {
+                return !matches!(
+                    value.kind,
+                    ExprKind::Call {
+                        callee: Callee::Candidate { .. }
+                            | Callee::Required { .. }
+                            | Callee::DeferredOperator(_)
+                            | Callee::DeferredValue,
+                        ..
+                    }
+                );
+            }
         }
     }
-    given.alone.as_ref().is_some_and(|alone| part(alone, ty))
+    let mut told = false;
+    let literal = parts.iter().any(|(value, alone, place)| {
+        told |= floats(alone, place);
+        floats_literal(program, value, alone, place)
+    });
+    literal || !told
+}
+
+/// Whether `alone` has an `i64` where `place` has an `f64`, at any depth.
+fn floats(alone: &Type, place: &Type) -> bool {
+    match (alone, place) {
+        (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::F64)) => true,
+        (Type::Nullable(alone), place) => floats(alone, place),
+        (alone, Type::Nullable(place)) => floats(alone, place),
+        _ => parts_alike(alone, place)
+            .is_some_and(|parts| parts.into_iter().any(|(alone, place)| floats(alone, place))),
+    }
 }
 
 /// What the calls and callbacks of a node write of their types, which no place
@@ -543,6 +672,16 @@ fn settled(program: &Program, value: &Expr) -> bool {
     };
     parts.decided().into_iter().all(given)
         && (parts.arguments.iter()).all(|argument| settled(program, &argument.value))
+}
+
+/// Whether an anonymous function is written anywhere in `node` (FN-14).
+fn holds_callback(node: &SourceUse) -> bool {
+    let mut found = false;
+    node.visit(|part| {
+        found |= part.lambda();
+        !found
+    });
+    found
 }
 
 /// Whether both are a result, both a `T?`, or neither is either.

@@ -118,6 +118,9 @@ pub(crate) struct Scope<'s> {
     pub(crate) arguments: &'s [(Location, &'s Argument)],
     /// The resolved type packs of this instance, by declaration (GEN-17).
     pub(crate) type_packs: &'s [(Location, &'s TypePackArgument)],
+    /// The parameters of a `T?` that are read as a T where one is expected:
+    /// those of a call's own that it gives no null (ERR-12).
+    pub(crate) present: &'s [Location],
     /// The constants of modules followed so far.
     pub(crate) constants: &'s Constants,
 }
@@ -1244,7 +1247,9 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
             ),
             None => Err(Fault::Reported),
         },
-        WrittenForm::Name | WrittenForm::NamedType => name(at, scope),
+        WrittenForm::Name | WrittenForm::NamedType => {
+            name(at, scope).map(|read| present_payload(read, expected, scope))
+        }
         // TYPE-7: "Where a position expects the enum's type, `.member`
         // names one too."
         WrittenForm::ImpliedMember => {
@@ -1305,6 +1310,19 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         WrittenForm::Tuple | WrittenForm::SequencePair => tuple(at, expected, scope),
         _ => Err(Fault::NotConstant),
     }
+}
+
+/// ERR-12: `read`, a name, where `expected` is its own place: a `T?` that
+/// holds a value is read as its T. A box takes the whole `T?` (TYPE-8).
+fn present_payload(mut read: Typed, expected: Option<&Type>, scope: &Scope) -> Typed {
+    if expected.is_some_and(|ty| !unknown(ty) && !ty.is_any_box())
+        && let ConstantValue::Parameter { at, .. } = &read.value
+        && scope.present.contains(at)
+        && let Some(Type::Nullable(payload)) = &read.ty
+    {
+        read.ty = Some((**payload).clone());
+    }
+    read
 }
 
 /// Opposite Boolean literal branches preserve the guard or its negation.
@@ -2174,6 +2192,7 @@ fn constant_expression(
         parameter: &|_| None,
         arguments: &[],
         type_packs: &[],
+        present: &[],
         constants: scope.constants,
     };
     let Some(expression) = expression else {
@@ -2311,6 +2330,7 @@ pub(crate) fn written_type(
                         parameter: &|_| None,
                         arguments: &[],
                         type_packs: &[],
+                        present: &[],
                         constants,
                     };
                     let value = read((owner, size.used), Some(&Type::Scalar(Scalar::I64)), &scope)
@@ -3379,6 +3399,9 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     {
         return Ok(Typed::invalid_operation());
     }
+    // TYPE-8, OPS-2: the operands' declared types, read before each is made
+    // the box it is compared as.
+    let required = equality && compares_required_boxes(&left, &right);
     if equality {
         (left, right) = match equated(operator, (left_node, left), (right_node, right), scope) {
             Ok(operands) => operands,
@@ -3429,7 +3452,10 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         };
         return Ok(Typed::of(value, Some(boolean)));
     }
-    let read = fold_binary(operator, left, right);
+    let mut read = fold_binary(operator, left, right);
+    if required {
+        read.value = read.value.with_required_boxes();
+    }
     if read.invalid_operands {
         return Ok(apart(read, mistyped, declared(), unchecked));
     }
@@ -3560,6 +3586,14 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
         invalid_operands,
         mistyped: left.mistyped || right.mistyped,
     }
+}
+
+/// TYPE-8, OPS-2: whether `==` of the two compares them as two `any`: one is
+/// a box, and no box among them is, or may be, an `any?`.
+fn compares_required_boxes(left: &Typed, right: &Typed) -> bool {
+    let any = Type::Scalar(Scalar::Any);
+    let boxes = || [left, right].into_iter().filter(|read| read.is_box());
+    boxes().next().is_some() && boxes().all(|read| read.ty.as_ref() == Some(&any))
 }
 
 /// TYPE-8: prepare the two operands of a single equality test.
@@ -4053,15 +4087,7 @@ pub(crate) fn box_read(required: bool, value: ConstantValue) -> ConstantValue {
     // identity, even when the payload itself still needs evaluation.
     // EXPR-7: an entry or field can have either kind of source.
     // Use the conversion recorded while its declared type was available.
-    let present = match &value {
-        ConstantValue::Named { nullable, .. } => !nullable,
-        ConstantValue::Entry(_, _, source) | ConstantValue::Field(_, _, source) => {
-            source.boxed && !source.nullable
-        }
-        ConstantValue::Boxed(_, _, lifted) => !lifted,
-        _ => false,
-    };
-    if !present
+    if !value.is_present_box()
         && needs_evaluation(&value)
         && (required || !matches!(value, ConstantValue::Boxed(..)))
     {
@@ -5236,6 +5262,13 @@ impl ConstantValue {
                 value
             }
             ConstantValue::Binary(operator, left, right) => {
+                // TYPE-8, OPS-2: reading an operand drops its mark, so a
+                // comparison still deferred is marked again.
+                let required = self.required_boxes().is_some();
+                let marked = |value: ConstantValue| match required {
+                    true => value.with_required_boxes(),
+                    false => value,
+                };
                 let left = part(left);
                 let mut waits = held;
                 let mut left_out = false;
@@ -5257,9 +5290,10 @@ impl ConstantValue {
                 if unevaluated(&value)
                     && (held && fails(*operator, &left, &right) || left_out && awaits_left(&left))
                 {
-                    return ConstantValue::Binary(*operator, Box::new(left), Box::new(right));
+                    let kept = ConstantValue::Binary(*operator, Box::new(left), Box::new(right));
+                    return marked(kept);
                 }
-                value
+                marked(value)
             }
             ConstantValue::RangeLength(lower, upper) => {
                 Self::range_length(part(lower), part(upper))

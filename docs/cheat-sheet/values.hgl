@@ -115,6 +115,16 @@ test a_stored_change {
     assert names.value.added == {"a",}
 }
 
+# TYPE-16b: a delta as the type argument travels whole.
+struct Kept<T> { value: T }
+fn kept_names(kept: Kept<delta<set<str>>>) -> set<str> {
+    when all_valid(kept) { return kept.value.added }
+}
+
+test a_delta_argument {
+    assert eval kept_names(kept: [Kept<delta<set<str>>>(value: delta<set<str>>(added: {"a",}))]) == [{"a",}]
+}
+
 # TYPE-16b, TYPE-16d: pass a delta whole and construct an empty one in a generic function.
 fn membership_change(members: set<str>) -> delta<set<str>> {
     when modified(members) { return delta_value(members) }
@@ -241,6 +251,22 @@ fn last_side(sides: atomic<tuple<i64, i64>>?) -> i64 => sides[-1]
 fn first_size(sizes: atomic<list<i64>>) -> i64 => sizes[0]
 
 fn named_lots(lots: atomic<dict<str, Order>>, name: str) -> i64 => lots[name].lots
+
+abstract struct Venue { code: str }
+struct Exchange : Venue {}
+struct Routed {
+    lots: i64
+    via: atomic<Venue?> = null
+}
+fn kept_lots(lots: atomic<dict<str, Routed>>, name: str) -> i64 {
+    let order = lots[name]
+    return order.lots
+}
+
+test a_kept_entry_of_an_atomic {
+    let lots = {"a": Routed(lots: 1, via: Exchange(code: "X")), "b": Routed(lots: 2)}
+    assert eval kept_lots(lots: [lots, _], name: ["a", "b"]) == [1, 2]
+}
 
 test an_entry_of_an_atomic {
     let lots = {"a": Order(lots: 1), "b": Order(lots: 2)}
@@ -516,6 +542,7 @@ struct Level {
 }
 
 fn bought(book: dict<Side, i64>) -> i64 => book[Side.buy]
+fn rate_of(rates: dict<set<str>, i64>, pair: set<str>) -> i64 => rates[pair]
 const fn at_ten(book: dict<Level, i64>) -> i64 => book[Level(side: Side.buy, price: 10)]
 fn resting(book: dict<Level, i64>) -> i64 {
     when { return at_ten(book) }
@@ -532,6 +559,7 @@ const fn asset_count(asset: Asset) -> i64 {
 
 test keys_with_parts {
     assert eval bought(book: [{Side.buy: 1, Side.sell: 2}]) == [1]
+    assert eval rate_of(rates: [{{"EUR", "USD"}: 2}], pair: [{"USD", "EUR"}]) == [2]
     assert eval resting(book: [{Level(side: Side.buy, price: 10): 7}]) == [7]
     assert asset_count(ListedAsset(symbol: "GBP")) == 1
     assert raises("key.unstable") {
@@ -660,6 +688,14 @@ const fn flag<const enabled: bool>() -> bool => enabled
 test a_negated_generic_comparison {
     assert flag<(LEFT == RIGHT)>()
     assert !flag<(!(LEFT == RIGHT))>()
+}
+
+# EXPR-6, GEN-8: join comparisons of boxes in a Boolean generic argument.
+const OTHER: any? = 1
+
+test a_joined_generic_comparison {
+    assert !flag<(!(LEFT == RIGHT) && (LEFT != OTHER))>()
+    assert flag<(!(LEFT == RIGHT) || (LEFT != OTHER))>()
 }
 
 # GEN-8, TYPE-14: a nullable generic parameter takes a payload or null.

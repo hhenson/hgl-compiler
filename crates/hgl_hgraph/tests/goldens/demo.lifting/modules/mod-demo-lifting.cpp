@@ -252,15 +252,10 @@ struct impl_
                 ::hglrt::publish(result_out_.field<"success">(), published_01_);
             }
             else
-            if (result_form_.value() == 2)
             {
                 const auto published_02_ = ::hglrt::result_or_null(outcome_00_);
                 ::hglrt::publish(out_, outcome_00_);
                 ::hglrt::publish(result_out_.field<"nullable">(), published_02_);
-            }
-            else
-            {
-                ::hglrt::publish(out_, outcome_00_);
             }
             return;
         }
@@ -288,7 +283,7 @@ namespace w_
 // returned(value: i64) -> result<i64, error> (node), module demo.lifting, line 59
 ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> returned_hgl_result_nullable_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hglrt::field_port<2>(::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::returned_hgl::impl_>(wiring_, value_hgl, ::hgraph::Int{2}));
+    return ::hglrt::field_port<2>(::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::returned_hgl::impl_>(wiring_, value_hgl, ::hgraph::Int{0}));
 }
 }  // namespace w_
 

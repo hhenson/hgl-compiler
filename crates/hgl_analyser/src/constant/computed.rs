@@ -330,7 +330,8 @@ fn may_fail(value: &ConstantValue) -> bool {
         ConstantValue::Binary(operator, left, right) => {
             !gives_a_bool(*operator) || may_fail(left) || may_fail(right)
         }
-        ConstantValue::BoxRead(true, _) => true,
+        // TYPE-8: the mark of a comparison of two `any` checks nothing.
+        ConstantValue::BoxRead(true, _) => value.marked_box().is_none_or(may_fail),
         ConstantValue::Unary(UnaryOperator::Not, of)
         | ConstantValue::Boxed(_, of, _)
         | ConstantValue::BoxRead(false, of)

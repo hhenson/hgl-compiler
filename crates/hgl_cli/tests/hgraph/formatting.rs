@@ -578,6 +578,43 @@ fn core_format_and_write_run_on_the_sdk() {
     );
 }
 
+/// Builds `source`, the module `module`, in the scratch directory `name`, and
+/// checks that its `count` cases pass. What it gives then runs one case by
+/// its name and returns the lines that the case prints.
+pub(super) fn printed_cases(
+    name: &str,
+    module: &str,
+    source: &str,
+    count: usize,
+) -> impl Fn(&str) -> String {
+    let root = scratch(name);
+    let file = write(&root, &format!("{module}.hgl"), source);
+    let kept = root.join("build");
+    let kept_at = argument(&kept);
+    let output = hgl_in(
+        &["test", &file, "--target", "hgraph", "--keep", &kept_at],
+        &[],
+        &[],
+    );
+    let stdout = text(&output.stdout);
+    let stderr = text(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(
+        stdout.contains(&format!(
+            "executable cases: {count} passed, 0 failed, 0 not run\n"
+        )),
+        "{stdout}{stderr}"
+    );
+
+    let results = root.join("results");
+    let module = module.to_owned();
+    move |case| {
+        let output = run_test_case(&kept, &results, &module, case);
+        assert!(output.status.success(), "{case}: {}", text(&output.stderr));
+        text(&output.stdout)
+    }
+}
+
 /// Run one case directly so its process streams and result file can
 /// be checked independently.
 pub(super) fn run_test_case(
