@@ -350,7 +350,7 @@ impl Typer<'_> {
                             stopping: typer.modes.hook() == Some(Hook::Stop),
                         },
                         &|pack, key| typer.packed_input_type(pack, Some(key)).cloned(),
-                        &|read| direct_call.is_some() && typer.takes_nullable_form(read),
+                        &|read| typer.reads_child_alone(read),
                     )
                 })
                 // FN-7: a direct call whose closed body is not typed is
@@ -573,8 +573,8 @@ struct Around {
 }
 
 /// ERR-14, FN-14, TIME-9: a checked read or a child operation needs the
-/// parent's endpoint. A plain whole read in a direct call has no checked
-/// wrapper, but taking its parent by value would read unused fields too.
+/// parent's endpoint. A plain read of a child has no checked wrapper, but
+/// taking its parent by value would read the children not asked for too.
 fn child_capture_root<'a>(
     expression: &'a Expr,
     first: LocalId,

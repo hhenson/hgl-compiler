@@ -59,6 +59,7 @@ fn given_whole(value: Expr) -> Expr {
         ExprKind::Block {
             statements,
             value: Some(inner),
+            returns: false,
         } if statements.is_empty() && matches!(value.ty, Type::Function(_)) => given_whole(*inner),
         kind => Expr { kind, ..value },
     }

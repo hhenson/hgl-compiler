@@ -3031,6 +3031,21 @@ impl Typer<'_> {
         )
     }
 
+    /// GEN-1c, GEN-2b: whether an argument or field of the struct `offer` keeps
+    /// the reading it has alone at `pattern`, a parameter and nothing more. It
+    /// was read so to see if it widens the struct that decides the parameter,
+    /// and it fits `place`, which that struct is.
+    pub(super) fn keeps_own_struct(
+        &self,
+        (pattern, generics): (&Type, &[GenericParameter]),
+        (place, offer): (&Type, &Type),
+    ) -> bool {
+        super::unification::bare_parameter(pattern, generics).is_some()
+            && matches!((place, offer), (Type::Named { .. }, Type::Named { .. }))
+            && place != offer
+            && self.admits(place, offer)
+    }
+
     /// GEN-2, TYPE-5: whether a struct in a value of type `offer` is not the
     /// one of its settled `place`, where `pattern` names a parameter there that
     /// the value is `deciding`.

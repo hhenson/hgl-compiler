@@ -101,13 +101,19 @@ impl InstanceArguments<'_> {
             _ => None,
         };
         if let Some(arguments) = contextual {
-            for fact in arguments
-                .iter_mut()
-                .flat_map(|argument| &mut argument.facts)
-            {
-                if let crate::hir::ArgumentFact::Struct(_, ty) = fact {
-                    *ty = self.project(ty);
-                }
+            self.project_facts(
+                arguments
+                    .iter_mut()
+                    .flat_map(|argument| &mut argument.facts),
+            );
+        }
+    }
+
+    /// EXPR-34: the types that `facts` prove, with the instance's arguments.
+    fn project_facts<'f>(&self, facts: impl Iterator<Item = &'f mut crate::hir::ArgumentFact>) {
+        for fact in facts {
+            if let crate::hir::ArgumentFact::Struct(_, ty) = fact {
+                *ty = self.project(ty);
             }
         }
     }
@@ -463,13 +469,18 @@ impl Program {
                 || (!functions.is_empty() && crate::instance_set::captures_function_parameter(&body)));
         let pending = |body: &Body, sources: Option<crate::values::ReadSources>| {
             recheck.then(|| {
-                let sources = sources
+                let mut sources = sources
                     .or_else(|| {
                         self.graph_sources
                             .get(&declared.declarations[declaration].typing_owner())
                             .cloned()
                     })
                     .unwrap_or_default();
+                // GEN-7: what a kept entry relies on names the parameters too.
+                if let Some(entries) = &mut sources.entries {
+                    let entries = std::sync::Arc::make_mut(entries);
+                    arguments.project_facts(entries.values_mut().flatten());
+                }
                 crate::values::GraphDestinations::pending(body, sources)
             })
         };

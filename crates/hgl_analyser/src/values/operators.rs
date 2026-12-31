@@ -1771,8 +1771,9 @@ impl<'a> Typer<'a> {
                 )
             });
             let diagnostic = if selected.is_empty() {
-                let operator = (operator.module, operator.declaration);
-                self.with_law_note(diagnostic, operator, public, given)
+                let of = (operator.module, operator.declaration);
+                let diagnostic = self.with_law_note(diagnostic, of, public, given);
+                self.with_missing_settings(diagnostic, operator, candidates, (given, wanted))
             } else {
                 diagnostic
             };
@@ -2807,9 +2808,7 @@ impl<'a> Typer<'a> {
                     argument.symbolic_place = None;
                 }
                 if report.primary == at && report.code.as_str() == codes::OPERATOR_NO_CANDIDATE
-                    || !selects_position
-                        && signature_fit
-                        && report.code.as_str() == codes::TYPE_MISMATCH
+                    || !selects_position && signature_fit && super::fit::misfit(&report)
                 {
                     mismatches.push(report);
                 } else {
@@ -2841,7 +2840,7 @@ impl<'a> Typer<'a> {
                 "GEN-5",
             );
             for mismatch in mismatches {
-                if mismatch.code.as_str() == codes::TYPE_MISMATCH {
+                if super::fit::misfit(&mismatch) {
                     report = report.with_related(mismatch.primary, mismatch.message);
                 } else {
                     report.related.extend(mismatch.related);
