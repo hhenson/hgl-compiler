@@ -35,7 +35,7 @@ pub enum Equality {
     /// They have the same keys, in any order, and the values of each are equal.
     Dict(Box<Equality>),
     /// By a function that a program declares.
-    Declared(Declared),
+    Declared(Box<Declared>),
 }
 
 /// The function of a program that compares two values of a part's type.
@@ -61,7 +61,7 @@ pub fn structural(
     instances: &Instances,
     ty: &Type,
     (tests, at): (Option<TestCandidateScope>, Location),
-) -> Result<Equality, Type> {
+) -> Result<Equality, Box<Type>> {
     let mut comparison = Comparison {
         program,
         instances,
@@ -84,23 +84,23 @@ struct Comparison<'a> {
 
 impl Comparison<'_> {
     /// Two values of `ty`, by what `==` selects for it.
-    fn part(&mut self, ty: &Type) -> Result<Equality, Type> {
+    fn part(&mut self, ty: &Type) -> Result<Equality, Box<Type>> {
         match self.program.part_equality(ty, self.tests) {
             PartEquality::Plain => Ok(Equality::Plain),
             PartEquality::Structural => self.parts(ty),
             PartEquality::Declared(answer) => self
                 .declared(&answer, ty)
-                .map(Equality::Declared)
-                .ok_or_else(|| ty.clone()),
-            PartEquality::Unselected => Err(ty.clone()),
+                .map(|function| Equality::Declared(Box::new(function)))
+                .ok_or_else(|| Box::new(ty.clone())),
+            PartEquality::Unselected => Err(Box::new(ty.clone())),
         }
     }
 
     /// Two values of `ty`, part by part.
-    fn parts(&mut self, ty: &Type) -> Result<Equality, Type> {
+    fn parts(&mut self, ty: &Type) -> Result<Equality, Box<Type>> {
         // TYPE-6. The parts of one that holds itself have no end.
         if self.within.contains(ty) {
-            return Err(ty.clone());
+            return Err(Box::new(ty.clone()));
         }
         self.within.push(ty.clone());
         let planned = self.each_part(ty);
@@ -108,7 +108,7 @@ impl Comparison<'_> {
         planned
     }
 
-    fn each_part(&mut self, ty: &Type) -> Result<Equality, Type> {
+    fn each_part(&mut self, ty: &Type) -> Result<Equality, Box<Type>> {
         Ok(match ty {
             Type::Tuple(positions) => Equality::Parts(
                 positions
@@ -124,7 +124,7 @@ impl Comparison<'_> {
                 kind: NamedKind::Struct,
                 ..
             } => {
-                let fields = fields_of(self.program, ty).ok_or_else(|| ty.clone())?;
+                let fields = fields_of(self.program, ty).ok_or_else(|| Box::new(ty.clone()))?;
                 let mut parts = Vec::with_capacity(fields.len());
                 for (_, field) in fields {
                     // TYPE-9. The field of an ordinary value holds the payload.
@@ -133,7 +133,7 @@ impl Comparison<'_> {
                 }
                 Equality::Parts(parts)
             }
-            Type::Result { .. } => return Err(ty.clone()),
+            Type::Result { .. } => return Err(Box::new(ty.clone())),
             _ => Equality::Plain,
         })
     }

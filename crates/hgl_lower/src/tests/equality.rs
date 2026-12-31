@@ -1,6 +1,6 @@
 //! The plan of core's structural `==` (OPS-2).
 
-use crate::equality::{Declared, Equality, structural};
+use crate::equality::{Equality, structural};
 
 use super::{LIMITS, declaration, program, signature, typed};
 
@@ -38,16 +38,11 @@ const fn same(
         panic!("{parts:?}");
     };
     for (part, name, outcome) in [(grade, "eq_", false), (money, "compare_", true)] {
-        let Equality::Declared(Declared {
-            declaration,
-            instance: None,
-            outcome: read,
-            ..
-        }) = part
-        else {
+        let Equality::Declared(function) = part else {
             panic!("{part:?}");
         };
-        assert_eq!((*declaration, *read), (place(name), outcome));
+        assert_eq!(function.declaration, place(name));
+        assert_eq!((function.instance, function.outcome), (None, outcome));
     }
     assert_eq!(
         rest,
