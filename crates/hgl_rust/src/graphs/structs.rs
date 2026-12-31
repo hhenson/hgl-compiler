@@ -15,8 +15,8 @@
 //! the wires of its fields ([`given_apart`]), and what a node gives is put
 //! together from its parts ([`put_together`]). A tuple or a fixed list has no leaf
 //! to keep, so it is a Rust value of wires (`composites`). A part of an `atomic` is
-//! read by a node, at each publication of the whole (TYPE-9). Value functions take
-//! none of these yet.
+//! read by a node, at each publication of the whole (TYPE-9). No value function is
+//! lifted over one of these yet.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -562,7 +562,7 @@ impl Writer<'_> {
             Condition::Or(both) => self.both(both, "||"),
             condition => self.condition(condition),
         };
-        // TIME-2. What the condition asks is read whichever arm is composed.
+        // TIME-2. What the condition always asks is read whichever arm is composed.
         let read = self.noted(depth);
         let mut arms = [String::new(), String::new()];
         // Rust takes the arms' values as the function's only where both have one.
@@ -615,8 +615,20 @@ impl Writer<'_> {
 
     /// Two conditions joined, with no parentheses: Rust warns of those around the
     /// whole condition of an `if`.
+    ///
+    /// EXPR-6, FN-3: the right one may be skipped, and then reads nothing. So what it
+    /// reads is told in a block of its own, and what the left one reads is left to the
+    /// condition around both.
     fn both(&mut self, both: &[Condition<'_>; 2], operator: &str) -> String {
-        let [left, right] = both.each_ref().map(|side| self.condition(side));
+        let [left, right] = both;
+        let left = self.condition(left);
+        let always = std::mem::take(&mut self.reads);
+        let mut right = self.condition(right);
+        let read = self.noted(0).replace('\n', " ");
+        if !read.is_empty() {
+            right = format!("{{ {read}{right} }}");
+        }
+        self.reads = always;
         format!("{left} {operator} {right}")
     }
 

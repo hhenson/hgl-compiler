@@ -70,7 +70,7 @@ fn by_number(n: i64, x: i64) -> i64 {
 }
 ",
     );
-    assert_eq!(said, ["4: the constant `next`"]);
+    assert_eq!(said, [""; 0]);
     let parts = [
         "    wiring.switch(const { &::hgl_engine::NodeDesc { name: \"switch\", at: crate::at(6) } }, side, |cases| {\n",
         "        cases.case(::hgl_engine::types::Str::from(\"buy\"), |wiring| {\n",
@@ -205,6 +205,35 @@ fn kind(on: bool, b: Base) -> i64 {
     let read = "        wiring.reads_whole(&last);\n        if last.holds(wiring, ";
     holds(&text, &[read]);
     assert_eq!(text.matches("reads_whole(").count(), 1, "{text}");
+}
+
+/// EXPR-6, FN-3: what the right side of `&&` or `||` asks is read only where that is
+/// evaluated, and what the left side asks always.
+#[test]
+fn a_skipped_question_reads_nothing() {
+    let (text, said) = written(
+        "abstract struct Base { id: i64 }
+struct Named: Base { size: i64 }
+fn kind(on: bool, b: Base, c: Base, const check: bool, const other: bool) -> i64 {
+    var last = b
+    var next = c
+    if on {
+        if check && (last is Named) { return 1 }
+        if last is Named || (other && !(next is Named)) { return 2 }
+        return 4
+    }
+    return 3
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let parts = [
+        "        if check && { wiring.reads_whole(&last); last.holds(wiring, ",
+        "wiring.reads_whole(&last);\n",
+        " || (other && { wiring.reads_whole(&next); !next.holds(wiring, ",
+    ];
+    holds(&text, &parts);
+    assert!(!text.contains("wiring.reads_whole(&next);\n"), "{text}");
 }
 
 /// CTRL-6, TYPE-7: a label of an enum is its member, by its place and its name.

@@ -155,6 +155,12 @@ lists keeps each entry as an `InPlace`, whose parts are written, stamped and fol
 slice 3b on generated code: a dictionary of sets, of dictionaries or of growing lists, a key that is an `atomic` struct or has chosen
 fields (TYPE-25, #3966), a read of a change's properties, and a lifted call over a collection.
 
+Ordinary values hold structs, tuples, lists, sets, dictionaries and nullables in value functions, hooks
+and assertions (#4683). They are the engine's `Both`, `Vec` and `Option`, so no type is generated and a
+crate can name a struct of another. Lowering gives `Member`, `Compare`, the plan of a structural `==`
+(`hgl_lower::equality`) and each computed constant as a function. Left: `append`, a write of a field, a
+result, a lifted call over such a value, and a connection of a nullable or of a list that grows.
+
 Of 2b's cells, generated code has a `state` and a `cache` of a scalar with a first value (#4627), as the branches
 of 4a need one to show that they start fresh. Cells of other types are left.
 

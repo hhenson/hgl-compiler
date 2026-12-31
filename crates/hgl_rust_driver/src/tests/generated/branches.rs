@@ -119,6 +119,15 @@ fn kind(on: bool, b: Base) -> i64 {
     return 3
 }
 fn kind_of(on: bool, x: i64, name: str) -> i64 => kind(on, Named(id: 7 // x, name: name))
+fn checked(on: bool, b: Base, const check: bool, const skip: bool) -> i64 {
+    var last = b
+    if on {
+        if check && (skip || last is Named) { return 1 } else { return 2 }
+    }
+    return 3
+}
+fn checked_of(on: bool, x: i64, name: str, const check: bool, const skip: bool) -> i64 =>
+    checked(on, Named(id: 7 // x, name: name), check, skip)
 const fn zero() -> i64 => 0
 const fn bad() -> i64 => 1 // zero()
 fn shifted(x: i64, const by: i64 = bad()) -> Quote => split(x + by)
@@ -150,6 +159,13 @@ test fails { assert raises("numeric.division_by_zero") { eval broken([false], [1
 test asked {
     assert eval kind_of([true, false], [7, _], ["a", _]) == [1, 3]
     assert raises("numeric.division_by_zero") { eval kind_of([true], [0], ["a"]) }
+}
+# EXPR-6, FN-3. A question that is skipped does not.
+test skipped {
+    assert eval checked_of([true], [0], ["a"], false, false) == [2]
+    assert eval checked_of([true], [0], ["a"], true, true) == [1]
+    assert eval checked_of([true], [7], ["a"], true, false) == [1]
+    assert raises("numeric.division_by_zero") { eval checked_of([true], [0], ["a"], true, false) }
 }
 "#;
     let directory = scratch();
