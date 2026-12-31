@@ -94,7 +94,8 @@ pub(super) trait Family: Sync {
     /// result's form holds what the evaluation publishes and publishes it
     /// once the evaluation ends (END-5: "Further writes to the already
     /// modified endpoint in the same evaluation update its publication"):
-    /// a window, which takes at most one value a cycle (TYPE-11). `None`
+    /// a whole or keyed result with repeated writes (TIME-7), or a
+    /// window, which takes at most one value a cycle (TYPE-11). `None`
     /// where each write publishes as it is made.
     fn evaluation(
         &self,
@@ -168,6 +169,8 @@ static FAMILIES: &[&dyn Family] = &[
 /// TYPE-9: the spelling and all dependencies of a completed struct schema.
 /// Assembly can discard the declaration that first asked for it.
 pub(super) struct StructSchema {
+    // A held projection and the ordinary schema can name the same parent.
+    held_parent: bool,
     text: Option<String>,
     notes: SchemaNotes,
 }
@@ -175,7 +178,7 @@ pub(super) struct StructSchema {
 /// The records made by naming a schema's types, including those of
 /// substituted fields and held parents (TYPE-3, TYPE-9, TYPE-14).
 #[derive(Default)]
-struct SchemaNotes {
+pub(super) struct SchemaNotes {
     uses: BTreeSet<Used>,
     types: BTreeSet<(usize, usize)>,
     applied_parents: BTreeMap<String, Type>,
@@ -186,7 +189,7 @@ struct SchemaNotes {
 impl SchemaNotes {
     /// Start with empty records so a dependency already noted by the caller
     /// is still captured. Nested schemas contribute to the enclosing one.
-    fn replace(piece: &mut Piece, previous: Self) -> Self {
+    pub(super) fn replace(piece: &mut Piece, previous: Self) -> Self {
         Self {
             uses: std::mem::replace(&mut piece.reach.uses, previous.uses),
             types: std::mem::replace(&mut piece.types, previous.types),
@@ -199,7 +202,7 @@ impl SchemaNotes {
     }
 
     /// Record the same dependencies on each piece that uses the schema.
-    fn replay(&self, piece: &mut Piece) {
+    pub(super) fn replay(&self, piece: &mut Piece) {
         piece.reach.uses.extend(self.uses.iter().cloned());
         piece.types.extend(self.types.iter().copied());
         piece.applied_parents.extend(self.applied_parents.clone());
@@ -233,24 +236,40 @@ impl Emitter<'_> {
                 ..
             }
         );
-        if is_struct
-            && let Some((_, schema)) = self.struct_schemas.iter().find(|(known, _)| known == ty)
+        if is_struct {
+            return self.cached_schema(ty, false, |emitter| emitter.family_schema(ty));
+        }
+        self.family_schema(ty)
+    }
+
+    fn family_schema(&mut self, ty: &Type) -> Option<String> {
+        if self.program.holds_type_value(ty).ok()? {
+            return None;
+        }
+        FAMILIES.iter().find_map(|family| family.schema(self, ty))
+    }
+
+    /// TYPE-9: cache each applied parent before a sibling can visit it again.
+    pub(super) fn cached_schema(
+        &mut self,
+        ty: &Type,
+        held_parent: bool,
+        build: impl FnOnce(&mut Self) -> Option<String>,
+    ) -> Option<String> {
+        if let Some((_, schema)) = self
+            .struct_schemas
+            .iter()
+            .find(|(known, schema)| schema.held_parent == held_parent && known == ty)
         {
             schema.notes.replay(&mut self.piece);
             return schema.text.clone();
         }
-        if self.program.holds_type_value(ty).ok()? {
-            return None;
-        }
-        if !is_struct {
-            return FAMILIES.iter().find_map(|family| family.schema(self, ty));
-        }
         let outer = SchemaNotes::replace(&mut self.piece, SchemaNotes::default());
-        let mut text = FAMILIES.iter().find_map(|family| family.schema(self, ty));
+        let mut text = build(self);
         // TYPE-9: keep short names inline. Bound the size of a child that
         // a nominal parent may repeat, even through many shared levels.
         if let Some(schema) = &mut text
-            && schema.len() > 2048
+            && (held_parent || schema.len() > 2048)
             && schema.starts_with("::hgraph::NominalTSB<")
         {
             // Children finish first, so their aliases have smaller indices.
@@ -264,6 +283,7 @@ impl Emitter<'_> {
         self.struct_schemas.push((
             ty.clone(),
             StructSchema {
+                held_parent,
                 text: text.clone(),
                 notes,
             },
@@ -328,10 +348,11 @@ impl Emitter<'_> {
         }
     }
 
-    /// The connection of what is left out (UNIT-8, TYPE-5): `value`, the
-    /// default, of type `held`, as a constant of `ty`. A default of null
-    /// that no literal shows, a function's result among them, is known when
-    /// the graph is built, and gives a connection that is never valid.
+    /// The connection of an optional input or field left out (UNIT-8, TYPE-5):
+    /// `value`, the default, of the nullable type `held`, as a constant of
+    /// `ty`. A default of null that no literal shows, a function's result among
+    /// them, is known when the graph is built, and gives a connection that is
+    /// never valid.
     pub(super) fn default_constant(
         &mut self,
         ty: &Type,
@@ -339,17 +360,19 @@ impl Emitter<'_> {
         value: &str,
         at: Location,
     ) -> String {
-        if !matches!(held, Type::Nullable(_)) {
-            return self.temporal_constant(ty, value, at);
-        }
         let (Some(schema), Some(written)) =
             (self.temporal_schema(ty, at), self.written_type(held, at))
         else {
             return "0".into();
         };
         let known = names::temporary("default", self.temporary());
-        // TYPE-14: that of an `atomic<V>?` is held to the V.
-        let given = if matches!(ty, Type::Nullable(_)) {
+        // TYPE-14: that of an `atomic<V>?` is held to the V, and that of an
+        // `atomic<V?>` to the `V?`.
+        let nullable = match ty {
+            Type::Atomic(payload) => payload,
+            _ => ty,
+        };
+        let given = if matches!(nullable, Type::Nullable(_)) {
             known.clone()
         } else {
             format!("*{known}")

@@ -1,0 +1,93 @@
+module given.constants
+
+# TIME-9a.1, FN-3: an ordinary value of an abstract struct that is wired as a
+# connection has the value's own struct.
+
+use given.shapes::{Shape, Flat, Round, Square, Tile, radius}
+
+# Its argument is not one of Shape's.
+struct Tagged<T> : Shape { tag: T }
+
+const fn tagged(tag: i64) -> Shape => Tagged<i64>(name: "made", tag: tag)
+
+# Only the default that a call leaves out makes one of these.
+# UNIT-11, UNIT-12: the prelude owns Marked.
+struct DefaultShape<T> : Shape { tag: T? }
+
+const fn marked<T>(sample: T, shape: Shape = DefaultShape<T>(name: "default")) -> Shape => shape
+
+fn name_of_default(const sample: i64) -> str => name_of(marked<i64>(sample))
+
+fn name_of_made(const tag: i64) -> str => name_of(tagged(tag))
+
+const fn area(shape: Shape) -> f64 {
+    if shape is Round { return 3.0 * shape.radius * shape.radius }
+    if shape is Square { return shape.side * shape.side }
+    return 0.0
+}
+
+const fn chosen(big: bool) -> Shape {
+    if big { return Round(name: "big", radius: 9.0) }
+    return Square(name: "small", side: 1.0)
+}
+
+fn name_of(shape: Shape) -> str { when valid(shape.name) { return shape.name } }
+
+fn sides_of(shape: Flat) -> i64 { when valid(shape.sides) { return shape.sides } }
+
+fn by_node(const shape: Shape) -> str => name_of(shape)
+
+fn by_cast(const shape: Shape) -> f64 => radius(shape)
+
+fn by_lift(const shape: Shape) -> f64 => area(shape)
+
+fn by_test(const shape: Shape) -> str => asked(shape)
+
+fn asked(shape: Shape) -> str {
+    if shape is Flat { return "flat" }
+    return "other"
+}
+
+fn of_call(const big: bool) -> f64 => radius(chosen(big))
+
+fn of_parent(const shape: Flat) -> i64 => sides_of(shape)
+
+fn as_entry(const shape: Shape, other: Round) -> dict<str, f64> {
+    let book: dict<str, Shape> = {"x": shape, "y": other}
+    return map(radius, book)
+}
+
+test the_struct_of_the_value {
+    let round = Round(name: "r", radius: 2.0)
+    let tile = Tile(name: "t", sides: 4, edge: 1.0)
+    assert eval by_node(shape: round) == ["r"]
+    assert eval by_node(shape: tile) == ["t"]
+    assert eval by_node(shape: Tagged<i64>(name: "g", tag: 7)) == ["g"]
+    assert eval by_node(shape: Tagged<str>(name: "h", tag: "x")) == ["h"]
+    assert eval by_cast(shape: round) == [2.0]
+    assert eval by_cast(shape: tile) == [0.0]
+    assert eval by_lift(shape: Square(name: "s", side: 3.0)) == [9.0]
+    assert eval by_test(shape: tile) == ["flat"]
+    assert eval by_test(shape: round) == ["other"]
+    assert eval of_parent(shape: tile) == [4]
+}
+
+test the_value_of_a_call {
+    assert eval of_call(big: true) == [9.0]
+    assert eval of_call(big: false) == [0.0]
+    assert eval name_of_made(tag: 7) == ["made"]
+    assert eval name_of_default(sample: 7) == ["default"]
+}
+
+# TST-1: `by_node` cannot name the test's own struct.
+test the_struct_of_a_test {
+    struct Local : Shape { size: i64 }
+    assert eval by_node(shape: Local(name: "l", size: 3)) == ["l"]
+}
+
+test one_beside_a_connection {
+    let round = Round(name: "r", radius: 2.0)
+    assert eval as_entry(shape: round, other: [Round(name: "o", radius: 5.0)]) == [{"x": 2.0, "y": 5.0}]
+}
+
+# eval-run: compiler, 4 tests: hgraph's constant node of the concrete struct that an abstract value holds, chosen as the graph is built #4055

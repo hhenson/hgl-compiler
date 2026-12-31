@@ -4,6 +4,7 @@
 
 use std::fs;
 
+use hgl_analyser::core_base::supply_core;
 use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lexer::{lex, literal};
@@ -28,7 +29,7 @@ pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), S
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
-    for &(name, text) in files.iter().chain(&hgl_analyser::CORE_FILES) {
+    for &(name, text) in files {
         let file = sources.add(name, text).unwrap();
         let tokens = lex(&sources, file, &mut diagnostics);
         literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
@@ -37,6 +38,7 @@ pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), S
         let tree = parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
     }
+    parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
     let program = analyse(&parsed, &mut diagnostics);
     if diagnostics.has_errors() {
         return Err(render::to_string(&sources, &diagnostics));
@@ -168,13 +170,43 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
     // Only the independent functions are emitted.
     let (output, said) = written(&files);
     assert_eq!(output.files.len(), 2);
-    assert_eq!(said, ["5: the node `ticks`", "18: the `state` cell `sum`",]);
+    assert_eq!(said, ["5: the node `ticks`"]);
     // What a function names is looked at in the order of the modules, and the
     // module of `ticks` is the first.
     for test in &output.tests {
         let blocked = test.blocked.as_ref().unwrap();
         assert!(blocked.message.contains("does not write the node `ticks`"));
         assert_eq!(test.statements.len(), 1);
+    }
+}
+
+/// TIME-6: a scalar cell is a field of the piece, made at each start from the settings
+/// and the cells before it. One of another type is named where it stands.
+#[test]
+fn a_cell_is_a_field_of_the_piece() {
+    let (text, said) = module(
+        "module m
+fn seeded(x: i64, const seed: i64) -> i64 {
+    state total: i64 = seed
+    cache first: i64 = total
+    when { total = first
+        return total }
+}
+fn listed(x: i64) -> i64 {
+    state seen: list<i64> = []
+    when { return x }
+}
+",
+    );
+    assert_eq!(said, ["9: the `state` cell `seen`"]);
+    for part in [
+        "stored! { struct Node { total: i64, first: i64, } }",
+        "            let seed = *temp1;\n            let total: i64 = seed;\n            \
+         let first: i64 = total;\n            Ok(Self { total, first, })\n",
+        "self.total = self.first;",
+        "let temp2 = self.total;",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
     }
 }
 
@@ -248,7 +280,7 @@ fn device_names_are_free_as_modules() {
     }
 }
 
-/// An HGL name stays as it is where Rust and the generated code have no use for
+/// LEX-1, UNIT-12. An HGL name stays as it is where generated Rust has no use for
 /// it, and two of them never become one.
 #[test]
 fn a_name_is_kept_where_it_can_be() {
@@ -271,6 +303,10 @@ fn a_name_is_kept_where_it_can_be() {
         ("None", "None_"),
         ("temp0", "temp0_"),
         ("temp0_", "temp0__"),
+        ("input0", "input0_"),
+        ("positions_0", "positions_0_"),
+        ("member0", "member0_"),
+        ("anonymous0", "anonymous0_"),
         // Another declaration of that name.
         ("a_", "a__"),
     ];
@@ -318,12 +354,12 @@ fn each_test_calls_its_own_helper() {
     );
     assert_eq!(said, [""; 0]);
     for part in [
-        "\nfn own(wiring: &mut Wiring, n: i64) {\n    crate::quiet(wiring, n);\n    if wiring.failure().is_some() {\n        return;\n    }\n}\n",
-        "\nfn own_(wiring: &mut Wiring, n: i64) {\n    crate::quiet(wiring, 2);\n    if wiring.failure().is_some() {\n        return;\n    }\n}\n",
+        "\nfn own(wiring: &mut Wiring, n: i64) {\n    { let Some(_graph) = wiring.enter_graph(crate::at(4)) else { return; }; crate::quiet(wiring, n) };\n    if wiring.failure().is_some() {\n        return;\n    }\n}\n",
+        "\nfn own_(wiring: &mut Wiring, n: i64) {\n    { let Some(_graph) = wiring.enter_graph(crate::at(8)) else { return; }; crate::quiet(wiring, 2) };\n    if wiring.failure().is_some() {\n        return;\n    }\n}\n",
         "    pub fn one(test",
-        "            crate::own(wiring, 1);\n",
+        "            { let Some(_graph) = wiring.enter_graph(crate::at(5)) else { return; }; crate::own(wiring, 1) };\n",
         "    pub fn quiet(test",
-        "            crate::own_(wiring, 3);\n",
+        "            { let Some(_graph) = wiring.enter_graph(crate::at(9)) else { return; }; crate::own_(wiring, 3) };\n",
     ] {
         assert!(text.contains(part), "{part}\n{text}");
     }
@@ -472,13 +508,44 @@ fn test_refusals_name_the_statement() {
     let (_, said) = module(
         "module m
 fn input(const x: i64) {}
-test binding { let x = 1
-    eval input(x) }
+test binding { let x: any = 1
+    eval input(1) }
 test checking { assert true }
 test raising { assert raises(\"numeric.out_of_range\") { assert true } }
 ",
     );
-    assert_eq!(said, ["3: a `let` statement in a test",]);
+    assert_eq!(said, ["3: the local type `any`"]);
+}
+
+/// TST-3, UNIT-12, FN-3: ordinary statements are written where they stand, by the writer
+/// of value functions, and what follows them reads their locals.
+#[test]
+fn a_test_has_its_ordinary_statements() {
+    let (text, said) = module(
+        "module m
+fn passed(x: i64) -> i64 => x
+fn input(const x: i64) {}
+test ordinary {
+    let input0 = 1
+    var sizes: list<i64> = [1, 2]
+    sizes[0] = input0
+    eval input(input0)
+    for size in sizes { assert eval passed([size]) == [size] }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    for part in [
+        "        test.reach(1);\n        let input0_: i64 = 1_i64;\n",
+        "        let mut sizes: ::std::vec::Vec<i64> = ::std::vec::Vec::<i64>::from([1_i64, 2_i64]);",
+        "sizes.get_mut(temp5)",
+        "{ let Some(_graph) = wiring.enter_graph(crate::at(8)) else { return; }; crate::input(wiring, input0_) };",
+        "        for size in (sizes.clone()) {\n            test.evaluate::<i64>(5, None, ",
+        "cells: &[(0, size)]",
+        "let input0 = wiring.replay::<i64>(vec![(0, size)]);",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
 }
 
 /// EXPR-2: what the arguments wire is wired in the order written, and each
@@ -494,11 +561,11 @@ fn arguments_are_wired_as_written_and_given_by_parameter() {
     );
     assert_eq!(said, [""; 0]);
     let expected = "fn swapped(wiring: &mut Wiring, value: Wire<i64>) -> Wire<i64> {\n    \
-                    let temp0 = crate::one(wiring, value);\n    \
+                    let temp0 = { let Some(_graph) = wiring.enter_graph(crate::at(5)) else { return wiring.replay::<i64>(vec![]); }; crate::one(wiring, value) };\n    \
                     if wiring.failure().is_some() {\n        return wiring.replay::<i64>(vec![]);\n    }\n    \
-                    let temp1 = crate::two(wiring, value);\n    \
+                    let temp1 = { let Some(_graph) = wiring.enter_graph(crate::at(5)) else { return wiring.replay::<i64>(vec![]); }; crate::two(wiring, value) };\n    \
                     if wiring.failure().is_some() {\n        return wiring.replay::<i64>(vec![]);\n    }\n    \
-                    crate::pair(wiring, temp1, temp0, -7, -0.5)\n}\n";
+                    { let Some(_graph) = wiring.enter_graph(crate::at(5)) else { return wiring.replay::<i64>(vec![]); }; crate::pair(wiring, temp1, temp0, -7, -0.5) }\n}\n";
     assert!(text.contains(expected), "{text}");
 }
 
@@ -526,8 +593,8 @@ fn a_value_is_a_literal_or_a_local() {
     }
     let (text, said) = module(&source);
     let calls = text.lines().filter_map(|line| {
-        let given = line.strip_prefix("    crate::taken(wiring, value, ")?;
-        given.strip_suffix(')')
+        let (_, given) = line.split_once("crate::taken(wiring, value, ")?;
+        given.strip_suffix(") }")
     });
     let rust: Vec<_> = values.iter().map(|(_, rust)| *rust).collect();
     assert_eq!(calls.collect::<Vec<_>>(), rust);
@@ -551,7 +618,7 @@ fn a_loop_over_a_range_is_rusts() {
     assert_eq!(said, [""; 0]);
     let expected = "    let mut last = value;\n    \
                     for k in -3_i64..5000000000 {\n        \
-                    last = crate::taken(wiring, last, k);\n        \
+                    last = { let Some(_graph) = wiring.enter_graph(crate::at(5)) else { return wiring.replay::<i64>(vec![]); }; crate::taken(wiring, last, k) };\n        \
                     if wiring.failure().is_some() {\n            return wiring.replay::<i64>(vec![]);\n        }\n    }\n    \
                     for k in n..4 {\n        return last;\n    }\n    value\n}\n";
     assert!(text.contains(expected), "{text}");
@@ -608,7 +675,10 @@ fn a_crate_names_what_it_uses() {
     let text = &output.files[0].text;
     assert_eq!(output.tests[0].statements[0].file.index(), 1);
     assert!(text.contains("test.eval::<()>(1, |wiring| {"), "{text}");
-    assert!(!text.contains("Place"), "{text}");
+    assert!(
+        text.contains(r#"::hgl_engine::Place { file: "more.hgl", line: 2 }"#),
+        "{text}"
+    );
     for directory in ["fixture_parent", "fixture_child"] {
         assert!(!text.contains(directory), "{text}");
     }
@@ -632,7 +702,7 @@ fn expects(value: i64, const n: i64) -> i64
 }
 fn constant(const n: i64) -> i64 => n
 fn above(value: i64) -> bool => value > 1
-fn selects(value: i64, on: bool) -> i64 => if on { value } else { value }
+fn selects(value: i64, on: bool) -> tuple<i64, i64> => if on { (value, 1) } else { (1, value) }
 fn generic<T>(value: T) -> T => value
 struct Point { x: list<i64> }
 fn counts(value: i64) -> i64 {
@@ -652,7 +722,7 @@ fn instance(value: i64) -> i64 => generic(value)
         said,
         [
             "3: an `expect` line",
-            "9: an `if` over a connection",
+            "9: an `if` that gives a connection of `tuple<i64, i64>`",
             "11: the field `x: list<i64>` of the struct `Point`",
             "13: an ordinary statement in a graph",
             "18: an `if` in a graph",
@@ -713,12 +783,13 @@ fn a_trace_is_a_replay() {
     }
     let (written, said) = evals(&source);
     assert_eq!(said, [""; 0]);
-    let expected = traces.iter().map(|(_, ty, cells)| {
+    let expected = traces.iter().enumerate().map(|(index, (_, ty, cells))| {
+        let line = index + 4;
         let function = if *ty == "bool" { "flag" } else { "passed" };
         format!(
             "test.eval::<{ty}>(1, |wiring| {{\n\
              let input0 = wiring.replay::<{ty}>(vec![{cells}]);\n\
-             let temp0 = crate::{function}(wiring, input0);\n\
+             let temp0 = {{ let Some(_graph) = wiring.enter_graph(crate::at({line})) else {{ return; }}; crate::{function}(wiring, input0) }};\n\
              if wiring.failure().is_some() {{\nreturn;\n\
              wiring.result(temp0);"
         )
@@ -751,7 +822,7 @@ fn traces_are_wired_as_written_and_given_by_parameter() {
     assert!(traces[1].ends_with("wiring.replay::<i64>(vec![(0, -2), (1, 3)]);"));
     let name = |trace: &str| trace.split(' ').nth(1).unwrap().to_string();
     let call = format!(
-        "let temp0 = crate::first(wiring, {}, {}, -1, -7);",
+        "let temp0 = {{ let Some(_graph) = wiring.enter_graph(crate::at(4)) else {{ return; }}; crate::first(wiring, {}, {}, -1, -7) }};",
         name(traces[1]),
         name(traces[0])
     );
@@ -760,13 +831,28 @@ fn traces_are_wired_as_written_and_given_by_parameter() {
     assert_eq!(
         written[1],
         "test.eval::<()>(1, |wiring| {\n\
-         let input0 = wiring.replay::<i64>(vec![(0, 1)]);\ncrate::sink(wiring, input0);\nif wiring.failure().is_some() {\nreturn;\n\
+         let input0 = wiring.replay::<i64>(vec![(0, 1)]);\n{ let Some(_graph) = wiring.enter_graph(crate::at(5)) else { return; }; crate::sink(wiring, input0) };\nif wiring.failure().is_some() {\nreturn;\n\
          test.eval::<()>(2, |wiring| {\n\
-         let input0 = wiring.replay::<i64>(vec![(0, 2)]);\ncrate::sink(wiring, input0);\nif wiring.failure().is_some() {\nreturn;"
+         let input0 = wiring.replay::<i64>(vec![(0, 2)]);\n{ let Some(_graph) = wiring.enter_graph(crate::at(6)) else { return; }; crate::sink(wiring, input0) };\nif wiring.failure().is_some() {\nreturn;"
     );
 }
 
-/// Each other trace, and a result with no text yet, is declined where it stands.
+/// TYPE-14, TST-5, TST-8. Both spellings of null publish, holes do not.
+#[test]
+fn nullable_cells_keep_their_publication_times() {
+    let (tests, said) = evals(
+        "module m
+fn maybe(x: i64?) -> i64? => x
+test nullable {
+    assert eval maybe([null, _, 2]) == [delta<i64?>(), _, delta<i64?>(value: 2)]
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(tests[0].matches("(0, None), (2, Some(2))").count(), 2);
+}
+
+/// Each other trace is declined where it stands.
 /// The test beside it is written. What the lines above the tests report is left out.
 #[test]
 fn a_trace_of_another_form_is_named() {
@@ -796,7 +882,6 @@ fn a_trace_of_another_form_is_named() {
             "a trace that is not written out",
         ),
         ("eval price(x: [1])", "a cell of a trace that is no literal"),
-        ("eval maybe(x: [null])", "the type `i64?`"),
         (
             "eval{length: 1us + 1us} passed(x: [1])",
             "a nonliteral `length` bound",
@@ -809,7 +894,7 @@ fn a_trace_of_another_form_is_named() {
     ];
     let mut source = String::from(
         "module m\nconst N: i64 = 1\nfn passed(x: i64) -> i64 => x\nfn price(x: f64) -> f64 => x\n\
-         fn maybe(x: i64?) -> i64? => x\ntest good { eval passed(x: [1]) }\n",
+         fn maybe(x: i64?) -> i64? => x\ntest good { eval maybe(x: [null]) }\n",
     );
     for (index, (eval, _)) in forms.iter().enumerate() {
         source.push_str(&format!("test t{index} {{ {eval} }}\n"));
@@ -892,7 +977,7 @@ fn test_x(x: i64) -> bool => differs<null>(x)
 }
 
 /// A refusal names the first unsupported form, and reaches a test through
-/// calls of the node. FN-16 and TYPE-14 are outside scalar node emission.
+/// calls of the node. FN-16 remains outside node emission.
 #[test]
 fn written_nodes_name_their_first_unsupported_form() {
     let source = "module m
@@ -920,7 +1005,6 @@ fn with_sum(x: i64) -> i64 {
     assert_eq!(
         said,
         [
-            "2: the type `i64?` of the input `maybe`",
             "5: a `ref` result",
             "13: a `stop` hook",
             "19: a `Typed` statement",
@@ -928,7 +1012,19 @@ fn with_sum(x: i64) -> i64 {
     );
     let report = output.tests[0].blocked.as_ref().unwrap();
     assert_eq!(report.unsupported_form.as_deref(), Some("a `stop` hook"));
-    assert!(output.files.is_empty());
+    // TYPE-14, TST-14. The supported node remains in the module.
+    assert!(
+        output
+            .files
+            .iter()
+            .any(|file| file.text.contains("fn optional("))
+    );
+    assert!(
+        !output
+            .files
+            .iter()
+            .any(|file| file.text.contains("fn uses_math("))
+    );
 }
 
 /// OPS-12, NUM-11. A comparison and a custom tolerance in handlers.
@@ -1112,6 +1208,32 @@ fn make_adjusted(x: i64, const n: i64) -> i64 => adjusted(x,
     );
 }
 
+/// GEN-8, GEN-13. Check the value emitted for each computed generic argument.
+fn check_float_argument(expression: &str, expected: &str) {
+    let (text, said) = module(&format!(
+        "module m\n\
+         const fn val<const X: f64>() -> f64 => X\n\
+         test t {{ assert val<{expression}>() > 0.0 }}\n"
+    ));
+    assert!(said.is_empty(), "{said:?}");
+    assert!(text.contains(expected), "{text}");
+}
+
+#[test]
+fn generic_argument_positive_infinity() {
+    check_float_argument("1.0 / 0.0", "f64::INFINITY");
+}
+
+#[test]
+fn generic_argument_negative_infinity() {
+    check_float_argument("-1.0 / 0.0", "f64::NEG_INFINITY");
+}
+
+#[test]
+fn generic_argument_nan() {
+    check_float_argument("0.0 / 0.0", "f64::NAN");
+}
+
 /// EXPR-2, EXPR-13, ERR-9. The left operand of a configured `==` is written
 /// before its tolerance, and is refused first.
 #[test]
@@ -1145,4 +1267,44 @@ fn a_failed_default_returns_from_construction() {
     assert!(said.is_empty(), "{said:?}");
     let exit = "wiring.fail(fault); return wiring.replay::<i64>(vec![]);";
     assert_eq!(text.matches(exit).count(), 2, "{text}");
+}
+
+/// FN-3, UNIT-11. A refused core instance must explain the omission at its
+/// user call, once even if another graph and a test reach it.
+#[test]
+fn a_reached_core_refusal_is_reported() {
+    let (out, said) = written(&[(
+        "m.hgl",
+        "module m
+export fn keep(xs: set<i64>) { null_sink(xs) }
+fn again(xs: set<i64>) { keep(xs) }
+test t { eval again([{1,}]) }
+",
+    )]);
+    assert_eq!(
+        said,
+        ["2: the type `set<i64>` in an instance of `null_sink`"]
+    );
+    assert!(out.tests[0].blocked.is_some());
+}
+
+/// RED-4: a form that lowering does not write is reported with the issue that
+/// tracks it, as the hgraph target reports it (#4758).
+#[test]
+fn a_refusal_of_lowering_names_its_issue() {
+    let source = "module m
+const fn sum(a: i64, b: i64) -> i64 => a + b
+fn g(xs: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(sum, xs)
+";
+    let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
+    lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice();
+        let refused = reports.iter().find(|report| report.notes == [issue]);
+        assert!(
+            refused.is_some_and(|report| report.message.contains("this form of core's `reduce`")),
+            "{reports:?}"
+        );
+    });
 }

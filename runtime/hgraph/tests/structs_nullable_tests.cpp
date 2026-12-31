@@ -126,6 +126,75 @@ using namespace std::chrono_literals;
 
 using hglrt_test::replayed;
 
+// Count calls at the output boundary independently of downstream wakes.
+template <class S>
+struct CountedOutput {
+    using schema = S;
+    mutable int writes{};
+    mutable int clears{};
+    mutable bool present{};
+
+    bool valid() const { return present; }
+    void set(const auto&) const {
+        ++writes;
+        present = true;
+    }
+    int evaluation_time() const { return 0; }
+    const CountedOutput& begin_mutation(int) const { return *this; }
+    void invalidate() const {
+        ++clears;
+        present = false;
+    }
+};
+
+template <class S, class V>
+void count_whole_writes(const V& first, const V& last) {
+    CountedOutput<S> output;
+    using Evaluation = hglrt::WholeEvaluation<CountedOutput<S>>;
+    auto cancel = [&](auto& out) {
+        hglrt::publish(out, first);
+        CHECK(hglrt::fn_valid(out));
+        hglrt::fn_invalidate(out);
+        CHECK_FALSE(hglrt::fn_valid(out));
+        CHECK(hglrt_test::code_raised([&] { hglrt::publish(out, last); }) ==
+              hglrt::codes::write_after_invalidate);
+    };
+    Evaluation{output}.run(cancel);
+    CHECK(output.writes == 0);
+    CHECK(output.clears == 0);
+    Evaluation{output}.run([&](auto& out) {
+        hglrt::publish(out, first);
+        hglrt::publish(out, first);
+        hglrt::publish(out, last);
+        CHECK(output.writes == 0);
+    });
+    CHECK(output.writes == 1);
+    // ERR-8: even an equal final value publishes once before propagation.
+    struct Failed {};
+    auto fail = [&](auto& out) {
+        hglrt::publish(out, first);
+        hglrt::publish(out, last);
+        throw Failed{};
+    };
+    CHECK_THROWS_AS(Evaluation{output}.run(fail), Failed);
+    CHECK(output.writes == 2);
+    auto withdraw = [&](auto& out) {
+        cancel(out);
+        throw Failed{};
+    };
+    CHECK_THROWS_AS(Evaluation{output}.run(withdraw), Failed);
+    CHECK(output.clears == 1);
+    Evaluation{output}.run(cancel);
+    CHECK(output.clears == 1);
+    CHECK(output.writes == 2);
+}
+
+TEST_CASE("one whole write or withdrawal per evaluation on either exit (TIME-7, END-4, END-5, ERR-8)") {
+    count_whole_writes<hgraph::TS<i64>>(i64{6}, i64{7});
+    count_whole_writes<hgraph::TS<hgraph::Optional<i64>>>(std::optional<i64>{7}, std::optional<i64>{});
+    count_whole_writes<hgraph::TS<t::Quote>>(t::Quote{1, 2}, t::Quote{3, 4});
+}
+
 std::vector<std::optional<i64>> nullables_seen;
 
 /// `fn maybe(command: i64) -> i64? { when { if command == 0 { return null }
@@ -236,6 +305,35 @@ TEST_CASE("keyed evaluation keeps earlier nullable struct writes in the same cyc
     });
     CHECK(ReadTaggedBook::seen == std::vector<std::optional<t::Tagged>>{
         t::Tagged{20, 42, hglrt::str{"hi"}}, t::Tagged{40, 7, hglrt::str{"hi"}}});
+}
+
+struct ClearTaggedEvaluation {
+    static constexpr auto name = "test::clear_tagged_evaluation";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<TaggedBook> out) {
+        using Book = hglrt::keyed_form<TaggedBook>;
+        const t::Tagged held{10, 42, hglrt::str{"hi"}};
+        if (step.value() == 1) {
+            hglrt::publish(out, Book::type{{1, held}});
+            return;
+        }
+        hglrt::KeyedEvaluation<decltype(out)>{out}.run([&](auto& evaluation) {
+            CHECK(hglrt::checked_whole(hglrt::keyed_child(evaluation, 1)) == held);
+            hglrt::fn_invalidate(evaluation);
+            hglrt::fn_invalidate(evaluation);
+            CHECK_FALSE(hglrt::fn_valid(evaluation));
+            CHECK_FALSE(hglrt::fn_all_valid(evaluation));
+            CHECK_FALSE(hglrt::fn_valid(hglrt::keyed_child(evaluation, 1)));
+            CHECK(hglrt::fn_valid(out));
+        });
+        CHECK_FALSE(hglrt::fn_valid(out));
+    }
+};
+
+TEST_CASE("a dictionary of nullable structs is invalidated once its handlers have ended (END-4, END-5)") {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<ClearTaggedEvaluation>(wiring, replayed(wiring, Dense<i64>{1, 2}));
+    });
 }
 
 TEST_CASE("a keyed nullable struct preserves omitted fields and publishes null (TYPE-14, TYPE-15, TYPE-16)") {

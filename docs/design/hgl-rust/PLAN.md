@@ -124,7 +124,8 @@ The generated program still has to match hgraph.
 | 4e.3 to 4e.4 | S each | Whole structs and lists, then `switch` and `if` with collections and references | Remaining rows, `reference_children.hgl` fields, the rest of `examples.changed_endpoint` and the four tests of references 4.1 | ns a reader reported; watch 24 B | 4e.2 |
 | 4f | M | References in members of `map` and `reduce`; `reduce(map)`, `map` in `map`, a result of designations | Row 6; the composed programs before any host figure is quoted | bytes a member of five nodes with one reference | 4c, 4e.4 |
 | Mesh by hand (#3857) | M | One host for joined meshes. Keyed feeds choose reads before stateful computation. Outside requests, inline creation, changing ranks, circles and retirement. Whole plans follow below | [mesh.md](mesh.md) §2 traces and a recursive model, including reversals, handovers and repairs | Three computations per sparse tick at 1,000 and 100,000 members. One visit per member per pass to count holds on a ring, one membership list per ring. Times in the graph bench | R1b.2 |
-| Mesh plans by hand (#3903) | M | MESH-2, MESH-4 to MESH-6 items 1–5, MESH-9. A plan per implementation. Inline asks in branches and maps, including keys chosen by earlier results. Services and capture follow in #3904 | [mesh.md](mesh.md) §7, changing edges and losses against recursion, read-through aliases and pre-edit collection snapshots, pauses and handovers, growing circles across instances, hidden state and repair, text and struct keys, recursive instance bound | Three completed walks per sparse tick at 1,000 and 100,000 members. One pause per batch of new map targets. Two edge visits per single ticking leg in a steady basket. At most one rank visit per member on a newly requested chain. One retained result per changed endpoint shared by moving readers, none after the last one leaves. Graph bench reports times alongside map | #3857 |
+| Mesh plans by hand (#3903) | M | MESH-2, MESH-4 to MESH-6 items 1–5, MESH-9. A plan per implementation. Inline asks in branches and maps, including keys chosen by earlier results. | [mesh.md](mesh.md) §7, changing edges and losses against recursion, read-through aliases and pre-edit collection snapshots, pauses and handovers, growing circles across instances, hidden state and repair, text and struct keys, recursive instance bound | Three completed walks per sparse tick at 1,000 and 100,000 members. One pause per batch of new map targets. Two edge visits per single ticking leg in a steady basket. At most one rank visit per member on a newly requested chain. One retained result per changed endpoint shared by moving readers, none after the last one leaves. Graph bench reports times alongside map | #3857 |
+| Mesh in a graph by hand (#3904) | M | MESH-2 item 3, MESH-3, MESH-6 item 6, MESH-7, MESH-8 item 2. The joined meshes as one node of the graph of a run. Asks from outside in the graph, a branch, a `capture` and `map` members, on the key book of a `subscribe`. Members as clients of `feed` and `subscribe`. `capture` in a member and around an ask | [mesh.md](mesh.md) §7: each row of the table in MESH-3, a handover inside against a request on its way, four askers of one member, the trace of `steady` and its variants through random pauses, a failure past the capture of its asker | A tick of one member walks one entry of 1,000 that ask for one each, and evaluates five nodes. A request for a key that is held makes no cycle | #3903, 6a, 4d |
 
 **Stages 5 to 9.**
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
@@ -149,9 +150,34 @@ statement. The second part has writes and `invalidate` of one part, a list of re
 the facts on writes, and stamps at the end of an evaluation above 8.
 
 Generated code uses the table of 3b for sets and dictionaries of scalars (#4599): a node reads and writes
-one by key, whole or as a change, and a graph follows one entry. Left of slice 3b on generated code: a
-dictionary of structs, of fixed lists or of dictionaries, a key that is an `atomic` struct or has chosen
+one by key, whole or as a change, and a graph follows one entry. A dictionary of structs, tuples or fixed
+lists keeps each entry as an `InPlace`, whose parts are written, stamped and followed alone (#4608). Left of
+slice 3b on generated code: a dictionary of sets, of dictionaries or of growing lists, a key that is an `atomic` struct or has chosen
 fields (TYPE-25, #3966), a read of a change's properties, and a lifted call over a collection.
+
+Ordinary values hold structs, tuples, lists, sets, dictionaries and nullables in value functions, hooks
+and assertions (#4683). They are the engine's `Both`, `Vec` and `Option`, so no type is generated and a
+crate can name a struct of another. Lowering gives `Member`, `Compare`, the plan of a structural `==`
+(`hgl_lower::equality`) and each computed constant as a function. Left: `append`, a write of a field, a
+result, a lifted call over such a value, and a connection of a nullable or of a list that grows.
+
+Of 2b's cells, generated code has a `state` and a `cache` of a scalar with a first value (#4627), as the branches
+of 4a need one to show that they start fresh. Cells of other types are left.
+
+Of 4a, generated code has `if` and `switch` over a connection with one scalar result or none (#4627): with
+and without `else`, by a `bool`, an integer or a text, with an early `return`, a `var` that a branch assigns and
+ordinary values. A branch takes scalar connections. Reported with their place: a result or a taken connection
+that is a struct, a collection, a window or a reference, more than one result, and an enum as the selector.
+A failure as the graph is built keeps the order of the source (ERR-17), without a second wiring of a branch.
+
+Of 4b, generated code has `map` over one or two dictionaries of scalars, with a scalar result (#4736): a callback
+named or written in place, scalar connections that all members share, settings, the key, and an inner or an outer
+join. A `map` can stand in a branch or in a member of another, over a dictionary made there. A cycle evaluates only
+the members with something new. A probe puts a generated `map` in a `capture`, which is written by hand until 4d:
+a failure in one member ends them all, and the next input starts them fresh. The pricing example uses `map` on both
+targets. Reported with their place: a `map` over a set or a list, a struct or a collection as
+a value, a result or a shared connection, `keys`, the join `.left`, more than two dictionaries, and a function with
+no result. The many-member workload is left too.
 
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts

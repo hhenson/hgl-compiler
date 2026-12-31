@@ -14,7 +14,8 @@ use super::candidates::{
 };
 use super::modes::Modes;
 use super::requests::{
-    OutputInputs, PlaceBinding, Requested, Unfit, from_place, output_parameter, public_inputs,
+    OutputInputs, PlaceBinding, Requested, Unfit, each_public_input, from_place, output_parameter,
+    public_inputs,
 };
 use crate::program_tables::LiftedPlace;
 pub(super) use crate::program_tables::ReflectedCall;
@@ -37,7 +38,7 @@ use super::fit::{
     no_context, open, placed, whole,
 };
 use super::held::null_is_omission;
-use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
+use super::inference::{ExplicitGenerics, generic_value_place, mentions, tuple_pack_bindings};
 use super::lifting::contextual_type_is_pending;
 use super::operands::argument_place;
 use super::operands::{ungrouped, written_null};
@@ -193,6 +194,42 @@ struct OperatorOutput {
 }
 
 impl<'a> Typer<'a> {
+    /// GEN-7b, GEN-17: an operand of an operator that is an entry of a type
+    /// pack is, where value code is declared, of the pack's type at that key,
+    /// `As[0]`. The body knows of it what the `requires` states. What else is
+    /// made of the entry, its conversion among it, waits for the type that
+    /// each instance gives it (FN-19), so only the operand is typed here. A
+    /// hook reads an endpoint, which has rules of its own (GEN-19c, ERR-14).
+    /// Whether the pack has the entry is asked of each instance, so the
+    /// operator is judged as given one ([`Typer::with_given_entries`]).
+    pub(super) fn type_pack_operand(&self, given: &mut Given) {
+        if !matches!(given.value.kind, ExprKind::DeferredPackRead)
+            || given.value.ty != Type::Unknown
+            || self.modes.graph()
+            || self.env.declaration.kind.role() == Some(crate::program::Role::Temporal)
+            || !self.env.instance().is_empty()
+        {
+            return;
+        }
+        if let Some(member) = self.type_pack_member(given.source()) {
+            if let Type::PackMember { pack, key, .. } = &member {
+                let mut entries = self.env.program.given_entries.borrow_mut();
+                entries.push((*pack, key.value.clone()));
+            }
+            given.value.ty = member;
+        }
+    }
+
+    /// Reads an operator's use, in which the entries of a pack that it is
+    /// given are there ([`Typer::type_pack_operand`]), and not after it.
+    pub(super) fn with_given_entries<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
+        let program = self.env.program;
+        let outer = program.given_entries.borrow().len();
+        let result = read(self);
+        program.given_entries.borrow_mut().truncate(outer);
+        result
+    }
+
     /// A GEN-6 declaration witness needs every public binding, including
     /// generic defaults, to decide whether the public condition holds.
     pub(super) fn public_witness_arguments(
@@ -246,10 +283,15 @@ impl<'a> Typer<'a> {
             expected,
         );
         let unit = &self.env.program.modules[operator.module];
-        let (result, named_tuple) =
+        use super::arguments::SpreadCheck;
+        let (result, check) =
             self.spread_receiver(list, unit, operator.declaration, Some(operator));
-        if let Some(call) =
-            self.defer_pack_call_with(list, result, expected, named_tuple, |typer| {
+        if let Some(call) = self.defer_pack_call_with(
+            list,
+            result,
+            expected,
+            check != SpreadCheck::Names,
+            |typer| {
                 typer
                     .call_operator_with(
                         name,
@@ -257,30 +299,67 @@ impl<'a> Typer<'a> {
                         operator,
                         expected,
                         generics,
-                        if named_tuple {
+                        if check == SpreadCheck::Tuple {
                             OperatorRead::Source
                         } else {
                             OperatorRead::BeforeSpread
                         },
                     )
                     .0
-            })
-        {
+            },
+        ) {
             self.report_spread_call(name, list, operator, expected, generics);
             return call;
         }
-        self.call_operator_with(
-            name,
-            list,
-            operator,
-            expected,
-            generics,
-            OperatorRead::Source,
-        )
+        let read = |typer: &mut Self| {
+            typer.call_operator_with(
+                name,
+                list,
+                operator,
+                expected,
+                generics,
+                OperatorRead::Source,
+            )
+        };
+        // Only an instance that is given a function can read the call again.
+        if self.env.inputs.pack_functions.is_empty() || self.modes.given_functions() {
+            return read(self);
+        }
+        let mark = self.mark();
+        let called = read(self);
+        // GEN-7, FN-17: a call that passes on `f: const fn(...{Ps}) -> R` can
+        // select only by the inputs of the function the instance is given. A
+        // call that reports or selects as the declaration reads it stands.
+        let unread = matches!(
+            called.0,
+            ExprKind::Call {
+                callee: hir::Callee::Unread,
+                ..
+            }
+        );
+        if !unread || self.results.diagnostics.len() != mark.results.diagnostics {
+            return called;
+        }
+        self.take_back(mark, false);
+        self.with_position(Modes::GIVEN_FUNCTIONS, true, read)
     }
 
     /// Read the named call, reusing settled argument readings in an instance.
     pub(super) fn call_operator_with(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        operator: OperatorRef,
+        expected: Option<&Type>,
+        generics: Option<&CallArguments>,
+        reading: OperatorRead<'_>,
+    ) -> (ExprKind, Type) {
+        self.with_given_entries(|typer| {
+            typer.read_operator_call(name, list, operator, expected, generics, reading)
+        })
+    }
+
+    fn read_operator_call(
         &mut self,
         name: &TokenSite,
         list: &SourceUse,
@@ -317,6 +396,9 @@ impl<'a> Typer<'a> {
         };
         let call = request.call;
         let mut given = self.read_operator_operands(&mut request);
+        for operand in &mut given {
+            self.type_pack_operand(operand);
+        }
         // FN-19: the operator supplies context for written arguments. Its
         // candidate is selected once the spread supplies the remaining slots.
         // FN-8, FN-18. Reflecting a callback against the written prefix
@@ -373,7 +455,13 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         let said = (request.explicit.as_slice(), request.pack.as_ref());
-        if !self.written_operator_inputs_fit((name, operator), public, said, &mut given) {
+        if !self.written_operator_inputs_fit(
+            (name, operator),
+            public,
+            said,
+            &mut given,
+            &request.candidates,
+        ) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         // MAP-2, FN-17: core's private `at_position` is selected by the
@@ -562,6 +650,16 @@ impl<'a> Typer<'a> {
                 &mut explicit,
             );
         if named_generics && self.results.diagnostics.len() == reported {
+            // GEN-13a: a braced option forwards the same domain as an explicit argument.
+            self.misforwarded_in(
+                &name.text,
+                &public.generics,
+                &super::inference::known_arguments(&public.generics, &explicit, None),
+                written.iter().filter_map(|(key, node, _)| {
+                    let slot = key.generic_parameter(public)?;
+                    Some((slot, explicit[slot].as_ref()?, move || node.at()))
+                }),
+            );
             self.type_named_generic_values(public, &explicit, &mut written);
         }
         written.extend(self.values_after_name(public, &sources, &explicit));
@@ -960,7 +1058,12 @@ impl<'a> Typer<'a> {
         };
         let mut mark = self.mark();
         let mut given = read_in_order(self, &unread);
-        if self.results.diagnostics.len() != mark.results.diagnostics {
+        // EXPR-2, EXPR-3: the skipped field may assign a later argument's
+        // local. Its declared type stands. The ordered read checks assignment.
+        if self.results.diagnostics.as_slice()[mark.results.diagnostics..]
+            .iter()
+            .any(|report| report.code.as_str() != codes::BINDING_UNASSIGNED)
+        {
             self.take_back(mark, false);
             return None;
         }
@@ -1074,6 +1177,7 @@ impl<'a> Typer<'a> {
             self.note_written_pack(public, pack, &mut given);
         }
         self.type_written_collections(public, &request.explicit, &mut given);
+        self.type_dependent_generic_values(public, &request.found, &mut given);
         let sequence = request.explicit.first().and_then(Option::as_ref);
         self.read_sliced_row(request.signature.0, public, sequence, &mut given);
         self.note_symbolic_places(public, &request.found, &mut given);
@@ -1086,9 +1190,11 @@ impl<'a> Typer<'a> {
         if matches!(
             super::fit::not_null(Some(&pattern)),
             Some(Type::Parameter { .. })
-        ) && let Some(shape) = self.symbolic_conversion_type(&pattern)
-            && whole(&shape)
-            && aggregate_pattern(&shape)
+        ) && let Some(equal) = self.flow.equal_types()
+            && let Some(shape) = equal
+                .projections([&pattern])
+                .map(|[ty]| ty)
+                .find(|shape| whole(shape) && aggregate_pattern(shape))
         {
             self.results.defer_type_fit();
             return shape;
@@ -1113,12 +1219,28 @@ impl<'a> Typer<'a> {
             let fixed = !places.is_empty() && mentions(&parameter.ty, &places);
             if fixed {
                 self.type_written_literal(parameter, &public_bindings, argument);
+                let pattern = substitute_within(&parameter.ty, &public_bindings);
+                self.type_written_constructor(public, pattern, argument);
             }
             if !argument.by_place {
                 continue;
             }
-            let pattern =
+            let mut pattern =
                 self.collection_context(substitute_within(&parameter.ty, &public_bindings));
+            // GEN-2, GEN-8, TYPE-10: writing T in list<T, N> fixes the
+            // entries. Only a size still owned by the operator is inferred.
+            if fixed
+                && let Type::List {
+                    size: Some(size), ..
+                } = &mut pattern
+                && let ConstantValue::Parameter { at, .. } =
+                    super::unification::binding_pattern(&size.value)
+                && !places.contains(at)
+                && public.generics.iter().any(|generic| generic.at == *at)
+                && let Some(count) = written_list_count(argument.source())
+            {
+                *size = count;
+            }
             if !known_collection(&pattern, public, fixed) {
                 continue;
             }
@@ -1505,7 +1627,7 @@ impl<'a> Typer<'a> {
             operator,
             &given,
             (&wanted, requested, &output.generics),
-            &output.result_sets,
+            (&output.result_sets, &output.type_packs),
             (Form::Named, list.at(), at),
             (untold, provisional),
         ) {
@@ -1748,8 +1870,9 @@ impl<'a> Typer<'a> {
                 )
             });
             let diagnostic = if selected.is_empty() {
-                let operator = (operator.module, operator.declaration);
-                self.with_law_note(diagnostic, operator, public, given)
+                let of = (operator.module, operator.declaration);
+                let diagnostic = self.with_law_note(diagnostic, of, public, given);
+                self.with_missing_settings(diagnostic, operator, candidates, (given, wanted))
             } else {
                 diagnostic
             };
@@ -1956,7 +2079,10 @@ impl<'a> Typer<'a> {
                         defaulted.push(index);
                         Some(Argument::Constant(default))
                     })
-                    .unwrap_or(Argument::Type(Type::Unknown))
+                    // GEN-2, GEN-8, FN-17: an open value in a callback
+                    // template must not bind itself and settle a default
+                    // before a candidate supplies the callback's size.
+                    .unwrap_or_else(|| super::inference::unknown_argument(&generic.kind).clone())
             })
             .collect();
         let generic_places: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
@@ -2256,6 +2382,7 @@ impl<'a> Typer<'a> {
                     && let Some(Some(schema)) = brace_schemas.get(slot)
                 {
                     let fit = self.written_brace_fit(operator, public, slot, said, call_at);
+                    let fit = self.public_input_fit(candidates, fit);
                     let mut given = self.give_in(key, node, Some((schema, fit)));
                     // TYPE-5, FN-17: during a callback probe the schema makes
                     // shorthand readable without fixing neighboring literals.
@@ -2276,7 +2403,10 @@ impl<'a> Typer<'a> {
                     }
                 } else {
                     let hint = written_branch_collection(self, public, said, &key, &node);
-                    self.give_in(key, node, hint.as_ref().map(|ty| (ty, ExpressionFit::InputPattern)))
+                    let hint = hint.as_ref().map(|ty| {
+                        (ty, self.public_input_fit(candidates, ExpressionFit::InputPattern))
+                    });
+                    self.give_in(key, node, hint)
                 }
             })
             .collect()
@@ -2550,6 +2680,27 @@ impl<'a> Typer<'a> {
         self.give_in(key, node, None)
     }
 
+    /// GEN-5c.6: before selection a public input must allow the reading
+    /// of a value candidate. Each candidate still checks its own input.
+    fn public_input_fit(&self, candidates: &[Candidate<'_>], fit: ExpressionFit) -> ExpressionFit {
+        if self.in_composition()
+            && candidates.iter().any(|&(module, index, _)| {
+                self.env.program.modules[module].declarations[index]
+                    .kind
+                    .role()
+                    == Some(crate::program::Role::Value)
+            })
+        {
+            match fit {
+                ExpressionFit::OperatorInput(at) => ExpressionFit::LiftedPattern(Some(at)),
+                ExpressionFit::InputPattern => ExpressionFit::LiftedPattern(None),
+                _ => fit,
+            }
+        } else {
+            fit
+        }
+    }
+
     /// GEN-2b, GEN-8: a brace schema can fit written public input types
     /// on the first read, before the candidate is selected.
     fn written_brace_fit(
@@ -2664,6 +2815,7 @@ impl<'a> Typer<'a> {
         public: &Signature,
         (explicit, pack): (&[Option<Argument>], Option<&hir::TypePackArgument>),
         given: &mut [Given],
+        candidates: &[Candidate<'_>],
     ) -> bool {
         let inputs = written_input_slots(public, explicit, pack, given);
         if inputs.is_empty() {
@@ -2741,7 +2893,7 @@ impl<'a> Typer<'a> {
                     self.read_source_with_fit(
                         argument.source(),
                         argument_place(&ty, argument.source()),
-                        pattern,
+                        self.public_input_fit(candidates, pattern),
                     )
                 } else {
                     argument.value.clone()
@@ -2784,9 +2936,7 @@ impl<'a> Typer<'a> {
                     argument.symbolic_place = None;
                 }
                 if report.primary == at && report.code.as_str() == codes::OPERATOR_NO_CANDIDATE
-                    || !selects_position
-                        && signature_fit
-                        && report.code.as_str() == codes::TYPE_MISMATCH
+                    || !selects_position && signature_fit && super::fit::misfit(&report)
                 {
                     mismatches.push(report);
                 } else {
@@ -2818,7 +2968,7 @@ impl<'a> Typer<'a> {
                 "GEN-5",
             );
             for mismatch in mismatches {
-                if mismatch.code.as_str() == codes::TYPE_MISMATCH {
+                if super::fit::misfit(&mismatch) {
                     report = report.with_related(mismatch.primary, mismatch.message);
                 } else {
                     report.related.extend(mismatch.related);
@@ -2893,6 +3043,132 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-2b, GEN-2e, GEN-8: a constructor that writes no generic
+    /// arguments, or a call whose result takes its type from its place, is
+    /// the type `pattern` that the written generic arguments make its
+    /// parameter: the `Box(value: 7)` of `pick<Box<f64>>(Box(value: 7))` is a
+    /// `Box<f64>`. Its literals are typed before the candidates are ranked
+    /// (GEN-5h). One that is no value of `pattern` is left as it is, for
+    /// `written_operator_inputs_fit` to report.
+    fn type_written_constructor(
+        &mut self,
+        public: &Signature,
+        pattern: Type,
+        argument: &mut Given,
+    ) {
+        let read_later = argument.by_function || argument.dependent_callback.is_some();
+        if argument.alone.is_none()
+            || argument.explicit.is_some()
+            || argument.by_place
+            || read_later
+        {
+            return;
+        }
+        // GEN-5k: a nullable parameter makes no value nullable.
+        let pattern = match self.env.program.normalize_keys(pattern) {
+            Type::Nullable(payload) if !may_be_null(&argument.value) => *payload,
+            pattern => pattern,
+        };
+        // GEN-5g: an `any` slot is the candidate's to fill. TYPE-25.7: only
+        // the instance knows the parts of a key that `Ts[k]` brings.
+        if !whole(&pattern)
+            || open(&pattern)
+            || has_any_slot(&pattern)
+            || pattern.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+            || (public.generics.iter()).any(|generic| mentions(&pattern, &[generic.at]))
+        {
+            return;
+        }
+        // TYPE-10: a candidate can still give a list in it its extent, for
+        // which the argument is read again.
+        let sized = pattern.any_part(&|part| matches!(part, Type::List { .. }), &|_| false);
+        let agrees = agree(&pattern, &argument.value.ty);
+        // GEN-7: a type of the enclosing declaration's parameters that the
+        // argument has already is the instance's to settle.
+        if agrees && names_parameter(&pattern) {
+            return;
+        }
+        // TYPE-7: the `Box<_>` of `Box(value: .buy)` agrees with any `Box`.
+        // Only a reading in its place says what the member is.
+        let fits = agrees && whole(&argument.value.ty);
+        if !fits || sized {
+            if !self.may_reread() {
+                return;
+            }
+            if !fits {
+                let mark = self.mark();
+                let value = self.read_source(argument.source(), Some(&pattern));
+                let clean = self.take_back(mark, false);
+                if !clean || !whole(&value.ty) || !agree(&pattern, &value.ty) {
+                    return;
+                }
+                argument.value = value;
+            }
+            argument.retried = true;
+        }
+        argument.explicit = Some(argument.value.ty.clone());
+        argument.alone = None;
+    }
+
+    /// GEN-2b, GEN-8c, EXPR-5: a public generic value whose declared type
+    /// names a type parameter the call does not write has the type that the
+    /// place, in `known`, or else the arguments give it: with
+    /// `operator typed<const v: T, T>(x: T)`, the `1` of `typed<1>(2.5)` is
+    /// an `f64`. It is typed before the candidates are ranked, as one of a
+    /// fixed type is. One that is no value of that type keeps its own, and a
+    /// candidate that takes it there is not admitted (GEN-5). A literal that
+    /// has the type already is held to it by `dependent_values_agree`.
+    fn type_dependent_generic_values(
+        &mut self,
+        public: &Signature,
+        known: &[Option<Argument>],
+        given: &mut [Given],
+    ) {
+        let dependent = |argument: &Given| {
+            let index = argument.key.generic_parameter(public)?;
+            match &public.generics[index].kind {
+                GenericKind::Value(declared) if names_parameter(declared) => {
+                    Some((index, declared))
+                }
+                _ => None,
+            }
+        };
+        if !given.iter().any(|argument| dependent(argument).is_some()) {
+            return;
+        }
+        let mut found = known.to_vec();
+        let (inputs, supplied) = each_public_input(public, given, |_, argument| argument.ty());
+        self.infer_operator_inputs(&inputs, &mut found, &supplied);
+        let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+        for argument in given {
+            let Some((index, declared)) = dependent(argument) else {
+                continue;
+            };
+            let ty = generic_value_place(declared, &own, &found);
+            if !whole(&ty) || open(&ty) || names_parameter(&ty) || argument.value.ty == ty {
+                continue;
+            }
+            if !self.may_reread() {
+                return;
+            }
+            let mark = self.mark();
+            let reported = self.results.diagnostics.len();
+            let value = self.read_source(argument.source(), Some(&ty));
+            let place = format!("the parameter `{}`", public.generics[index].name);
+            let value = self.fit_input(value, &ty, &place);
+            if self.results.diagnostics.len() == reported {
+                // This reading is kept: no candidate's place gives another.
+                argument.explicit = Some(value.ty.clone());
+                argument.value = value;
+                argument.by_place = false;
+                argument.retried = false;
+                argument.alone = None;
+            } else {
+                self.take_back(mark, false);
+            }
+        }
+    }
+
     /// GEN-8c, EXPR-5: a public generic value supplied by name has the
     /// public parameter's type during ranking, as one given positionally does.
     fn type_named_generic_values(
@@ -2959,7 +3235,8 @@ impl<'a> Typer<'a> {
                 // A pack takes every argument written from its place on
                 // (GEN-8b).
                 GenericKind::Pack { .. } => break,
-                GenericKind::Value(_) => (),
+                // GEN-13a.4: a constant below decides a plain slot as a value.
+                GenericKind::Value(_) | GenericKind::Plain => (),
                 _ => continue,
             };
             let (Some(source), Some(Argument::Constant(constant))) = (source, &read[index]) else {
@@ -3565,6 +3842,15 @@ fn written_bindings<'a>(
         .zip(said)
         .filter_map(|(generic, supplied)| Some((generic.at, supplied.as_ref()?)))
         .collect()
+}
+
+/// TYPE-10: only a bracket literal supplies its length by its spelling.
+fn written_list_count(source: &SourceUse) -> Option<Constant> {
+    let node = source.view().ungrouped();
+    if node.aggregate() != Some(crate::body::terms::Aggregate::Sequence) {
+        return None;
+    }
+    super::fit::entry_count(node.entries().count())
 }
 
 /// GEN-7e, GEN-8: a written type can still name the enclosing declaration.

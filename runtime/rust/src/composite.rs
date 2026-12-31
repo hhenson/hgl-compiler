@@ -19,7 +19,8 @@
 //! each leaf, since the parts of a connection may come from several nodes.
 //!
 //! An evaluation writes an output whole, and then every part ticks. A write or
-//! an `invalidate` of one part is not here yet (slice 3c, second part).
+//! an `invalidate` of one part is not here yet (slice 3c, second part). Only an
+//! entry of a dictionary is written by its parts (`entries`).
 
 use std::any::Any;
 use std::marker::PhantomData;
@@ -29,6 +30,17 @@ use crate::piece::Reader;
 use crate::stored::registered;
 use crate::views::{In, Out, Stamp, Time, Write};
 use crate::wiring::{Edges, PartWires, Sources, Wire};
+
+mod entries;
+pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names};
+
+/// FN-3, RUN-4. Give a graph temporary heap storage. Build the wires in
+/// this separate frame so an unoptimised caller does not reserve space
+/// for every array it passes to a single call.
+#[inline(never)]
+pub fn stored<T>(make: impl FnOnce() -> T) -> Box<T> {
+    Box::new(make())
+}
 
 /// A part that readers can have: a value with its stamp.
 pub type Leaf<T> = Stamped<T>;
@@ -72,6 +84,11 @@ registered! {
     fn prepare_write(&mut self, previous: Option<&Self>, now: Time, _: Write) -> bool {
         self.0.carry(previous.map(|whole| &whole.0), now);
         true
+    }
+
+    fn remember_parts(previous: Option<&Self>, edits: &mut Edits) {
+        edits.before.resize(P::LEAVES as usize, None);
+        P::remember(previous.map(|whole| &whole.0), edits);
     }
 
     fn parts(whole: Link<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
@@ -135,6 +152,9 @@ pub trait Placed: Stored + Sized {
     /// Publishes each part at `now`, with the history of the one before.
     #[doc(hidden)]
     fn carry(&mut self, previous: Option<&Self>, now: Time);
+    /// CTRL-13. Save each leaf's stamp on its first write in this walk.
+    #[doc(hidden)]
+    fn remember(previous: Option<&Self>, edits: &mut Edits);
     /// Takes the value of each part away at `now`. Without `lost` they had none
     /// before the evaluation, and nothing has happened to them (END-5).
     #[doc(hidden)]
@@ -175,6 +195,10 @@ impl<T: Stored + Default> Placed for Stamped<T> {
     fn carry(&mut self, previous: Option<&Self>, now: Time) {
         let before = previous.map_or_else(Stamp::default, |part| *part.history());
         *self.history_mut() = before.changed(now);
+    }
+
+    fn remember(previous: Option<&Self>, edits: &mut Edits) {
+        edits.remember(previous.map_or_else(Stamp::default, |part| *part.history()));
     }
 
     fn lose(&mut self, now: Time, lost: bool) {
@@ -225,6 +249,8 @@ impl Placed for () {
 
     fn carry(&mut self, _: Option<&Self>, _: Time) {}
 
+    fn remember(_: Option<&Self>, _: &mut Edits) {}
+
     fn lose(&mut self, _: Time, _: bool) {}
 
     fn leaves(_: Spot<Self>, _: &mut dyn FnMut(u32, &dyn Any)) {}
@@ -266,6 +292,11 @@ impl<A: Placed, B: Placed> Placed for Both<A, B> {
     fn carry(&mut self, previous: Option<&Self>, now: Time) {
         self.first.carry(previous.map(|both| &both.first), now);
         self.rest.carry(previous.map(|both| &both.rest), now);
+    }
+
+    fn remember(previous: Option<&Self>, edits: &mut Edits) {
+        A::remember(previous.map(|both| &both.first), edits);
+        B::remember(previous.map(|both| &both.rest), edits);
     }
 
     fn lose(&mut self, now: Time, lost: bool) {
@@ -330,6 +361,12 @@ impl<P: Placed, const N: usize> Placed for Row<P, N> {
         }
     }
 
+    fn remember(previous: Option<&Self>, edits: &mut Edits) {
+        for nth in 0..N {
+            P::remember(previous.map(|row| &row.0[nth]), edits);
+        }
+    }
+
     fn lose(&mut self, now: Time, lost: bool) {
         for part in &mut self.0 {
             part.lose(now, lost);
@@ -370,8 +407,13 @@ impl<P: Placed, const N: usize> Placed for Row<P, N> {
 pub trait Seen: Copy {
     /// Whether it has a value: of a composite, whether any part has.
     fn valid(&self) -> bool;
-    /// Whether it was published in this cycle, or any part of it was.
-    fn modified(&self) -> bool;
+    /// END-3, END-4: a change publishes only while the endpoint is valid.
+    fn modified(&self) -> bool {
+        self.changed() && self.valid()
+    }
+    /// A publication or loss at any depth, including the last loss of
+    /// an inner composite whose parent still has a value.
+    fn changed(&self) -> bool;
     /// Whether each part has a value by its own `valid`, one level deep.
     fn all_valid(&self) -> bool;
 }
@@ -385,6 +427,10 @@ impl<T> Seen for In<'_, T> {
         In::modified(*self)
     }
 
+    fn changed(&self) -> bool {
+        In::modified(*self) || In::lost(*self)
+    }
+
     fn all_valid(&self) -> bool {
         In::valid(*self)
     }
@@ -396,7 +442,7 @@ impl Seen for () {
         false
     }
 
-    fn modified(&self) -> bool {
+    fn changed(&self) -> bool {
         false
     }
 
@@ -410,8 +456,8 @@ impl<A: Seen, B: Seen> Seen for Both<A, B> {
         self.first.valid() || self.rest.valid()
     }
 
-    fn modified(&self) -> bool {
-        self.first.modified() || self.rest.modified()
+    fn changed(&self) -> bool {
+        self.first.changed() || self.rest.changed()
     }
 
     fn all_valid(&self) -> bool {
@@ -424,8 +470,8 @@ impl<A: Seen, const N: usize> Seen for [A; N] {
         self.iter().any(A::valid)
     }
 
-    fn modified(&self) -> bool {
-        self.iter().any(A::modified)
+    fn changed(&self) -> bool {
+        self.iter().any(A::changed)
     }
 
     fn all_valid(&self) -> bool {
@@ -451,12 +497,163 @@ pub fn all_valid(input: &impl Seen) -> bool {
 /// EXPR-7. The element at `index`, from the end where that is below zero, or
 /// `None` where the list has none there.
 pub fn position<T: Copy>(parts: &[T], index: i64) -> Option<T> {
+    parts.get(place_of(parts.len(), index)?).copied()
+}
+
+/// The first `N` elements of an ordinary list, for a local of a fixed length. Panics
+/// if it has fewer.
+pub fn row<T: Clone, const N: usize>(list: &[T]) -> Row<T, N> {
+    Row(std::array::from_fn(|nth| list[nth].clone()))
+}
+
+/// EXPR-7. The place of `index` in a list of this length, counted in the same way.
+pub fn place_of(length: usize, index: i64) -> Option<usize> {
     let at = if index < 0 {
-        index.checked_add(i64::try_from(parts.len()).ok()?)?
+        index.checked_add(i64::try_from(length).ok()?)?
     } else {
         index
     };
-    parts.get(usize::try_from(at).ok()?).copied()
+    usize::try_from(at).ok().filter(|at| *at < length)
+}
+
+registered! {
+    [T: Stored] Moved<T> { Self::Kept, Self::Given(value), Self::Lost }
+}
+
+/// TST-5, TST-16. A publication of a fixed composite has a change and, when
+/// every leaf is valid, a whole value. An expectation has just one of the two.
+pub struct PartsRecord<P: EntryParts, D> {
+    change: Option<P::Change>,
+    held: Option<P::Value>,
+    // TYPE-16i. A silent leaf can be held or absent in a partial result.
+    valid: Vec<bool>,
+    names: PhantomData<fn(D) -> D>,
+}
+
+registered! {
+    [P: EntryParts, D: Described] PartsRecord<P, D> { Self { change, held, valid, names } }
+}
+
+// Deriving these would require the descriptors themselves to be Clone and Default.
+impl<P: EntryParts, D> Clone for PartsRecord<P, D> {
+    fn clone(&self) -> Self {
+        Self {
+            change: self.change.clone(),
+            held: self.held.clone(),
+            valid: self.valid.clone(),
+            names: PhantomData,
+        }
+    }
+}
+
+impl<P: EntryParts, D> Default for PartsRecord<P, D> {
+    fn default() -> Self {
+        Self {
+            change: None,
+            held: None,
+            valid: Vec::new(),
+            names: PhantomData,
+        }
+    }
+}
+
+impl<P: EntryParts, D: Described> PartsRecord<P, D> {
+    /// Record the leaf stamps while the cycle's views are available (TST-16).
+    fn observed(parts: &P::Views<'_>) -> Self {
+        let held = P::read(parts);
+        let valid = if held.is_none() {
+            let mut bits = Vec::with_capacity(P::LEAVES as usize);
+            P::validity(parts, &mut bits);
+            bits
+        } else {
+            Vec::new()
+        };
+        Self {
+            change: Some(P::moved(parts)),
+            held,
+            valid,
+            names: PhantomData,
+        }
+    }
+
+    /// Expect the value held at the end of the cycle.
+    pub fn whole(value: P::Value) -> Self {
+        Self {
+            held: Some(value),
+            ..Self::default()
+        }
+    }
+
+    /// Expect the exact change in this cycle.
+    pub fn delta(change: P::Change) -> Self {
+        Self {
+            change: Some(change),
+            ..Self::default()
+        }
+    }
+
+    /// Whether the publication meets the written expectation.
+    pub fn meets(&self, expected: &Self) -> bool {
+        if expected.change.is_some() {
+            self.change == expected.change
+        } else {
+            self.held == expected.held
+        }
+    }
+
+    /// The trace text, omitting a whole that cannot be read (TIME-1).
+    pub fn to_text(&self) -> String {
+        let held = self.held.as_ref().map(|value| P::text(value, D::NAMES));
+        let Some(change) = &self.change else {
+            return held.unwrap_or_default();
+        };
+        let delta = match P::describe_change(change, D::NAMES, true, &self.valid) {
+            Moved::Given(text) => text,
+            _ => format!("delta<{}>()", D::NAMES.ty),
+        };
+        crate::collections::holding(delta, held)
+    }
+
+    /// CEVAL-4. Observe all the result wires together at recorder rank.
+    pub fn record(wiring: &mut crate::Wiring, wires: P::Wires) {
+        let result = wiring.node::<RecordParts<P, D>>((), (wires,));
+        wiring.result(result);
+    }
+}
+
+struct RecordParts<P, D>(PhantomData<crate::replay::Of<P, D>>);
+registered! {
+    [P: EntryParts, D: Described] RecordParts<P, D> { Self(marker) }
+}
+
+impl<P: EntryParts, D: Described> crate::Piece for RecordParts<P, D> {
+    const DESC: &'static crate::NodeDesc = &crate::NodeDesc {
+        name: "record",
+        at: crate::Place {
+            file: file!(),
+            line: line!(),
+        },
+    };
+    type Consts = ();
+    type In = (Group<P>,);
+    type Out = PartsRecord<P, D>;
+
+    fn init(_: &()) -> Result<Self, crate::Fault> {
+        Ok(Self(PhantomData))
+    }
+
+    fn run(
+        &mut self,
+        _: &(),
+        (parts,): (P::Views<'_>,),
+        out: &mut Out<'_, Self::Out>,
+        _: &mut crate::Cx<'_>,
+    ) -> Result<(), crate::Fault> {
+        if parts.modified() {
+            out.write(PartsRecord::<P, D>::observed(&parts));
+        }
+        Ok(())
+    }
 }
 
 /// The parts go with the whole on each walk of a cycle.
@@ -489,6 +686,78 @@ mod tests {
         assert_eq!(of(In::new(&parts.first, now)), whole);
         assert_eq!(of(In::new(&parts.rest.first, now)), whole);
         whole
+    }
+
+    /// END-3, END-4: the last loss of an inner list still changes its
+    /// enclosing struct, even when the remaining field is silent.
+    #[test]
+    fn a_loss_ticks_only_the_parents_that_stay_valid() {
+        let mut place = Stamped::never(8_i64);
+        Out::new(&mut place, 1).write(8);
+        let held = In::new(&place, 2);
+        let lost = In::gone(2);
+        assert!(!modified(&[lost]));
+        assert!(modified(&[held, lost]));
+        let pair = Both {
+            first: held,
+            rest: Both {
+                first: [lost],
+                rest: (),
+            },
+        };
+        assert!(modified(&pair));
+        assert!(!modified(&[held, In::absent()]));
+    }
+
+    /// TYPE-16i, TST-16. The same loss either updates the inner tuple or
+    /// removes it, depending on whether its quiet sibling still holds a value.
+    #[test]
+    fn a_nested_loss_keeps_a_valid_child() {
+        const NUMBER: Names = Names {
+            ty: "i64",
+            kind: Kind::Scalar,
+            parts: &[],
+        };
+        const PAIR: Names = Names {
+            ty: "tuple<i64, i64>",
+            kind: Kind::Tuple,
+            parts: &[("", NUMBER), ("", NUMBER)],
+        };
+        struct Pairs;
+        impl Described for Pairs {
+            const NAMES: &'static Names = &Names {
+                ty: "list<tuple<i64, i64>, 2>",
+                kind: Kind::List,
+                parts: &[("", PAIR)],
+            };
+        }
+        type Record = PartsRecord<Row<Quote, 2>, Pairs>;
+        let mut bid = Stamped::never(0_i64);
+        let mut ask = Stamped::never(0_i64);
+        Out::new(&mut bid, 1).write(1);
+        Out::new(&mut ask, 1).write(2);
+        Out::new(&mut bid, 2).invalidate();
+        let lost = In::new(&bid, 2);
+        let held = In::new(&ask, 2);
+        let pair = |first, second| Both {
+            first,
+            rest: Both {
+                first: second,
+                rest: (),
+            },
+        };
+        let quiet = pair(held, held);
+        let partial = Record::observed(&[quiet, pair(lost, held)]);
+        // FMT-5. A tuple with only removals has no updated property.
+        assert_eq!(
+            partial.to_text(),
+            "delta<list<tuple<i64, i64>, 2>>(updated: {1: delta<tuple<i64, i64>>(removed: {0,})})"
+        );
+        let removed = Record::observed(&[quiet, pair(lost, In::absent())]);
+        assert_eq!(
+            removed.to_text(),
+            "delta<list<tuple<i64, i64>, 2>>(removed: {1,})"
+        );
     }
 
     /// END-4, END-5, CTRL-13. A second walk can lose what the first one gave.

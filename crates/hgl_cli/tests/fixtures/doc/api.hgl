@@ -44,7 +44,7 @@ Unknown:
 Returns:
     The same value, `input`.
 Requires:
-    N: The constraint is prose until key spelling is specified.
+    N == 3: Exactly three.
 Notes:
     |x|     |y|
     | ----- | - |

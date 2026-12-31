@@ -6,8 +6,9 @@ use super::callback_evidence::{
     CallbackInputs, MemberReading, ReadingFailure, ReflectedResultEvidence, select_readings,
 };
 use super::fit::{
-    function_type, lifted_template, matches_template, missing_callback_configuration, no_context,
-    operator_callback_type, plain_parameter, takes_input_count, whole,
+    callback_refused, function_type, lifted_template, matches_template, misfit,
+    missing_callback_configuration, no_context, operator_callback_type, plain_parameter,
+    takes_input_count, whole,
 };
 use super::modes::Modes;
 use crate::body::TokenSite;
@@ -16,16 +17,17 @@ use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::SourceOperands;
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::call_terms::{
     CallbackOption, CallbackOptionSource, CallbackRequest, ResultRequirement, Wanted,
 };
-use super::candidates::{Chosen, Given, Key, in_instance};
+use super::candidates::{Chosen, Given, Key, UNSETTLED, in_instance};
 use super::dependent_packs::PackTypes;
 use super::held::{marks_omission, null_is_omission};
 use super::inference::{
-    ReferenceBindings, infer_equations, mentions, reference_equations, tuple_pack_bindings,
+    ExplicitGenerics, ReferenceBindings, infer_equations, mentions, reference_equations,
+    tuple_pack_bindings,
 };
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
@@ -271,7 +273,7 @@ impl<'a> Typer<'a> {
             read
         } else {
             let refused = self.results.diagnostics.as_slice()[reported..].to_vec();
-            if !matches!(&refused[..], [report] if report.code.as_str() == codes::TYPE_MISMATCH) {
+            if !matches!(&refused[..], [report] if misfit(report)) {
                 return None;
             }
             self.results.drop_diagnostics(reported);
@@ -290,7 +292,14 @@ impl<'a> Typer<'a> {
             {
                 self.results.drop_diagnostics(reported);
                 for report in refused {
-                    self.report_branch_admission(report);
+                    // GEN-7, D2: the `requires` makes no candidate known.
+                    let unsettled = callback_refused(&report)
+                        && report.code.as_str() == codes::OPERATOR_NO_CANDIDATE;
+                    self.report_branch_admission(if unsettled {
+                        report.with_note(UNSETTLED)
+                    } else {
+                        report
+                    });
                 }
                 return None;
             }
@@ -771,17 +780,41 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-        self.results.diagnostics.emit(error(
-            Category::Type,
-            codes::TYPE_MISMATCH,
+        // GEN-7, D2: a candidate that is not known to fit is none.
+        let tied: &[Chosen] = if unknown { &[] } else { &matches };
+        let report = self.callback_refusal(name, at, tied);
+        self.results.diagnostics.emit(report);
+        None
+    }
+
+    /// FN-17, GEN-5: the report of the operator `name`, given at `at` as a
+    /// function, that has no candidate for the function type, or of which
+    /// `tied` fit it equally.
+    fn callback_refusal(&self, name: &TokenSite, at: Location, tied: &[Chosen]) -> Diagnostic {
+        let name = name.text.as_ref();
+        if tied.is_empty() {
+            return error(
+                Category::Operator,
+                codes::OPERATOR_NO_CANDIDATE,
+                at,
+                format!("no candidate of operator `{name}` fits the function type"),
+                "FN-17",
+            );
+        }
+        let report = error(
+            Category::Operator,
+            codes::OPERATOR_AMBIGUOUS,
             at,
             format!(
-                "the function type does not select one candidate of `{}`",
-                name.text.as_ref()
+                "{} candidates of operator `{name}` fit the function type equally",
+                tied.len()
             ),
             "FN-17",
-        ));
-        None
+        );
+        tied.iter().fold(report, |report, chosen| {
+            let module = &self.env.program.modules[chosen.module];
+            report.with_related(module.declarations[chosen.declaration].at, "this candidate")
+        })
     }
 
     /// Check a callback against the same operator contract in a trial and
@@ -836,10 +869,18 @@ impl<'a> Typer<'a> {
             for (index, (parameter, argument)) in
                 public.generics.iter().zip(&explicit.generics).enumerate()
             {
-                let (GenericKind::Value(ty), Argument::Constant(value)) =
-                    (&parameter.kind, argument)
-                else {
+                let Argument::Constant(value) = argument else {
                     continue;
+                };
+                // FN-17d.5, GEN-13a.4: a reference supplies a plain
+                // parameter's value and type just as a direct call does.
+                let ty = match &parameter.kind {
+                    GenericKind::Value(ty) => packs.project(ty, &map).unwrap_or(Type::Unknown),
+                    GenericKind::Plain => {
+                        crate::constant::given_type(self.env.program, &value.value)
+                            .unwrap_or(Type::Unknown)
+                    }
+                    _ => continue,
                 };
                 let written = slots.iter().position(|&slot| slot == index);
                 let written = written.and_then(|at| explicit.sources.get(at).copied().flatten());
@@ -859,7 +900,7 @@ impl<'a> Typer<'a> {
                 requested_values.push(CallbackOption {
                     name: &parameter.name,
                     value,
-                    ty: packs.project(ty, &map).unwrap_or(Type::Unknown),
+                    ty,
                     source,
                 });
             }
@@ -960,7 +1001,10 @@ impl<'a> Typer<'a> {
         let Detail::Callable(public) = &module.details[operator.declaration] else {
             return None;
         };
+        let token = Location::new(self.env.file, name.span);
+        let explicit = &bindings.explicit;
         if !plain_inputs(public, template) {
+            self.report_fixed_destination(token, (operator, public), explicit);
             self.marked_function(node, public);
             return None;
         }
@@ -974,6 +1018,7 @@ impl<'a> Typer<'a> {
             || public.result.is_some() != template.result.is_some()
                 && !(public.result.is_none() && template.result_admits_none)
         {
+            self.report_fixed_destination(token, (operator, public), explicit);
             let signature = function_type(public, template.value);
             self.template_mismatch(node.at(), template, &signature);
             return None;
@@ -1021,6 +1066,8 @@ impl<'a> Typer<'a> {
             ..signature.clone()
         };
         if !matches_template(self.env.program, template, &candidate) {
+            let result = signature.result.as_ref();
+            self.report_destination(token, (operator, public), explicit, (&map, result));
             self.template_mismatch(node.at(), template, &signature);
             return None;
         }
@@ -1037,10 +1084,14 @@ impl<'a> Typer<'a> {
                 .emit(crate::key_types::storage_limit(node.at()));
             return None;
         };
-        let fixed = &bindings.explicit.fixed;
         let written_result = self.results.reports().and_then(|_| {
             origins
-                .written(public, fixed, signature.result.as_ref(), among.as_deref())
+                .written(
+                    public,
+                    &explicit.fixed,
+                    signature.result.as_ref(),
+                    among.as_deref(),
+                )
                 .cloned()
         });
         Some(OperatorReference {
@@ -1051,6 +1102,58 @@ impl<'a> Typer<'a> {
             defaulted,
             among,
         })
+    }
+
+    /// GEN-8, FN-17: [`Self::report_destination`] of a reference rejected
+    /// before its template resolves the generic arguments it leaves out:
+    /// what it writes alone says the destination.
+    fn report_fixed_destination(
+        &self,
+        at: Location,
+        (operator, public): (OperatorRef, &Signature),
+        explicit: &ExplicitGenerics<'_>,
+    ) {
+        if self.results.reports().is_none() {
+            return;
+        }
+        let map: Vec<_> = (public.generics.iter().zip(&explicit.fixed))
+            .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
+            .collect();
+        // GEN-10: a pack is a sequence, and is put in place apart.
+        let packs = PackTypes::new(&public.generics, explicit.pack.as_slice());
+        let result = public.result.as_ref().and_then(|result| {
+            let placed = packs.project(&substitute_within(result, &map), &map).ok()?;
+            Some(self.env.program.normalize_keys(placed))
+        });
+        self.report_destination(at, (operator, public), explicit, (&map, result.as_ref()));
+    }
+
+    /// GEN-8, FN-17: the report of the reference at `at`, whose receiver
+    /// rejects its public type, keeps the destination that it writes, and
+    /// not the one its receiver asks for. `result` is the public result with
+    /// the arguments of `map` in place, and `explicit` what the reference
+    /// writes, its positional pack included.
+    fn report_destination(
+        &self,
+        at: Location,
+        (operator, public): (OperatorRef, &Signature),
+        explicit: &ExplicitGenerics<'_>,
+        (map, result): (&[(Location, &Argument)], Option<&Type>),
+    ) {
+        if self.results.reports().is_none() {
+            return;
+        }
+        let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+        let mut fixed = explicit.fixed.clone();
+        if let Some(pack) = &explicit.pack {
+            fixed[pack.parameter] = Some(Argument::Type(Type::Tuple(pack.types.clone())));
+        }
+        let mut origins = super::reports::ResultOrigins::default();
+        if let Ok(among) = self.result_intersection(operator, public, map, &own, Some(&mut origins))
+            && let Some(written) = origins.written(public, &fixed, result, among.as_deref())
+        {
+            self.report_written_request(at, written);
+        }
     }
 
     /// Resolve the generic arguments shared by function and operator

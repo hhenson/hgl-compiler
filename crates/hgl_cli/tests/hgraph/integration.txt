@@ -1,5 +1,5 @@
-fixtures::integration
-an_interrupt_of_hgl_alone_stops_a_run_in_real_time
-services::services_run_in_real_time_on_the_sdk
+applications::an_interrupt_of_hgl_alone_stops_a_run_in_real_time
 channels::native_adaptors_run_in_real_time_on_the_sdk
 documents::abbreviated_test_output_checks_shown_lines_and_exit_status
+fixtures::integration
+services::services_run_in_real_time_on_the_sdk

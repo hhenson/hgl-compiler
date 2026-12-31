@@ -6,6 +6,7 @@
 #include <hgraph/runtime/nested_bindings.h>
 #include <hgraph/types/graph_wiring.h>
 #include <hgraph/types/metadata/type_registry.h>
+#include <hgraph/types/time_series/ts_input/target_link.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
 
 #include <algorithm>
@@ -66,6 +67,19 @@ bool is_made_in(hgraph::NodeView producer, const hgraph::NodePtr& selection) {
     return producer.valid();
 }
 
+/// `note_held` of `link` and of each link that follows it.
+///
+/// `producer_notified` is hgraph's own mark of a link that was there as its source
+/// changed. hgraph clears it as the link leaves the source.
+void note_link_held(hgraph::detail::TSInputTargetLinkStorage& link, hgraph::DateTime now) {
+    if (link.structural_transition_time() != now && link.last_sample_time != now) {
+        link.state_.producer_notified = true;
+    }
+    link.structural_ops().followers_list(link).for_each([now](hgraph::SlotObserver* follower) {
+        note_link_held(static_cast<hgraph::detail::TSInputTargetLinkFollower*>(follower)->owner, now);
+    });
+}
+
 /// Sample every endpoint `output` forwards to that holds a value. The sample is
 /// whole, also where the endpoint publishes a part of itself in this cycle.
 ///
@@ -84,6 +98,7 @@ void sample(const hgraph::TSOutputView& output, const hgraph::NodePtr& selection
     if (output.forwarding()) {
         if (output.forwarding_bound() && output.forwarding_target().view(output.evaluation_time()).valid() &&
             !is_made_in(hgraph::resolve_forwarding_source(output.borrowed_ref()).owner_node(), selection)) {
+            note_held(output);
             static_cast<void>(output.resample_forwarding_target());
         }
         return;
@@ -189,6 +204,20 @@ struct SelectedResult {
     }
 };
 
+/// A round can return an input or a nested selection. Bind before the
+/// first cycle so the binding itself does not sample an arrival (CTRL-13).
+struct RoundWindow {
+    static void bind(const hgraph::NodeView& node, hgraph::DateTime now) {
+        static_cast<void>(hgraph::bind_forwarding_output_tree_to_input(
+            node.output(now), node.input(now).indexed_child_at(0), false,
+            hgraph::ForwardingSourceMode::PreserveEndpoint));
+    }
+
+    static void start(const hgraph::NodeView& node, hgraph::DateTime) {
+        bind(node, hgraph::MIN_DT);
+    }
+};
+
 /// The node of [`branch_result`], which only marks the port it is given.
 struct BranchResult {
     static void evaluate(const hgraph::NodeView&, hgraph::DateTime) {}
@@ -218,6 +247,33 @@ bool is_selected_result(const hgraph::WiringPortRef& port) {
 }
 
 } // namespace
+
+void note_held(const hgraph::TSOutputView& output) {
+    if (auto* link = hgraph::detail::mutable_target_link_storage(output.data_view())) {
+        note_link_held(*link, output.evaluation_time());
+    }
+}
+
+hgraph::WiringPortRef round_window(hgraph::Wiring& wiring, hgraph::WiringPortRef source) {
+    auto& types = hgraph::TypeRegistry::instance();
+    const auto* window = types.dereference(source.schema);
+    const std::array inputs{hgraph::graph_wiring_detail::adapt_source_for_input(wiring, window, source)};
+    hgraph::NodeTypeMetaData schema;
+    schema.display_name = "hgl.round_window";
+    schema.node_kind = hgraph::NodeKind::Compute;
+    schema.input_schema = types.un_named_tsb({{"window", window}});
+    schema.output_schema = window;
+    schema.output_endpoint_schema = hgraph::forwarding_output_endpoint_schema(window);
+    schema.active_inputs = std::vector<std::size_t>{0};
+    schema.valid_inputs = std::vector<std::size_t>{};
+    hgraph::NodeTypeDescriptor descriptor;
+    descriptor.schema = std::move(schema);
+    descriptor.callbacks.start = &RoundWindow::start;
+    descriptor.callbacks.evaluate = &RoundWindow::bind;
+    return hgraph::graph_wiring_detail::add_concrete_node(
+        wiring, typeid(RoundWindow), hgraph::NodeBuilder::from_descriptor(std::move(descriptor)), inputs,
+        hgraph::Value{});
+}
 
 hgraph::WiringPortRef selected_result(hgraph::Wiring& wiring, hgraph::WiringPortRef selector,
                                       hgraph::WiringPortRef selection, hgraph::WiringPortRef result, i64 index) {

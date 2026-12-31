@@ -228,7 +228,13 @@ pub fn declared(
             let Type::Endpoint(held) = &locals[local].ty else {
                 return None;
             };
-            held.omission_removed().clone()
+            // TYPE-14: the binding of an `atomic<V>?` reads as a `V?`. A part of
+            // it is one of what the V's endpoint holds.
+            if steps.is_empty() {
+                (**held).clone()
+            } else {
+                held.omission_removed().clone()
+            }
         }
     };
     for step in steps {
@@ -247,14 +253,27 @@ pub fn declared(
     Some(Declared::Endpoint(ty))
 }
 
-/// Whether an admitted but invalid child reads as null (TIME-9, TYPE-4).
-/// The marks on signals and windows only allow omission (TYPE-14).
+/// Whether an admitted but invalid child reads as null by its type (TIME-9,
+/// TYPE-4). The marks on signals and windows only allow omission (TYPE-14): for a
+/// window's see [`omitted_payload`].
 pub fn optional_child(ty: &Type) -> bool {
     match ty {
         Type::Nullable(held) => !matches!(**held, Type::Signal | Type::RollingWindow { .. }),
         Type::Atomic(held) => matches!(**held, Type::Nullable(_)),
         _ => false,
     }
+}
+
+/// Whether the `?` of a child's type says only that it may be left out: of an
+/// `atomic<V>?`, V no nullable, or of a window. Its endpoint is that of what is
+/// under the mark, and its value is a nullable of what that holds (TYPE-14). The
+/// null of an `atomic<W?>?` is its W's.
+pub fn omitted_payload(ty: &Type) -> bool {
+    matches!(ty, Type::Nullable(marked) if match &**marked {
+        Type::Atomic(held) => !matches!(**held, Type::Nullable(_)),
+        Type::RollingWindow { .. } => true,
+        _ => false,
+    })
 }
 
 #[cfg(test)]
@@ -422,6 +441,40 @@ fn f(b: atomic<list<i64>?>, a: i64?, c: signal?, d: rolling_window<i64, 2>?, e: 
         );
         assert!(!optional_child(&locals[2].ty));
         assert!(!optional_child(&locals[3].ty));
+        assert_eq!(
+            locals[..5]
+                .iter()
+                .map(|local| omitted_payload(&local.ty))
+                .collect::<Vec<_>>(),
+            [false, false, false, true, true]
+        );
+    }
+
+    /// TYPE-14, END-8: a binding of an `atomic<V>?` child keeps the mark by which
+    /// it reads as a `V?`, and a part of it is of what the V's endpoint holds.
+    #[test]
+    fn a_binding_keeps_the_mark_of_omission() {
+        let program = program(&[(
+            "m.hgl",
+            r#"module m
+struct Row { xs: atomic<list<i64>>? }
+fn f(row: Row) -> bool {
+    when {
+        let xs = row.xs
+        return valid(xs)
+    }
+}
+"#,
+        )]);
+        let f = body(&program, "m", "f");
+        let value = returned(f);
+        assert!(bound_local(value).is_some());
+        let Some(Declared::Endpoint(ty)) =
+            declared(&program, &f.locals, value, |_| panic!("bound root"))
+        else {
+            panic!("an endpoint")
+        };
+        assert!(omitted_payload(&ty), "{ty:?}");
     }
 
     /// IDX-2, EXPR-2, TIME-9: the named key precedes the parent even

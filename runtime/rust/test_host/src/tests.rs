@@ -172,10 +172,10 @@ fn a_record_has_the_runs_of_each_test() {
          failed 1 2 demo.hgl:3: demo.past_the_last, in run of `counts`\n\
          start 2\neval 2 1\ncell 2 1 1\ncell 2 2 2\nbroke 2 -\n\
          failed 2 1 demo.hgl:2: engine.panic, in run of `counts`: a node\\npanicked\n\
-         start 3\neval 3 1\nfailed 3 1 panicked: no graph\n\
+         start 3\neval 3 1\nbroke 3 -\nfailed 3 1 panicked: no graph\n\
          start 4\neval 4 1\ncell 4 0 true\ncell 4 2 false\nended 4\n\
          eval 4 2\ncell 4 0 -9223372036854775808\ncell 4 7 -1\nended 4\npassed 4\n\
-         start 5\neval 5 1\nfailed 5 1 panicked: the result has another type\n"
+         start 5\neval 5 1\nbroke 5 -\nfailed 5 1 panicked: the result has another type\n"
     );
 }
 
@@ -275,6 +275,16 @@ fn the_first_missing_publication_is_named() {
     );
 }
 
+/// FN-20. An ordinary assertion reports the condition as well as its code.
+#[test]
+fn a_value_fault_reports_the_expectation() {
+    let fault = Fault::new("demo.bad", at(7)).with_message(&"expect x > 0");
+    assert_eq!(
+        TestFailure::Value(fault).to_string(),
+        "demo.hgl:7: demo.bad: expect x > 0"
+    );
+}
+
 /// TST-4, TST-11, ERR-17. Only an execution failure can satisfy raises.
 #[test]
 fn ordinary_assertions_keep_faults_distinct_from_false() {
@@ -362,4 +372,63 @@ fn a_collection_is_held_to_whole_cells_and_changes() {
         text.contains(&format!("cell 0 1 {change}, holding {{1: 10, 2: 20}}\n")),
         "{text}"
     );
+}
+
+/// TST-5, TST-8, TYPE-14, TYPE-16. One publication for a null and one for
+/// each change of a list, including before the list has a whole value.
+#[test]
+fn nullable_and_fixed_results_keep_their_publications() {
+    use hgl_engine::composite::{Kind, Leaf, Moved, Names, Row};
+
+    struct Pair;
+    impl Described for Pair {
+        const NAMES: &'static Names = &Names {
+            ty: "list<i64, 2>",
+            kind: Kind::List,
+            parts: &[(
+                "",
+                Names {
+                    ty: "i64",
+                    kind: Kind::Scalar,
+                    parts: &[],
+                },
+            )],
+        };
+    }
+    type List = PartsRecord<Row<Leaf<i64>, 2>, Pair>;
+    let tests = [Test {
+        name: "parts",
+        body: |test| {
+            test.eval::<Option<i64>>(1, |wiring| {
+                let input = wiring.replay(vec![(0, None), (2, Some(7_i64))]);
+                wiring.result(input);
+            })?;
+            let cells = [
+                (0, List::delta(Row([Moved::Given(1), Moved::Kept]))),
+                (1, List::whole(Row([1, 2]))),
+                (2, List::delta(Row([Moved::Kept, Moved::Given(3)]))),
+            ];
+            let expected = Expected {
+                cells: &cells,
+                negated: false,
+                left: false,
+            };
+            test.evaluate::<List>(2, None, Some(expected), |wiring| {
+                let first = wiring.replay(vec![(0, 1)]);
+                let second = wiring.replay(vec![(1, 2), (2, 3)]);
+                List::record(wiring, [first, second]);
+            })
+        },
+    }];
+    let text = results_of("fixed", Some("--record"), &["parts"], &tests);
+    assert!(text.contains("cell 0 0 null\ncell 0 2 7\n"), "{text}");
+    assert!(
+        text.contains("cell 0 0 delta<list<i64, 2>>(updated: {0: 1})\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("cell 0 2 delta<list<i64, 2>>(updated: {1: 3}), holding [1, 3]\n"),
+        "{text}"
+    );
+    assert!(text.contains("passed 0\n"), "{text}");
 }

@@ -2,7 +2,7 @@
 
 use super::{Bind, Block, Lower, Reads, Statement, StatementKind as K, Value};
 use hgl_analyser::LocalKind;
-use hgl_analyser::hir::{ExprKind, LocalId, Stmt};
+use hgl_analyser::hir::{Expr, ExprKind, LocalId, Stmt};
 use hgl_diagnostics::Location;
 
 /// What follows a call in statement position.
@@ -56,10 +56,22 @@ pub enum Otherwise {
 }
 
 impl Lower<'_> {
+    /// The first value of a `state` or a `cache` (TIME-5, TIME-6). As in
+    /// [`hook_action`](Self::hook_action), no call in it is the one that the
+    /// target itself lowers.
+    pub(crate) fn initial(&self, value: &Expr) -> Value {
+        let pending = self.calls.pending;
+        let (selected, updating) = (pending.selected.take(), pending.updating.take());
+        let value = self.values().value(value);
+        pending.selected.set(selected);
+        pending.updating.set(updating);
+        value
+    }
+
     /// The plan of a statement of a hook that stays typed: a `var` of the hook,
-    /// what assigns it, and a loop (EXPR-3, CTRL-12), and a write or an
+    /// what assigns it or a cell, and a loop (EXPR-3, CTRL-12, TIME-6), and a write or an
     /// `invalidate` of a dictionary's entry (TIME-7, END-11). `None` for another
-    /// assignment of `out` or of a cell, for a `switch` and for a binding of an
+    /// assignment of `out`, for a `switch` and for a binding of an
     /// endpoint.
     pub(super) fn hook_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
         if self.returns != super::Returns::Publishes {
@@ -69,7 +81,12 @@ impl Lower<'_> {
         // call inside this plan is that.
         let pending = self.calls.pending;
         let (selected, updating) = (pending.selected.take(), pending.updating.take());
-        let var = |local: LocalId| self.body.locals[local].kind == LocalKind::Var;
+        let var = |local: LocalId| {
+            matches!(
+                self.body.locals[local].kind,
+                LocalKind::Var | LocalKind::State | LocalKind::Cache
+            )
+        };
         let action = match statement {
             Stmt::Assign {
                 local,
@@ -102,6 +119,39 @@ impl Lower<'_> {
         pending.selected.set(selected);
         pending.updating.set(updating);
         action
+    }
+
+    /// The plan of an assignment to a part of a local (EXPR-3, GEN-20a). `None`
+    /// for any other statement.
+    pub(super) fn part_action(&self, statement: &Stmt) -> Option<K> {
+        let Stmt::AssignPlace {
+            place,
+            operator,
+            value,
+            ..
+        } = statement
+        else {
+            return None;
+        };
+        let values = self.values();
+        let (local, path) = values.place(place)?;
+        let value = if operator.is_some() {
+            // EXPR-18. Only this call's first operand is read last.
+            let pending = self.calls.pending;
+            let (selected, updating) = (pending.selected.take(), pending.updating.replace(true));
+            let value = values.value(value);
+            pending.selected.set(selected);
+            pending.updating.set(updating);
+            value
+        } else {
+            values.apart(value)
+        };
+        Some(K::SetPart {
+            local,
+            path,
+            value,
+            updates: operator.is_some().then_some(place.at),
+        })
     }
 
     pub(super) fn function_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
@@ -191,13 +241,19 @@ impl Lower<'_> {
             Stmt::Switch {
                 selector,
                 cases,
+                covered,
                 default,
                 ..
             } => {
                 // UNIT-12. A nested case can bind in the outer switch's scope.
                 let mut shared = hoisted.to_vec();
                 let mut reserve = Block::default();
-                for local in crate::choice::outliving(statement, &self.body.statements, hoisted) {
+                for local in crate::choice::outliving_with(
+                    statement,
+                    hoisted,
+                    &self.optimisations?.mentions,
+                    &self.body.statements,
+                ) {
                     shared.push(local);
                     let at = self.body.locals[local].at;
                     let kind = K::Var { local, value: None };
@@ -212,15 +268,8 @@ impl Lower<'_> {
                         .map(|case| (values.value(&case.label), arm(&case.body)))
                         .collect(),
                     otherwise: match default {
+                        _ if *covered => Otherwise::Covered,
                         Some(body) => Otherwise::Default(arm(body)),
-                        None if crate::graphs::switch_cases_cover(
-                            self.program,
-                            &selector.ty,
-                            cases,
-                        ) =>
-                        {
-                            Otherwise::Covered
-                        }
                         None => Otherwise::Unmatched,
                     },
                 }

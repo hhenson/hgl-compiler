@@ -33,7 +33,7 @@ use crate::hir;
 use crate::layout_queries::LayoutChecks;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Category, Location};
 
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable};
 use super::held::{held_type, ordinary_place};
@@ -114,36 +114,6 @@ pub(super) fn of_nullable(ty: &Type) -> &Type {
     }
 }
 
-/// TIME-9: `all_valid` takes a window or a type with children, or a `V?` of
-/// one (TYPE-9). An unknown or parameterised type can be checked where the
-/// instance supplies it.
-pub(super) fn all_valid_shape(ty: &Type) -> bool {
-    let open = |ty: &Type| matches!(ty, Type::Parameter { .. } | Type::Unknown);
-    let shape = of_nullable(ty);
-    collection(shape)
-        || matches!(shape, Type::RollingWindow { .. })
-        || open(shape)
-        || matches!(shape, Type::Nullable(payload) if open(payload))
-}
-
-/// The report of an `all_valid` whose argument has no such type.
-pub(super) fn invalid_all_valid_shape(ty: &Type, at: Location) -> Diagnostic {
-    error(
-        Category::Phase,
-        codes::ENDPOINT_ARGUMENT,
-        at,
-        format!(
-            "`all_valid` takes a type with children (a list, a tuple, a struct or a dictionary) \
-             or a window, and `{ty}` is neither"
-        ),
-        "TIME-9",
-    )
-    .with_note(
-        "a type with children is a list, a tuple, a struct or a dictionary; a window is a \
-         `rolling_window`",
-    )
-}
-
 /// What the null read or the proof that `value` is stands on: the nullable that
 /// a child of its V is named through (TIME-9), and `value` itself otherwise.
 fn through_null(mut value: &Expr) -> &Expr {
@@ -159,12 +129,16 @@ fn dependent_child_type(ty: &Type) -> bool {
     matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
 }
 
-/// GEN-7: a path through a dependent dot member awaits the instance,
+/// GEN-7, GEN-19b: the receiver or the field name can await the instance,
 /// including any brackets that follow that member.
 pub(super) fn dependent_projection(mut value: &Expr) -> bool {
     loop {
         match &value.kind {
-            ExprKind::DeferredMember { base, .. } if dependent_child_type(&base.ty) => {
+            ExprKind::DeferredMember {
+                base,
+                instance_name,
+                ..
+            } if instance_name.is_some() || dependent_child_type(&base.ty) => {
                 return true;
             }
             ExprKind::DeferredMember { base, .. } | ExprKind::Index { base, .. } => value = base,
@@ -314,19 +288,11 @@ impl<'a> Typer<'a> {
     }
 
     /// The temporal input that `node` names whole, where an inferred `let`
-    /// holds its endpoint. A `ref` parameter (FN-16) and a `signal` (TYPE-12)
-    /// are still read there, and reported (hgl-compiler#2463). A pack is no
-    /// one endpoint (FN-19).
+    /// holds its endpoint: a `ref` parameter (FN-16) and a `signal` (TYPE-12)
+    /// among them, whose value no use reads. A pack is no one endpoint (FN-19).
     fn whole_input(&self, node: &SourceUse) -> Option<LocalId> {
         let local = node.is_name().then(|| self.source_local(node)).flatten()?;
-        (self.is_temporal_input(local)
-            && !self.is_reference(local)
-            && !self.names_pack(local)
-            && !matches!(
-                self.flow.locals()[local].ty.omission_removed(),
-                Type::Signal
-            ))
-        .then_some(local)
+        (self.is_temporal_input(local) && !self.names_pack(local)).then_some(local)
     }
 
     /// The temporal input `value` is rooted at, through fields and
@@ -352,26 +318,35 @@ impl<'a> Typer<'a> {
                 instance_name: None,
                 ..
             } if dependent_projection(value) => {
-                let ty = self.declaration_child_type(base);
-                self.field_at(&ty, name)
-                    .and_then(|member| self.stepped_type(&ty, &Step::Field(member)))
-                    .unwrap_or(Type::Unknown)
+                self.member_type(&self.declaration_child_type(base), name)
             }
             ExprKind::Index { base, index } if dependent_projection(base) => {
-                let ty = self.declaration_child_type(base);
-                match &ty {
-                    Type::List { element, .. } | Type::Dict { value: element, .. } => {
-                        element.as_ref().clone()
-                    }
-                    _ => self
-                        .step(&ty, index)
-                        .and_then(|step| self.stepped_type(&ty, &step))
-                        .unwrap_or(Type::Unknown),
-                }
+                self.indexed_type(&self.declaration_child_type(base), index)
             }
             _ => value.ty.clone(),
         };
         self.singleton_type_bound(&ty).unwrap_or(ty)
+    }
+
+    /// The type of the field `name` of `receiver`, unknown where it has none.
+    pub(super) fn member_type(&self, receiver: &Type, name: &str) -> Type {
+        self.field_at(receiver, name)
+            .and_then(|member| self.stepped_type(receiver, &Step::Field(member)))
+            .unwrap_or(Type::Unknown)
+    }
+
+    /// The type of the child of `receiver` at `index`, unknown where it has
+    /// none.
+    pub(super) fn indexed_type(&self, receiver: &Type, index: &Expr) -> Type {
+        match receiver {
+            Type::List { element, .. } | Type::Dict { value: element, .. } => {
+                element.as_ref().clone()
+            }
+            _ => self
+                .step(receiver, index)
+                .and_then(|step| self.stepped_type(receiver, &step))
+                .unwrap_or(Type::Unknown),
+        }
     }
 
     /// TIME-9: a dependent dot needs a struct in at least one permitted
@@ -811,6 +786,14 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// TIME-1, FN-14: true where an anonymous function that reads `value`
+    /// needs the endpoint of the input it is of: the hook admits that child
+    /// alone, and its parent can hold others that are not valid.
+    pub(super) fn reads_child_alone(&self, value: &Expr) -> bool {
+        self.takes_nullable_form(value)
+            || self.reads_children() && matches!(self.child_of(value), Some(Child::Named(_)))
+    }
+
     /// True where `value` is `out` or a child of it, through fields and
     /// indices (TIME-7).
     pub(super) fn rooted_at_out(&self, value: &Expr) -> bool {
@@ -1225,6 +1208,51 @@ impl<'a> Typer<'a> {
             category: ValueCategory::Unsettled,
             widened: false,
         }
+    }
+
+    /// Keeps what the guards of the generic body say of the child reads in
+    /// `value`, an operand as it is read there: which are checked when they
+    /// run ([`Typer::checked_again`]), and which a test proves are not null
+    /// ([`Typer::proved_again`]).
+    pub(super) fn keep_guarded_reads(&mut self, value: &Expr) {
+        value.walk(&mut |part| match part.kind {
+            ExprKind::CheckedChild { admitted, .. } => {
+                self.checked_reads.insert(part.at, admitted);
+            }
+            ExprKind::PresentChild(_) => {
+                self.proved_reads.insert(part.at, part.ty.clone());
+            }
+            _ => {}
+        });
+    }
+
+    /// The child read `value` of an operand that an instance reads again
+    /// (GEN-7), checked when it runs where the generic body's is (TIME-1).
+    pub(super) fn checked_again(&self, value: Expr) -> Expr {
+        match self.checked_reads.get(&value.at) {
+            Some(&admitted)
+                if matches!(
+                    value.kind,
+                    ExprKind::Index { .. } | ExprKind::Field { .. } | ExprKind::BoundChild(_)
+                ) =>
+            {
+                self.checked_child(value, admitted)
+            }
+            _ => value,
+        }
+    }
+
+    /// The type of `value`, a read of a held child that an instance reads
+    /// again (GEN-7), where a test of the generic body proves it is not null
+    /// (ERR-12). `None` where none does, and where the instance's types make
+    /// the two one: the `T?` of a `T` that is `i64?` was narrowed to that `T`.
+    pub(super) fn proved_again(&self, value: &Expr) -> Option<Type> {
+        if self.modes.hook().is_some() {
+            return None;
+        }
+        let ty = self.env.instance_type(self.proved_reads.get(&value.at)?);
+        let ty = held_type(self.env.program, &ty);
+        (ty != value.ty).then_some(ty)
     }
 
     /// TIME-9: true where `all_valid` of the collection the child `read` is
@@ -1739,12 +1767,6 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, ty);
         };
         self.child_in_start(at, &child);
-        // TIME-9: "`all_valid` takes only a type with children or a
-        // window; another endpoint, a set's among them, is rejected
-        // (`endpoint.argument`)".
-        if operation == EndpointOperation::AllValid {
-            self.check_child_all_valid(&child);
-        }
         // FN-16: a child of a `ref` parameter is an endpoint, and "the
         // endpoint operations take them (TIME-9), `delta_value` aside".
         let reference = self
@@ -1796,22 +1818,6 @@ impl<'a> Typer<'a> {
             },
             ty,
         )
-    }
-
-    /// TIME-9: check the recovered shape without settling the child HIR.
-    fn check_child_all_valid(&mut self, child: &Expr) {
-        let recovered;
-        let ty = if dependent_projection(child) {
-            recovered = self.declaration_child_type(child);
-            &recovered
-        } else {
-            &child.ty
-        };
-        if !all_valid_shape(ty) {
-            self.results
-                .diagnostics
-                .emit(invalid_all_valid_shape(ty, child.at));
-        }
     }
 
     /// `invalidate` of `argument`, where that is written as a place in the
@@ -2316,12 +2322,13 @@ impl<'a> Typer<'a> {
                 return true;
             }
         }
-        if !guarded_entry {
-            return false;
-        }
-        // TIME-1: a runtime child index is checked when it runs.
+        // TIME-1: a runtime child index is checked when it runs, and the
+        // instance tells what the entry is.
         if path.contains(&WrittenStep::Runtime) {
             return true;
+        }
+        if !guarded_entry {
+            return false;
         }
         self.unadmitted_child(read, read.at());
         // One report for one child on a path.

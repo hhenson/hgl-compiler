@@ -2,7 +2,7 @@
 
 use super::{At, Held, Operand, Output, Step, Temp, Wired, program, returned, steps, wire};
 use crate::selection::Graph;
-use crate::wire::MapSource;
+use crate::wire::{Join, MapSource};
 
 const SOURCE: &str = include_str!("../../fixtures/mapping/m.hgl");
 
@@ -598,5 +598,70 @@ fn rows(all: dict<str, set<str>>) -> dict<str, dict<str, i64>> => map(one, all)
         };
         let found = crate::references::map_split_references(&program, &at.instances, at.body, map);
         assert_eq!(found.into_iter().collect::<Vec<_>>(), designated, "{graph}");
+    }
+}
+
+/// MAP-5, EXPR-2, MAP-9: the join that the source says, and the inputs in the order
+/// written, whatever the callback's. The key is none of them.
+#[test]
+fn a_target_is_told_the_join_and_the_order() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn both(x: i64, key: str, y: i64) -> i64 => x + y
+fn plain(a: dict<str, i64>, b: dict<str, i64>) -> dict<str, i64> => map(both, y: b, x: a)
+fn outer(a: dict<str, i64>, b: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(both, a, b)
+fn left(a: dict<str, i64>, b: dict<str, i64>) -> dict<str, i64> => map{join: .left}(both, a, b)
+fn keyed(a: dict<str, i64>, b: i64, k: set<str>) -> dict<str, i64> => map{keys: k}(both, a, b)
+fn chosen(a: dict<str, i64>, b: dict<str, i64>, const by: Join) -> dict<str, i64> =>
+    map{join: by}(both, a, b)
+"#,
+    )]);
+    for (name, join, order) in [
+        ("plain", Some(Join::Inner), [2, 0]),
+        ("outer", Some(Join::Outer), [0, 2]),
+        ("left", Some(Join::Left), [0, 2]),
+        ("keyed", None, [0, 2]),
+        ("chosen", None, [0, 2]),
+    ] {
+        let run = steps(&program, name);
+        let [Step::KeyedMap(map)] = run.as_slice() else {
+            panic!("{run:?}")
+        };
+        assert_eq!(map.known_join(), join, "{name}");
+        assert_eq!(map.evaluation_order(), order, "{name}");
+    }
+}
+
+/// ERR-8.3, MAP-2, TIME-10: a whole ref argument watches its designation.
+/// A lexical capture watches its value even when forwarded by ref.
+#[test]
+fn captured_map_watches_the_outer_connection() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn check_ref(x: i64, ref a: i64) -> i64 {
+    when { return (12 // x) + (if valid(a) { 1 } else { 0 }) }
+}
+fn whole(xs: dict<str, i64>, a: i64) -> dict<str, i64> =>
+    capture(map, check_ref, xs, a).value
+fn free(xs: dict<str, i64>, a: i64) -> dict<str, i64> =>
+    capture(map, fn(x: i64) -> i64 => check_ref(x, a), xs).value
+"#,
+    )]);
+    for (name, on_value) in [("whole", false), ("free", true)] {
+        let run = steps(&program, name);
+        let [Step::Wire(boundary), Step::Wire(_)] = run.as_slice() else {
+            panic!("{run:?}")
+        };
+        let Wired::Capture { capture } = &boundary.what else {
+            panic!("{boundary:?}")
+        };
+        let watches: Vec<_> = capture
+            .inputs
+            .iter()
+            .map(|input| input.restart_on_value)
+            .collect();
+        assert_eq!(watches, [true, on_value], "{name}");
     }
 }

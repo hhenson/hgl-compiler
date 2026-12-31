@@ -28,9 +28,11 @@
   and release notes are checked documents: keep the contract in
   `docs/examples.md`.
 - A pull request that adds or changes something a user writes, or makes a
-  "not yet" row work, updates its row in `docs/cheat-sheet.md` and the row's
-  tested source in `docs/cheat-sheet/` in the same pull request. A reviewer
-  checks this; a missing or stale row is a finding.
+  "not yet" row work, updates its row in the topic's page,
+  `docs/cheat-sheet/TOPIC.md`, and the row's tested source in
+  `docs/cheat-sheet/` in the same pull request. A row holds the spelling, its
+  result and its default. Behaviour belongs to the rule. A reviewer checks
+  this; a missing or stale row is a finding.
 - Document the code for a reader new to Rust: every crate and module says what
   it is for and where it sits in the pipeline; every public item has a doc
   comment; a non-obvious Rust idiom gets one explanatory line.
@@ -41,6 +43,12 @@
 - Stay current. `rust-toolchain.toml` pins the latest stable Rust; merge the
   scheduled toolchain and dependency update pull requests promptly. Declare no
   minimum supported Rust version.
+- **Until the open changes are in** (owner, 31 December 2026): a build of a
+  single change only checks the format and compiles all code and tests with
+  clippy. So does the build of a landing group. Ask for no test run.
+  Send Ready when the change is written, and name the tests that did not run.
+  The tests run on main afterwards. Reviews and fixes go on as before. This
+  takes the place of the test rules below for that time.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace` pass before a push.
 - Before each Ready, run `cargo test --locked -p CRATE` for each changed

@@ -43,7 +43,7 @@ use super::graphs::WIRING;
 use super::keyed::{id, request_key};
 use super::names;
 use super::natives::is_native_value;
-use super::nodes::{Kind, Role};
+use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
 use super::structs::{bundled, endpoint_type, enumeration as structs_enumeration};
 use crate::runtime;
@@ -472,7 +472,7 @@ fn through_nullable(value: &Expr) -> bool {
 
 impl Emitter<'_> {
     /// ERR-12, TIME-9: whether `tested` is a held null, where it is an endpoint
-    /// of a hook whose nullable has children: an input, or a child of one. The
+    /// of a hook whose nullable has children: an input, `out`, or a child of an input. The
     /// null mark says so, whatever parts of V have a value. `None` for any
     /// other value, whose own read is tested.
     pub(super) fn null_mark(&mut self, scope: &mut Scope, tested: &Expr) -> Option<String> {
@@ -488,13 +488,15 @@ impl Emitter<'_> {
             _ => (tested, true),
         };
         let view = if let Some(local) = child.local_read() {
-            if self.role(local) != Role::Input
-                || self.input_reader(local).is_some()
-                || !with_parts(self, scope.body.locals[local].ty.omission_removed())
-            {
+            if !with_parts(self, scope.body.locals[local].ty.omission_removed()) {
                 return None;
             }
-            scope.local(local)
+            match self.role(local) {
+                Role::Input if self.input_reader(local).is_none() => scope.local(local),
+                // TIME-7: the parts written so far are in the output itself.
+                Role::Out => OUT.to_string(),
+                _ => return None,
+            }
         } else {
             let declared = declared_child(self, scope, child)?;
             let root = child.place_root().local_read()?;

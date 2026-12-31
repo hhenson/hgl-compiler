@@ -8,13 +8,14 @@ mod signature;
 use std::collections::HashMap;
 
 use hgl_analyser::written::{WrittenSlice, WrittenUnclassified, WrittenView};
-use hgl_analyser::{Declaration, DeclarationKind, ModuleFile, Program, Test, written};
+use hgl_analyser::{Declaration, ModuleFile, Program, Test, written};
 use hgl_diagnostics::Location;
 use hgl_source::Span;
 
-use crate::{LinkContext, links, probe};
+use crate::links::{self, Site};
+use crate::{LinkContext, probe};
 
-pub(crate) use comment::{CommentDocumentation, Fence, Markdown, Section};
+pub(crate) use comment::{CommentDocumentation, Markdown, Section};
 pub(crate) use signature::{SignaturePart, WrittenSignature};
 
 /// Whether a view builds the SDOC-4 signature with its reference sites,
@@ -75,9 +76,8 @@ impl ItemDocumentation {
     fn read<'a>(
         item: &written::Item,
         slice: impl Fn(Span) -> &'a str + Copy,
-        is_struct: bool,
         signatures: Signatures,
-        resolve: impl Fn(&str) -> Option<Location>,
+        resolve: impl Fn(&str, Span) -> Option<Location>,
     ) -> Self {
         Self {
             signature: match signatures {
@@ -89,7 +89,7 @@ impl ItemDocumentation {
             },
             comment: item
                 .comment
-                .map(|span| comment::read(slice(span), span.start, is_struct)),
+                .map(|span| comment::read(slice(span), span.start)),
             initializer: item
                 .initializer
                 .map(|span| line_endings(slice(span).trim())),
@@ -120,6 +120,16 @@ pub(crate) fn declaration(
             .expect("declaration span")
     };
     let text = |span| line_endings(slice(span).trim());
+    // UNIT-10: the parts of the signature where a name can be a parameter.
+    let clauses: Vec<Span> = view
+        .generics
+        .iter()
+        .chain(&view.configuration)
+        .chain(&view.parameters)
+        .filter_map(|parameter| parameter.default)
+        .chain(view.requires)
+        .chain(view.expects.iter().copied())
+        .collect();
     let parameters = view
         .generics
         .into_iter()
@@ -135,26 +145,32 @@ pub(crate) fn declaration(
             )
         })
         .collect();
-    let resolve =
-        |at| move |name: &str| links::signature(program, LinkContext { module, at }, name);
+    let clauses = &clauses;
+    let resolve = |at| {
+        move |name: &str, span: Span| {
+            let in_clause = clauses
+                .iter()
+                .any(|clause| clause.start <= span.start && span.end <= clause.end);
+            let site = if in_clause {
+                Site::Clause
+            } else {
+                Site::Header
+            };
+            links::signature(program, LinkContext { module, at }, name, site)
+        }
+    };
     let members = view
         .members
         .into_iter()
         .map(|member| {
             (
                 member.at,
-                ItemDocumentation::read(&member.item, slice, false, signatures, resolve(member.at)),
+                ItemDocumentation::read(&member.item, slice, signatures, resolve(member.at)),
             )
         })
         .collect();
     DeclarationDocumentation {
-        item: ItemDocumentation::read(
-            &view.item,
-            slice,
-            matches!(declaration.kind, DeclarationKind::Struct),
-            signatures,
-            resolve(declaration.at),
-        ),
+        item: ItemDocumentation::read(&view.item, slice, signatures, resolve(declaration.at)),
         parameters,
         result: view.result.map(text),
         requires: view.requires.map(text),
@@ -175,9 +191,8 @@ pub(crate) fn test(
     ItemDocumentation::read(
         &signatures.view(program, test).item,
         |span| test.written_slice(program, span).expect("test span"),
-        false,
         signatures,
-        |name| {
+        |name, _| {
             links::signature(
                 program,
                 LinkContext {
@@ -185,6 +200,7 @@ pub(crate) fn test(
                     at: test.at,
                 },
                 name,
+                Site::Header,
             )
         },
     )
@@ -194,7 +210,7 @@ fn file_comment(program: &Program, part: &ModuleFile, span: Span) -> CommentDocu
     let text = program
         .slice(Location::new(part.file, span))
         .expect("file comment");
-    comment::read(text, span.start, false)
+    comment::read(text, span.start)
 }
 
 /// Reads the part and its ERR-16 comments from one SDOC-4 file view.

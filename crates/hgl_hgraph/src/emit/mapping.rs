@@ -1,4 +1,4 @@
-//! Writes `map` over split dictionaries and sets, or one split growing list (MAP-1, MAP-2).
+//! Writes `map` over split dictionaries and sets, or growing lists (MAP-1, MAP-2).
 //! A split set is first made the dictionary of its members, `::hglrt::map_members`.
 //! hgraph owns child lifetime. The keyed publisher exposes the children's publications (MAP-7, MAP-10).
 //! A map of a function with no result is a statement: hgraph's `map_sink_`.
@@ -26,10 +26,9 @@ impl Emitter<'_> {
         printer: &mut Printer,
         map: &KeyedMap,
     ) -> String {
-        // TIME-9a.1: one child graph serves every key, and has no way yet to
-        // say what each entry was given.
-        if (map.inputs.iter()).any(|input| self.keeps_given(&input.ty))
-            || (map.gives.iter()).any(|output| self.keeps_given(output.ty(&scope.body.locals)))
+        // TIME-9a.2: a key is no child, and a child's own holds whole values.
+        if (map.inputs.iter())
+            .any(|input| matches!(input.source, MapSource::Key) && self.keeps_given(&input.ty))
         {
             return self.missing_reason(map.at, &reasons::PLAIN_ABSTRACT);
         }
@@ -53,7 +52,23 @@ impl Emitter<'_> {
         let mut scalars = Vec::new();
         let mut captures = Vec::new();
         let mut key_parameter = None;
+        let mut key_name = String::new();
+        // TIME-9a.1: the inputs that say in the child what they were given.
+        let mut held_given = Vec::new();
+        let stop_readers =
+            hgl_lower::references::map_stop_readers(self.program, self.instances, scope.body, map);
+        let mut stop_ports = Vec::new();
+        let mut stop_bindings = String::new();
         let mut split = Vec::new();
+        // MAP-6, MAP-7: keep the SDK list path for a single split. With
+        // several, join integer keys separately from the full split values.
+        let joined_lists = map.positional
+            && map
+                .inputs
+                .iter()
+                .filter(|input| matches!(input.source, MapSource::Split(_)))
+                .nth(1)
+                .is_some();
         let mut given = Vec::new();
         // The designations of inputs on both routes follow every other
         // input: each one's port, its parameter and what the call is given.
@@ -138,10 +153,18 @@ impl Emitter<'_> {
             }
             match &input.source {
                 // MAP-4: of the type K that the analyser gave the callback's key.
-                MapSource::Key => key_parameter = Some(parameter),
+                MapSource::Key => {
+                    key_parameter = Some(parameter);
+                    key_name.clone_from(&child_name);
+                }
                 MapSource::Split(source) | MapSource::Whole(source) => {
                     parents.push((source, "auto".into(), position));
                     let mut port = parent_name(source.position);
+                    // MAP-2: a set holds whole values, and no connection was
+                    // given for a member.
+                    if self.keeps_given(ty) && input.source.split_set().is_none() {
+                        held_given.push((position, port.clone(), source.binding.ty.clone()));
+                    }
                     origins.push(format!("{port}.erased()"));
                     let split_source = matches!(input.source, MapSource::Split(_));
                     port = match (preserved, split_source) {
@@ -165,6 +188,44 @@ impl Emitter<'_> {
                     }
                     if split_source {
                         split.push(input_ports.len());
+                        // MAP-7, TIME-5. The original collection can already have
+                        // changed when a failure prevents the map from gathering.
+                        if stop_readers.contains(&position)
+                            && matches!(ty, Type::Scalar(_))
+                            && let Some(key) = split_key(self.program, &source.binding.ty)
+                        {
+                            let Some(book) = self.temporal_schema(&source.binding.ty, at) else {
+                                return "0".to_string();
+                            };
+                            if key_parameter.is_none() && stop_ports.is_empty() {
+                                let Some(key) = self.temporal_schema(&key, at) else {
+                                    return "0".to_string();
+                                };
+                                key_name = "stop_key_".to_string();
+                                key_parameter = Some(format!("::hgraph::Port<{key}> {key_name}"));
+                            }
+                            let key_name = map
+                                .inputs
+                                .iter()
+                                .position(|arg| matches!(arg.source, MapSource::Key))
+                                .map_or_else(|| "stop_key_".to_string(), |i| format!("input_{i}_"));
+                            let whole = format!("stop_book_{position}_");
+                            stop_ports.push((
+                                format!("{}.erased()", parent_name(source.position)),
+                                format!("::hgraph::Port<{book}> {whole}"),
+                            ));
+                            let direct = if split_refs.contains(&position) {
+                                format!(
+                                    "::hglrt::split_reference<{schema}>({WIRING}, {child_name}).as<{refs}>()"
+                                )
+                            } else {
+                                child_name.clone()
+                            };
+                            let reference = split_refs.contains(&position);
+                            stop_bindings.push_str(&format!(
+                                "{INDENT}{INDENT}::hglrt::Calls::map_entry({direct}.erased(), {whole}.erased(), {key_name}.erased(), {reference});\n"
+                            ));
+                        }
                         // MAP-2, MAP-5, TIME-10: infer keys and bind children
                         // from the same stable dictionary for each split.
                         if split_refs.contains(&position) {
@@ -183,8 +244,15 @@ impl Emitter<'_> {
                             ));
                             continue;
                         }
+                        // MAP-6, TIME-10: a selected list can acquire positions
+                        // on a change of designation without a value tick.
+                        if map.positional && !preserved {
+                            port = format!("::hglrt::map_list_split<{schema}>({WIRING}, {port})");
+                        }
                         // The dictionary of a set's members is a node's own.
-                        if !map.positional && members.is_none() {
+                        if joined_lists {
+                            port = format!("::hglrt::position_entries<{schema}>({WIRING}, {port})");
+                        } else if !map.positional && members.is_none() {
                             port = if holds_dictionary(self.program, ty) {
                                 format!("::hglrt::map_rows_split<{schema}>({WIRING}, {port})")
                             } else {
@@ -198,6 +266,9 @@ impl Emitter<'_> {
                 MapSource::Captured(capture) => {
                     let parent = format!("{name}capture_{position}_");
                     captures.push((capture, "auto".into(), parent.clone(), position));
+                    if self.keeps_given(ty) {
+                        held_given.push((position, parent.clone(), ty.clone()));
+                    }
                     runtime_parameters.push(parameter);
                     origins.push(format!("{parent}.erased()"));
                     input_ports.push(if preserved {
@@ -210,10 +281,48 @@ impl Emitter<'_> {
             }
             given.push((position, read));
         }
-        for (port, parameter) in designations {
+        for (port, parameter) in designations.into_iter().chain(stop_ports) {
             origins.push(format!("{name}inputs_[{}]", input_ports.len()));
             input_ports.push(port);
             runtime_parameters.push(parameter);
+        }
+        // CTRL-7, TIME-9a.1: one child graph serves every key. It takes its own
+        // key to read what the connection around it was given there.
+        let split_given =
+            |position: usize| matches!(map.inputs[position].source, MapSource::Split(_));
+        if key_parameter.is_none()
+            && let Some((_, _, ty)) = held_given.iter().find(|held| split_given(held.0))
+            && let Some(key) = split_key(self.program, ty)
+        {
+            let Some(key) = self.temporal_schema(&key, map.at) else {
+                return "0".to_string();
+            };
+            key_name = "key_".to_string();
+            key_parameter = Some(format!("::hgraph::Port<{key}> {key_name}"));
+        }
+        let mut held_before = String::new();
+        for (position, port, ty) in &held_given {
+            let Some(schema) = self.temporal_schema(ty, map.inputs[*position].at) else {
+                return "0".to_string();
+            };
+            let around = format!("around_{position}_");
+            scalars.push(format!("::hglrt::around({port})"));
+            scalar_parameters.push(format!(
+                "::hgraph::Scalar<{}, ::hglrt::Around<{schema}>> {around}",
+                names::string(&around)
+            ));
+            let Some((_, read)) = given.iter_mut().find(|(at, _)| at == position) else {
+                unreachable!("every input is given to the callback")
+            };
+            let made = if split_given(*position) {
+                format!("given_member({WIRING}, {read}, {around}.value(), {key_name})")
+            } else {
+                format!("given_whole({WIRING}, {read}, {around}.value())")
+            };
+            *read = format!("given_{position}_");
+            held_before.push_str(&format!(
+                "{INDENT}{INDENT}const auto {read} = ::hglrt::{made};\n"
+            ));
         }
         let callback = map.child.call();
         let (before, call) = Printer::callback(self, scope, callback, &given, &references);
@@ -227,7 +336,25 @@ impl Emitter<'_> {
             _ if holds.any() => Some(nothing_of(map)),
             _ => None,
         };
-        let result = match result {
+        // SVC-39, TIME-2: rank the map that hosts the clients. A joined
+        // list's writer is downstream of that integer-keyed map.
+        let mut list_result = None;
+        let host = match &result {
+            Some(ty @ Type::List { element, .. }) if joined_lists => {
+                if gives.is_some() {
+                    let Some(schema) = self.temporal_schema(ty, map.at) else {
+                        return "0".to_string();
+                    };
+                    list_result = Some(schema);
+                }
+                Some(Type::Dict {
+                    key: Box::new(Type::Scalar(Scalar::I64)),
+                    value: element.clone(),
+                })
+            }
+            _ => result,
+        };
+        let result = match host {
             Some(ty) => match self.temporal_schema(&ty, map.at) {
                 Some(schema) => Some(schema),
                 None => return "0".to_string(),
@@ -282,7 +409,7 @@ impl Emitter<'_> {
             "// MAP-9: hgraph supplies the key first, whatever its callback slot.\n\
              struct {name}\n{{\n{label}\
              {INDENT}static {child_result} compose({})\n\
-             {INDENT}{{\n{before}{INDENT}{INDENT}{call};\n{INDENT}}}\n}};\n",
+             {INDENT}{{\n{stop_bindings}{held_before}{before}{INDENT}{INDENT}{call};\n{INDENT}}}\n}};\n",
             parameters.join(", ")
         ));
         let child = match gives {
@@ -290,7 +417,26 @@ impl Emitter<'_> {
             None => holds.sink_graph(&name),
         };
 
-        // MAP-5: the split ports are already in the callback's parameter order.
+        // EXPR-2, MAP-5: evaluate a written join even where the key set
+        // depends only on explicit keys or a single split.
+        let join = if let Some(join) = &map.join {
+            let written = &join.binding;
+            let Some(ty) = self.written_type(&written.ty, written.at) else {
+                return "0".to_string();
+            };
+            parents.push((join, ty.clone(), map.inputs.len()));
+            let join = join.position;
+            let left = names::identifier("left");
+            let outer = names::identifier("outer");
+            format!(
+                "{name}argument_{join}_ == {ty}::{left} ? ::hglrt::MapKeyJoin::Left : \
+                 {name}argument_{join}_ == {ty}::{outer} ? ::hglrt::MapKeyJoin::Outer : \
+                 ::hglrt::MapKeyJoin::Inner"
+            )
+        } else {
+            "::hglrt::MapKeyJoin::Inner".to_string()
+        };
+        // MAP-5, MAP-6: the split ports are already in the callback's parameter order.
         let keys = if let Some(keys) = &map.keys {
             parents.push((keys, "auto".into(), map.inputs.len()));
             format!(
@@ -300,23 +446,6 @@ impl Emitter<'_> {
         } else if split.len() == 1 {
             "::std::nullopt".to_string()
         } else {
-            let join = if let Some(join) = &map.join {
-                let written = &join.binding;
-                let Some(ty) = self.written_type(&written.ty, written.at) else {
-                    return "0".to_string();
-                };
-                parents.push((join, ty.clone(), map.inputs.len()));
-                let join = join.position;
-                let left = names::identifier("left");
-                let outer = names::identifier("outer");
-                format!(
-                    "{name}argument_{join}_ == {ty}::{left} ? ::hglrt::MapKeyJoin::Left : \
-                     {name}argument_{join}_ == {ty}::{outer} ? ::hglrt::MapKeyJoin::Outer : \
-                     ::hglrt::MapKeyJoin::Inner"
-                )
-            } else {
-                "::hglrt::MapKeyJoin::Inner".to_string()
-            };
             format!("::hglrt::joined_map_keys({WIRING}, {name}inputs_, {name}split_, {join})")
         };
         // EXPR-2: keys and join are held at their written positions too.
@@ -341,7 +470,15 @@ impl Emitter<'_> {
                 }
                 _ => value,
             };
-            scope.before.push(format!("const {ty} {held} = {value};"));
+            // Options follow the callback slots. A join can run for its effects alone.
+            let attribute = if position == map.inputs.len() {
+                "[[maybe_unused]] "
+            } else {
+                ""
+            };
+            scope
+                .before
+                .push(format!("{attribute}const {ty} {held} = {value};"));
             if routes.needs_dual_route(position) {
                 let reference = reference.unwrap_or(held);
                 scope.before.push(format!(
@@ -374,6 +511,14 @@ impl Emitter<'_> {
                 .collect::<Vec<_>>()
                 .join(", "),
         ));
+        let keys = if joined_lists {
+            scope
+                .before
+                .push(format!("const auto {name}positions_ = {keys};"));
+            format!("{name}positions_")
+        } else {
+            keys
+        };
         let arguments = format!(
             "{WIRING}, {name}inputs_, {name}split_, ::hglrt::compile_child<{child}>({compiled}), \
              ::hgraph::MapKeyArg::{key_policy}, {keys}"
@@ -382,8 +527,9 @@ impl Emitter<'_> {
             return format!("::hgraph::compiled::map_sink_({arguments})");
         };
         let children = format!("{name}children_");
+        let mapped = format!("::hgraph::compiled::map_({arguments})");
         scope.before.push(format!(
-            "const ::hgraph::Port<{result}> {children}{{{WIRING}, ::hgraph::compiled::map_({arguments})}};"
+            "const ::hgraph::Port<{result}> {children}{{{WIRING}, {mapped}}};"
         ));
         if gives.is_none() {
             return holds.sink(&children, &result);
@@ -401,11 +547,15 @@ impl Emitter<'_> {
                 crate::runtime::NAMESPACE
             ));
         }
-        // MAP-6, MAP-10: hgraph's list map publishes each position's child
-        // as a list element, with no key set for SET-1 to read.
-        match map.positional {
-            true => format!("::hglrt::published_map_positions({WIRING}, {children})"),
-            false => format!("::hglrt::published_map_entries({WIRING}, {children})"),
+        // MAP-6, MAP-10: only a returned result needs a list writer.
+        if let Some(list) = list_result {
+            format!(
+                "::hgraph::Port<{list}>{{{WIRING}, ::hglrt::position_list({WIRING}, {children}.erased(), {keys})}}"
+            )
+        } else if map.positional {
+            format!("::hglrt::published_map_positions({WIRING}, {children})")
+        } else {
+            format!("::hglrt::published_map_entries({WIRING}, {children})")
         }
     }
 
@@ -421,6 +571,14 @@ impl Emitter<'_> {
         let parameter = format!("::hgraph::Scalar<{label}, {held}> {name}");
         let read = configuration::read(self.program, ty, name);
         Some((parameter, written, read))
+    }
+}
+
+/// MAP-9: a child receives its dictionary key or its zero-based list position.
+fn split_key(program: &hgl_analyser::Program, collection: &Type) -> Option<Type> {
+    match collection {
+        Type::List { .. } => Some(Type::Scalar(Scalar::I64)),
+        _ => super::keyed::key_connection(program, collection),
     }
 }
 

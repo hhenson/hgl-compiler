@@ -519,7 +519,7 @@ impl const fn typed(value: i64) -> i64 => 2
             [
                 ("warning/operator.candidates_tie", "GEN-6"),
                 ("operator/operator.no_candidate", "GEN-5"),
-                ("type/type.mismatch", "FN-17"),
+                ("operator/operator.ambiguous", "FN-17"),
                 ("warning/operator.candidates_tie", "GEN-6"),
             ],
             "{}",

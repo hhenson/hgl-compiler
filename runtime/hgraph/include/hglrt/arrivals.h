@@ -24,8 +24,8 @@
 //
 // A list that shrinks by a count, `size_modified: -1`, is the exception: where
 // the size that the result will have is not known, what such an offer drops is not
-// either. It starts a step of its own, as does a delta that no list can take,
-// so that the run fails on it as it would alone (TYPE-16f).
+// either. Consecutive size-only drops share one step. A delta that no list
+// can take stays separate so the run fails on it as it would alone (TYPE-16f).
 //
 // So is the removal of a struct's field, or of a tuple's position, that holds a
 // list which grows. Of one that has no value it takes nothing, and such a list
@@ -60,6 +60,7 @@
 #include <cstdint>
 #include <deque>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -589,16 +590,32 @@ class MergedList {
         return true;
     }
 
-    /// Accumulates consecutive valid removal-only offers. With no update or
-    /// resize between them, each position needs one removal (TYPE-16h.6, CSVC-11).
-    static bool merge_removals(D& earlier, D& later)
-        requires M::keeps_size
+    /// CSVC-11: combine adjacent steps that need the size or values at publication.
+    static bool merge_standalone(D& earlier, D& later)
+        requires (grows || M::keeps_size)
     {
-        if (!valid_removals_only(earlier) || !valid_removals_only(later)) {
-            return false;
+        if constexpr (grows) {
+            // TYPE-16e.3: each drop stops at zero. Saturate before adding so
+            // even the largest pair of counts cannot overflow.
+            const auto drop = [](const D& change) {
+                return change.size_modified.value_or(0) < 0 && change.updated.empty() && change.removed.empty();
+            };
+            if (drop(earlier) && drop(later)) {
+                constexpr i64 least = std::numeric_limits<i64>::min();
+                const i64 first = *earlier.size_modified;
+                const i64 second = *later.size_modified;
+                earlier.size_modified = first < least - second ? least : first + second;
+                return true;
+            }
         }
-        earlier.removed.merge(later.removed);
-        return true;
+        if constexpr (M::keeps_size) {
+            // TYPE-16h.6: with no intervening update or resize, remove each position once.
+            if (valid_removals_only(earlier) && valid_removals_only(later)) {
+                earlier.removed.merge(later.removed);
+                return true;
+            }
+        }
+        return false;
     }
 
     [[nodiscard]] static bool repeats_removals(const D& earlier, const D& later)
@@ -848,8 +865,8 @@ class Merging {
             Step& last = steps_.back();
             // Keep a separate step when the offer cannot merge.
             if (D* alone = std::get_if<D>(&last); alone != nullptr) {
-                if constexpr (requires { Merged::merge_removals(*alone, delta); }) {
-                    if (Merged::merge_removals(*alone, delta)) {
+                if constexpr (requires { Merged::merge_standalone(*alone, delta); }) {
+                    if (Merged::merge_standalone(*alone, delta)) {
                         return;
                     }
                 } else if constexpr (requires { Merged::repeats_removals(*alone, delta); }) {

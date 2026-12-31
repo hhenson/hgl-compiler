@@ -97,7 +97,25 @@ pub(crate) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
             Type::Atomic(payload) => stays_atomic(payload),
             _ => false,
         },
-        &|asked| has_outside_a_delta(program, asked),
+        &|application, (id, slot)| {
+            // GEN-1a, GEN-17, TYPE-16: a pack parameter can occur both
+            // inside and outside delta, at different positions. Ask the
+            // ordinary-type walk about those positions together.
+            if let Some(read) = structure(program, id)
+                && matches!(
+                    read.generics[slot].kind,
+                    crate::types::GenericKind::Pack { .. }
+                )
+                && crate::declared::packs_of(&read.generics).len() == 1
+            {
+                return crate::ordinary::never(
+                    program,
+                    &[(application, crate::ordinary::Ask::Ordinary)],
+                    &[],
+                );
+            }
+            has_outside_a_delta(program, (id, slot))
+        },
     )
 }
 
@@ -259,7 +277,9 @@ pub(super) fn temporal_ordinary_position_rejection(
 }
 
 /// GEN-1a: test the parts of a temporal signature type that require an
-/// ordinary value type. A nullable temporal input can mark omission.
+/// ordinary value type. The `?` of a nullable temporal input can mark
+/// omission (TYPE-14), that of an input of a temporal callback among them
+/// (FN-17), and a `delta<V?>` of such a V is a `delta<V>` (TYPE-16a).
 fn nested_ordinary_position_rejection(
     position: &Type,
     omissible: bool,
@@ -267,8 +287,26 @@ fn nested_ordinary_position_rejection(
     unfit: &impl Fn(&Type) -> bool,
 ) -> Option<&'static str> {
     let rule = Cell::new(None);
+    // The parts whose own `?` may mark omission, by address: a part is tested
+    // before those inside it, which it adds here.
+    let omitted = RefCell::new(Vec::new());
+    if omissible {
+        omitted.borrow_mut().push(std::ptr::from_ref(position));
+    }
     position.any_part(
         &|part| {
+            match part {
+                Type::Function(function) if !function.value => {
+                    let inputs = (function.parameters.iter()).filter(|input| {
+                        (input.declared())
+                            .is_none_or(|input| !input.constant && input.pack.is_none())
+                    });
+                    (omitted.borrow_mut())
+                        .extend(inputs.map(|input| std::ptr::from_ref(input.ty())));
+                }
+                Type::Delta(of) => omitted.borrow_mut().push(std::ptr::from_ref(&**of)),
+                _ => {}
+            }
             let rejected = match part {
                 Type::Function(function) if function.value && function.types().any(unfit) => {
                     Some("FN-1")
@@ -283,7 +321,7 @@ fn nested_ordinary_position_rejection(
                 Type::Dict { key, .. } if unfit(key) => Some("GEN-1a, TYPE-9"),
                 Type::Nullable(payload)
                     if nullables
-                        && (!omissible || !std::ptr::eq(position, part))
+                        && !omitted.borrow().contains(&std::ptr::from_ref(part))
                         && unfit(payload) =>
                 {
                     Some("GEN-1a, TYPE-14")
@@ -470,7 +508,7 @@ fn outside_a_delta(
     program: &Program,
     ty: &Type,
     test: &dyn Fn(&Type) -> bool,
-    has: &dyn Fn((Id, usize)) -> bool,
+    has: &dyn Fn(&Type, (Id, usize)) -> bool,
 ) -> bool {
     let found = |part: &Type| {
         if test(part) {
@@ -490,7 +528,7 @@ fn outside_a_delta(
                 if outside_a_delta(program, given, test, has))
                 && read
                     .slot_in(index, arguments.len(), widths.as_deref())
-                    .is_none_or(|parameter| has((id, parameter)))
+                    .is_none_or(|parameter| has(part, (id, parameter)))
         })
     };
     ty.any_part_within(&found, &|_| false, &|part| {
@@ -520,7 +558,8 @@ pub(super) fn structure_only(
         return false;
     }
     let name = &program.modules[module].declarations[declaration].name;
-    match ty {
+    // TYPE-14: the omission mark is no part of the structure.
+    match omission_removed(program, ty) {
         Type::Dict { .. } => matches!(name.as_str(), "len" | "keys" | "has"),
         Type::List { .. } => name == "len",
         _ => false,
@@ -648,10 +687,9 @@ impl super::Typer<'_> {
         // GEN-7: only an instance with a non-ordinary type argument
         // can introduce a window field. This is the same condition that
         // makes a nullable parameter mark omission (TYPE-12, TYPE-14).
-        if !self.env.signature.generics.is_empty()
-            && (self.modes.graph() || self.reads_children() || self.node_condition())
-            && names_parameter(ty)
-        {
+        // Every place that takes a value waits so, a `state`, a `cache`,
+        // `start` and a source among them.
+        if !self.env.signature.generics.is_empty() && names_parameter(ty) {
             let owner = self.env.declaration.typing_owner();
             self.env.program.defer_omission_to_instances(
                 owner,
@@ -991,7 +1029,7 @@ fn has_outside_a_delta(program: &Program, asked: (Id, usize)) -> bool {
                 continue;
             };
             let named = names_at(read.generics[parameter].at);
-            let has = |inner: (Id, usize)| {
+            let has = |_: &Type, inner: (Id, usize)| {
                 if !met.borrow().contains(&inner) {
                     met.borrow_mut().push(inner);
                 }

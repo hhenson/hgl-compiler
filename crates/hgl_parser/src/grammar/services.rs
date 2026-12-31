@@ -23,31 +23,25 @@ impl Parser<'_> {
     /// True at an interface word followed by its name (SVC-2, LEX-10).
     pub(crate) fn at_interface_word(&self, n: usize, top_level: bool) -> bool {
         INTERFACE_WORDS.iter().any(|word| self.nth_word(n, word))
-            && self.service_name_at(n + 1, top_level)
+            && self.declaration_name_at(n + 1, top_level)
     }
 
     /// True at `adaptor` followed by its name (SVC-2, LEX-10).
     pub(crate) fn at_adaptor_word(&self, n: usize, top_level: bool) -> bool {
-        self.nth_word(n, "adaptor") && self.service_name_at(n + 1, top_level)
+        self.nth_word(n, "adaptor") && self.declaration_name_at(n + 1, top_level)
     }
 
     /// True at `native adaptor name` (SVC-30, LEX-10).
     pub(crate) fn at_native_adaptor_words(&self, n: usize, top_level: bool) -> bool {
         self.nth_word(n, "native")
             && self.at_adaptor_word(n + 1, top_level)
-            && self.service_name_at(n + 1, top_level)
+            && self.declaration_name_at(n + 1, top_level)
     }
 
     /// LEX-5: at file scope the declaration may be incomplete at a line
     /// break. In a test the contextual word can end a statement.
-    fn service_name_at(&self, n: usize, top_level: bool) -> bool {
+    pub(super) fn declaration_name_at(&self, n: usize, top_level: bool) -> bool {
         self.nth(n) == Ident && (top_level && !self.cut_at(n) || !self.nl_at(n))
-    }
-
-    /// True when the token `n` places after the cursor is a name on the
-    /// line of the token before it.
-    pub(super) fn named_at(&self, n: usize) -> bool {
-        self.nth(n) == Ident && !self.nl_at(n)
     }
 
     /// LEX-10: a bind needs a name after the word or its attached options.
@@ -55,12 +49,13 @@ impl Parser<'_> {
         if !self.at_word("bind") {
             return false;
         }
-        if self.service_name_at(1, top_level) {
+        if self.declaration_name_at(1, top_level) {
             return true;
         }
-        // LEX-5: the target is required after the options.
+        // LEX-5, SVC-20: only a file-level bind requires a continuation
+        // before the options. The target is required after them in either scope.
         self.nth(1) == LBrace
-            && !self.nl_at(1)
+            && (top_level && !self.cut_at(1) || !self.nl_at(1))
             && self
                 .matching_brace(1)
                 .is_some_and(|close| self.nth(close + 1) == Ident && !self.cut_at(close + 1))
@@ -98,7 +93,8 @@ impl Parser<'_> {
         let subscription = self.at_word("subscribe");
         self.bump();
         self.expect_name("an interface's name");
-        self.callable_header(subscription);
+        // SVC-2, SVC-51: no trailing comma after an interface input.
+        self.callable_header(subscription, false);
         self.finish();
     }
 
@@ -283,7 +279,8 @@ impl Parser<'_> {
             let errors = parser.errors;
             parser.name();
             // LEX-27: the `<` touches the name.
-            if parser.at(Lt) && (!parser.adjacent_at(0) || !parser.generic_args_unchecked().closed)
+            if parser.at(Lt)
+                && (!parser.adjacent_at(0) || !parser.generic_args_unchecked(false).closed)
             {
                 return Verdict::No;
             }

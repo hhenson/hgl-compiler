@@ -17,9 +17,7 @@ use std::collections::HashMap;
 use hgl_analyser::hir::{Case, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes};
 use hgl_diagnostics::Location;
 
-use crate::graphs::{
-    alternative_statements, anonymous_captures, may_return, parts, returning, switch_cases_cover,
-};
+use crate::graphs::{alternative_statements, anonymous_captures, may_return, parts, returning};
 use crate::reasons;
 use crate::selection::{Form, Key, Output, Site, Step, bind_expression};
 use crate::statement::{self, Ordinary, Statement};
@@ -95,11 +93,12 @@ pub(crate) fn statement(
             selector,
             cases,
             default,
+            covered,
             at,
         } => Some(Step::Choice(switch(
             site,
             (statement, selector, *at),
-            (cases, default.as_deref()),
+            (cases, default.as_deref(), *covered),
             case_reads,
             in_value,
         ))),
@@ -168,7 +167,7 @@ pub(crate) fn statement(
 fn switch(
     site: &Site,
     (statement, selector, at): (&Stmt, &Expr, Location),
-    (cases, default): (&[Case], Option<&[Stmt]>),
+    (cases, default, covered): (&[Case], Option<&[Stmt]>, bool),
     case_reads: Option<&dyn Fn(LocalId) -> bool>,
     in_value: bool,
 ) -> Choice {
@@ -191,15 +190,17 @@ fn switch(
     };
     let mut arms: Vec<_> = cases
         .iter()
-        .map(|case| arm(Key::Label(Box::new(case.label.clone())), &case.body))
+        .map(|case| {
+            let label = Box::new(case.label.clone());
+            arm(Key::Label(label, case.value.clone()), &case.body)
+        })
         .collect();
-    match default {
-        Some(default) => arms.push(arm(Key::Default, default)),
+    if !covered {
         // CTRL-6: "An unmatched selector uses default or fails".
-        None if !switch_cases_cover(site.program, &selector.ty, cases) => {
-            arms.push(arm(Key::Unmatched, &[]));
-        }
-        None => {}
+        arms.push(match default {
+            Some(default) => arm(Key::Default, default),
+            None => arm(Key::Unmatched, &[]),
+        });
     }
     Choice {
         at,
@@ -355,15 +356,25 @@ impl Arm {
 /// a `switch`, bind that `statements`, the whole body, name outside it,
 /// less those a `switch` around it has declared, `hoisted`.
 pub fn outliving(statement: &Stmt, statements: &[Stmt], hoisted: &[LocalId]) -> Vec<LocalId> {
+    outliving_with(statement, hoisted, &std::sync::OnceLock::new(), statements)
+}
+
+/// UNIT-12: count the enclosing body's uses once, on its first case binding.
+pub(crate) fn outliving_with(
+    statement: &Stmt,
+    hoisted: &[LocalId],
+    counts: &std::sync::OnceLock<HashMap<LocalId, usize>>,
+    statements: &[Stmt],
+) -> Vec<LocalId> {
     let mut bound = Vec::new();
     case_bindings(std::slice::from_ref(statement), false, &mut bound);
     bound.retain(|local| !hoisted.contains(local));
     if bound.is_empty() {
         return bound;
     }
-    let all = mentions(statements, &bound);
-    let inside = mentions(std::slice::from_ref(statement), &bound);
-    bound.retain(|local| all[local] > inside[local]);
+    let all = counts.get_or_init(|| mentions(statements));
+    let inside = mentions(std::slice::from_ref(statement));
+    bound.retain(|local| all.get(local) > inside.get(local));
     bound
 }
 
@@ -429,16 +440,12 @@ pub fn hoisted_body(statements: &[Stmt], hoisted: &[LocalId], locals: &[Local]) 
         .collect()
 }
 
-/// How many times `statements` name each of `locals`, at any depth: each
+/// How many times `statements` name each local, at any depth: each
 /// read of it, including each anonymous capture (FN-14), and each assignment
 /// to it.
-fn mentions(statements: &[Stmt], locals: &[LocalId]) -> HashMap<LocalId, usize> {
-    let mut found: HashMap<LocalId, usize> = locals.iter().map(|&local| (local, 0)).collect();
-    let mut name = |local: &LocalId| {
-        if let Some(count) = found.get_mut(local) {
-            *count += 1;
-        }
-    };
+fn mentions(statements: &[Stmt]) -> HashMap<LocalId, usize> {
+    let mut found = HashMap::new();
+    let mut name = |local: &LocalId| *found.entry(*local).or_insert(0) += 1;
     walk_statement_nodes(statements, &mut |node| match node {
         Node::Expression(Expr {
             kind: ExprKind::Local(read) | ExprKind::Narrowed(read),

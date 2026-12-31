@@ -827,6 +827,154 @@ fn typed(a: i64) -> i64 {
     ]);
 }
 
+/// ERR-14, FN-16, TYPE-12: an inferred `let` "holds a whole `ref` parameter
+/// and a `signal` so too: a use of the name that requires a value rejects at
+/// that use, as the parameter's own name does there" (#2463).
+#[test]
+fn an_inferred_let_holds_a_ref_parameter_and_a_signal() {
+    let checked = common::marked(&[
+        ("core.hgl", CORE),
+        (
+            "m.hgl",
+            r#"module m
+fn ref_whole(ref x: i64, b: i64, first: bool) -> ref i64 {
+    when valid(first) {
+        let y = x
+        if first { return y }
+        return b
+    }
+}
+fn ref_only(ref x: i64) -> ref i64 {
+    when valid([]) {
+        let y = x
+        return y
+    }
+}
+fn ref_asked(ref x: i64) -> bool {
+    when valid([]) {
+        let y = x
+        return valid(y)
+    }
+}
+fn ref_child(ref xs: list<i64, 2>) -> ref i64 {
+    when valid([]) {
+        let y = xs
+        return y[0]
+    }
+}
+fn sig_hook(tick: signal, a: i64) -> bool {
+    when valid(a) {
+        let s = tick
+        return modified(s)
+    }
+}
+fn sig_direct(tick: signal) -> i64 {
+    when valid(tick) {
+        return tick + 1 #! type/type.not_ordinary TYPE-12; operator/operator.no_candidate OPS-1
+    }
+}
+fn sig_read(tick: signal) -> i64 {
+    when valid(tick) {
+        let s = tick
+        return s + 1 #! type/type.not_ordinary TYPE-12; operator/operator.no_candidate OPS-1
+    }
+}
+fn ref_read(ref x: i64) -> i64 {
+    when valid([]) {
+        let y = x
+        return y + 1 #! phase/ref.read FN-16
+    }
+}
+fn ref_typed(ref x: i64) -> bool {
+    when valid([]) {
+        let y: i64 = x #! phase/ref.read FN-16
+        return true
+    }
+}
+fn ref_mutable(ref x: i64) -> bool {
+    when valid([]) {
+        var y = x #! phase/ref.read FN-16
+        return true
+    }
+}"#,
+        ),
+    ]);
+    assert_eq!(returned(&checked, "ref_only").kind, ExprKind::EndpointOf(0));
+}
+
+/// ERR-14, GEN-7: an instance that reads the operand of an operator call
+/// again reads a `let` that holds a child as that child, as it reads the
+/// child written out, and as a node of one type does (#2454). ERR-12: what a
+/// null test of the name proves holds there too.
+#[test]
+fn an_instance_reads_a_held_child_given_to_an_operator() {
+    common::marked(&[
+        ("core.hgl", CORE),
+        (
+            "m.hgl",
+            r#"module m
+struct Quote<T> { bid: T
+    ask: T }
+operator pick<T>(xs: list<T>, d: T?) -> T
+impl const fn pick<T>(xs: list<T>, d: T?) -> T requires T in {i64, str} => xs[0]
+fn direct<T>(a: list<T, 2>) -> T requires T in {i64, str} {
+    when all_valid(a) { return pick([a[0]], null) }
+}
+fn bound<T>(a: list<T, 2>) -> T requires T in {i64, str} {
+    when all_valid(a) {
+        let x = a[0]
+        return pick([x], null)
+    }
+}
+fn again<T>(a: list<T, 2>) -> T requires T in {i64, str} {
+    when all_valid(a) {
+        let x = a[0]
+        let y = x
+        return pick([y], null)
+    }
+}
+fn at_index<T>(a: list<T, 2>, i: i64) -> T requires T in {i64, str} {
+    when all_valid(a) && valid(i) {
+        let x = a[i]
+        return pick([x], null)
+    }
+}
+fn field<T>(q: Quote<T>) -> T requires T in {i64, str} {
+    when all_valid(q) {
+        let x = q.bid
+        return pick([x], null)
+    }
+}
+fn present<T>(a: list<T?, 2>) -> T requires T in {i64, str} {
+    when all_valid(a) {
+        let x = a[0]
+        if x != null { return pick([x], null) }
+    }
+}
+fn present_at<T>(a: list<T?, 2>, i: i64) -> T requires T in {i64, str} {
+    when all_valid(a) && valid(i) {
+        let x = a[i]
+        if x != null { return pick([x], null) }
+    }
+}
+fn plain(a: list<i64, 2>) -> i64 {
+    when all_valid(a) {
+        let x = a[0]
+        return pick([x], null)
+    }
+}
+fn direct_one(a: list<i64, 2>) -> i64 => direct(a)
+fn bound_one(a: list<i64, 2>) -> i64 => bound(a)
+fn bound_text(a: list<str, 2>) -> str => bound(a)
+fn again_one(a: list<i64, 2>) -> i64 => again(a)
+fn at_index_one(a: list<i64, 2>, i: i64) -> i64 => at_index(a, i)
+fn field_one(q: Quote<i64>) -> i64 => field(q)
+fn present_one(a: list<i64?, 2>) -> i64 => present(a)
+fn present_at_one(a: list<i64?, 2>, i: i64) -> i64 => present_at(a, i)"#,
+        ),
+    ]);
+}
+
 /// ERR-3, ERR-14: the tag of a result is a fact of the name that was tested,
 /// and an input and the `let` that holds it are two names.
 #[test]
@@ -2567,7 +2715,7 @@ fn a_nullable_with_children_is_guarded_as_its_payload() {
         "fn f(q: dict<str, i64>?) -> bool { when all_valid(q) { return true } }",
         "fn f(q: list<Quote?, 2>) -> bool { when all_valid(q[0]) {\n var held: Quote? = q[0]\n return held == null } }",
         "fn f(x: i64) -> Quote? { inject out\n when { invalidate(out.bid) } }",
-        "fn f<T>(q: T?) -> i64 { when all_valid(q) { return 1 } }\ntest t { assert eval f(q: [[1]]) == [1] }",
+        "fn f<T>(q: T?) -> i64 requires T in struct { when all_valid(q) { return 1 } }\nfn used(q: Quote?) -> i64 => f(q)",
     ] {
         assert_eq!(summary(accepted), NONE, "{accepted}");
     }
@@ -2600,6 +2748,11 @@ fn a_nullable_with_children_is_guarded_as_its_payload() {
             "fn f(q: set<str>?) -> bool { when all_valid(q) { return true } }",
             "endpoint.argument",
         ),
+        // GEN-7q: nothing in the declaration makes `T` a type with children.
+        (
+            "fn f<T>(q: T?) -> i64 { when all_valid(q) { return 1 } }",
+            "endpoint.argument",
+        ),
     ] {
         let found = summary(rejected);
         assert!(
@@ -2607,4 +2760,245 @@ fn a_nullable_with_children_is_guarded_as_its_payload() {
             "{rejected}: {found:?}"
         );
     }
+}
+
+/// GEN-7q (I12), TIME-1: "`all_valid(rows)`, one level deep, does not give"
+/// the `all_valid` a whole read of a composite child needs. A generic hook
+/// cannot say what its child is, so each instance is judged as the node
+/// written with that type is, whichever way the child is read.
+#[test]
+fn a_generic_child_read_whole_is_judged_in_each_instance() {
+    let entry = "d: dict<str, T>";
+    // The inputs, the guard, the read, and whether it takes a value (ERR-14).
+    for (inputs, guard, read, value) in [
+        (entry, "all_valid(d)", "var held: T? = d[\"a\"]", true),
+        (
+            entry,
+            "all_valid(d)",
+            "let child = d[\"a\"]\n var held: T? = child",
+            true,
+        ),
+        (
+            entry,
+            "all_valid(d)",
+            "var held = (fn() -> T? { return d[\"a\"] })()",
+            true,
+        ),
+        (entry, "valid(d[\"a\"])", "var held: T? = d[\"a\"]", true),
+        ("d: list<T>", "all_valid(d)", "var held: T? = d[0]", true),
+        ("d: list<T, 2>", "all_valid(d)", "var held: T? = d[0]", true),
+        (
+            "d: tuple<T, i64>",
+            "all_valid(d)",
+            "var held: T? = d[0]",
+            true,
+        ),
+        (
+            "d: Holder<T>",
+            "all_valid(d)",
+            "var held: T? = d.item",
+            true,
+        ),
+        // The reproducers of #2923. TIME-7 has such a `return` pass its child
+        // on (#2417): only that the instance and the plain node agree is held.
+        (entry, "all_valid(d)", "return d[\"a\"]", false),
+        ("d: list<T>", "all_valid(d)", "return d[0]", false),
+        // The same through an inferred `let`.
+        (
+            entry,
+            "all_valid(d)",
+            "let held = d[\"a\"]\n return held",
+            false,
+        ),
+        (
+            "d: list<T>",
+            "all_valid(d)",
+            "let held = d[0]\n return held",
+            false,
+        ),
+    ] {
+        let end = if value { "\n return held" } else { "" };
+        let body = format!("({inputs}) -> T? {{\n when {guard} {{\n {read}{end}\n }}\n}}\n");
+        let structs = "struct Quote { bid: f64\n ask: f64 }\nstruct Holder<T> { item: T }\n";
+        for (ty, composite) in [
+            ("Quote", true),
+            ("tuple<i64, i64>", true),
+            ("list<i64, 2>", true),
+            ("i64", false),
+            ("dict<str, i64>", false),
+        ] {
+            let given = inputs.replace('T', ty);
+            let plain = module(&format!("{structs}fn take{}", body.replace('T', ty)));
+            let generic = module(&format!(
+                "{structs}fn take<T>{body}fn used({given}) -> {ty}? => take(d)\n"
+            ));
+            let case = format!(
+                "{inputs} {guard} {read} {ty}:\n{}\n{}",
+                plain.report, generic.report
+            );
+            for checked in [&plain, &generic] {
+                for report in checked.summary() {
+                    assert!(report.ends_with("phase/payload.unguarded TIME-1"), "{case}");
+                }
+                if value || !composite {
+                    assert_eq!(!checked.summary().is_empty(), composite, "{case}");
+                }
+            }
+            assert_eq!(
+                plain.summary().is_empty(),
+                generic.summary().is_empty(),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// GEN-7q, TIME-9, TIME-1: a hook that only names a generic child reads
+/// none, and a read at an index known when it runs is checked then.
+#[test]
+fn a_generic_child_that_is_named_or_checked_when_it_runs_is_accepted() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64\n ask: f64 }\n",
+        "fn seen<T>(d: dict<str, T>) -> bool {\n",
+        "    when {\n",
+        "        let held = d[\"a\"]\n",
+        "        return valid(held) && modified(d[\"a\"])\n",
+        "    }\n",
+        "}\n",
+        "fn at<T>(xs: list<T>, i: i64) -> T? {\n",
+        "    when all_valid(xs) && valid(i) { return xs[i] }\n",
+        "}\n",
+        "fn seen_quote(d: dict<str, Quote>) -> bool => seen(d)\n",
+        "fn quote_at(xs: list<Quote>, i: i64) -> Quote? => at(xs, i)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-19b, GEN-8c, TIME-9: only the field name awaits the instance.
+#[test]
+fn concrete_generic_field_name() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+struct Book {
+    quote: Quote
+    prices: list<i64, 2>
+}
+fn concrete_ancestor<const f: str>(q: Quote) -> i64 {
+    when valid([]) {
+        let b = getattr_(q, f)
+        if valid(b) {
+            let change = delta_value(q)
+            return 1
+        }
+    }
+}
+fn concrete_chained<const f: str>(book: Book) -> i64 {
+    when valid(getattr_(book, f).bid) && valid([]) {
+        return getattr_(book, f).bid
+    }
+}
+fn indexed<const f: str>(book: Book) -> i64 {
+    when valid(getattr_(book, f)[0]) && valid([]) { return getattr_(book, f)[0] }
+}
+fn price(book: Book) -> i64 => indexed<"prices">(book)
+fn bid(book: Book) -> i64 => concrete_chained<"quote">(book)
+fn ancestor(q: Quote) -> i64 => concrete_ancestor<"bid">(q)
+"#,
+    )]);
+}
+
+/// GEN-19b, GEN-7a, TIME-9: `getattr_(items["q"], "bid")` is the child that
+/// `items["q"].bid` is, of a pack entry whose type the instance gives. Either
+/// spelling guards the other, and a sibling stays unguarded (#3029).
+#[test]
+fn a_member_call_on_a_pack_entry_is_guarded_as_its_dot_form() {
+    let source = |guard: &str, read: &str, given: &str| {
+        format!(
+            "struct Quote {{ bid: i64\n ask: i64 }}\n\
+             fn f<...As>(items: ...{{As}}) -> i64 {{\n\
+             when {guard} {{ return {read} }}\n}}\n\
+             fn wired(x: {given}) -> i64 => f(q: x)\n"
+        )
+    };
+    let (call, dot) = ("getattr_(items[\"q\"], \"bid\")", "items[\"q\"].bid");
+    for guard in ["valid", "modified"] {
+        for (guarded, read) in [(call, call), (call, dot), (dot, call), (dot, dot)] {
+            let guard = format!("{guard}({guarded}) && valid({guarded})");
+            let checked = common::module(&source(&guard, read, "Quote"));
+            assert_eq!(checked.summary(), NONE, "{guard}: {}", checked.report);
+        }
+    }
+    let sibling = common::module(&source(
+        &format!("valid({call})"),
+        "getattr_(items[\"q\"], \"ask\")",
+        "Quote",
+    ));
+    assert_eq!(
+        sibling.summary(),
+        ["m.hgl:5:50 phase/payload.unguarded TIME-1"],
+        "{}",
+        sibling.report
+    );
+    // The instance judges the entry it selects, as it does for the dot.
+    for guarded in [call, dot] {
+        let checked = common::module(&source(&format!("valid({guarded})"), "1", "i64"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:7:28 name/member.unknown EXPR-7"],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// TIME-1, GEN-7: "A read at an index not known when the program is compiled
+/// is checked when it runs", so one of a pack entry waits for the instance,
+/// which knows what the entry is (#2971).
+#[test]
+fn a_pack_entrys_child_at_a_live_index_waits_for_its_instance() {
+    let generic = concat!(
+        "fn r<...As>(at: i64, items: ...As) -> i64 {\n",
+        "    when valid(at) { return items[0][at] }\n",
+        "}\n",
+    );
+    let accepted = module(&format!(
+        "{generic}fn listed(at: i64, x: list<i64>) -> i64 => r(at, x)\n\
+         fn fixed(at: i64, x: list<i64, 2>) -> i64 => r(at, x)\n"
+    ));
+    assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
+    for (given, reports) in [
+        ("atomic<list<i64>>", &["phase/payload.unguarded TIME-4"][..]),
+        ("tuple<i64, i64>", &["type/tuple.index EXPR-7"]),
+    ] {
+        let checked = module(&format!(
+            "{generic}fn wired(at: i64, x: {given}) -> i64 => r(at, x)\n"
+        ));
+        let found = checked.summary();
+        assert_eq!(found.len(), reports.len(), "{}", checked.report);
+        for (found, report) in found.iter().zip(reports) {
+            assert!(found.ends_with(report), "{}", checked.report);
+        }
+    }
+    // A constant index names its child, which nothing here admits.
+    let constant = module(concat!(
+        "fn r<...As>(at: i64, items: ...As) -> i64 {\n",
+        "    when valid(at) { return items[0][1] }\n",
+        "}\n",
+        "fn begun<...As>(at: i64, items: ...As) -> i64 {\n",
+        "    start { let x = items[0][at] }\n",
+        "    when valid(at) { return at }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        constant.summary(),
+        [
+            "m.hgl:3:29 phase/payload.unguarded TIME-4",
+            "m.hgl:6:21 phase/input.lifecycle TIME-5",
+            "m.hgl:6:30 phase/input.lifecycle TIME-5",
+        ],
+        "{}",
+        constant.report
+    );
 }

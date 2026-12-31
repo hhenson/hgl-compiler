@@ -12,10 +12,13 @@
 //! | An ordinary value where a connection is expected (FN-3) | `::hglrt::constant<T>(wiring_, value)` |
 //! | A cell of a trace of it (TST-5) | the value |
 //!
-//! An enum, a nullable and every composite type are not this family's.
+//! Enums, nullables and atomic structs share the scalar evaluation wrapper.
+//! Their own families provide the schemas and payloads.
 
 use hgl_analyser::hir::{Expr, Publication};
-use hgl_analyser::{Scalar, Type};
+use hgl_analyser::{NamedKind, Scalar, Type};
+use hgl_lower::nodes::When;
+use hgl_lower::types::has_members;
 
 use super::Emitter;
 use super::forms::Family;
@@ -45,6 +48,35 @@ fn scalar(emitter: &Emitter, ty: &Type) -> Option<String> {
 impl Family for Scalars {
     fn schema(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
         scalar(emitter, ty).map(|written| format!("::hgraph::TS<{written}>"))
+    }
+
+    // TIME-7, END-5: these forms all publish one whole value (TYPE-9).
+    fn evaluation(
+        &self,
+        emitter: &mut Emitter<'_>,
+        ty: &Type,
+        _selected: &[When<'_>],
+        handlers: &str,
+    ) -> Option<String> {
+        match ty {
+            // TYPE-9: a `V?` with parts publishes each of them, as V does.
+            Type::Nullable(inner) if has_members(inner) => return None,
+            Type::Scalar(_)
+            | Type::Nullable(_)
+            | Type::Error
+            | Type::Result { .. }
+            | Type::Named {
+                kind: NamedKind::Enum | NamedKind::Native,
+                ..
+            } => {}
+            Type::Atomic(inner) if matches!(**inner, Type::Named { .. } | Type::Nullable(_)) => {}
+            _ if id(emitter.program, ty) => {}
+            _ => return None,
+        }
+        emitter
+            .temporal
+            .as_ref()?
+            .staged_handlers("Whole", "whole", handlers)
     }
 
     // END-3: "For a scalar it is the value published"; ERR-14 has the read

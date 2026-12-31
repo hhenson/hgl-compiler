@@ -1,0 +1,6 @@
+module examples.spread part provider
+
+native const fn spread<A, B, C>(bid: A, ask: B, last: C) -> i64 requires C == B && B == A {}
+
+# NATIVE-2, GEN-36. The bid and ask must have different types.
+native const fn mixed_spread<T, U>(bid: T, ask: U) -> i64 requires !(T == U) {}

@@ -90,14 +90,14 @@ fn ask(p: f64) -> f64 {
             "::hgl_engine::composite::all_valid(&q)",
             "(q.rest.first.value().cloned()).ok_or_else(|| \
              ::hgl_engine::Fault::new(\"value.unset_read\", crate::at(6)))?",
-            "first: whole.field::<f64>(\"bid\"), rest: ",
+            "first: whole.field_or_silent::<f64>(\"bid\", wiring), rest: ",
             "[q.first.node(), q.rest.first.node()]",
             "fn quote(wiring: &mut Wiring, p: Wire<f64>) -> ::hgl_engine::StructWire {",
             &format!("type Out = ::hgl_engine::composite::InPlace<{both}>;"),
             "let temp0 = wiring.parts(temp0);",
             "(\"bid\", temp0.first.into()), (\"ask\", temp0.rest.first.into()), ])",
             "temp0.write(temp2);",
-            ".field::<f64>(\"ask\")",
+            ".field_or_silent::<f64>(\"ask\", wiring)",
         ],
     );
     let written = text.find("let temp4: f64 = ").unwrap();
@@ -138,7 +138,7 @@ fn big(x: f64) -> bool {
             "\"value.index_out_of_range\"",
             "-> ::hgl_engine::composite::Both<Wire<f64>, \
              ::hgl_engine::composite::Both<Wire<bool>, ()>> {",
-            "p.rest.first",
+            "p.as_ref().rest.first",
         ],
     );
 }
@@ -174,6 +174,62 @@ test t { eval value([Order(qty: 2.0, price: 3.0)]) }
     );
 }
 
+/// FN-3, TYPE-5, TYPE-10. Forwarding a composite borrows its wires, while
+/// a graph giving the composite back returns an owned value.
+#[test]
+fn graphs_borrow_composite_arguments() {
+    let (text, said) = module(
+        "module m
+fn pick(a: list<i64, 1024>, b: list<i64, 1024>) -> i64 => a[0]
+fn forward(xs: list<i64, 1024>) -> i64 => pick(xs, xs)
+fn selected(rows: list<list<i64, 1024>, 1>) -> i64 => pick(rows[0], rows[0])
+fn identity(pair: tuple<i64, bool>) -> tuple<i64, bool> => pair
+fn make(x: i64, flag: bool) -> tuple<i64, bool> => identity((x, flag))
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    holds(
+        &text,
+        &[
+            "xs: &[Wire<i64>; 1024]",
+            "crate::pick(wiring, xs, xs)",
+            "pair: &::hgl_engine::composite::Both<",
+            "    *pair\n",
+            "let temp0 = &rows[0];",
+            "let temp1 = &rows[0];",
+            "crate::pick(wiring, temp0, temp1)",
+            "::hgl_engine::composite::stored(",
+            "crate::identity(wiring, temp",
+        ],
+    );
+}
+
+/// FN-3, RUN-4, CTRL-1, CTRL-10. The array leaving a nested scope
+/// must survive it without occupying the caller's stack.
+#[test]
+fn choices_and_blocks_store_composite_arguments() {
+    let (text, said) = module(
+        "module m
+fn pick(a: list<i64, 1024>, b: list<i64, 1024>) -> i64 => a[0]
+fn choose(a: list<i64, 1024>, b: list<i64, 1024>, const flag: bool) -> i64 =>
+    pick(if flag { a } else { b }, { let saved = b
+        saved })
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    holds(
+        &text,
+        &[
+            "let temp0 = &*if flag {",
+            "let temp1 = &*{",
+            "::hgl_engine::composite::stored(|| *a)",
+            "let saved = ::hgl_engine::composite::stored(|| *b);",
+            "::hgl_engine::composite::stored(|| *saved.as_ref())",
+            "crate::pick(wiring, temp0, temp1)",
+        ],
+    );
+}
+
 /// CEVAL-1, TYPE-16: the trace of a list is one of each element, and a delta gives
 /// those that it updates.
 #[test]
@@ -190,6 +246,7 @@ test t { eval second([[1.0, 2.0], delta<list<f64, 2>>(updated: {1: 5.0})]) }
         &[
             "[wiring.replay::<f64>(vec![(0, 1.0)]), \
              wiring.replay::<f64>(vec![(0, 2.0), (1, 5.0)])]",
+            "crate::second(wiring, &input0)",
             "xs[1]",
         ],
     );
@@ -223,8 +280,8 @@ fn mixed(p: tuple<Quote, i64>) -> i64 { when all_valid(p) { return p[1] } }
     );
 }
 
-/// TYPE-5, TYPE-10: a fixed list has one form in a result and another in a local,
-/// and nothing takes one for the other.
+/// TYPE-5, TYPE-10: a fixed list has one form in a result and another in a local, and
+/// the second is made the first where it is published.
 #[test]
 fn a_fixed_list_in_a_local_is_an_ordinary_list() {
     let (text, said) = module(
@@ -236,6 +293,12 @@ fn last(x: f64) -> f64 {
     }
 }
 fn made(x: f64) -> list<f64, 2> { when { return [x, x] } }
+fn kept(x: f64) -> list<f64, 2> {
+    when {
+        let xs: list<f64, 2> = [x, x]
+        return xs
+    }
+}
 fn held(xs: atomic<list<f64, 2>>) -> f64 { when { return xs[0] } }
 ",
     );
@@ -245,6 +308,7 @@ fn held(xs: atomic<list<f64, 2>>) -> f64 { when { return xs[0] } }
         &[
             "let xs: ::std::vec::Vec<f64> = ::std::vec::Vec::<f64>::from([",
             "::hgl_engine::composite::Row([temp3, temp4]) }",
+            "InPlace::of(::hgl_engine::composite::row::<f64, 2>(&xs))",
             "xs.value().map(|temp3| temp3.0.to_vec())",
         ],
     );
@@ -259,12 +323,6 @@ struct Quote {
     bid: f64
     ask: f64
 }
-fn kept(x: f64) -> list<f64, 2> {
-    when {
-        let xs: list<f64, 2> = [x, x]
-        return xs
-    }
-}
 fn again(p: f64) -> Quote {
     inject out
     when {
@@ -278,9 +336,53 @@ fn count(xs: atomic<list<f64, 3>>) -> i64 { when { return len(xs) } }
     assert_eq!(
         said,
         [
-            "9: the local `xs` as a result with parts",
-            "16: a read of the whole of the result",
-            "19: `Pass::Entries` in a call of `len`",
+            "10: a read of the whole of the result",
+            "13: `Pass::Entries` in a call of `len`",
         ]
     );
+}
+
+/// TST-7, TYPE-16. Dense rows retain time order around a sparse update.
+#[test]
+fn a_wide_trace_keeps_unnamed_positions() {
+    let row = (0..512)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let rows = vec![format!("[{row}]"); 100].join(",");
+    let (text, said) = module(&format!(
+        "module m
+fn second(xs: list<i64, 512>) -> i64 => xs[1]
+test t {{ eval second([{rows}, delta<list<i64, 512>>(updated: {{1: 900}})]) }}
+"
+    ));
+    assert!(said.is_empty(), "{said:?}");
+    holds(
+        &text,
+        &["(99, 0)])", "(99, 1), (100, 900)])", "(99, 511)])"],
+    );
+}
+
+/// TST-4, TST-5, TYPE-16c. A null omits an update. An explicitly present
+/// child with an empty delta cannot be represented by leaf updates alone.
+#[test]
+fn an_empty_child_update_cannot_match_an_omitted_child() {
+    let (text, said) = module(
+        "module m
+struct Quote { bid: i64 }
+struct Book {
+    main: Quote
+    depth: i64
+}
+fn book(x: Book) -> Book => x
+test null_field_case { assert eval book([delta<Book>(depth: 2)]) == [delta<Book>(main: null, depth: 2)] }
+test empty_child_case { assert eval book([delta<Book>(depth: 2)]) == [delta<Book>(main: delta<Quote>(), depth: 2)] }
+",
+    );
+    assert_eq!(said, ["9: an empty nested delta in a trace expectation"]);
+    holds(
+        &text,
+        &["fn null_field_case(", "Moved::Kept", "Moved::Given(2)"],
+    );
+    assert!(!text.contains("fn empty_child_case("));
 }

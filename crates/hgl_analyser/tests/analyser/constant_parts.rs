@@ -1617,3 +1617,251 @@ fn a_reserved_word_field_of_a_const_argument_is_judged() {
     assert_eq!(found(&source("4 // 2")), [""; 0]);
     assert_eq!(found(&source("4 // 0")), ["38 type/constant.failure"]);
 }
+
+/// ERR-9, TYPE-5: braces that construct a struct are judged in the arm an `if`
+/// selects, as where they are the whole argument, and in no other arm.
+#[test]
+fn braces_in_the_selected_arm_of_an_if_are_judged() {
+    let shared = "struct Sized {\n    width: i64\n}\n\
+                  const fn wide_of(const s: Sized) -> i64 => s.width\n\
+                  const fn uses() -> i64 => ";
+    let uses = |given: &str| found(&format!("{shared}wide_of({given})\n"));
+    let failing = uses("{width: 4 // 0}");
+    assert_eq!(failing.len(), 1);
+    assert!(failing[0].ends_with("type/constant.failure"), "{failing:?}");
+    for selected in [
+        "if true { {width: 4 // 0} } else { {width: 1} }",
+        "if false { {width: 1} } else if true { {width: 4 // 0} } else { {width: 1} }",
+        "if false { {width: 1} } else if false { {width: 1} } else { {width: 4 // 0} }",
+        "if true { if true { {width: 4 // 0} } else { {width: 1} } } else { {width: 1} }",
+    ] {
+        assert_eq!(uses(selected), failing, "{selected}");
+    }
+    for other in [
+        "if true { {width: 1} } else { {width: 4 // 0} }",
+        "if false { {width: 4 // 0} } else if true { {width: 1} } else { {width: 4 // 0} }",
+    ] {
+        assert_eq!(uses(other), [""; 0], "{other}");
+    }
+}
+
+/// ERR-9, EXPR-1, EXPR-6: grouping and a sibling that waits for the
+/// caller do not hide a failure. A conditional right operand can wait.
+#[test]
+fn a_required_operand_fails_even_beside_a_const_input() {
+    let reports = found(
+        r#"const fn settings_of(const s: Settings) -> i64 => s.width
+const fn take(const n: i64) -> i64 => n
+const fn truth(const b: bool) -> bool => b
+const fn a() -> i64 => settings_of(({width: 4 // 0}))
+const fn b(const c: i64) -> i64 => take((4 // 0) + c)
+const fn d(const c: i64) -> i64 => take(c + (4 // 0))
+const fn e(const c: bool) -> bool => truth(c && (4 // 0 == 1))
+const fn f(const c: i64) -> i64 => take(-((4 // 0) + c))
+const fn g(const c: bool) -> bool => truth(!((4 // 0 == 1) || c))
+const fn least() -> i64 => take(-9223372036854775808)
+"#,
+    );
+    assert_eq!(
+        reports,
+        [
+            "27 type/constant.failure",
+            "28 type/constant.failure",
+            "29 type/constant.failure",
+            "31 type/constant.failure",
+            "32 type/constant.failure",
+        ]
+    );
+}
+
+/// FN-1, GEN-16b, ERR-2: required value calls and result constructors
+/// preserve the distinction between fixed and varying arguments.
+#[test]
+fn required_calls_and_result_tags_of_constants_are_constant() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+operator step<T>(x: T) -> T
+const fn keep<T>(const a: T) -> T => a
+const fn relay<T>(const a: T) -> T requires step(T) -> T => keep(step(a))
+const fn tagged(const x: result<i64, error>) -> bool => true
+const fn tag() -> bool => tagged(ok(1))
+const fn varying<T>(a: T) -> T requires step(T) -> T => keep(step(a)) #! type/argument.constant FN-1
+const fn dynamic(x: i64) -> bool => tagged(ok(x)) #! type/argument.constant FN-1
+"#,
+    )]);
+}
+
+/// GEN-2d, UNIT-8: a field default reads the supplied or defaulted value.
+#[test]
+fn field_defaults_see_dependent_and_defaulted_parameters() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Boxed<T, const X: T> { v: T = X }
+const B: Boxed<i64, 3> = Boxed<i64, 3>()
+struct Fixed<const X: i64 = 3> { v: i64 = X }
+const F: Fixed = Fixed()
+"#,
+    )]);
+}
+
+/// GEN-3, GEN-7l: a required equality decides an if inside a generic argument.
+#[test]
+fn an_equality_chooses_the_size() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn pick(n: i64) -> i64 => if n == 1 { 2 } else { 3 }
+const fn placed<const N: i64>(xs: list<i64, N>) -> list<i64, N> => xs
+const fn relay<const N: i64>(xs: list<i64, 2>) -> list<i64, 2> requires N == 1 => placed<pick(N)>(xs)
+"#,
+    )]);
+}
+
+/// GEN-7l, TYPE-10: the instance supplies the struct in the size guard.
+#[test]
+fn a_struct_comparison_decides_a_negative_size() {
+    let source = |ty: &str, value: &str, extra: &str| {
+        format!(
+            r#"const fn chosen(x: {ty}) -> i64 => if x == x {{ -1 }} else {{ 1 }}
+native const fn wide<const N: i64>() -> list<i64, N>
+const fn build_it<const X: {ty}>() -> bool {{
+    let xs = wide<chosen(X)>()
+    return true
+}}
+const fn trigger() -> bool => build_it<{value}>()
+{extra}
+"#
+        )
+    };
+    // OPS-12, GEN-5: an unrelated overload cannot change core equality.
+    let unrelated = r#"struct Quote { price: i64 }
+struct DifferentQuote { price: i64 }
+impl const fn eq_(lhs: Quote, rhs: DifferentQuote) -> bool => true"#;
+    // GEN-7l, ERR-9, CTRL-10: the diagnostic read must select the same
+    // arm as specialization even with another equality in scope.
+    let guarded = source("Settings", "settings", unrelated);
+    let fails = guarded.replace("-1", "4 // 0");
+    assert_eq!(found(&fails), ["30 type/constant.failure"]);
+    assert_eq!(found(&fails.replace("x == x", "x != x")), [""; 0]);
+    // EXPR-9: the selected value can also repeat a dictionary key.
+    let keys = guarded
+        .replace(
+            "native const fn wide<const N: i64>() -> list<i64, N>",
+            "const fn wide<const D: dict<i64, i64>>() -> i64 => len(D)",
+        )
+        .replace("wide<chosen(X)>", "wide<{chosen(X): 1, -1: 2}>");
+    assert_eq!(found(&keys), ["30 type/dict.duplicate_key"]);
+    assert_eq!(found(&keys.replace("x == x", "x != x")), [""; 0]);
+    let results = "impl const fn eq_(lhs: result<i64, str>, rhs: result<i64, str>) -> bool => true";
+    let boxes = "impl const fn eq_(lhs: Box<str>, rhs: Box<str>) -> bool => true";
+    // GEN-2, GEN-6: neither a mismatched constructor nor a missing
+    // generic option supplies an applicable candidate.
+    let lists = "impl const fn eq_<T>(lhs: Box<list<T>>, rhs: Box<list<T>>) -> bool => false";
+    let flavor =
+        "impl const fn eq_<const flavor: i64>(lhs: Settings, rhs: Settings) -> bool => flavor == 1";
+    for (ty, value) in [
+        ("Settings", "settings"),
+        ("Outer", "outer"),
+        ("Box<f64>", "held"),
+    ] {
+        for extra in ["", unrelated, results, boxes, lists, flavor] {
+            assert_eq!(
+                found(&source(ty, value, extra)),
+                ["30 type/list.size"],
+                "{ty} {extra}"
+            );
+        }
+    }
+    // TYPE-6: a candidate for another application of the parent cannot win.
+    let child = r#"abstract struct Base<T> { value: T }
+struct Child : Base<i64> {}
+const CHILD: Child = Child(value: 1)
+impl const fn eq_(lhs: Base<str>, rhs: Base<str>) -> bool => false"#;
+    assert_eq!(
+        found(&source("Child", "CHILD", child)),
+        ["30 type/list.size"]
+    );
+    // GEN-10, OPS-2: one splice takes both positions of the field.
+    let pair = r#"struct Record { pair: tuple<i64, str> }
+const RECORD: Record = Record(pair: (1, "a"))
+impl const fn eq_<...Ts>(lhs: tuple<...Ts>, rhs: tuple<...Ts>) -> bool => false"#;
+    assert_eq!(found(&source("Record", "RECORD", pair)), [""; 0]);
+    let custom = "impl const fn eq_(lhs: Settings, rhs: Settings) -> bool => false";
+    assert!(found(&source("Settings", "settings", custom)).is_empty());
+    // GEN-6: the omitted option is not a third operand.
+    let scaled = "impl const fn eq_(lhs: Settings, rhs: Settings, scale: i64 = 1) -> bool => false";
+    assert_eq!(found(&source("Settings", "settings", scaled)), [""; 0]);
+    // OPS-2: a user comparison for a leaf also changes structural equality.
+    let tone = r#"enum Tone { dark, light }
+struct Paint { tone: Tone }
+const PAINT: Paint = Paint(tone: Tone.dark)
+impl const fn eq_(lhs: Tone, rhs: Tone) -> bool => false"#;
+    assert_eq!(found(&source("Paint", "PAINT", tone)), [""; 0]);
+    // OPS-2: keys have their own equality. Only a dictionary's
+    // values participate in selection.
+    for (ty, literal) in [
+        ("set<Tone>", "{Tone.dark, Tone.light}"),
+        ("dict<Tone, i64>", "{Tone.dark: 1}"),
+    ] {
+        let keys = tone
+            .replace("tone: Tone }", &format!("tone: {ty} }}"))
+            .replace("tone: Tone.dark", &format!("tone: {literal}"));
+        assert_eq!(
+            found(&source("Paint", "PAINT", &keys)),
+            ["30 type/list.size"]
+        );
+    }
+    // TST-1: even an exact candidate in a test is invisible to trigger.
+    let local = format!("test local {{\n    {custom}\n    assert true\n}}");
+    assert_eq!(
+        found(&source("Settings", "settings", &local)),
+        ["30 type/list.size"]
+    );
+    // TST-1: the same candidate is visible to the instance made inside.
+    let inside = source("Settings", "settings", &local)
+        .replace("const fn trigger() -> bool => build_it<settings>()", "")
+        .replace("assert true", "assert build_it<settings>()");
+    assert_eq!(found(&inside), [""; 0]);
+    // NUM-5: a nested NaN compares unequal even through the same name.
+    let nested = r#"struct Reading { value: f64 }
+struct Sample { reading: Reading }
+const READING_SAMPLE: Sample = Sample(reading: Reading(value: 0.0 / 0.0))"#;
+    let nan = source("Sample", "READING_SAMPLE", nested);
+    assert_eq!(found(&nan), [""; 0]);
+    // OPS-12: an unrelated ne_ still leaves the core complement in place.
+    let different = nan.replace("x == x", "x != x");
+    assert_eq!(found(&different), ["30 type/list.size"]);
+    let other = "impl const fn ne_(lhs: Settings, rhs: Settings) -> bool => false";
+    assert_eq!(
+        found(&format!("{different}{other}\n")),
+        ["30 type/list.size"]
+    );
+    let direct = other.replace("Settings", "Sample");
+    assert_eq!(found(&format!("{different}{direct}\n")), [""; 0]);
+}
+
+/// FN-1, ERR-2, ERR-9, GEN-7l: the selected result side supplies the
+/// payload type. Only the instance with a zero divisor fails.
+#[test]
+fn result_payloads_are_required_constants() {
+    let reports = found(
+        r#"const fn tagged(const r: result<i64, str>) -> bool => true
+const fn failed(const r: result<str, i64>) -> bool => true
+const fn a() -> bool => tagged(ok(4 // 0))
+const fn b() -> bool => failed((err(4 // 0)))
+const fn divide_by<const N: i64>() -> bool => tagged(ok(4 // N))
+const fn good() -> bool => divide_by<2>()
+const fn bad() -> bool => divide_by<0>()
+"#,
+    );
+    assert_eq!(
+        reports,
+        [
+            "26 type/constant.failure",
+            "27 type/constant.failure",
+            "30 type/constant.failure",
+        ]
+    );
+}

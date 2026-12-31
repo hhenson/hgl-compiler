@@ -59,10 +59,14 @@ use crate::layout_applications::LayoutPreparation;
 use crate::substitution::Specialization;
 use crate::values::InstanceRequests;
 use crate::values::PartEqualities;
+use crate::values::part_equalities::compared_by_parts;
+use crate::values::part_orders::{
+    ConcreteStructs, PartOrder, PartOrdering, PartOrders, compared_parent, part_orders,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
 use crate::call_inputs::{
     DefaultValue, LeftOut, applied_field_default, keyed_map_call, left_out,
@@ -142,6 +146,58 @@ pub struct Monomorphised {
     /// `RefCell` lets the search that reads the set record one
     /// (interior mutability).
     declined: std::cell::RefCell<Vec<(Location, CallableLimit)>>,
+    /// Each abstract struct that core's `compare_` compares two values of
+    /// (OPS-14), with the test candidates in view and the first such call: one
+    /// search of what orders its parts serves every call. A
+    /// `RefCell` for the reason `declined` is one.
+    parents: std::cell::RefCell<Vec<ComparedParent>>,
+    /// Each such call, with the position in `parents` of what it compares and
+    /// where it is written: each rejects at its own place.
+    comparisons: std::cell::RefCell<Vec<(usize, Location)>>,
+    /// What the program declares for the types that each comparison of
+    /// `parents` reaches, in the same order.
+    orders: Vec<PartOrders>,
+}
+
+/// One abstract struct compared by core's `compare_` (OPS-14).
+#[derive(Debug, Clone)]
+struct ComparedParent {
+    parent: Type,
+    scope: Option<crate::TestCandidateScope>,
+    at: Location,
+}
+
+/// OPS-2, OPS-14: propagate declared candidates back through structural
+/// equalities in the same view. Only a parent with a declared candidate
+/// starts propagation, so a cycle of core defaults alone stays empty.
+fn resolve_parent_equalities(parents: &[ComparedParent], orders: &mut [PartOrders]) {
+    if orders.iter().all(|order| order.indirect.is_empty()) {
+        return;
+    }
+    let mut waiting: Vec<_> = parents
+        .iter()
+        .zip(orders.iter())
+        .filter_map(|(parent, order)| (!order.declared.is_empty()).then_some(parent))
+        .collect();
+    while let Some(active) = waiting.pop() {
+        for (parent, order) in parents.iter().zip(orders.iter_mut()) {
+            if parent.scope != active.scope || order.indirect.is_empty() {
+                continue;
+            }
+            let was_empty = order.declared.is_empty();
+            order.indirect.retain(|(part, dependencies)| {
+                if dependencies.contains(&active.parent) {
+                    order.declared.push(part.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            if was_empty && !order.declared.is_empty() {
+                waiting.push(parent);
+            }
+        }
+    }
 }
 
 /// A call that a use of a generic binding makes of its adaptor, which no
@@ -209,8 +265,34 @@ pub fn monomorphise_with(
     // `set.made`; [`Monomorphised::reaching`] adds those that reach a
     // rejected one through other instances once the search is done.
     let mut reached: Vec<BTreeSet<usize>> = Vec::new();
+    // OPS-14: where each comparison of two values of an abstract struct is
+    // made, as its request is: the root, the chain and the instance.
+    let mut comparing = Vec::new();
+    set.compared_roots(&mut comparing, &mut roots);
+    // How many of them have asked for what orders their parts.
+    let mut ordering = 0;
+    let mut structs = ConcreteStructs::default();
     loop {
         let Some((next, root, parent, from)) = waiting.pop_front() else {
+            // A value of an abstract struct can hold a struct that only an
+            // instance makes, so what orders its parts is asked for once the
+            // search has nothing left to do, and again after each instance
+            // that asking makes.
+            if set.order_parents(program, &mut structs) {
+                ordering = 0;
+            }
+            set.compared_roots(&mut comparing, &mut roots);
+            if ordering < comparing.len() {
+                // Each comparison makes the instances that its plan calls, so
+                // each is told of what one of them rejects.
+                for (index, &(root, parent, from)) in comparing.iter().enumerate().skip(ordering) {
+                    for asked in set.order_requests(program, &mut layouts, index) {
+                        waiting.push_back((asked, root, parent, from));
+                    }
+                }
+                ordering = comparing.len();
+                continue;
+            }
             let more = more(&set);
             if more.is_empty() {
                 break;
@@ -339,6 +421,7 @@ pub fn monomorphise_with(
                 .chain(set.asked(program, &mut layouts, &conditions))
                 .map(|asked| (asked, root, parent, Some(index))),
         );
+        comparing.resize(set.comparisons.borrow().len(), (root, parent, Some(index)));
         set.by_key.insert(key.clone(), index);
         reached.push(BTreeSet::from([root]));
         set.names.push(crate::values::instance_name(
@@ -361,11 +444,140 @@ pub fn monomorphise_with(
         });
         set.edge(from, next.at, index);
     }
-    set.report_faults(program, &roots, &reached, diagnostics);
+    // OPS-14: a comparison is rejected as the instance it is written in is.
+    let mut faults = Vec::new();
+    for (&(_, _, from), &(index, at)) in comparing.iter().zip(set.comparisons.borrow().iter()) {
+        for fault in &set.orders[index].faults {
+            let mut fault = fault.clone();
+            fault.primary = at;
+            faults.push((from, fault));
+        }
+    }
+    set.report_faults(program, (&roots, &reached), faults, diagnostics);
     set
 }
 
 impl Monomorphised {
+    /// OPS-14: what the program declares for the types that core's `compare_`
+    /// of two values typed as the abstract struct `parent` reaches, with the
+    /// candidates of `scope` in view (TST-1). Empty where core's order is the
+    /// whole of it.
+    pub fn part_orders(
+        &self,
+        parent: &Type,
+        scope: Option<crate::TestCandidateScope>,
+    ) -> &[PartOrder] {
+        self.parents
+            .borrow()
+            .iter()
+            .position(|compared| compared.parent == *parent && compared.scope == scope)
+            .and_then(|index| self.orders.get(index))
+            .map_or(&[], |orders| orders.declared.as_slice())
+    }
+
+    /// Finds [`Monomorphised::part_orders`] of each comparison again, with the
+    /// structs of the instances made since. False where nothing changed.
+    fn order_parents(&mut self, program: &Program, structs: &mut ConcreteStructs) -> bool {
+        let parents = self.parents.borrow();
+        if parents.is_empty() {
+            return false;
+        }
+        let made = self.made.iter().map(|made| (&made.signature, &made.body));
+        let grown = structs.grow(program, made);
+        if !grown && self.orders.len() == parents.len() {
+            return false;
+        }
+        let mut orders: Vec<_> = parents
+            .iter()
+            .map(|compared| {
+                let view = (compared.scope, compared.at);
+                part_orders(program, &compared.parent, view, &structs.found)
+            })
+            .collect();
+        resolve_parent_equalities(&parents, &mut orders);
+        drop(parents);
+        let changed = orders != self.orders;
+        self.orders = orders;
+        changed
+    }
+
+    /// Makes a root of its own for each comparison that `comparing` does not
+    /// have yet: one made outside every instance.
+    fn compared_roots(
+        &self,
+        comparing: &mut Vec<(usize, Option<usize>, Option<usize>)>,
+        roots: &mut Vec<Root>,
+    ) {
+        for &(_, at) in &self.comparisons.borrow()[comparing.len()..] {
+            comparing.push((roots.len(), None, None));
+            roots.push(Root::at(at));
+        }
+    }
+
+    /// The instances that what orders the parts of the comparison at `index` of
+    /// `comparisons` asks for, each asked where that comparison is written.
+    fn order_requests(
+        &self,
+        program: &Program,
+        layouts: &mut LayoutApplications<'_>,
+        index: usize,
+    ) -> Vec<Asked> {
+        let (plan, at) = self.comparisons.borrow()[index];
+        let scope = self.parents.borrow()[plan].scope;
+        let mut found = Vec::new();
+        let orders = &self.orders[plan];
+        // An indirect equality can itself register a previously unseen parent.
+        let indirect = orders.indirect.iter().map(|(part, _)| part);
+        for part in orders.declared.iter().chain(indirect) {
+            let calls = match &part.by {
+                PartOrdering::Compared(call) => {
+                    let mut call = (**call).clone();
+                    call.at = at;
+                    vec![call]
+                }
+                PartOrdering::Equal => {
+                    // The type's own `==`, where the program declares it, or
+                    // those its parts reach.
+                    let own = match program.part_equality(&part.ty, scope) {
+                        crate::PartEquality::Declared(answer) => {
+                            program.part_call(&answer, &part.ty, scope, at)
+                        }
+                        _ => None,
+                    };
+                    own.map_or_else(|| program.part_calls(&part.ty, scope, at), |own| vec![own])
+                }
+            };
+            for call in calls {
+                found.extend(self.asks_of(program, layouts, &call, &mut Vec::new()));
+            }
+        }
+        found
+    }
+
+    /// Notes the abstract struct that `value` compares two values of, where it
+    /// is a call of core's `compare_` for one (OPS-14).
+    fn note_parent(&self, program: &Program, value: &Expr) {
+        if let ExprKind::Call { callee, .. } = &value.kind
+            && let Some(parent) = compared_parent(program, callee)
+        {
+            let scope = callee.test_candidates();
+            let mut parents = self.parents.borrow_mut();
+            let mut comparisons = self.comparisons.borrow_mut();
+            let known = parents
+                .iter()
+                .position(|known| known.parent == *parent && known.scope == scope);
+            let index = known.unwrap_or_else(|| {
+                parents.push(ComparedParent {
+                    parent: parent.clone(),
+                    scope,
+                    at: value.at,
+                });
+                parents.len() - 1
+            });
+            comparisons.push((index, value.at));
+        }
+    }
+
     /// The limits used by this pass, for reporting a refusal (FN-17).
     pub fn callable_limits(&self) -> CallableLimits {
         self.limits
@@ -441,37 +653,47 @@ impl Monomorphised {
     /// instance is related, and so is each call between them that
     /// makes an instance, named. `reached` holds the roots whose
     /// request makes each instance.
+    /// `comparisons` holds each report of a comparison of two values of an
+    /// abstract struct (OPS-14), with the instance whose body
+    /// makes it, if one does.
     fn report_faults(
         &self,
         program: &Program,
-        roots: &[Root],
-        reached: &[BTreeSet<usize>],
+        (roots, reached): (&[Root], &[BTreeSet<usize>]),
+        comparisons: Vec<(Option<usize>, Diagnostic)>,
         diagnostics: &mut Diagnostics,
     ) {
-        // The instances whose calls make each instance, made only once
-        // an instance is found to reject.
-        let mut callers: Option<Vec<Vec<usize>>> = None;
+        let mut rejected: Vec<(usize, Vec<Diagnostic>)> = Vec::new();
         for (index, made) in self.made.iter().enumerate() {
-            if program.instances().analysed(made.id) {
-                continue;
-            }
-            let instance = program.instance(made.id);
-            if instance.state() != InstanceState::Rejected {
-                continue;
-            }
-            let callers = callers.get_or_insert_with(|| {
-                let mut callers = vec![Vec::new(); self.made.len()];
-                for (caller, made) in self.made.iter().enumerate() {
-                    for &(_, next) in &made.makes {
-                        callers[next].push(caller);
-                    }
+            if !program.instances().analysed(made.id) {
+                let instance = program.instance(made.id);
+                if instance.state() == InstanceState::Rejected {
+                    rejected.push((index, instance.reports().cloned().collect()));
                 }
-                callers
-            });
-            for root in Self::reaching(index, reached, callers) {
+            }
+        }
+        for (from, report) in comparisons {
+            match from {
+                Some(index) => rejected.push((index, vec![report])),
+                None if diagnostics.as_slice().contains(&report) => {}
+                None => diagnostics.emit(report),
+            }
+        }
+        if rejected.is_empty() {
+            return;
+        }
+        // The instances whose calls make each instance.
+        let mut callers = vec![Vec::new(); self.made.len()];
+        for (caller, made) in self.made.iter().enumerate() {
+            for &(_, next) in &made.makes {
+                callers[next].push(caller);
+            }
+        }
+        for (index, reports) in rejected {
+            for root in Self::reaching(index, reached, &callers) {
                 let Root { at: root, used } = roots[root];
                 let path = self.making_path(root, index);
-                for report in instance.reports() {
+                for report in &reports {
                     let mut here = report
                         .clone()
                         .with_related(report.primary, "the instance's body rejects here");
@@ -648,6 +870,7 @@ impl Monomorphised {
         value: &Expr,
         expanding: &mut Vec<(usize, usize, usize)>,
     ) -> Vec<Asked> {
+        self.note_parent(program, value);
         let mut found = self.asks_of(program, layouts, value, expanding);
         // OPS-2: core's structural `==`, and `==` of a `T?` beside a `T`,
         // call the equality a program declares for a part's type, with
@@ -790,8 +1013,12 @@ impl Monomorphised {
         }
         found.extend(self.call_requests(program, callee, arguments, value.at));
         // A taken default can introduce concrete calls and layouts that
-        // do not exist in the declaration's open expression (UNIT-8, GEN-6g).
-        if !generics.is_empty() || matches!(callee, Callee::Candidate { .. }) {
+        // do not exist in the declaration's open expression (UNIT-8, GEN-6g),
+        // and one read in a test's view the instances of that view (TST-1).
+        if !generics.is_empty()
+            || matches!(callee, Callee::Candidate { .. })
+            || callee.test_candidates().is_some()
+        {
             let map: Vec<(Location, &GenericArgument)> = signature
                 .generics
                 .iter()
@@ -1482,10 +1709,10 @@ fn generic(program: &Program, module: usize, declaration: usize) -> bool {
 }
 
 /// Read the static callable arguments by the original parameter index.
-fn function_arguments(
-    arguments: &[Argument],
-) -> impl Iterator<Item = (usize, &Arc<Callee>)> + Clone {
-    arguments.iter().filter_map(|argument| {
+fn function_arguments<'a>(
+    arguments: impl IntoIterator<Item = &'a Argument>,
+) -> impl Iterator<Item = (usize, &'a Arc<Callee>)> {
+    arguments.into_iter().filter_map(|argument| {
         let ExprKind::StaticCallable(target) = &argument.value.kind else {
             return None;
         };
@@ -1493,8 +1720,11 @@ fn function_arguments(
     })
 }
 
+/// The function given at each parameter of function type. One given as an
+/// entry of a pack is that entry's ([`crate::hir::PackInput::function`]).
 fn functions_of(arguments: &[Argument]) -> Vec<(usize, Arc<Callee>)> {
-    let mut functions: Vec<_> = function_arguments(arguments)
+    let fixed = arguments.iter().filter(|argument| argument.pack.is_none());
+    let mut functions: Vec<_> = function_arguments(fixed)
         .map(|(slot, target)| (slot, Arc::clone(target)))
         .collect();
     functions.sort_by_key(|(slot, _)| *slot);
@@ -1677,50 +1907,6 @@ fn exceeds_growth(
         parent = above.parent;
     }
     false
-}
-
-/// The type a comparison compares part by part, with the test
-/// candidates in view where it is read (OPS-2, TST-1): the `T` of a call
-/// of core's structural `eq_<T>`, or the `T?` of `==` or `!=` of a `T?`.
-fn compared_by_parts(
-    program: &Program,
-    value: &Expr,
-) -> Option<(Type, Option<crate::TestCandidateScope>)> {
-    match &value.kind {
-        ExprKind::Call {
-            callee:
-                callee @ Callee::Candidate {
-                    module,
-                    declaration,
-                    generics,
-                    ..
-                },
-            ..
-        } if program.structural_equality() == Some((*module, *declaration)) => {
-            match generics.as_slice() {
-                [GenericArgument::Type(compared)] => {
-                    Some((compared.clone(), callee.test_candidates()))
-                }
-                _ => None,
-            }
-        }
-        ExprKind::Binary {
-            operator: crate::hir::BinaryOperator::Equal | crate::hir::BinaryOperator::NotEqual,
-            left,
-            right,
-            test_candidates,
-        } if ![left, right]
-            .into_iter()
-            .any(|operand| matches!(operand.kind, ExprKind::Literal(crate::hir::Value::Null))) =>
-        {
-            // A test against `null` compares no payloads (TYPE-14).
-            [&left.ty, &right.ty]
-                .into_iter()
-                .find(|ty| matches!(ty, Type::Nullable(_)))
-                .map(|compared| (compared.clone(), *test_candidates))
-        }
-        _ => None,
-    }
 }
 
 /// The key of the instance a call of `declaration` asks for

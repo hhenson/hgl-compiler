@@ -445,3 +445,42 @@ fn a_candidate_requires_reads_a_stated_strip_null_on_either_side() {
         assert_eq!(finding.rule, "GEN-5");
     }
 }
+
+/// LEX-10, GEN-3d, GEN-14a: a value argument can call an ordinary function.
+#[test]
+fn strip_null_call_supplies_a_value_argument() {
+    let checked = module(concat!(
+        "const one: i64 = 1\n",
+        "const fn strip_null(x: i64) -> i64 => x\n",
+        "struct Tag<const N: i64> { v: i64 }\n",
+        "const fn read(x: Tag<strip_null(one)>) -> i64 => x.v\n",
+        "const fn same(x: Tag<1>) -> i64 => read(x)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3d, TYPE-9, TYPE-16a, TYPE-16b: the inner delta publishes a
+/// list whole. Only then can the outer delta or atomic be formed.
+#[test]
+fn a_delta_of_a_stripped_atomic_keeps_its_outer_constructor() {
+    let candidate = r#"
+operator accepts_change<T>(change: T) -> bool
+impl const fn accepts_change<T>(change: T) -> bool
+    requires T == delta<delta<strip_null(atomic<list<i64>>?)>> => true
+"#;
+    let met = module(&format!(
+        r#"{candidate}
+const fn change(d: delta<list<i64>>) -> bool => accepts_change(d)
+fn held<T>(x: T) -> T
+    requires T == atomic<delta<strip_null(atomic<list<i64>>?)>> => x
+fn keep(x: atomic<list<i64>>) -> atomic<list<i64>> => held<atomic<list<i64>>>(x)
+"#
+    ));
+    assert_eq!(met.summary(), NONE, "{}", met.report);
+    let unmet = module(&format!(
+        "{candidate}const fn plain(xs: list<i64>) -> bool => accepts_change(xs)\n"
+    ));
+    assert_eq!(unmet.findings.len(), 1, "{}", unmet.report);
+    assert_eq!(unmet.findings[0].code, "operator/operator.no_candidate");
+    assert_eq!(unmet.findings[0].rule, "GEN-5");
+}

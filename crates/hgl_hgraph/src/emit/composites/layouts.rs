@@ -305,6 +305,25 @@ fn template_arguments(
         return Some(String::new());
     }
     let shape = pack_shape(read);
+    // GEN-10c: Pair<...Ts> can name a fixed-arity field inside a
+    // variadic template. The analyser checks the width at application,
+    // where template_keeps also sees each argument of the nested field.
+    if within.is_some()
+        && let [GenericArgument::Type(ty @ Type::Parameter { .. })] = arguments
+        && names_pack(program, ty)
+        && read
+            .generics
+            .iter()
+            .all(|parameter| matches!(parameter.kind, GenericKind::Type | GenericKind::Plain))
+        && layout_queries(program, struct_of).is_empty()
+    {
+        let pack = if delta {
+            delta_argument(program, ty, within, keeps)
+        } else {
+            cpp_type_in_with(program, ty, within, keeps)
+        }?;
+        return Some(format!("<{pack}...>"));
+    }
     let fixed = read.generics.len() - usize::from(shape == PackShape::One);
     if shape == PackShape::Unsupported
         || (shape == PackShape::One && arguments.len() < fixed)
@@ -859,7 +878,7 @@ fn type_tag(
     if let ConstantValue::Type(ty) = value
         && let Some(identity) = ty.identity()
     {
-        let spelling = ty.canonical_spelling();
+        let spelling = ty.reflected_spelling(program);
         if spelling == identity {
             return Some(format!(
                 "::{}::type_tag{{{}}}",
@@ -893,7 +912,7 @@ fn type_tag(
 fn value_tag(program: &Program, value: &ConstantValue) -> Option<String> {
     let identity = hgl_analyser::canonical::canonical_value(program, value)?;
     let spelling = value
-        .canonical_spelling()
+        .reflected_spelling(program)
         .unwrap_or_else(|| identity.clone());
     Some(format!(
         "::{}::type_tag{{{}, {}}}",
@@ -982,8 +1001,8 @@ enum PackShape {
     /// No pack: each parameter takes one argument.
     Plain,
     /// One pack, C++'s `class... Ts_`, written after the other parameters
-    /// (`template_order`), which the struct's fields name only as a position
-    /// of a tuple, and its parents so or as an argument passed on whole.
+    /// (`template_order`). A tuple can expand it in place, and a field
+    /// or a parent can take it as a whole argument list.
     One,
     /// Any other use of a pack, which the target does not write yet.
     Unsupported,
@@ -1009,12 +1028,19 @@ fn pack_shape(read: &hgl_analyser::StructType) -> PackShape {
             }
         }))
     };
+    // GEN-10c: a field can forward the entire pack as its argument list.
+    let field = |ty: &Type| {
+        if let Type::Named { arguments, .. } = ty
+            && let [GenericArgument::Type(Type::Parameter { at, .. })] = arguments.as_slice()
+            && *at == pack.at
+        {
+            return true;
+        }
+        pack_only_in_tuples(ty, pack.at)
+    };
     if packs.len() > 1
         || !read.parents.iter().all(passed_on)
-        || !read
-            .members
-            .iter()
-            .all(|member| pack_only_in_tuples(&member.ty, pack.at))
+        || !read.members.iter().all(|member| field(&member.ty))
     {
         return PackShape::Unsupported;
     }
@@ -1476,8 +1502,10 @@ impl Emitter<'_> {
             &specialized,
             &parameters[..read.generics.len()],
         ));
+        // Before the definitions: the delta of a struct with an `atomic<Node?>`
+        // field names the nullable of a `Node` (TYPE-16).
         if self_holding {
-            traits.push_str(&format!(
+            layout.parents.push_str(&format!(
                 "{specialized}struct {ns}::nullable_of<{qualified}>\n{{\n{INDENT}using type = ::{ns}::recursive<{qualified}>;\n}};\n",
                 ns = runtime::NAMESPACE,
             ));
@@ -1605,46 +1633,10 @@ fn abstract_class(
 
 #[cfg(test)]
 mod tests {
-    use hgl_analyser::{Argument, CORE_FILES, Detail, ParsedFile, Program, Scalar, Type, analyse};
-    use hgl_diagnostics::{Diagnostics, render};
-    use hgl_lexer::lex;
-    use hgl_parser::{Entry, Limits, parse};
-    use hgl_source::SourceMap;
+    use hgl_analyser::{Argument, Detail, Scalar, Type};
 
     use super::{Keeps, cpp_type, template_keeps};
-
-    /// The program of the module `m` that `source` is, with core.
-    fn analysed(source: &str) -> Program {
-        let mut sources = SourceMap::new();
-        let mut diagnostics = Diagnostics::new();
-        let mut trees = Vec::new();
-        for (name, text) in std::iter::once(("m.hgl", source)).chain(CORE_FILES) {
-            let file = sources.add(name, text).expect("add a file");
-            let tokens = lex(&sources, file, &mut diagnostics);
-            let tree = parse(
-                &sources,
-                file,
-                &tokens,
-                Entry::SourceFile,
-                Limits::default(),
-                &mut diagnostics,
-            );
-            trees.push((file, tree));
-        }
-        let parsed: Vec<ParsedFile> = trees
-            .iter()
-            .map(|(file, tree)| {
-                ParsedFile::new(*file, tree).with_source(sources.file(*file).clone())
-            })
-            .collect();
-        let program = analyse(&parsed, &mut diagnostics);
-        assert!(
-            !diagnostics.has_errors(),
-            "{}",
-            render::to_string(&sources, &diagnostics)
-        );
-        program
-    }
+    use crate::emit::analysed;
 
     /// TYPE-14, TYPE-16a: an atomic makes the `?` of `list<T>?` a mark of
     /// omission, which the template's delta property cannot leave out. A

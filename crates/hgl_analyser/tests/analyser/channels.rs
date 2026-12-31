@@ -897,6 +897,31 @@ adaptor single serves heard {
     );
 }
 
+/// CTRL-15, SVC-13 item 2: a while body can compose no calls.
+#[test]
+fn a_while_body_is_not_a_guaranteed_call() {
+    channels(
+        r#"adaptor skipped serves heard {
+    let off = false
+    while off { sink(1)
+        sink(2) }
+    heard = wire(1)
+}
+adaptor first_test serves heard {
+    while ({
+        let first = wire(1)
+        false
+    }) { sink(1) }
+    heard = wire(2) #! local:type/channel.call SVC-13
+}
+adaptor configured{enabled: bool} serves heard {
+    while enabled { let skipped = wire(1) }
+    heard = wire(2)
+}
+"#,
+    );
+}
+
 /// SVC-13 item 2, ERR-9: a loop that calls one channel at two places says so
 /// once, and still says that it repeats another.
 #[test]
@@ -1555,6 +1580,67 @@ fn configured_labels_follow_implementation_dependencies() {
     }
 }
 
+/// CTRL-6, UNIT-13, EXPR-13: naming the configured result preserves
+/// its value for both the return check and the duplicate diagnostic.
+#[test]
+fn configured_labels_follow_named_constants() {
+    channels(
+        r#"const FIRST: bool = 0 =={forced: true} 0
+const SECOND: bool = 0 =={forced: false} 0
+const ALIAS: bool = SECOND
+const fn covered(fast: bool) -> i64 {
+    switch fast {
+        case FIRST: return 1
+        case false: return 2
+    }
+}
+const fn repeated(fast: bool) -> i64 {
+    switch fast {
+        case ALIAS: return 1
+        case false: return 2 #! type/switch.duplicate_label CTRL-6
+        default: return 3
+    }
+}
+impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
+"#,
+    );
+}
+
+/// CTRL-6, GEN-5, UNIT-13, TYPE-5: the second implementation is
+/// reached only through an initializer, after the first switch.
+#[test]
+fn configured_labels_follow_initializers_in_implementations() {
+    for (declaration, step) in [
+        ("const STEP: i64 = 0 +{offset: 0} 0", "STEP"),
+        ("struct Cfg { step: i64 = 0 +{offset: 0} 0 }", "Cfg().step"),
+    ] {
+        check_configured_labels_at_declaration(&format!(
+            "{declaration}
+impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => ((lhs + rhs + {step}) < 1) && forced
+impl const fn add_(lhs: i64, rhs: i64, offset: i64) -> i64 => lhs + rhs + offset"
+        ));
+    }
+}
+
+/// UNIT-8, CTRL-6: reading the label reaches the same field default
+/// through the implementation. The ordinary cycle check owns the error.
+#[test]
+fn configured_label_in_a_cyclic_field_default() {
+    channels(
+        r#"struct Cfg {
+    step: bool = { #! name/default.cycle UNIT-8
+        switch true {
+            case 0 =={forced: true} 0: {}
+            default: {}
+        }
+        true
+    }
+}
+impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => Cfg().step
+"#,
+    );
+}
+
 /// CTRL-6, GEN-7 I8: a builtin consumes a configured result on reread
 /// (coverage) and when placing a body that has a returning default.
 #[test]
@@ -1945,6 +2031,39 @@ fn no_channel() -> i64 => heard{reset: open()}() #! name/argument.unknown EXPR-2
 }
 
 // ---- Names (SVC-43) ----
+
+/// SVC-43, SVC-16 item 1, LEX-10: a receiving form calls only the inner
+/// channel. A qualified call still reserves its import alias.
+#[test]
+fn receiving_forms_do_not_reserve_unrelated_channel_names() {
+    marked(&[
+        ("a.hgl", "module a\nexport channel wire() -> i64\n"),
+        (
+            "m.hgl",
+            r#"module m
+channel conflate() -> i64
+channel burst() -> i64
+channel wire() -> i64
+feed heard() -> i64
+fn values(taken: atomic<list<i64>>) -> i64 { when valid(taken) { } }
+adaptor relay{conflate: i64 = 1} serves heard {
+    heard = conflate(wire())
+}
+adaptor batch{burst: i64 = 1} serves heard {
+    heard = values(burst{max_burst: burst}(wire()))
+}
+"#,
+        ),
+        (
+            "q.hgl",
+            r#"module q
+use a as burst
+feed heard() -> i64
+adaptor relay{burst: i64 = 1} serves heard { heard = burst::wire() } #! local:name/adaptor.hides_served SVC-43
+"#,
+        ),
+    ]);
+}
 
 /// SVC-43: no binding of an adaptor takes the name of a channel its body
 /// calls, or an alias one is called through.

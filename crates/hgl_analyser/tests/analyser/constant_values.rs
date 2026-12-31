@@ -963,7 +963,7 @@ fn a_local_list_size_checks_immediate_anonymous_captures() {
             "}\n",
             "fn unused(input: i64) -> i64 {\n",
             "    let width = (fn(x: i64) -> i64 {\n",
-            "        let kept = fn(y: i64) => (fn(z: i64) => input + z)(y)\n",
+            "        let kept = (fn(y: i64) => (fn(z: i64) => input + z)(y))(x)\n",
             "        return x + 3\n",
             "    })(3)\n",
             "    var held: list<i64, width>\n",
@@ -2465,6 +2465,39 @@ fn a_struct_argument_can_inherit_the_expected_type() {
     );
 }
 
+/// TYPE-3, GEN-8: a value parameter of a child's type can be passed on
+/// where its parent is expected, in a call and in a type. An unrelated
+/// struct, a parent for its child, a nullable for a required value and a
+/// list of children are refused where they are passed on.
+#[test]
+fn a_forwarded_struct_parameter_can_inherit_the_expected_type() {
+    let shared = concat!(
+        "abstract struct Base { id: i64 }\n",
+        "struct Child: Base { x: i64 }\n",
+        "struct Other { x: i64 }\n",
+        "const C: Child = Child(id: 1, x: 2)\n",
+        "struct Hold<const V: Base> { x: i64 }\n",
+        "const fn take<const V: Base>() -> i64 => V.id\n",
+        "const fn maybe<const V: Base?>() -> i64 => 1\n",
+        "const fn narrow<const V: Child>() -> i64 => V.x\n",
+        "const fn many<const VS: list<Base>>() -> i64 => 1\n",
+        "const fn relay<const N: Child>() -> i64 => take<N>() + maybe<N>()\n",
+        "const fn held<const N: Child>(h: Hold<N>) -> i64 => h.x\n",
+        "const fn entry() -> i64 => relay<C>()\n",
+    );
+    expect(shared, &[]);
+    for bad in [
+        "const fn bad<const N: Other>() -> i64 => take<N>()",
+        "const fn bad<const N: Other>() -> i64 => maybe<N>()",
+        "const fn bad<const N: Child?>() -> i64 => take<N>()",
+        "const fn bad<const N: Base>() -> i64 => narrow<N>()",
+        "const fn bad<const NS: list<Child>>() -> i64 => many<NS>()",
+        "const fn bad<const N: Other>(h: Hold<N>) -> i64 => h.x",
+    ] {
+        expect(&format!("{shared}{bad}\n"), &["14 type.mismatch"]);
+    }
+}
+
 /// GEN-8, EXPR-5, TYPE-3: applied struct arguments are invariant even
 /// when both constants name the same declaration.
 #[test]
@@ -2519,6 +2552,115 @@ fn bare_structs_bind_equalities_before_and_after_defaults() {
         ),
         &[],
     );
+}
+
+/// GEN-2d.2, GEN-3c, GEN-10b: a positive `any` over a struct's fields binds
+/// a list size before the defaults are taken. The first field that fits
+/// decides where nothing stands beside the `any`. A negation and a
+/// disjunction bind nothing.
+#[test]
+fn bare_structs_bind_a_list_size_from_a_field_before_defaults() {
+    let shared = concat!(
+        "struct Row {\n    name: str\n    marks: list<i64, 5>\n}\n",
+        "struct Two {\n    long: list<i64, 7>\n    short: list<i64, 5>\n}\n",
+        "struct Box<T> { v: T }\n",
+        "struct Mixed {\n    held: Box<i64>\n    texts: list<str, 3>\n    marks: list<i64, 5>\n}\n",
+    );
+    for (parameters, requires, bound) in [
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Row) { T == list<i64, N> }",
+            "5",
+        ),
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Row) { list<i64, N> == T }",
+            "5",
+        ),
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Mixed) { T == list<i64, N> }",
+            "5",
+        ),
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Two) { T == list<i64, N> }",
+            "7",
+        ),
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Two) { T == list<i64, N> } && N == 5",
+            "5",
+        ),
+        (
+            "const N: i64 = 2, const M: i64 = N + 1",
+            "any T in field_types(Row) { T == list<i64, N> }",
+            "5, 6",
+        ),
+        (
+            "const N: i64 = 2",
+            "!any T in field_types(Row) { T == list<i64, N> }",
+            "2",
+        ),
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Row) { T == list<i64, N> } || N == 2",
+            "2",
+        ),
+    ] {
+        expect(
+            &format!(
+                "{shared}struct W<{parameters}> requires {requires} {{ v: i64 }}\n\
+                 const fn read(w: W) -> W<{bound}> => w\n"
+            ),
+            &[],
+        );
+    }
+}
+
+/// GEN-3c.1, GEN-10b.3: a positive `any` over fields binds one size, once
+/// every other that its type names is resolved. While two are open it binds
+/// neither, and the `requires` is held to the defaults. A size named twice
+/// is one.
+#[test]
+fn a_field_binds_one_unresolved_size_of_a_bare_struct() {
+    let any = |ty: &str, row: &str| format!("any T in field_types({row}) {{ T == {ty} }}");
+    let shared = concat!(
+        "struct Nest { grid: list<list<i64, 5>, 7> }\n",
+        "struct Square { grid: list<list<i64, 5>, 5> }\n",
+    );
+    let two = any("list<list<i64, N>, M>", "Nest");
+    let sizes = "const N: i64 = 2, const M: i64 = 3";
+    for (parameters, requires, bound) in [
+        (sizes, format!("{two} && M == 7"), "5, 7"),
+        (sizes, format!("M == 7 && {two}"), "5, 7"),
+        (sizes, format!("{two} && N == 5"), "5, 7"),
+        (
+            "const N: i64 = 2",
+            any("list<list<i64, N>, N>", "Square"),
+            "5",
+        ),
+    ] {
+        expect(
+            &format!(
+                "{shared}struct W<{parameters}> requires {requires} {{ v: i64 }}\n\
+                 const fn read(w: W) -> W<{bound}> => w\n"
+            ),
+            &[],
+        );
+    }
+    for (parameters, requires) in [
+        (sizes, two),
+        ("const N: i64 = 2", any("list<list<i64, N>, N>", "Nest")),
+    ] {
+        expect(
+            &format!(
+                "{shared}struct W<{parameters}> requires {requires} {{ v: i64 }}\n\
+                 const fn read(w: W) -> i64 => w.v\n"
+            ),
+            &["5 requires.unmet"],
+        );
+    }
 }
 
 /// GEN-2d, GEN-8: defaults depend on bindings in either direction.
@@ -2724,9 +2866,7 @@ fn boxes_in_braces_keep_their_payload_types() {
     );
     let inferred = concat!(
         "members(x, S: {1, \"a\"}) + lists(x, L: [{1,}])",
-        " + members(y, S: {NONE_I,})",
-        // Brackets by name are read as before: #4064 has them.
-        " + members(y, S: [1]) + members(z, S: [\"a\"]) + members(z, S: {\"a\",}) + open(y, D: [\"a\": 1]) + lists(y, L: [{1,}, [2]])",
+        " + members(y, S: {NONE_I,}) + members(z, S: {\"a\",})",
     );
     expect(
         &format!(
@@ -2738,6 +2878,18 @@ fn boxes_in_braces_keep_their_payload_types() {
         ),
         &[],
     );
+    // Brackets by name are read as before, with the warning: #4064 has them.
+    for call in [
+        "members(y, S: [1])",
+        "members(z, S: [\"a\"])",
+        "open(y, D: [\"a\": 1])",
+        "lists(y, L: [{1,}, [2]])",
+    ] {
+        expect(
+            &format!("{shared}const fn a(y: i64, z: str) -> i64 => {call}\n"),
+            &["19 sequence.braces_expected"],
+        );
+    }
     for call in [
         "bag<{NONE_I,}>()",
         "bag<{SOME_I,}>()",
@@ -2753,7 +2905,7 @@ fn boxes_in_braces_keep_their_payload_types() {
         "open(x, D: {\"a\": BOX})",
         "members(x, S: {NONE_I,})",
         "lists(x, L: [{NONE_I,}])",
-        "lists(x, L: [[1], {NONE_I,}])",
+        "lists(x, L: [{1,}, {NONE_I,}])",
         "bag<{SOME_S,}>()",
         "members(x, S: {SOME_S,})",
         "members(x, S: {SOME_S, \"b\"})",
@@ -2899,7 +3051,13 @@ fn brackets_for_a_dictionary_are_held_where_they_are_written() {
                 "const fn c(x: Row<([1], [\"a\": 1])>) -> Row<([1.0], [\"a\": 1])> => x\n",
             )
         ),
-        &[],
+        &[
+            "9 sequence.braces_expected",
+            "9 sequence.braces_expected",
+            "10 sequence.braces_expected",
+            "11 sequence.braces_expected",
+            "11 sequence.braces_expected",
+        ],
     );
     expect(
         &format!(
@@ -2916,12 +3074,17 @@ fn brackets_for_a_dictionary_are_held_where_they_are_written() {
             )
         ),
         &[
+            // What is wrong with the first part ends the reading of the tuple.
             "9 type.mismatch",
             "10 type.mismatch",
             "11 generic.argument_constant",
+            "11 sequence.braces_expected",
             "12 generic.argument_constant",
+            "12 sequence.braces_expected",
             "13 generic.argument_constant",
+            "13 sequence.braces_expected",
             "14 generic.argument_constant",
+            "14 sequence.braces_expected",
         ],
     );
 }
@@ -3384,5 +3547,93 @@ fn late_reads_in_braces_are_checked_in_each_instance() {
             "26 set.duplicate_member",
             "27 set.duplicate_member",
         ],
+    );
+}
+
+/// CTRL-6, FN-14, TYPE-10: a covered default cannot make a width live.
+#[test]
+fn an_unreachable_connection_return_leaves_the_width_ordinary() {
+    expect(
+        "fn measured(input: i64, const fixed: i64) -> i64 {
+    let width = (fn(k: i64) -> i64 {
+        switch fixed > 0 {
+            case true: return 3
+            case false: return 4
+            default: return input
+        }
+    })(2)
+    var held: list<i64, width>
+    return input
+}
+",
+        &[],
+    );
+}
+
+/// GEN-8c, UNIT-13, EXPR-9: compare the fitted results of calls. A
+/// parameter passed to the same function keeps the key dynamic.
+#[test]
+fn calls_in_constant_keys_and_members() {
+    expect(
+        concat!(
+            "const fn one() -> i64 => 1\n",
+            "const fn echo(n: i64) -> i64 => n\n",
+            "const fn book() -> dict<i64, i64> => {one(): 7, 1: 9}\n",
+            "const fn bag() -> set<i64> => {1, echo(1)}\n",
+            "const fn live(n: i64) -> dict<i64, i64> => {echo(n): 7, 1: 9}\n",
+        ),
+        &["4 dict.duplicate_key", "5 set.duplicate_member"],
+    );
+}
+
+/// EXPR-7, GEN-33, EXPR-35, GEN-8c: calls select tuple positions and
+/// slices and expose a fixed list's bad index and a zero step.
+#[test]
+fn calls_in_positions_and_slices() {
+    expect(
+        concat!(
+            "const fn zero() -> i64 => 0\n",
+            "const fn one() -> i64 => 1\n",
+            "const fn past(xs: list<i64, 1>) -> i64 => xs[one()]\n",
+            "const fn first(p: tuple<i64, str>) -> i64 => p[zero()]\n",
+            "const fn bad(s: str) -> str => s[::zero()]\n",
+            "const fn head(p: tuple<i64, str>) -> tuple<i64> => p[:one()]\n",
+            "const fn echo(n: i64) -> i64 => n\n",
+            "const fn live(s: str, n: i64) -> str => s[::echo(n)]\n",
+        ),
+        &["4 list.index", "6 slice.step"],
+    );
+}
+
+/// LEX-12, EXPR-7: even a discarded list argument needs its zone lookup.
+/// A tuple requires a constant position, while the list checks it at runtime.
+#[test]
+fn a_call_cannot_hide_a_nested_zone_lookup() {
+    expect(
+        concat!(
+            "const fn pos(xs: list<zoned_datetime>) -> i64 => 1\n",
+            "const fn pair(t: tuple<i64, i64>) -> i64 => ",
+            "t[pos([@2026-09-03T09:30[Europe/London]])]\n",
+            "const fn single(t: list<i64, 1>) -> i64 => ",
+            "t[pos([@2026-09-03T09:30[Europe/London]])]\n",
+            "const fn explicit(t: list<i64, 1>) -> i64 => ",
+            "t[pos([@2026-09-03T09:30+01:00[Europe/London]])]\n",
+        ),
+        &["3 tuple.index", "5 list.index"],
+    );
+}
+
+/// ERR-9, EXPR-7, EXPR-35: only required positions reject the failed call.
+#[test]
+fn failed_calls_in_required_positions() {
+    expect(
+        concat!(
+            "const fn div(n: i64) -> i64 => 1 // n\n",
+            "const fn at(t: tuple<i64, str>) -> i64 => t[div(0)]\n",
+            "const fn part(t: tuple<i64, str>) -> tuple<i64> => t[:div(0)]\n",
+            "const fn item(xs: list<i64, 1>) -> i64 => xs[div(0)]\n",
+            "const fn step(s: str) -> str => s[::div(0)]\n",
+        ),
+        &["3 constant.failure", "4 constant.failure"],
     );
 }

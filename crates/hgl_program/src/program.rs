@@ -156,6 +156,13 @@ impl<T> Drop for Saved<'_, T> {
 }
 
 impl Program {
+    /// GEN-17: whether the operator being read is given the entry of `pack` at
+    /// `key` ([`Program::given_entries`]).
+    pub fn gives_entry(&self, pack: Location, key: &crate::types::ConstantValue) -> bool {
+        let given = self.given_entries.borrow();
+        (given.iter()).any(|(of, at)| *of == pack && at.same(key) == Some(true))
+    }
+
     /// Keeps what is read while the result lives apart from the program: a
     /// reading writes these tables through a shared reference, and a reading
     /// made only to be observed (CORE-11) leaves nothing in them that a
@@ -182,6 +189,8 @@ impl Program {
             selected_const_demands,
             // The allowance below puts this back.
             witness_paths: _,
+            // Emptied where the operator's use has been read.
+            given_entries: _,
             // `Typer::take_back` does, a module's `warning_reads` among them.
             unplanned_module_patterns: _,
             modules: _,
@@ -250,7 +259,8 @@ impl Program {
 
 /// GEN-39c, GEN-40: the implementation selected for a concrete struct or a
 /// mesh's key. The public declaration itself denotes its default block.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "test_hooks"), derive(PartialEq))]
 pub struct DispatchTarget {
     /// Module and declaration of the implementation.
     pub declaration: (usize, usize),
@@ -263,6 +273,45 @@ pub struct DispatchTarget {
     pub requirements: Vec<crate::hir::Answer>,
 }
 
+/// GEN-39c,e, GEN-40: count full equality checks for one dispatch type.
+/// Each invocation names its own thread-local counter and all its fields.
+#[cfg(feature = "test_hooks")]
+#[macro_export]
+macro_rules! count_dispatch_comparisons {
+    ($ty:ident, $counter:ident, $($field:ident),+ $(,)?) => {
+        std::thread_local! {
+            static $counter: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+
+        impl $ty {
+            /// Take the number of full comparisons on this test thread.
+            pub fn take_comparisons() -> usize {
+                $counter.replace(0)
+            }
+        }
+
+        impl PartialEq for $ty {
+            fn eq(&self, other: &Self) -> bool {
+                $counter.set($counter.get() + 1);
+                // Destructuring without `..` makes a new field a compile error
+                // until the comparison includes it. Both tuples borrow the fields.
+                let Self { $($field),+ } = self;
+                ($($field,)+) == ($(&other.$field,)+)
+            }
+        }
+    };
+}
+
+#[cfg(feature = "test_hooks")]
+count_dispatch_comparisons!(
+    DispatchTarget,
+    TARGET_COMPARISONS,
+    declaration,
+    generics,
+    type_packs,
+    requirements,
+);
+
 /// GEN-39c/d, GEN-40: one choice table per program and application of a
 /// dispatch or a mesh. A struct takes its entry in `choices`, and anything
 /// else takes `default`.
@@ -274,6 +323,9 @@ pub struct DispatchTable {
     pub dispatch: DispatchTarget,
     /// Concrete descendants and their unique implementations.
     pub choices: Vec<(Type, DispatchTarget)>,
+    /// GEN-39c,e, GEN-40: implementation slots for choices in order,
+    /// followed by the default slot when present. Filled after GEN-16.
+    pub slots: Vec<usize>,
     /// The block for an unknown struct, if one is declared. Where a mesh's
     /// key chooses nothing by its type, `choices` is empty and this is the
     /// one implementation of every key: a candidate or the block (GEN-40).
@@ -290,17 +342,44 @@ pub struct DispatchTable {
 }
 
 impl DispatchTable {
-    /// Each implementation that the table can choose, once: those of
-    /// `choices` in their order, then `default`.
-    pub fn implementations(&self) -> Vec<&DispatchTarget> {
-        let mut found: Vec<&DispatchTarget> = Vec::new();
+    /// GEN-39c,e, GEN-40: number canonical instances once per table.
+    /// Bindings, type packs and requirement answers all contribute.
+    pub fn index_implementations(&mut self, program: &Program) {
+        let mut numbers = HashMap::new();
         let chosen = self.choices.iter().map(|(_, target)| target);
-        for target in chosen.chain(&self.default) {
-            if !found.contains(&target) {
+        self.slots = chosen
+            .chain(&self.default)
+            .map(|target| {
+                let key = program.instance_key(
+                    target.declaration,
+                    &target.generics,
+                    &target.requirements,
+                    crate::instance_set::InstanceInputs {
+                        type_packs: &target.type_packs,
+                        ..Default::default()
+                    },
+                );
+                let next = numbers.len();
+                *numbers.entry(key).or_insert(next)
+            })
+            .collect();
+    }
+
+    /// Each implementation once in first-use order, including the block.
+    pub fn implementations(&self) -> Vec<&DispatchTarget> {
+        let mut found = Vec::new();
+        let chosen = self.choices.iter().map(|(_, target)| target);
+        for (target, &slot) in chosen.chain(&self.default).zip(&self.slots) {
+            if slot == found.len() {
                 found.push(target);
             }
         }
         found
+    }
+
+    /// GEN-39f: the block may already serve a known struct.
+    pub fn default_slot(&self) -> Option<usize> {
+        self.slots.get(self.choices.len()).copied()
     }
 }
 
@@ -396,6 +475,10 @@ pub struct Program {
     /// What each generic declaration leaves to its instances (GEN-7),
     /// recorded where it is admitted (`Program::obligations`).
     pub deferred_uses: std::cell::RefCell<crate::program_tables::Deferred>,
+    /// GEN-7b, GEN-17: the pack and the key of each entry that the operator
+    /// being read is given. An instance that reads the operator has them, so
+    /// what an `each` over the pack states holds of them in that reading.
+    pub given_entries: std::cell::RefCell<Vec<(Location, crate::types::ConstantValue)>>,
     /// What the reading of each body says of the requirements its
     /// declaration states (GEN-16i).
     pub requirement_uses:
@@ -1237,11 +1320,42 @@ pub struct ModuleFile {
     /// The names its `use` lines bind. They bind in this file only
     /// (UNIT-2).
     pub imports: Vec<Import>,
+    /// UNIT-2: first binding and first alias, indexed into the written list.
+    pub(crate) import_indices: HashMap<String, (usize, Option<usize>)>,
     /// The module or application path from the file header (UNIT-14).
     pub(crate) path_at: Location,
     /// The position of the file's header in the body store
     /// (`crate::body::BodyStore::files`).
     pub header: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// UNIT-2: binding candidates read by the resolver through the file index.
+    pub(crate) static IMPORT_CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl ModuleFile {
+    fn indexed_candidate(&self, index: usize) -> &Import {
+        #[cfg(test)]
+        IMPORT_CANDIDATES.set(IMPORT_CANDIDATES.get() + 1);
+        &self.imports[index]
+    }
+
+    /// UNIT-2: keep the first occurrence even when duplicates are diagnosed.
+    pub(crate) fn import(&self, name: &str) -> Option<&Import> {
+        self.import_indices
+            .get(name)
+            .map(|&(index, _)| self.indexed_candidate(index))
+    }
+
+    /// A qualified name searches only module aliases (UNIT-2).
+    pub(crate) fn alias(&self, name: &str) -> Option<&Import> {
+        self.import_indices
+            .get(name)?
+            .1
+            .map(|index| self.indexed_candidate(index))
+    }
 }
 
 /// One name bound by a `use` line.

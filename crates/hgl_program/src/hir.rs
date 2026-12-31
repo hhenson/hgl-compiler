@@ -302,6 +302,26 @@ impl DefaultExpr {
         pending
     }
 
+    /// TST-1: true where evaluating the default may select a candidate, itself
+    /// or in what it calls. A literal, a member of an enum, a module constant
+    /// and a collection of those select none.
+    pub fn may_select(&self) -> bool {
+        let mut selects = false;
+        self.value.walk(&mut |value| {
+            selects |= !matches!(
+                value.kind,
+                ExprKind::Literal(_)
+                    | ExprKind::EnumMember { .. }
+                    | ExprKind::Constant { .. }
+                    | ExprKind::Widen(_)
+                    | ExprKind::Tuple(_)
+                    | ExprKind::Sequence(_)
+                    | ExprKind::Pairs(_)
+            );
+        });
+        selects
+    }
+
     /// Treat the expression as a body for specialization and analysis of its locals.
     pub fn into_body(self) -> Body {
         Body {
@@ -451,10 +471,21 @@ pub struct Local {
     /// (EXPR-3: "Initialization fixes a binding's value/connection
     /// category").
     pub category: ValueCategory,
-    /// ERR-14: where the temporal input is declared whose endpoint this
-    /// `let` holds, `let x = a`. A use of the name is a use of that input,
-    /// so no statement declares the local and no expression reads it.
-    pub holds: Option<Location>,
+    /// ERR-14: the endpoint this `let` holds, where it holds one.
+    pub holds: Option<Held>,
+}
+
+/// The endpoint that an inferred `let` of a hook holds (ERR-14). An instance
+/// that reads an operand of a call again finds it here (GEN-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// The whole temporal input declared here, `let x = a`. A use of the name
+    /// is a use of that input, so no statement declares the local and no
+    /// expression reads it.
+    Input(Location),
+    /// A child of an input, `let x = a[0]`. The local's type is the endpoint
+    /// of the child, and an [`ExprKind::BoundChild`] reads it.
+    Child,
 }
 
 /// As the derived form has it, with [`Local::holds`] only where there is one.
@@ -467,8 +498,8 @@ impl std::fmt::Debug for Local {
             .field("kind", &self.kind)
             .field("ty", &self.ty)
             .field("category", &self.category);
-        if let Some(input) = &self.holds {
-            shown.field("holds", input);
+        if let Some(held) = &self.holds {
+            shown.field("holds", held);
         }
         shown.finish()
     }
@@ -698,6 +729,9 @@ pub enum Stmt {
         selector: Expr,
         /// The cases, in order.
         cases: Vec<Case>,
+        /// CTRL-6: the named cases cover the selector. A written default
+        /// is still checked, but its exit cannot reach the next statement.
+        covered: bool,
         /// The statements of `default:`, when there is one.
         default: Option<Vec<Stmt>>,
         /// Where the statement is written.
@@ -728,7 +762,7 @@ pub struct Header {
     /// True where the header writes a `modified` selector.
     pub selects: bool,
     /// What the handler requires to be valid: what its `valid`
-    /// selectors name, the temporal inputs and `out`, `valid()` every
+    /// selectors name (including `out` beside an input), `valid()` every
     /// temporal input and `valid([])` none. Where none of them sets the
     /// admission ([`Header::asks_valid`]), every temporal input beside
     /// what they name, but for a header that is `scheduled()` alone,
@@ -741,7 +775,7 @@ pub struct Header {
     /// True where a `valid` selector sets the handler's admission:
     /// `valid(a)`, `valid()` or `valid([])`. With none, "Omitting the
     /// validity selector requires all temporal inputs to be valid"
-    /// (TIME-3). `valid(out)` names no input and sets none.
+    /// (TIME-3). `valid(out)` stays in `conditions` in source order.
     pub asks_valid: bool,
     /// True where `scheduled()` stands alone or as a top-level
     /// conjunct: a wake by the node's scheduler or alarm runs it.
@@ -1159,6 +1193,10 @@ pub enum ExprKind {
         statements: Vec<Stmt>,
         /// The value.
         value: Option<Box<Expr>>,
+        /// Whether every path through it came to a `return` as it was read,
+        /// so that a tail it holds is not its value (CTRL-5, CTRL-10). Each
+        /// pass of a loop read once for each has blocks of its own (CTRL-16).
+        returns: bool,
     },
     /// `if condition { ... } else { ... }` (CTRL-10). A branch is a
     /// [`ExprKind::Block`], or the `If` of an `else if`.
@@ -1247,7 +1285,8 @@ pub enum ExprKind {
     },
     /// An `i64` taken as the `f64` of the same number, where an `f64`
     /// is wanted (EXPR-5, NUM-1), or a typed value boxed whole as `any`
-    /// (TYPE-8, GEN-5k). The source writes nothing for it.
+    /// (TYPE-8, GEN-5k), or a nullable whose present payload is boxed
+    /// for `any?` (TYPE-14). The source writes nothing for it.
     Widen(Box<Expr>),
     /// A nullable generic value materialized from its payload or a null
     /// literal (TYPE-14, GEN-8). The expression has the parameter's type.
@@ -1751,6 +1790,10 @@ pub struct ContextualArgument {
     /// whose entries differ, though they fit the first, has no type where one
     /// may yet be expected of it (EXPR-9).
     pub last: bool,
+    /// True where a block with state is among the arguments of the same call:
+    /// each argument is then read in its place alone, in written order, and
+    /// keeps no reading made before that (CTRL-10).
+    pub ordered: bool,
 }
 
 /// A fact about a binding, recorded by declaration location so it can be
@@ -2127,6 +2170,10 @@ pub struct AnonymousFunction {
     pub pack_captures: Vec<(usize, PackKey)>,
     /// The concrete arguments of the enclosing specialization, if any.
     pub specialization: AnonymousSpecialization,
+    /// FN-17: a caller gave it to the instance whose body names it. Its body
+    /// is specialized for where it is written, and the instance changes none
+    /// of it.
+    pub given: bool,
 }
 
 /// The enclosing call inputs that can determine an anonymous body's code.
@@ -2239,10 +2286,24 @@ pub struct TypePackArgument {
     /// A complete key list supplied by the call while tuple types still
     /// contain a splice marker (GEN-32).
     pub keys_from_arguments: bool,
-    /// The types are one pack of the enclosing declaration's, whole, and the
-    /// call passes on its named values or the function that names its entries: this pack has the
-    /// same keys as that one (GEN-17a).
-    pub keys_forwarded: bool,
+    /// GEN-17a: the caller pack that supplies all keys. Its types may
+    /// already be known from a tuple equality even while the keys depend
+    /// on the naming callback. In that case there is no remaining splice.
+    pub key_source: Option<Location>,
+    /// GEN-17a: entries supplied by a type equality have no keys of
+    /// their own. Their positions in `keys` only align passes with types.
+    pub pending_keys: Option<Box<PendingPackKeys>>,
+}
+
+/// What the declaration knows about keys of a reflected tail (GEN-17a).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingPackKeys {
+    /// The fixed inputs before the forwarded tail have their own keys.
+    pub start: usize,
+    /// Keys proved present by the caller, without assuming their order.
+    pub present: Vec<PackKey>,
+    /// Keys the caller proves absent from the tail.
+    pub absent: Vec<PackKey>,
 }
 
 /// The prefix of a function's inputs covered by the fixed part of a template.
@@ -2272,7 +2333,8 @@ impl TypePackArgument {
             reflected: None,
             keys,
             keys_from_arguments: false,
-            keys_forwarded: false,
+            key_source: None,
+            pending_keys: None,
         }
     }
 
@@ -2289,7 +2351,8 @@ impl TypePackArgument {
             reflected: None,
             keys,
             keys_from_arguments: false,
-            keys_forwarded: false,
+            key_source: None,
+            pending_keys: None,
         }
     }
 
@@ -2376,22 +2439,82 @@ impl TypePackArgument {
         }
     }
 
+    /// GEN-17a: the keys whose positions are known at this call.
+    pub fn known_keys(&self) -> &[PackKey] {
+        if let Some(pending) = &self.pending_keys {
+            &self.keys[..pending.start.min(self.keys.len())]
+        } else if self.key_source.is_some() {
+            // A named spread may follow explicit arguments (GEN-32).
+            let prefix = self
+                .types
+                .iter()
+                .position(|ty| self.element_source(ty).0.is_some())
+                .unwrap_or(0);
+            &self.keys[..prefix.min(self.keys.len())]
+        } else {
+            &self.keys
+        }
+    }
+
+    /// GEN-17a: a stated sequence can still be awaiting callback keys.
+    pub fn keys_pending(&self) -> bool {
+        self.key_source.is_some() || self.pending_keys.is_some()
+    }
+
+    /// GEN-17a/b: what the fixed prefix and the caller prove about a
+    /// key while a reflected tail has known types but unresolved names.
+    pub fn pending_membership(&self, key: &PackKey) -> Option<bool> {
+        let pending = self.pending_keys.as_ref()?;
+        if self.known_keys().contains(key) {
+            return Some(true);
+        }
+        if let PackKey::Position(index) = key
+            && !(pending.start..self.types.len()).contains(index)
+        {
+            return Some(false);
+        }
+        if pending.present.contains(key) {
+            return Some(true);
+        }
+        // Distinct proved keys each occupy one entry (GEN-17c).
+        (pending.absent.contains(key)
+            || pending.present.len() >= self.types.len().saturating_sub(pending.start))
+        .then_some(false)
+    }
+
     /// The type named by a compile-time key (GEN-17).
     pub fn member(&self, key: &crate::types::ConstantValue) -> Option<&Type> {
         use crate::types::ConstantValue;
 
-        self.keys
-            .iter()
-            .zip(&self.types)
-            .find_map(|(entry, ty)| match (entry, key) {
-                (PackKey::Name(name), ConstantValue::Str(given)) if name == given => Some(ty),
-                (PackKey::Position(pos), ConstantValue::Int(given))
-                    if usize::try_from(*given) == Ok(*pos) =>
-                {
-                    Some(ty)
-                }
-                _ => None,
-            })
+        let matches = |entry: &PackKey| match (entry, key) {
+            (PackKey::Name(name), ConstantValue::Str(given)) => name == given,
+            (PackKey::Position(pos), ConstantValue::Int(given)) => {
+                usize::try_from(*given) == Ok(*pos)
+            }
+            _ => false,
+        };
+        if let Some(index) = self.known_keys().iter().position(matches) {
+            return self.types.get(index);
+        }
+        // GEN-17a/b: a proved integer key specifies its position. A
+        // name alone selects a type only if all possible entries agree.
+        let pending = self.pending_keys.as_ref()?;
+        let entry = pending.present.iter().find(|entry| matches(entry))?;
+        match entry {
+            PackKey::Position(index) => self.types.get(*index),
+            PackKey::Name(_) => {
+                // GEN-17a: an entry with an integer key cannot have a name.
+                let mut possible = self
+                    .types
+                    .iter()
+                    .enumerate()
+                    .skip(pending.start)
+                    .filter(|(i, _)| !pending.present.contains(&PackKey::Position(*i)))
+                    .map(|(_, ty)| ty);
+                let first = possible.next()?;
+                possible.all(|ty| ty == first).then_some(first)
+            }
+        }
     }
 
     /// GEN-17a, condition 5: in a pack declared by position, a negative
@@ -2560,6 +2683,8 @@ impl Publication {
 pub struct TextCall {
     /// The compile-time pattern of `format`.
     pub pattern: String,
+    /// FMT-9: the call needs a cycle because no explicit clock supplies its engine time.
+    pub needs_cycle: bool,
     /// Selected FMT-5 conversions, indexed by arguments for `format`.
     pub conversions: Box<[Option<Expr>]>,
 }
@@ -2587,6 +2712,18 @@ pub enum PackKey {
     Name(String),
 }
 
+impl PackKey {
+    /// GEN-17a: a key is a name or a nonnegative position.
+    pub fn from_constant(value: &crate::types::ConstantValue) -> Option<Self> {
+        use crate::types::ConstantValue;
+        match value {
+            ConstantValue::Str(name) => Some(Self::Name(name.clone())),
+            ConstantValue::Int(position) => usize::try_from(*position).ok().map(Self::Position),
+            _ => None,
+        }
+    }
+}
+
 /// The type and key of one input of an instantiated pack parameter (FN-19).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PackInput {
@@ -2596,6 +2733,23 @@ pub struct PackInput {
     pub key: PackKey,
     /// The type of the entry after ordinary argument fitting.
     pub ty: Type,
+    /// FN-17: the function given whole as the entry, known at the call.
+    /// `None` for a runtime value. `Arc` shares one copy of its body.
+    pub function: Option<std::sync::Arc<Callee>>,
+}
+
+impl PackInput {
+    /// What a read of this entry of `pack` is: the function given whole,
+    /// which is known at the call (FN-17), or the entry's runtime value.
+    pub fn read(&self, pack: LocalId) -> ExprKind {
+        match &self.function {
+            Some(function) => ExprKind::StaticCallable(function.clone()),
+            None => ExprKind::PackEntry {
+                pack,
+                key: self.key.clone(),
+            },
+        }
+    }
 }
 
 /// The value of a literal.
@@ -2761,7 +2915,9 @@ impl Expr {
                     input.walk_nodes_at(child, visit)?;
                 }
             }
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 walk_statement_nodes_if_at(statements, child, visit)?;
                 if let Some(value) = value {
                     value.walk_nodes_at(child, visit)?;
@@ -2963,7 +3119,9 @@ impl Expr {
                     input.walk_nodes_mut(visit);
                 }
             }
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 walk_statement_nodes_mut(statements, visit);
                 if let Some(value) = value {
                     value.walk_nodes_mut(visit);

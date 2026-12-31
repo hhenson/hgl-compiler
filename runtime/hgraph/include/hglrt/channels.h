@@ -84,8 +84,8 @@ struct Names {
     str adaptor{};
     /// The channel with its generic arguments, `ticks<i64>`.
     str channel{};
-    /// The path it is bound at.
-    str path{};
+    /// SVC-3: only the default instance has no path.
+    std::optional<str> path{};
     std::source_location bind{}; // ERR-17.5
 };
 
@@ -140,10 +140,6 @@ class Instance {
     /// Makes the adaptor and starts it, in the run's start phase (CSVC-9,
     /// CSVC-18). A failure closes the instance and is thrown again, naming it.
     void start(datetime now);
-
-    /// A cycle begins: fixes the arrivals the cycle may take and the setting it
-    /// delivers. The first delivers `not_connected` (CSVC-22).
-    void begin_cycle();
 
     /// Stops the adaptor where a terminal `failed` asks for it (CSVC-42). It is
     /// called once the cycle has begun for every instance of the run, so that
@@ -256,6 +252,11 @@ class Instance {
     bool open_ = false;
 
   private:
+    friend class Adaptors;
+    /// With every instance locked, fix arrivals and deliver one setting
+    /// (initially not_connected, CSVC-22).
+    void begin_cycle(const Lock&);
+
     /// Where a terminal `failed` stands: none, waiting for its cycle, or
     /// delivered, after which a reset starts the adaptor.
     enum class Terminal { none, waiting, delivered };

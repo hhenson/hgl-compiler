@@ -12,7 +12,7 @@
 use hgl_analyser::Type;
 use hgl_lower::selection::Graph;
 use hgl_lower::services::BodyId;
-use hgl_lower::wire::{Arm, Call, Dispatched, LAYOUTS, Plan};
+use hgl_lower::wire::{Call, Dispatched, LAYOUTS, Plan};
 
 use super::lists::fixed_list;
 use super::structs::unheld_leaf;
@@ -88,9 +88,6 @@ impl Emitter<'_> {
         };
         let at = call.operation;
         let name = format!("{}{}", self.entry_name("dispatch", at), self.temporary());
-        let Some(first) = plan.arms.first() else {
-            return Some(self.missing_reason(at, &reasons::DISPATCH_EMPTY));
-        };
         let one = plan.plain(view).is_some();
         let form_of = if plan.enters.contains(&view) {
             Form::Round { enters: true }
@@ -114,21 +111,23 @@ impl Emitter<'_> {
         } else {
             self.dispatch_holds(bodies)
         };
+        let window_result = round && matches!(dispatch.result, Some(Type::RollingWindow { .. }));
         if round
+            && !window_result
             && let Some(window) = dispatch
                 .result
                 .as_ref()
                 .filter(|ty| holds_window(self.program, ty))
         {
-            // TYPE-11: the node that gives a layout's result passes on what
-            // changes, and not the samples that a window holds already (#4586).
+            // TYPE-11: a composite terminal still copies changes and loses the
+            // history of a window inside it (#4586).
             return Some(
                 self.missing_reason(at, reasons::with(&reasons::DISPATCH_ROUND_TYPE, &[window])),
             );
         }
         let selector = dispatch.selector;
         let Inputs {
-            parameters,
+            mut parameters,
             child,
             given,
             sources,
@@ -136,7 +135,7 @@ impl Emitter<'_> {
             what,
             selector_schema,
             child_selector,
-        } = self.dispatch_inputs(call, dispatch, first, form_of)?;
+        } = self.dispatch_inputs(call, dispatch, form_of)?;
         let mut definitions = String::new();
         let mut body = String::new();
         let result = call
@@ -150,7 +149,7 @@ impl Emitter<'_> {
                 || call.inputs.iter().enumerate().any(|(i, input)| {
                     i != selector
                         && input.constant.is_none()
-                        && self.keeps_given(&first.inputs[i].ty)
+                        && self.keeps_given(&dispatch.inputs[i])
                 }))
         {
             return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
@@ -173,7 +172,25 @@ impl Emitter<'_> {
             };
             ("void".into(), schema)
         };
-        if !plain {
+        if plan.arms.is_empty() {
+            // GEN-39d–f: no child can run. Keep the selector check alive even
+            // when nothing reads the result, so an unknown struct still fails.
+            for (index, parameter) in parameters.iter_mut().skip(1).enumerate() {
+                if index != selector {
+                    parameter.insert_str(0, "[[maybe_unused]] ");
+                }
+            }
+            definitions = self.dispatch_key(call, dispatch, plan, &selector_schema)?;
+            let parent = self.written_type(&dispatch.given, at)?;
+            body = format!(
+                "        using storage_ = ::hgraph::value_schema_descriptor<{parent}>::silent_storage;\n        static_cast<void>(::hgraph::value_schema_descriptor<storage_>::value_meta());\n        ::hglrt::keep(wiring_, ::hgraph::wire<choice_>(wiring_, {what}));\n"
+            );
+            if result.is_some() {
+                body.push_str(&format!(
+                    "        return ::hglrt::never<{schema}>(wiring_);\n"
+                ));
+            }
+        } else if !plain {
             let count = sources.len();
             let inputs = sources.join(", ");
             let key = if one {
@@ -268,7 +285,10 @@ impl Emitter<'_> {
                 "{}:{}:{number}",
                 self.program.modules[self.module].path, name
             ));
-            let output = if round && result.is_some() {
+            let output = if window_result {
+                // TYPE-11, CTRL-13: keep the window's endpoint and sample times.
+                format!("::hglrt::round_window(wiring_, {invoke})")
+            } else if round && result.is_some() {
                 // GEN-39g.6: a layout is chosen where it was not wired, so its
                 // result is always of a node of its own.
                 format!("::hglrt::selected_child_result(wiring_, {invoke})")
@@ -305,7 +325,7 @@ impl Emitter<'_> {
             let compiled = format!("::hglrt::compile_branch<{branch}>(wiring_, shaped_{configs})");
             body.push_str(&format!("        branches_.push_back(::hgraph::SwitchBranchGraph{{::hgraph::Value{{::hgraph::Int{{{number}}}}}, {compiled}}});\n"));
         }
-        if !plain {
+        if !plain && !plan.arms.is_empty() {
             let sources = if round {
                 // ERR-8, SVC-4: a layout is wired apart from the call on the round
                 // that chooses it, so that call says which feeds its parts read.
@@ -358,7 +378,6 @@ impl Emitter<'_> {
         &mut self,
         call: &Call,
         dispatch: &Dispatched,
-        first: &Arm,
         form: Form,
     ) -> Option<Inputs> {
         let plain = form == Form::Plain;
@@ -395,10 +414,10 @@ impl Emitter<'_> {
                 let schema = if index == selector {
                     selector_schema.clone()
                 } else {
-                    self.temporal_schema(&first.inputs[index].ty, at)?
+                    self.temporal_schema(&dispatch.inputs[index], at)?
                 };
                 parameters.push(format!("::hgraph::Port<{schema}> {arg}"));
-                let taken = first.inputs[index].ty.omission_removed();
+                let taken = dispatch.inputs[index].omission_removed();
                 if index == selector {
                     child.push(format!("::hgraph::Port<{child_selector}> {arg}"));
                     // GEN-39g.6, TYPE-3: calls that give another struct share a

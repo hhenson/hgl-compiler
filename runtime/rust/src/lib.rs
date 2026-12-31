@@ -40,6 +40,9 @@
 //! - [`Feed`] and [`Wiring::subscription`] link service clients to an
 //!   adaptor. A subscription gathers one set of keys across the root and
 //!   its members, with [`Wiring::feedback_subscription`] for a delayed input.
+//! - [`Wiring::mesh`] is a node that holds the members of joined meshes
+//!   (`host/mesh`). They ask each other in line, and an [`Asks`] is for
+//!   everybody else, whose keys reach the mesh in the next cycle.
 //! - [`Source`] drives a source body from one [`Yield`] to the next.
 //! - [`composite`] has the structs, tuples and fixed lists that a node reads or
 //!   gives, each part in place, and [`Wiring::parts`] the parts of an output.
@@ -151,6 +154,7 @@ pub use table::set::Set;
 pub use views::{In, NEVER, Out, Time};
 pub use wakes::Timer;
 pub use wiring::Captured;
-pub use wiring::{BranchScalar, Cases};
+pub use wiring::{Asks, Implementations};
+pub use wiring::{BranchScalar, Cases, Selector};
 pub use wiring::{NodeId, Splits, Storage, Wire, Wiring};
 pub use wiring::{ReduceStep, Reduction};

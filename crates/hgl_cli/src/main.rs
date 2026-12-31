@@ -6,6 +6,7 @@
 //! ```text
 //! hgl tokens <file>     source text --[lex]--> tokens, printed one per line
 //! hgl tree <file>       tokens --[parse]--> syntax tree, printed as an outline
+//! hgl format <path>     syntax tree --[lay out]--> source text, in its one layout
 //! hgl check [roots]     syntax trees --[analyse]--> program; its errors reported, each
 //!                       rejection case left out and checked
 //! hgl doc [roots]       program --[document]--> JSON API model
@@ -20,7 +21,8 @@
 //! hgl libraries         hgl.toml, hgl.lock --> each library of the build, printed
 //! ```
 //!
-//! `tokens` and `tree` read one file. Program commands read every `.hgl`
+//! `tokens` and `tree` read one file, and `format` reads each file on its
+//! own. Program commands read every `.hgl`
 //! file under the roots given or found through `hgl.toml` (LIB-12).
 //! `test --target` also runs the program's tests on that target.
 //!
@@ -48,10 +50,13 @@
 //!
 //! A file that is not UTF-8 is source the language rejects (LEX-16), so it
 //! exits with status 1 and a diagnostic like any other rejection.
+//!
+//! `hgl format --check` exits with status 1 where a file would change.
 
 mod check_json;
 mod doc;
 mod fetch;
+mod format;
 mod libraries;
 mod open_calls_json;
 mod progress;
@@ -73,7 +78,7 @@ use hgl_driver::checked::{self, CheckedProgram};
 use hgl_driver::replace::{self, Replacement};
 use hgl_driver::report::{count, print_empty_test_selection, print_report, report};
 use hgl_driver::source::{
-    CORE_MODULE, Parsed, ProgramSources, discover_sources, parse_program, parse_program_as_written,
+    CORE_MODULE, Parsed, ProgramSources, parse_program, parse_program_as_written,
     parse_program_examples_apart, parse_sources, read_source,
 };
 use hgl_driver::target::{
@@ -137,6 +142,9 @@ enum Command {
     Tokens(TokensArgs),
     /// Print the syntax tree of a source file.
     Tree(TreeArgs),
+    /// Format source files in place: indentation, the spaces between
+    /// tokens, blank lines and comments.
+    Format(format::FormatArgs),
     /// Check a program: every `.hgl` file under the source roots, each
     /// rejection case (`# expect-error`) left out and checked as `test` does.
     Check(CheckArgs),
@@ -524,13 +532,14 @@ struct NativeArgs {
     #[arg(long, value_name = "LEVEL", value_parser = optimisation_level())]
     optimise: Option<Optimisation>,
 
-    /// Run at most N C++ compiles at once, in all that this command builds;
+    /// Run at most N compiles at once, in all that this command builds;
     /// `test` also runs at most N test executables at once. Without it the
     /// environment or the build tool gives the number.
     #[arg(short, long, value_name = "N", value_parser = jobs)]
     jobs: Option<NonZeroUsize>,
 
     /// Skip building and using the precompiled C++ header for module units.
+    /// It changes nothing for a target that writes no C++.
     #[arg(long, env = "HGL_NO_PCH")]
     no_pch: bool,
 }
@@ -547,8 +556,9 @@ fn jobs(text: &str) -> Result<NonZeroUsize, String> {
 #[derive(Args)]
 struct DenyArgs {
     /// Reject what the check NAME finds, and build and run nothing then.
-    /// `debug-print` finds each call of core's `debug_print`. May be
-    /// repeated.
+    /// `debug-print` finds each call of core's `debug_print`, and
+    /// `missing-docs` each exported declaration, field, enum member and
+    /// native property with no documentation comment. May be repeated.
     #[arg(long = "deny", value_name = "NAME", value_parser = denied_name())]
     denied: Vec<Denied>,
 }
@@ -681,6 +691,10 @@ fn main() -> ExitCode {
             // `move` gives the closure the arguments to keep, since it
             // runs on another thread.
             on_stack_of(stack, move || tree(&arguments))
+        }
+        Command::Format(arguments) => {
+            let stack = Limits::DEFAULT.stack_size();
+            on_stack_of(stack, move || format::run(&arguments))
         }
         // A command that analyses needs the analyser's stack too, which
         // is the larger.
@@ -929,32 +943,6 @@ fn tree(arguments: &TreeArgs) -> ExitCode {
     report(&sources, diagnostics)
 }
 
-/// Reads check inputs with diagnostic names that preserve non-UTF-8 path bytes.
-fn check_sources(roots: &[SourcePath]) -> Result<ProgramSources, ExitCode> {
-    hgl_driver::progress::begin(hgl_driver::progress::Phase::Reading);
-    let paths = discover_sources(roots, |_, _, _| {})?;
-    let mut inputs = ProgramSources::read_paths(&paths)?;
-    if paths.iter().all(|source| source.path.to_str().is_some()) {
-        return Ok(inputs);
-    }
-    let mut names: std::collections::HashSet<_> = paths
-        .iter()
-        .filter_map(|source| source.path.to_str())
-        .map(str::to_owned)
-        .collect();
-    for (source, (name, _)) in paths.iter().zip(&mut inputs.files) {
-        if source.path.to_str().is_none() {
-            // OS string debug formatting escapes the original bytes and quotes the path.
-            let mut escaped = format!("<non-UTF-8 path {:?}>", source.path.as_os_str());
-            while !names.insert(escaped.clone()) {
-                escaped.push('>');
-            }
-            *name = escaped;
-        }
-    }
-    Ok(inputs)
-}
-
 /// `hgl check`: lexes and parses every source file of a program, analyses
 /// the program, and reports what is wrong with it.
 ///
@@ -979,7 +967,7 @@ fn check_sources(roots: &[SourcePath]) -> Result<ProgramSources, ExitCode> {
 /// nodes, sources, graphs and tests. The output says what is checked,
 /// and that no test is run.
 fn check(arguments: &CheckArgs) -> ExitCode {
-    let inputs = match check_sources(&arguments.project.roots) {
+    let inputs = match ProgramSources::read(&arguments.project.roots) {
         Ok(inputs) => inputs,
         Err(status) => return status,
     };

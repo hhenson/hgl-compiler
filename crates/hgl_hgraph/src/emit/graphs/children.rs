@@ -283,7 +283,7 @@ impl Printer<'_> {
         let key = self.supply(emitter, scope, key);
         match node {
             Some((name, element)) => {
-                format!("::hgraph::wire<{name}>({WIRING}, {port}, {key}).as<{element}>()")
+                format!("::hglrt::shared_node<{name}>({WIRING}, {port}, {key}).as<{element}>()")
             }
             None => {
                 let site = emitter.location_argument(key_at);
@@ -316,7 +316,7 @@ impl Printer<'_> {
             return "0".into();
         };
         format!(
-            "::{ns}::{native}({port}, {key}, {ordinary}, ::{ns}::IndexSource::{source}, [&] {{ return ::hgraph::wire<{node}>({WIRING}, {port}, {key}).template as<{element}>(); }})"
+            "::{ns}::{native}({port}, {key}, {ordinary}, ::{ns}::IndexSource::{source}, [&] {{ return ::hglrt::shared_node<{node}>({WIRING}, {port}, {key}).template as<{element}>(); }})"
         )
     }
 
@@ -468,7 +468,7 @@ impl Printer<'_> {
         let Some(schema) = emitter.temporal_schema(ty, at) else {
             return "0".into();
         };
-        emitter.note_constructed_leaf(ty);
+        emitter.note_constructed_leaf(ty, false);
         scope.acted = true;
         let mut fields = vec![String::new(); members.len()];
         for member in members {

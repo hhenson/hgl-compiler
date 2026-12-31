@@ -35,6 +35,29 @@ pub(crate) fn query_key(at: Location, arguments: &[(Location, Argument)]) -> Opt
     Some((at, keys))
 }
 
+/// Each struct application that `ty` names, itself included, at any depth of
+/// its written parts, in their order. Not those of a struct's fields.
+pub(crate) fn struct_applications(ty: &Type) -> Vec<Type> {
+    // `any_part` takes a shared closure: the `RefCell` lets it collect.
+    let found = RefCell::new(Vec::new());
+    ty.any_part(
+        &|part| {
+            if matches!(
+                part,
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+            ) {
+                found.borrow_mut().push(part.clone());
+            }
+            false
+        },
+        &|_| false,
+    );
+    found.into_inner()
+}
+
 /// A struct's layout for later stages.
 #[ext(LayoutChecks)]
 impl Program {
@@ -305,23 +328,7 @@ impl AppliedStructs {
     ) {
         let mut pending = vec![(root.clone(), Vec::new())];
         while let Some((ty, ancestors)) = pending.pop() {
-            let applications = RefCell::new(Vec::new());
-            ty.any_part(
-                &|part| {
-                    if matches!(
-                        part,
-                        Type::Named {
-                            kind: NamedKind::Struct,
-                            ..
-                        }
-                    ) {
-                        applications.borrow_mut().push(part.clone());
-                    }
-                    false
-                },
-                &|_| false,
-            );
-            for application in applications.into_inner() {
+            for application in struct_applications(&ty) {
                 let Type::Named {
                     module,
                     declaration,

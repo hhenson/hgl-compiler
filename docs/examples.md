@@ -14,7 +14,7 @@ it explains:
 | --- | --- |
 | `examples/NAME/README.md` | `examples/NAME/` |
 | `docs/releases/VERSION.md` | `docs/releases/VERSION/` |
-| [`docs/cheat-sheet.md`](cheat-sheet.md) | `docs/cheat-sheet/` |
+| [`docs/cheat-sheet.md`](cheat-sheet.md), and the page of each topic, `docs/cheat-sheet/TOPIC.md` | `docs/cheat-sheet/` |
 
 The examples are found by listing `examples/`, and the release notes by
 listing `docs/releases/`. Another kind of document is
@@ -65,6 +65,10 @@ expected output.
    ```
    ````
 
+   What a program writes to standard output is part of what `hgl run`
+   prints, before the run's publications. What it writes to standard error
+   is not compared.
+
    A `console no-run` fence is shown only, for a run whose output is not
    fixed, such as one in real time; the text says so.
 2. **Targets.** A document claims a target by showing a command that runs
@@ -95,11 +99,13 @@ expected output.
 6. **The index**, `examples/README.md`, links every `examples/NAME/` once,
    under a `##` heading that is its feature area, and each of its links
    resolves.
-7. **The cheat sheet.** The code in the first cell of each table row is in
-   a source, line breaks aside. What the release refuses or the target
+7. **The cheat sheet.** `docs/cheat-sheet.md` is the index, and links each
+   topic's page. The pages share the sources, and are one entry in
+   `checked_documents`. On each page, the code in the first cell of each
+   table row is in a source, line breaks aside. What the release refuses or the target
    declines is in the sources named `not_yet_*.hgl`, and a row says "not
-   yet" where its code is only there. The page shows no command: the tests
-   of its sources run on `hgraph`, where each passes but those of the
+   yet" where its code is only there. The pages show no command: the tests
+   of their sources run on `hgraph`, where each passes but those of the
    `not_yet_*.hgl` sources, which must not run. So a change that closes a
    gap fails here until it corrects the row.
 
@@ -148,4 +154,5 @@ and the author says so in Ready. Where the example has no point without
 the feature, the author sends `blocked`.
 
 A change that adds a capability adds an example or extends one, where a
-practical one exists, and links it from the release notes.
+practical one exists, and links it from the release notes. A new example is
+better than a longer one.

@@ -365,7 +365,7 @@ impl Emitter<'_> {
             _ => Otherwise::Covered,
         };
         let cases = choice.arms.iter().filter_map(|arm| match &arm.key {
-            Key::Label(label) => Some((&**label, arm.body.as_slice())),
+            Key::Label(label, _) => Some((&**label, arm.body.as_slice())),
             _ => None,
         });
         self.switch_text(
@@ -662,7 +662,7 @@ impl Emitter<'_> {
         for branch in &selection.branches {
             labels.push(match &branch.key {
                 Key::Condition(value) => Some(value.to_string()),
-                Key::Label(label) => Some(self.expression(scope, label)),
+                Key::Label(label, _) => Some(self.expression(scope, label)),
                 Key::Default | Key::Unmatched => None,
             });
         }
@@ -858,7 +858,7 @@ impl Emitter<'_> {
                 Key::Condition(value) => {
                     format!("The branch selected while the condition is `{value}`.")
                 }
-                Key::Label(case) => {
+                Key::Label(case, _) => {
                     format!(
                         "The branch of the `case` on line {}.",
                         self.line_of(case.at)
@@ -935,7 +935,7 @@ impl Emitter<'_> {
                 // CTRL-6: "Switch labels are typed source constants ...
                 // compared by resolved value": hgraph's `switch_` selects
                 // the first branch whose key equals the selector's value.
-                (Key::Condition(_) | Key::Label(_), Some(case)) => compiled.push(format!(
+                (Key::Condition(_) | Key::Label(..), Some(case)) => compiled.push(format!(
                     "::hgraph::SwitchBranchGraph{{::hgraph::Value{{static_cast<{key_type}>({case})}}, {graph_call}}}"
                 )),
                 (Key::Unmatched, _) => {
@@ -1484,7 +1484,28 @@ impl Emitter<'_> {
             if apart {
                 branch_scope.demands.clone_from(demand);
             }
-            let body = branch.body.body.as_slice();
+            let (wiring, body) = branch.split_wiring();
+            if let Some(discarded) = &branch.discarded {
+                // FN-3, CTRL-6: a return in the covered default ends only
+                // its wiring. The selection still receives silent outputs.
+                let result = discarded
+                    .result
+                    .as_ref()
+                    .and_then(|ty| emitter.temporal_schema(ty, at))
+                    .map_or_else(
+                        || "void".to_owned(),
+                        |schema| format!("::hgraph::Port<{schema}>"),
+                    );
+                let context = emitter.temporal.as_mut().expect("branch context");
+                let saved = std::mem::replace(&mut context.result, discarded.result.clone());
+                context.selection_branch = false;
+                text.push_str(&format!("{indent}(void)[&]() -> {result} {{\n"));
+                emitter.body(&mut branch_scope, wiring, 4, &mut text);
+                text.push_str(&format!("{indent}}}();\n"));
+                let context = emitter.temporal.as_mut().expect("branch context");
+                context.result = saved;
+                context.selection_branch = true;
+            }
             let (Some(schema), Some((last, statements))) = (
                 output.filter(|_| !branch.sources.is_empty()),
                 body.split_last(),

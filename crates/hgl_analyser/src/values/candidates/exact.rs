@@ -7,6 +7,7 @@ use super::*;
 use crate::body::terms::Operand;
 use crate::hir::dictionary_entries;
 use crate::values::Written;
+use crate::values::lifting::no_else_type;
 use crate::values::operands::SourceOperands;
 
 impl<'a> Typer<'a> {
@@ -32,7 +33,7 @@ impl<'a> Typer<'a> {
                 } else if let (Some(left), Some(right)) = (left_type, right_type) {
                     // TYPE-14: a parameter's `?` that marks omission is
                     // no part of what it takes.
-                    let (left, right) = (left.omission_removed(), right.omission_removed());
+                    let (left, right) = (self.omission_removed(left), self.omission_removed(right));
                     if matches!(left_place, Place::Generic(_))
                         && matches!(right_place, Place::Generic(_))
                         && let Some(node) = &argument.node
@@ -334,12 +335,11 @@ impl<'a> Typer<'a> {
     /// True where `exact` takes an `atomic<S>` as its S, lifted, and
     /// `parent` takes it as an atomic of a struct S inherits from. The
     /// first is no widening and the second is one (GEN-5d, GEN-5l). A `?`
-    /// on the argument or a parameter is a mark of omission and not part
-    /// of the comparison (TYPE-14).
+    /// that marks omission has already been removed from each parameter.
+    /// A nullable value parameter still widens the payload (TYPE-14).
     fn lifted_over_parent(&self, argument: &Given, exact: &Type, parent: &Type) -> bool {
-        let unmarked = |ty| not_null(Some(ty)).unwrap_or(ty);
-        matches!((unmarked(argument.ty()), unmarked(parent)), (Type::Atomic(held), Type::Atomic(parent))
-            if agree(held, unmarked(exact)) && self.widens(held, parent))
+        matches!((argument.ty().omission_removed(), parent), (Type::Atomic(held), Type::Atomic(parent))
+            if agree(held, exact) && self.widens(held, parent))
     }
 
     /// GEN-5 distinguishes exact types from nullable, parent, and `any`
@@ -353,7 +353,7 @@ impl<'a> Typer<'a> {
         expected: &Type,
         widening: bool,
     ) -> Option<bool> {
-        let expected = expected.omission_removed();
+        let expected = self.omission_removed(expected);
         if !whole(expected) {
             return None;
         }
@@ -375,7 +375,7 @@ impl<'a> Typer<'a> {
             || self.lifted_window(expected, true, &argument.value, Takes::Parameters)
             || self.lifted_fixed_list(expected, &argument.value)
         {
-            held = crate::held_type(self.env.program, argument.ty().omission_removed());
+            held = crate::held_type(self.env.program, self.omission_removed(argument.ty()));
             &held
         } else if let Some(alone) = &argument.alone {
             // GEN-5l.2: its fields are compared one by one, apart from it.
@@ -407,8 +407,46 @@ impl<'a> Typer<'a> {
         widening: bool,
         member: bool,
     ) -> Option<bool> {
+        if member
+            && let Type::Nullable(payload) = expected
+            && self.member_already_nullable(value, payload)
+        {
+            return Some(false);
+        }
         self.written_widening(value, expected, widening)
             .or_else(|| member.then_some(matches!(expected, Type::Nullable(_))))
+    }
+
+    /// CTRL-10, CTRL-13: without its enum, a member has unknown type and
+    /// `nullable(Unknown)` stays unknown. Check the branch values for null
+    /// and use the enum payload to classify a missing else in a graph.
+    fn member_already_nullable(&self, value: &Expr, payload: &Type) -> bool {
+        if matches!(value.ty, Type::Nullable(_))
+            || matches!(value.kind, ExprKind::Literal(hir::Value::Null))
+        {
+            return true;
+        }
+        if let ExprKind::If {
+            condition,
+            then,
+            otherwise: None,
+            ..
+        } = &value.kind
+        {
+            if !self.modes.graph() {
+                return true;
+            }
+            let selects = self.category(condition);
+            let ty = no_else_type(payload.clone(), selects, self.category(then));
+            if matches!(ty, Type::Nullable(_)) {
+                return true;
+            }
+        }
+        value.kind.branch_values().is_some_and(|branches| {
+            branches
+                .into_iter()
+                .any(|branch| self.member_already_nullable(branch, payload))
+        })
     }
 
     /// GEN-5l (R5): the same for an argument its place gives a type.
@@ -483,7 +521,7 @@ impl<'a> Typer<'a> {
         let actual = if literal && accepts_float(expected) {
             &floated
         } else {
-            actual.omission_removed()
+            self.omission_removed(actual)
         };
         if !whole(actual) {
             return None;
@@ -491,13 +529,15 @@ impl<'a> Typer<'a> {
         // GEN-5, TYPE-10: a fixed-size list at an unsized `list<T>` is an
         // exact match, not a widening; specificity then ranks `list<T, N>`
         // over `list<T>` (GEN-12).
-        if agree(actual, expected) || fixed_list_for_unsized(expected, actual) {
+        if agree(actual, expected) {
             return Some(false);
+        }
+        if let Some(widened) = fixed_list_widening(expected, actual) {
+            return Some(widened);
         }
         (matches!(expected, Type::Scalar(Scalar::Any))
             || (matches!(expected, Type::Nullable(_)) || wider_delta(expected))
                 && self.admits(expected, actual)
-            || fixed_list_for_parameter(expected, actual)
             || self.widens(actual, expected))
         .then_some(true)
     }

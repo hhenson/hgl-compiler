@@ -1,8 +1,9 @@
 //! The emit tests' front end, from named source text to analyser inputs.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use hgl_analyser::{CORE_FILES, CoreInput, ParsedFile, Program, analyse};
+use hgl_analyser::core_base::supply_core;
+use hgl_analyser::{CORE_FILES, ParsedFile, Program, analyse};
 use hgl_diagnostics::Diagnostics;
 use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, Parse, parse};
@@ -27,46 +28,12 @@ pub(super) fn read_program<'a>(
 }
 
 /// UNIT-1, UNIT-11: parse explicit files afresh in the supplied order,
-/// then attach the bundled core at this call's file IDs.
+/// then attach the shared bundled core at its supplied file IDs. If core
+/// reports anything, it is read here, so the reports reach this caller.
 pub(super) fn parse_files(files: &[(&str, &str)]) -> Parsed {
     let (mut sources, mut parsed, mut diagnostics) = parse_fresh_files(files.iter().copied());
-    let bundled = bundled_core();
-    for (index, (name, text)) in CORE_FILES.into_iter().enumerate() {
-        let file = sources.add(name, text).unwrap();
-        let input = match bundled {
-            Some(core) => core[index].attach(file),
-            None => parse_fresh_file(&sources, file, &mut diagnostics),
-        };
-        parsed.push(input);
-    }
+    parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
     (sources, parsed, diagnostics)
-}
-
-/// Share the silent parse and local verification of each bundled file.
-/// Keep the emit harness's empty omissions. If core reports anything,
-/// parse it in each caller so the reports keep that caller's locations.
-fn bundled_core() -> Option<&'static [Arc<CoreInput>]> {
-    static CORE: OnceLock<Option<Vec<Arc<CoreInput>>>> = OnceLock::new();
-    CORE.get_or_init(|| {
-        let mut sources = SourceMap::new();
-        let mut diagnostics = Diagnostics::new();
-        let mut core = Vec::new();
-        for (name, text) in CORE_FILES {
-            let file = sources.add(name, text).unwrap();
-            let tree = parse_file(&sources, file, &mut diagnostics);
-            diagnostics.publish_warnings();
-            if !diagnostics.is_empty() {
-                return None;
-            }
-            core.push(Arc::new(CoreInput::new(
-                sources.file(file).clone(),
-                tree,
-                Vec::new(),
-            )));
-        }
-        Some(core)
-    })
-    .as_deref()
 }
 
 /// Parse exactly the supplied files, including any patched core.
@@ -121,7 +88,6 @@ fn bundled_core_reuses_inputs_across_calls() {
     assert_eq!(second.len(), fresh.len());
 
     for (index, (shared, original)) in second.iter().zip(&fresh).enumerate() {
-        assert_eq!(shared.file, original.file);
         let source = sources.file(shared.file);
         let fresh_source = fresh_sources.file(original.file);
         assert_eq!(
@@ -132,12 +98,15 @@ fn bundled_core_reuses_inputs_across_calls() {
         assert!(shared.omit.is_empty());
         assert!(!original.shares_core());
         if index < explicit.len() {
+            assert_eq!(shared.file, original.file);
             assert!(!shared.shares_core());
             continue;
         }
-        // The first call has one fewer explicit file, moving each core ID.
+        // The first call has one fewer explicit file. Core keeps its IDs.
         let prior = &first[index - 1];
-        assert_ne!(prior.file, shared.file);
+        let position = index - explicit.len();
+        assert_eq!(shared.file.supplied_index(), Some(position));
+        assert_eq!(prior.file, shared.file);
         assert!(prior.shares_core() && shared.shares_core());
         assert!(Arc::ptr_eq(
             prior.source.as_ref().unwrap(),

@@ -19,6 +19,55 @@ fn read(text: &str) -> Lock {
     lock
 }
 
+/// LIB-7, LIB-14: the entry a library's source is named by, which the
+/// manifest reads as the same source.
+#[test]
+fn a_library_gives_the_entry_that_names_its_source() {
+    let git = |git: &str| Source::Release {
+        release: release("2026.12.1"),
+        git: git.to_owned(),
+        commit: commit('a'),
+    };
+    let rev = Source::Rev {
+        rev: commit('b'),
+        git: "https://e.org/x".to_owned(),
+        commit: commit('b'),
+    };
+    let path = Source::Path {
+        path: "local/../x".into(),
+        dependencies: Default::default(),
+    };
+    for (name, source, wanted) in [
+        (
+            "std",
+            git(crate::STD_ADDRESS),
+            "std = \"2026.12.1\"".to_owned(),
+        ),
+        (
+            "x",
+            git("https://e.org/x"),
+            "x = { git = \"https://e.org/x\", release = \"2026.12.1\" }".to_owned(),
+        ),
+        (
+            "std",
+            rev,
+            format!(
+                "std = {{ git = \"https://e.org/x\", rev = \"{}\" }}",
+                commit('b')
+            ),
+        ),
+        ("std", path, "std = { path = \"local/../x\" }".to_owned()),
+    ] {
+        let library = Library {
+            name: name.to_owned(),
+            source,
+            test: false,
+        };
+        assert_eq!(library.entry(), wanted);
+        manifest(&format!("[dependencies]\n{wanted}\n"));
+    }
+}
+
 /// A lock holding every kind of entry.
 fn full_lock() -> Lock {
     let project = manifest(&format!(
@@ -833,4 +882,34 @@ fn a_missing_lock_is_in_step_with_a_manifest_that_names_no_library() {
         check_in_step(None, &manifest(project_text()), &BTreeMap::new()),
         Err(OutOfStep::NoLock)
     );
+}
+
+/// LIB-9, LIB-10: each new manifest exposes only its successor, even
+/// when the chain is reached through both dependency tables.
+#[test]
+fn a_chain_advances_one_lock_row_at_a_time() {
+    let entry = |i| format!("lib{i} = {{ git = 'https://e.org/lib{i}', release = '2026.1.1' }}\n");
+    let project = manifest(&format!(
+        "[dependencies]\n{}[test-dependencies]\n{}",
+        entry(0),
+        entry(0)
+    ));
+    let rows = (0..50)
+        .map(|i| row(&format!("lib{i}"), "2026.1.1", false))
+        .collect();
+    let lock = Lock::new(&project, rows);
+    let graph = LockGraph::new(&lock, &project).unwrap();
+    let mut known = BTreeMap::new();
+    let mut frontier = graph.frontier(&known, true).unwrap();
+    for i in 0..50 {
+        assert_eq!(frontier.take_new(), [i]);
+        let dependencies = if i == 49 { String::new() } else { entry(i + 1) };
+        let (name, parsed) = library(&format!("lib{i}"), &dependencies);
+        known.insert(name, parsed);
+        frontier.advance(&known, &[i]).unwrap();
+    }
+    // Each table expands each loaded row once. Retracing every prefix
+    // would expand 2 * (1 + ... + 50) rows.
+    assert_eq!(graph.expansions.get(), 2 * 50);
+    assert!(frontier.take_new().is_empty());
 }

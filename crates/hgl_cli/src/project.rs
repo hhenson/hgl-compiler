@@ -11,7 +11,7 @@ use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, CommandFactory};
 use hgl_driver::EXIT_FAILED;
 use hgl_driver::target::PrepareArgs;
-use hgl_driver::tree::{SourcePath, Tree, TreeKind};
+use hgl_driver::tree::{MISSING_STD, SourcePath, Tree, TreeKind};
 use hgl_fetch::{Cache, Event, Missing};
 use hgl_manifest::{MANIFEST_FILE, Manifest, Source, compiler_release, find_manifest};
 
@@ -179,10 +179,10 @@ fn roots(
         .iter()
         .map(|held| held.library.name.clone())
         .collect();
-    let mine = tree(project, TreeKind::Project, None, uses.clone());
+    let mine = Arc::new(tree(project, TreeKind::Project, None, uses.clone()));
     let mut roots: Vec<SourcePath> = own.iter().map(|path| root(&mine, path)).collect();
     if test && let Some(tests) = &project.tests {
-        let mine = tree(project, TreeKind::Tests, None, uses);
+        let mine = Arc::new(tree(project, TreeKind::Tests, None, uses));
         roots.extend(tests.iter().map(|path| root(&mine, path)));
     }
     let compiler = compiler_release();
@@ -207,7 +207,9 @@ fn roots(
             Source::Release { release, .. } => (TreeKind::Fetched, Some(release.to_string())),
             Source::Rev { rev, .. } => (TreeKind::Fetched, Some(rev.clone())),
         };
-        let tree = tree(&manifest, kind, release, BTreeSet::new());
+        let mut tree = tree(&manifest, kind, release, BTreeSet::new());
+        tree.entry = held.library.entry();
+        let tree = Arc::new(tree);
         roots.extend(source(&manifest)?.iter().map(|path| root(&tree, path)));
     }
     Ok(roots)
@@ -220,21 +222,29 @@ fn source(manifest: &Manifest) -> Result<&[PathBuf], String> {
 }
 
 /// The tree `manifest` heads, with the names of the libraries it `uses` where
-/// it is the project's.
+/// it is the project's. A library's `[test-dependencies]` are for its own
+/// tests, which no user of it reads.
 fn tree(
     manifest: &Manifest,
     kind: TreeKind,
     release: Option<String>,
     uses: BTreeSet<String>,
-) -> Arc<Tree> {
-    Arc::new(Tree {
+) -> Tree {
+    let test_names = match kind {
+        TreeKind::Project | TreeKind::Tests => manifest.test_dependencies.keys().cloned().collect(),
+        TreeKind::Path | TreeKind::Fetched => BTreeSet::new(),
+    };
+    Tree {
         directory: manifest.directory().to_path_buf(),
         manifest: manifest.file.clone(),
         library: manifest.library.as_ref().map(|table| table.name.clone()),
         release,
         kind,
         uses,
-    })
+        names: manifest.dependencies.keys().cloned().collect(),
+        test_names,
+        entry: String::new(),
+    }
 }
 
 /// The root a manifest writes as `path`, relative to its directory.
@@ -242,16 +252,20 @@ fn root(tree: &Arc<Tree>, path: &Path) -> SourcePath {
     SourcePath {
         path: tree.directory.join(path),
         tree: Some(Arc::clone(tree)),
+        tests: tree.kind == TreeKind::Tests,
     }
 }
 
 /// LIB-14: UNIT-2 points at the module path of the failed import. Match
-/// its first identifier only, so e.g. `stdout` never gets this advice.
+/// its first identifier only, so e.g. `stdout` never gets this advice. A
+/// `use` refused for want of the project's entry points there too (LIB-12).
 fn missing_std(
     sources: &hgl_source::SourceMap,
     diagnostic: &hgl_diagnostics::Diagnostic,
 ) -> Option<&'static str> {
-    if diagnostic.code.as_str() != hgl_analyser::codes::IMPORT_UNKNOWN_MODULE {
+    if diagnostic.code.as_str() != hgl_analyser::codes::IMPORT_UNKNOWN_MODULE
+        && !diagnostic.project_lacks_entry
+    {
         return None;
     }
     let at = diagnostic.primary;
@@ -259,7 +273,7 @@ fn missing_std(
     let first = path
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .next();
-    (first == Some("std")).then_some("`std` is missing from `hgl.toml`. Run `hgl add std`")
+    (first == Some("std")).then_some(MISSING_STD)
 }
 
 #[cfg(test)]
@@ -319,6 +333,10 @@ mod tests {
             );
             write(tree.join("lib/m.hgl"), &format!("module {name}\n"));
         }
+        let cache = Cache::new(dir.join("cache"));
+        for name in ["far", "probe"] {
+            cache.index_fixture(name, COMMIT);
+        }
         write(dir.join("src/m.hgl"), "module app\n");
         write(dir.join("cases/m.hgl"), "module cases\n");
         Manifest::read_project(&dir.join("hgl.toml"))
@@ -373,6 +391,14 @@ mod tests {
                 &["far", "local"]
             };
             let uses: BTreeSet<String> = names.iter().map(ToString::to_string).collect();
+            let declared = |kind: TreeKind, names: &[&str]| -> BTreeSet<String> {
+                match kind {
+                    TreeKind::Project | TreeKind::Tests => {
+                        names.iter().map(ToString::to_string).collect()
+                    }
+                    TreeKind::Path | TreeKind::Fetched => BTreeSet::new(),
+                }
+            };
             let mut wanted: Vec<_> = wanted
                 .into_iter()
                 .map(|(source, (name, directory, kind))| SourcePath {
@@ -387,7 +413,18 @@ mod tests {
                             TreeKind::Project | TreeKind::Tests => uses.clone(),
                             TreeKind::Path | TreeKind::Fetched => BTreeSet::new(),
                         },
+                        names: declared(*kind, &["far", "local"]),
+                        test_names: declared(*kind, &["probe"]),
+                        entry: match kind {
+                            TreeKind::Project | TreeKind::Tests => String::new(),
+                            TreeKind::Path => format!("{name} = {{ path = \"{name}\" }}"),
+                            TreeKind::Fetched => format!(
+                                "{name} = {{ git = \"https://example.org/x\", \
+                                 rev = \"{COMMIT}\" }}"
+                            ),
+                        },
                     })),
+                    tests: *kind == TreeKind::Tests,
                 })
                 .collect();
             // The lock orders the libraries.

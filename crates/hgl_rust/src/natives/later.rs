@@ -11,7 +11,7 @@ const CAPABILITIES: &str = "Capability emission (2c.3)";
 #[cfg(test)]
 const COLLECTIONS: &str = "Collection storage and emission (3b, 3c)";
 #[cfg(test)]
-const LENGTH: &str = "Written in value code (`nodes::lists`). A lifted call waits";
+const LENGTH: &str = "Written in value code and lifted over a window (`graphs::lifted`)";
 #[cfg(test)]
 const HELD: &str = "Written in value code (`nodes::keyed`). A lifted call waits";
 #[cfg(test)]
@@ -33,7 +33,9 @@ const OUTPUT: &str = "Value calls and run output (2b)";
 #[cfg(test)]
 const ZONES: &str = "Time zone data (V3b)";
 #[cfg(test)]
-const STRUCTURAL: &str = "Structural equality and order (3a, 3c)";
+const EQUALITY: &str = "Written in value code (`nodes::ordinary`). A lifted call waits";
+#[cfg(test)]
+const STRUCTURAL: &str = "The order of abstract structs (3a, 3c)";
 #[cfg(test)]
 const TYPES: &str = "Enum and Type representation (3c)";
 #[cfg(test)]
@@ -82,7 +84,7 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     ("export native const fn all_valid<T>(input: endpoint<T>) -> bool", ENDPOINTS),
     ("export native const fn modified<T>(input: endpoint<T>) -> bool", ENDPOINTS),
     ("export native const fn delta_value<T>(input: endpoint<T>) -> delta<T>", ENDPOINTS),
-    ("export native const fn removed_value<V, Max, Min>(input: endpoint<rolling_window<V, Max, Min>>) -> V", ENDPOINTS),
+    ("export native const fn removed_value<V, Max, Min>(input: endpoint<rolling_window<V, Max, Min>>) -> V", "Written for input windows (`nodes::values`)"),
     ("export native const fn last_modified<T>(input: endpoint<T>) -> datetime?", ENDPOINTS),
     ("export native const fn invalidate<T>(input: endpoint<T>)", ENDPOINTS),
     ("export native const fn is_active<T>(input: endpoint<T>) -> bool", ACTIVITY),
@@ -230,7 +232,7 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     ("native impl const fn add_(lhs: zoned_datetime, rhs: duration) -> zoned_datetime", ZONES),
     ("native impl const fn sub_(lhs: zoned_datetime, rhs: duration) -> zoned_datetime", ZONES),
     (r#"native impl const fn eq_<T>(lhs: T, rhs: T) -> bool
-    requires !compare_(T, T)"#, STRUCTURAL),
+    requires !compare_(T, T)"#, EQUALITY),
     ("native impl const fn eq_(lhs: zoned_datetime, rhs: zoned_datetime, utc: bool = false) -> bool", ZONES),
     (r#"native impl const fn compare_<S>(lhs: S, rhs: S) -> CmpResult
     requires S in abstract struct"#, STRUCTURAL),

@@ -635,6 +635,9 @@ pub enum Read {
     /// ERR-3, ERR-12, ERR-14: a temporal input read by the name of a `let`
     /// that holds it. A null or tag test proves its fact of that name alone.
     Held,
+    /// EXPR-3, EXPR-18: the unassigned left operand of a compound
+    /// assignment whose first value still awaits graph placement.
+    UnassignedPlace,
 }
 
 impl Read {
@@ -651,6 +654,9 @@ impl Read {
 /// These HIR roles lack a separate identity after cloning.
 pub(crate) type ReadKey = (OwnerId, Read, Location);
 
+/// What is known at each entry kept for its graph instance (GEN-7).
+pub type KeptEntries = HashMap<(OwnerId, Location), Vec<hir::ArgumentFact>>;
+
 /// The sources retained by one body reading. HIR clones keep their typed
 /// location and role. Only the typer keeps the corresponding use. A trial
 /// can fill this table without rollback because the site depends solely
@@ -661,6 +667,10 @@ pub struct ReadSources {
     // shares the lexical records until it reads another operand.
     /// The site of each retained read.
     pub records: Option<Arc<HashMap<ReadKey, Site>>>,
+    /// The entries of dictionaries that the instance reads again in the
+    /// place their column settles (EXPR-9), each with what is known there
+    /// (ERR-3, ERR-12, TIME-4). Two readings of one keep what both know.
+    pub entries: Option<Arc<KeptEntries>>,
 }
 
 impl ReadSources {
@@ -737,6 +747,8 @@ pub struct Selecting {
     pub operator: OperatorRef,
     /// The generic arguments of the public operator signature.
     pub operator_generics: Vec<Argument>,
+    /// GEN-17: public packs used by inherited defaults after selection.
+    pub operator_type_packs: Vec<hir::TypePackArgument>,
     /// The public arguments written at the call, with holes for inferred
     /// ones. GEN-5c.5 asks which types the caller supplied.
     pub said: Option<Vec<Option<Argument>>>,

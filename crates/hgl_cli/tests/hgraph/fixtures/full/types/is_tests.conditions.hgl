@@ -231,7 +231,24 @@ const fn pack_passes<...Ps>(items: ...Ps) -> i64 {
     return n
 }
 
+# FN-19, CTRL-16, TYPE-18: select each entry before fitting or inferring the call.
+const fn pair_number(number: i64, text: str) -> i64 => number
+const fn second_entry<A, B>(a: A, b: B) -> B => b
+const fn direct<...Ts>(items: ...Ts) -> i64 =>
+    pair_number(...{for k in arg_keys(Ts): if type(items[k]) == type("") { "ok" } else { 7 }})
+const fn inferred<...Ts>(items: ...Ts) -> i64 =>
+    second_entry(...{for k in arg_keys(Ts): if k == 0 { "first" } else if type(items[k]) == type("") { 7 } else { 9 }})
+
+# CTRL-16, TYPE-18: the first key skips a call that cannot take its string.
+const fn only_int(x: i64) -> i64 => x
+const fn guarded<...Ts>(items: ...Ts) -> i64 =>
+    second_entry(...{for k in arg_keys(Ts): if (if k == 0 { true } else { type(only_int(items[k])) == type(1) }) { 1 }})
+
 test loop_passes {
+    assert guarded("text", 2) == 1
+    assert direct(1, "text") == 7
+    assert inferred(1, "text") == 7
+    assert inferred(1, 2) == 9
     let quote = FieldQuote(bid: 1)
     assert walk_fields(quote, 1) == 1
     assert walk_fields(quote, 1.0) == 3

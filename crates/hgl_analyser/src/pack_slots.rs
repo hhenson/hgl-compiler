@@ -2,7 +2,7 @@
 //! parameters (FN-8, GEN-10, FN-17). Part of the analyser's output: the
 //! monomorphisation pass ([`crate::monomorphise`]) gives each captured
 //! argument its own runtime slot and removes compile-time function
-//! slots, and lowering and a target read the slots.
+//! slots and entries, and lowering and a target read the slots.
 
 use crate::hir::{
     Argument, Body, Callee, ExprKind, LocalId, NodeMut, PackInput, PackKey, Stmt,
@@ -11,6 +11,7 @@ use crate::hir::{
 use crate::values::CallPackInputs;
 use crate::{Program, Signature, Type};
 use hgl_diagnostics::Location;
+use std::sync::Arc;
 
 /// A concrete parameter's origin in the unexpanded call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +53,7 @@ impl Slot {
 /// The pack captures of one call in the order in which it gives them.
 #[derive(Debug, Clone, Default)]
 pub struct Captures {
-    entries: Vec<(Slot, Type)>,
+    entries: Vec<(Slot, Type, Option<Arc<Callee>>)>,
 }
 
 impl Captures {
@@ -66,13 +67,20 @@ impl Captures {
         let entries = program
             .call_pack_inputs(callee, signature, arguments)
             .into_iter()
-            .map(|PackInput { parameter, key, ty }| {
+            .map(|input| {
+                let PackInput {
+                    parameter,
+                    key,
+                    ty,
+                    function,
+                } = input;
                 (
                     Slot {
                         parameter,
                         pack: Some(key),
                     },
                     ty,
+                    function,
                 )
             })
             .collect();
@@ -83,11 +91,12 @@ impl Captures {
     pub fn inputs(&self) -> Vec<PackInput> {
         self.entries
             .iter()
-            .filter_map(|(slot, ty)| {
+            .filter_map(|(slot, ty, function)| {
                 Some(PackInput {
                     parameter: slot.parameter,
                     key: slot.pack.clone()?,
                     ty: ty.clone(),
+                    function: function.clone(),
                 })
             })
             .collect()
@@ -97,7 +106,7 @@ impl Captures {
     pub fn ty(&self, argument: &Argument) -> Option<&Type> {
         self.entries
             .iter()
-            .find_map(|(slot, ty)| slot.takes(argument).then_some(ty))
+            .find_map(|(slot, ty, _)| slot.takes(argument).then_some(ty))
     }
 
     /// Expand the packed inputs, remove the static inputs and remap
@@ -156,10 +165,12 @@ impl Captures {
                 signature.parameters.push(parameter);
                 continue;
             }
-            for (offset, (slot, ty)) in self
+            // FN-17: an entry that is a function given whole is known at the
+            // call and takes no slot, as a parameter of function type.
+            for (offset, (slot, ty, _)) in self
                 .entries
                 .iter()
-                .filter(|(slot, _)| slot.parameter == index)
+                .filter(|(slot, _, function)| slot.parameter == index && function.is_none())
                 .enumerate()
             {
                 let mut name = match &slot.pack {

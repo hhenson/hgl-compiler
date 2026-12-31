@@ -66,6 +66,34 @@ impl Program {
         let name = &self.modules[adaptor.0].declarations[adaptor.1].name;
         count_body(self, name, body, false, diagnostics);
     }
+
+    /// CTRL-10, CTRL-15: read a guard using the same composed operand
+    /// results as the site check. Wiring still evaluates the whole guard.
+    pub fn composed_guard(
+        &self,
+        condition: &Expr,
+        locals: &[Local],
+        known: &[(LocalId, Rc<Expr>)],
+    ) -> Option<bool> {
+        let mut count = Count::new(self, locals, Purpose::Guard);
+        count.known_locals.extend_from_slice(known);
+        count
+            .evaluated(condition, &mut Sites::new())
+            .as_ref()
+            .and_then(boolean)
+    }
+
+    /// SVC-13, CTRL-15: the channels called on every path, independently
+    /// of how often each site runs. Lowering supplies its proof that a
+    /// sequence has at least one pass, including known immutable bounds.
+    pub fn guaranteed_channels(
+        &self,
+        body: &Body,
+        has_pass: impl Fn(&Expr, &[(LocalId, Rc<Expr>)]) -> bool,
+    ) -> BTreeSet<(usize, usize)> {
+        let mut count = Count::new(self, &body.locals, Purpose::Presence(&has_pass));
+        count.apart(&body.statements, None).into_keys().collect()
+    }
 }
 
 fn count_body(
@@ -75,22 +103,34 @@ fn count_body(
     declared: bool,
     diagnostics: &mut Diagnostics,
 ) {
-    let mut count = Count {
+    let mut count = Count::new(
         program,
-        adaptor,
-        declared,
-        locals: &body.locals,
-        known_locals: Vec::new(),
-        reported: BTreeSet::new(),
-        diagnostics,
-    };
+        &body.locals,
+        Purpose::Check {
+            adaptor,
+            diagnostics,
+        },
+    );
+    count.declared = declared;
     count.block(&body.statements, None, &mut Sites::new());
 }
+
+/// Planning reuses branch selection without repeating diagnostics.
+enum Purpose<'a> {
+    Check {
+        adaptor: &'a str,
+        diagnostics: &'a mut Diagnostics,
+    },
+    Guard,
+    Presence(&'a HasPass<'a>),
+}
+
+type HasPass<'a> = dyn Fn(&Expr, &[(LocalId, Rc<Expr>)]) -> bool + 'a;
 
 /// One adaptor's body, being counted.
 struct Count<'a> {
     program: &'a Program,
-    adaptor: &'a str,
+    purpose: Purpose<'a>,
     /// A generic declaration may rely on distinct labels in valid instances.
     declared: bool,
     locals: &'a [Local],
@@ -100,10 +140,20 @@ struct Count<'a> {
     /// The channels reported in the innermost loop body being counted, or
     /// else in the adaptor's.
     reported: BTreeSet<Id>,
-    diagnostics: &'a mut Diagnostics,
 }
 
-impl Count<'_> {
+impl<'a> Count<'a> {
+    fn new(program: &'a Program, locals: &'a [Local], purpose: Purpose<'a>) -> Self {
+        Self {
+            program,
+            purpose,
+            declared: false,
+            locals,
+            known_locals: Vec::new(),
+            reported: BTreeSet::new(),
+        }
+    }
+
     /// UNIT-12: a case's statements bind in the surrounding block.
     fn statements(&mut self, statements: &[Stmt], sites: &mut Sites) {
         walk_block_nodes_if(statements, None, &mut |node| self.node(node, sites));
@@ -129,7 +179,9 @@ impl Count<'_> {
         }
         let before = self.known_locals.len();
         let result = match &value.kind {
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 self.statements(statements, sites);
                 value
                     .as_deref()
@@ -253,6 +305,19 @@ impl Count<'_> {
                 self.passes(sequence, body, None, sites);
                 false
             }
+            Node::Statement(Stmt::While {
+                condition: Some(condition),
+                body,
+                ..
+            }) => {
+                // CTRL-15, SVC-13 item 2: the first test always runs.
+                // Only a known true test guarantees a first pass. Further
+                // passes are counted when the graph is built.
+                if self.evaluated(condition, sites).as_ref().and_then(boolean) == Some(true) {
+                    self.block(body, None, sites);
+                }
+                false
+            }
             Node::Statement(_) => true,
         }
     }
@@ -352,6 +417,16 @@ impl Count<'_> {
         tail: Option<&Expr>,
         sites: &mut Sites,
     ) {
+        let adaptor = match &self.purpose {
+            Purpose::Guard => return,
+            Purpose::Presence(has_pass) => {
+                if has_pass(sequence, &self.known_locals) {
+                    self.block(statements, tail, sites);
+                }
+                return;
+            }
+            Purpose::Check { adaptor, .. } => *adaptor,
+        };
         let Some(passes) = passes(sequence).filter(|passes| *passes > 0) else {
             return;
         };
@@ -369,9 +444,8 @@ impl Count<'_> {
                     at,
                     None,
                     format!(
-                        "this loop calls the channel `{name}` {passes} times, and `{}` calls it \
-                         at one place",
-                        self.adaptor
+                        "this loop calls the channel `{name}` {passes} times, and `{adaptor}` calls it \
+                         at one place"
                     ),
                 );
             }
@@ -398,10 +472,12 @@ impl Count<'_> {
             sites.insert(channel, at);
             return;
         };
+        let Purpose::Check { adaptor, .. } = &self.purpose else {
+            return;
+        };
         let name = self.name(channel);
         let message = format!(
-            "`{}` calls the channel `{name}` at a second place, and calls it at one",
-            self.adaptor
+            "`{adaptor}` calls the channel `{name}` at a second place, and calls it at one"
         );
         self.report(channel, at, Some(first), message);
     }
@@ -421,7 +497,10 @@ impl Count<'_> {
             message,
             "SVC-13",
         );
-        self.diagnostics.emit(match first {
+        let Purpose::Check { diagnostics, .. } = &mut self.purpose else {
+            return;
+        };
+        diagnostics.emit(match first {
             Some(first) => report
                 .with_related(first, "first called here")
                 .with_note("two branches of one `if` or `switch` over a connection are two places"),

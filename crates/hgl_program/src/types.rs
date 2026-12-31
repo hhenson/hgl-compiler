@@ -687,6 +687,37 @@ impl Type {
         self.any_part_within(test, constant, &|_| true)
     }
 
+    /// TYPE-8, TYPE-11, TYPE-16b: a delta keeps the window bounds in
+    /// its identity even when nested inside another value.
+    pub fn contains_window_delta(&self) -> bool {
+        let window = |ty: &Type| matches!(ty, Type::RollingWindow { .. });
+        // The inner search already visits every type inside a delta.
+        self.any_part_within(
+            &|ty| matches!(ty, Type::Delta(of) if of.any_part(&window, &|_| false)),
+            &|_| false,
+            &|ty| !matches!(ty, Type::Delta(_)),
+        )
+    }
+
+    /// True when `test` holds of a declaration, by its module and position, that
+    /// this type names at any depth: a struct's or an enum's, in a type argument
+    /// or a constant that is a type too, and the enum of a constant member.
+    pub fn names_declaration(&self, test: &dyn Fn((usize, usize)) -> bool) -> bool {
+        self.any_part(
+            &|part| {
+                matches!(part, Type::Named { module, declaration, .. }
+                    if test((*module, *declaration)))
+            },
+            &|constant| match &constant.value {
+                ConstantValue::Type(ty) => ty.names_declaration(test),
+                ConstantValue::Member(member) => {
+                    member.of.as_ref().is_some_and(|of| test(of.declared))
+                }
+                _ => false,
+            },
+        )
+    }
+
     /// [`Type::any_part`] that looks inside a part only where `enter`
     /// says so. A part it does not enter is tested itself.
     pub fn any_part_within(
@@ -934,7 +965,9 @@ fn is_settled_own_delta(of: &Type) -> bool {
     match of {
         Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => false,
         Type::Atomic(inner) => matches!(**inner, Type::Nullable(_)),
-        Type::RollingWindow { .. } => false,
+        // GEN-3d, TYPE-16a: stripping can expose an atomic or a window
+        // whose delta is its payload. Keep outer delta and atomic until then.
+        Type::StripNull(_) | Type::RollingWindow { .. } => false,
         _ => true,
     }
 }
@@ -1117,6 +1150,11 @@ pub enum ConstantValue {
         /// TYPE-14: whether a lift can observe absence. Substitution
         /// may need this fact without access to the declaration.
         nullable: bool,
+        /// GEN-8, EXPR-5: the constant written as a generic argument, by its
+        /// module and declaration, where its value is this one: `M` of
+        /// `const M: Base? = CHILD`. The argument is held to the type `M` is
+        /// declared with. It is no part of which constant this is.
+        alias: Option<Box<(usize, usize)>>,
     },
     /// A member of an enum constructed from what names a generic value
     /// parameter: `Side(N)` (TYPE-7). Which member it is is known once

@@ -43,6 +43,40 @@ fn linear(work: Work, met: bool, source: impl Fn(usize) -> String) {
     assert!(twice <= 2 * once, "{work:?}: {once} and then {twice}");
 }
 
+/// SVC-3, SVC-3b, SVC-11 item 10: distinct paths of a plain feed need
+/// no argument comparisons and one display name each, even on repeated use.
+#[test]
+fn many_paths_of_one_feed_are_named_once() {
+    let paths = 200;
+    let binds = each(paths, "\n", |i| format!("    bind source at \"p{i}\""));
+    let source = format!(
+        "module m\nfeed price() -> i64\nadaptor source serves price {{ price = 1 }}\n{}",
+        quiet(&binds)
+    );
+    let program = program(&[("m.hgl", &source)]);
+    let mut diagnostics = Diagnostics::new();
+    let (comparisons, names) = counted(Work::InstanceName, || {
+        let (lowered, comparisons) = counted(Work::InstanceComparison, || {
+            crate::lower(&program, LIMITS, PASSES, &mut diagnostics)
+        });
+        let services = &lowered.services;
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(services.instances().len(), paths);
+        for (number, instance) in services.instances().iter().enumerate().rev() {
+            let path = instance.path.as_ref().unwrap();
+            for _ in 0..2 {
+                assert_eq!(
+                    services.name(&program, number),
+                    format!("m::price at {path:?}")
+                );
+            }
+        }
+        comparisons
+    });
+    assert_eq!(comparisons, 0);
+    assert_eq!(names, paths);
+}
+
 /// CEVAL-1: each trace of an eval is matched with the input it is replayed to
 /// in one pass over both.
 #[test]
@@ -155,7 +189,7 @@ test t {
         let mut wiring = crate::instances::run_wiring(&program, call, &value.ty).expect("a wiring");
         let gone = wiring.inputs.remove(1).0;
         let error = wired(&site, value, wiring).expect_err("a trace with no input");
-        assert_eq!(error.reason.name, reasons::EVAL_TRACE.name);
+        assert_eq!(error.reason.name, reasons::RULED_OUT.name);
         assert_eq!(error.at, arguments[gone].value.at);
         refused += 1;
     });
@@ -562,4 +596,16 @@ test t {{
         let (refused, _) = failed(count, "quotes(s)");
         unmade_at(&refused, "g0<N + 1>(s)");
     }
+}
+
+/// UNIT-12, FN-14: each switch compares its uses with one body count.
+#[test]
+fn sequential_switches_share_the_body_mention_count() {
+    linear(Work::MentionedDeclaration, true, |count| {
+        let switches = each(count, "\n", |index| {
+            format!("    switch x {{ default: let v{index} = x }}")
+        });
+        let last = count - 1;
+        format!("module m\nconst fn pick(x: i64) -> i64 {{\n{switches}\n    return v{last}\n}}\n")
+    });
 }

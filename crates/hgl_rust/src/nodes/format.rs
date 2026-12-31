@@ -13,7 +13,6 @@ use hgl_value_rules::format::{Of, Spec};
 use hgl_value_rules::pattern::{self, Part, Pattern};
 
 use super::Writer;
-use super::values::Repr;
 
 /// Where the generated code finds the functions of a specifier.
 const FORMAT: &str = "::hgl_value_rules::format";
@@ -27,13 +26,13 @@ impl Writer<'_> {
         let mut text = String::from("{ ");
         for (index, argument) in plan.arguments.iter().enumerate() {
             let value = &argument.value;
-            let Some(repr) = Repr::of(&value.ty) else {
+            let Some(repr) = self.repr(&value.ty) else {
                 return self.missing(
                     value.at,
                     format_args!("the type `{}` in `format`", value.ty),
                 );
             };
-            let operand = self.fitted(value, Some(repr), depth);
+            let operand = self.fitted(value, Some(&repr), depth);
             let _ = write!(
                 text,
                 "let {}: {} = {operand}; ",
@@ -50,12 +49,13 @@ impl Writer<'_> {
                 FormatPart::Field {
                     argument,
                     specifier,
+                    ..
                 } => {
                     let value = &plan.arguments[*argument].value;
                     let name = temporary(*argument);
                     text.push_str(&self.field(&name, &value.ty, specifier, value.at));
                 }
-                FormatPart::Clock(name) => {
+                FormatPart::Clock { name, .. } => {
                     return self.missing(at, format_args!("the place `{{{name}}}` in `format`"));
                 }
             }
