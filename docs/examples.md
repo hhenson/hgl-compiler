@@ -154,4 +154,5 @@ and the author says so in Ready. Where the example has no point without
 the feature, the author sends `blocked`.
 
 A change that adds a capability adds an example or extends one, where a
-practical one exists, and links it from the release notes.
+practical one exists, and links it from the release notes. A new example is
+better than a longer one.

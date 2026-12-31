@@ -119,7 +119,9 @@ and `import.undeclared_library` (LIB-12), for the
 `generic.choice_limit` (GEN-14),
 `generic.length_limit` (GEN-10), `range.passes` (CTRL-16), those of
 [services and adaptors](architecture/analyser.md#services-and-adaptors)
-(hhenson/hgl_spec#479) and `application.value` (UNIT-14).
+(hhenson/hgl_spec#479), `application.value` (UNIT-14), and two warnings of the
+reading of brackets that ends with #4064, `operator.sequence_reading` (GEN-5g)
+and `sequence.braces_expected` (EXPR-9).
 `generic.choice_limit` bounds overlapping parser alternatives during lowering. `generic.length_limit` bounds the search for lengths of
 the type packs spread in a list of generic arguments: 10,000 failed tries
 for each application. `application.value` marks a module's constant or default that two
@@ -258,7 +260,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
 | `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them; reads the names a provider's object defines |
 | `proc-macro2` | `hgl_analyser`, `hgl_hgraph` and `hgl_rust` tests, `hgl_build_tool` | lexes Rust source for the boundary checks (#1552, #1656, #3097) and supplies source line positions for edited test functions (#4461) |
-| `syn` | `hgl_analyser`'s tests, `hgl_build_tool` | parses Rust source to find items that would hide a `WrittenForm` tag (#1552) and locates test function bodies for Ready (#4461) |
+| `syn` | `hgl_analyser`'s tests, `hgl_build_tool` | parses Rust source to find items that would hide a `WrittenForm` tag (#1552), locates test function bodies for Ready (#4461) and follows test modules across packages (#4900) |
 
 The hgraph target's build driver runs programs, not crates: GCC 15 or
 later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`
@@ -266,7 +268,18 @@ later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`
 see [hgraph](architecture/hgraph.md). The hgl-rust target's runs `cargo`.
 
 The test pack uses Cargo's test artifacts, Git's tracked sources and `tar`
-with XZ compression. On Linux its SDK steps link with the Rust toolchain's
+with gzip compression. By default it includes the workspace and doctests.
+For a pull request, `pack-tests --pull-request` can select list
+checks and changed harnesses from Cargo metadata and Rust module paths.
+Missing bases and uncertain selections keep the full pack. The manifest
+records the kind. Only pull-request checks accept a small pack. The builder
+does not see author-requested names, so a missing program fails its check.
+After the temporary pause, restore `train` on the full producer, list checks
+and kept runtime. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
+to add the pull-request steps to both recipes. Repeat after editing their
+source steps. This copies the limits, filters and commands from the full
+steps and changes the trigger, archive, flags and step references.
+On Linux its SDK steps link with the Rust toolchain's
 lld, which the pack carries. The offline tap test uses `zip` to make a bottle fixture.
 
 The hgraph target's runtime library, `runtime/hgraph`:

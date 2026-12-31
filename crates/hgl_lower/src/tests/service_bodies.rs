@@ -349,6 +349,29 @@ run m::read()
     assert_eq!(call.types.result, types.result);
 }
 
+/// SVC-17, SVC-33: keep the existing member parameters when all
+/// written calls are skipped, pending the zero-site ruling (#4862).
+#[test]
+fn skipped_calls_keep_existing_member_inputs() {
+    for skipped in [
+        "while false { let unused = wire(1) }",
+        "for i in 0..<0 { let unused = wire(i) }",
+        "let unused = [for i in 0..<0: wire(i)]",
+    ] {
+        let adaptor = calling(&format!(
+            "{skipped}\n    let status = wire.status\n    let reason = wire.error\n    heard = 5"
+        ));
+        assert_eq!(adaptor.calls.len(), 1, "{skipped}");
+        assert_eq!(
+            adaptor.calls[0].members,
+            [ServiceMember::Status, ServiceMember::Error]
+        );
+        walk_statements(&adaptor.body.statements, &mut |value| {
+            assert!(!matches!(value.kind, ExprKind::ServiceMember { .. }));
+        });
+    }
+}
+
 /// SVC-12, SVC-17, SVC-33: the graph of an adaptor that calls a channel is
 /// given its instance: its name, its wake, and the members the body reads.
 #[test]

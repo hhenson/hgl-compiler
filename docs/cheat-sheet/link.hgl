@@ -5,7 +5,7 @@ module sheet.link
 
 # In C++ an offer may come with a token: examples/venue-link has one.
 channel venue(symbols: atomic<set<str>>) -> f64
-native
+export native
 adaptor
 socket{host: str} serves venue
 
@@ -29,18 +29,19 @@ export feed latest() -> f64
 fn again(status: channel_status) -> bool {
     when status == .failed { return true }
 }
-adaptor quoted{symbols: set<str>} serves latest {
+export adaptor quoted{symbols: set<str>} serves latest {
     latest = venue{reset: again(venue.status)}(symbols)
 }
 
-fn prices() -> f64 => latest()
+export fn prices() -> f64 => latest()
 
 # The limit stops only live. An interrupt of hgl test --target hgraph while
 # test executables run stops them all.
 @timeout(5s)
 integration_test live {
     bind quoted{symbols: {"VOD.L", "BT.L"}}
-    bind{max_pending: 500, max_status_pending: 50} socket{host: "venue.example"}
+    bind{max_pending: 500, max_status_pending: 50}
+        socket{host: "venue.example"}
     let seen = run{length: 500ms} prices()
 }
 
