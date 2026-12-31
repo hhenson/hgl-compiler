@@ -1218,12 +1218,14 @@ fn default_operands_keep_pack_entries_and_list_extents() {
             "2",
             "3",
         ),
+        ("const N: i64", "list<i64, 2>?", "blank_size<N>()", "2", "3"),
     ] {
         let declared = format!(
             "operator probe<U>(v: U) -> bool\n\
              impl const fn probe(v: {input}) -> bool => true\n\
              const fn blank<...Ts>() -> tuple<...Ts>? => null\n\
              const fn nothing<U>() -> U? => null\n\
+             const fn blank_size<const M: i64>() -> list<i64, M>? => null\n\
              const fn n<{parameter}, const on: bool = true || probe({operand})>() -> bool => on\n"
         );
         let checked = module(&format!(
@@ -1235,8 +1237,47 @@ fn default_operands_keep_pack_entries_and_list_extents() {
         let finding = &checked.findings[0];
         assert_eq!(finding.code, "operator/operator.no_candidate");
         assert!(
-            finding.at.starts_with("m.hgl:7:"),
+            finding.at.starts_with("m.hgl:8:"),
             "{operand}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// UNIT-8, GEN-5, GEN-1c: one candidate must fit the whole call with one
+/// binding per parameter, even when no call takes the default.
+#[test]
+fn a_default_with_no_consistent_operand_binding_rejects_at_declaration() {
+    for (public, candidate, call) in [
+        (
+            "<A, B>(x: A, y: B) -> bool",
+            "(x: i64?, y: i64) -> bool => true",
+            "probe(nothing<T>(), \"x\")",
+        ),
+        (
+            "<A>(x: A) -> bool",
+            "(x: tuple<i64, str>?) -> bool => true",
+            "probe(blank<T, T>())",
+        ),
+        (
+            "<R, A>(x: A) -> R",
+            "(x: i64?) -> str => \"x\"",
+            "probe<bool>(nothing<T>())",
+        ),
+    ] {
+        let checked = module(&format!(
+            "operator probe{public}\n\
+             impl const fn probe{candidate}\n\
+             const fn blank<...Ts>() -> tuple<...Ts>? => null\n\
+             const fn nothing<U>() -> U? => null\n\
+             const fn n<T, const on: bool = true || {call}>() -> bool => on\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{call}\n{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert!(
+            finding.at.starts_with("m.hgl:6:"),
+            "{call}\n{}",
             checked.report
         );
     }

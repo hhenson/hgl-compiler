@@ -246,7 +246,7 @@ TEST_CASE("a precision has at most ten digits (FMT-4)") {
 
 // FMT-4 wants as many digits as the precision says. fmt 12.1 makes at most 767,
 // from the first that is not zero on, and then adds too few zeros: a gap of this
-// target (docs/rules/core.md, FMT-4). hgl_value_rules gives them all.
+// target (docs/rules/core/FMT.md, FMT-4). hgl_value_rules gives them all.
 TEST_CASE("more than 767 digits are too few of them in fmt 12.1") {
     const auto places = [](const std::string& specifier, f64 value) {
         const auto text = by_library(specifier, value);

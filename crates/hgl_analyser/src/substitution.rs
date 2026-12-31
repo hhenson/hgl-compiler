@@ -3,6 +3,9 @@
 //! GEN-17, GEN-30), and how much the result weighs, which is bounded before it
 //! is made (GEN-10, GEN-13d).
 //!
+//! [`same_type`] compares types before and after opening their generic parameters
+//! for the constant reader and the declaration pass (GEN-3, GEN-13).
+//!
 //! [`infer`] goes the other way: it finds what the parameters stand for from
 //! a type that a pattern has to be (GEN-2).
 //!
@@ -2948,6 +2951,262 @@ fn types_of(arguments: &[Argument]) -> Option<Vec<Type>> {
             _ => None,
         })
         .collect()
+}
+
+/// Whether two types are one: `Some(true)` where they are known to be,
+/// `Some(false)` where they are known to differ, and `None` where a
+/// constant in either is not known, `FBox<X>` beside `FBox<2.0>` with `X`
+/// still to be given. GEN-3: "under negation/disjunction it only tests
+/// already-resolved data", so a type equality has the three answers a
+/// constant's has ([`ConstantValue::same`]). A generic type parameter
+/// not yet given is such data too: `U` may be any type, so `U` beside
+/// `i64` is not known to be it or to differ from it, while `list<U>`
+/// beside `set<i64>` is known to differ whatever `U` is.
+pub(crate) fn same_type(left: &Type, right: &Type) -> Option<bool> {
+    if agree_as(left, right, Agreement::Known) {
+        Some(true)
+    } else if !agree_as(&opened(left, &[]), &opened(right, &[]), Agreement::Possible) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// GEN-6d, NATIVE-2: whether one constant is a fixed parameter and the other
+/// is another of them or a known value, two that no call makes one.
+fn known_apart(
+    left: &ConstantValue,
+    right: &ConstantValue,
+    fixed: impl Fn(&Location) -> bool,
+) -> bool {
+    let own =
+        |value: &ConstantValue| matches!(value, ConstantValue::Parameter { at, .. } if fixed(at));
+    let known = |value: &ConstantValue| own(value) || value.key().is_some();
+    (own(left) && known(right)) || (known(left) && own(right))
+}
+
+/// `ty` with each generic type parameter it names, but one in `fixed`,
+/// replaced by a type that is not known, which agrees with any
+/// ([`agree_as`]).
+pub(crate) fn opened(ty: &Type, fixed: &[Location]) -> Type {
+    // `any_part` takes a closure that cannot change what it captures,
+    // so the parameters found are kept in a `RefCell`, whose contents
+    // may change behind a shared reference.
+    let found = std::cell::RefCell::new(Vec::new());
+    ty.any_part(
+        &|part| {
+            if let Type::Parameter { at, .. } = part
+                && !fixed.contains(at)
+            {
+                found.borrow_mut().push(*at);
+            }
+            false
+        },
+        &|_| false,
+    );
+    let unknown = Argument::Type(Type::Unknown);
+    let map: Vec<(Location, &Argument)> = found
+        .into_inner()
+        .into_iter()
+        .map(|at| (at, &unknown))
+        .collect();
+    if map.is_empty() {
+        return ty.clone();
+    }
+    substitute(ty, &map, &|_, _, _, _| None, &|_| None, None, None)
+}
+
+/// How to compare unresolved parts of two types during analysis.
+#[derive(Clone, Copy)]
+pub(crate) enum Agreement<'a> {
+    /// Require equal known values.
+    Known,
+    /// TYPE-10 permits a fixed list at an unsized input.
+    InputPattern,
+    /// TYPE-5 permits a public brace schema to leave a part open.
+    BraceInput,
+    /// An instance may resolve unknown arguments to the same value.
+    Possible,
+    /// NATIVE-2, GEN-8: positional renaming fixes every parameter.
+    FixedParameters,
+    /// GEN-6d fixes some parameters. The declaration pass supplies the
+    /// check for result forms that can change under substitution.
+    CandidateResult(&'a [Location], fn(&Type, &Type) -> bool),
+    /// Ignore values the reader could not determine.
+    AsRead,
+}
+
+/// True for a constant that is not valued: it is not even known to be
+/// the same as itself.
+fn unread(constant: &Constant) -> bool {
+    constant.value.same(&constant.value) != Some(true)
+}
+
+/// Compare constants under the same rules as their enclosing types.
+/// Unknown constants agree with any for error recovery (ERR-9).
+pub(crate) fn constants_agree_as(
+    left: &Constant,
+    right: &Constant,
+    agreement: Agreement<'_>,
+) -> bool {
+    matches!(left.value, ConstantValue::Unknown)
+        || matches!(right.value, ConstantValue::Unknown)
+        || left
+            .value
+            .same(&right.value)
+            .unwrap_or_else(|| match agreement {
+                Agreement::Possible => true,
+                Agreement::FixedParameters => !known_apart(&left.value, &right.value, |_| true),
+                Agreement::CandidateResult(fixed, _) => {
+                    !known_apart(&left.value, &right.value, |at| fixed.contains(at))
+                }
+                Agreement::AsRead => unread(left) || unread(right),
+                _ => false,
+            })
+}
+
+/// TYPE-9, TYPE-16: an atomic or delta can normalize to another form
+/// once its unknown payload is resolved.
+fn unread_form(ty: &Type) -> bool {
+    matches!(ty, Type::Atomic(_) | Type::Delta(_))
+        && ty.any_part(&|part| *part == Type::Unknown, &|_| false)
+}
+
+/// Compare the known parts, deciding whether an unresolved constant
+/// can agree according to the kind of comparison.
+pub(crate) fn agree_as(left: &Type, right: &Type, agreement: Agreement<'_>) -> bool {
+    let agree = |left: &Type, right: &Type| agree_as(left, right, agreement);
+    let constants_agree =
+        |left: &Constant, right: &Constant| constants_agree_as(left, right, agreement);
+    // Two lists of types agree when they are as long as each other and
+    // agree place by place.
+    let all = |left: &[Type], right: &[Type]| {
+        left.len() == right.len()
+            && left
+                .iter()
+                .zip(right)
+                .all(|(left, right)| agree(left, right))
+    };
+    match (left, right) {
+        (Type::Unknown, _) | (_, Type::Unknown) => true,
+        (Type::PackMember { sequence: Some(_), .. }, _)
+        | (_, Type::PackMember { sequence: Some(_), .. })
+            if matches!(agreement, Agreement::Possible | Agreement::FixedParameters) => true,
+        (_, Type::Scalar(crate::types::Scalar::Any)) if matches!(agreement, Agreement::BraceInput) => true,
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                widths,
+                ..
+            },
+            Type::Named {
+                module: other_module,
+                declaration: other_declaration,
+                arguments: other_arguments,
+                widths: other_widths,
+                ..
+            },
+        ) => {
+            module == other_module
+                && declaration == other_declaration
+                && widths == other_widths
+                && arguments.len() == other_arguments.len()
+                && arguments
+                    .iter()
+                    .zip(other_arguments)
+                    .all(|pair| match pair {
+                        (Argument::Type(left), Argument::Type(right)) => {
+                            // A known nominal schema has invariant generic arguments.
+                            if matches!(agreement, Agreement::BraceInput) {
+                                agree_as(left, right, Agreement::InputPattern)
+                            } else {
+                                agree(left, right)
+                            }
+                        }
+                        (Argument::Constant(left), Argument::Constant(right)) => {
+                            constants_agree(left, right)
+                        }
+                        (left, right) => left == right,
+                    })
+        }
+        (Type::Tuple(left), Type::Tuple(right)) => all(left, right),
+        (
+            Type::List { element, size },
+            Type::List {
+                element: other_element,
+                size: other_size,
+            },
+        ) => {
+            let sizes = match (size, other_size) {
+                (Some(size), Some(other_size)) => {
+                    constants_agree(size, other_size)
+                        || size.value.same_extent(&other_size.value)
+                        || other_size.value.same_extent(&size.value)
+                }
+                (Some(size), None) if matches!(agreement, Agreement::CandidateResult(..)) => {
+                    size.value.key().is_none() && !matches!((&size.value, agreement),
+                        (ConstantValue::Parameter { at, .. }, Agreement::CandidateResult(fixed, _)) if fixed.contains(at))
+                }
+                (Some(size), None) if matches!(agreement, Agreement::InputPattern | Agreement::BraceInput) => {
+                    !matches!(size.value, ConstantValue::Unbounded)
+                }
+                (size, other_size) => size == other_size,
+            };
+            sizes && agree(element, other_element)
+        }
+        (Type::Keyed(left, a), Type::Keyed(right, b)) => a == b && agree(left, right),
+        (Type::Set(left), Type::Set(right))
+        | (Type::Endpoint(left), Type::Endpoint(right))
+        | (Type::Atomic(left), Type::Atomic(right))
+        | (Type::Delta(left), Type::Delta(right))
+        | (Type::Nullable(left), Type::Nullable(right))
+        // A trace's style is judged where two traces meet (TST-7), and
+        // is no part of what the trace is of.
+        | (Type::Trace { cell: left, .. }, Type::Trace { cell: right, .. }) => agree(left, right),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: other_key,
+                value: other_value,
+            },
+        ) => agree(key, other_key) && agree(value, other_value),
+        (
+            Type::RollingWindow {
+                value,
+                maximum,
+                minimum,
+            },
+            Type::RollingWindow {
+                value: other_value,
+                maximum: other_maximum,
+                minimum: other_minimum,
+            },
+        ) => {
+            // TYPE-11: "Omitted minimum equals maximum." A window with
+            // none written has its maximum for one.
+            let minimum = minimum.as_ref().unwrap_or(maximum);
+            let other_minimum = other_minimum.as_ref().unwrap_or(other_maximum);
+            constants_agree(maximum, other_maximum)
+                && constants_agree(minimum, other_minimum)
+                && agree(value, other_value)
+        }
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: other_value,
+                error: other_error,
+            },
+        ) => agree(value, other_value) && agree(error, other_error),
+        (left, right) => {
+            left == right
+                || matches!(agreement, Agreement::CandidateResult(_, open)
+                    if open(left, right) || open(right, left))
+                || (matches!(agreement, Agreement::AsRead)
+                    && (unread_form(left) || unread_form(right)))
+        }
+    }
 }
 
 #[cfg(test)]
