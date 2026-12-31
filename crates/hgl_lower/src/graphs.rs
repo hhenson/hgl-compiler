@@ -8,10 +8,10 @@
 use crate::calls::may_fail;
 use crate::wired_calls::matters;
 use hgl_analyser::hir::{
-    Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node, Stmt, Value,
-    ValueCategory, walk_block_nodes_if, walk_statement_nodes,
+    Callee, Case, Expr, ExprKind, IfInference, Local, LocalId, Node, Stmt, Value, ValueCategory,
+    walk_block_nodes_if, walk_statement_nodes,
 };
-use hgl_analyser::{Detail, LocalKind, Phase, Program, Scalar, Type};
+use hgl_analyser::{LocalKind, Phase, Program, Type};
 use hgl_diagnostics::Location;
 
 /// EXPR-6: a scalar binary expression evaluates its right operand on every
@@ -73,12 +73,46 @@ pub fn alternative_statements(otherwise: Option<&Expr>) -> Vec<Stmt> {
 /// True where some path through `statements` has a `return`, at any
 /// depth.
 pub fn may_return(statements: &[Stmt]) -> bool {
+    has_return(statements, None, false)
+}
+
+/// CTRL-5, CTRL-6: only a selectable arm can take the parent continuation.
+pub(crate) fn switch_returns(cases: &[Case], default: Option<&[Stmt]>, covered: bool) -> bool {
+    cases.iter().any(|case| may_return(&case.body)) || !covered && default.is_some_and(may_return)
+}
+
+/// CTRL-6, CTRL-14: a covered default still wires, but cannot return
+/// from the enclosing graph. Skip that path even inside a block or an if.
+fn has_return(body: &[Stmt], tail: Option<&Expr>, temporal: bool) -> bool {
     let mut found = false;
-    hgl_analyser::hir::walk_statement_nodes(statements, &mut |node| {
-        found |= matches!(
-            node,
-            hgl_analyser::hir::Node::Statement(Stmt::Return { .. })
-        );
+    walk_block_nodes_if(body, tail, &mut |node| {
+        if found {
+            return false;
+        }
+        match node {
+            Node::Statement(Stmt::Switch {
+                selector,
+                cases,
+                default,
+                covered,
+                ..
+            }) => {
+                let nested = temporal && !selector.is_connection();
+                found = has_return(&[], Some(selector), temporal)
+                    || cases
+                        .iter()
+                        .any(|case| has_return(&case.body, None, nested))
+                    || !covered
+                        && default
+                            .as_deref()
+                            .is_some_and(|arm| has_return(arm, None, nested));
+                return false;
+            }
+            Node::Statement(Stmt::Return { .. }) => found = !temporal,
+            Node::Expression(expr) if temporal => found = returning_temporal_if(expr),
+            _ => {}
+        }
+        !found
     });
     found
 }
@@ -438,24 +472,7 @@ pub(crate) fn temporal_return(body: &[Stmt]) -> bool {
 /// CTRL-5, CTRL-10: only a temporal exit needs a copy of the continuation.
 /// A wiring-time exit can return directly before the block's consumer.
 pub(crate) fn temporal_return_in_block(body: &[Stmt], tail: Option<&Expr>) -> bool {
-    let mut found = false;
-    walk_block_nodes_if(body, tail, &mut |node| {
-        found |= match node {
-            Node::Expression(expr) => returning_temporal_if(expr),
-            Node::Statement(Stmt::Switch {
-                selector,
-                cases,
-                default,
-                ..
-            }) if selector.is_connection() => {
-                cases.iter().any(|case| may_return(&case.body))
-                    || default.as_deref().is_some_and(may_return)
-            }
-            _ => false,
-        };
-        !found
-    });
-    found
+    has_return(body, tail, true)
 }
 
 /// True where a statement needs the enclosing continuation to lower a
@@ -559,25 +576,23 @@ pub(crate) fn anonymous_captures(expression: &Expr) -> &[LocalId] {
 /// CTRL-5: a graph path is complete when one of its statements returns or
 /// each path through a block or a selection among them returns. What is
 /// written after that, a block's tail too, is not reached. CTRL-6: a
-/// `switch` with no `default` qualifies where its resolved labels cover
-/// the selector's type ([`switch_cases_cover`]) and every case returns,
-/// since no other value can reach its end.
+/// `switch` needs its default to return only if a value can select it.
 pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
     // Most often it is the last one.
     statements.iter().rev().any(|statement| match statement {
         Stmt::Return { .. } => true,
         Stmt::Expr(expr) => expression_always_returns(program, expr),
         Stmt::Switch {
-            selector,
+            covered,
             cases,
             default,
             ..
         } => {
             cases.iter().all(|case| always_returns(program, &case.body))
-                && match default {
-                    Some(default) => always_returns(program, default),
-                    None => switch_cases_cover(program, &selector.ty, cases),
-                }
+                && (*covered
+                    || default
+                        .as_deref()
+                        .is_some_and(|body| always_returns(program, body)))
         }
         _ => false,
     })
@@ -617,16 +632,7 @@ pub fn parts(branch: &Expr) -> (&[Stmt], Option<&Expr>) {
 
 /// True where `value`, a branch's value, returns from the graph inside.
 pub fn returning(value: Option<&Expr>) -> bool {
-    let mut found = false;
-    if let Some(value) = value {
-        value.walk_nodes(&mut |node| {
-            found |= matches!(
-                node,
-                hgl_analyser::hir::Node::Statement(Stmt::Return { .. })
-            );
-        });
-    }
-    found
+    has_return(&[], value, false)
 }
 
 /// The statements that give what `value`, a block or an `if`, gives,
@@ -741,29 +747,4 @@ pub fn configured(
     configured.sort_unstable();
     configured.dedup();
     configured
-}
-
-/// CTRL-6: whether the resolved case labels cover both booleans or every
-/// member of the selector's enum, so a missing default cannot fail.
-pub fn switch_cases_cover(program: &Program, ty: &Type, cases: &[Case]) -> bool {
-    if cases.is_empty() {
-        return false;
-    }
-    let has_label = |value| cases.iter().any(|case| case.value.as_ref() == Some(&value));
-    match ty {
-        Type::Scalar(Scalar::Bool) => {
-            has_label(LabelValue::Bool(true)) && has_label(LabelValue::Bool(false))
-        }
-        Type::Named {
-            module,
-            declaration,
-            ..
-        } => match program.modules[*module].details.get(*declaration) {
-            Some(Detail::Enum(read)) => {
-                (0..read.members.len()).all(|member| has_label(LabelValue::Member(member)))
-            }
-            _ => false,
-        },
-        _ => false,
-    }
 }

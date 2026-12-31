@@ -145,6 +145,20 @@ test basket_trace {
     assert eval basket_seen(basket: [Basket(legs: {"x": Share(id: "A")})]) == [true]
 }
 
+fn quoted(level: i64) -> atomic<list<i64>> {
+    when { return [level] }
+}
+fn level_count(levels: list<i64>?) -> i64 {
+    when { return if levels == null { 0 } else { len(levels) } }
+}
+
+# TYPE-9, TYPE-14: an atomic list is no list as an input, nor is its trace.
+test atomic_trace {
+    let quotes = eval quoted(level: [7])
+    # expect-error(type, "type.mismatch")
+    let counted = eval level_count(levels: quotes)
+}
+
 test traces {
     assert eval positive(value: [1, 0, 2, _]) == [1, _, 2]
     assert eval pulse(beat: [true, _, true]) == [1, _, 1]

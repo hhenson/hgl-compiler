@@ -8,7 +8,7 @@ use super::pack_literals::{Found, PackLiteralSearch};
 use super::*;
 use crate::body::terms::{Primitive, TypeConstructor};
 use crate::hir::dictionary_entries;
-use crate::values::fit::{arithmetic, negated};
+use crate::values::fit::{arithmetic, negated, written_place};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::selection::LiteralReading;
@@ -85,8 +85,13 @@ struct Widening<'w, 'n> {
 
 impl Widening<'_, '_> {
     fn found(self, first: Option<&Expr>, value: &Expr) -> bool {
-        // ERR-12: fitting may introduce a read around the conditional.
-        if let Some(ExprKind::NullRead { value: first, .. }) = first.map(|first| &first.kind) {
+        // ERR-12, ERR-15: fitting may introduce a read around either reading.
+        if let Some(
+            ExprKind::NullRead { value: first, .. }
+            | ExprKind::Raised { result: first, .. }
+            | ExprKind::OrNull { result: first, .. },
+        ) = first.map(|first| &first.kind)
+        {
             return self.found(Some(first), value);
         }
         let float = Type::Scalar(Scalar::F64);
@@ -100,7 +105,10 @@ impl Widening<'_, '_> {
             }
             // CTRL-10, ERR-12: taking the payload of a nullable conditional
             // still counts any literal widened while fitting its branches.
-            ExprKind::NullRead { value, .. } => self.found(first, value),
+            // ERR-15: so does taking the value of the result that a call gives.
+            ExprKind::NullRead { value, .. }
+            | ExprKind::Raised { result: value, .. }
+            | ExprKind::OrNull { result: value, .. } => self.found(first, value),
             // ERR-2: compare the same written payload in both readings.
             ExprKind::Tagged { success, payload } => {
                 let first = match first.map(|first| &first.kind) {
@@ -111,6 +119,10 @@ impl Widening<'_, '_> {
                     _ => None,
                 };
                 self.found(first, payload)
+            }
+            // TYPE-16d: a tuple written out for a tuple's delta.
+            ExprKind::Delta { .. } if let Some(tuple) = widened_tuple(value) => {
+                self.found(first, tuple)
             }
             ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
                 let first = match first.map(|first| &first.kind) {
@@ -183,6 +195,20 @@ impl Widening<'_, '_> {
     }
 }
 
+/// TYPE-16d: the tuple that a place widened to its delta
+/// ([`as_tuple_delta`](crate::values::fit::as_tuple_delta)). The two then
+/// stand at one location. A `delta<...>(...)` written out stands around its
+/// arguments and writes its own type, so its literals are not the place's.
+fn widened_tuple(value: &Expr) -> Option<&Expr> {
+    match &value.kind {
+        ExprKind::Delta { arguments } => match arguments.as_slice() {
+            [tuple] if tuple.value.at == value.at => Some(&tuple.value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The arguments of `first`, where it makes the struct or calls the function
 /// that `value` does, with as many.
 fn same_callee<'e>(first: &'e Expr, value: &Expr) -> Option<&'e [hir::Argument]> {
@@ -231,6 +257,11 @@ fn retain_float_entries(
     if types.iter().all(|ty| *ty == types[0]) {
         return true;
     }
+    // What each candidate reads the written parts as. A literal itself and a
+    // call, which may give a delta, are judged by the place they have.
+    let places: Vec<_> = types.iter().map(|ty| written_place(ty)).collect();
+    let own_places = types;
+    let types: &[&Type] = &places.iter().collect::<Vec<_>>();
     let mut literal = false;
     let mut call_literal = false;
     let mut aggregates = Vec::new();
@@ -271,11 +302,11 @@ fn retain_float_entries(
                     // a widened literal. Discard any partial narrowing on failure.
                     if operand && whole(&value.ty) {
                         let mut trial = widest.clone();
-                        if retain_float_arguments(program, value, types, &mut trial) {
+                        if retain_float_arguments(program, value, own_places, &mut trial) {
                             *widest = trial;
                             call_literal = true;
                         }
-                    } else if retain_float_arguments(program, value, types, widest) {
+                    } else if retain_float_arguments(program, value, own_places, widest) {
                         call_literal = true;
                     } else {
                         return false;
@@ -289,7 +320,7 @@ fn retain_float_entries(
         }
     }
     if literal {
-        widest.retain(|&index| accepts_float(types[index]));
+        widest.retain(|&index| accepts_float(own_places[index]));
     }
     if aggregates.is_empty() {
         return literal || call_literal;
@@ -319,7 +350,7 @@ fn retain_float_entries(
         return retain_float_entries(program, own_keys, &keys, widest)
             && retain_float_entries(program, own_items, &items, widest);
     }
-    if let Some(Type::Tuple(places)) = not_null(Some(types[0])) {
+    if let Type::Tuple(places) = types[0] {
         return (0..places.len()).all(|index| {
             let types = parts(types, |ty| match ty {
                 Type::Tuple(other) if other.len() == places.len() => other.get(index),
@@ -336,8 +367,8 @@ fn retain_float_entries(
             })
         });
     }
-    let extent = match not_null(Some(types[0])) {
-        Some(Type::List { size, .. }) => size.as_ref(),
+    let extent = match types[0] {
+        Type::List { size, .. } => size.as_ref(),
         _ => None,
     };
     let elements = parts(types, |ty| match ty {
@@ -471,14 +502,14 @@ fn retain_float_fields(
     })
 }
 
-/// The part of each of `types` that `of` gives, a `?` around the type left
-/// out; `None` where one of them has no such part.
+/// The part of each of `types` that `of` gives; `None` where one of them has
+/// no such part.
 fn parts<'t>(
     types: &[&'t Type],
     of: impl Fn(&'t Type) -> Option<&'t Type>,
 ) -> Option<Vec<&'t Type>> {
     // Collecting options stops at the first `None`.
-    types.iter().map(|ty| of(not_null(Some(ty))?)).collect()
+    types.iter().map(|ty| of(ty)).collect()
 }
 
 /// GEN-5h.2, ERR-15, GEN-5i,j: a literal may also be inside a constructor

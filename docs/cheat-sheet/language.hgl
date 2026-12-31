@@ -17,7 +17,8 @@ impl const fn combined(a: str, b: str) -> str => a + b
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
 struct Option : Instrument {}
-dispatch label(what: atomic<Instrument>) -> str
+dispatch
+    label(what: atomic<Instrument>) -> str
 impl fn label(what: atomic<Share>) -> str => what.id
 impl fn label(what: atomic<Option>) -> str => what.id
 # GEN-39e. The argument has the abstract type at this call.
@@ -48,7 +49,8 @@ test structs_that_hold_their_own {
 }
 
 # MESH-1, MESH-9. An ask in composition, checked only.
-mesh price(id: str) -> result<f64, error>
+mesh
+    price(id: str) -> result<f64, error>
 fn quote(id: str) -> result<f64, error> => price{path: "b"}(id)
 # GEN-40, TYPE-25. Two values of one struct and one `id` ask for one member.
 abstract struct Contract { id: str }
@@ -117,6 +119,60 @@ instantiate same<_>
 # expect-error(constraint, "requires.unmet")
 instantiate same<str>
 
+# GEN-8a, GEN-8b. An omitted default leaves the request open.
+const fn offset<const A: i64, const B: i64 = 3>(x: i64) -> i64 requires A != B => x + B
+instantiate offset<3>
+const fn text_fields<T, ...Fields>(x: T, named: ...{Fields}) -> T requires T == str => x
+# expect-error(constraint, "requires.unmet")
+instantiate text_fields<i64>
+
+# GEN-8b, GEN-2d. The known divisor fixes the default even with a pack hole.
+operator scale_by<const D: i64, T, ...Ts>(x: T, rest: ...Ts) -> T
+impl const fn scale_by<const D: i64, U, const factor: i64 = 1 // D>(x: U, rest: ...i64{2}) -> U => x
+# expect-error(type, "generic.argument_constant")
+instantiate scale_by<0, str, i64, _>
+
+# GEN-6g, GEN-13, EXPR-6. The candidate inherits the comparison.
+operator chosen<T, const x: T, const on: bool = true || 1 == x>(v: T) -> bool
+impl const fn chosen<U, const x: U>(v: U) -> bool => true
+instantiate chosen<i64, 2>
+# expect-error(operator, "operator.no_candidate")
+instantiate chosen<str, "a">
+
+# GEN-6g, GEN-13, NUM-12. Integer division cannot use the inherited policy.
+operator initial<T, const N: T = 6 //{zero: .nan} 2>(x: T) -> T
+impl const fn initial<T, const N: T>(x: T) -> T => N
+# expect-error(operator, "operator.no_candidate")
+instantiate initial<i64>
+instantiate initial<i64, 3>
+
+# GEN-6g, GEN-13. The operator supplies the default even for a concrete implementation.
+operator fits<T, const b: T = 2>(x: T) -> T
+impl const fn fits(x: str) -> str => x
+# expect-error(type, "type.mismatch")
+instantiate fits<str>
+instantiate fits<str, "ok">
+
+# GEN-8d, CTRL-10. Only the selected size needs a value.
+operator sized<const D: i64, const k: i64 = 1 // D, const n: i64 = if (if D == 0 { true } else { D == 1 }) { 2 } else { k }>(v: i64) -> list<i64, n>
+impl const fn sized<const D: i64, const k: i64 = 3, const n: i64 = 2>(v: i64) -> list<i64, n> => [for i in 0..<n: v]
+instantiate sized<0>
+
+# GEN-3c, GEN-8d, EXPR-6. The equality supplies the result size.
+operator sized_by_key<T, const x: T, const k: i64 = if true || 1 == x { 2 } else { 3 }, const n: i64>(v: T) -> list<T, n> requires n == k
+impl const fn sized_by_key<T, const x: T, const k: i64 = 3, const n: i64 = 3>(v: T) -> list<T, n> => [for i in 0..<n: v]
+# expect-error(operator, "operator.no_candidate")
+instantiate sized_by_key<str, "a">
+instantiate sized_by_key<str, "a", 3>
+
+# GEN-5k, ERR-15. Both optional arguments can be kept whole.
+operator combine<U, V, T>(r: U, v: V, a: T, b: T) -> T
+impl const fn combine<U, V, T>(r: U, v: V, a: T, b: T) -> T requires U == V => a
+const fn optional_item(r: result<i64, error>, extra: bool) -> i64? {
+    let item = combine(r, 10, if extra { 1 }, if extra { 2 })
+    return item
+}
+
 operator without_candidate<T>(value: T) -> i64
 # expect-error(operator, "operator.no_candidate")
 instantiate without_candidate<i64>
@@ -127,6 +183,12 @@ instantiate without_candidate<any>
 const fn smaller<T>(a: T, b: T) -> bool
     requires T in {i64, Share} && T != Share => a < b
 const fn negative<N>() -> bool requires type(N) in {i64, f64} => N < 0
+
+# GEN-36, GEN-39b.7. A candidate repeats the same alternative to a law.
+dispatch combine<T>(what: atomic<Instrument>, f: const fn(i64, i64) -> i64, a: T)
+    requires associative(f) || T != i64
+impl fn combine<T>(what: atomic<Share>, f: const fn(i64, i64) -> i64, a: T)
+    requires associative(f) || !(T == i64) {}
 
 const fn regrouped<T>(f: const fn(T, T) -> T, a: T, b: T) -> T
     requires associative(f) && T in {i64, f64} => f(b, a)
@@ -188,6 +250,8 @@ const FIRST_SLOT: i64 = 0
 const PACK_WIDTHS: dict<bool, i64> = {true: 2, false: 4}
 const fn pack_width<...Ps>(values: ...Ps) -> i64 {
     let slots: list<i64, PACK_WIDTHS[FIRST_SLOT in arg_keys(Ps)]>? = null
+    if FIRST_SLOT in
+        arg_keys(Ps) { return 1 }
     return 0
 }
 

@@ -238,7 +238,7 @@ impl Emitter<'_> {
         let types = self.channel_types(&ends, bind.at)?;
         let mut made = Converters::new(module, bind.at);
         let received = match &ends.result {
-            Some(ty) => self.changed(&mut made, ty, 0)?,
+            Some(ty) => self.changed(&mut made, ty, 0, Way::In)?,
             None => None,
         };
         let sent = match &ends.value {
@@ -337,6 +337,9 @@ impl Emitter<'_> {
         let value = names::temporary("value", depth);
         let members =
             match ty {
+                // CSVC-20.7, TYPE-16a: a delta sent as a value crosses
+                // in the same shape as the underlying type's change.
+                Type::Delta(inner) => return self.changed(made, inner, depth, way),
                 Type::Atomic(inner) => return self.crossed(made, inner, depth, way),
                 Type::Nullable(inner)
                 | Type::List { element: inner, .. }
@@ -443,33 +446,38 @@ impl Emitter<'_> {
         Some(format!("{theirs}{{{}}}", fields.join(", ")))
     }
 
-    /// The function that makes the program's `delta<R>` of what a provider
-    /// offers of R, `ty` (TYPE-16, CSVC-20), or of a part of one. As
-    /// [`Emitter::crossed`] otherwise.
+    /// Convert a change in either direction (TYPE-16, CSVC-20.7).
+    /// As in [`Emitter::crossed`], shared C++ types need no converter.
     fn changed(
         &mut self,
         made: &mut Converters,
         ty: &Type,
         depth: usize,
+        way: Way,
     ) -> Option<Option<String>> {
         // What makes each member's delta, where the members differ.
         let members = match ty {
+            Type::RollingWindow { .. } => {
+                return self.crossed(made, &Type::delta(ty.clone()), depth, way);
+            }
             Type::Atomic(whole) => match &**whole {
                 // TYPE-16b: its delta is an optional of the whole payload.
-                Type::Nullable(payload) => self.crossed(made, payload, depth + 1, Way::In)?,
-                whole => return self.crossed(made, whole, depth, Way::In),
+                Type::Nullable(payload) => self.crossed(made, payload, depth + 1, way)?,
+                whole => return self.crossed(made, whole, depth, way),
             },
             // The `?` marks a field that may be left out (TYPE-16).
-            Type::Nullable(inner) if matches!(**inner, Type::Atomic(_)) => {
-                return self.changed(made, inner, depth);
+            Type::Nullable(inner)
+                if matches!(**inner, Type::Atomic(_) | Type::RollingWindow { .. }) =>
+            {
+                return self.changed(made, inner, depth, way);
             }
             Type::Nullable(inner) | Type::List { element: inner, .. } => {
-                self.changed(made, inner, depth + 1)?
+                self.changed(made, inner, depth + 1, way)?
             }
-            Type::Set(member) => self.crossed(made, member, depth + 1, Way::In)?,
+            Type::Set(member) => self.crossed(made, member, depth + 1, way)?,
             Type::Dict { key, value: held } => {
-                let key = self.crossed(made, key, depth + 1, Way::In)?;
-                both(key, self.changed(made, held, depth + 1)?)
+                let key = self.crossed(made, key, depth + 1, way)?;
+                both(key, self.changed(made, held, depth + 1, way)?)
             }
             // TYPE-16c: `updated` alone holds what differs.
             Type::Tuple(positions) => {
@@ -478,7 +486,7 @@ impl Emitter<'_> {
                 let mut parts = Vec::new();
                 for (position, ty) in positions.iter().enumerate() {
                     let part = format!("::std::get<{position}>({updated})");
-                    parts.push(match self.changed(made, ty, depth + 2)? {
+                    parts.push(match self.changed(made, ty, depth + 2, way)? {
                         Some(changed) => {
                             same = false;
                             format!("{LIBRARY}::within({part}, {changed})")
@@ -500,49 +508,66 @@ impl Emitter<'_> {
                 ..
             } => {
                 let of = (*owner, *declaration);
-                if let Some(name) = made.named.get(&(Crossed::Change, of)) {
+                if let Some(name) = made.named.get(&(Crossed::Change(way), of)) {
                     return Some(Some(name.clone()));
                 }
-                let body = self.changed_struct(made, ty, of)?;
-                return Some(Some(self.name(made, (Crossed::Change, of), &body)));
+                let body = self.changed_struct(made, ty, of, way)?;
+                return Some(Some(self.name(made, (Crossed::Change(way), of), &body)));
             }
-            other => return self.crossed(made, other, depth, Way::In),
+            other => return self.crossed(made, other, depth, way),
         };
         let Some(members) = members else {
             return Some(None);
         };
-        let delta = self.written_type(&Type::delta(ty.clone()), made.at)?;
+        let delta = self.change_target(made, ty, way)?;
         let value = names::temporary("value", depth);
+        self.piece.channels = true;
         let body = format!("{LIBRARY}::change<{delta}>({value}, {members})");
         Some(Some(convert(depth, &body)))
     }
 
-    /// The program's delta of the struct `of`, which `ty` is, for `value_00_`,
-    /// the provider's: that of each field, where it has one.
+    /// The receiving side's C++ type for a change of `ty`.
+    fn change_target(&mut self, made: &Converters, ty: &Type, way: Way) -> Option<String> {
+        match way {
+            Way::In => self.written_type(&Type::delta(ty.clone()), made.at),
+            Way::Out => super::provider::provider_delta(self.program, made.module, ty),
+        }
+    }
+
+    /// Convert each present field of a struct delta in the same direction.
     fn changed_struct(
         &mut self,
         made: &mut Converters,
         ty: &Type,
         of: (usize, usize),
+        way: Way,
     ) -> Option<String> {
         let declared = &self.program.modules[of.0];
         let Detail::Struct(read) = &declared.details[of.1] else {
             return None;
         };
-        let delta = self.written_type(&Type::delta(ty.clone()), made.at)?;
+        let delta = self.change_target(made, ty, way)?;
         let mut fields = Vec::new();
         for member in &read.members {
             let field = field(&member.name);
-            fields.push(match self.changed(made, &member.ty, 1)? {
-                Some(made) => format!("{LIBRARY}::within({field}, {made})"),
+            fields.push(match self.changed(made, &member.ty, 1, way)? {
+                Some(made) => {
+                    self.piece.channels = true;
+                    format!("{LIBRARY}::within({field}, {made})")
+                }
                 None => field,
             });
         }
         // TYPE-16i: the delta's last member names what lost its value.
-        fields.push(format!(
-            "{LIBRARY}::lost_fields<{delta}>({}.removed)",
-            names::temporary("value", 0)
-        ));
+        let value = names::temporary("value", 0);
+        fields.push(match way {
+            Way::In => {
+                // NATIVE-6: a property can need this helper without a channel.
+                self.piece.channels = true;
+                format!("{LIBRARY}::lost_fields<{delta}>({value}.removed)")
+            }
+            Way::Out => format!("{value}.removed_"),
+        });
         Some(format!("{delta}{{{}}}", fields.join(", ")))
     }
 
@@ -565,8 +590,8 @@ impl Emitter<'_> {
 enum Crossed {
     /// A whole value.
     Whole(Way),
-    /// The program's delta, of the provider's.
-    Change,
+    /// A delta going to the program or to the provider.
+    Change(Way),
 }
 
 /// The functions that convert between the program and one provider. Each struct

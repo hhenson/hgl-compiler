@@ -201,8 +201,7 @@ analyser: partial
 - An index whose base has a known type outside lists, tuples, dictionaries, `str`, `bytes` and windows reports `type.mismatch`, including when that base settles in a graph instance or through concrete generic instantiations (direct, forwarded, or wrapped in `T?`, `atomic<T>`, or `result<T, E>`) (GEN-7). A set has no indexed place to assign (EXPR-3).
 - A member or an element of a nullable's payload is read where a null test proves it present (ERR-12), and a result's payload through its tag (ERR-3)
 - A structural projection of a `ref` parameter in a hook, `xs[i]` or `quote.bid`, selects its child, an endpoint, and reads no payload; an atomic projection of one, `quote.bid` of `ref quote: atomic<Quote>`, reads its payload and is `ref.read` (FN-16)
-- Left: A bare type parameter can still be indexed without a requirement
-  establishing a valid bracket base (GEN-7).
+- A bracket or a member of a type parameter that nothing bounds rejects where it is declared (GEN-7b, GEN-19).
 
 lowering: partial
 
@@ -645,7 +644,8 @@ hgraph: partial
 - Tests, casts and proved reads of a value, in a value function and a hook, a nullable and an unrelated abstract struct among them (#2779). Tests: `fixtures/struct_connections`, `examples.is_test`.
 - Casts keep the target even when `S?` flattens to `S` (TYPE-14). Lifted tests and casts wait for admission, then read the operand whole, including list gaps (FN-11, FN-12, `demo.lifted_admission.hgl`, #4829).
 - A test, a cast and a proof of a plain connection as the graph is built.
-- Left: a cast of a plain connection used as a connection of `S?`, returned, given on or held by a `var` (#4055).
+- A cast of a plain connection used as a connection of `S?`, returned, given on or held by a `var` (`cast_port`, condition 9). In a generic graph a target that is no struct gives a null (condition 3). Tests: `given.casts` (#4055).
+- Left (#4746): the target holds an `S?` whole at one endpoint, so such a cast fails its node while the struct is valid and not all valid (TYPE-9); a `let` that holds a cast and is read in a branch of a temporal `if` or `switch`; a cast to an abstract struct.
 
 hgl-rust: partial
 

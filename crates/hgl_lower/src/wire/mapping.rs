@@ -69,7 +69,7 @@ pub struct KeyedMap {
     pub positional: bool,
     /// The supplied lifecycle keys, if any (MAP-5).
     pub keys: Option<Parent>,
-    /// An explicit join for several splits without explicit keys (MAP-5).
+    /// A written join, even where only its evaluation matters (EXPR-2, MAP-5).
     pub join: Option<Parent>,
     /// Callback slots, in parameter order (MAP-9).
     pub inputs: Vec<MapInput>,
@@ -315,15 +315,10 @@ impl Builder<'_, '_> {
             unreachable!("MAP-1 binds a call")
         };
         let mut ports = vec![None; arguments.len()];
-        let mut splits = 0;
         for &source in &map.inputs {
             match source {
                 KeyedMapInput::Key => {}
-                KeyedMapInput::Split(i) => {
-                    splits += 1;
-                    ports[i] = Some(true);
-                }
-                KeyedMapInput::Whole(i) => ports[i] = Some(true),
+                KeyedMapInput::Split(i) | KeyedMapInput::Whole(i) => ports[i] = Some(true),
                 KeyedMapInput::Configuration(i) => ports[i] = Some(false),
             }
         }
@@ -336,7 +331,7 @@ impl Builder<'_, '_> {
             let v = &arg.value;
             if Some(i) == map.keys {
                 keys = Some(self.parent(i, v, Some(&v.ty), held, false));
-            } else if Some(i) == map.join && map.keys.is_none() && splits > 1 {
+            } else if Some(i) == map.join {
                 join = Some(self.parent(i, v, None, held, false));
             } else if let Some(port) = ports[i] {
                 parents[i] = Some(self.parent(i, v, port.then_some(&v.ty), held, false));
