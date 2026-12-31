@@ -1422,13 +1422,30 @@ fn dependent_result_equalities_apply_transitively() {
             ("list<list<C>>", "[]", true),
             ("list<i64>", "[]", false),
         ] {
-            check_candidate_result(
-                &format!(
-                    "operator keep<T, U, V>(x: T, y: U, z: V) -> T\n\
-                     impl const fn keep<A, B, C>(x: A, y: B, z: C) -> {result} requires {guard} => {value}\n"
-                ),
-                valid,
-            );
+            check_keep_result(guard, result, value, valid);
         }
     }
+}
+
+/// GEN-3c, GEN-6d.1. Two shapes for A also equate their elements.
+#[test]
+fn repeated_shapes_constrain_nested_result_parameters() {
+    for guard in [
+        "A == list<B> && A == list<C>",
+        "A == list<C> && A == list<B>",
+    ] {
+        for (result, valid) in [("list<B>", true), ("list<C>", true), ("list<i64>", false)] {
+            check_keep_result(guard, result, "[]", valid);
+        }
+    }
+}
+
+fn check_keep_result(guard: &str, result: &str, value: &str, valid: bool) {
+    check_candidate_result(
+        &format!(
+            "operator keep<T, U, V>(x: T, y: U, z: V) -> T\n\
+             impl const fn keep<A, B, C>(x: A, y: B, z: C) -> {result} requires {guard} => {value}\n"
+        ),
+        valid,
+    );
 }

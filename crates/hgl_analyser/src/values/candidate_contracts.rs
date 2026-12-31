@@ -691,14 +691,15 @@ fn result_constraints(
     };
     // Resolve the whole class after both declarations have contributed
     // their equalities. The concrete choice may come from either one.
+    let Some(classes) = reconcile_result_shapes(&signature.generics, &mut links, assigned) else {
+        // GEN-13d: an incomplete comparison cannot fix generic slots.
+        return (Vec::new(), Vec::new());
+    };
     let mut replacements = Vec::new();
     let mut fixed = Vec::new();
     for (index, generic) in signature.generics.iter().enumerate() {
         let root = links.find(index);
-        let value = assigned
-            .iter()
-            .find(|(slot, _)| links.find(*slot) == root)
-            .map(|(_, value)| value);
+        let value = classes[root].as_ref();
         // GEN-3 condition 4, UNIT-13: equal parameters can hold opposite
         // zeros. They are one constant only where no zero is admitted.
         if let Some(value) = value.filter(|value| !either_zero(value)) {
@@ -718,6 +719,78 @@ fn result_constraints(
         }
     }
     (fixed, compose_result_constraints(replacements))
+}
+
+/// GEN-3c, GEN-6d.1: two shapes for one class constrain each other.
+/// Match in both directions so that list<B> == list<C> joins B and C,
+/// and list<B> == list<list<C>> supplies B's shape in either order.
+fn reconcile_result_shapes(
+    generics: &[GenericParameter],
+    links: &mut petgraph::unionfind::UnionFind<usize>,
+    assigned: Vec<(usize, Argument)>,
+) -> Option<Vec<Option<Argument>>> {
+    let slot = |at| generics.iter().position(|generic| generic.at == at);
+    let mut classes = vec![None; generics.len()];
+    let mut compared = vec![Vec::new(); generics.len()];
+    let mut remaining = crate::substitution::WEIGHT;
+    let mut pending = std::collections::VecDeque::from(assigned);
+    while let Some((index, value)) = pending.pop_front() {
+        let root = links.find(index);
+        if let Some(peer) = lone_parameter(&value).and_then(slot) {
+            let other = links.find(peer);
+            if links.union(root, other) {
+                // Recheck the displaced shape against the merged class.
+                let displaced = if links.find(root) == root {
+                    other
+                } else {
+                    root
+                };
+                if let Some(shape) = classes[displaced].take() {
+                    pending.push_back((root, shape));
+                }
+            }
+            continue;
+        }
+        let Some(previous) = &classes[root] else {
+            classes[root] = Some(value);
+            continue;
+        };
+        if previous == &value {
+            continue;
+        }
+        let (Argument::Type(left), Argument::Type(right)) = (previous, value) else {
+            continue;
+        };
+        // GEN-13d: a cycle may return the same shape to its class.
+        // Compare each once and leave nested slots open at the size limit.
+        if compared[root].contains(&right) {
+            continue;
+        }
+        let cost =
+            crate::substitution::weight(left).saturating_add(crate::substitution::weight(&right));
+        remaining = remaining.checked_sub(cost)?;
+        for (pattern, actual) in [(left, &right), (&right, left)] {
+            let mut found = vec![None; generics.len()];
+            crate::substitution::infer_type_occurrences(
+                pattern,
+                actual,
+                generics,
+                &mut found,
+                &mut |at, ty| {
+                    if let Some(index) = slot(at) {
+                        pending.push_back((index, Argument::Type(ty.clone())));
+                    }
+                },
+            );
+            for (index, binding) in found.into_iter().enumerate() {
+                if let Some(value @ Argument::Constant(_)) = binding {
+                    pending.push_back((index, value));
+                }
+            }
+        }
+        compared[root].push(right);
+    }
+    Some(classes)
 }
 
 /// GEN-6d.1: resolve leaves first so A == list<B> and B == list<C>

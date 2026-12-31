@@ -1684,7 +1684,10 @@ fn guarded_options(
         };
         // GEN-6e.4: b || c leaves both domains open. Their union retains
         // the value from each branch, which can complete another conjunct.
-        if large && let DomainValues::Any { hints, .. } = domain {
+        // GEN-6h.2: the required product never varies omitted options.
+        if (large || omitted)
+            && let DomainValues::Any { hints, .. } = domain
+        {
             for hint in hints {
                 if let Argument::Constant(value) = hint
                     && Some(value) != chosen

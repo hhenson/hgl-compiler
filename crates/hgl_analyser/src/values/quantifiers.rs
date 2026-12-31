@@ -1032,23 +1032,27 @@ impl Witnesses<'_, '_> {
                     && other.iter().any(|(slot, _)| *slot != first)
                 {
                     let mut links = petgraph::unionfind::UnionFind::<usize>::new(state.len());
+                    let mut pending = Vec::new();
                     for term in terms {
                         if let Some((i, j)) = typer.open_value_pair(self.generics, term, &state) {
                             links.union(i, j);
+                        } else if let Some((slot, None, source)) =
+                            typer.value_equality(self.declaration, self.generics, term, &state, &[])
+                        {
+                            // GEN-3c.3, GEN-15a.1: k == j + 0.0 can supply
+                            // another sign for k only after j is bound.
+                            pending.push(slot);
+                            for input in self.open_slots(&source, &state) {
+                                links.union(slot, input);
+                            }
                         }
                     }
-                    other.retain(|(slot, _)| links.find(first) == links.find(*slot));
-                    // GEN-3c.3, GEN-15a.1: if all sources offer one
-                    // identity, changing which endpoint supplies it first
-                    // repeats the same assignment. A pending expression
-                    // can still introduce another sign after a sibling binds.
+                    let connected = |slot| links.find(first) == links.find(slot);
+                    other.retain(|(slot, _)| connected(*slot));
+                    // Identical offers on bare links yield one assignment.
+                    // A pending expression can still introduce another sign.
                     if other.iter().all(|(_, value)| *value == other[0].1)
-                        && !terms.iter().any(|term| {
-                            matches!(
-                                typer.value_equality(self.declaration, self.generics, term, &state, &[]),
-                                Some((slot, None, _)) if links.find(slot) == links.find(first)
-                            )
-                        })
+                        && !pending.into_iter().any(connected)
                     {
                         other.truncate(1);
                     }

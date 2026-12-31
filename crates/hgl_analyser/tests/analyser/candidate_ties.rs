@@ -4010,6 +4010,16 @@ fn a_disjunction_can_supply_a_late_options_partner() {
     }
 }
 
+/// GEN-6e.4, GEN-6h.2. The required product alone never overrides z or w.
+#[test]
+fn a_disjunction_can_override_a_default_with_a_required_option() {
+    check_boolean_tie(
+        "const a: bool, const b: bool, const z: bool = false, const w: bool = false",
+        " requires a && (z || w)",
+        "a: true, b: false, z: true",
+    );
+}
+
 /// GEN-6f.3, GEN-6h.2. Each omitted option would exclude one candidate.
 #[test]
 fn different_defaults_can_require_both_options_to_be_explicit() {

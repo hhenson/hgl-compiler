@@ -1233,6 +1233,20 @@ fn a_filter_can_decide_between_equal_zero_offers_in_either_order() {
     }
 }
 
+/// GEN-3c.3, GEN-15a.1. A computed offer for k needs j to settle first.
+#[test]
+fn deferred_zero_offers_can_depend_on_an_expression() {
+    for offers in [
+        "k == -0.0 && j == 0.0 && j == -0.0",
+        "j == 0.0 && j == -0.0 && k == -0.0",
+    ] {
+        check_filtered_zero(
+            ", const j: f64",
+            &format!("{offers} && k == j + 0.0 && !(Z<j> == Z<-0.0>)"),
+        );
+    }
+}
+
 /// GEN-3c.3, GEN-15a.1. Permuting identical offers for the nine
 /// leaves of j must not exhaust the search before k can change sign.
 #[test]
