@@ -79,6 +79,8 @@ mod fixed_lists;
 mod formatting;
 #[path = "emit/given_functions.rs"]
 mod given_functions;
+#[path = "emit/graph_wiring.rs"]
+mod graph_wiring;
 #[path = "emit/indexed_writes.rs"]
 mod indexed_writes;
 #[path = "emit/input.rs"]
