@@ -4,6 +4,7 @@
 
 use std::fs;
 
+use hgl_analyser::core_base::supply_core;
 use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lexer::{lex, literal};
@@ -28,7 +29,7 @@ pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), S
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
-    for &(name, text) in files.iter().chain(&hgl_analyser::CORE_FILES) {
+    for &(name, text) in files {
         let file = sources.add(name, text).unwrap();
         let tokens = lex(&sources, file, &mut diagnostics);
         literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
@@ -37,6 +38,7 @@ pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), S
         let tree = parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
     }
+    parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
     let program = analyse(&parsed, &mut diagnostics);
     if diagnostics.has_errors() {
         return Err(render::to_string(&sources, &diagnostics));
@@ -168,13 +170,43 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
     // Only the independent functions are emitted.
     let (output, said) = written(&files);
     assert_eq!(output.files.len(), 2);
-    assert_eq!(said, ["5: the node `ticks`", "18: the `state` cell `sum`",]);
+    assert_eq!(said, ["5: the node `ticks`"]);
     // What a function names is looked at in the order of the modules, and the
     // module of `ticks` is the first.
     for test in &output.tests {
         let blocked = test.blocked.as_ref().unwrap();
         assert!(blocked.message.contains("does not write the node `ticks`"));
         assert_eq!(test.statements.len(), 1);
+    }
+}
+
+/// TIME-6: a scalar cell is a field of the piece, made at each start from the settings
+/// and the cells before it. One of another type is named where it stands.
+#[test]
+fn a_cell_is_a_field_of_the_piece() {
+    let (text, said) = module(
+        "module m
+fn seeded(x: i64, const seed: i64) -> i64 {
+    state total: i64 = seed
+    cache first: i64 = total
+    when { total = first
+        return total }
+}
+fn listed(x: i64) -> i64 {
+    state seen: list<i64> = []
+    when { return x }
+}
+",
+    );
+    assert_eq!(said, ["9: the `state` cell `seen`"]);
+    for part in [
+        "stored! { struct Node { total: i64, first: i64, } }",
+        "            let seed = *temp1;\n            let total: i64 = seed;\n            \
+         let first: i64 = total;\n            Ok(Self { total, first, })\n",
+        "self.total = self.first;",
+        "let temp2 = self.total;",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
     }
 }
 
@@ -632,7 +664,7 @@ fn expects(value: i64, const n: i64) -> i64
 }
 fn constant(const n: i64) -> i64 => n
 fn above(value: i64) -> bool => value > 1
-fn selects(value: i64, on: bool) -> i64 => if on { value } else { value }
+fn selects(value: i64, on: bool) -> tuple<i64, i64> => if on { (value, 1) } else { (1, value) }
 fn generic<T>(value: T) -> T => value
 struct Point { x: list<i64> }
 fn counts(value: i64) -> i64 {
@@ -652,7 +684,7 @@ fn instance(value: i64) -> i64 => generic(value)
         said,
         [
             "3: an `expect` line",
-            "9: an `if` over a connection",
+            "9: an `if` that gives a connection of `tuple<i64, i64>`",
             "11: the field `x: list<i64>` of the struct `Point`",
             "13: an ordinary statement in a graph",
             "18: an `if` in a graph",
