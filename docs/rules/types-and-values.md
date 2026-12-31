@@ -900,7 +900,10 @@ hgl-rust: partial
 
 - A node publishes a written change of a set or a dictionary of scalars, passes on
   the change of an input, and a trace gives and expects one (`collections`, #4599).
-  Left: reads of its properties, and a change of a dictionary of anything else.
+  So it does of a dictionary of structs, tuples or fixed lists, whose entries change by
+  their parts (`composite::entries`, #4608).
+  Left: reads of its properties, a change that names what a struct lost, and a change of
+  a dictionary of anything else.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. Emitting
   window deltas and propagating them to parents remain open.
