@@ -1,5 +1,7 @@
 module demo.identity_subtraction
 
+# eval-run: compiler, 1 test: TADD-3, OPS-9, NUM-2: Hgraph replay reports native identity subtraction overflow
+
 fn identity_difference(left: i64, right: i64) -> i64 =>
     left -{invalid: .identity} right
 

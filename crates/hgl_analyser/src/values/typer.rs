@@ -15,7 +15,6 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
-use super::candidates::Selecting;
 use super::env::Env;
 use super::list_extent::ListConstant;
 use super::modes::Modes;
@@ -28,7 +27,7 @@ use super::read_state::{
 };
 #[cfg(debug_assertions)]
 use super::requirement_solver::SolverSnapshot;
-use super::requirement_solver::{Solver, SolverMark};
+use super::requirement_solver::{Solver, SolverMark, Tested};
 use super::selection::{SelectionMark, Selector};
 use super::tables::Tables;
 #[cfg(debug_assertions)]
@@ -37,6 +36,7 @@ use crate::body::Site as WrittenSite;
 use crate::hir::{self, Local, LocalId, ValueCategory};
 use crate::pack_types::{MemberFault, PackTypes};
 use crate::program::{Declaration, LocalKind, Module, Program};
+use crate::program_tables::Selecting;
 use crate::types::{Argument, Scalar, Signature, Type};
 
 // Typing only runs on analysed programs. A missing store, owner or site
@@ -45,6 +45,73 @@ use crate::types::{Argument, Scalar, Signature, Type};
 #[track_caller]
 pub(super) fn required<T>(entry: Option<T>) -> T {
     entry.expect("a typing read must have its written body, owner and site")
+}
+
+/// The active order queries and refusal evidence for one typing read.
+#[derive(Default)]
+pub(in crate::values) struct OrderTests {
+    /// The order tests on the current evaluation path.
+    pub(super) active: Vec<OrderTest>,
+    /// Refusing comparisons, indexed by the two operands’ locations.
+    pub(super) refusals: Vec<([Location; 2], OrderRefusal)>,
+    /// The operand types whose repeated test counts in a GEN-47 replay.
+    pub(super) counted_repeat: Option<[Type; 2]>,
+    /// The requirement stack depth at the start of this order query.
+    pub(super) requirement_base: usize,
+    /// Repeats encountered through candidate requirements, pending replay.
+    pub(super) guard_repeats: Vec<([Type; 2], Location, usize)>,
+    /// Definite verdicts on paths that a replay can revisit.
+    pub(super) requirement_verdicts: Vec<(Vec<(Location, Tested)>, bool)>,
+}
+
+impl OrderTests {
+    /// Record only requirements evaluated during an order query.
+    pub(in crate::values) fn traces_requirements(&self) -> bool {
+        !self.active.is_empty()
+    }
+
+    /// Keep a definite requirement verdict before any enclosing negation.
+    pub(in crate::values) fn record_requirement(
+        &mut self,
+        path: Option<Vec<(Location, Tested)>>,
+        verdict: Option<bool>,
+    ) {
+        if let (Some(path), Some(verdict)) = (path, verdict) {
+            self.requirement_verdicts.push((
+                path.into_iter().skip(self.requirement_base).collect(),
+                verdict,
+            ));
+        }
+    }
+
+    /// The order diagnostic evidence at the start of a tentative reading.
+    pub(in crate::values) fn mark(&self) -> usize {
+        self.refusals.len()
+    }
+
+    /// Remove diagnostic evidence from a reading that was taken back.
+    pub(in crate::values) fn restore(&mut self, mark: usize) {
+        self.refusals.truncate(mark);
+    }
+}
+
+/// A comparison whose order is currently being tested.
+pub(super) struct OrderTest {
+    /// The two plain operand types being tested.
+    pub(super) operands: [Type; 2],
+    /// The requirement stack depth before entering this test.
+    pub(super) requirement_mark: usize,
+    /// The ordinary candidate requirement currently being read, if any.
+    pub(super) guard: Option<Location>,
+}
+
+/// A comparison that refused order, with its condition when written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct OrderRefusal {
+    /// The comparison declaration that refused order.
+    pub(super) candidate: Location,
+    /// The written order requirement that failed, if present.
+    pub(super) condition: Option<Location>,
 }
 
 /// The slices at the end of an `if` or a block, or among the entries of a
@@ -98,7 +165,7 @@ pub(super) struct Typer<'a> {
     /// The active requirement tests and their rollback state.
     pub(super) solver: Solver,
     /// GEN-44: active order tests and candidates that failed only that test.
-    pub(super) order_tests: super::candidates::OrderTests,
+    pub(super) order_tests: OrderTests,
     /// The callee whose `requires` is being judged, and which of its generic
     /// parameters the call leaves to defaults ([`Typer::with_defaulted`]).
     pub(super) defaulted: Option<((usize, usize), Vec<usize>)>,

@@ -293,6 +293,12 @@ fn the_three_entries_are_told_apart() {
         Entry::Declarations
     );
     assert_eq!(entry_for("native type Handle\n"), Entry::Declarations);
+    // UNIT-14, RUN-6, SVC-11: an application fragment can inject its
+    // run configuration before binding an adaptor.
+    let binding = "inject run_config\nbind market::fix_socket{host: run_config.start}\n";
+    let entry = entry_for(binding);
+    assert_eq!(entry, Entry::Declarations);
+    assert_eq!(run(entry, binding).findings, []);
     // `const` alone is a name (LEX-9).
     assert_eq!(entry_for("const = 1\n"), Entry::Statements);
     assert_eq!(entry_for("1.0 / 0.0\n"), Entry::Statements);

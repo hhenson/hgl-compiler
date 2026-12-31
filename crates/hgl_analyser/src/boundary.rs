@@ -54,11 +54,15 @@ const TABLE_READERS: &[&str] = &[
 const WRITTEN_FORMS: &[(&str, usize)] = &[
     // EXPR-9: braces with pairs are a dictionary where its type,
     // `dict<K, V>`, is expected (#2266).
-    ("constant.rs", 49),
+    // CTRL-10, OPS-1, NUM-1: keep the intermediate operand types of
+    // written unary and binary chains when typing a conditional arm.
+    ("constant.rs", 51),
     // TYPE-18: `type(e)` does not evaluate `e`. TYPE-5: a constructor
     // evaluates the defaults it leaves out.
     ("constant/left_out.rs", 2),
-    ("constant/parts.rs", 17),
+    // TYPE-5, UNIT-13: detect keyed struct literals when recording folded
+    // constants, including when an enclosing expression groups the braces.
+    ("constant/parts.rs", 19),
     ("constant_terms.rs", 1),
     ("cycles.rs", 2),
     ("declared.rs", 2),
@@ -73,7 +77,9 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     // GEN-17: the synthetic domain call shares the origin of a pack-key test.
     // UNIT-13: a size admits no written `if`, and other forms select too.
     ("read.rs", 3),
-    ("read/applications.rs", 3),
+    // GEN-14: a rejected application is the first comparison of a
+    // written run, stopping at a grouped operand.
+    ("read/applications.rs", 4),
     ("read/declarations.rs", 2),
     ("read/forms.rs", 2),
     ("read/packs.rs", 1),
@@ -104,7 +110,8 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("hgl_program/src/declare.rs", 3),
     ("hgl_program/src/error_codes.rs", 1),
     ("hgl_program/src/resolve.rs", 6),
-    ("src/constant.rs", 5),
+    ("src/constant.rs", 4),
+    ("src/constant/parts.rs", 1),
     ("src/constant_terms.rs", 2),
     ("src/forms.rs", 7),
     ("src/laws.rs", 2),

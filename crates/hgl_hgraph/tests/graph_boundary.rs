@@ -41,7 +41,8 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("types.rs", 0, 0),
     ("composites.rs", 0, 0),
     // TYPE-16 starts at 9105421ef (#3585). GEN-20g visits nullable var arguments.
-    ("composites/construction.rs", 11, 10),
+    // TYPE-4, TYPE-5: emit an empty dictionary default with its field type.
+    ("composites/construction.rs", 11, 11),
     ("store.rs", 32, 2),
     // Child paths start at 0148ccf85 (#3582).
     ("endpoints.rs", 38, 16),
