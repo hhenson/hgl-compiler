@@ -23,6 +23,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]` | Times count from the start. The end is exclusive | [TST-7][tst], [TST-8][tst] |
 | `assert eval doubled(value: [0us: 7]) != [@1970-01-01T00:00Z: 14]` | A timed expectation can name an absolute time before the run starts. This assertion passes because the timestamps differ | [TST-4][tst], [TST-7][tst] |
 | `let seen = eval doubled(value: [7, _, 9])` | Compare the trace or pass it to a `const fn`, including a selected operator candidate such as `ticks(seen)`. Storing it in a collection reports `trace.escape`. Binding it with `var` reports `trace.variable` | [TST-3][tst] |
+| `assert morning != tomorrow` | On hgraph, identical values at different recorded instants differ. Comparison is exact by default. | [TST-4][tst], [TST-16][tst] |
 | `assert (if first { seen } else { other }) == [14, _]` | On hgraph, compare the selected recording. The comparison is exact by default | [TST-4][tst], [CTRL-10][ctrl] |
 | `let picked = if first { seen } else { other }`<br>`assert eval doubled(value: picked) == [28, _]` | On hgraph, replay the selected recording through `doubled`. With `first` true, the recorded 14 produces 28 | [TST-5][tst], [CTRL-10][ctrl], [CEVAL-2][ceval] |
 | `let counted = eval level_count(levels: quotes)` | `type.mismatch` where `quotes` is a trace of `atomic<list<i64>>` and `levels` a `list<i64>?` | [TYPE-9][types], [TYPE-14][types] |

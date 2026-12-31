@@ -558,15 +558,15 @@ fn an_operand_taken_as_another_type_is_open() {
     let mut programs = [(Vec::new(), Vec::new()), (Vec::new(), Vec::new())];
     for (index, (public, parameter, given, rival, beside)) in [
         (
+            "T",
             "list<tuple<str, i64>>",
-            "",
             "[k: x]",
             "list<tuple<str, i64>, 1>",
             Beside::Rival,
         ),
         (
+            "T",
             "dict<str, tuple<list<i64>, i64>>",
-            "",
             "[\"k\": ([x], 1)]",
             "dict<str, tuple<list<i64, 1>, i64>>",
             Beside::Rival,
@@ -575,7 +575,8 @@ fn an_operand_taken_as_another_type_is_open() {
             "dict<str, i64>",
             "",
             "[k: x]",
-            "list<tuple<str, i64>, 1>",
+            // GEN-6b: no other type is allowed here.
+            "any",
             Beside::Same,
         ),
         (

@@ -78,7 +78,8 @@ hgraph: partial
 
 - Writes wiring-time assertions and intrinsic trace comparisons, reporting the first
   differing presence, value or position. Two recordings compare their published
-  deltas even when they hold different types (TYPE-16, TST-16).
+  deltas at the recorded instants, even when their runs start at different times
+  or they hold different types (TYPE-16, TST-16).
 - Either operand can select a recording with an `if`, including in a block or through a binding (CTRL-10, #4763). The selected recording keeps its held values and published deltas for comparisons and first-mismatch reports. Tests: `demo.trace_choices`, `demo.delta_results`.
 - Left: optional traces with different storage types and conditionals mixing recordings with written traces that require different storage types.
 
@@ -185,6 +186,7 @@ analyser: done
 
 runner: planned
 
+- Left: Report `trace.before_start` for input before the resolved start (ERR-19, #5075).
 - Sparse expectations match the actual ticks and times
 
 hgraph: done
@@ -336,6 +338,7 @@ analyser: done
 
 hgraph: partial
 
+- Two recordings keep their publication times in a comparison (TST-4).
 - Exposes a recorded trace to a value helper as a list of timestamp and delta pairs.
   An inferred optional recording keeps the run's result type through aliases,
   including atomic and delta results, and is checked for presence before

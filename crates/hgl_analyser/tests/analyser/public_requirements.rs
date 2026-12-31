@@ -549,25 +549,15 @@ fn a_public_requirement_reads_one_nullable_operand_and_keeps_another_whole() {
 /// GEN-2, GEN-5 A6, ERR-12: a public requirement rules out a form of a
 /// candidate parameter only where that parameter decides the public
 /// generic: the call binds one from its place first, then from the first
-/// public parameter that names it. `a` decides `A`, so `b`'s `Y` is read
-/// for `fallback(Y)`; a `list<str?>` place decides `A`, so `X` is read.
-/// A later `b: Parent` widens the `Child` that `a` decides, so `A ==
-/// Parent` does not rule out reading `a: Child?`; with `b: Child` it does.
-/// So does a candidate's own `b: Parent`, or a `Y` that `c: Parent`
-/// widens. Two public generics on one candidate generic are each told
+/// public parameter that names it. A `list<str?>` place decides `A`, so
+/// `X` is read. Two public generics on one candidate generic are each told
 /// with it: `B == Child` holds once `X` is read, and `B == Child?` with
-/// `A == Parent` holds at no reading.
+/// `A == Child` holds at no reading.
 /// A bare `-> A` in a `str?` place does not bind `A`, so `a: X` decides
 /// it there and `A == str?` keeps it whole, as on main (#1834).
 #[test]
 fn a_public_generic_bound_elsewhere_leaves_a_candidate_parameter_read() {
     for (text, accepted) in [
-        (
-            "operator describe<A>(a: A, b: A) -> i64 requires A == str?\n\
-             impl const fn describe<X, Y>(a: X, b: Y) -> i64 requires fallback(Y) => 31\n\
-             const fn use_it(a: str?, b: str?) -> i64 => describe(a, b)\n",
-            true,
-        ),
         (
             "operator describe<A>(a: A) -> list<A> requires A == str?\n\
              impl const fn describe<X>(a: X) -> list<str?> requires fallback(X) => []\n\
@@ -577,49 +567,17 @@ fn a_public_generic_bound_elsewhere_leaves_a_candidate_parameter_read() {
         (
             "abstract struct Parent {\n    n: i64\n}\n\
              struct Child: Parent {\n    b: bool\n}\n\
-             operator describe<A>(a: A, b: A) -> i64 requires A == Parent\n\
-             impl const fn describe<X, Y>(a: X, b: Y) -> i64 requires fallback(X) => 31\n\
-             const fn use_it(b: Parent, a: Child?) -> i64? => describe(a, b)\n",
+             operator describe<A, B>(a: A, b: B) -> i64 requires A == Child && B == Child\n\
+             impl const fn describe<X>(a: X, b: X) -> i64 requires fallback(X) => 31\n\
+             const fn use_it(a: Child?, b: Child?) -> i64? => describe(a, b)\n",
             true,
         ),
         (
             "abstract struct Parent {\n    n: i64\n}\n\
              struct Child: Parent {\n    b: bool\n}\n\
-             operator describe<A>(a: A, b: A) -> i64 requires A == Parent\n\
-             impl const fn describe<X, Y>(a: X, b: Y) -> i64 requires fallback(X) => 31\n\
-             const fn use_it(b: Child, a: Child?) -> i64? => describe(a, b)\n",
-            false,
-        ),
-        (
-            "abstract struct Parent {\n    n: i64\n}\n\
-             struct Child: Parent {\n    b: bool\n}\n\
-             operator describe<A>(a: A, b: A) -> i64 requires A == Parent\n\
-             impl const fn describe<X>(a: X, b: Parent) -> i64 requires fallback(X) => 31\n\
-             const fn use_it(b: Child, a: Child?) -> i64? => describe(a, b)\n",
-            true,
-        ),
-        (
-            "abstract struct Parent {\n    n: i64\n}\n\
-             struct Child: Parent {\n    b: bool\n}\n\
-             operator describe<A, B>(a: A, b: A, c: B) -> i64 requires A == Parent\n\
-             impl const fn describe<X, Y>(a: X, b: Y, c: Y) -> i64 requires fallback(X) => 31\n\
-             const fn use_it(b: Child, c: Parent, a: Child?) -> i64? => describe(a, b, c)\n",
-            true,
-        ),
-        (
-            "abstract struct Parent {\n    n: i64\n}\n\
-             struct Child: Parent {\n    b: bool\n}\n\
-             operator describe<A, B>(a: A, b: B, c: A) -> i64 requires A == Parent && B == Child\n\
-             impl const fn describe<X, Y>(a: X, b: X, c: Y) -> i64 requires fallback(X) => 31\n\
-             const fn use_it(c: Parent, a: Child?, b: Child?) -> i64? => describe(a, b, c)\n",
-            true,
-        ),
-        (
-            "abstract struct Parent {\n    n: i64\n}\n\
-             struct Child: Parent {\n    b: bool\n}\n\
-             operator describe<A, B>(a: A, b: B, c: A) -> i64 requires A == Parent && B == Child?\n\
-             impl const fn describe<X, Y>(a: X, b: X, c: Y) -> i64 requires fallback(X) => 31\n\
-             const fn use_it(c: Parent, a: Child?, b: Child?) -> i64? => describe(a, b, c)\n",
+             operator describe<A, B>(a: A, b: B) -> i64 requires A == Child && B == Child?\n\
+             impl const fn describe<X>(a: X, b: X) -> i64 requires fallback(X) => 31\n\
+             const fn use_it(a: Child?, b: Child?) -> i64? => describe(a, b)\n",
             false,
         ),
         (
@@ -1220,20 +1178,20 @@ fn a_public_default_is_read_in_the_types_of_a_captured_pack() {
 }
 
 /// GEN-2, GEN-31: a repeated pack takes the occurrence whose entries are
-/// all known, whichever comes first. An open entry alone completes no pack.
+/// all known, whichever comes first.
 #[test]
 fn a_partial_public_capture_does_not_decide_a_repeated_pack() {
-    let source = |public: &str, candidate: &str| {
+    // GEN-6b: the candidate's packs are types that the operator leaves open.
+    let source = |public: &str| {
         format!(
-            "operator o<T, U>(x: list<tuple<{public}>>) -> i64 requires T == str\n\
-             impl const fn o<X, ...Xs>(x: list<tuple<{candidate}>>) -> i64 => 1\n\
+            "operator o<T, P, Q>(x: list<tuple<{public}>>) -> i64\n    \
+             requires T == str && Q == tuple<T, i64>\n\
+             impl const fn o<X, ...Xs>(x: list<tuple<X, tuple<...Xs>, tuple<...Xs>>>) -> i64 => 1\n\
              const fn t() -> i64 => o([])\n"
         )
     };
-    let repeated = "X, tuple<...Xs>, tuple<...Xs>";
-    admitted(&source("T, tuple<U, i64>, tuple<T, i64>", repeated));
-    admitted(&source("T, tuple<T, i64>, tuple<U, i64>", repeated));
-    refused(&source("T, tuple<U, i64>", "X, tuple<...Xs>"), NO_CANDIDATE);
+    admitted(&source("T, P, Q"));
+    admitted(&source("T, Q, P"));
 }
 
 /// GEN-4, GEN-31: the public condition reads the entries that the

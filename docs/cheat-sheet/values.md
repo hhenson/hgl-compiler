@@ -29,6 +29,15 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `shape as Round` | The value as a `Round?`, null for another shape. In a graph a plain `Shape` gives a connection of `Round?`, and an `atomic<Shape>` one of `atomic<Round?>`. On hgraph a plain cast that is returned or given on fails while only some of its fields are valid ([4746][i4746]); one held by a `let` and tested against `null` does not | [EXPR-34][expr] |
 | `fn radius(shape: Shape) -> f64`, `radius(circle)` | A graph keeps the `Round` it is given for a `Shape`: `shape as Round` gives its connection back, known as the graph is built. A node has the fields of `Shape` alone | [TIME-9a][time], [EXPR-34][expr] |
 | `let rounds: dict<str, Shape> = {"left": left, "right": right}`<br>`map(radius, rounds)` | `{"left": 2.0, "right": 1.0}` for two of `Round`: each call has the struct that every entry has | [TIME-9a][time], [CTRL-7][ctrl] |
+| `fn captured_radius(shape: Shape) -> f64 => capture(radius, shape).value` | `[2.0]` for a `Round` of radius `2.0`. The captured graph sees the extra field and restarts on the next argument tick after failure by default | [TIME-9a][time] |
+| `let chosen = if side { xs } else { ys }`<br>`radius(chosen[0])` | `[2.0, 1.0]` for two lists of rounds as `side` changes from true to false | [TIME-9a][time] |
+| `if side {`<br>`x = b`<br>`y = a`<br>`}`<br>`radius(x) - radius(y)` | `[-1.0, 1.0]` for radii 2 and 1. The two bindings keep their original order when false | [CTRL-14][ctrl] |
+| `var row: list<Shape> = [a]`<br>`row[i] = b`<br>`sum_radii(row)` | `[3.0]` for rounds of radii 2 and 1 when `i` is 1. The write extends the list and the lifted call reads both rounds | [TIME-9a][time], [FN-11][fn] |
+| `row[i] = b`<br>`let chosen = if side { row } else { original }`<br>`let final_row = if again { chosen } else { original }`<br>`radius(final_row[0])` | `[1.0, 2.0, 1.0]` when `i` is 0, `side` is true and `again` changes from true to false and back. Both possible first elements are rounds | [TIME-9a][time] |
+| `radius(reduce(take_shape, row, seed))` | `[1.0]` for rounds of radii 2 and 1. The ordered fold starts with the seed and skips gaps | [RED-5][map] |
+| `fn fixed_sample(const sample: ShapeSample) -> f64 => sample_radius(sample)` | `[2.0]` for a constant whose `shape` holds a round of radius 2 | [FN-3][fn], [TIME-9a][time] |
+| `measure(ShapeSample(label: "a", shape: circle))` | `[2.0]` for radius 2. The lifted call waits for the whole round | [FN-11][fn] |
+| `has_shape(circle as Shape)` | `[true]` for a complete round passed as `Shape?` | [EXPR-34][expr] |
 | `fn fixed_radius(const shape: Shape) -> f64 => radius(shape)` | `[2.0]` for a `Round` of radius `2.0`: a constant keeps the struct it holds | [TIME-9a][time], [FN-3][fn] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
@@ -42,6 +51,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }` | A default can name a later parameter. The bare type `W` resolves to `W<3, 2, 2>` | [GEN-2d][gen] |
 | `const x: Boxed<T> = Boxed(value: make())`, `const x: T = pass<T>(make())` | With `x` omitted, `boxed_default<i64>()` gives `1` and `passed_default<str>()` gives `"x"`. The result type selects `make` | [GEN-2d][gen], [GEN-5][gen] |
 | `tag_present()`, `tag_present<null>()` | The default `whole_number()` gives a present box holding a null `i64?`, so the first call gives `true`. An explicit `null` gives `false` | [GEN-2d][gen], [GEN-5k][gen], [TYPE-8][types], [TYPE-14][types] |
+| `run_callback(called)`, `run_callback(called<three()>)`, `run_callback(wrapped_default)` | The bare reference reports `generic.unresolved` for `x`. The explicit reference gives `3`. The wrapper calls `called()`, which defaults to `x = three()` and gives `3` | [FN-17d][fn], [GEN-2d][gen] |
+| `run_picker(callback_pick)`, `run_picker(callback_pick<3>)` | The bare operator reference reports `generic.unresolved` for public argument `n` even with a declared default. The explicit reference gives `3` | [FN-17d][fn], [GEN-2d][gen] |
 | `pick(0)`, `outer()` | Both give `3`. The implementation inherits `x = three()` from its operator. The default `y = called()` takes the same value through a nested call | [GEN-2d][gen], [GEN-6g][gen] |
 | `const on: bool = true \|\| probe(nothing<T>())` | `enabled<i64>()` defaults to `true`. Even the skipped call needs a candidate, so `enabled<str>()` rejects. `enabled<str, false>()` supplies its own value. | [UNIT-8][unit], [GEN-8d][gen], [EXPR-6][expr] |
 | `struct Sized<const N: i64 = 2> requires any T in field_types(WeekRow) { T == list<i64, N> } { v: i64 }` | The bare type `Sized` takes N from the first field of `WeekRow` that fits, before the default. With a `marks: list<i64, 5>` it is `Sized<5>` | [GEN-2d][gen], [GEN-10b][gen] |
@@ -165,6 +176,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [filt]: https://github.com/hhenson/hgl_core/blob/main/spec/value-filters.md
 [fmt]: https://github.com/hhenson/hgl_core/blob/main/spec/formatting.md
+[map]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [gen]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
 [idx]: https://github.com/hhenson/hgl_core/blob/main/spec/indexing-and-members.md

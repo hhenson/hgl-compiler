@@ -610,7 +610,7 @@ impl Emitter<'_> {
             "auto&".to_string()
         };
         let written = if copied || matches!(argument.pass, Pass::Place { indexed: true, .. }) {
-            self.held_place(scope, place)
+            self.held_place(scope, place, copied)
         } else {
             self.place(scope, place).map(|place| (String::new(), place))
         };
