@@ -35,6 +35,7 @@ const fn number<P, T>(x: T) -> P requires P == delta<atomic<T?>> && T == i64 => 
 const fn stamped<P, T>(x: Stamp<T>) -> P requires P == delta<atomic<Stamp<T>?>> => x
 const fn tag<T>(x: T) -> delta<atomic<T?>> requires T in enum => x
 const fn bounded<T>(x: T) -> delta<atomic<T?>> requires T in struct => x
+const fn wrap<T>(x: delta<T>) -> delta<atomic<delta<T>?>> requires T in struct => x
 ",
     );
 }
