@@ -350,8 +350,9 @@ impl Emitter<'_> {
             let mut keys =
                 format!("::hglrt::joined_map_keys({WIRING}, {name}inputs_, {name}split_, {join})");
             // TYPE-25: values of one key can differ, and the first split argument
-            // that has the key as its child starts gives the child's.
-            if let Some(key) = key_of(map).filter(|key| has_key_parts(key)) {
+            // that has the key as its child starts gives the child's. A set or a
+            // struct with such a key in it differs so too.
+            if let Some(key) = key_of(map).filter(|key| holds_selected_keys(self.program, key)) {
                 let members = Type::Set(Box::new(key.clone()));
                 let Some(members) = self.temporal_schema(&members, map.at) else {
                     return "0".to_string();

@@ -165,3 +165,26 @@ fn a_split_dictionary_takes_the_keys_inside_its_entries() {
     );
     assert_eq!(unit.matches("::hglrt::map_split(").count(), 1, "{unit}");
 }
+
+/// MAP-5, TYPE-25: a join asks its split arguments for the value of a key that
+/// has a selected key in it, a set or a struct with one, though the key names no
+/// parts itself. The callback reads such a key by its own form.
+#[test]
+fn a_join_chooses_among_keys_that_hold_selected_keys() {
+    let unit = unit(concat!(
+        "struct Basket { id: str\n    items: set<Bond with key {.id}> }\n",
+        "fn sized(key: set<Bond with key {.id}>, a: i64, b: i64) -> i64 { when valid(key) { return len(key) } }\n",
+        "fn sizes(a: dict<set<Bond with key {.id}>, i64>, b: dict<set<Bond with key {.id}>, i64>) ",
+        "-> dict<set<Bond with key {.id}>, i64> => map(sized, a, b)\n",
+        "fn total(a: i64, b: i64) -> i64 { when { return a + b } }\n",
+        "fn totals(a: dict<Basket, i64>, b: dict<Basket, i64>) -> dict<Basket, i64> => map(total, a, b)\n",
+        "fn plain(a: dict<set<i64>, i64>, b: dict<set<i64>, i64>) -> dict<set<i64>, i64> => map(total, a, b)\n",
+    ));
+    for (written, count) in [
+        ("::hglrt::joined_map_keys(", 3),
+        ("::hglrt::first_split_keys(", 4),
+        ("::hglrt::given_key<", 0),
+    ] {
+        assert_eq!(unit.matches(written).count(), count, "{written}\n{unit}");
+    }
+}

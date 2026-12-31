@@ -297,13 +297,15 @@ pub struct Table<K, E = ()> {
     again: bool,
     wrote: bool,
     invalidated: bool,
+    /// Whether this evaluation invalidated an entry, so that a write asks for it.
+    barred: bool,
 }
 
 registered! {
     [K: 'static + Send + Sync, E: 'static + Send + Sync] Table<K, E> {
         Self {
             identity, revision, slots, index, free, vacated, held, valid, open, keys_at,
-            entries_at, touched, net, keyed, later, again, wrote, invalidated,
+            entries_at, touched, net, keyed, later, again, wrote, invalidated, barred,
         }
     }
 }
@@ -369,6 +371,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             again: false,
             wrote: false,
             invalidated: false,
+            barred: false,
         }
     }
 
@@ -399,6 +402,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             again: self.again,
             wrote: self.wrote,
             invalidated: self.invalidated,
+            barred: self.barred,
         }
     }
 
@@ -430,6 +434,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         (self.later.net, self.later.keyed) = (Net::default(), 0);
         self.wrote = false;
         self.invalidated = false;
+        self.barred = false;
     }
 
     fn drain(&mut self, mut release: impl FnMut(&mut E, bool)) {
@@ -883,6 +888,23 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         } else {
             Ok(())
         }
+    }
+
+    /// TIME-7. Checks a whole write that gives each of `keys` a value, before any of
+    /// it is applied. Without an invalidated entry it looks no key up.
+    fn admit<'k>(&self, keys: impl Iterator<Item = &'k K>) -> Result<(), &'static str>
+    where
+        K: 'k,
+    {
+        self.check_write()?;
+        if self.barred {
+            for key in keys {
+                if let Some(at) = self.locate(key, hash(key)) {
+                    self.check_entry(at)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// TYPE-16h, END-3. Even a delta with no effective edits gives the

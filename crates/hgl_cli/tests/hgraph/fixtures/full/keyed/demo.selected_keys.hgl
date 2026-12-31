@@ -284,6 +284,31 @@ test the_last_of_three_inputs_starts_the_child {
         z: [{other: 1}, _, delta<dict<Option with key {.id}, i64>>(updated: {last: 1})]) == [16.0, _, 18.0]
 }
 
+# MAP-5: so it is where the key is a set of such keys.
+fn struck_group(key: set<Option with key {.id}>, x: i64, y: i64) -> f64 {
+    when modified(key) && valid(key) { return strikes(key) }
+}
+fn group_values(x: dict<set<Option with key {.id}>, i64>, y: dict<set<Option with key {.id}>, i64>)
+        -> dict<set<Option with key {.id}>, f64> => map(struck_group, x, y)
+const fn group_strikes(book: dict<set<Option with key {.id}>, f64>) -> f64 {
+    var total = 0.0
+    for group, count in book { total += strikes(group) }
+    return total
+}
+fn group_keys(x: dict<set<Option with key {.id}>, i64>, y: dict<set<Option with key {.id}>, i64>) -> f64 =>
+    group_strikes(group_values(x, y))
+
+test a_set_as_a_key_is_that_of_the_first_split {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    let other = Option(id: "z", strike: 16.0)
+    assert eval group_values(x: [{{low,}: 1, {other,}: 1}],
+        y: [{{other,}: 1}, delta<dict<set<Option with key {.id}>, i64>>(updated: {{high,}: 1})]) ==
+        [{{other,}: 16.0}, delta<dict<set<Option with key {.id}>, f64>>(updated: {{low,}: 1.0})]
+    assert eval group_keys(x: [{{low,}: 1, {other,}: 1}],
+        y: [{{other,}: 1}, delta<dict<set<Option with key {.id}>, i64>>(updated: {{high,}: 1})]) == [16.0, 17.0]
+}
+
 # MAP-2, MAP-5: a split set gives its members' key as a split dictionary does.
 fn pick_set(flag: bool, ref a: set<Option with key {.id}>, ref b: set<Option with key {.id}>) -> ref set<Option with key {.id}> {
     when modified(flag) {
@@ -588,4 +613,4 @@ test entries_published_by_parts_keep_the_same_keys {
     assert eval relisted_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
 }
 
-# eval-run: compiler, 20 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)
+# eval-run: compiler, 21 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)

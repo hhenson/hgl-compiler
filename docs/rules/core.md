@@ -1661,7 +1661,7 @@ hgraph: partial
 - When `keys` is omitted or written as `null`, an inner join uses the intersection, an outer join uses the union, and a left join uses the first split dictionary in callback parameter order. An explicit nonnullable set takes precedence and has no children before it becomes valid.
 - A split set takes part in the join as its own key set (#4519).
 - A change of explicit set or split dictionary reconciles membership by key, independent of insertion order (#2061).
-- Where the key goes by parts of a struct (the language's TYPE-25), a child of a join has the value that the first split argument to have the key holds as the child starts, also after a switch of that argument. It keeps it (#3966). A split set does the same. Where the set comes to be another one that holds another value of the key, a child that lives keeps its key, and each child reads the member that the set holds now (MAP-2). Test: `demo.selected_keys`.
+- Where the key goes by parts of a struct, or has such a key in it as a set of them does (the language's TYPE-25), a child of a join has the value that the first split argument to have the key holds as the child starts, also after a switch of that argument. It keeps it (#3966). A split set does the same. Where the set comes to be another one that holds another value of the key, a child that lives keeps its key, and each child reads the member that the set holds now (MAP-2). Test: `demo.selected_keys`.
 - Left: the forms the `lowering` entry reports.
 
 ## MAP-6
