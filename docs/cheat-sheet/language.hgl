@@ -256,6 +256,30 @@ impl const fn apply_packed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...
 const fn regrouped_integers<T>(a: T, b: T) -> T requires T == i64 =>
     apply_packed(regrouped<T>, combined, a, b)
 
+# GEN-7c, GEN-18. The same operand type is fixed for a direct call.
+const fn regrouped_direct<T>(a: T, b: T) -> T requires i64 == T =>
+    regrouped<T>(combined<T>, a, b)
+
+# GEN-2, GEN-7c, FN-17. The operator supplies the result type.
+operator describe<U>(x: U) -> str
+impl const fn describe(x: i64) -> str => "integer"
+const fn mapped<A, R>(x: A, f: const fn(A) -> R) -> R => f(x)
+const fn describe_integer<T>(x: T) -> str requires T == i64 {
+    let y = mapped(x, describe<T>)
+    return y
+}
+
+# GEN-2, GEN-7c, FN-17, TYPE-11. The operator supplies the second tuple type.
+operator recent_pair(x: i64) -> rolling_window<tuple<i64, str>, 3>
+impl fn recent_pair(x: i64) -> rolling_window<tuple<i64, str>, 3> {
+    when { return (x, "integer") }
+}
+fn mapped_window<A, R>(x: A, f: fn(A) -> rolling_window<tuple<A, R>, 3>) -> rolling_window<tuple<A, R>, 3> => f(x)
+fn labelled_window<T>(x: T) -> rolling_window<tuple<T, str>, 3> requires T == i64 {
+    let pairs = mapped_window(x, recent_pair)
+    return pairs
+}
+
 # FN-8, FN-17. The pack holds a function, and gives it on.
 const fn one_more(x: i64) -> i64 => x + 1
 const fn apply_to(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
@@ -281,6 +305,15 @@ const fn grouped(f: const fn(i64, i64) -> i64, a: i64, b: i64, c: i64) -> i64 =>
 
 # GEN-2d, GEN-3c, GEN-7c. The equality binds j after taking k's default.
 struct Flagged<const flag: bool> { value: i64 }
+
+# GEN-8, GEN-18b, TYPE-18. The law determines the type argument.
+const fn law_flag<const law: bool = associative(f), const k: Type>(
+    f: const fn(i64, i64) -> i64
+) -> bool requires k == type(Flagged<law>(value: 1)) => law
+test a_law_in_a_type {
+    assert law_flag(combined)
+}
+
 const fn flag_value<const m: bool, const j: bool, const k: bool = if m { true } else { false }>(
     input: Flagged<m>
 ) -> i64 requires j == k => input.value
@@ -363,6 +396,24 @@ const fn defaulted_key<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64
 # GEN-3c, GEN-10b. Skip the header at position zero.
 const fn first_data_key<const n: i64, ...Ts>(xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { n == p } && n != 0 => n
+
+# Proposed GEN-34. A single reading or a pair starts the same buffer.
+const fn pending_for<A, P>(sample: A) -> list<P> requires A in {P, list<P, 2>} => []
+const fn pending_pair(pair: list<i64, 2>) -> list<i64> {
+    let pending = pending_for(pair)
+    return pending
+}
+
+# GEN-3c, GEN-7a. The caller supplies the element type.
+const fn empty_items<S, U>(items: S) -> list<U> requires S == list<U> => []
+const fn reset_items<V>(items: list<V>) -> list<V> {
+    let pending = empty_items(items)
+    return pending
+}
+const fn reset_known<V, W>(items: V) -> list<W> requires V == list<W> {
+    let pending = empty_items(items)
+    return pending
+}
 
 # GEN-3c. The operator's equality supplies P to its candidate.
 operator empty_like<A, P>(value: A) -> list<P>

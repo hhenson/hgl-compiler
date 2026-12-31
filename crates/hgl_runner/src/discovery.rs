@@ -428,6 +428,8 @@ impl Discovery {
         checks: &RejectionChecks<'_>,
         baseline: &Diagnostics,
     ) -> CheckedCases {
+        #[cfg(test)]
+        OWNERS_SENT.set(chosen.len());
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         // The places the baseline warns of are its own to report: a case's
         // copy of one is not kept.
@@ -677,6 +679,12 @@ fn stack(files: &[ParsedFile]) -> usize {
 
 #[cfg(test)]
 mod error_tests;
+
+#[cfg(test)]
+thread_local! {
+    // This records the input to judging on the caller's thread, before workers start.
+    pub(crate) static OWNERS_SENT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 mod tests {

@@ -99,6 +99,12 @@ fn named_bid<T, const f: str>(q: T) -> i64 requires T in {Quote} {
     when valid(getattr_(q, f)) && valid([]) { return getattr_(q, f) }
 }
 
+# GEN-7, GEN-19b, TIME-9. The guard names the same child as the read.
+struct Market { quote: Quote }
+fn market_bid<T>(book: T) -> i64 requires T == Market {
+    when valid(getattr_(book.quote, "bid")) { return book.quote.bid }
+}
+
 struct TwoSided {
     bid: i64
     ask: i64
@@ -473,4 +479,12 @@ fn ordered(n: i64) -> i64 {
 
 test output_guard_order {
     assert raises("numeric.division_by_zero") { eval ordered([0]) }
+}
+
+# TYPE-14, TIME-9a.3. An omitted list never publishes a length.
+struct Recent { prices: rolling_window<i64, 2> }
+fn recent_count(xs: list<Recent, 2>?) -> i64 => len(xs)
+
+test a_list_of_window_structs {
+    assert eval recent_count(xs: null) == []
 }

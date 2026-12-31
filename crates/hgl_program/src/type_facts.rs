@@ -979,6 +979,13 @@ pub fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
 
 // ---- Spelling and identity ----
 
+/// EXPR-9, FMT-5: an empty or singleton set needs a comma to distinguish
+/// its braces from a block.
+fn set_spelling(text: &str, len: usize) -> String {
+    let comma = if len < 2 { "," } else { "" };
+    format!("{{{text}{comma}}}")
+}
+
 // FMT-5: display names are not identity keys. In particular an enum
 // member has its declared type's name, just as a named type does; the
 // module identity remains in ConstantValue::key for equality.
@@ -1044,9 +1051,12 @@ fn value_spelling<'a>(
         }
         ConstantValue::Set(values, _) => {
             let members = values.iter().map(one);
-            // `{,}` is the empty set, and `{1,}` a set of one (EXPR-9).
             let text = members.collect::<Option<Vec<_>>>()?.join(", ");
-            format!("{{{text}{}}}", if values.len() < 2 { "," } else { "" })
+            set_spelling(&text, values.len())
+        }
+        ConstantValue::StringSet(values) => {
+            let members: Vec<_> = values.iter().map(|name| format!("{name:?}")).collect();
+            set_spelling(&members.join(", "), values.len())
         }
         ConstantValue::Dict(_, _) => {
             let entry = |(key, of)| Some(format!("{}: {}", one(key)?, one(of)?));
@@ -1353,6 +1363,40 @@ impl Type {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TYPE-18, FMT-5 and EXPR-9: type text uses set literals for constant
+    /// arguments, including the comma in singleton and empty sets.
+    #[test]
+    fn constant_set_arguments_use_braces_in_type_text() {
+        let strings = |names: &[&str]| {
+            ConstantValue::set(
+                names
+                    .iter()
+                    .map(|name| ConstantValue::Str((*name).to_string()))
+                    .collect(),
+                Vec::new(),
+            )
+        };
+        for (value, expected) in [
+            (strings(&["a", "b"]), r#"Tab<{"a", "b"}>"#),
+            (strings(&["a"]), r#"Tab<{"a",}>"#),
+            (strings(&[]), "Tab<{,}>"),
+        ] {
+            let ty = Type::Named {
+                widths: None,
+                name: "Tab".to_string(),
+                module: 0,
+                declaration: 0,
+                arguments: vec![Argument::Constant(Constant {
+                    text: "Names".to_string(),
+                    value,
+                })],
+                kind: NamedKind::Struct,
+            };
+            assert_eq!(ty.canonical_spelling(), expected);
+            assert_eq!(ty.to_string(), expected);
+        }
+    }
 
     /// GEN-10d, GEN-17c: a pack has the same positions in whichever order an
     /// application passes packs on, and others where one is passed on again.

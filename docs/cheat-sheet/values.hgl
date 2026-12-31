@@ -163,11 +163,15 @@ test a_stored_change {
 
 # TYPE-16b: a delta as the type argument travels whole.
 struct Kept<T> { value: T }
+# GEN-2e, TYPE-16
+const fn kept_change() -> delta<atomic<Kept<f64>?>> => Kept(value: 1)
+
 fn kept_names(kept: Kept<delta<set<str>>>) -> set<str> {
     when all_valid(kept) { return kept.value.added }
 }
 
 test a_delta_argument {
+    assert kept_change().value != null
     assert eval kept_names(kept: [Kept<delta<set<str>>>(value: delta<set<str>>(added: {"a",}))]) == [{"a",}]
 }
 
@@ -390,12 +394,24 @@ struct Step {
     lots: i64
     next: atomic<Step?> = null
 }
-struct Desks { parts: atomic<list<Desks>> = [] }
+# TYPE-5, TYPE-6, TYPE-9: both lists travel whole.
+struct BidLevels<T> { levels: atomic<list<T>> }
+fn copy_bids(bids: BidLevels<i64>) -> BidLevels<i64> => bids
+struct Desks<T> {
+    name: T
+    parts: atomic<list<Desks<T>>> = []
+}
+fn copy_desks(desks: Desks<str>) -> Desks<str> => desks
 
 test a_struct_of_its_own_kind {
     let next = Step(lots: 1, next: Step(lots: 2)).next
     assert next != null && next.lots == 2
-    assert len(Desks(parts: [Desks(), Desks()]).parts) == 2
+    let empty = BidLevels<i64>(levels: [])
+    let full = BidLevels<i64>(levels: [102, 101])
+    assert eval copy_bids([empty, full]) == [empty, full]
+    let desk = Desks<str>(name: "rates")
+    let group = Desks<str>(name: "London", parts: [desk])
+    assert eval copy_desks([desk, group]) == [desk, group]
 }
 
 test an_entry_of_an_atomic {
@@ -407,8 +423,18 @@ test an_entry_of_an_atomic {
 # GEN-3, GEN-7, GEN-19. Each listed type has an element at the index.
 const fn first_lot<T>(xs: T) -> i64 requires T in {list<i64>, tuple<i64, str>} => xs[0]
 
+# GEN-7b, GEN-10, GEN-19. Every entry is a list of lots.
+const fn opening_lot<...As{1:*}>(xs: tuple<...As>) -> i64
+    requires each A in types(As) { !(A != list<i64>) } => xs[0][0]
+
 struct Depot { code: str }
 const fn code_of<T>(x: T) -> str requires T in {Exchange, Depot} => x.code
+# GEN-3, GEN-7b, GEN-19. Denying both exclusions leaves the same two choices.
+const fn routing_code<T>(x: T) -> str requires !(T != Exchange && T != Depot) => x.code
+
+# GEN-3b, GEN-7b, GEN-19. Order has no code, but the last condition excludes it.
+const fn depot_code<T>(x: T) -> str
+    requires !(T != Depot && T != Order) && T != Order => x.code
 
 # GEN-7, GEN-20. Each listed type has a place at the index.
 const fn with_first<T>(xs: T, lot: i64) -> T requires T in {list<i64>, tuple<i64, str>} {
@@ -422,8 +448,12 @@ test a_part_of_a_generic_value {
     assert with_first((6, "a"), 7) == (7, "a")
     assert first_lot([4, 5]) == 4
     assert first_lot((6, "a")) == 6
+    assert opening_lot(([4, 5], [6])) == 4
     assert code_of(Exchange(code: "X")) == "X"
     assert code_of(Depot(code: "V")) == "V"
+    assert routing_code(Exchange(code: "X")) == "X"
+    assert routing_code(Depot(code: "V")) == "V"
+    assert depot_code(Depot(code: "V")) == "V"
 }
 
 test a_position_of_an_atomic {
@@ -823,12 +853,40 @@ const fn as_round(shape: Shape) -> Round? => shape as Round
 
 struct Square : Shape { side: f64 }
 
+# EXPR-34, TYPE-14, FN-12: omission leaves the held shape intact.
+fn hook_radius<T>(shape: atomic<T>?) -> f64 requires T is Shape {
+    when valid(shape) {
+        if shape is Round { return shape.radius }
+        return 0.0
+    }
+}
+
+fn feed_radius(shape: atomic<Shape>) -> f64 => hook_radius<Shape>(shape)
+
+# TYPE-18, ERR-14: the alias supplies the held type for candidate selection.
+operator tag_of<K, X, R>(key: K, value: X) -> R
+impl const fn tag_of<K, X>(key: K, value: X) -> X => value
+impl const fn tag_of(key: i64, value: Round) -> i64 => 42
+
+fn tag_is_integer<T, K>(const key: K, shape: atomic<T>?) -> bool
+    requires T in {Round} && K in {i64}
+{
+    when valid(shape) {
+        let seen = shape
+        return type(tag_of(key, seen)) == type(0)
+    }
+}
+
+fn circle_tag(circle: atomic<Round>) -> bool => tag_is_integer<Round, i64>(1, circle)
+
 test the_struct_a_value_holds {
     let circle = Round(area: 12.5, radius: 2.0)
     let square = Square(area: 9.0, side: 3.0)
     assert [held_radius(circle), held_radius(square)] == [2.0, 0.0]
     assert as_round(circle) == circle
     assert as_round(square) == null
+    assert eval feed_radius(shape: [circle, square]) == [2.0, 0.0]
+    assert eval circle_tag(circle: [circle]) == [true]
 }
 
 # TIME-9a: a graph keeps the struct it is given.
@@ -1099,6 +1157,11 @@ test a_struct_compared_with_a_computed_constant {
     assert FIRST_LADDER == Ladder(top: 5, sizes: [5, 10], notes: {"b": 2, "a": 1})
 }
 
+# TYPE-10, GEN-13
+const ORDERS: list<Order> = [Order(lots: 1)]
+const fn one_order<const X: list<Order, 1>>() -> list<Order, 1> => X
+const fn opening_lots() -> i64 => one_order<ORDERS>()[0].lots
+
 # MESH-1, EXPR-3. Only a mutable binding can be assigned.
 mesh quotes(symbol: str) -> result<i64, error> => ok(1)
 const fn write_quotes() -> i64 {
@@ -1138,3 +1201,31 @@ fn nested_count<T>(const input: T, x: i64) -> i64 {
 fn ordinary_count(x: i64) -> i64 => nested_count("fixed", x)
 # expect-error(name, "binding.unassigned")
 fn live_count(x: i64) -> i64 => nested_count(1, x)
+
+# EXPR-21, COLL-6, GEN-5
+const fn on_list(n: i64) -> bool => n in [1, 2]
+const fn in_set(n: i64) -> bool => n in {1, 2}
+const fn known(limits: dict<str, i64>, key: str) -> bool => key in limits
+const fn exact_limit(limits: dict<str, i64>, key: str, n: i64) -> bool => (key, n) in limits
+
+test collection_membership {
+    assert on_list(1)
+    assert !on_list(3)
+    assert in_set(2)
+    assert !in_set(0)
+    let limits: dict<str, i64> = {"bid": 10}
+    assert known(limits, "bid")
+    assert !known(limits, "ask")
+    assert exact_limit(limits, "bid", 10)
+    assert !exact_limit(limits, "bid", 11)
+}
+
+# EXPR-21, FN-6: the date changes first, then the calendar.
+fn open_today(day: date, closed: set<date>) -> bool => !(day in closed)
+
+test membership_on_either_tick {
+    assert eval open_today(
+        day: [@2026-12-25, @2026-12-28, _],
+        closed: [{@2026-12-25,}, _, delta<set<date>>(added: {@2026-12-28,})],
+    ) == [false, true, false]
+}

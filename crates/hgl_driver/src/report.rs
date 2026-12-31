@@ -70,6 +70,17 @@ pub fn report(sources: &SourceMap, mut diagnostics: Diagnostics) -> ExitCode {
 pub struct Warnings {
     count: usize,
     text: String,
+    // Each rendered warning's file, source position and byte range in text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    positions: Vec<WarningPosition>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct WarningPosition {
+    file: usize,
+    source: u32,
+    start: usize,
+    end: usize,
 }
 
 impl Warnings {
@@ -78,9 +89,25 @@ impl Warnings {
         let mut diagnostics = diagnostics.clone();
         debug_assert!(!diagnostics.has_errors());
         diagnostics.sort_by_location();
+        let mut text = String::new();
+        let positions = diagnostics
+            .as_slice()
+            .iter()
+            .map(|diagnostic| {
+                let start = text.len();
+                render::append(sources, diagnostic, &mut text);
+                WarningPosition {
+                    file: diagnostic.primary.file.index(),
+                    source: diagnostic.primary.span.start,
+                    start,
+                    end: text.len(),
+                }
+            })
+            .collect();
         Self {
             count: diagnostics.len(),
-            text: render::to_string(sources, &diagnostics),
+            text,
+            positions,
         }
     }
 
@@ -110,6 +137,37 @@ impl Warnings {
         let mut diagnostics = analysed.clone();
         hgl_lower::check_program(program, limits, passes, &mut diagnostics);
         Self::lowered(sources, &diagnostics)
+    }
+
+    /// Reports these warnings and restored-owner warnings in source order.
+    pub fn show_with(&self, owners: &Self) -> Result<(), ExitCode> {
+        if owners.count == 0 {
+            return self.show();
+        }
+        let mut ordered: Vec<_> = [(self, &self.positions), (owners, &owners.positions)]
+            .into_iter()
+            .flat_map(|(warnings, positions)| {
+                positions.iter().filter_map(move |position| {
+                    warnings
+                        .text
+                        .get(position.start..position.end)
+                        .map(|text| ((position.file, position.source), text))
+                })
+            })
+            .collect();
+        if ordered.len() != self.count + owners.count {
+            // Older stamps recorded only the rendered text.
+            self.show()?;
+            return owners.show();
+        }
+        ordered.sort_by_key(|&(position, _)| position);
+        let text: String = ordered.into_iter().map(|(_, text)| text).collect();
+        Self {
+            count: self.count + owners.count,
+            text,
+            positions: Vec::new(),
+        }
+        .show()
     }
 
     /// Reports captured warnings to stderr and adds them to the summary.
@@ -171,7 +229,7 @@ pub fn print_test_prevention(sources: &SourceMap, report: &Report, summary: bool
     ExitCode::from(EXIT_REJECTED)
 }
 
-/// TST-14, TST-15: after prepare_all validated the selectors, a selection
+/// TST-14, TST-15: after the runner validated the selectors, a selection
 /// with no executable needs only the rejection outcomes already computed.
 /// Leave the complete inventory intact when a target still needs it.
 /// `warn` shows the program's warnings before the outcomes, given what the

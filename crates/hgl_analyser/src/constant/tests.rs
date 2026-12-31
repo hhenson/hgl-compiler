@@ -361,6 +361,7 @@ fn the_same_constant_is_not_the_languages_equality() {
 /// linear number of checks, even with a fixed size at the bottom.
 #[test]
 fn shared_rows_are_checked_once_per_expected_position() {
+    let program = Program::default();
     let named = |declaration, items| ConstantValue::Named {
         module: 0,
         declaration,
@@ -381,7 +382,7 @@ fn shared_rows_are_checked_once_per_expected_position() {
     let both = ConstantValue::Tuple(vec![leaf.clone(), leaf.clone()]);
     let different = Type::Tuple(vec![list(ty.clone(), Some(1)), list(ty.clone(), Some(2))]);
     assert!(matches!(
-        sizes_hold(&both, &different),
+        sizes_hold(&both, &different, &program),
         Err(Fault::Mismatch(_))
     ));
 
@@ -393,7 +394,7 @@ fn shared_rows_are_checked_once_per_expected_position() {
             expected = list(expected, None);
         }
         let mut checked = HashSet::new();
-        assert!(check_sizes(&row, &expected, &mut checked).is_ok());
+        assert!(check_sizes(&row, &expected, &program, &mut checked).is_ok());
         assert_eq!(checked.len(), 31);
     }
 }

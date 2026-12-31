@@ -967,6 +967,8 @@ pub(crate) fn fit(
         // or a parameter of a `T?`, is held to the whole type: it is a
         // `T?` that is no null, and no `T`.
         if let Some(ty @ Type::Nullable(_)) = &read.ty {
+            // TYPE-10: a present nullable still has actual list lengths.
+            sizes_hold(&read.value, expected, program)?;
             return if fits(ty, expected) {
                 Ok(read.value)
             } else {
@@ -1054,7 +1056,7 @@ pub(crate) fn fit(
         }
         _ => read,
     };
-    sizes_hold(&read.value, expected)?;
+    sizes_hold(&read.value, expected, program)?;
     match &read.ty {
         Some(ty) if !fits(ty, expected) => Err(Fault::Mismatch(Some(Box::new(ty.clone())))),
         _ => Ok(read.value),
@@ -1112,7 +1114,7 @@ pub(crate) fn refitted(
 }
 
 /// TYPE-10, UNIT-13: keep the containers inspected by `sizes_hold`, but
-/// drop their payloads. A nested name already shares its own shape.
+/// drop their payloads. Keep nested names for shape or source checks.
 fn collection_shape(mut value: ConstantValue) -> Option<std::sync::Arc<ConstantValue>> {
     fn prune(value: &mut ConstantValue) {
         match value {
@@ -1120,7 +1122,7 @@ fn collection_shape(mut value: ConstantValue) -> Option<std::sync::Arc<ConstantV
             | ConstantValue::Tuple(items)
             | ConstantValue::Set(items, _)
             | ConstantValue::Dict(items, _) => items.iter_mut().for_each(prune),
-            ConstantValue::Named { shape: Some(_), .. } => {}
+            ConstantValue::Named { .. } => {}
             _ => *value = ConstantValue::Null,
         }
     }
@@ -1128,12 +1130,144 @@ fn collection_shape(mut value: ConstantValue) -> Option<std::sync::Arc<ConstantV
     (!matches!(value, ConstantValue::Null)).then(|| std::sync::Arc::new(value))
 }
 
+/// TYPE-10: check the actual count even when the declared type omits it.
+fn check_length(length: usize, expected: &Type) -> Result<(), Fault> {
+    if let Type::List {
+        element,
+        size: Some(size),
+    } = expected
+        && let ConstantValue::Int(count) = size.value
+        && i64::try_from(length).ok() != Some(count)
+    {
+        return Err(Fault::Mismatch(Some(Box::new(Type::List {
+            element: element.clone(),
+            size: Some(crate::types::Constant {
+                text: length.to_string(),
+                value: ConstantValue::Int(i64::try_from(length).unwrap_or(i64::MAX)),
+            }),
+        }))));
+    }
+    Ok(())
+}
+
+/// UNIT-13: even when a constructor prevents folding a list, its brackets
+/// still give the count. Follow references without expanding shared rows.
+fn named_list_sizes(
+    program: &Program,
+    module: usize,
+    declaration: usize,
+    expected: &Type,
+) -> Result<bool, Fault> {
+    // Stop at the deepest fixed dimension. A list below it may be opaque.
+    let mut levels = Vec::new();
+    let mut level = expected;
+    let mut depth = 0;
+    while let Type::List { element, size } = non_null(level) {
+        levels.push(level);
+        if matches!(size, Some(size) if matches!(size.value, ConstantValue::Int(_))) {
+            depth = levels.len();
+        }
+        level = element;
+    }
+    if depth == 0 {
+        return Ok(false);
+    }
+    let mut pending = vec![(module, declaration, 0)];
+    let mut seen = HashSet::new();
+    let mut known = true;
+    while let Some((module, declaration, index)) = pending.pop() {
+        // The same declaration can occur at different depths in the expected type.
+        if !seen.insert((module, declaration, index)) {
+            continue;
+        }
+        let owner = program.modules[module].declarations[declaration]
+            .owner
+            .ok_or(Fault::Reported)?;
+        let body = body_of(program, owner).ok_or(Fault::Reported)?;
+        let used = crate::constant_terms::constant_expression(body).ok_or(Fault::Reported)?;
+        let mut entries = vec![(used, index)];
+        while let Some((used, index)) = entries.pop() {
+            let used = walk::ungrouped(body, used);
+            let at = At { owner, body, used };
+            // TYPE-14: null occupies a slot in the parent but has no length
+            // of its own. Present siblings still need their size checked.
+            let level = levels[index];
+            if matches!(level, Type::Nullable(_)) && matches!(at.form(), WrittenForm::Null) {
+                continue;
+            }
+            if matches!(at.form(), WrittenForm::Sequence) {
+                let inputs = written_inputs(at);
+                check_length(inputs.len(), non_null(level))?;
+                if index + 1 < depth {
+                    entries.extend(inputs.into_iter().map(|input| (input.value, index + 1)));
+                }
+            } else if let Some(Binding::Declarations {
+                module,
+                declarations,
+            }) = program.binding_of(owner, used)
+                && let [declaration] = declarations.as_slice()
+                && program.modules[*module].declarations[*declaration].kind
+                    == DeclarationKind::Constant
+            {
+                pending.push((*module, *declaration, index));
+            } else {
+                known = false;
+            }
+        }
+    }
+    Ok(known)
+}
+
+/// GEN-13, TYPE-10: a named list may stand at a more precise size in
+/// the instance only when its entries prove the size. Keep element types exact.
+pub(crate) fn sized_name(
+    program: &Program,
+    value: &ConstantValue,
+    declared: &Type,
+    expected: &Type,
+) -> bool {
+    let ConstantValue::Named {
+        module,
+        declaration,
+        ..
+    } = value
+    else {
+        return false;
+    };
+    fn refines(declared: &Type, expected: &Type) -> bool {
+        match (declared, expected) {
+            (Type::Nullable(a), Type::Nullable(b)) => refines(a, b),
+            (
+                Type::List {
+                    element: a,
+                    size: left,
+                },
+                Type::List {
+                    element: b,
+                    size: right,
+                },
+            ) => {
+                (left == right
+                    || (left.is_none()
+                        && matches!(right, Some(size) if matches!(size.value, ConstantValue::Int(_)))))
+                    && refines(a, b)
+            }
+            _ => declared == expected,
+        }
+    }
+    refines(declared, expected)
+        && matches!(
+            named_list_sizes(program, *module, *declaration, expected),
+            Ok(true)
+        )
+}
+
 /// TYPE-10: "Size participates in identity": a list of another length
 /// than the size expected is no value of it, at any depth. A constant
 /// of `list<list<i64>>` holding `[[1, 2]]` is no `list<list<i64, 3>>`,
 /// though its type says no size.
-fn sizes_hold(value: &ConstantValue, expected: &Type) -> Result<(), Fault> {
-    check_sizes(value, expected, &mut HashSet::new())
+fn sizes_hold(value: &ConstantValue, expected: &Type, program: &Program) -> Result<(), Fault> {
+    check_sizes(value, expected, program, &mut HashSet::new())
 }
 
 /// TYPE-10, UNIT-13: check each shared shape once per expected type
@@ -1141,10 +1275,11 @@ fn sizes_hold(value: &ConstantValue, expected: &Type) -> Result<(), Fault> {
 fn check_sizes(
     value: &ConstantValue,
     expected: &Type,
+    program: &Program,
     checked: &mut HashSet<(*const ConstantValue, *const Type)>,
 ) -> Result<(), Fault> {
     match (value, expected) {
-        (_, Type::Nullable(inner)) => check_sizes(value, inner, checked),
+        (_, Type::Nullable(inner)) => check_sizes(value, inner, program, checked),
         (
             ConstantValue::Named {
                 shape: Some(shape), ..
@@ -1155,42 +1290,38 @@ fn check_sizes(
             // only as keys so the shared shape itself is never hashed.
             let key = (std::sync::Arc::as_ptr(shape), std::ptr::from_ref(expected));
             if !checked.contains(&key) {
-                check_sizes(shape, expected, checked)?;
+                check_sizes(shape, expected, program, checked)?;
                 checked.insert(key);
             }
             Ok(())
         }
-        (ConstantValue::List(values), Type::List { element, size }) => {
-            if let Some(size) = size
-                && let ConstantValue::Int(count) = size.value
-                && i64::try_from(values.len()).ok() != Some(count)
-            {
-                let length = values.len().to_string();
-                return Err(Fault::Mismatch(Some(Box::new(Type::List {
-                    element: element.clone(),
-                    size: Some(crate::types::Constant {
-                        text: length,
-                        value: ConstantValue::Int(i64::try_from(values.len()).unwrap_or(i64::MAX)),
-                    }),
-                }))));
-            }
+        (
+            ConstantValue::Named {
+                module,
+                declaration,
+                ..
+            },
+            Type::List { .. },
+        ) => named_list_sizes(program, *module, *declaration, expected).map(|_| ()),
+        (ConstantValue::List(values), Type::List { element, .. }) => {
+            check_length(values.len(), expected)?;
             values
                 .iter()
-                .try_for_each(|value| check_sizes(value, element, checked))
+                .try_for_each(|value| check_sizes(value, element, program, checked))
         }
         (ConstantValue::Tuple(values), Type::Tuple(elements)) if values.len() == elements.len() => {
             values
                 .iter()
                 .zip(elements)
-                .try_for_each(|(value, element)| check_sizes(value, element, checked))
+                .try_for_each(|(value, element)| check_sizes(value, element, program, checked))
         }
         (ConstantValue::Set(values, _), Type::Set(element)) => {
-            (values.iter()).try_for_each(|value| check_sizes(value, element, checked))
+            (values.iter()).try_for_each(|value| check_sizes(value, element, program, checked))
         }
         (ConstantValue::Dict(_, _), Type::Dict { key, value: of }) => {
             value.entries().try_for_each(|(name, value)| {
-                check_sizes(name, key, checked)?;
-                check_sizes(value, of, checked)
+                check_sizes(name, key, program, checked)?;
+                check_sizes(value, of, program, checked)
             })
         }
         _ => Ok(()),
@@ -1364,8 +1495,12 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         WrittenForm::TypeOf => {
             let location = at.location(scope.file);
             let read = |known: QueryType| match known {
+                // TYPE-18, GEN-3: even a known constructor type can
+                // carry a value parameter supplied by this trial.
                 QueryType::Resolved(ty) => Ok(Typed::of(
-                    ConstantValue::Type(Box::new(ty)),
+                    ConstantValue::Type(Box::new(
+                        scope.program.specialize_type(&ty, scope.arguments),
+                    )),
                     Some(Type::TypeValue),
                 )),
                 QueryType::InstanceDependent(bindings) => {
@@ -4726,20 +4861,10 @@ pub(crate) fn braces_lost(untyped: &ConstantValue, typed: &ConstantValue) -> boo
     }
 }
 
-/// Whether a constant is an unknown placeholder or holds one in a list or tuple.
+/// GEN-8, GEN-18b: a pending law can occur inside a type constant
+/// or any other composite offered for an omitted argument.
 pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
-    match value {
-        ConstantValue::BoxRead(_, value) | ConstantValue::Boxed(_, value, _) => {
-            contains_unknown(value)
-        }
-        ConstantValue::Unknown => true,
-        ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| contains_unknown(value)),
-        ConstantValue::List(values)
-        | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values, _)
-        | ConstantValue::Dict(values, _) => values.iter().any(contains_unknown),
-        _ => false,
-    }
+    contains_query(value, &|part| matches!(part, ConstantValue::Unknown))
 }
 
 /// Why the constant written at `used` of `owner`, which is not

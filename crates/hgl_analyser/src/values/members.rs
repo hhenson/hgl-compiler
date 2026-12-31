@@ -1588,7 +1588,7 @@ impl<'a> Typer<'a> {
                 ty: read,
                 ..base.clone()
             };
-            if Self::read_only_below(&place, &base).is_some() {
+            if self.read_only_below(&place, &base).is_some() {
                 return only_read();
             }
         }

@@ -1,5 +1,5 @@
 //! The metadata a built program needs to run. It contains source locations
-//! and checked rejection outcomes so reuse needs no parsed program.
+//! and the selectable rejection owners. Outcomes are local to a test run.
 
 use std::collections::HashMap;
 
@@ -7,7 +7,7 @@ use hgl_diagnostics::Category;
 use hgl_driver::cases::{Action, NativeTest, TestCase};
 use hgl_driver::report::Warnings;
 use hgl_hgraph::{Executable, Output, Test};
-use hgl_runner::{Case, Report};
+use hgl_runner::{Case, CaseKind, CaseSelection, PreparedRun, RejectionOwner, Selection};
 use hgl_source::SourceMap;
 use serde::{Deserialize, Serialize};
 
@@ -19,9 +19,18 @@ pub(super) struct Program {
     pub(super) units: Vec<String>,
     pub(super) applications: Vec<Application>,
     pub(super) tests: Option<Vec<TestCase>>,
+    /// Owners in the source snapshot, including those omitted by this selection.
+    #[serde(default)]
+    pub(super) rejection_owners: Option<Vec<RejectionOwner>>,
+    /// The current selection's outcomes, computed afresh on a cache hit.
+    #[serde(skip)]
+    pub(super) rejections: Vec<TestCase>,
     /// The source warnings to show again on a reused build.
     #[serde(default)]
     pub(super) warnings: Warnings,
+    /// Owner warnings from a build with tests, which checks the full inventory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) build_owner_warnings: Option<Warnings>,
 }
 
 /// A program's named application and what it needs from its host (RUN-3).
@@ -39,10 +48,31 @@ pub(super) struct Application {
 impl Program {
     pub(super) fn new(
         output: &Output,
-        report: Option<&Report>,
+        prepared: Option<PreparedRun>,
         sources: &SourceMap,
         warnings: Warnings,
     ) -> Self {
+        let (tests, rejection_owners, rejections) = match prepared {
+            Some(prepared) => {
+                // TST-15: index each qualified identity once, keeping the first.
+                let mut tests = HashMap::with_capacity(output.tests.len());
+                for test in &output.tests {
+                    tests.entry(test.identity()).or_insert(test);
+                }
+                let (rejections, executable) = prepared
+                    .report
+                    .cases
+                    .iter()
+                    .map(|case| Self::case(case, &tests, &output.executables, sources))
+                    .partition(|case| case.kind == CaseKind::Rejection);
+                (
+                    Some(executable),
+                    Some(prepared.rejection_owners),
+                    rejections,
+                )
+            }
+            None => (None, None, Vec::new()),
+        };
         Self {
             units: output
                 .units
@@ -76,20 +106,42 @@ impl Program {
                 })
                 .collect(),
             warnings,
-            tests: report.map(|report| {
-                // TST-15: index each qualified identity once. Keep the first
-                // match and list cases in the runner's order.
-                let mut tests = HashMap::with_capacity(output.tests.len());
-                for test in &output.tests {
-                    tests.entry(test.identity()).or_insert(test);
-                }
-                report
-                    .cases
-                    .iter()
-                    .map(|case| Self::case(case, &tests, &output.executables, sources))
-                    .collect()
-            }),
+            build_owner_warnings: None,
+            tests,
+            rejection_owners,
+            rejections,
         }
+    }
+
+    /// Checks names using both inventories before a reused build is launched.
+    pub(super) fn unknown(&self, selection: &Selection) -> Vec<hgl_runner::Problem> {
+        let names: Vec<_> = self
+            .tests
+            .iter()
+            .flatten()
+            .map(|case| case.identity.as_str())
+            .chain(
+                self.rejection_owners
+                    .iter()
+                    .flatten()
+                    .filter(|owner| matches!(owner.selection, CaseSelection::Named { .. }))
+                    .map(|owner| owner.identity.as_str()),
+            )
+            .collect();
+        selection.unknown(&names)
+    }
+
+    /// The current rejection outcomes followed by selected executable cases.
+    pub(super) fn chosen<'a>(
+        &'a self,
+        rejections: &'a [TestCase],
+        selection: &Selection,
+    ) -> Vec<&'a TestCase> {
+        rejections
+            .iter()
+            .chain(self.tests.iter().flatten())
+            .filter(|case| case.selected(selection))
+            .collect()
     }
 
     /// What a build and a run need to know of `case`.
@@ -160,7 +212,7 @@ integration_test check {
             &Default::default(),
             &[],
         );
-        let program = prepared.program.unwrap();
+        let program = prepared.program.take().unwrap();
         let mut diagnostics = Diagnostics::new();
         let lowered = hgl_lower::lower(
             &program,
@@ -184,7 +236,7 @@ integration_test check {
 
         let plan = Program::new(
             &output,
-            Some(&prepared.report),
+            Some(prepared),
             &parsed.sources,
             Warnings::default(),
         );
