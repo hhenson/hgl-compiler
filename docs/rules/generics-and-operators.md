@@ -153,6 +153,7 @@ hgraph: done
 
 analyser: partial
 
+- A call that no candidate admits names, for each candidate that only a required setting it leaves out excludes, that setting (GEN-6, #2902). Left: a required generic option.
 - A dictionary written as pairs supplies a candidate's element types (EXPR-9). A written type argument can complete the result expected by `ok` or `err` (ERR-2, GEN-8).
 - A settled spread after a forwarded callback supplies the callback's arguments. If reflection defers, the call still rejects with `operator.no_candidate` when no candidate can bind what was supplied and omit the remaining fixed inputs (EXPR-2, FN-18, GEN-6g, #2931).
 - In composition, a value candidate and a temporal one that take the same values select the temporal one for a connection: its `atomic` parameter is compared as the payload, and its window as the list, that lifting passes (FN-4, FN-12, #2474).
@@ -349,6 +350,7 @@ parser: done
 
 analyser: partial
 
+- The selection report of a reference that does not fit its receiver has the result the reference writes (FN-17, #1854).
 - A written `any` fills a function request's fixed or positional pack slot when checking `requires` (GEN-8a.3). A retained `_` leaves the request open. A request containing `any` cannot supply a standalone instance.
 - Arithmetic on a field or entry of a named struct argument is folded when the instance supplies the struct and the read is known (GEN-8c).
 - A generic instance selects a known dictionary entry after substituting its key, even when other keys depend on named constants. If the lookup still has to wait until execution, the instance reads the dictionary through its declaration to retain the key and value types (EXPR-7, TYPE-8, GEN-8).

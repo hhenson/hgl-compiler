@@ -2641,6 +2641,22 @@ pub(super) fn missing_reference_configuration<'a>(
     })
 }
 
+/// FN-17, GEN-5: true where `report` says that an operator given as a
+/// function has no one candidate for the function type.
+pub(super) fn callback_refused(report: &Diagnostic) -> bool {
+    report.rule == Some("FN-17")
+        && matches!(
+            report.code.as_str(),
+            codes::OPERATOR_NO_CANDIDATE | codes::OPERATOR_AMBIGUOUS
+        )
+}
+
+/// FN-17, EXPR-5: true where `report` says that a value or a function does
+/// not fit its place, an operator with no one candidate for it among them.
+pub(super) fn misfit(report: &Diagnostic) -> bool {
+    report.code.as_str() == codes::TYPE_MISMATCH || callback_refused(report)
+}
+
 /// A candidate can take its operator's configuration default (GEN-6).
 pub(super) fn missing_callback_configuration<'a>(
     signature: &'a Signature,

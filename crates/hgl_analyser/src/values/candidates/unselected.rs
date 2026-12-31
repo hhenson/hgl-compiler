@@ -111,6 +111,25 @@ impl<'a> Typer<'a> {
         (given, bound, wanted): (&[Given], &[Place], Option<&Wanted>),
         excluded: Option<&[&str]>,
     ) -> bool {
+        self.candidate_inputs_supplied(
+            (signature, written),
+            (operator, public),
+            (given, bound, wanted),
+            excluded,
+            &mut |_| false,
+        )
+    }
+
+    /// As [`Self::fixed_candidate_inputs_supplied`], but for each input,
+    /// by its position, that is left out and that `overlook` lets pass.
+    pub(super) fn candidate_inputs_supplied(
+        &self,
+        (signature, written): (&Signature, &Signature),
+        (operator, public): (OperatorRef, &Signature),
+        (given, bound, wanted): (&[Given], &[Place], Option<&Wanted>),
+        excluded: Option<&[&str]>,
+        overlook: &mut dyn FnMut(usize) -> bool,
+    ) -> bool {
         let mut declared = vec![None; signature.parameters.len()];
         for (slot, (parameter, index)) in public
             .parameters
@@ -125,109 +144,163 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let declaration = &program.modules[operator.module].declarations[operator.declaration];
         let mut arguments = None;
-        signature
-            .parameters
-            .iter()
-            .enumerate()
-            .all(|(index, parameter)| {
-                if parameter.pack.is_some()
-                    || bound.iter().any(|place| place.parameter() == Some(index))
-                    || excluded.is_some_and(|excluded| {
-                        let name =
-                            declared[index].map_or(&parameter.name, |(_, public)| &public.name);
-                        excluded.contains(&name.as_str())
+        let mut supplied = |index: usize, parameter: &crate::types::Parameter| {
+            if parameter.pack.is_some()
+                || bound.iter().any(|place| place.parameter() == Some(index))
+                || excluded.is_some_and(|excluded| {
+                    let name = declared[index].map_or(&parameter.name, |(_, public)| &public.name);
+                    excluded.contains(&name.as_str())
+                })
+            {
+                return true;
+            }
+            // FN-15: a place cannot be supplied by a default, even implicit null.
+            if parameter.var {
+                return false;
+            }
+            // GEN-6g.4: a written nullable has its own implicit null
+            // if it cannot inherit the operator's expression.
+            if parameter.has_default || matches!(written.parameters[index].ty, Type::Nullable(_)) {
+                return true;
+            }
+            let Some((slot, inherited)) = declared[index].filter(|(_, p)| p.has_default) else {
+                return false;
+            };
+            let Some(default) = default_at(program, declaration, inherited) else {
+                return true;
+            };
+            // GEN-6g: read the inherited expression in its own scope, in
+            // the candidate's input type. Calls and still-open inputs are
+            // checked when the selected default is specialized (UNIT-8).
+            if written_null(&default) {
+                // UNIT-8, ERR-9: a malformed public null is diagnosed
+                // at its declaration. Otherwise even any needs a ?.
+                return !matches!(inherited.ty, Type::Nullable(_))
+                    || matches!(written.parameters[index].ty, Type::Signal);
+            }
+            let expected = crate::values::constants::parameter_default_type(&parameter.ty, false);
+            if !whole(expected) || names_parameter(expected) {
+                return true;
+            }
+            let arguments = arguments.get_or_insert_with(|| {
+                let asked = wanted.map_or((None, None), |wanted| (wanted.place, wanted.said));
+                let found = self.public_inputs_at_call(public, signature, asked, given);
+                self.public_arguments(operator, public, &[], found).0
+            });
+            // TYPE-8: boxing preserves the public context of .member and aggregates.
+            let bindings: Vec<_> = public
+                .generics
+                .iter()
+                .map(|g| g.at)
+                .zip(arguments.iter())
+                .collect();
+            let context = substitute_within(&inherited.ty, &bindings);
+            let context = if matches!(expected, Type::Scalar(Scalar::Any))
+                && whole(&context)
+                && !names_parameter(&context)
+            {
+                crate::values::constants::parameter_default_type(&context, false)
+            } else {
+                expected
+            };
+            match self.instance_default_value(
+                default.view(),
+                context,
+                (&public.generics, arguments),
+            ) {
+                // TYPE-8, TYPE-14: `any` boxes a named null whole, with its
+                // own type. At a public `any?` it is an absent value.
+                Ok(ConstantValue::Null) => match expected {
+                    Type::Nullable(_) | Type::Signal => true,
+                    Type::Scalar(Scalar::Any) => {
+                        !matches!(context, Type::Nullable(inner) if **inner == *expected)
+                    }
+                    _ => false,
+                },
+                Err(Fault::Mismatch(_) | Fault::NoEnum | Fault::NoMember(_)) => false,
+                // GEN-6g: a call need not be constant for its result to be known.
+                Err(Fault::NotConstant) => self
+                    .default_call_result(&default)
+                    .or_else(|| {
+                        program.modules[operator.module]
+                            .defaults
+                            .get(operator.declaration)
+                            .and_then(|defaults| defaults.get(slot))
+                            .and_then(Option::as_ref)
+                            .map(|read| substitute_within(&read.value.ty, &bindings))
                     })
-                {
-                    return true;
-                }
-                // FN-15: a place cannot be supplied by a default, even implicit null.
-                if parameter.var {
-                    return false;
-                }
-                // GEN-6g.4: a written nullable has its own implicit null
-                // if it cannot inherit the operator's expression.
-                if parameter.has_default
-                    || matches!(written.parameters[index].ty, Type::Nullable(_))
-                {
-                    return true;
-                }
-                let Some((slot, inherited)) = declared[index].filter(|(_, p)| p.has_default) else {
-                    return false;
-                };
-                let Some(default) = default_at(program, declaration, inherited) else {
-                    return true;
-                };
-                // GEN-6g: read the inherited expression in its own scope, in
-                // the candidate's input type. Calls and still-open inputs are
-                // checked when the selected default is specialized (UNIT-8).
-                if written_null(&default) {
-                    // UNIT-8, ERR-9: a malformed public null is diagnosed
-                    // at its declaration. Otherwise even any needs a ?.
-                    return !matches!(inherited.ty, Type::Nullable(_))
-                        || matches!(written.parameters[index].ty, Type::Signal);
-                }
-                let expected =
-                    crate::values::constants::parameter_default_type(&parameter.ty, false);
-                if !whole(expected) || names_parameter(expected) {
-                    return true;
-                }
-                let arguments = arguments.get_or_insert_with(|| {
-                    let asked = wanted.map_or((None, None), |wanted| (wanted.place, wanted.said));
-                    let found = self.public_inputs_at_call(public, signature, asked, given);
-                    self.public_arguments(operator, public, &[], found).0
-                });
-                // TYPE-8: boxing preserves the public context of .member and aggregates.
-                let bindings: Vec<_> = public
-                    .generics
-                    .iter()
-                    .map(|g| g.at)
-                    .zip(arguments.iter())
-                    .collect();
-                let context = substitute_within(&inherited.ty, &bindings);
-                let context = if matches!(expected, Type::Scalar(Scalar::Any))
-                    && whole(&context)
-                    && !names_parameter(&context)
-                {
-                    crate::values::constants::parameter_default_type(&context, false)
-                } else {
-                    expected
-                };
-                match self.instance_default_value(
-                    default.view(),
-                    context,
-                    (&public.generics, arguments),
-                ) {
-                    // TYPE-8, TYPE-14: `any` boxes a named null whole, with its
-                    // own type. At a public `any?` it is an absent value.
-                    Ok(ConstantValue::Null) => match expected {
-                        Type::Nullable(_) | Type::Signal => true,
-                        Type::Scalar(Scalar::Any) => {
-                            !matches!(context, Type::Nullable(inner) if **inner == *expected)
-                        }
-                        _ => false,
+                    .is_none_or(|actual| {
+                        !whole(&actual)
+                            || names_parameter(&actual)
+                            || self.admits(expected, &actual)
+                            || self.window_delta_default(&parameter.ty, expected, &actual)
+                            || fixed_list_for_parameter(expected, &actual)
+                    }),
+                _ => true,
+            }
+        };
+        (signature.parameters.iter().enumerate())
+            .all(|(index, parameter)| supplied(index, parameter) || overlook(index))
+    }
+
+    /// GEN-5, GEN-6: `report`, that no candidate admits the call, with each
+    /// candidate that only a setting the call leaves out excludes, by that
+    /// setting's name. One that another step drops is not named.
+    pub(in crate::values) fn with_missing_settings(
+        &mut self,
+        mut report: Diagnostic,
+        operator: OperatorRef,
+        candidates: &[Candidate<'a>],
+        (given, wanted): (&[Given], &Wanted),
+    ) -> Diagnostic {
+        let program = self.env.program;
+        for candidate in candidates {
+            let (module, declaration, signature) = *candidate;
+            if !(signature.parameters.iter())
+                .any(|parameter| parameter.configuration && !parameter.has_default)
+            {
+                continue;
+            }
+            // Each is judged alone, so that none hides another by its rank,
+            // and spends nothing of what the call may search.
+            let _apart = crate::program::WitnessAllowance::enter(program);
+            let admitted = RefCell::new(HashSet::new());
+            let lacking = RefCell::new(Vec::new());
+            let options = AdmissionOptions {
+                admitted: Some(&admitted),
+                lacking: Some(&lacking),
+                ..AdmissionOptions::default()
+            };
+            let mark = self.mark();
+            self.admit_candidates(
+                operator,
+                std::slice::from_ref(candidate),
+                given,
+                wanted,
+                options,
+            );
+            self.take_back(mark, false);
+            let lacking = lacking.into_inner();
+            if admitted.into_inner().is_empty() || lacking.is_empty() {
+                continue;
+            }
+            let names: Vec<_> = (lacking.iter())
+                .map(|&index| format!("`{}`", signature.parameters[index].name))
+                .collect();
+            report = report.with_related(
+                program.modules[module].declarations[declaration].at,
+                format!(
+                    "this candidate fits but for {} {}, which the call does not give",
+                    if names.len() == 1 {
+                        "its required setting"
+                    } else {
+                        "its required settings"
                     },
-                    Err(Fault::Mismatch(_) | Fault::NoEnum | Fault::NoMember(_)) => false,
-                    // GEN-6g: a call need not be constant for its result to be known.
-                    Err(Fault::NotConstant) => self
-                        .default_call_result(&default)
-                        .or_else(|| {
-                            program.modules[operator.module]
-                                .defaults
-                                .get(operator.declaration)
-                                .and_then(|defaults| defaults.get(slot))
-                                .and_then(Option::as_ref)
-                                .map(|read| substitute_within(&read.value.ty, &bindings))
-                        })
-                        .is_none_or(|actual| {
-                            !whole(&actual)
-                                || names_parameter(&actual)
-                                || self.admits(expected, &actual)
-                                || self.window_delta_default(&parameter.ty, expected, &actual)
-                                || fixed_list_for_parameter(expected, &actual)
-                        }),
-                    _ => true,
-                }
-            })
+                    names.join(", ")
+                ),
+            );
+        }
+        report
     }
 
     /// UNIT-8, GEN-6g: during the first pass the default body may not be

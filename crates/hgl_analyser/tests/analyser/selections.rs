@@ -460,8 +460,8 @@ fn compose(x: i64) -> i64 => choose(x)
     assert_eq!(selected(&calls[1]).not_admitted, 0);
 }
 
-/// FN-17 diagnoses both failed templates as type mismatches. GEN-5
-/// distinguishes their completed decisions.
+/// FN-17, GEN-5: the diagnostics tell a tie from no match, as the reports
+/// of the completed decisions do.
 #[test]
 fn rejected_bare_callbacks() {
     let calls = check(
@@ -474,7 +474,7 @@ const fn bools(f: const fn(bool, bool) -> i64) -> i64 => f(true, true)
 const fn tie() -> i64 => ints(pick)
 const fn none() -> i64 => bools(pick)
 "#,
-        &[codes::TYPE_MISMATCH, codes::TYPE_MISMATCH],
+        &[codes::OPERATOR_AMBIGUOUS, codes::OPERATOR_NO_CANDIDATE],
     );
     assert_eq!(calls.len(), 2);
     assert!(calls.iter().all(|c| c.form == Form::Bare));
@@ -1211,7 +1211,7 @@ const fn use_callback(f: const fn(i64) -> f64) -> f64 => f(1)
 const fn wrong_output() -> f64 => choose<bool>(1)
 const fn wrong_callback() -> f64 => use_callback(choose<bool>)
 "#,
-        &[codes::OPERATOR_NO_CANDIDATE, codes::TYPE_MISMATCH],
+        &[codes::OPERATOR_NO_CANDIDATE, codes::OPERATOR_NO_CANDIDATE],
     );
     assert_eq!(calls.len(), 2);
     for (call, form) in calls.iter().zip([Form::Named, Form::Bare]) {
@@ -1226,6 +1226,43 @@ const fn wrong_callback() -> f64 => use_callback(choose<bool>)
                 written: true
             })
         );
+    }
+}
+
+/// GEN-8, FN-17 (#1854): a reference whose written result does not fit the
+/// receiver is rejected before a candidate is judged. The report has the
+/// result it writes, and not the `f64` that the receiver asks for.
+#[test]
+fn mismatched_reference_keeps_written_destination() {
+    use hgl_analyser::{Scalar, Type};
+    let calls = check(
+        r#"module m
+operator choose<A, R>(x: i64) -> R requires R in {A, result<A, error>}
+impl const fn choose(x: i64) -> result<bool, error> => ok(true)
+operator listed<A, R>(x: i64) -> list<R>
+impl const fn listed(x: i64) -> list<bool> => [true]
+const fn apply(f: const fn(i64) -> f64) -> f64 => f(1)
+const fn direct() -> f64 => apply(choose<bool, result<bool, error>>)
+const fn nested() -> f64 => apply(listed<i64, bool>)
+"#,
+        &[codes::TYPE_MISMATCH, codes::TYPE_MISMATCH],
+    );
+    assert_eq!(calls.len(), 2);
+    let truth = || Box::new(Type::Scalar(Scalar::Bool));
+    let results = [
+        Type::Result {
+            value: truth(),
+            error: Box::new(Type::Error),
+        },
+        Type::List {
+            element: truth(),
+            size: None,
+        },
+    ];
+    for (call, ty) in calls.iter().zip(results) {
+        assert_eq!(call.form, Form::Bare);
+        assert!(matches!(call.outcome, Outcome::NotJudged { .. }));
+        assert_eq!(call.requested, Some(Requested { ty, written: true }));
     }
 }
 

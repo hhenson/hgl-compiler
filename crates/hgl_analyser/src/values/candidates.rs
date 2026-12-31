@@ -218,6 +218,9 @@ struct AdmissionOptions<'a> {
     pending_default: Option<&'a ReflectedCall>,
     requirement_probe: bool,
     frame: Option<AdmissionFrame>,
+    // Only to explain a rejection: takes a candidate whose settings the call
+    // leaves out, and is given their positions among its parameters.
+    lacking: Option<&'a RefCell<Vec<usize>>>,
 }
 
 /// The fewer of two counts, where there is one.
@@ -2504,7 +2507,8 @@ impl<'a> Typer<'a> {
     /// it, each supplied argument fits its parameter, and each parameter
     /// left out has a default or was declared nullable.
     /// [`Typer::admits_call`] asks this first; a nested tie asks it of the
-    /// call once read (#1886).
+    /// call once read (#1886). With `lacking` a setting left out does not
+    /// refuse the candidate, and is told there.
     pub(super) fn fits_call(
         &mut self,
         (module, candidate, written, signature): (usize, &Declaration, &Signature, &Signature),
@@ -2512,6 +2516,7 @@ impl<'a> Typer<'a> {
         type_packs: &[hir::TypePackArgument],
         (given, bound, wanted): (&[Given], &[Place], &Wanted),
         (widening, converting, requirement_probe): (bool, bool, bool),
+        lacking: Option<&RefCell<Vec<usize>>>,
     ) -> Result<bool, crate::type_values::TypeStorageLimit> {
         if core_dictionary_fallback(self.env.program, module, candidate, signature)
             && !exact_dictionary_fallback(signature, given, bound)
@@ -2574,8 +2579,9 @@ impl<'a> Typer<'a> {
                     .count() as u64;
                 super::unification::widths_fit((count, Some(count)), bounds)
             });
+        let mut left_out = Vec::new();
         if !packs_fit
-            || !self.fixed_candidate_inputs_supplied(
+            || !self.candidate_inputs_supplied(
                 (signature, written),
                 (operator, public),
                 (given, bound, Some(wanted)),
@@ -2583,9 +2589,19 @@ impl<'a> Typer<'a> {
                     .callback
                     .as_ref()
                     .and_then(|callback| callback.reflected),
+                &mut |index| {
+                    let setting = lacking.is_some() && signature.parameters[index].configuration;
+                    if setting {
+                        left_out.push(index);
+                    }
+                    setting
+                },
             )
         {
             return Ok(false);
+        }
+        if let Some(lacking) = lacking {
+            *lacking.borrow_mut() = left_out;
         }
         // Only an otherwise fitting candidate can be unjudged by this walk.
         if requirement_probe
@@ -2629,6 +2645,7 @@ impl<'a> Typer<'a> {
             type_packs,
             (given, bound, wanted),
             (widening, converting, requirement_probe),
+            options.lacking,
         ) {
             Ok(true) => {}
             Ok(false) => return Admits::Misfit,
@@ -3239,7 +3256,7 @@ impl<'a> Typer<'a> {
                             == crate::program::DeclarationKind::Operator
                     })
                 {
-                    errors.retain(|error| error.code.as_str() != codes::TYPE_MISMATCH);
+                    errors.retain(|error| !super::fit::misfit(error));
                 }
                 return Some(Err(Failure {
                     diagnostics: errors,
@@ -3574,8 +3591,9 @@ impl<'a> Typer<'a> {
         );
         let mut report = self.no_one_candidate(sites, public, (&given, &wanted), found);
         if selected.is_empty() {
-            let operator = (operator.module, operator.declaration);
-            report = self.with_law_note(report, operator, public, &given);
+            let of = (operator.module, operator.declaration);
+            report = self.with_law_note(report, of, public, &given);
+            report = self.with_missing_settings(report, operator, &candidates, (&given, &wanted));
         }
         AtInstance::Rejected(report)
     }

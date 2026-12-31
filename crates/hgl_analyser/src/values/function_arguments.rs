@@ -6,8 +6,9 @@ use super::callback_evidence::{
     CallbackInputs, MemberReading, ReadingFailure, ReflectedResultEvidence, select_readings,
 };
 use super::fit::{
-    function_type, lifted_template, matches_template, missing_callback_configuration, no_context,
-    operator_callback_type, plain_parameter, takes_input_count, whole,
+    callback_refused, function_type, lifted_template, matches_template, misfit,
+    missing_callback_configuration, no_context, operator_callback_type, plain_parameter,
+    takes_input_count, whole,
 };
 use super::modes::Modes;
 use crate::body::TokenSite;
@@ -16,12 +17,12 @@ use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::SourceOperands;
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::call_terms::{
     CallbackOption, CallbackOptionSource, CallbackRequest, ResultRequirement, Wanted,
 };
-use super::candidates::{Chosen, Given, Key, in_instance};
+use super::candidates::{Chosen, Given, Key, UNSETTLED, in_instance};
 use super::dependent_packs::PackTypes;
 use super::held::{marks_omission, null_is_omission};
 use super::inference::{
@@ -271,7 +272,7 @@ impl<'a> Typer<'a> {
             read
         } else {
             let refused = self.results.diagnostics.as_slice()[reported..].to_vec();
-            if !matches!(&refused[..], [report] if report.code.as_str() == codes::TYPE_MISMATCH) {
+            if !matches!(&refused[..], [report] if misfit(report)) {
                 return None;
             }
             self.results.drop_diagnostics(reported);
@@ -290,7 +291,14 @@ impl<'a> Typer<'a> {
             {
                 self.results.drop_diagnostics(reported);
                 for report in refused {
-                    self.report_branch_admission(report);
+                    // GEN-7, D2: the `requires` makes no candidate known.
+                    let unsettled = callback_refused(&report)
+                        && report.code.as_str() == codes::OPERATOR_NO_CANDIDATE;
+                    self.report_branch_admission(if unsettled {
+                        report.with_note(UNSETTLED)
+                    } else {
+                        report
+                    });
                 }
                 return None;
             }
@@ -771,17 +779,41 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-        self.results.diagnostics.emit(error(
-            Category::Type,
-            codes::TYPE_MISMATCH,
+        // GEN-7, D2: a candidate that is not known to fit is none.
+        let tied: &[Chosen] = if unknown { &[] } else { &matches };
+        let report = self.callback_refusal(name, at, tied);
+        self.results.diagnostics.emit(report);
+        None
+    }
+
+    /// FN-17, GEN-5: the report of the operator `name`, given at `at` as a
+    /// function, that has no candidate for the function type, or of which
+    /// `tied` fit it equally.
+    fn callback_refusal(&self, name: &TokenSite, at: Location, tied: &[Chosen]) -> Diagnostic {
+        let name = name.text.as_ref();
+        if tied.is_empty() {
+            return error(
+                Category::Operator,
+                codes::OPERATOR_NO_CANDIDATE,
+                at,
+                format!("no candidate of operator `{name}` fits the function type"),
+                "FN-17",
+            );
+        }
+        let report = error(
+            Category::Operator,
+            codes::OPERATOR_AMBIGUOUS,
             at,
             format!(
-                "the function type does not select one candidate of `{}`",
-                name.text.as_ref()
+                "{} candidates of operator `{name}` fit the function type equally",
+                tied.len()
             ),
             "FN-17",
-        ));
-        None
+        );
+        tied.iter().fold(report, |report, chosen| {
+            let module = &self.env.program.modules[chosen.module];
+            report.with_related(module.declarations[chosen.declaration].at, "this candidate")
+        })
     }
 
     /// Check a callback against the same operator contract in a trial and
@@ -1020,11 +1052,22 @@ impl<'a> Typer<'a> {
             value: true,
             ..signature.clone()
         };
+        let fixed = &bindings.explicit.fixed;
+        let mut origins = super::reports::ResultOrigins::default();
         if !matches_template(self.env.program, template, &candidate) {
+            // GEN-8: the report keeps the destination that the reference
+            // writes, and not the one its receiver asks for.
+            if self.results.reports().is_some()
+                && let Ok(among) =
+                    self.result_intersection(operator, public, &map, &own, Some(&mut origins))
+                && let Some(written) =
+                    origins.written(public, fixed, signature.result.as_ref(), among.as_deref())
+            {
+                self.report_written_request(Location::new(self.env.file, name.span), written);
+            }
             self.template_mismatch(node.at(), template, &signature);
             return None;
         }
-        let mut origins = super::reports::ResultOrigins::default();
         let Ok(among) = self.result_intersection(
             operator,
             public,
@@ -1037,7 +1080,6 @@ impl<'a> Typer<'a> {
                 .emit(crate::key_types::storage_limit(node.at()));
             return None;
         };
-        let fixed = &bindings.explicit.fixed;
         let written_result = self.results.reports().and_then(|_| {
             origins
                 .written(public, fixed, signature.result.as_ref(), among.as_deref())
