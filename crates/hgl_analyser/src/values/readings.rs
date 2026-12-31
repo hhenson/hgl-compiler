@@ -78,7 +78,7 @@ use crate::body::Site;
 use super::Typer;
 use super::operands::argument_place;
 use super::read_state::{
-    Context, Expected, Footprint, ImmediateBindings, PairPhases, Read, Reading,
+    Context, Expected, ExpressionFit, Footprint, ImmediateBindings, PairPhases, Read, Reading,
 };
 use crate::codes::local::SLICE_UNSUPPORTED;
 use crate::hir::Expr;
@@ -286,18 +286,34 @@ impl<'a> Typer<'a> {
     /// where it is not kept and the construct's allowance is spent: the
     /// caller then leaves its call unjudged.
     pub(super) fn trial_expression(&mut self, node: &SourceUse, ty: &Type) -> Option<(Expr, bool)> {
+        self.trial_with_fit(node, ty, ExpressionFit::Value)
+    }
+
+    /// GEN-5c.6: a value candidate and a temporal candidate can ask for
+    /// the same type but accept different calls in the argument.
+    pub(super) fn trial_with_fit(
+        &mut self,
+        node: &SourceUse,
+        ty: &Type,
+        fit: ExpressionFit,
+    ) -> Option<(Expr, bool)> {
         // The trial is taken back whole (`fits_literal`): a reading used
         // again in it without its effects leaves none to miss around it.
         // A reading inside the trial still sees the count.
         let unapplied = self.readings.unapplied;
-        let read = self.trial_reading(node, ty);
+        let read = self.trial_reading(node, ty, fit);
         self.readings.unapplied = unapplied;
         read
     }
 
-    fn trial_reading(&mut self, node: &SourceUse, ty: &Type) -> Option<(Expr, bool)> {
+    fn trial_reading(
+        &mut self,
+        node: &SourceUse,
+        ty: &Type,
+        fit: ExpressionFit,
+    ) -> Option<(Expr, bool)> {
         let at = node.site();
-        let expected = Expected::Value(ty.clone());
+        let expected = Expected::Value(ty.clone(), fit);
         if let Some((Read::Value(value), clean)) = self.reading(at, &expected, false) {
             return Some((value, clean));
         }
@@ -307,7 +323,7 @@ impl<'a> Typer<'a> {
         let context = self.reading_context();
         let reported = self.results.diagnostics.len();
         self.readings.trials += 1;
-        let value = self.read_source(node, argument_place(ty, node));
+        let value = self.read_source_with_fit(node, argument_place(ty, node), fit);
         self.readings.trials -= 1;
         // ERR-9: a slice that waits for core's `slice` has the type of its
         // row (EXPR-35), and says nothing against the candidate. The reading
@@ -325,7 +341,8 @@ impl<'a> Typer<'a> {
     /// pending format checks that belong to its HIR.
     pub(super) fn committed_expression(&mut self, node: &SourceUse, ty: &Type) -> Expr {
         let at = node.site();
-        if let Some((Read::Value(value), _)) = self.reading(at, &Expected::Value(ty.clone()), true)
+        if let Some((Read::Value(value), _)) =
+            self.reading(at, &Expected::Value(ty.clone(), ExpressionFit::Value), true)
         {
             return value;
         }

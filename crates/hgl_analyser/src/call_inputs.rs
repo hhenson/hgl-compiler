@@ -206,8 +206,7 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     })
 }
 
-/// A checked map over split dictionaries and sets, or over one split growing
-/// list (MAP-1, MAP-2).
+/// A checked map over split dictionaries and sets, or growing lists (MAP-1, MAP-2).
 pub struct KeyedMap<'e> {
     /// Whether the map gives a result. MAP-10: "Where `f` gives no result,
     /// `map` gives none".
@@ -641,8 +640,8 @@ pub fn keyed_map_call<'e>(
         pack: None,
         value: arguments[source].value.clone(),
     }));
-    // MAP-6: the join of several growing lists' lengths awaits #370.
-    if splits == 0 || (key.is_none() && splits > 1) || supplied.len() != matched {
+    // MAP-3, MAP-6: keep every split in parameter order for the length join.
+    if splits == 0 || supplied.len() != matched {
         return None;
     }
     let callback = Expr {

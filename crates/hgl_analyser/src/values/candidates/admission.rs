@@ -524,6 +524,7 @@ impl<'a> Typer<'a> {
                         || !literals::widens_default_literals(&raw.value, &value)
                 });
         }
+        let lifted = value_candidate && place.parameter().is_some() && self.in_composition();
         match (ty, given.ty()) {
             (Type::Function(template), Type::Function(actual)) => {
                 matches_template(self.env.program, template, actual)
@@ -544,16 +545,16 @@ impl<'a> Typer<'a> {
             }
             // TYPE-10, GEN-8: a fixed extent can still come from the
             // candidate. The written element types already settled precision.
-            _ if given.takes_extent(ty) => self.fits_argument_place(given, ty, true),
+            _ if given.takes_extent(ty) => self.fits_candidate_place(given, ty, true, lifted),
             // EXPR-35: a slice of a fixed-size list is a `list<T>` but where
             // the place expects a fixed-size one.
             _ if given.by_place && !(given.sliced() && !slices::fixed_list(ty)) => {
                 given.explicit.as_ref().is_none_or(|public| {
                     sequence_readings::compatible(self.env.program, given, public, ty)
-                }) && self.fits_argument_place(given, ty, widening)
+                }) && self.fits_candidate_place(given, ty, widening, lifted)
             }
             _ if !widening && adapting::widened(self.env.program, given, ty) => false,
-            _ if undecided(given) => self.adapted_argument_admits(given, ty, widening),
+            _ if undecided(given) => self.adapted_argument_admits(given, ty, widening, lifted),
             _ => {
                 self.typed_argument_admits(
                     given,
@@ -562,7 +563,7 @@ impl<'a> Typer<'a> {
                     (widening, converting),
                     value_candidate,
                     constant,
-                ) || self.adapted_argument_admits(given, ty, widening)
+                ) || self.adapted_argument_admits(given, ty, widening, lifted)
             }
         }
     }
@@ -636,6 +637,30 @@ impl<'a> Typer<'a> {
         ty: &Type,
         widening: bool,
     ) -> bool {
+        self.fits_candidate_place(given, ty, widening, false)
+    }
+
+    /// GEN-5c.6: only a value candidate in composition takes a held value.
+    pub(in crate::values) fn candidate_fit(
+        &self,
+        value: bool,
+    ) -> super::super::read_state::ExpressionFit {
+        use super::super::read_state::ExpressionFit;
+        if value && self.in_composition() {
+            ExpressionFit::LiftedParameter
+        } else {
+            ExpressionFit::Value
+        }
+    }
+
+    /// Read the argument with the candidate's lifting context (GEN-5c).
+    pub(super) fn fits_candidate_place(
+        &mut self,
+        given: &Given,
+        ty: &Type,
+        widening: bool,
+        lifted: bool,
+    ) -> bool {
         let Some(source) = &given.node else {
             return false;
         };
@@ -645,7 +670,7 @@ impl<'a> Typer<'a> {
         } else {
             ty
         };
-        self.fits_literal(source, Some(&given.value), ty, widening, |read| {
+        self.fits_literal(source, Some(&given.value), ty, widening, lifted, |read| {
             !super::super::braces::contains_braced_literal(node)
                 || super::super::braces::keeps_struct_fields(node, &given.value, read)
         })
@@ -666,7 +691,7 @@ impl<'a> Typer<'a> {
         ty: &Type,
         widening: bool,
     ) -> bool {
-        self.fits_literal(node, None, ty, widening, |_| true)
+        self.fits_literal(node, None, ty, widening, false, |_| true)
     }
 
     /// The same, where `first` is its first reading and `preserves` judges
@@ -677,17 +702,20 @@ impl<'a> Typer<'a> {
         first: Option<&Expr>,
         ty: &Type,
         widening: bool,
+        lifted: bool,
         preserves: impl FnOnce(&Expr) -> bool,
     ) -> bool {
         let mark = self.mark();
         // Past the function's bound nothing more is tried, and the
         // caller leaves its call unjudged.
-        let Some((value, clean)) = self.trial_expression(node, ty) else {
+        let Some((value, clean)) = self.trial_with_fit(node, ty, self.candidate_fit(lifted)) else {
             self.take_back(mark, false);
             return true;
         };
         // TYPE-12: any connection crosses to a `signal`.
-        let value = if is_signal(ty) {
+        let value = if lifted && self.lifted_tail(&value, ty) {
+            value
+        } else if is_signal(ty) {
             self.fit_input(value, ty, "its place")
         } else {
             self.fit(value, ty, "its place")

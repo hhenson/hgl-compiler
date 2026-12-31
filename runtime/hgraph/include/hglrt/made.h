@@ -37,6 +37,10 @@ namespace hglrt {
 
 namespace detail {
 
+/// MAP-6: index a complete split by position, independently of the join.
+hgraph::WiringPortRef index_positions(hgraph::Wiring& wiring, const hgraph::WiringPortRef& list,
+                                      const hgraph::WiringPortRef* moved);
+
 /// The structural port of `S` whose children are `children`, in order.
 template <class S>
 hgraph::Port<S> structural(hgraph::Wiring& wiring, std::vector<hgraph::WiringPortRef> children) {
@@ -318,6 +322,23 @@ hgraph::Port<hgraph::TSL<C>> made_list(hgraph::Wiring& wiring, std::vector<detai
     }
     return made;
 }
+
+/// MAP-2, SET-1: a dictionary within a position can gain a key without a
+/// value tick on the list. Watch those changes while copying the split.
+template <class V>
+hgraph::WiringPortRef position_entries(hgraph::Wiring& wiring, const hgraph::WiringPortRef& list) {
+    using List = hgraph::TSL<V>;
+    if constexpr (key_ticks::KeyTicks<List>::any) {
+        const auto moved = key_ticks::KeyTicks<List>::of(wiring, hgraph::Port<List>{wiring, list}).erased();
+        return detail::index_positions(wiring, list, &moved);
+    } else {
+        return detail::index_positions(wiring, list, nullptr);
+    }
+}
+
+/// MAP-6, MAP-10: restore list order from the children of a positional join.
+hgraph::WiringPortRef position_list(hgraph::Wiring& wiring, const hgraph::WiringPortRef& children,
+                                   const hgraph::WiringPortRef& positions);
 
 /// MAP-6, END-10: a map's result over positions, published by HGL's own writer.
 /// hgraph drops the end of its own list and tells no reader, so a reader of a

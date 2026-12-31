@@ -166,7 +166,7 @@ pub fn prepare_program(
         // application, with them written and nothing replaced, still
         // reads as it did. Its file may have no name for one of them.
         let inferred = replace::inferred_generics(&parsed, &program, chosen);
-        let explicit = inferred.as_ref().filter(|generics| {
+        let explicit = inferred.as_deref().filter(|generics| {
             let Ok((file, text, _)) = replace::replaced(
                 &sources,
                 &parsed,
