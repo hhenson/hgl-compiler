@@ -536,8 +536,9 @@ fn copy_node(n: Node<i64>) -> Node<i64> => n
 
 test a_nullable_link {
     let end = Node<i64>(value: 2)
-    let start = Node<i64>(value: 1, next: end)
-    assert eval copy_node([end, start, end]) == [end, start, end]
+    # LEX-10: `start` is reserved for the lifecycle hook.
+    let head = Node<i64>(value: 1, next: end)
+    assert eval copy_node([end, head, end]) == [end, head, end]
 }
 
 # TYPE-6: a struct holds its own kind through an atomic.

@@ -158,6 +158,15 @@ pub fn entry_for(text: &str) -> Entry {
         (Some((TokenKind::KwInject, _)), Some((TokenKind::Ident, "run_config"))) => {
             Entry::Declarations
         }
+        // SVC-2, SVC-10, LEX-10: service declaration fragments start
+        // with a contextual word followed by the declared name.
+        (
+            Some((
+                TokenKind::Ident,
+                "feed" | "subscribe" | "request" | "publish" | "channel" | "adaptor",
+            )),
+            Some((TokenKind::Ident, _)),
+        ) => Entry::Declarations,
         // LEX-10, GEN-39, GEN-40, ERR-16: declaration fragments in the corpus.
         (Some((TokenKind::Ident, "dispatch" | "mesh")), Some((TokenKind::Ident, _)))
         | (Some((TokenKind::Ident, "errors")), Some((TokenKind::LBrace, _))) => Entry::Declarations,

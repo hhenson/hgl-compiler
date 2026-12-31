@@ -299,6 +299,13 @@ fn the_three_entries_are_told_apart() {
     let entry = entry_for(binding);
     assert_eq!(entry, Entry::Declarations);
     assert_eq!(run(entry, binding).findings, []);
+    // SVC-2, LEX-10: a channel declaration can head a set of service
+    // declarations; the same word also names ordinary calls.
+    let services = "channel sink(send: i64)\nfeed state_of_link() -> channel_status\n";
+    let entry = entry_for(services);
+    assert_eq!(entry, Entry::Declarations);
+    assert_eq!(run(entry, services).findings, []);
+    assert_eq!(entry_for("channel(1)\n"), Entry::Statements);
     // `const` alone is a name (LEX-9).
     assert_eq!(entry_for("const = 1\n"), Entry::Statements);
     assert_eq!(entry_for("1.0 / 0.0\n"), Entry::Statements);
