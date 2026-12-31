@@ -37,7 +37,9 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `is_on<TIGHT<3>()`, `is_on<(TIGHT > 3)>()`, `flag_count<TIGHT<3>() + 1 >(1)` | A comparison of constants as a generic argument. The first `>` closes the list, so put a greater-than comparison in parentheses. After the call, `>(1)` compares the sum with one | [GEN-14][gen] |
 | `price_of<{"bid": 3, "ask": 4}>("ask")`, `levels<{1, 2}>()` | A dictionary or a set in braces is a constant for `const book: dict<str, i64>` or `const sizes: set<i64>`, by name too. `{1,}` is a set of one | [GEN-8][gen], [EXPR-9][expr] |
 | `struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }` | A default can name a later parameter. The bare type `W` resolves to `W<3, 2, 2>` | [GEN-2d][gen] |
-| `const x: Boxed<T> = Boxed(v: make())`, `const x: T = pass<T>(make())` | A generic default with a call chosen by its result: `boxed_default<i64>()` takes the `make` for `i64`. **Not yet** run ([4747][i4747]) | [GEN-2d][gen], [GEN-5][gen] |
+| `const x: Boxed<T> = Boxed(value: make())`, `const x: T = pass<T>(make())` | With `x` omitted, `boxed_default<i64>()` gives `1` and `passed_default<str>()` gives `"x"`. The result type selects `make` | [GEN-2d][gen], [GEN-5][gen] |
+| `tag_present()`, `tag_present<null>()` | The default `whole_number()` gives a present box holding a null `i64?`, so the first call gives `true`. An explicit `null` gives `false` | [GEN-2d][gen], [GEN-5k][gen], [TYPE-8][types], [TYPE-14][types] |
+| `pick(0)`, `outer()` | Both give `3`. The implementation inherits `x = three()` from its operator. The default `y = called()` takes the same value through a nested call | [GEN-2d][gen], [GEN-6g][gen] |
 | `struct Sized<const N: i64 = 2> requires any T in field_types(WeekRow) { T == list<i64, N> } { v: i64 }` | The bare type `Sized` takes N from the first field of `WeekRow` that fits, before the default. With a `marks: list<i64, 5>` it is `Sized<5>` | [GEN-2d][gen], [GEN-10b][gen] |
 | `one_order<ORDERS>()` | With `ORDERS: list<Order>` holding one order, `const X: list<Order, 1>` gives the instance that order in a fixed list. A different length gives `type.mismatch`, even under `?`. No default | [TYPE-10][types], [GEN-13][gen] |
 | `missing_batch(pair)` | A `list<i64, 2>?` fits a `list<i64>?` parameter without widening. The checker keeps null intact. HGraph still needs the conversion ([2467][i2467]) | [TYPE-10][types], [GEN-5][gen] |
@@ -173,4 +175,3 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
 [i4746]: https://github.com/hhenson/hgl-compiler/issues/4746
-[i4747]: https://github.com/hhenson/hgl-compiler/issues/4747

@@ -103,6 +103,10 @@ impl Program {
     }
 }
 
+/// GEN-2d: the enclosing pass supplies a call's omitted generic arguments
+/// on demand, including in a helper body reached during evaluation.
+pub(crate) type ResolveDefaults<'a> = dyn Fn(&Callee) -> Option<Vec<GenericArgument>> + 'a;
+
 /// FN-18: only a callback with configuration has different template
 /// and declaration slots.
 pub(crate) fn configured_callback<'p>(
@@ -166,6 +170,7 @@ pub(crate) fn constant_argument(
     program: &Program,
     calls: &dyn ValueCalls,
     argument: &Expr,
+    defaults: Option<&ResolveDefaults<'_>>,
 ) -> Evaluated<Expr> {
     match written_constant(program, argument) {
         Evaluated::Value(()) => {}
@@ -173,7 +178,9 @@ pub(crate) fn constant_argument(
         Evaluated::Unsupported => return Evaluated::Unsupported,
         Evaluated::ReaderLimit => return Evaluated::ReaderLimit,
     }
-    Reader::new(program).evaluate(calls, argument, &[], Vec::new())
+    let mut reader = Reader::new(program);
+    reader.defaults = defaults;
+    reader.evaluate(calls, argument, &[], Vec::new())
 }
 
 /// UNIT-13, GEN-8c: whether `value` is made of what a const expression is:

@@ -319,7 +319,17 @@ enum Provider {
 /// UNIT-13: evaluate a constant argument with the selected value functions
 /// and their defaults for FN-20 conditions, CAP-9 pool settings and TST-7 keys.
 pub(crate) fn evaluated_argument(program: &Program, value: &Expr) -> Evaluated<Expr> {
-    constant_argument(program, &Calls(program), value)
+    constant_argument(program, &Calls(program), value, None)
+}
+
+/// GEN-2d, UNIT-13: evaluate a generic default with the same resolver for
+/// every call the reader reaches, including those in value function bodies.
+pub(crate) fn evaluated_default(
+    program: &Program,
+    value: &Expr,
+    resolve: &crate::known_constants::ResolveDefaults<'_>,
+) -> Evaluated<Expr> {
+    constant_argument(program, &Calls(program), value, Some(resolve))
 }
 
 /// What the program says of the calls a constant makes.

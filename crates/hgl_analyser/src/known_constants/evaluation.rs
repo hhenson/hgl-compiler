@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use hgl_diagnostics::Location;
 
-use super::{Declaration, builtin_operation, callback_arguments, is_core_length, key_value};
+use super::{
+    Declaration, ResolveDefaults, builtin_operation, callback_arguments, is_core_length, key_value,
+};
 use crate::constant::ConstantSubstitution;
 use crate::hir::{
     Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value, selected_case,
@@ -88,6 +90,8 @@ pub(crate) struct Reader<'a> {
     pub(super) functions: Functions,
     /// What says of the calls such a read runs what only the call decides.
     pub(super) value_calls: Option<&'a dyn ValueCalls>,
+    /// GEN-2d: resolve omitted generic arguments throughout this root.
+    pub(super) defaults: Option<&'a ResolveDefaults<'a>>,
     /// Set where the read stopped at what has no value whoever evaluates it:
     /// a failure (ERR-9), or a literal the run's provider checks (LEX-12).
     /// Unset, it stopped at what this reader does not run.
@@ -144,6 +148,7 @@ impl<'a> Reader<'a> {
             composed: None,
             frame: None,
             value_calls: None,
+            defaults: None,
             no_value: false,
         }
     }
@@ -258,6 +263,26 @@ impl<'a> Reader<'a> {
         if builtin_operation(self.program, expression) {
             return self.operation(expression, depth, generics);
         }
+        // GEN-2d: instance lookup and the frame's generic bindings must
+        // see the same call. Copy only a call whose arguments changed.
+        let mut resolved;
+        let expression = if let Some(resolve) = self.defaults
+            && let ExprKind::Call { callee, .. } = &expression.kind
+            && let Some(arguments) = resolve(callee)
+        {
+            resolved = expression.clone();
+            let ExprKind::Call {
+                callee: Callee::Function { generics, .. } | Callee::Candidate { generics, .. },
+                ..
+            } = &mut resolved.kind
+            else {
+                return Err(Unread);
+            };
+            *generics = arguments;
+            &resolved
+        } else {
+            expression
+        };
         let ExprKind::Call {
             callee, arguments, ..
         } = &expression.kind
