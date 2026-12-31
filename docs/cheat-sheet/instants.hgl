@@ -20,6 +20,7 @@ test literals {
     assert elapsed == 90m
     assert day + settles == @2026-10-24
     assert day + 1B == @2026-07-27
+    assert end_of_month(day) == @2026-07-31
     assert day_of_week(day) == DayOfWeek.friday
 }
 
@@ -62,11 +63,6 @@ fn two_seconds(price: f64) -> rolling_window<f64, 2s, 0s> {
     when { return price }
 }
 
-# GEN-8, TYPE-11: the call writes the sizes of the window.
-impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {
-    when { return value }
-}
-
 const fn total(prices: list<f64>) -> f64 {
     var sum = 0.0
     for price in prices { sum += price }
@@ -74,6 +70,7 @@ const fn total(prices: list<f64>) -> f64 {
 }
 fn sum_three(price: f64) -> f64 => total(last_three(price))
 fn sum_from_two(price: f64) -> f64 => total(from_two(price))
+# OPS-17, GEN-8, TYPE-11: the call writes the sizes of the window.
 fn sum_converted(price: f64) -> f64 {
     let window = convert<rolling_window<f64, 3>>(price)
     return total(window)

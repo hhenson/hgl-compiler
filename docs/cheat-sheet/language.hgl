@@ -378,6 +378,10 @@ const poem: str = """
 
 const opens: zoned_time = @08:00[Europe/London]
 
+# OPS-12: core derives equality and order from this comparison.
+struct Ranked { score: i64 }
+impl const fn compare_(lhs: Ranked, rhs: Ranked) -> CmpResult => lhs.score <=> rhs.score
+
 test value_code {
     assert halvings(8) == 3
     assert mask == 255 && million == 1000000
@@ -402,6 +406,8 @@ test value_code {
     let boxed_batch: any = batch
     assert boxed_batch == batch
     assert (2 <=> 3) == CmpResult.less
+    assert Ranked(score: 2) < Ranked(score: 3)
+    assert Ranked(score: 2) == Ranked(score: 2)
     assert all_(true, 1 < 2) && any_(false, true) && !all_(true, false)
     assert abs(-3) == 3
     assert sqrt(9.0) == 3.0

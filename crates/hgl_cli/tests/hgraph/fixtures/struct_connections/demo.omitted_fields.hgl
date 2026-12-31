@@ -185,12 +185,12 @@ fn held_count(book: dict<str, Row>) -> i64 {
 fn in_list(book: list<Row>) -> bool { when all_valid(book[0]) { return book[0].xs == null } }
 fn listed(n: i64) -> list<Row> { when { return [Row(tag: n)] } }
 fn entry_lacks(n: i64) -> bool => lacks(rows(n))
-fn entry_count(n: i64) -> i64 => held_count(rows(n))
+fn held_entry_count(n: i64) -> i64 => held_count(rows(n))
 fn element_lacks(n: i64) -> bool => in_list(listed(n))
 test below_a_dictionary {
     assert eval entry_lacks([0]) == [true]
     assert eval entry_lacks([4]) == [false]
-    assert eval entry_count([0, 4]) == [-1, 2]
+    assert eval held_entry_count([0, 4]) == [-1, 2]
     assert eval element_lacks([0]) == [true]
 }
 

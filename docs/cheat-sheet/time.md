@@ -14,10 +14,11 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `offset.hour`, `written.hour` | 8 and 12: a `datetime` is read in UTC, a `zoned_datetime` in its zone | [TYPE-2][types], [IDX-8][idx] |
 | `fn month_of(trade: date) -> i64 => trade.month` | In a graph, a tick each time the date ticks, with an equal month too. Of a connection of a `date?` it rejects: test for `null`, or read it in a node | [EXPR-7][expr], [GEN-19][gen] |
 | `1h30m`, `500ms` | `duration`: `d` `h` `m` `s` `ms` `us` | [LEX-13][lex] |
+| `end_of_month(day)` | `@2026-07-31`, the last date of the month | [TEN-10][ten] |
 | `3M`, `1B` | `tenor`: `Y` `M` `W` `D`, or `B` business days | [LEX-28][lex] |
 | `rolling_window<f64, 3>`, `rolling_window<f64, 3, 2>` | The last 3 ticks, read once it holds 3; read from 2 | [TYPE-11][types] |
 | `rolling_window<f64, 2s, 0s>` | The last 2 seconds, read from the first tick | [TYPE-11][types] |
-| `let window = convert<rolling_window<f64, 3>>(price)` | A window of the written sizes, by your own `impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min>` | [GEN-8][gen], [TYPE-11][types] |
+| `let window = convert<rolling_window<f64, 3>>(price)` | Core collects the last three prices. The minimum defaults to the maximum | [OPS-17][ops], [GEN-8][gen], [TYPE-11][types] |
 | `rolling_window<f64?, 3, 1>`, `rolling_window<set<i64>, 3, 1>` | A price that can be null: a null takes its place and counts. A set, list, dictionary or tuple is held whole | [TYPE-11][types] |
 | `struct Asks { prices: rolling_window<f64?, 3, 1> }` | The same window as a struct's field: `asks.prices` keeps each arrival, a null too | [TYPE-9][types], [TYPE-11][types] |
 | `struct Recent<T> { fills: rolling_window<T, 3, 1> }`, `Recent<list<tuple<i64, i64>>>` | A window of whole lists | [TYPE-9][types], [TYPE-11][types] |
@@ -51,7 +52,6 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | Write | What is missing | Rule |
 | --- | --- | --- |
 | `when { return held }` | Returning a whole struct, tuple, list or dictionary that holds a window is **not yet** supported ([2417][i2417]). Use `return delta_value(held)` to publish what changed | [TIME-7][time] |
-| `end_of_month(day)` | **Not yet** ([core 744][c744]) | [TEN-10][ten] |
 
 [crun]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
 [end]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-endpoints.md
@@ -64,6 +64,6 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [tst]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
-[c744]: https://github.com/hhenson/hgl_core/issues/744
+[ops]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [s1]: https://github.com/hhenson/hgl_std/issues/1

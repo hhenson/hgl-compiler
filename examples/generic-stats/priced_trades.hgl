@@ -10,7 +10,7 @@ export struct Quote {
 }
 
 /** Two quotes match on their price, whichever venue sent them. */
-impl const fn eq_(lhs: Quote, rhs: Quote) -> bool => lhs.price == rhs.price
+impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => lhs.price <=> rhs.price
 
 const fn no_quote<Q>() -> Q requires Q == Quote? => null
 

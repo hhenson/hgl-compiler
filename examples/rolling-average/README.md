@@ -101,15 +101,11 @@ test a_steady_sensor_averages_its_reading {
 }
 ```
 
-One generic candidate of core's `convert` makes a window of any type and
+Core supplies `convert` to make a window of any type and
 sizes. The call writes them ([GEN-8][generics]), and the `let` needs no
 type:
 
 ```hgl
-impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {
-    when { return value }
-}
-
 /** The mean of the last four readings, from the second reading on. */
 export fn average_of_four(reading: f64) -> f64 {
     let readings = convert<rolling_window<f64, 4, 2>>(reading)

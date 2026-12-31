@@ -174,11 +174,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "SET-2: `union`, which Core does not declare yet (hgl_core#238)",
     ),
     (
-        "hgl_core/spec/tenor-operations.md",
-        "examples.fiscal",
-        "TEN-10: Core does not declare `end_of_month` yet (hgl_core#744)",
-    ),
-    (
         "hgl_spec/spec/language/errors-and-diagnostics.md",
         "examples.result_connections",
         "ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",

@@ -910,13 +910,9 @@ const TURNED: &str = concat!(
     "impl fn turned<X>(value: X) -> X => value\n",
 );
 
-/// The candidates of core's `convert` that build a window, and a reader.
-const WINDOWED: &str = concat!(
-    "impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
-    "    when { return value }\n",
-    "}\n",
-    "const fn mean(prices: list<f64>) -> f64 => (prices[0] + prices[1] + prices[2]) / 3.0\n",
-);
+/// A reader of a window built by core's `convert` (OPS-17).
+const WINDOWED: &str =
+    "const fn mean(prices: list<f64>) -> f64 => (prices[0] + prices[1] + prices[2]) / 3.0\n";
 
 /// The codes of the errors of `function`, checked beside `declarations` alone.
 fn codes(declarations: &str, function: &str) -> Vec<String> {
@@ -1121,11 +1117,12 @@ fn a_value_function_takes_the_window_a_call_writes() {
 #[test]
 fn a_listed_result_says_the_sizes_of_a_fixed_element_window() {
     let checked = accepted(concat!(
-        "impl fn convert<Max, Min>(value: f64) -> rolling_window<f64, Max, Min> {\n",
+        "operator collect_as<T, V, O>(value: V) -> O requires O in {T, result<T, error>}\n",
+        "impl fn collect_as<Max, Min>(value: f64) -> rolling_window<f64, Max, Min> {\n",
         "    when { return value }\n",
         "}\n",
         "fn bound(price: f64) -> i64 {\n",
-        "    let window = convert<rolling_window<f64, 3>>(price)\n",
+        "    let window = collect_as<rolling_window<f64, 3>>(price)\n",
         "    return len(window)\n",
         "}\n",
     ));
@@ -1331,8 +1328,8 @@ fn a_window_in_an_ordinary_position_rules_out_a_listed_type() {
     ] {
         let checked = accepted(&format!(
             "operator read<T, O>(price: f64) -> O requires O in {{{listed}, T}}\n\
-             native fn window_of<E>(price: f64) -> E\n\
-             impl fn read<E>(price: f64) -> E => window_of<E>(price)\n\
+             native fn make_selected_window<E>(price: f64) -> E\n\
+             impl fn read<E>(price: f64) -> E => make_selected_window<E>(price)\n\
              fn bound(price: f64) -> i64 {{\n\
              \x20   let kept = read<rolling_window<f64, 3>>(price)\n    return len(kept)\n}}\n"
         ));
@@ -1372,7 +1369,8 @@ fn a_listed_result_binds_a_candidate_of_another_module() {
             "windows.hgl",
             concat!(
                 "module windows\n",
-                "impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
+                "export operator collect_as<T, V, O>(value: V) -> O requires O in {T, result<T, error>}\n",
+                "impl fn collect_as<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
                 "    when { return value }\n",
                 "}\n",
             ),
@@ -1381,9 +1379,9 @@ fn a_listed_result_binds_a_candidate_of_another_module() {
             "m.hgl",
             concat!(
                 "module m\n",
-                "use windows as rows\n",
+                "use windows::{collect_as}\n",
                 "fn bound(price: f64) -> i64 {\n",
-                "    let window = convert<rolling_window<f64, 3>>(price)\n",
+                "    let window = collect_as<rolling_window<f64, 3>>(price)\n",
                 "    return len(window)\n",
                 "}\n",
             ),
@@ -1415,8 +1413,8 @@ fn a_struct_with_a_window_cannot_be_a_result_payload() {
     let checked = accepted(concat!(
         "struct Recent { prices: rolling_window<f64, 3> }\n",
         "operator read<T, O>(price: f64) -> O requires O in {result<T, error>, T}\n",
-        "native fn window_of<E>(price: f64) -> E\n",
-        "impl fn read<E>(price: f64) -> E => window_of<E>(price)\n",
+        "native fn make_selected_window<E>(price: f64) -> E\n",
+        "impl fn read<E>(price: f64) -> E => make_selected_window<E>(price)\n",
         "fn bound(price: f64) -> i64 {\n",
         "    let kept = read<Recent>(price)\n    return 0\n}\n",
     ));
@@ -1535,8 +1533,8 @@ fn listed_structs_check_the_positions_of_substituted_fields() {
         let checked = accepted(&format!(
             "struct Boxed<V> {{ item: {field} }}\n\
              operator read<T, O>(price: f64) -> O requires O in {{Boxed<T>, T}}\n\
-             native fn window_of<E>(price: f64) -> E\n\
-             impl fn read<E>(price: f64) -> E => window_of<E>(price)\n\
+             native fn make_selected_window<E>(price: f64) -> E\n\
+             impl fn read<E>(price: f64) -> E => make_selected_window<E>(price)\n\
              fn bound(price: f64) -> i64 {{\n\
              \x20   let kept = read<{argument}>(price)\n    return 0\n}}\n"
         ));

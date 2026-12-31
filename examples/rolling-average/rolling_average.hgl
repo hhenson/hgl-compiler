@@ -90,11 +90,6 @@ export fn moving_average(reading: f64) -> f64 => mean_of(last_three(reading))
 /** The mean of the readings of the last five seconds. */
 export fn timed_average(reading: f64) -> f64 => mean_of(last_5s(reading))
 
-/** A window of any type and sizes, which the call writes (GEN-8). */
-impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {
-    when { return value }
-}
-
 /** The mean of the last four readings, from the second reading on. */
 export fn average_of_four(reading: f64) -> f64 {
     let readings = convert<rolling_window<f64, 4, 2>>(reading)
