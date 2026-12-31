@@ -135,6 +135,12 @@ analyser: done
 - `hgl` supplies the pinned core's module to a program whose source roots hold none. An incomplete path such as `module core .` leaves the bundled core available.
 - A name neither the program nor core binds is UNIT-10's to reject
 
+hgl-rust: partial
+
+- A core function is emitted only when reached. A rejected core instance blocks
+  emission at the user call (#4830).
+- Left: temporal instances with collection type arguments.
+
 ## UNIT-12
 
 analyser: done
@@ -172,7 +178,7 @@ parser: done
 
 analyser: partial
 
-- A field label in a folded struct argument reads no constant. A dynamic enum lookup by name can read the member numbers (TYPE-5, TYPE-7, `constant_values`, `constants`).
+- A field label in a folded struct argument reads no constant, including in nested braces. A named struct keeps its declaration reference when another constant uses it. A dynamic enum lookup by name can read the member numbers (TYPE-5, TYPE-7, `constant_values`, `constants`).
 - A constant has the type it is written with, an ordinary value type, and its expression is read as a value of it with no parameter in scope
 - It is read by its name wherever a value is, and is a constant expression (FN-1) and a compile-time constant (GEN-8); in a `requires` compared with a generic value parameter, `N == C`, `C == N`, `N in {C, 5}`, it is that value (a `const` option named there rejects, #2255) and no type is read there (beside a type parameter, `T == C`, it is still `type.not_a_type`)
 - Where its value is needed, a size, a generic value argument, a `requires` operand, a default, a `switch` label, a delta's key, a tuple's index, an enum's number, it is followed to it by the one reader (`constant`), through the constants it names, in its expression and its type, each worked out once as a value of its own type: an `i64` constant is no `f64` (EXPR-5)
@@ -197,7 +203,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A constant that is a literal stands where it is read. One that is computed is worked out where it is first read and kept, for every module that reads it (#4683).
+- A constant that is a literal stands where it is read. One that is computed is worked out where it is first read and kept, for every module that reads it (#4683). Indexing a computed list borrows the stored value (EXPR-7, #4830).
 - Left: a computed constant in a graph, and one of a type that value code does not hold.
 
 ## UNIT-14

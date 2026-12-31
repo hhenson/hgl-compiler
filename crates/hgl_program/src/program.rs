@@ -156,6 +156,13 @@ impl<T> Drop for Saved<'_, T> {
 }
 
 impl Program {
+    /// GEN-17: whether the operator being read is given the entry of `pack` at
+    /// `key` ([`Program::given_entries`]).
+    pub fn gives_entry(&self, pack: Location, key: &crate::types::ConstantValue) -> bool {
+        let given = self.given_entries.borrow();
+        (given.iter()).any(|(of, at)| *of == pack && at.same(key) == Some(true))
+    }
+
     /// Keeps what is read while the result lives apart from the program: a
     /// reading writes these tables through a shared reference, and a reading
     /// made only to be observed (CORE-11) leaves nothing in them that a
@@ -182,6 +189,8 @@ impl Program {
             selected_const_demands,
             // The allowance below puts this back.
             witness_paths: _,
+            // Emptied where the operator's use has been read.
+            given_entries: _,
             // `Typer::take_back` does, a module's `warning_reads` among them.
             unplanned_module_patterns: _,
             modules: _,
@@ -466,6 +475,10 @@ pub struct Program {
     /// What each generic declaration leaves to its instances (GEN-7),
     /// recorded where it is admitted (`Program::obligations`).
     pub deferred_uses: std::cell::RefCell<crate::program_tables::Deferred>,
+    /// GEN-7b, GEN-17: the pack and the key of each entry that the operator
+    /// being read is given. An instance that reads the operator has them, so
+    /// what an `each` over the pack states holds of them in that reading.
+    pub given_entries: std::cell::RefCell<Vec<(Location, crate::types::ConstantValue)>>,
     /// What the reading of each body says of the requirements its
     /// declaration states (GEN-16i).
     pub requirement_uses:
@@ -1051,6 +1064,9 @@ pub struct Module {
     pub paired_default_names: HashMap<TermKey, PairedDefaultName>,
     /// GEN-8, CTRL-12: ordinary call arguments that must be read with the loop bindings.
     pub field_name_arguments: HashSet<TermKey>,
+    /// TYPE-5, UNIT-13: braces read as structs in folded arguments,
+    /// where a key names a field rather than reading a constant.
+    pub folded_structs: HashSet<Location>,
     /// Local bindings that hide a callable, keyed by binder site and mapped
     /// to each hidden binding's name, name span and callable declaration (UNIT-12).
     pub hidden_callables: HashMap<Site, Vec<(Box<str>, Span, Location)>>,

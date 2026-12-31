@@ -65,8 +65,20 @@ impl Typer<'_> {
     /// record": an error's context and its parts are read-only too.
     /// IDX-5: an `error`'s fields are read-only (GEN-20).
     pub(super) fn read_only_inside(place: &Expr) -> Option<(String, &'static str)> {
+        Self::read_only_within(place, usize::MAX)
+    }
+
+    /// The same, for what `place` reaches of the value `base` alone: what
+    /// `base` is itself a part of is not looked at.
+    pub(super) fn read_only_below(place: &Expr, base: &Expr) -> Option<(String, &'static str)> {
+        let depth = |of: &Expr| std::iter::successors(Some(of), |&at| Self::place_base(at)).count();
+        Self::read_only_within(place, depth(place).saturating_sub(depth(base)))
+    }
+
+    /// [`Typer::read_only_inside`] for the outer `steps` parts of `place`.
+    fn read_only_within(place: &Expr, steps: usize) -> Option<(String, &'static str)> {
         let mut at = place;
-        loop {
+        for _ in 0..steps {
             match &at.kind {
                 // GEN-20: `.value` and `.error` of a result or a capture
                 // are read-only whatever holds the result.
@@ -128,6 +140,7 @@ impl Typer<'_> {
                 _ => return None,
             }
         }
+        None
     }
 
     /// The expression a place is a part of, one step toward its root:

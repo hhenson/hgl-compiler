@@ -106,7 +106,7 @@ impl<'b> Supplied<'b> {
     /// What the parameter is given: a type or a value, where it is known.
     fn argument(&self, scope: &Scope<'b>) -> Option<Argument> {
         match self.annotation {
-            Some(_) => Some(self.constant(scope)?.1.clone()),
+            Some(_) => Some(self.written_constant(scope)?.1.clone()),
             None => place_type(&self.source, scope).map(Argument::Type),
         }
     }
@@ -114,6 +114,16 @@ impl<'b> Supplied<'b> {
     /// The value given to a generic value parameter, of the type it is
     /// declared with (GEN-8).
     fn constant(&self, scope: &Scope<'b>) -> Option<&(Type, Argument)> {
+        let held = self.written_constant(scope)?;
+        match &held.1 {
+            Argument::Constant(given) if symbolic(&given.value) => None,
+            _ => Some(held),
+        }
+    }
+
+    /// GEN-8: keep a parameter such as C in list<Amount<C>> until
+    /// substitution. Only a projection needs its value immediately.
+    fn written_constant(&self, scope: &Scope<'b>) -> Option<&(Type, Argument)> {
         self.value
             .get_or_init(|| {
                 let ty = place_type(self.annotation.as_ref()?, scope)?;
@@ -126,7 +136,7 @@ impl<'b> Supplied<'b> {
                         .and_then(|read| fit(read, Some(&ty), scope.program))
                 })
                 .ok()?;
-                if symbolic(&read) || matches!(read, ConstantValue::Unevaluated) {
+                if matches!(read, ConstantValue::Unevaluated) {
                     return None;
                 }
                 let given = Argument::Constant(Constant {
@@ -1281,6 +1291,7 @@ pub(super) fn inline_struct<'s>(
         .map(|((_, name, _), arg)| (Location::new(file, name.span), arg))
         .collect();
     let mut fields = Vec::new();
+    let mut failed = false;
     for member in body
         .declaration
         .members
@@ -1299,8 +1310,11 @@ pub(super) fn inline_struct<'s>(
         )?;
         let place = substitute_within(&written, &bindings);
         let place = substitute_within(&place, scope.arguments);
-        let read = super::placed_value(at.to(used), Some(&place), scope)
-            .and_then(|read| fit(read, Some(&place), scope.program));
+        let read = super::placed_value(at.to(used), Some(&place), scope).and_then(|read| {
+            // ERR-9: fitting the field consumes its evaluation status.
+            failed |= read.failed;
+            fit(read, Some(&place), scope.program)
+        });
         match read {
             Ok(value) => fields.push((name.to_string(), value)),
             Err(error) => return Some(Err(error)),
@@ -1309,10 +1323,23 @@ pub(super) fn inline_struct<'s>(
     if !inputs.is_empty() {
         return None;
     }
-    Some(Ok(Typed::of(
-        ConstantValue::Struct(Box::new(ty.clone()), fields),
-        Some(ty),
-    )))
+    if at.form() == WrittenForm::Keyed && scope.constants.defer_type_queries {
+        // UNIT-13: match the site used by cycles::keyed_literal even
+        // where the enclosing expression groups the braces.
+        let span = at.body.origin(at.body.term_site(at.used.term)).span;
+        scope
+            .constants
+            .folded_structs
+            .borrow_mut()
+            .insert(Location::new(scope.file, span));
+    }
+    Some(Ok(Typed {
+        failed,
+        ..Typed::of(
+            ConstantValue::Struct(Box::new(ty.clone()), fields),
+            Some(ty),
+        )
+    }))
 }
 
 /// What is written inside a value, with the type of its place where that is

@@ -875,37 +875,8 @@ fn declaring_field(program: &Program, at: Location) -> Option<Part> {
 /// Where module `index` of `program` constructs a struct.
 fn constructions(program: &Program, index: usize, headers: &HeaderConstants) -> HashSet<Location> {
     let module = &program.modules[index];
-    let mut found = HashSet::new();
-    // GEN-8, TYPE-5: a folded constructor has no expression node.
-    // Match the actual argument so a dictionary key remains a read.
-    let mut folded = |at, argument: &crate::types::Argument| {
-        if let crate::types::Argument::Constant(constant) = argument
-            && matches!(constant.value, crate::types::ConstantValue::Struct(..))
-        {
-            found.insert(at);
-        }
-    };
-    for call in &module.call_arguments {
-        for (at, argument) in &call.arguments {
-            folded(*at, argument);
-        }
-    }
-    for (key, written) in &module.struct_applications {
-        let body = program.body_tree.owner(key.owner());
-        if let Type::Named { arguments, .. } = &written.ty
-            && let Term::Apply { inputs, .. } = body.term(key.term())
-        {
-            let generic = inputs
-                .iter()
-                .filter(|input| input.role == InputRole::Generic);
-            for (input, argument) in generic.zip(arguments) {
-                folded(
-                    Location::new(written.at.file, body.origin(input.value.at).span),
-                    argument,
-                );
-            }
-        }
-    }
+    // GEN-8, TYPE-5: even nested folded literals have their own site.
+    let mut found = module.folded_structs.clone();
     let mut visit = |expression: &Expr| {
         constructions_at(expression, &mut |at| {
             found.insert(at);

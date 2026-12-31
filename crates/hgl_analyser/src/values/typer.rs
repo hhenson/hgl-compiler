@@ -105,6 +105,13 @@ pub(super) struct Typer<'a> {
     pub(super) left_to_instance: Vec<crate::body::Site>,
     /// UNIT-8: generic defaults already being checked against a resolved type.
     pub(super) checking_defaults: Vec<Location>,
+    /// The parts being looked for in the types that the `requires` lists, by
+    /// the type parameter and where each is written ([`Typer::known_part`]).
+    pub(super) proving_parts: Vec<(Type, Location)>,
+    /// What was last known of each part of a type parameter, by where its index
+    /// or its name is written. A proof takes the answers that are here, so it
+    /// asks once for each type ([`Typer::known_part`]).
+    pub(super) known_parts: HashMap<Location, Vec<KnownPart>>,
     /// The slices that wait for their place while an operand is read for its
     /// type alone ([`Typer::sliced_operand`]).
     pub(super) placeless: Option<Placeless>,
@@ -298,6 +305,8 @@ impl<'a> Typer<'a> {
             defaulted: None,
             left_to_instance: Vec::new(),
             checking_defaults: Vec::new(),
+            proving_parts: Vec::new(),
+            known_parts: HashMap::new(),
             placeless: None,
             nullable_ties: NullableTies::default(),
             readings: Readings::default(),
@@ -737,6 +746,72 @@ pub(super) struct Mark {
     /// All other non-cache state, retained only where debug assertions run.
     #[cfg(debug_assertions)]
     rollback: Box<RollbackState>,
+}
+
+/// What [`Typer::known_part`] answered for a part of a type parameter.
+pub(super) struct KnownPart {
+    /// The type that has the part: the parameter, or a wrapper of it.
+    pub(super) base: Type,
+    /// The type of the index, or the `str` that a member's name is.
+    pub(super) key: Type,
+    /// Whether the part is assigned (GEN-20a).
+    pub(super) writing: bool,
+    /// The type of the part, `None` where nothing states it.
+    pub(super) known: Option<Type>,
+    /// The types that only read it, for which nothing states it (GEN-20b).
+    pub(super) read_only: Vec<ReadOnlyType>,
+}
+
+/// A type listed for a type parameter whose part is read and not assigned
+/// (GEN-20b).
+#[derive(Clone, PartialEq)]
+pub(super) struct ReadOnlyType {
+    pub(super) ty: Type,
+    /// What the parameters that `ty` was found through have to be for it: the
+    /// `bytes` of `T in {U, V} && U == bytes` is one of T where U is `bytes`.
+    /// Empty where nothing is told of them, which leaves more.
+    pub(super) given: Vec<(Location, Argument)>,
+}
+
+impl ReadOnlyType {
+    /// One of more types than are listed. What it is is not known, so nothing
+    /// rules it out.
+    pub(super) fn unlisted() -> Self {
+        Self {
+            ty: Type::Unknown,
+            given: Vec::new(),
+        }
+    }
+
+    pub(super) fn is_unlisted(&self) -> bool {
+        self.ty == Type::Unknown
+    }
+
+    /// Whether it is left wherever `other` is.
+    fn stands_for(&self, other: &Self) -> bool {
+        self.ty == other.ty && (self.given.is_empty() || self.given == other.given)
+    }
+
+    pub(super) fn is_among(&self, listed: &[Self]) -> bool {
+        listed.iter().any(|kept| kept.stands_for(self))
+    }
+
+    /// Lists each type of `listed` once, whatever it was found through. More
+    /// than `most` of them are the one that is not listed.
+    pub(super) fn each_type_once(listed: Vec<Self>, most: usize) -> Vec<Self> {
+        let mut once: Vec<Self> = Vec::new();
+        for mut found in listed {
+            found.given.clear();
+            if !found.is_among(&once) {
+                once.push(found);
+            }
+        }
+        if once.len() > most {
+            vec![Self::unlisted()]
+        } else {
+            once
+        }
+    }
 }
 
 /// Every non-cache field whose value a taken-back reading must leave alone,

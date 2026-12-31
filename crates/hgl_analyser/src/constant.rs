@@ -92,7 +92,7 @@ mod computed;
 mod left_out;
 mod operator_calls;
 mod parts;
-pub(crate) use computed::{computed, fails_in_part};
+pub(crate) use computed::{computed, computed_default, fails_in_part};
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::declared_result;
@@ -143,6 +143,9 @@ pub(crate) struct Constants {
     /// True during `read`, before declaration details, struct fields and
     /// body locals exist: `type(e)` queries defer to a later pass (TYPE-18).
     defer_type_queries: bool,
+    /// TYPE-5, UNIT-13: keyed struct literals folded before HIR exists.
+    /// A computed argument shares the record with its enclosing reader.
+    pub(crate) folded_structs: Rc<RefCell<HashSet<Location>>>,
     /// Set where a call of a value function is followed ([`computed`]).
     followed: Option<computed::Calls>,
     /// Types already checked in the enclosing lexical reading (TYPE-18).
@@ -2270,9 +2273,10 @@ fn constant_expression(
         // failure (ERR-9)", reported where it is declared.
         Ok(read) if read.failed => Err(Fault::Failed),
         Ok(read) => match fit_or_inherit(read, ty.as_ref(), program) {
-            // TYPE-3, TYPE-14: a named constant can expose only its
-            // declared parent or nullable type, even when all fields fold.
-            Ok(ConstantValue::Struct(actual, _)) if ty.as_ref() != Some(&*actual) => Ok(named(ty)),
+            // UNIT-13: keep a reference at each declaration boundary.
+            // Two fields sharing a prior constant must not double its tree.
+            // This also preserves its declared parent or nullable type.
+            Ok(ConstantValue::Struct(..)) => Ok(named(ty)),
             // A dictionary that is not worked out is held by its name
             // (UNIT-13): its entries are of its type.
             Ok(value)
@@ -3159,6 +3163,25 @@ fn integer_zero_policy<'b>(
     // through parentheses. The base, if written, must bind to Core's
     // enum (UNIT-11). Its member numbers are not yet available here.
     let policy = at.to(option.value);
+    // UNIT-13, NUM-12: after numbering, a named policy also has a member.
+    if names_constant_of(policy, scope).is_some() {
+        let ConstantValue::Member(member) = name(policy, scope).ok()?.value else {
+            return None;
+        };
+        let (module, declaration) = member.of?.declared;
+        if Some(module) != scope.program.core()
+            || scope.program.modules[module].declarations[declaration].name != "ZeroPolicy"
+        {
+            return None;
+        }
+        return match member.name.as_str() {
+            "fail" => Some("fail"),
+            "error" => Some("error"),
+            "nan" => Some("nan"),
+            "ieee" => Some("ieee"),
+            _ => None,
+        };
+    }
     let Term::Apply {
         head: Head::Identity(CoreName::GetAttr),
         ..
@@ -3385,6 +3408,17 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         (BinaryOperator::And, ConstantValue::Bool(false))
             | (BinaryOperator::Or, ConstantValue::Bool(true))
     );
+    // EXPR-6, GEN-13: an invalid skipped comparison must not prevent a
+    // default from supplying a value to an equality before operator checks.
+    if skipped
+        && scope
+            .constants
+            .followed
+            .as_ref()
+            .is_some_and(|calls| calls.default_owner == Some(at.owner))
+    {
+        return Ok(left);
+    }
     let may_skip = skipped || skipping(operator).is_some() && awaits_left(&left.value);
     let mut right = match value(right_node, operand_hint(operator, expected), scope) {
         // EXPR-6, GEN-2d: the call's type can be known without running it.

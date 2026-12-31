@@ -4,7 +4,9 @@
 
 use super::Typer;
 use super::constants::bound_constant_type;
+use super::pack_lengths::{normalize_pack_members, pack_member_at};
 use super::read_state::BoundPack;
+use super::unification::type_pack;
 use crate::body::{
     Term,
     terms::{Binder, CoreName, Head, NameKey, Operand, Predicate, Primitive, Role},
@@ -92,6 +94,34 @@ pub(super) struct ForwardedArgument {
     pub(super) source: SourceUse,
     /// The typed read of the entry in the enclosing instance.
     pub(super) value: Expr,
+}
+
+impl Typer<'_> {
+    /// The type of the entry that `source` reads of a parameter pack at a
+    /// constant key. `None` for one of a slice, or of a pack that the body
+    /// makes, which the pass that gives it says.
+    pub(super) fn type_pack_member(&self, source: &SourceUse) -> Option<Type> {
+        let node = source.view().ungrouped();
+        let root = node.operand(Operand::Base)?.ungrouped();
+        let index = node.operand(Operand::Key)?;
+        if root.slices() || self.sliced_pack(root).is_some() {
+            return None;
+        }
+        let pack = self.pack_origin(self.pack_named(root)?);
+        if self.flow.bound_packs().contains_key(&pack) {
+            return None;
+        }
+        let signature = self.env.signature;
+        let slot = type_pack(self.parameter_pack(pack)?, &signature.generics)?;
+        let value = self.in_this_pass(&self.read_value(index, None).ok()?);
+        if !matches!(value, ConstantValue::Str(_) | ConstantValue::Int(_)) {
+            return None;
+        }
+        let of = &signature.generics[slot];
+        let mut member = pack_member_at((of.at, &of.name), index.text().trim(), value);
+        normalize_pack_members(self.env.program, &mut member);
+        Some(member)
+    }
 }
 
 impl<'a> Typer<'a> {

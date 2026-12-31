@@ -266,6 +266,25 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// GEN-2d, CTRL-10: evaluate a conditional default or its guard with
+    /// the supplied arguments in place, before selecting a branch.
+    pub(super) fn computed_default_part(
+        &self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        given: &[(Location, &Argument)],
+    ) -> Result<Typed, Fault> {
+        self.value_scope(node.view(), |used, scope| {
+            // A recursive call may bind the same parameter as the caller.
+            let arguments: Vec<_> = given.iter().chain(scope.arguments).copied().collect();
+            let scope = Scope {
+                arguments: &arguments,
+                ..*scope
+            };
+            crate::constant::computed_default(used, expected, &scope)
+        })
+    }
+
     /// EXPR-9: warns of each set and dictionary that the constant `node`
     /// writes in brackets, read as a value of `expected`.
     pub(super) fn warn_constant_brackets(&mut self, node: Written<'_>, expected: Option<&Type>) {
@@ -1807,6 +1826,45 @@ impl Program {
                     module: *module,
                     declaration: *declaration,
                     member,
+                })
+            }
+            // GEN-13, TYPE-5: a concrete instance reads a construction
+            // with each field at its applied type.
+            ConstantValue::Struct(actual, fields) if **actual == *ty => {
+                let Type::Named {
+                    module,
+                    declaration,
+                    arguments,
+                    ..
+                } = ty
+                else {
+                    return None;
+                };
+                let Detail::Struct(read) = self.modules.get(*module)?.details.get(*declaration)?
+                else {
+                    return None;
+                };
+                let bindings: Vec<_> = read.generics.iter().map(|g| g.at).zip(arguments).collect();
+                let mut given = Vec::with_capacity(fields.len());
+                for (name, value) in fields {
+                    let index = read
+                        .members
+                        .iter()
+                        .position(|member| member.name == *name)?;
+                    let field = substitute_within(&read.members[index].ty, &bindings);
+                    given.push(crate::hir::Argument {
+                        parameter: Some(index),
+                        pack: None,
+                        value: element(value, &field)?,
+                    });
+                }
+                Some(ExprKind::Construct {
+                    module: *module,
+                    declaration: *declaration,
+                    arguments: given,
+                    infer_types: false,
+                    defaulted: Vec::new(),
+                    pending: Default::default(),
                 })
             }
             ConstantValue::List(values) => {

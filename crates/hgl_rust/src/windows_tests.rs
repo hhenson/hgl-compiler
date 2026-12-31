@@ -48,9 +48,10 @@ fn size(w: rolling_window<i64, 2>) -> i64 { when { return len(w) } }
     assert_eq!(said, [""; 0]);
     for part in [
         "if (w.all_valid()) {",
-        "let mut temp3 = w.read(crate::at(3))?; ",
+        "let temp3 = w.checked_window(crate::at(3))?; ",
+        "temp3.get(temp5)",
         "::hgl_engine::Fault::new(\"value.index_out_of_range\", crate::at(3))",
-        "i64::try_from(w.read(crate::at(5))?.count())",
+        "i64::try_from(w.checked_window(crate::at(5))?.len())",
     ] {
         assert!(text.contains(part), "{part}\n{text}");
     }

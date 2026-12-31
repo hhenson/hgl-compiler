@@ -965,3 +965,24 @@ impl fn item<U>(id: atomic<U>) -> result<i64, error> requires U == Leaf => ok(1)
 "#,
     )]);
 }
+
+/// GEN-40: a name reused for the other size cannot override the key
+/// and result bindings when the program selects its implementation.
+#[test]
+fn a_mesh_can_swap_the_names_of_two_inferred_sizes() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+mesh sized<const N: i64, const M: i64>(ids: atomic<list<i64, N>>) -> result<list<i64, M>, error>
+impl fn sized<const M: i64, const N: i64>(ids: atomic<list<i64, M>>) -> result<list<i64, N>, error> => sized<M, N>(ids)
+fn first(ids: atomic<list<i64, 2>>) -> result<list<i64, 3>, error> => sized<2, 3>(ids)
+test choose {
+    assert eval first(ids: [[1, 2]]) == [_, ok([1, 2, 3])]
+}
+"#,
+    )]);
+    let tables = &checked.program.dispatch_tables;
+    assert_eq!(tables.len(), 1);
+    let selected = tables[0].default.as_ref().unwrap();
+    assert_eq!(selected.generics, tables[0].dispatch.generics);
+}

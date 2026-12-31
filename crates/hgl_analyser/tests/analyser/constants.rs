@@ -889,6 +889,7 @@ fn a_field_label_reads_no_constant() {
     let findings = |rest: &str| check(&[("m.hgl", &format!("{shared}{rest}"))]).summary();
     for rest in [
         "struct Limits { lot: i64 }\nconst limits: Limits = {lot: 5}\nconst lot: i64 = limits.lot\n",
+        "struct Outer { inner: S }\nconst fn get<const O: Outer>() -> i64 => O.inner.a\nconst a: i64 = get<{inner: {a: 5}}>()\n",
         "const a: S = {a: 1}\n",
         "const a: result<S, error> = ok({a: 1})\n",
         "const a: S = ({a: 1})\n",
