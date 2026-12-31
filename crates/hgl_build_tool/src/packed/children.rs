@@ -181,16 +181,19 @@ impl Registry {
 
     fn wait_until(&self, child: Child, expired: impl Fn() -> bool) -> Result<Option<ExitStatus>> {
         let kill = |group| kill_process_group(group, Signal::KILL);
-        self.wait_until_with(child, expired, kill, tick)
+        self.wait_until_with(child, expired, kill, |group, stop| {
+            self.see_gone(group, stop)
+        })
     }
 
-    /// [`Self::wait_until`] with the KILL and the pause of [`drain`] as values.
+    /// [`Self::wait_until`] with the KILL and the look at the
+    /// rest of the group, [`Self::see_gone`], as values.
     fn wait_until_with(
         &self,
         child: Child,
         expired: impl Fn() -> bool,
         kill: impl FnOnce(Pid) -> rustix::io::Result<()>,
-        pause: impl FnMut(),
+        see_gone: impl FnOnce(Pid, Option<Instant>) -> Result<()>,
     ) -> Result<Option<ExitStatus>> {
         let group = Pid::from_child(&child);
         loop {
@@ -201,7 +204,7 @@ impl Registry {
                 let killed = killed(group, kill(group), || leader_ended(group))?;
                 // A KILL that reached nobody shows nothing about the others,
                 // however the leader ended.
-                let status = self.reap(child, !killed, pause)?;
+                let status = self.reap(child, !killed, see_gone)?;
                 // Killing descendants or signaling an already exited leader
                 // does not turn the leader's ordinary exit into a timeout.
                 return Ok((!killed || status.signal() != Some(9)).then_some(status));
@@ -211,12 +214,17 @@ impl Registry {
     }
 
     fn wait(&self, child: Child) -> Result<ExitStatus> {
-        self.reap(child, false, tick)
+        self.reap(child, false, |group, stop| self.see_gone(group, stop))
     }
 
     /// Reap the leader. See the rest of its group go where the leader failed,
     /// where a stop came, and always with `verify`.
-    fn reap(&self, mut child: Child, verify: bool, pause: impl FnMut()) -> Result<ExitStatus> {
+    fn reap(
+        &self,
+        mut child: Child,
+        verify: bool,
+        see_gone: impl FnOnce(Pid, Option<Instant>) -> Result<()>,
+    ) -> Result<ExitStatus> {
         if !verify && self.0.lock().unwrap().is_none() {
             return Ok(child.wait()?);
         }
@@ -245,26 +253,35 @@ impl Registry {
             }
             (child.wait()?, stop_deadline)
         };
-        let stopped = || self.stopped();
-        finish_wait(status, stopped, || {
-            if !verify && status.success() && stop_deadline.is_none() {
-                return Ok(());
-            }
-            drain(
-                group,
-                stop_deadline.unwrap_or_else(|| Instant::now() + GRACE),
-                Instant::now,
-                |escalate| {
-                    if escalate {
-                        kill_process_group(group, Signal::KILL)
-                    } else {
-                        test_kill_process_group(group)
-                    }
-                },
-                stopped,
-                pause,
-            )
-        })
+        finish_wait(
+            status,
+            || self.stopped(),
+            || {
+                if !verify && status.success() && stop_deadline.is_none() {
+                    return Ok(());
+                }
+                see_gone(group, stop_deadline)
+            },
+        )
+    }
+
+    /// Wait until no member of the group is left. After its grace period,
+    /// which a stop has begun already, the rest is killed.
+    fn see_gone(&self, group: Pid, stop_deadline: Option<Instant>) -> Result<()> {
+        drain(
+            group,
+            stop_deadline.unwrap_or_else(|| Instant::now() + GRACE),
+            Instant::now,
+            |escalate| {
+                if escalate {
+                    kill_process_group(group, Signal::KILL)
+                } else {
+                    test_kill_process_group(group)
+                }
+            },
+            || self.stopped(),
+            tick,
+        )
     }
 }
 
@@ -377,42 +394,30 @@ mod tests {
     }
 
     /// A leader that passes just before a denied KILL proves nothing about its
-    /// group. `cat` lives until the first pause of the drain closes its input.
+    /// group. The leader is real. The answers of its group and the clock are not.
     #[test]
     fn after_a_denied_kill_the_group_must_go_though_its_leader_passed() -> Result<()> {
         let registry = Registry(Mutex::new(Some(Groups::default())));
-        let mut command = Command::new("/bin/sh");
-        command
-            .args([
-                "-c",
-                "trap 'exit 0' USR1\nexec 3<&0\ncat <&3 &\necho ready\nwait",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        let mut child = registry.start(&mut command, Escalation::Launcher)?;
-        let input = Cell::new(child.stdin.take());
-        let mut said = String::new();
-        BufReader::new(child.stdout.take().unwrap()).read_line(&mut said)?;
-        assert_eq!(said, "ready\n");
+        let mut leader = Command::new("cat");
+        leader.stdin(Stdio::piped()).stdout(Stdio::null());
+        let mut child = registry.start(&mut leader, Escalation::Launcher)?;
         let group = Pid::from_child(&child);
+        let input = Cell::new(child.stdin.take());
+        let mut probes = [Ok(()), Err(Errno::PERM), Err(Errno::SRCH)].into_iter();
         let status = registry.wait_until_with(
             child,
             || {
-                // The leader ends between the look at it and the KILL.
-                rustix::process::kill_process(group, Signal::USR1).unwrap();
+                // `cat` ends between the look at it and the KILL.
+                drop(input.take());
                 let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
                 rustix::io::retry_on_intr(|| waitid(WaitId::Pid(group), options)).unwrap();
                 true
             },
             |_| Err(Errno::PERM),
-            || {
-                drop(input.take());
-                tick();
-            },
+            |_, _| drained(|_| probes.next().unwrap()).0,
         )?;
         assert!(status.is_some_and(|status| status.success()), "{status:?}");
-        assert!(input.take().is_none(), "nobody looked at the group");
-        assert_eq!(test_kill_process_group(group), Err(Errno::SRCH));
+        assert_eq!(probes.next(), None, "nobody saw the group go");
         Ok(())
     }
 

@@ -16,9 +16,11 @@ use rustix::process::{Pid, Signal, kill_process};
 
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
+#[cfg(target_os = "linux")]
 #[path = "support/link.rs"]
 mod link;
 
+#[cfg(target_os = "linux")]
 use link::Link;
 
 fn script(path: &Path, body: &str) {
@@ -245,105 +247,129 @@ fn blocks_on_a_lock(child: &mut Child) {
     }
 }
 
-/// The first compile holds the lock of its key until the test lets it go on.
-/// On Linux that is once the second waits for the lock. Nothing on macOS
-/// shows such a wait, so there the second may come after the first.
-#[test]
-fn concurrent_programs_share_only_matching_generated_inputs() {
-    let root = tempfile::tempdir().unwrap();
-    let store = root.path().join("objects");
-    fs::create_dir(&store).unwrap();
-    let compiler = root.path().join("compiler");
-    let trace = root.path().join("trace");
-    script(
-        &compiler,
-        r#"
+/// Programs that compile through one object store. The compiler is a script
+/// that notes each call and copies a header as the object.
+struct Programs {
+    root: tempfile::TempDir,
+}
+
+impl Programs {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("objects")).unwrap();
+        script(
+            &root.path().join("compiler"),
+            r#"
         echo compile >> "$TRACE"
         if [ -n "$HELD" ]; then echo compiling >&0; read -r hold || :; fi
         cp modules/type-row.h unit.o
         echo 'unit.o: modules/mod-demo.cpp modules/mod-demo.h modules/type-row.h' > unit.d
     "#,
-    );
-    let start_with =
-        |input: Option<Stdio>, program: &str, header: &str, pch: &str, timing: &str| {
-            let work = root.path().join(program);
-            let modules = work.join("modules");
-            fs::create_dir_all(&modules).unwrap();
-            fs::write(modules.join("mod-demo.cpp"), "#include \"mod-demo.h\"\n").unwrap();
-            fs::write(modules.join("mod-demo.h"), "#include \"type-row.h\"\n").unwrap();
-            fs::write(modules.join("type-row.h"), header).unwrap();
-            fs::write(work.join("base.h"), "").unwrap();
-            let suffix = if cfg!(target_os = "macos") {
-                "pch"
-            } else {
-                "gch"
-            };
-            fs::write(work.join(format!("base.h.{suffix}")), pch).unwrap();
-            Command::new(packed_tool())
-                .current_dir(work)
-                .env("TRACE", &trace)
-                .env("HELD", if input.is_some() { "yes" } else { "" })
-                .stdin(input.unwrap_or_else(Stdio::null))
-                .env("HGL_PACKED_OBJECTS", &store)
-                .env("HGL_PACKED_SDK_TIMING", timing)
-                .env_remove("HGL_CPP_FLAGS")
-                .args(["packed-compile", "--"])
-                .arg(&compiler)
-                .args([
-                    "-include",
-                    "base.h",
-                    "-MD",
-                    "-MF",
-                    "unit.d",
-                    "-c",
-                    "modules/mod-demo.cpp",
-                    "-o",
-                    "unit.o",
-                ])
-                .spawn()
-                .unwrap()
+        );
+        Self { root }
+    }
+
+    /// Start the compile of `program`. With `held`, its compiler says on that
+    /// socket that it runs, and goes on at the end of its input.
+    fn start(
+        &self,
+        held: Option<Stdio>,
+        program: &str,
+        header: &str,
+        pch: &str,
+        timing: &str,
+    ) -> Child {
+        let root = self.root.path();
+        let work = root.join(program);
+        let modules = work.join("modules");
+        fs::create_dir_all(&modules).unwrap();
+        fs::write(modules.join("mod-demo.cpp"), "#include \"mod-demo.h\"\n").unwrap();
+        fs::write(modules.join("mod-demo.h"), "#include \"type-row.h\"\n").unwrap();
+        fs::write(modules.join("type-row.h"), header).unwrap();
+        fs::write(work.join("base.h"), "").unwrap();
+        let suffix = if cfg!(target_os = "macos") {
+            "pch"
+        } else {
+            "gch"
         };
-    let start = |program: &str, header: &str, pch: &str, timing: &str| {
-        start_with(None, program, header, pch, timing)
-    };
+        fs::write(work.join(format!("base.h.{suffix}")), pch).unwrap();
+        Command::new(packed_tool())
+            .current_dir(work)
+            .env("TRACE", root.join("trace"))
+            .env("HELD", if held.is_some() { "yes" } else { "" })
+            .stdin(held.unwrap_or_else(Stdio::null))
+            .env("HGL_PACKED_OBJECTS", root.join("objects"))
+            .env("HGL_PACKED_SDK_TIMING", timing)
+            .env_remove("HGL_CPP_FLAGS")
+            .args(["packed-compile", "--"])
+            .arg(root.join("compiler"))
+            .args([
+                "-include",
+                "base.h",
+                "-MD",
+                "-MF",
+                "unit.d",
+                "-c",
+                "modules/mod-demo.cpp",
+                "-o",
+                "unit.o",
+            ])
+            .spawn()
+            .unwrap()
+    }
+
+    fn compile(&self, program: &str, header: &str, pch: &str, timing: &str) {
+        let mut child = self.start(None, program, header, pch, timing);
+        assert!(child.wait().unwrap().success());
+    }
+
+    /// How often the compiler itself ran.
+    fn calls(&self) -> usize {
+        let trace = fs::read_to_string(self.root.path().join("trace")).unwrap();
+        trace.lines().count()
+    }
+
+    fn output(&self, program: &str, file: &str) -> Vec<u8> {
+        fs::read(self.root.path().join(program).join(file)).unwrap()
+    }
+
+    fn assert_same_outputs(&self, one: &str, other: &str) {
+        for file in ["unit.o", "unit.d"] {
+            assert_eq!(self.output(one, file), self.output(other, file));
+        }
+    }
+}
+
+#[test]
+fn programs_share_only_matching_generated_inputs() {
+    let programs = Programs::new();
+    programs.compile("first", "int x;", "one", "");
+    programs.compile("renamed", "int x;", "one", "");
+    programs.compile("missing-timing", "int x;", "one", "missing");
+    assert_eq!(programs.calls(), 1);
+    programs.assert_same_outputs("first", "renamed");
+    programs.compile("changed", "long x;", "one", "");
+    assert_eq!(programs.calls(), 2);
+    assert_eq!(programs.output("changed", "unit.o"), b"long x;");
+    programs.compile("other-pch", "long x;", "two", "");
+    assert_eq!(programs.calls(), 3);
+}
+
+/// The first compile holds the lock of its key until the second is seen to
+/// wait for it. Only Linux shows such a wait.
+#[cfg(target_os = "linux")]
+#[test]
+fn concurrent_programs_share_one_compile() {
+    let programs = Programs::new();
     let (mut link, input) = Link::new();
-    let mut first = start_with(Some(input), "first", "int x;", "one", "");
+    let mut first = programs.start(Some(input), "first", "int x;", "one", "");
     assert_eq!(link.line(&mut first), "compiling");
-    let mut second = start("renamed", "int x;", "one", "");
-    #[cfg(target_os = "linux")]
+    let mut second = programs.start(None, "renamed", "int x;", "one", "");
     blocks_on_a_lock(&mut second);
     // The end of its input releases the first.
     drop(link);
     assert!(first.wait().unwrap().success());
     assert!(second.wait().unwrap().success());
-    let calls = || fs::read_to_string(&trace).unwrap().lines().count();
-    let hit = start("missing-timing", "int x;", "one", "missing")
-        .wait()
-        .unwrap();
-    assert!(hit.success());
-    assert_eq!(calls(), 1);
-    for file in ["unit.o", "unit.d"] {
-        assert_eq!(
-            fs::read(root.path().join("first").join(file)).unwrap(),
-            fs::read(root.path().join("renamed").join(file)).unwrap()
-        );
-    }
-    assert!(
-        start("changed", "long x;", "one", "")
-            .wait()
-            .unwrap()
-            .success()
-    );
-    assert_eq!(calls(), 2);
-    assert_eq!(
-        fs::read(root.path().join("changed/unit.o")).unwrap(),
-        b"long x;"
-    );
-    assert!(
-        start("other-pch", "long x;", "two", "")
-            .wait()
-            .unwrap()
-            .success()
-    );
-    assert_eq!(calls(), 3);
+    assert_eq!(programs.calls(), 1);
+    programs.assert_same_outputs("first", "renamed");
 }

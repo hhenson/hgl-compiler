@@ -42,7 +42,6 @@ impl Link {
     }
 
     /// Wait until every process that has the child's standard input has ended.
-    #[allow(dead_code, reason = "not every test program stops a child")]
     pub(crate) fn ended(&mut self, child: &mut Child) {
         if let Err(error) = self.rest() {
             self.give_up(child, &format!("the child does not end: {error}"));
