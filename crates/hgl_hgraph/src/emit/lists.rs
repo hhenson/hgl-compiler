@@ -33,7 +33,7 @@ use hgl_lower::each::{Each, Over};
 use hgl_lower::types::fixed_list_size;
 
 use super::Emitter;
-use super::endpoints::{checked_reader, key_before_parent, optional_child};
+use super::endpoints::{checked_reader, key_before_parent};
 use super::forms::Family;
 use super::graphs::{HeldInputs, Printer, WIRING};
 use super::names;
@@ -498,8 +498,8 @@ impl Emitter<'_> {
     /// list, an element at any depth (TIME-1: "A
     /// child of a collection ... is an endpoint whether or not it is
     /// valid"), as the library's `Child` of it: `None` where it is no
-    /// child of an input of a form of this family's. A child of `out` is
-    /// not written yet: a read of `out` is reported (`endpoints`).
+    /// child of an input of a form of this family's. An element of `out` is
+    /// not written yet: a read of it is reported (`endpoints`).
     fn child_endpoint(&mut self, scope: &mut Scope, child: &Expr) -> Option<String> {
         let ExprKind::Index { base, index } = &child.kind else {
             return None;
@@ -762,11 +762,7 @@ impl Family for Lists {
                 scope.read = true;
                 scope.acted = true;
                 // TIME-9: an optional child that is not valid is null.
-                let native = if optional_child(emitter, scope, value) {
-                    "checked_whole<::hglrt::read_as::admitted_value>"
-                } else {
-                    "checked_whole"
-                };
+                let native = checked_reader(emitter, scope, value, true, false);
                 Some(format!("::{namespace}::{native}({endpoint})"))
             }
             _ => None,

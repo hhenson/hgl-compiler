@@ -234,6 +234,7 @@ needs = ["tool:tar"]
 # A change to either recipe or an unknown path runs both (#3791).
 [[step]]
 name = "runtime-plain-test"
+on = ["main", "train", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
@@ -254,6 +255,7 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "runtime-sanitize-test"
+on = ["main", "train", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
@@ -393,6 +395,7 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 # step's whole cap: up to 12 plain or 10 sanitized jobs leave cores for other steps.
 [[step]]
 name = "macos-runtime-plain-test"
+on = ["main", "train", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
@@ -412,6 +415,7 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-runtime-sanitize-test"
+on = ["main", "train", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
