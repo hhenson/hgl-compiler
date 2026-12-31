@@ -16,6 +16,11 @@ struct Option : Instrument {}
 dispatch label(what: atomic<Instrument>) -> str
 impl fn label(what: atomic<Share>) -> str => what.id
 impl fn label(what: atomic<Option>) -> str => what.id
+# GEN-36, GEN-39b.7. A candidate repeats the same alternative to a law.
+dispatch combine<T>(what: atomic<Instrument>, f: const fn(i64, i64) -> i64, a: T)
+    requires associative(f) || T != i64
+impl fn combine<T>(what: atomic<Share>, f: const fn(i64, i64) -> i64, a: T)
+    requires associative(f) || !(T == i64) {}
 # GEN-39e. The argument has the abstract type at this call.
 fn instrument_label(what: atomic<Instrument>) -> str => label(what)
 test labels {
