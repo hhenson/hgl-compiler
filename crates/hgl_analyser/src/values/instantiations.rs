@@ -828,7 +828,7 @@ fn operator_arguments<'a>(
         crate::key_types::split_generic_arguments(&public.generics, &slots, arguments);
     if supplied
         .iter()
-        .any(|pack| pack.types.is_empty() || !pack.types.iter().all(is_concrete_type))
+        .any(|pack| pack.types.is_empty() || !pack.types.iter().all(whole))
         || supplied.is_empty() && arguments.len() > fixed.len()
     {
         return None;
@@ -839,7 +839,7 @@ fn operator_arguments<'a>(
         && fixed.len() + supplied.len() == slots.len()
         && fixed
             .iter()
-            .all(|(_, argument)| is_concrete_argument(argument));
+            .all(|(_, argument)| is_resolved_argument(argument));
     Some(OperatorArguments {
         fixed,
         supplied,
@@ -906,7 +906,7 @@ impl<'r> Requested<'r> {
                 .enumerate()
                 .find(|(_, generic)| generic.at == at)
             {
-                if is_concrete_argument(argument) {
+                if is_resolved_argument(argument) {
                     found[index] = Some(argument.clone());
                 } else {
                     retained.push(generic);
@@ -983,7 +983,7 @@ impl<'r> Requested<'r> {
         )?;
         let map: Vec<_> = (own.iter().copied().zip(&asked))
             .filter_map(|(at, taken)| Some((at, taken.as_ref()?)))
-            .filter(|(_, taken)| is_concrete_argument(taken))
+            .filter(|(_, taken)| is_resolved_argument(taken))
             .collect();
         let result = (public.result.as_ref()).map(|result| substitute_within(result, &map));
         Ok(Self {
@@ -1504,6 +1504,14 @@ fn bind_candidate_generics(
     // GEN-6: match a nullable success against the payload. Otherwise
     // unification strips the candidate's nullable and binds its inner
     // parameter to the entire fallible result.
+    // GEN-5 A4, GEN-6d.2: only an open result parameter can still
+    // stand for no result when the operator declares an output.
+    if cand_sig.result.is_none()
+        && let Some(requested) = &request.result
+        && !is_open_public_param(requested, open)
+    {
+        return None;
+    }
     let result =
         cand_sig
             .result

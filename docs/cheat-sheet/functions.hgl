@@ -139,7 +139,7 @@ const fn folded<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f})
     requires associative(f) => f(...args)
 
 const fn relayed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
-    requires associative(f) => folded(f, ...args)
+    requires !(!associative(f)) => folded(f, ...args)
 
 test a_stated_law_goes_on_with_the_pack { assert relayed(add_<i64>, 2, 3) == 5 }
 
