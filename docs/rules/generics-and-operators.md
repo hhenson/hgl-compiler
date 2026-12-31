@@ -53,7 +53,7 @@ analyser: partial
 - Generic defaults check operators inside folded expressions and skipped Boolean operands. A concrete operator with missing or tied candidates rejects once at declaration even if another operand reads a generic parameter. Each tuple entry takes its own expected type. A call that omits a default supplies any operand or requested result types needed to select its operators. This includes defaults declared only by the public operator (GEN-5, GEN-6g, GEN-8, GEN-13, OPS-2, EXPR-6, ERR-9).
 - In `wrap<U>(v: U) -> list<U>`, requesting `list<i64>` gives `v` the type `i64`. In `same<U>(fixed: U, rest: ...U) -> U`, requesting `i64` gives that type to the fixed argument and every pack entry. An operator in either input can therefore depend on the result requested when a default is taken (GEN-2, FN-8). Tests in `generic_defaults` cover both checks.
 - A parameter an argument decided takes no list of another size, in either order: `type.mismatch` in a function's call, no candidate in an operator's (GEN-2b, #1622). Core's own `eq_` and `ne_` compare the two until core has a list's `compare_` (OPS-14). Tests: `operator_symbols`.
-- A `delta<T>` parameter infers `T` from a distinct delta type. An ordinary payload such as `f64` leaves `T` for an explicit type, the expected result or another argument to decide. A call that leaves it open reports `generic.unresolved` (GEN-2b, hgl-compiler#2233).
+- A `delta<T>` parameter infers `T` from a distinct delta type. An ordinary payload such as `f64` leaves `T` for an explicit type, the expected result or another argument to decide. A call that leaves it open reports `generic.unresolved` (GEN-2b, hgl-compiler#2233), also where the `delta<T>` is a part of the parameter's type, as in `delta<T>?`, `list<delta<T>>` or `tuple<i64, delta<T>>`, and where a tuple's part waits for a generic value, `list<i64, N + M>` (#4387). A value that fits for no T is `type.mismatch`, as a list whole is for a `delta<delta<T>>` (TYPE-16). There a tuple written out fits, as the `updated` of a tuple's delta, and a held one only where each entry is nullable (TYPE-16d). Tests: `generic_results`.
 - An input that disagrees with an operator's written generic type excludes its candidates and reports `operator.no_candidate` at the call (GEN-2b, GEN-5, GEN-8). Tests: `written_selection`.
 - A later argument widens a parameter to an abstract struct the type decided inherits from whatever is written around it, in either order: a `T`, a `T?`, an `atomic<T>` or a `delta<atomic<T>>`, and a bare `T` given two atomic connections. A `list<T>`, a set or a dictionary of it is not widened (TYPE-3, #2375).
 - Left: packs; temporal bodies
@@ -798,7 +798,8 @@ analyser: partial
 
 - A positive equality can also supply an ordered pack. For example, `tuple<...Ts> == tuple<i64, str>` binds `Ts` to `i64, str`, subject to its declared bounds. A candidate checks these bounds on public projections and retains captures that depend on a default.
 - A tuple or a struct application that writes an expansion is matched with an argument as any other type is, binding an unresolved pack to the types the fixed arguments leave, from the front and the back, each matched with the pattern where there is one: `tuple<bool, ...Ts>` given `(true, 1, "a")` binds `i64, str`, and `tuple<...list<Ts>>` given two lists their element types. A struct's value arguments before and after its expansions are matched one for one. An argument that is itself an expansion, `tuple<...list<Us>>`, binds the pack to the caller's (`...Us`) and counts as many as it may hold. A construction takes the pack its field binds: `Columns(cells: ([1], ["a"]))` is `Columns<i64, str>`. A fixed tuple outranks a pattern's expansion that admits it (GEN-5). Two unresolved packs in one list bind neither (`generic.unresolved`) until another argument binds one. A tuple that cannot fit the parameter shape reports `type.mismatch` at the argument (#2288, GEN-2b).
-- Left: a pattern that names another unresolved generic beside its pack binds that generic from the first element only. The match with a result's place and with a construction's field value takes the same path and has no test of its own.
+- An expected result alone can bind a pattern. Matching `list<tuple<...list<Ts>>>` against `list<tuple<list<i64>, list<str>>>` gives `Ts` the ordered types `i64, str` (test in `pack_expansion`, #4880).
+- Left: a pattern that names another unresolved generic beside its pack binds that generic from the first element only. Matching a construction's field value takes the same path and has no test of its own.
 
 ## GEN-32
 
@@ -834,9 +835,9 @@ analyser: planned
 
 ## GEN-36
 
-analyser: planned
+analyser: partial
 
-- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+- Native signatures and repeated dispatch conditions match `T != U` with `!(T == U)` as a nonbinding comparison, including reversed operands (NATIVE-2, GEN-39b.7, tests in `rules` and `dispatch`, #4880). Left: general equivalence in the requirement solver and native conditions compared as written.
 
 ## GEN-37
 
