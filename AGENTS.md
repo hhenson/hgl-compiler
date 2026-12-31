@@ -45,7 +45,7 @@
   minimum supported Rust version.
 - **Until the open changes are in** (owner, 31 December 2026): a build of a
   single change only checks the format and compiles all code and tests with
-  clippy, and a landing group adds only `check-lists`. Ask for no test run.
+  clippy. So does the build of a landing group. Ask for no test run.
   Send Ready when the change is written, and name the tests that did not run.
   The tests run on main afterwards. Reviews and fixes go on as before. This
   takes the place of the test rules below for that time.
