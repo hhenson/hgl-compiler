@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::numbers::{ByNumber, NumberHasher};
 use crate::stored::registered;
-use crate::views::News;
+use crate::views::{News, Stamp};
 use crate::{NEVER, Stored, Time};
 use blocks::Blocks;
 use index::{Index, NONE};
@@ -182,8 +182,8 @@ struct Visit {
     cycle: u32,
     walk: u32,
     marks: u32,
-    // CTRL-13. Initial validity of leaves edited by parts on this walk.
-    parts: Vec<Option<bool>>,
+    // CTRL-13. Initial stamps of leaves edited by parts on this walk.
+    parts: Vec<Option<Stamp>>,
 }
 
 impl Default for Visit {

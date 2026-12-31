@@ -84,7 +84,7 @@ pub struct Edits {
     pub(crate) written: bool,
     pub(crate) walk_written: bool,
     // One slot per leaf on a rewalk. None means untouched in this walk.
-    pub(crate) before: Vec<Option<bool>>,
+    pub(crate) before: Vec<Option<Stamp>>,
     index: usize,
 }
 
@@ -182,8 +182,25 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
             Moved::Lost if held => Some(-now),
             Moved::Lost | Moved::Kept => None,
         };
+        // CTRL-13. A later walk may lose a value given earlier in this
+        // cycle, or start with a loss that a cancelled write must preserve.
+        let previous = *self.history();
+        let mut baseline = None;
+        if let Some(before) = edits.before.get_mut(edits.index) {
+            if time.is_some() {
+                before.get_or_insert(previous);
+            }
+            baseline = *before;
+            edits.index += 1;
+        }
         if let Some(time) = time {
-            *self.history_mut() = self.history().changed(time);
+            // END-5, TIME-7. No loss is visible for a temporary field.
+            // On the first walk an earlier cycle's absence needs no stamp.
+            *self.history_mut() = match baseline {
+                Some(start) if time < NEVER && start.time() <= NEVER => start,
+                None if time < NEVER && !previous.held_before(now) => Stamp::default(),
+                _ => previous.changed(time),
+            };
         }
         // END-5. Include surviving edits of earlier writes, even on a Kept
         // leaf. A loss counts only if there was a value to lose at the start.
@@ -191,13 +208,7 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
         edits.valid |= valid;
         edits.written |=
             self.stamp() == now || (self.stamp() == -now && self.history().held_before(now));
-        if let Some(before) = edits.before.get_mut(edits.index) {
-            if time.is_some() {
-                before.get_or_insert(held);
-            }
-            edits.walk_written |= before.is_some_and(|was| valid || was);
-            edits.index += 1;
-        }
+        edits.walk_written |= baseline.is_some_and(|start| valid || start.time() > NEVER);
         time.is_some()
     }
 

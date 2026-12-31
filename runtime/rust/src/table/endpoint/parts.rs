@@ -269,7 +269,10 @@ mod tests {
         let view = In::new(&place, 2);
         assert_eq!(view.last_modified(), Some(1));
         assert_eq!(view.child(7).last_modified(), Some(1));
-        assert_eq!(view.parts(7).first.value(), Some(&1));
+        let parts = view.parts(7);
+        assert_eq!(parts.first.value(), Some(&1));
+        assert!(!parts.rest.first.lost());
+        assert!(!crate::composite::modified(&parts));
         let seen = cycle(&mut place, 3, |out| {
             out.change_entry(7, bid(1), AT)?;
             cancel(out)
@@ -280,6 +283,7 @@ mod tests {
         let mut out = Evaluation::new(&mut place, 3);
         cancel(&mut out).unwrap();
         assert!(!out.changed());
+        assert!(!out.parts(&7).rest.first.lost());
     }
 
     /// CTRL-13, END-5. A later walk loses the ask seen by the preceding
@@ -297,6 +301,18 @@ mod tests {
             Ok(())
         });
         assert_eq!(seen, Some((vec![], vec![])));
+        let parts = In::new(&place, 2).parts(7);
+        assert!(parts.rest.first.lost());
+        assert!(crate::composite::modified(&parts));
+
+        // Cancelling a temporary ask on a third walk preserves that loss.
+        let mut out = Evaluation::new(&mut place, 2);
+        out.change_entry(7, change(Moved::Kept, Moved::Given(9)), AT)
+            .unwrap();
+        out.change_entry(7, change(Moved::Kept, Moved::Lost), AT)
+            .unwrap();
+        assert!(!out.changed());
+        assert!(out.parts(&7).rest.first.lost());
     }
 
     /// CTRL-13: a second walk at one time reports against what was held before the
