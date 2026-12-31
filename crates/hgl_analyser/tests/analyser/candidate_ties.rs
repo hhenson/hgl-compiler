@@ -4056,15 +4056,27 @@ fn separate_guards_can_require_joint_overrides() {
     let options = "const z: bool = false, const w: bool = false, const p: bool = false, const q: bool = false";
     let with_true = format!("{options}, const t: bool = true");
     let with_false = format!("{options}, const t: bool = false");
-    for (left, right) in [
-        ((options, " requires z || w"), (options, " requires p || q")),
-        (
+    // GEN-6h.2: these unrelated defaults have 242 nonempty
+    // combinations. Leave room for the other pair in either order.
+    let unrelated = "const a: bool = false, const b: bool = false, const c: bool = false, const d: bool = false, const e: bool = false";
+    let disjoint = [(unrelated, " requires a"), (unrelated, " requires !a")];
+    let arguments = "z: true, p: true";
+    for [left, right] in [
+        [(options, " requires z || w"), (options, " requires p || q")],
+        [
             (with_true.as_str(), " requires t && (z || w)"),
             (with_false.as_str(), " requires !t && (p || q)"),
-        ),
+        ],
     ] {
         for (one, two) in [(left, right), (right, left)] {
-            check_guarded_tie(one, two, "z: true, p: true");
+            check_guarded_tie(one, two, arguments);
+        }
+        let tied = [left, right];
+        for (first, second, expected) in [
+            (disjoint, tied, ["m.hgl:5", "m.hgl:6"]),
+            (tied, disjoint, ["m.hgl:3", "m.hgl:4"]),
+        ] {
+            check_guarded_candidates(first.into_iter().chain(second), arguments, expected);
         }
     }
 }
@@ -4131,24 +4143,25 @@ fn check_boolean_tie_orders(left: &str, right: &str, guard: &str, arguments: &st
 }
 
 /// GEN-6h.2. Check the warnings before adding the ambiguous call.
-fn check_guarded_tie(
-    (left, left_guard): (&str, &str),
-    (right, right_guard): (&str, &str),
+fn check_guarded_tie(left: (&str, &str), right: (&str, &str), arguments: &str) {
+    check_guarded_candidates([left, right], arguments, ["m.hgl:3", "m.hgl:4"]);
+}
+
+fn check_guarded_candidates<'a>(
+    candidates: impl IntoIterator<Item = (&'a str, &'a str)>,
     arguments: &str,
+    expected: [&str; 2],
 ) {
-    let declarations = format!(
-        "operator pick(x: i64) -> i64\n\
-         impl const fn pick<{left}>(x: i64) -> i64{left_guard} => 1\n\
-         impl const fn pick<{right}>(x: i64) -> i64{right_guard} => 2\n"
-    );
+    let mut declarations = String::from("operator pick(x: i64) -> i64\n");
+    for (index, (options, guard)) in candidates.into_iter().enumerate() {
+        declarations.push_str(&format!(
+            "impl const fn pick<{options}>(x: i64) -> i64{guard} => {}\n",
+            index + 1
+        ));
+    }
     let checked = module(&declarations);
     assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
-    assert_eq!(
-        warnings(&checked),
-        ["m.hgl:3", "m.hgl:4"],
-        "{}",
-        checked.report
-    );
+    assert_eq!(warnings(&checked), expected, "{}", checked.report);
     let called = module(&format!(
         "{declarations}const fn use_pick() -> i64 => pick{{{arguments}}}(1)\n"
     ));

@@ -1479,9 +1479,10 @@ fn record_tied_call<'t>(
     };
     let mut fallbacks = Vec::new();
     let mut overrides = Vec::new();
+    let mut proposals = Vec::new();
     let mut products: Vec<Vec<OptionDomain<'_>>> = Vec::new();
     let mut tried = Vec::new();
-    for &(module, index, signature) in candidates {
+    for (owner, &(module, index, signature)) in candidates.iter().enumerate() {
         let program = typer.env.program;
         let candidate = &program.modules[module].declarations[index];
         // GEN-6e, GEN-6h.2: seed the shared required options together.
@@ -1533,6 +1534,10 @@ fn record_tied_call<'t>(
                     for inputs in probes {
                         if !judge(typer, &inputs) {
                             return outcome;
+                        }
+                        let proposal = (owner, inputs);
+                        if !proposals.contains(&proposal) {
+                            proposals.push(proposal);
                         }
                     }
                 }
@@ -1641,11 +1646,30 @@ fn record_tied_call<'t>(
             }
         }
     }
-    let large = large.into_iter().map(|product| {
-        let count = product.len();
-        (product, count)
-    });
-    for (product, required_count) in large.chain(overrides) {
+    for product in large {
+        if !option_combinations(declaration.at, &product, product.len(), |inputs| {
+            judge(typer, inputs)
+        }) {
+            return outcome;
+        }
+    }
+    // GEN-6h.2: one candidate pair's omission combinations can consume
+    // nearly every trial. Give pairs with complementary guards a turn
+    // before enumerating those combinations.
+    for (index, (right, extras)) in proposals.iter().enumerate() {
+        for (left, inputs) in &proposals[..index] {
+            if left != right
+                && let Some(call) = joint_options(
+                    (candidates[*left].2, inputs),
+                    (candidates[*right].2, extras),
+                )
+                && !judge(typer, &call)
+            {
+                return outcome;
+            }
+        }
+    }
+    for (product, required_count) in overrides {
         if !option_combinations(declaration.at, &product, required_count, |inputs| {
             judge(typer, inputs)
         }) {
@@ -1780,6 +1804,30 @@ fn guarded_options(
     // The empty call was already judged, and the cache covers repeats.
     let base = (!inputs.is_empty()).then_some(inputs);
     Some(base.into_iter().chain(joint))
+}
+
+/// GEN-6f.3, GEN-6h.2: combine only options accepted by both
+/// signatures. Keys absent from both proposals keep their own defaults.
+fn joint_options(
+    (left, inputs): (&Signature, &[Given]),
+    (right, extras): (&Signature, &[Given]),
+) -> Option<Vec<Given>> {
+    for input in inputs {
+        input.key.generic_parameter(right)?;
+    }
+    let mut call = inputs.to_vec();
+    for extra in extras {
+        extra.key.generic_parameter(left)?;
+        if let Some(input) = inputs.iter().find(|input| input.key == extra.key) {
+            if input != extra {
+                return None;
+            }
+        } else {
+            call.push(extra.clone());
+        }
+    }
+    // Each original proposal was already judged.
+    (call.len() > inputs.len() && call.len() > extras.len()).then_some(call)
 }
 
 /// GEN-6e.4: enumerate combinations without allocating the product.
