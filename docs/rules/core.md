@@ -1202,7 +1202,10 @@ analyser: unscheduled
 
 analyser: unscheduled
 
-- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+- Configured compound assignments await compiler #1051 and hgl_core#187.
+- Pending runtime case (#4939, EXPR-18, ERR-15): with `q` holding
+  `err(error(message: "old", code: "old"))`, `q //={zero: .error} (1 // d)`
+  raises `numeric.division_by_zero` for `d = 0` and `old` for `d = 1`.
 
 ## CAP-1
 
@@ -2462,6 +2465,8 @@ analyser: partial
 hgraph: partial
 
 - Writes core's node: both operands, the left alone, the right alone, and otherwise a null or an invalidated output, in that order.
+- `demo.identity_subtraction` checks that subtracting two minimum `i64` values
+  gives zero and a right-only minimum raises `numeric.out_of_range` (OPS-9, NUM-2).
 - Left to core: a struct and a tuple part by part (hgl_core#747).
 
 ## CSVC-1
