@@ -201,6 +201,8 @@ pub struct Finding {
     pub rule: &'static str,
     /// The message.
     pub message: String,
+    /// The lines of help under the message, without the rule.
+    pub notes: Vec<String>,
 }
 
 /// What the compiler makes of a program.
@@ -427,6 +429,7 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
                         code: format!("{}{category}/{code}", if local { "local:" } else { "" }),
                         rule,
                         message: diagnostic.message.clone(),
+                        notes: diagnostic.notes.clone(),
                     }
                 })
                 .collect()
@@ -605,6 +608,7 @@ fn check_configured(
                     code: format!("{}{category}/{code}", if local { "local:" } else { "" }),
                     rule,
                     message: diagnostic.message.clone(),
+                    notes: diagnostic.notes.clone(),
                 }
             })
             .collect()

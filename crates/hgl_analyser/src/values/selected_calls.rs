@@ -9,9 +9,9 @@ use super::candidates::{
 };
 use super::dependent_packs::{PackTypes, specialize_named_pack};
 use super::fit::{placed, whole};
-use super::inference::{fixed, mentions};
+use super::inference::{fixed, generic_value_place, mentions};
 use super::modes::Modes;
-use super::operands::argument_place;
+use super::operands::{argument_place, generic_default};
 use super::operators::has_generic_configuration_default;
 use super::requests::{Unfit, from_place};
 use super::requirements::{Required, StatedUse, passes_value_on, requirement_inputs};
@@ -327,6 +327,7 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         let defaulted = chosen.defaulted().to_vec();
         let operator_defaulted = chosen.operator_defaulted();
+        let asked = chosen.operator_arguments().to_vec();
         let Chosen {
             test,
             module,
@@ -393,9 +394,9 @@ impl<'a> Typer<'a> {
             value: role == Some(Role::Value),
         };
         let fitted = self.fitted_inputs(&candidate, given, selecting.as_deref_mut());
-        if let Some(public) = public {
-            self.infer_inherited_defaults(public, &mut operator_generics, &fitted.types);
-        }
+        self.infer_inherited_defaults(public, &mut operator_generics, &fitted.types);
+        let taken = [(&*generics, &*defaulted), (&asked, &operator_defaulted)];
+        self.warn_default_brackets(operator, (module, declaration), taken);
         let site = self.results.reports().map(|_| at);
         let requirements = self.answers_under(test.as_deref(), |typer| {
             typer.answers_at(module, declaration, &generics, &[], site)
@@ -462,6 +463,60 @@ impl<'a> Typer<'a> {
             );
         }
         (kind, ty)
+    }
+
+    /// EXPR-9: warns where the call selected takes a default that writes a set
+    /// or a dictionary in brackets for a parameter whose type names another,
+    /// such as `const x: T`: the call says what that is. `own` is what each
+    /// generic parameter of the candidate stands for, and which are left to a
+    /// default, the candidate's or its operator's (GEN-6g). `public` is the
+    /// same of the operator, for those that the candidate does not have.
+    #[inline(never)]
+    fn warn_default_brackets(
+        &mut self,
+        operator: OperatorRef,
+        (module, index): (usize, usize),
+        [own, public]: [(&[Argument], &[usize]); 2],
+    ) {
+        if own.1.is_empty() && public.1.is_empty() {
+            return;
+        }
+        let program = self.env.program;
+        let Some(theirs) = program_callable(program, operator) else {
+            return;
+        };
+        let Some(Detail::Callable(ours)) = program.modules[module].details.get(index) else {
+            return;
+        };
+        let candidate = &program.modules[module].declarations[index];
+        let declared = &program.modules[operator.module].declarations[operator.declaration];
+        let implementation = ((candidate, ours), (declared, theirs));
+        let inherited = (own.1.iter()).filter_map(|&slot| {
+            let generic = ours.generics.get(slot)?;
+            let default = self.candidate_default(implementation, generic)?;
+            Some((generic, default, &ours.generics))
+        });
+        let only_public = (public.1.iter()).filter_map(|&slot| {
+            let generic = theirs.generics.get(slot)?;
+            if ours.generics.iter().any(|own| own.name == generic.name) {
+                return None;
+            }
+            let default = generic_default(program, declared, generic)
+                .filter(|default| crate::laws::predicate(default.body(), default.used).is_none())?;
+            Some((generic, default, &theirs.generics))
+        });
+        let inherited: Vec<_> = inherited.collect();
+        let only_public: Vec<_> = only_public.collect();
+        for (taken, given) in [(inherited, own.0), (only_public, public.0)] {
+            let found: Vec<_> = given.iter().cloned().map(Some).collect();
+            for (generic, default, generics) in taken {
+                if let GenericKind::Value(declared) = &generic.kind {
+                    let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+                    let expected = generic_value_place(declared, &own, &found);
+                    self.warn_constant_brackets(default.view(), Some(&expected));
+                }
+            }
+        }
     }
 
     /// GEN-5: reports that the candidate selected is temporal where value
@@ -740,10 +795,11 @@ impl<'a> Typer<'a> {
     /// Fitting a literal to f64? gives f64; it does not make it nullable.
     fn infer_inherited_defaults(
         &self,
-        public: &Signature,
+        public: Option<&Signature>,
         operator_generics: &mut [Argument],
         fitted: &[Option<Type>],
     ) {
+        let Some(public) = public else { return };
         let mut found: Vec<_> = operator_generics
             .iter()
             .map(|argument| match argument {

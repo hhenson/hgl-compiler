@@ -121,7 +121,7 @@ struct Slot<T> { value: delta<T> }
 
 test a_stored_change {
     let number = Slot<i64>(value: 1)
-    let names = Slot<set<str>>(value: delta<set<str>>(added: ["a"]))
+    let names = Slot<set<str>>(value: delta<set<str>>(added: {"a",}))
     assert number.value == 1
     assert names.value.added == {"a",}
 }

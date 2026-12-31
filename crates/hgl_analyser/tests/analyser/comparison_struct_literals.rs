@@ -192,7 +192,8 @@ const fn keyed_named(rows: dict<i64, i64>) -> dict<i64, i64> => mod_(rows, {:})
 const fn keyed(rows: dict<i64, i64>) -> dict<i64, i64> => rows % {:}
 "#,
     );
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let brackets = "m.hgl:11:59 local:warning/sequence.braces_expected EXPR-9";
+    assert_eq!(checked.summary(), [brackets], "{}", checked.report);
 }
 
 /// EXPR-19, EXPR-9: the module of #3666 as it was reported, beside the set
@@ -219,7 +220,14 @@ fn the_reported_overloads_take_a_brace_operand_in_either_order() {
                  {operator}(groups, {{{{1,}},}})\n",
                 overloads.replace("add_", operator)
             ));
-            assert_eq!(checked.summary(), NONE, "{overloads}: {}", checked.report);
+            let line = 3 + overloads.lines().count();
+            let brackets = format!("m.hgl:{line}:59 local:warning/sequence.braces_expected EXPR-9");
+            assert_eq!(
+                checked.summary(),
+                [brackets],
+                "{overloads}: {}",
+                checked.report
+            );
         }
     }
 }

@@ -302,11 +302,15 @@ fn picking(name: &str, conditions: &[&str], call: &str) -> String {
     source
 }
 
+/// The codes `source` reports. The warning that brackets are read as a set
+/// or a dictionary (EXPR-9, #4062) is left out: these tests ask which
+/// candidate reads them, and #4064 ends both.
 fn codes(source: &str) -> Vec<String> {
     let checked = check(&[("m.hgl", source)]);
     checked
         .findings
         .iter()
+        .filter(|finding| finding.code != "local:warning/sequence.braces_expected")
         .map(|finding| finding.code.clone())
         .collect()
 }
@@ -398,7 +402,7 @@ fn a_candidate_that_reads_pairs_otherwise_does_not_keep_them() {
             "dict<str, f64>",
         ),
         ("dict<str, i64>, dict<str, i64?>", "list<tuple<str, f64>>"),
-        // GEN-5g, condition 8: an `any` takes the brackets as a list.
+        // GEN-5g before hgl_spec#699, condition 8: an `any` takes the brackets as a list.
         ("any, list<tuple<str, i64>>", "dict<str, f64>"),
     ] {
         let source = condition_excludes(types, other);
@@ -658,6 +662,7 @@ fn only_a_candidate_known_to_count_keeps_pairs_from_widening() {
     }
     let checked = check(&[("m.hgl", &source)]);
     let refused: Vec<_> = (checked.findings.iter())
+        .filter(|finding| finding.code != "local:warning/sequence.braces_expected")
         .map(|finding| {
             assert_eq!(
                 finding.code, "operator/operator.no_candidate",

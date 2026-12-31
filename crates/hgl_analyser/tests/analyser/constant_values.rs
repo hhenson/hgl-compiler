@@ -2866,9 +2866,7 @@ fn boxes_in_braces_keep_their_payload_types() {
     );
     let inferred = concat!(
         "members(x, S: {1, \"a\"}) + lists(x, L: [{1,}])",
-        " + members(y, S: {NONE_I,})",
-        // Brackets by name are read as before: #4064 has them.
-        " + members(y, S: [1]) + members(z, S: [\"a\"]) + members(z, S: {\"a\",}) + open(y, D: [\"a\": 1]) + lists(y, L: [{1,}, [2]])",
+        " + members(y, S: {NONE_I,}) + members(z, S: {\"a\",})",
     );
     expect(
         &format!(
@@ -2880,6 +2878,18 @@ fn boxes_in_braces_keep_their_payload_types() {
         ),
         &[],
     );
+    // Brackets by name are read as before, with the warning: #4064 has them.
+    for call in [
+        "members(y, S: [1])",
+        "members(z, S: [\"a\"])",
+        "open(y, D: [\"a\": 1])",
+        "lists(y, L: [{1,}, [2]])",
+    ] {
+        expect(
+            &format!("{shared}const fn a(y: i64, z: str) -> i64 => {call}\n"),
+            &["19 sequence.braces_expected"],
+        );
+    }
     for call in [
         "bag<{NONE_I,}>()",
         "bag<{SOME_I,}>()",
@@ -2895,7 +2905,7 @@ fn boxes_in_braces_keep_their_payload_types() {
         "open(x, D: {\"a\": BOX})",
         "members(x, S: {NONE_I,})",
         "lists(x, L: [{NONE_I,}])",
-        "lists(x, L: [[1], {NONE_I,}])",
+        "lists(x, L: [{1,}, {NONE_I,}])",
         "bag<{SOME_S,}>()",
         "members(x, S: {SOME_S,})",
         "members(x, S: {SOME_S, \"b\"})",
@@ -3041,7 +3051,13 @@ fn brackets_for_a_dictionary_are_held_where_they_are_written() {
                 "const fn c(x: Row<([1], [\"a\": 1])>) -> Row<([1.0], [\"a\": 1])> => x\n",
             )
         ),
-        &[],
+        &[
+            "9 sequence.braces_expected",
+            "9 sequence.braces_expected",
+            "10 sequence.braces_expected",
+            "11 sequence.braces_expected",
+            "11 sequence.braces_expected",
+        ],
     );
     expect(
         &format!(
@@ -3058,12 +3074,17 @@ fn brackets_for_a_dictionary_are_held_where_they_are_written() {
             )
         ),
         &[
+            // What is wrong with the first part ends the reading of the tuple.
             "9 type.mismatch",
             "10 type.mismatch",
             "11 generic.argument_constant",
+            "11 sequence.braces_expected",
             "12 generic.argument_constant",
+            "12 sequence.braces_expected",
             "13 generic.argument_constant",
+            "13 sequence.braces_expected",
             "14 generic.argument_constant",
+            "14 sequence.braces_expected",
         ],
     );
 }
