@@ -739,6 +739,7 @@ impl Stamp {
                 rejection_owners: None,
                 rejections: Vec::new(),
                 warnings: Default::default(),
+                build_owner_warnings: None,
             },
         });
         let names: Vec<&str> = paths.iter().map(String::as_str).collect();
@@ -953,6 +954,7 @@ mod tests {
             rejection_owners: None,
             rejections: Vec::new(),
             warnings: Default::default(),
+            build_owner_warnings: None,
         };
         let save = |wrapper: Option<&str>| {
             let history = PreviousBuild::read(&workspace);

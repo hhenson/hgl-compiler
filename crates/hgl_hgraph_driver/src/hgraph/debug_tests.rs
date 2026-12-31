@@ -218,8 +218,12 @@ fn prepare(
             None
         };
         if native.modules.is_empty() || description.is_some() {
-            let rejections =
-                request.recheck(&inputs, program, selection, TestFailure::DiagnosticsOnly)?;
+            let rejections = request.recheck(
+                &inputs,
+                program,
+                Some(selection),
+                TestFailure::DiagnosticsOnly,
+            )?;
             let selected = Selected::from_cases(program.chosen(&rejections, selection));
             interrupt.finish().map_err(build_error)?;
             if let Some(description) = description {

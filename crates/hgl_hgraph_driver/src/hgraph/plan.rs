@@ -28,6 +28,9 @@ pub(super) struct Program {
     /// The source warnings to show again on a reused build.
     #[serde(default)]
     pub(super) warnings: Warnings,
+    /// Owner warnings from a build with tests, which checks the full inventory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) build_owner_warnings: Option<Warnings>,
 }
 
 /// A program's named application and what it needs from its host (RUN-3).
@@ -103,6 +106,7 @@ impl Program {
                 })
                 .collect(),
             warnings,
+            build_owner_warnings: None,
             tests,
             rejection_owners,
             rejections,

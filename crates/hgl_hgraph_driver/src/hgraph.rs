@@ -496,7 +496,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
             let rejections = match request.recheck(
                 &inputs,
                 &built.program,
-                selection,
+                Some(selection),
                 commands::TestFailure::Summary,
             ) {
                 Ok(rejections) => rejections,
@@ -533,14 +533,12 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     let Some(program) = prepared.program.take() else {
         return super::print_report(&sources, &prepared.report, None);
     };
-    if let Err(status) = Warnings::new(&sources, &prepared.rejection_warnings).show() {
-        return status;
-    }
+    let owner_warnings = Warnings::new(&sources, &prepared.rejection_warnings);
     // ERR-10, MESH-10: lowering has warnings too, also of a selection that
     // no target runs.
     let warn = |analysed: &Diagnostics| {
         let (limits, passes) = (hgl_hgraph::CALLABLE_LIMITS, hgl_hgraph::RETURNING_PASSES);
-        Warnings::checked(&sources, &program, analysed, limits, passes).show()
+        Warnings::checked(&sources, &program, analysed, limits, passes).show_with(&owner_warnings)
     };
     if (arguments.keep.is_none() || selection.rejections_only)
         && let Some(shown) = hgl_driver::report::checked_selection(
@@ -608,7 +606,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         );
         (output, warnings)
     };
-    if let Err(status) = warnings.show() {
+    if let Err(status) = warnings.show_with(&owner_warnings) {
         return status;
     }
     let providers = Providers::new(&output, &sources, &trees);

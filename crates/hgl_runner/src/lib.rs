@@ -385,7 +385,7 @@ pub fn prepare(
     selection: &Selection,
     denied: &[Denied],
 ) -> PreparedRun {
-    let mut prepared = prepare_cases(sources, files, front_end, selection, denied, false);
+    let mut prepared = prepare_cases(sources, files, front_end, Some(selection), denied, false);
     for warning in prepared.rejection_warnings.as_slice() {
         prepared.report.surviving.emit(warning.clone());
     }
@@ -402,14 +402,24 @@ pub fn prepare_all(
     selection: &Selection,
     denied: &[Denied],
 ) -> PreparedRun {
-    prepare_cases(sources, files, front_end, selection, denied, true)
+    prepare_cases(sources, files, front_end, Some(selection), denied, true)
+}
+
+/// Checks every rejection owner for a build with tests and lists all executables.
+pub fn prepare_build(
+    sources: &SourceMap,
+    files: &[ParsedFile],
+    front_end: &Diagnostics,
+    denied: &[Denied],
+) -> PreparedRun {
+    prepare_cases(sources, files, front_end, None, denied, true)
 }
 
 fn prepare_cases(
     sources: &SourceMap,
     files: &[ParsedFile],
     front_end: &Diagnostics,
-    selection: &Selection,
+    selection: Option<&Selection>,
     denied: &[Denied],
     complete: bool,
 ) -> PreparedRun {
@@ -460,7 +470,7 @@ fn prepare_cases(
         .chain(rejected_tests.iter())
         .map(String::as_str)
         .collect();
-    let unknown = selection.unknown(&names);
+    let unknown = selection.map_or_else(Vec::new, |selection| selection.unknown(&names));
     let unknown_selectors = !report.prevented() && !unknown.is_empty();
     report.problems.extend(unknown);
     // TST-14: "Invalid metadata, ambiguous boundaries, or surviving-source
@@ -485,7 +495,7 @@ fn prepare_cases(
             file: sources.file(discovery.file(owner)).name().to_owned(),
             selection: discovery.selection(owner),
         };
-        if entry.selected(selection) {
+        if selection.is_none_or(|selection| entry.selected(selection)) {
             chosen.push(owner);
         }
         if complete {
@@ -516,12 +526,14 @@ fn prepare_cases(
             integration: test.integration,
         };
         if complete
-            || selection.selects_case(
-                &identity,
-                CaseKind::Executable,
-                case_selection,
-                sources.file(test.at.file).name(),
-            )
+            || selection.is_some_and(|selection| {
+                selection.selects_case(
+                    &identity,
+                    CaseKind::Executable,
+                    case_selection,
+                    sources.file(test.at.file).name(),
+                )
+            })
         {
             report.cases.push(Case {
                 identity,

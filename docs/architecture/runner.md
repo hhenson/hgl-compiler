@@ -126,7 +126,8 @@ and are subject to the path filter. `--rejections-only` checks the
 rejection cases selected by the other filters. Both targets judge only the
 owners selected for the current run. A kept hgraph build records the
 executable inventory and the selectable rejection owners. On reuse it
-checks the selected owners against the current source snapshot.
+checks the selected owners against the current source snapshot. A build with
+`--tests` checks every owner and reports those warnings in source order.
 
 The runner still checks all sources given as roots, including dependencies
 outside the selected paths. A native build's inventory records the file of

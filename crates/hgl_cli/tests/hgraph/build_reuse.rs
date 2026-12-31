@@ -2046,11 +2046,13 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
         "src/sub/second.hgl",
         concat!(
             "module selected.second\n",
+            "const fn kept() -> set<i64> => [1, 2]\n",
             "# expect-error(type, \"type.mismatch\")\n",
             "const fn outside_mismatch() -> i64 => true\n",
             "test failing_unit { assert false }\n",
             "integration_test integration_second { assert true }\n",
             "integration_test rejected_integration {\n",
+            "    let held: set<i64> = [3]\n",
             "    # expect-error(type, \"type.mismatch\")\n",
             "    assert true\n",
             "}\n",
@@ -2077,6 +2079,20 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     );
     assert!(written.contains("FAILED   rejection   selected.second::rejected_integration"));
     assert_eq!(written.matches(": not reported").count(), 1, "{written}");
+    let check_warning_order = |output: &Output| {
+        let stderr = text(&output.stderr);
+        let baseline = stderr
+            .find("=> [1, 2]")
+            .unwrap_or_else(|| panic!("{stderr}"));
+        let owner = stderr.find("= [3]").unwrap_or_else(|| panic!("{stderr}"));
+        assert!(baseline < owner, "{stderr}");
+        assert_eq!(
+            stderr.matches("warning[sequence.braces_expected]").count(),
+            2,
+            "{stderr}"
+        );
+    };
+    check_warning_order(&cold);
     assert_eq!(ninja.calls(), 0);
 
     let written = success(run(&["--test-path", &first]));
@@ -2137,9 +2153,36 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     );
     assert!(!written.contains("failing_unit"), "{written}");
     assert!(written.contains("const fn outside_mismatch\n"), "{written}");
+    let reused = run(&["--test", "rejected_integration"]);
+    assert_eq!(reused.status.code(), Some(1));
+    check_warning_order(&reused);
+
+    let build = ninja
+        .hgl(&[
+            "build",
+            &source,
+            "--out",
+            &workspace,
+            "--tests",
+            "--optimise",
+            "none",
+        ])
+        .output()
+        .unwrap();
+    check_warning_order(&build);
+    success(build);
+
     let unknown = run(&["--test", "absent"]);
     assert_eq!(unknown.status.code(), Some(1));
-    assert!(text(&unknown.stderr).contains("no test is named `absent`"));
+    let stderr = text(&unknown.stderr);
+    let warning = stderr
+        .find("=> [1, 2]")
+        .unwrap_or_else(|| panic!("{stderr}"));
+    let error = stderr
+        .find("no test is named `absent`")
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(warning < error, "{stderr}");
+    assert!(!stderr.contains("= [3]"), "{stderr}");
     assert_eq!(ninja.calls(), 1);
 }
 
@@ -3050,18 +3093,28 @@ fn ordinary_commands_check_the_sources_omitted_from_test_builds() {
             "module demo.rejected\n\n",
             "# expect-error(name, \"name.unknown\")\n",
             "const fn wrong() -> i64 => true\n",
+            "integration_test rejected {\n",
+            "    let held: set<i64> = [3]\n",
+            "    # expect-error(type, \"type.mismatch\")\n",
+            "    assert 1\n",
+            "}\n",
         ),
     );
     let ninja = NinjaTrace::new(&root);
     let sources = argument(&root.join("src"));
     let workspace = argument(&ninja.workspace);
     let build_tests = || {
-        success(
-            ninja
-                .hgl(&["build", &sources, "--out", &workspace, "--tests"])
-                .output()
-                .unwrap(),
+        let output = ninja
+            .hgl(&["build", &sources, "--out", &workspace, "--tests"])
+            .output()
+            .unwrap();
+        let stderr = text(&output.stderr);
+        assert_eq!(
+            stderr.matches("warning[sequence.braces_expected]").count(),
+            1,
+            "{stderr}"
         );
+        success(output);
         assert!(ninja.workspace.join(".hgl-built.json").is_file());
     };
     for ordinary in [
