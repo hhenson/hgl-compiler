@@ -390,10 +390,10 @@ bool had_value(const hgraph::TSDDataView& dictionary, std::size_t slot, bool cha
 
 std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& view) {
     std::vector<hgraph::Value> lost;
-    // TIME-10, CTRL-13, END-5: a row can inherit the switch. sampled_move
+    // TIME-10, CTRL-13, END-5: a row can inherit the switch. shown_before
     // follows its key in the previous dictionary, even if its slot changed.
     // removed_items reports key exits there, including keys that had no value.
-    const auto before = view.base().sampled_move().prior;
+    const auto before = detail::shown_before(view.base());
     if (!before.valid()) {
         return lost;
     }
@@ -413,7 +413,7 @@ std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& vie
 }
 
 std::optional<MemberMove> members_moved(const hgraph::TSSInputView& view) {
-    const auto before = view.base().sampled_move().prior;
+    const auto before = detail::shown_before(view.base());
     if (!before.valid() || before.schema()->kind != hgraph::TSTypeKind::TSS) {
         return std::nullopt;
     }

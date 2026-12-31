@@ -841,13 +841,28 @@ fn ran(path: &str, name: &str, ran: RanApplication) -> ExitCode {
 mod tests {
     use super::*;
 
+    fn test_args(keep: Option<&Path>, no_pch: bool) -> TestArgs {
+        TestArgs {
+            roots: vec![],
+            debug_build: None,
+            optimisation: Optimisation::None,
+            keep: keep.map(Path::to_owned),
+            record: None,
+            results_json: None,
+            limits: LimitArgs {
+                nesting_limit: Default::default(),
+                tree_depth_limit: Default::default(),
+            },
+            denied: vec![],
+            jobs: None,
+            no_pch,
+        }
+    }
+
     #[test]
     fn build_and_test_requests_preserve_the_header_choice() {
-        let limits = LimitArgs {
-            nesting_limit: Default::default(),
-            tree_depth_limit: Default::default(),
-        };
         for no_pch in [false, true] {
+            let test = test_args(None, no_pch);
             let build = BuildArgs {
                 roots: vec![],
                 tests: true,
@@ -859,19 +874,7 @@ mod tests {
                 application: None,
                 arguments: vec![],
                 config: vec![],
-                limits,
-                denied: vec![],
-                jobs: None,
-                no_pch,
-            };
-            let test = TestArgs {
-                roots: vec![],
-                debug_build: None,
-                optimisation: Optimisation::None,
-                keep: None,
-                record: None,
-                results_json: None,
-                limits,
+                limits: test.limits,
                 denied: vec![],
                 jobs: None,
                 no_pch,
@@ -895,21 +898,7 @@ mod tests {
 
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
-        let arguments = TestArgs {
-            roots: vec![],
-            debug_build: None,
-            optimisation: Optimisation::None,
-            keep: Some(root.to_owned()),
-            record: None,
-            results_json: None,
-            limits: LimitArgs {
-                nesting_limit: Default::default(),
-                tree_depth_limit: Default::default(),
-            },
-            denied: vec![],
-            jobs: None,
-            no_pch: false,
-        };
+        let arguments = test_args(Some(root), false);
         let request = BuildRequest::tests(&arguments);
         let outer = request.lock().unwrap();
         let child = outer.other(true, true).unwrap().unwrap();

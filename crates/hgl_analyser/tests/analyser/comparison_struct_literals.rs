@@ -393,14 +393,15 @@ const fn kind(name: str, size: i64) -> str {{
     assert_eq!(after.summary(), NONE, "{}", after.report);
 }
 
-/// TYPE-5, EXPR-9, EXPR-10, EXPR-19: a collection that cannot take
+/// TYPE-5, EXPR-9, EXPR-10, EXPR-19: a parameter that cannot take
 /// field entries contributes no competing schema, even after inference.
 #[test]
-fn incompatible_collection_places_leave_the_struct_schema() {
+fn incompatible_places_leave_the_struct_schema() {
     let checked = module(
         r#"
 struct Pair { p: i64 }
 struct Holder<T> { item: T }
+impl const fn mul_(lhs: Pair, rhs: i64) -> Pair => lhs
 impl const fn mul_(lhs: Pair, rhs: set<i64>) -> Pair => lhs
 impl const fn mul_(lhs: Pair, rhs: Pair) -> Pair => rhs
 impl const fn mul_(lhs: Pair, rhs: list<i64>) -> Pair => lhs

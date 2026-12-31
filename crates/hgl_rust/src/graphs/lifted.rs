@@ -114,7 +114,7 @@ impl Writer<'_> {
         // FN-3. Two calls are one node only where the same port fills each place.
         // The order of the places says so. That of the arguments does not, as a
         // name may stand anywhere among them (FMT-2).
-        let plan = value.format.as_ref()?;
+        let plan = value.format()?;
         let filled: Vec<_> = plan
             .parts
             .iter()
@@ -122,7 +122,7 @@ impl Writer<'_> {
                 FormatPart::Field { argument, .. } => {
                     Some(slots[plan.arguments[*argument].written].to_string())
                 }
-                FormatPart::Text(_) | FormatPart::Clock(_) => None,
+                FormatPart::Text(_) | FormatPart::Clock { .. } => None,
             })
             .collect();
         // FN-3. `format` takes a value of any type, so its name does not say what
