@@ -3,3 +3,7 @@ source = ["hgl"]
 
 [library]
 name = "curves"
+
+[dependencies]
+# Its own library, from this directory (LIB-7, LIB-12).
+units = { path = "../units" }

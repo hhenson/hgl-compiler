@@ -21,7 +21,6 @@ use hgl_source::Span;
 use super::call_terms::GivenTerms;
 use super::candidates::Given;
 use super::constants::INTEGER;
-use super::control::ValueUse;
 use super::dependent_packs::MemberFault;
 use super::expressions::ExpressionFit;
 use super::fit::{hook_payload_type, is_atomic_field, not_null, open, placed, whole};
@@ -416,12 +415,7 @@ impl Typer<'_> {
         base: Written<'_>,
         hint: Option<&Type>,
     ) -> Expr {
-        let (value, source) = self.expression_with_fit(
-            &base.retain(),
-            hint,
-            ValueUse::Required,
-            ExpressionFit::Value,
-        );
+        let (value, source) = self.read_source_use(&base.retain(), hint, ExpressionFit::Value);
         if !self.env.inputs.const_inputs.is_empty() {
             self.retain_read(Read::Projection, value.at, base.to(source));
         }
@@ -1234,10 +1228,9 @@ impl<'a> Typer<'a> {
         collection: &Type,
     ) -> (Expr, crate::body::Use) {
         let expected = index_operand(collection).map_or(&Type::Unknown, |(ty, _)| ty);
-        self.expression_with_fit(
+        self.read_source_use(
             &index.retain(),
             Some(&expected.without_key_parts()),
-            ValueUse::Required,
             ExpressionFit::Value,
         )
     }
