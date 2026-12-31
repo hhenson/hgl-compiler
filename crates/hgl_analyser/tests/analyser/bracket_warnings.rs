@@ -1,7 +1,7 @@
 //! EXPR-9: the warning where brackets are read as a set or a dictionary
 //! (#4062), `sequence.braces_expected`. It goes with the reading (#4064).
 
-use crate::common::{Checked, module};
+use crate::common::{Checked, check_broken, module};
 use hgl_analyser::codes::local::SEQUENCE_BRACES_EXPECTED;
 
 /// The warnings of brackets, each as its place and what it gives to write.
@@ -201,6 +201,22 @@ const fn more() -> i64 => wide({"k",})
 "#,
         &[],
     );
+}
+
+/// GEN-6g: the type is what the call writes for the operator, or its place
+/// expects, where no input says it.
+#[test]
+fn a_default_of_the_operator_alone_takes_the_type_the_call_asks_for() {
+    for call in ["make<set<str>>()", "make()"] {
+        each_warns_once(
+            &format!(
+                "operator make<T, const S: T = \u{2039}[\"a\"]|{{\"a\",}}\u{203a}>() -> T\n\
+                 impl const fn make() -> set<str> => {{\"k\",}}\n\
+                 const fn calls() -> set<str> => {call}\n"
+            ),
+            &[],
+        );
+    }
 }
 
 /// EXPR-9, GEN-13: brackets inside a list whose element type the call says.
@@ -409,4 +425,23 @@ fn brackets_of_the_wrong_entries_do_not_warn() {
     );
     assert!(checked.rejected);
     assert_eq!(warned(&checked), [], "{}", checked.report);
+}
+
+/// ERR-9: a source that breaks off inside a literal, at any character, is
+/// analysed. A literal that does not end gives no text to write.
+#[test]
+fn a_literal_that_breaks_off_does_not_warn() {
+    let start = "module m\nconst A: dict<i64, set<i64>> = ";
+    let literal = "[1: [2, ((3))], (4): ([5])";
+    for (end, _) in literal.char_indices().skip(1) {
+        let checked = check_broken(&[("m.hgl", &format!("{start}{}", &literal[..end]))]);
+        for (_, text) in warned(&checked) {
+            assert!(text.starts_with('{') && text.ends_with('}'), "{text}");
+        }
+    }
+    // A group with nothing in it, in a literal that ends and in one that
+    // does not.
+    for literal in ["[1, (", "[1, ()", "[1, ()]", "[(]", "[(())]"] {
+        check_broken(&[("m.hgl", &format!("module m\nconst A: set<i64> = {literal}"))]);
+    }
 }

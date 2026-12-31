@@ -62,7 +62,8 @@ fn reads_as_other(node: Written<'_>, ty: &Type) -> bool {
 pub(crate) fn warning(node: Written<'_>, ty: &Type) -> Option<Diagnostic> {
     let ty = present(ty);
     let node = node.ungrouped();
-    if !reads_as_other(node, ty) {
+    // ERR-9: a literal that does not end is the parser's to report.
+    if !reads_as_other(node, ty) || !has(node, TokenRole::Close) {
         return None;
     }
     let kind = match ty {
@@ -94,8 +95,9 @@ pub(crate) fn in_braces(node: Written<'_>, ty: &Type) -> String {
     let ty = present(ty);
     let node = node.own();
     let span = node.span();
-    if !node.direct() {
-        let inner = node.ungrouped();
+    // ERR-9: a group with nothing in it is its own inside, and stays as it is.
+    let inner = node.ungrouped();
+    if inner.site() != node.site() {
         return replaced(node, span, vec![(inner.span(), in_braces(inner, ty))]);
     }
     let of = |entry: Written<'_>, ty: &Type| (entry.span(), in_braces(entry, ty));
@@ -130,7 +132,7 @@ pub(crate) fn in_braces(node: Written<'_>, ty: &Type) -> String {
         (None, _) if matches!(ty, Type::Set(_)) => "{,}".to_string(),
         (None, _) => "{:}".to_string(),
         // EXPR-9: `{a}` is a block, and `{a,}` the set of one member.
-        (Some(sole), None) if matches!(ty, Type::Set(_)) && !has_comma(node) => {
+        (Some(sole), None) if matches!(ty, Type::Set(_)) && !has(node, TokenRole::Comma) => {
             let after = (span.end - 1 - sole.span().end) as usize;
             let (entry, rest) = inside.split_at(inside.len() - after);
             format!("{{{entry},{rest}}}")
@@ -152,10 +154,10 @@ fn replaced(node: Written<'_>, span: Span, parts: Vec<(Span, String)>) -> String
     text + spelling(node, from, span.end)
 }
 
-/// Whether a comma stands directly in the literal `node`.
-fn has_comma(node: Written<'_>) -> bool {
+/// Whether a token of the role `wanted` stands directly in the literal `node`.
+fn has(node: Written<'_>, wanted: TokenRole) -> bool {
     let tokens = &node.body().origin(node.own().used.at).tokens;
-    tokens.iter().any(|(role, _)| *role == TokenRole::Comma)
+    tokens.iter().any(|(role, _)| *role == wanted)
 }
 
 /// Whether braces that begin with `name:` would be read as a symbol's

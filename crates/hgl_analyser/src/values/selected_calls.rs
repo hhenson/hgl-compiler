@@ -312,6 +312,7 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         let defaulted = chosen.defaulted().to_vec();
         let operator_defaulted = chosen.operator_defaulted();
+        let asked = chosen.operator_arguments().to_vec();
         let Chosen {
             test,
             module,
@@ -379,11 +380,8 @@ impl<'a> Typer<'a> {
         };
         let fitted = self.fitted_inputs(&candidate, given, selecting.as_deref_mut());
         self.infer_inherited_defaults(public, &mut operator_generics, &fitted.types);
-        let taken = [
-            (&*generics, &*defaulted),
-            (&operator_generics, &operator_defaulted),
-        ];
-        self.warn_default_brackets(operator, (module, declaration), signature, taken);
+        let taken = [(&*generics, &*defaulted), (&asked, &operator_defaulted)];
+        self.warn_default_brackets(operator, (module, declaration), taken);
         let site = self.results.reports().map(|_| at);
         let requirements = self.answers_under(test.as_deref(), |typer| {
             typer.answers_at(module, declaration, &generics, &[], site)
@@ -454,18 +452,15 @@ impl<'a> Typer<'a> {
 
     /// EXPR-9: warns where the call selected takes a default that writes a set
     /// or a dictionary in brackets for a parameter whose type names another,
-    /// such as `const x: T`: the call says what that is. `signature` is the
-    /// candidate's as the call takes it. `own` is what each generic parameter
-    /// of the candidate stands for, and which are left to a default, the
-    /// candidate's or its operator's (GEN-6g). `public` is the same of the
-    /// operator, for those that the candidate does not have. A call that asks
-    /// nothing of them says what they are by the types of its inputs alone.
+    /// such as `const x: T`: the call says what that is. `own` is what each
+    /// generic parameter of the candidate stands for, and which are left to a
+    /// default, the candidate's or its operator's (GEN-6g). `public` is the
+    /// same of the operator, for those that the candidate does not have.
     #[inline(never)]
     fn warn_default_brackets(
         &mut self,
         operator: OperatorRef,
         (module, index): (usize, usize),
-        signature: &Signature,
         [own, public]: [(&[Argument], &[usize]); 2],
     ) {
         if own.1.is_empty() && public.1.is_empty() {
@@ -497,19 +492,8 @@ impl<'a> Typer<'a> {
         });
         let inherited: Vec<_> = inherited.collect();
         let only_public: Vec<_> = only_public.collect();
-        let mut asked = vec![None; theirs.generics.len()];
-        if !only_public.is_empty() {
-            for (asked, given) in asked.iter_mut().zip(public.0) {
-                *asked =
-                    Some(given.clone()).filter(|given| *given != Argument::Type(Type::Unknown));
-            }
-            let inputs: Vec<_> = (theirs.candidate_parameters(signature))
-                .map(|slot| Some(&signature.parameters[slot?].ty))
-                .collect();
-            self.infer_operator_inputs(theirs, &mut asked, &inputs);
-        }
-        let given: Vec<_> = own.0.iter().cloned().map(Some).collect();
-        for (taken, found) in [(inherited, given), (only_public, asked)] {
+        for (taken, given) in [(inherited, own.0), (only_public, public.0)] {
+            let found: Vec<_> = given.iter().cloned().map(Some).collect();
             for (generic, default, generics) in taken {
                 if let GenericKind::Value(declared) = &generic.kind {
                     let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();

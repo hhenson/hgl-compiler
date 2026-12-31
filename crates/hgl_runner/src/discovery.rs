@@ -434,6 +434,14 @@ impl Discovery {
         let (whole_files, items): (Vec<usize>, Vec<usize>) = chosen
             .iter()
             .partition(|&&owner| self.candidates[owner].whole_file);
+        // The places the baseline warns of are its own to report: a case's
+        // copy of one is not kept.
+        let known: HashSet<Location> = (brackets(baseline)).map(|found| found.primary).collect();
+        let new = |reported: &Diagnostics| -> Vec<Diagnostic> {
+            (brackets(reported).filter(|found| !known.contains(&found.primary)))
+                .cloned()
+                .collect()
+        };
         // ERR-9: both analysis paths need the owner's front-end errors
         // before checking, so they can suppress follow-on diagnostics.
         let mut outcomes = Vec::new();
@@ -441,7 +449,7 @@ impl Discovery {
             let mut reported = self.front_end_of[owner].clone();
             analyse(&self.without(files, Some(owner)), &mut reported);
             let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
-            outcomes.push((owner, outcome, expected, brackets(&reported)));
+            outcomes.push((owner, outcome, expected, new(&reported)));
         }
         let next = AtomicUsize::new(0);
         // Each worker takes the next case not yet taken, so a slow case
@@ -457,7 +465,7 @@ impl Discovery {
                 let mut reported = self.front_end_of[owner].clone();
                 checks.check(Location::new(candidate.file, candidate.span), &mut reported);
                 let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
-                done.push((owner, outcome, expected, brackets(&reported)));
+                done.push((owner, outcome, expected, new(&reported)));
             }
         };
         let threads = std::thread::available_parallelism()
@@ -467,11 +475,9 @@ impl Discovery {
         outcomes.extend(on_threads(threads, self.stack, &work));
         // Back in the order asked for.
         outcomes.sort_by_key(|(owner, ..)| chosen.iter().position(|of| of == owner));
-        // One place warns once, whichever analyses met it.
+        // One place warns once, whichever cases met it.
         let mut warnings = Vec::new();
-        let mut met: HashSet<Location> = (brackets(baseline).iter())
-            .map(|found| found.primary)
-            .collect();
+        let mut met = HashSet::new();
         let outcomes = (outcomes.into_iter())
             .map(|(owner, outcome, expected, found)| {
                 for warning in found {
@@ -549,11 +555,9 @@ impl Discovery {
 
 /// The warnings `reported` that brackets are read as a set or a dictionary
 /// (EXPR-9).
-fn brackets(reported: &Diagnostics) -> Vec<Diagnostic> {
+fn brackets(reported: &Diagnostics) -> impl Iterator<Item = &Diagnostic> {
     (reported.as_slice().iter())
         .filter(|found| found.code.as_str() == codes::local::SEQUENCE_BRACES_EXPECTED)
-        .cloned()
-        .collect()
 }
 
 /// What [`Discovery::check_cases`] finds.
