@@ -1,7 +1,7 @@
 # Rules and stages
 
 Each rule of the pinned specification and core, the stage that implements
-it, and whether that stage does so yet, by chapter, the largest with a file
+it, and whether that stage does so yet, by chapter, some with a file
 for each rule: see [Chapters](#chapters). A rule shared between stages has
 one entry for each. `crates/hgl_cli/tests/rule_table.rs` checks the chapters
 against the pinned documents: every rule has an entry, no entry names an
@@ -160,7 +160,7 @@ choices are subject to the local `generic.choice_limit` during lowering.
 Each chapter below has a file, `rules/CHAPTER.md`. Where a chapter also has a
 folder, `rules/CHAPTER/`, its file keeps the introduction and the folder holds
 the rules: one file for each rule, such as
-[`GEN-7.md`](rules/generics-and-operators/GEN-7.md), and in `rules/core/` one
+[`FN-7.md`](rules/functions-and-phases/FN-7.md), and in `rules/core/` one
 for each family, such as [`NUM.md`](rules/core/NUM.md). A new rule of such a
 chapter goes in the folder. The other chapters hold their rules themselves.
 

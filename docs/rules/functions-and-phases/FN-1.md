@@ -26,3 +26,5 @@ hgraph: partial
 hgl-rust: partial
 
 - Writes scalar value functions and their concrete instances from lowered code, including checks, calls and local control flow. Typed leaves still block emission.
+- A parameter, a result and a local hold a struct, a tuple, a list, a set, a dictionary or a nullable, each of any of these (#4683).
+- Left: a `var` parameter, a result, an abstract struct, and a lifted call that takes or gives any of these.
