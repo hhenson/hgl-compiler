@@ -62,4 +62,24 @@ test a_name_and_not_its_order_fills_a_place {
     assert eval crossed([@2026-05-01], [@2026-05-02]) == ["01-02 02-01 "]
 }
 
-# eval-run: compiler, 4 tests: calls of format in each kind of code, by one record for both targets
+# FN-3, FMT-6: constants of two types make two calls, also where their bits are the same.
+fn ones(span: duration) -> str {
+    let truth = format("{} {}", span, true)
+    let whole = format("{} {}", span, 1)
+    let micro = format("{} {}", span, 1us)
+    return truth + " / " + whole + " / " + micro
+}
+
+fn zeros(span: duration) -> str {
+    let whole = format("{} {}", span, 0)
+    let real = format("{} {}", span, 0.0)
+    let truth = format("{} {}", span, false)
+    return whole + " / " + real + " / " + truth
+}
+
+test the_type_of_a_constant_tells_two_calls_apart {
+    assert eval ones([90s]) == ["1m30s true / 1m30s 1 / 1m30s 1us"]
+    assert eval zeros([90s]) == ["1m30s 0 / 1m30s 0.0 / 1m30s false"]
+}
+
+# eval-run: compiler, 5 tests: calls of format in each kind of code, by one record for both targets

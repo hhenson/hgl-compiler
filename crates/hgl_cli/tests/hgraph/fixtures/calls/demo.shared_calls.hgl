@@ -1,5 +1,5 @@
 module demo.shared_calls
-# eval-run: compiler, 31 tests: exercise hgraph wiring paths and binding order across generated wrappers (FN-3, TIME-10)
+# eval-run: compiler, 33 tests: exercise hgraph wiring paths and binding order across generated wrappers (FN-3, TIME-10)
 
 fn pick(second: bool, a: i64, b: i64) -> ref i64 {
     when modified(second) {
@@ -274,4 +274,23 @@ fn element_alias(open: bool, second: bool, x: atomic<list<i64, 2>>, const index:
 test atomic_element_alias {
     assert eval element_alias([true], [false, true, _], [[7, 7], _, [8, 9]], 0) == [7, _, 8]
     assert eval element_alias([true], [false, true, _], [[7, 7], _, [8, 9]], 1) == [7, 7, 9]
+}
+
+# EXPR-7, FN-3, TIME-10. Reads at a live index share by list and index.
+fn live_branch(open: bool, second: bool, a: list<i64, 2>, b: list<i64, 2>, i: i64, j: i64) -> i64 {
+    if open { tick(pick(second, mark(a[i]), mark(b[j]))) }
+}
+fn live_alias(open: bool, second: bool, xs: list<i64, 2>, i: i64) -> i64 =>
+    live_branch(open, second, xs, xs, i, i)
+fn live_indexes(open: bool, second: bool, xs: list<i64, 2>, i: i64, j: i64) -> i64 =>
+    live_branch(open, second, xs, xs, i, j)
+fn live_lists(open: bool, second: bool, xs: list<i64, 2>, ys: list<i64, 2>, i: i64) -> i64 =>
+    live_branch(open, second, xs, ys, i, i)
+test live_element_alias {
+    assert eval live_alias([true], [false, true, _], [[7, 7], _, [8, 9]], [0]) == [7, _, 8]
+    assert eval live_alias([true], [false, true, _, _], [[7, 7], _, [8, 9], _], [0, _, _, 1]) == [7, _, 8, 9]
+}
+test live_element_distinct {
+    assert eval live_indexes([true], [false, true, _], [[7, 7], _, [8, 9]], [0], [1]) == [7, 7, 9]
+    assert eval live_lists([true], [false, true, _], [[7, 2], _, [8, 2]], [[7, 3], _, [9, 3]], [0]) == [7, 7, 9]
 }

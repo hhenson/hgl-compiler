@@ -405,6 +405,12 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// TYPE-25.7, FN-19: how many readings of the declaration's deferred
+    /// calls are recorded ([`crate::Program::defer_keys`]).
+    pub(super) fn deferred_key_mark(&self) -> usize {
+        (self.env.declaration.owner).map_or(0, |owner| self.env.program.deferred_key_mark(owner))
+    }
+
     /// What a reading may change, as it stands now: see
     /// [`Typer::take_back`].
     pub(super) fn mark(&self) -> Mark {
@@ -412,6 +418,7 @@ impl<'a> Typer<'a> {
             results: self.results.mark(),
             patterns: self.env.program.pattern_mark(),
             requirement_uses: self.requirement_use_mark(),
+            deferred_keys: self.deferred_key_mark(),
             reported_parts: self.env.program.reported_parts.borrow().len(),
             flow: self.flow.clone(),
             type_queries: self.type_query_locations.len(),
@@ -444,6 +451,10 @@ impl<'a> Typer<'a> {
             self.env
                 .program
                 .restore_requirement_uses(owner, mark.requirement_uses);
+            // TYPE-25.7: as with the keys that a deferred call passes on.
+            self.env
+                .program
+                .restore_deferred_keys(owner, mark.deferred_keys);
         }
         // OPS-2, GEN-7: a part a taken-back reading reported is no
         // report the declaration made.
@@ -677,6 +688,8 @@ pub(super) struct Mark {
     pub(super) results: ResultsMark,
     /// GEN-16i: the insertion checkpoint for this declaration.
     requirement_uses: usize,
+    /// TYPE-25.7: how many readings of deferred calls this declaration has.
+    deferred_keys: usize,
     /// Deferred module patterns before the reading (FMT-3).
     pub(super) patterns: usize,
     /// How many parts the declaration's readings have reported

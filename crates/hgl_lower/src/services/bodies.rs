@@ -311,7 +311,10 @@ pub struct Child {
     /// The child it is written in, by its place in [`Sites::children`].
     pub parent: Option<usize>,
     /// The instances whose clients stand in it at any depth, those in the
-    /// graphs it composes among them.
+    /// graphs it composes among them. Those that an implementation of a dispatch
+    /// holds are the program's: [`Services::child_clients`] has them too.
+    ///
+    /// [`Services::child_clients`]: super::Services::child_clients
     pub reaches: BTreeSet<usize>,
 }
 
@@ -452,8 +455,8 @@ pub struct Sites {
     /// Its asks of meshes, in the order composed.
     pub asks: Vec<AskSite>,
     /// Of each of its calls of a dispatch, what each program chooses from
-    /// (GEN-39c).
-    pub(crate) dispatched: Vec<(Location, Id, Vec<Chosen>)>,
+    /// (GEN-39c), and the innermost child it stands in.
+    pub(crate) dispatched: Vec<(Location, Id, Vec<Chosen>, Option<usize>)>,
     /// True where a graph that it calls has no instance, whatever that one may
     /// call. [`Sites::unmade`] has those that may call a service.
     pub(crate) calls_unmade: bool,
@@ -1094,7 +1097,7 @@ impl<'a, 't> Walk<'a, 't> {
         }
         let chosen = self.bodies.made.chosen(program, callee, arguments);
         if kind != DeclarationKind::Mesh {
-            self.sites.dispatched.push((at, mesh, chosen));
+            self.sites.dispatched.push((at, mesh, chosen, self.child));
             return true;
         }
         // MESH-9: a mesh given as a function has its path with it.

@@ -105,70 +105,100 @@ fn a_basket_calls_again_on_each_entry() {
     }
 }
 
-/// GEN-39g: what a layout cannot take or give yet is reported at the call, and
-/// a call of the same dispatch on no round is written (#4513).
+/// GEN-39g.6, SVC-11, TYPE-12, TYPE-8: a layout takes no endpoint for a client of a
+/// service, and one source for a `signal`. It is told by an `any` or an abstract
+/// value as by any other (#4513).
 #[test]
-fn a_round_reports_what_its_layouts_do_not_take() {
-    let types = r#"module m
+fn a_round_takes_clients_signals_and_values_of_unknown_type() {
+    let source =
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/selection/demo.dispatch_across.hgl");
+    let emitted = emit_with(
+        &[("demo.dispatch_across.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for test in [
+        "a_subscription_and_a_feed",
+        "a_request",
+        "a_publication",
+        "clients_of_a_rehearsed_branch",
+        "a_client_in_a_branch_around_a_round",
+        "a_client_in_a_branch_around_a_dispatch",
+        "a_feed_restarts_a_captured_part",
+        "a_feed_left_out_restarts_nothing",
+        "a_signal",
+        "a_signal_of_separate_connections",
+        "an_any_value",
+        "an_abstract_value",
+    ] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
+    let code = emitted.module_cpp("demo-dispatch_across");
+    assert!(code.contains("::hglrt::signal_source(wiring_, "), "{code}");
+    // ERR-8: only a call on the round says what the layouts that it chooses read.
+    assert!(code.contains("round_.reads({"), "{code}");
+    // SVC-13: with no result, the calls on and into the round share one form.
+    assert!(
+        code.contains("round_.branch<::hglrt::services::Sink<"),
+        "{code}"
+    );
+}
+
+/// GEN-39g, TYPE-11: a layout's result comes from a node that does not pass on the
+/// samples that a window holds. That is reported at the call, and a call of the
+/// same dispatch on no round is written (#4586).
+#[test]
+fn a_round_reports_a_window_in_its_result() {
+    let source = r#"module m
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
-"#;
-    let part = "    struct Lent : Instrument { on: atomic<Instrument?> = null }\n";
-    let cases = [
-        (
-            r#"dispatch seen(what: atomic<Instrument>, go: signal) -> bool => valid_go(go)
-fn valid_go(go: signal) -> bool { when modified(go) { return true } }
-fn book(what: atomic<Instrument>, go: bool) -> bool => seen(what, go)
-"#,
-            "impl fn seen(what: atomic<Lent>, go: signal) -> bool => seen(not_null(what.on), go)",
-            "go: [true]",
-            "[true]",
-            "a `signal` across a dispatch on a round",
-        ),
-        (
-            r#"dispatch kept{const tag: any}(what: atomic<Instrument>, spot: f64) -> f64 => spot
-fn book(what: atomic<Instrument>, spot: f64) -> f64 => kept{tag: 1}(what, spot)
-"#,
-            "impl fn kept{const tag: any}(what: atomic<Lent>, spot: f64) -> f64 => kept{tag: tag}(not_null(what.on), spot)",
-            "spot: [5.0]",
-            "[5.0]",
-            "a `any` across a dispatch on a round",
-        ),
-        (
-            r#"dispatch near(what: atomic<Instrument>, const like: Instrument, spot: f64) -> f64 => spot
-fn book(what: atomic<Instrument>, spot: f64) -> f64 => near(what, Share(id: "z"), spot)
-"#,
-            "impl fn near(what: atomic<Lent>, const like: Instrument, spot: f64) -> f64 => near(not_null(what.on), like, spot)",
-            "spot: [5.0]",
-            "[5.0]",
-            "a `Instrument` across a dispatch on a round",
-        ),
-        (
-            r#"dispatch recent(what: atomic<Instrument>, reading: i64) -> rolling_window<i64, 2> {
+dispatch recent(what: atomic<Instrument>, reading: i64) -> rolling_window<i64, 2> {
     when { return reading }
 }
 fn oldest(readings: rolling_window<i64, 2>) -> i64 {
     when { if all_valid(readings) { return readings[0] } }
 }
 fn book(what: atomic<Instrument>, reading: i64) -> i64 => oldest(recent(what, reading))
-"#,
-            "impl fn recent(what: atomic<Lent>, reading: i64) -> rolling_window<i64, 2> => recent(not_null(what.on), reading)",
-            "reading: [3, 4]",
-            "[_, 3]",
-            "a `rolling_window<i64, 2>` across a dispatch on a round",
-        ),
-    ];
-    for (declared, candidate, input, output, expected) in cases {
-        let source = format!(
-            "{types}{declared}test simple {{ assert eval book(what: [Share(id: \"a\")], {input}) == {output} }}\n\
-             test parts {{\n{part}    {candidate}\n    \
-             assert eval book(what: [Lent(id: \"b\", on: Share(id: \"a\"))], {input}) == {output}\n}}\n"
-        );
-        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-        assert_eq!(emitted.blocked("simple"), None, "{:?}", emitted.reported);
-        let reason = emitted.blocked("parts").expect("a refusal");
-        assert!(reason.contains(expected), "{reason}");
-    }
+test simple { assert eval book(what: [Share(id: "a")], reading: [3, 4]) == [_, 3] }
+test parts {
+    struct Lent : Instrument { on: atomic<Instrument?> = null }
+    impl fn recent(what: atomic<Lent>, reading: i64) -> rolling_window<i64, 2> => recent(not_null(what.on), reading)
+    assert eval book(what: [Lent(id: "b", on: Share(id: "a"))], reading: [3, 4]) == [_, 3]
+}
+"#;
+    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    assert_eq!(emitted.blocked("simple"), None, "{:?}", emitted.reported);
+    let reason = emitted.blocked("parts").expect("a refusal");
+    assert!(
+        reason.contains("a `rolling_window<i64, 2>` across a dispatch on a round"),
+        "{reason}"
+    );
+}
+
+/// GEN-39e, TYPE-3: a child with no value in hgraph can be in no connection, so no
+/// row of the choice names it. The same struct of another argument has one.
+#[test]
+fn a_generic_child_with_no_bundle_has_no_row() {
+    let source = include_str!(
+        "../../../hgl_cli/tests/hgraph/fixtures/selection/demo.dispatch_generic_child.hgl"
+    );
+    let emitted = emit_with(
+        &[("demo.dispatch_generic_child.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let files = &emitted.output.files;
+    let rows: Vec<_> = files
+        .iter()
+        .flat_map(|file| file.text.lines())
+        .filter(|line| line.contains("leaf_ == "))
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(
+        rows.iter()
+            .all(|row| !row.contains("::hglrt::any") && !row.contains("Packed")),
+        "{rows:?}"
+    );
 }
 
 /// GEN-39e.6–7: equal calls have distinct switches. The extra struct
