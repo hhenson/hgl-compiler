@@ -12,13 +12,13 @@ struct Quote {
 }
 
 fn read_change(box: Box<delta<set<str>>>) -> set<str> {
-    when { return box.value.added }
+    when all_valid(box) { return box.value.added }
 }
 fn read_entries(box: Box<delta<dict<str, i64>>>) -> dict<str, i64> {
-    when { return box.value.updated }
+    when all_valid(box) { return box.value.updated }
 }
 fn read_bid(box: Box<delta<Quote>>) -> i64? {
-    when { return box.value.bid }
+    when all_valid(box) { return box.value.bid }
 }
 
 test a_set_delta {
