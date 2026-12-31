@@ -47,6 +47,21 @@ test a_missing_price_takes_its_place_in_the_window {
 /** The last three values of a feed, each held whole (TYPE-9, TYPE-11). */
 struct Recent<T> { kept: rolling_window<T, 3, 1> }
 
+/** Count connected feeds. An omitted pair stays silent (TYPE-14, TIME-9a.3). */
+fn feed_count(feeds: list<Recent<f64>, 2>?) -> i64 => len(feeds)
+
+fn feed(reading: f64) -> Recent<f64> {
+    inject out
+    when { out.kept = reading }
+}
+
+fn paired_count(a: f64, b: f64) -> i64 => feed_count([feed(a), feed(b)])
+
+test count_only_connected_feeds {
+    assert eval paired_count(a: [1.0], b: [2.0]) == [2]
+    assert eval feed_count(feeds: null) == []
+}
+
 /** The last three batches of paired readings, indoors and outdoors. */
 fn recent_batches(batch: atomic<list<tuple<f64, f64>>>) -> Recent<list<tuple<f64, f64>>> {
     inject out

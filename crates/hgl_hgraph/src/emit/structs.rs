@@ -58,7 +58,7 @@ use std::cell::RefCell;
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt, Value};
 use hgl_analyser::{
     Argument, Constant, ConstantValue, DeclarationKind, Detail, GenericKind, GenericParameter,
-    LayoutChecks, NamedKind, Program, Scalar, Type, TypeValues,
+    LayoutChecks, NamedKind, Program, Scalar, Type, TypeValues, omission_removed,
 };
 use hgl_lower::types::{fields_of, fixed_list_size, inherited};
 
@@ -1395,7 +1395,8 @@ pub(super) fn endpoint_type(
     local: usize,
 ) -> Option<Type> {
     match emitter.role(local) {
-        Role::Input => Some(locals[local].ty.omission_removed().clone()),
+        // TYPE-14: a window field can decide the enclosing list's omission mark.
+        Role::Input => Some(omission_removed(emitter.program, &locals[local].ty).clone()),
         Role::Out => emitter
             .temporal
             .as_ref()

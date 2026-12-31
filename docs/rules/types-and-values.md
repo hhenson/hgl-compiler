@@ -755,7 +755,7 @@ parser: done
 analyser: partial
 
 - A written `null` that becomes omission in a generic caller takes the parameter’s default in lowering (UNIT-8). Tests in `omitted`.
-- An operator infers and checks a fixed list without its omission mark even when a struct field supplies the window. Tests in `omission_shapes`. The hgraph target still lacks this list shape (#4750).
+- An operator infers and checks a fixed list without its omission mark even when a struct field supplies the window. Tests in `omission_shapes`.
 - A generic hook reads the held value when substitution makes an input's `?` mark omission. An implicit read drops the omission marker and keeps any nullable atomic payload. A null test on a window below its minimum sees null (ERR-12, ERR-14, ERR-15, #3723).
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
 - Whether a `?` marks omission is read from the whole shape of the type, the fields of a struct at any depth among them: `list<Recent>?`, with a window in a field of `Recent`, is left out by a bare `null`, publishes no null, and has the delta of a `list<Recent>`. A generic input is judged once the call's arguments are known, written or inferred (TYPE-9, TYPE-12, TYPE-16a, TST-5, UNIT-8, #2064). A graph gives such a connection to a place with or without the `?` as it is: no null is read and nothing is widened (ERR-12). A generic graph's own forwarding is settled in each instance (GEN-7), and a `list<Recent, 2>?` is given where a `list<Recent>` is taken (TYPE-10). Tests: `omission_shapes`, and `omitted` in `hgl_lower`.
@@ -779,6 +779,7 @@ lowering: partial
 
 hgraph: partial
 
+- A fixed or growing list of structs with a window field keeps its list schema through omission. A bare `null` selects the default even in a generic call, or wires a silent input (UNIT-8, #4750). Tests in `left_out_inputs`.
 - Uses optionals for ordinary `T?`, preserves null in admitted collection types and
   compares a nullable value with its T. Writes nullable scalar and enum connections and
   lifts T to a supported `T?` connection. A refined read in a temporal branch

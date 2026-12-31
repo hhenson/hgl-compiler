@@ -198,6 +198,26 @@ fn recent_batches(batch: atomic<list<tuple<f64, f64>>>) -> Recent<list<tuple<f64
 }
 ```
 
+A pair of feeds has a window in each element. The `?` lets the caller
+leave the pair out ([TYPE-14][types]). Without a default, the list stays
+invalid and its length never ticks.
+
+```hgl
+fn feed_count(feeds: list<Recent<f64>, 2>?) -> i64 => len(feeds)
+
+fn feed(reading: f64) -> Recent<f64> {
+    inject out
+    when { out.kept = reading }
+}
+
+fn paired_count(a: f64, b: f64) -> i64 => feed_count([feed(a), feed(b)])
+
+test count_only_connected_feeds {
+    assert eval paired_count(a: [1.0], b: [2.0]) == [2]
+    assert eval feed_count(feeds: null) == []
+}
+```
+
 A batch counts once, however many pairs it has. `mean_gap` averages the
 pairs of the batches held, and the fourth batch pushes out the first:
 

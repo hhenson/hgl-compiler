@@ -466,3 +466,11 @@ fn ordered(n: i64) -> i64 {
 test output_guard_order {
     assert raises("numeric.division_by_zero") { eval ordered([0]) }
 }
+
+# TYPE-14, TIME-9a.3. An omitted list never publishes a length.
+struct Recent { prices: rolling_window<i64, 2> }
+fn recent_count(xs: list<Recent, 2>?) -> i64 => len(xs)
+
+test a_list_of_window_structs {
+    assert eval recent_count(xs: null) == []
+}
