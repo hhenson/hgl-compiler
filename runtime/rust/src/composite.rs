@@ -32,7 +32,7 @@ use crate::views::{In, Out, Stamp, Time, Write};
 use crate::wiring::{Edges, PartWires, Sources, Wire};
 
 mod entries;
-pub use entries::{Described, EntryParts, Kind, Moved, Names};
+pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names};
 
 /// A part that readers can have: a value with its stamp.
 pub type Leaf<T> = Stamped<T>;
@@ -76,6 +76,11 @@ registered! {
     fn prepare_write(&mut self, previous: Option<&Self>, now: Time, _: Write) -> bool {
         self.0.carry(previous.map(|whole| &whole.0), now);
         true
+    }
+
+    fn remember_parts(previous: Option<&Self>, edits: &mut Edits) {
+        edits.before.resize(P::LEAVES as usize, None);
+        P::remember(previous.map(|whole| &whole.0), edits);
     }
 
     fn parts(whole: Link<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
@@ -139,6 +144,9 @@ pub trait Placed: Stored + Sized {
     /// Publishes each part at `now`, with the history of the one before.
     #[doc(hidden)]
     fn carry(&mut self, previous: Option<&Self>, now: Time);
+    /// CTRL-13. Save each leaf's stamp on its first write in this walk.
+    #[doc(hidden)]
+    fn remember(previous: Option<&Self>, edits: &mut Edits);
     /// Takes the value of each part away at `now`. Without `lost` they had none
     /// before the evaluation, and nothing has happened to them (END-5).
     #[doc(hidden)]
@@ -179,6 +187,10 @@ impl<T: Stored + Default> Placed for Stamped<T> {
     fn carry(&mut self, previous: Option<&Self>, now: Time) {
         let before = previous.map_or_else(Stamp::default, |part| *part.history());
         *self.history_mut() = before.changed(now);
+    }
+
+    fn remember(previous: Option<&Self>, edits: &mut Edits) {
+        edits.remember(previous.map_or_else(Stamp::default, |part| *part.history()));
     }
 
     fn lose(&mut self, now: Time, lost: bool) {
@@ -229,6 +241,8 @@ impl Placed for () {
 
     fn carry(&mut self, _: Option<&Self>, _: Time) {}
 
+    fn remember(_: Option<&Self>, _: &mut Edits) {}
+
     fn lose(&mut self, _: Time, _: bool) {}
 
     fn leaves(_: Spot<Self>, _: &mut dyn FnMut(u32, &dyn Any)) {}
@@ -270,6 +284,11 @@ impl<A: Placed, B: Placed> Placed for Both<A, B> {
     fn carry(&mut self, previous: Option<&Self>, now: Time) {
         self.first.carry(previous.map(|both| &both.first), now);
         self.rest.carry(previous.map(|both| &both.rest), now);
+    }
+
+    fn remember(previous: Option<&Self>, edits: &mut Edits) {
+        A::remember(previous.map(|both| &both.first), edits);
+        B::remember(previous.map(|both| &both.rest), edits);
     }
 
     fn lose(&mut self, now: Time, lost: bool) {
@@ -334,6 +353,12 @@ impl<P: Placed, const N: usize> Placed for Row<P, N> {
         }
     }
 
+    fn remember(previous: Option<&Self>, edits: &mut Edits) {
+        for nth in 0..N {
+            P::remember(previous.map(|row| &row.0[nth]), edits);
+        }
+    }
+
     fn lose(&mut self, now: Time, lost: bool) {
         for part in &mut self.0 {
             part.lose(now, lost);
@@ -374,8 +399,13 @@ impl<P: Placed, const N: usize> Placed for Row<P, N> {
 pub trait Seen: Copy {
     /// Whether it has a value: of a composite, whether any part has.
     fn valid(&self) -> bool;
-    /// Whether it was published in this cycle, or any part of it was.
-    fn modified(&self) -> bool;
+    /// END-3, END-4: a change publishes only while the endpoint is valid.
+    fn modified(&self) -> bool {
+        self.changed() && self.valid()
+    }
+    /// A publication or loss at any depth, including the last loss of
+    /// an inner composite whose parent still has a value.
+    fn changed(&self) -> bool;
     /// Whether each part has a value by its own `valid`, one level deep.
     fn all_valid(&self) -> bool;
 }
@@ -389,6 +419,10 @@ impl<T> Seen for In<'_, T> {
         In::modified(*self)
     }
 
+    fn changed(&self) -> bool {
+        In::modified(*self) || In::lost(*self)
+    }
+
     fn all_valid(&self) -> bool {
         In::valid(*self)
     }
@@ -400,7 +434,7 @@ impl Seen for () {
         false
     }
 
-    fn modified(&self) -> bool {
+    fn changed(&self) -> bool {
         false
     }
 
@@ -414,8 +448,8 @@ impl<A: Seen, B: Seen> Seen for Both<A, B> {
         self.first.valid() || self.rest.valid()
     }
 
-    fn modified(&self) -> bool {
-        self.first.modified() || self.rest.modified()
+    fn changed(&self) -> bool {
+        self.first.changed() || self.rest.changed()
     }
 
     fn all_valid(&self) -> bool {
@@ -428,8 +462,8 @@ impl<A: Seen, const N: usize> Seen for [A; N] {
         self.iter().any(A::valid)
     }
 
-    fn modified(&self) -> bool {
-        self.iter().any(A::modified)
+    fn changed(&self) -> bool {
+        self.iter().any(A::changed)
     }
 
     fn all_valid(&self) -> bool {
@@ -504,6 +538,27 @@ mod tests {
         assert_eq!(of(In::new(&parts.first, now)), whole);
         assert_eq!(of(In::new(&parts.rest.first, now)), whole);
         whole
+    }
+
+    /// END-3, END-4: the last loss of an inner list still changes its
+    /// enclosing struct, even when the remaining field is silent.
+    #[test]
+    fn a_loss_ticks_only_the_parents_that_stay_valid() {
+        let mut place = Stamped::never(8_i64);
+        Out::new(&mut place, 1).write(8);
+        let held = In::new(&place, 2);
+        let lost = In::gone(2);
+        assert!(!modified(&[lost]));
+        assert!(modified(&[held, lost]));
+        let pair = Both {
+            first: held,
+            rest: Both {
+                first: [lost],
+                rest: (),
+            },
+        };
+        assert!(modified(&pair));
+        assert!(!modified(&[held, In::absent()]));
     }
 
     /// END-4, END-5, CTRL-13. A second walk can lose what the first one gave.

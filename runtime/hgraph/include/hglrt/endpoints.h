@@ -183,7 +183,27 @@ template <class S>
 struct nullable_schema : std::false_type {};
 template <class T>
 struct nullable_schema<hgraph::TS<hgraph::Optional<T>>> : std::true_type {};
+
+/// Whether `S` is the endpoint of an `atomic<T?>`, one value of the whole
+/// nullable, a `recursive` of a struct that holds itself (nullables.h, TYPE-6).
+template <class S>
+struct whole_optional_schema : std::false_type {};
+template <class T>
+struct whole_optional_schema<hgraph::TS<std::optional<T>>> : std::true_type {};
+template <class T>
+struct whole_optional_schema<hgraph::TS<recursive<T>>> : std::true_type {};
+
+/// The C++ type of a nullable whose endpoint is such a one.
+template <class N>
+concept whole_optional = whole_optional_schema<hgraph::TS<N>>::value;
 } // namespace detail
+
+/// The value schema of a struct's field that may be left out, a `V?` of an
+/// atomic or a window (TYPE-5, TYPE-14): that of the V, `Schema`, as the field's
+/// child holds it. A null in the struct leaves the field unset (structs.h,
+/// `detail::may_be_left_out`).
+template <class Schema>
+struct omitted_value {};
 
 /// The HGL value a temporal value of the hgraph schema `S` holds whole: T for
 /// a scalar `TS<T>`, `std::optional<T>` for a nullable one, and each other
@@ -282,7 +302,7 @@ namespace detail {
 
 /// How a value is published to the output `O` of the schema `S`: as `publisher`
 /// says of the schema, or as the output says itself, which holds the write until
-/// its evaluation ends (`KeyedEvaluation`).
+/// its evaluation ends (`KeyedEvaluation` or `WholeEvaluation`).
 template <class O, class S>
 struct publisher_of {
     using type = publisher<S>;
@@ -497,7 +517,7 @@ auto checked_whole(const E& endpoint, std::source_location where = std::source_l
     if constexpr (As == read_as::admitted_value || As == read_as::admitted_result) {
         // TIME-9: a field or position the parent holds reads as null when
         // invalid. A missing position or an invalid dictionary entry fails.
-        if constexpr (detail::nullable_schema<S>::value) {
+        if constexpr (detail::nullable_schema<S>::value || detail::whole_optional_schema<S>::value) {
             if (detail::present(endpoint) && !detail::entry(endpoint) && !endpoint.valid()) {
                 read.emplace();
             }
@@ -520,6 +540,29 @@ auto checked_whole(const E& endpoint, std::source_location where = std::source_l
         return result<T>{std::move(*read)};
     } else {
         return std::move(*read);
+    }
+}
+
+/// Read whole a field whose `?` says only that it may be left out, an `atomic<V>?`
+/// or a window's. The endpoint is that of what is under the mark, and the value a
+/// nullable of what that holds (TYPE-14, TYPE-6). In an admitted form it is null
+/// where it is not valid and its parent holds it (TIME-9). Otherwise an unset
+/// one fails, or gives an err, as `checked_whole` does (ERR-14).
+template <read_as As = read_as::value, class E>
+auto optional_whole(const E& endpoint, std::source_location where = std::source_location::current()) {
+    using N = typename nullable_of<schema_value_t<schema_of<E>>>::type;
+    constexpr bool as_result = As == read_as::result || As == read_as::admitted_result;
+    using R = std::conditional_t<as_result, result<N>, N>;
+    if constexpr (As == read_as::admitted_value || As == read_as::admitted_result) {
+        if (detail::present(endpoint) && !detail::entry(endpoint) && !fn_valid(endpoint)) {
+            return R{N{}};
+        }
+    }
+    if constexpr (as_result) {
+        auto read = checked_whole<read_as::result>(endpoint, where);
+        return read.has_value() ? R{N{*std::move(read)}} : R{std::unexpected(std::move(read).error())};
+    } else {
+        return R{checked_whole(endpoint, where)};
     }
 }
 
@@ -1198,6 +1241,102 @@ class Invalidation {
     /// The parts of the result that were invalidated alone.
     std::vector<std::vector<i64>> places_{};
 };
+
+namespace detail {
+
+/// Give `handlers` the evaluation, then `commit` what it holds. A failure is
+/// passed on once what came before it is committed (ERR-8).
+template <class E, class F, class C>
+void run_and_commit(E& evaluation, F& handlers, const C& commit) {
+    try {
+        handlers(evaluation);
+    } catch (...) {
+        commit();
+        throw;
+    }
+    commit();
+}
+
+} // namespace detail
+
+/// TIME-7, END-4, END-5: a result published whole has just one place.
+/// The outer optional records a write, including a published null (TYPE-15).
+template <class O>
+class WholeEvaluation {
+  public:
+    using schema = schema_of<O>;
+    using Value = schema_value_t<schema>;
+    using Delta = typename endpoint_read<schema>::delta_type;
+
+    explicit WholeEvaluation(const O& output) : output_(output) {}
+
+    /// TIME-9, TIME-1: reads see earlier actions in this evaluation.
+    bool valid() const { return held_.has_value() || (!cleared_ && fn_valid(output_)); }
+
+    std::optional<Value> staged_whole() const {
+        return held_ || cleared_ ? held_ : whole<schema>::read(output_);
+    }
+
+    void invalidate() {
+        held_.reset();
+        cleared_ = true;
+    }
+
+    /// Use the same publication dispatch as a staged dictionary entry.
+    struct staged_publisher {
+        static void whole(WholeEvaluation& out, const Value& value, std::source_location where) {
+            if (out.cleared_) {
+                Invalidation mark;
+                mark.mark();
+                mark.admit(out, value, where);
+            }
+            out.held_.emplace(value);
+        }
+
+        static void change(WholeEvaluation& out, const Delta& delta, std::source_location where) {
+            // TYPE-16: only a nullable has a distinct delta. A composite
+            // payload applies that delta to the value staged so far.
+            if constexpr (std::is_same_v<Value, Delta>) {
+                whole(out, delta, where);
+            } else if constexpr (std::is_same_v<Value, decltype(delta.value)>) {
+                whole(out, delta.value, where);
+            } else {
+                publisher<schema>::change(out, delta, where);
+            }
+        }
+    };
+
+    /// ERR-8: settle the declared result and any contextual projection
+    /// together, including when a later expression failed.
+    template <class F, class P>
+    void run(F&& handlers, P&& project) {
+        detail::run_and_commit(*this, handlers, [&] {
+            if (held_) {
+                hglrt::publish(output_, *held_);
+                project(held_);
+            } else if (cleared_ && fn_valid(output_)) {
+                fn_invalidate(output_);
+                project(held_);
+            }
+        });
+    }
+
+    template <class F>
+    void run(F&& handlers) {
+        run(handlers, [](const auto&) {});
+    }
+
+  private:
+    const O& output_;
+    std::optional<Value> held_;
+    bool cleared_{};
+};
+
+/// END-4: discard this evaluation's writes and mark the result cleared.
+template <class O>
+void fn_invalidate(WholeEvaluation<O>& out) {
+    out.invalidate();
+}
 
 /// `is_active<T>(input: endpoint<T>) -> bool` (END-5, TIME-9): the current
 /// activity of the node's direct input, whether a publication of it wakes

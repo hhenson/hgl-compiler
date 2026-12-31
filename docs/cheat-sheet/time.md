@@ -7,7 +7,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `@2026-07-24`, `@12:00` | `date`, `time` | [LEX-11][lex] |
 | `@2026-07-24T12:00Z`, `@2026-07-24T12:00+04:00` | `datetime`, an instant | [LEX-11][lex] |
 | `@2026-07-24T12:00` | `civil_datetime`: no zone, no instant | [LEX-11][lex] |
-| `@2026-07-24T12:00[Europe/London]`, `@1883-11-02T00:03:58[America/New_York]` | `zoned_datetime`: a repeated hour's first, a skipped one moved on. A historical offset can print seconds (such as `-04:56:02`). It is no compile-time constant, nor is one computed from it: `hour_of<zoned>()` rejects. Write the offset where one is needed | [LEX-12][lex], [TYPE-2][types] |
+| `@2026-07-24T12:00[Europe/London]`, `@1883-11-02T00:03:58[America/New_York]` | `zoned_datetime`: a repeated hour's first, a skipped one moved on. A historical offset can print seconds (such as `-04:56:02`). Write the offset for a compile-time constant. `hour_of<zoned>()` rejects. `flag<false && !wide(@2026-07-24T12:00[Europe/London])>()` gives `false` because it skips the call. `flag<true && !wide(@2026-07-24T12:00[Europe/London])>()` reads the time and rejects | [LEX-12][lex], [TYPE-2][types], [EXPR-6][expr] |
 | `@2026-07-24T12:00 + 100s` | Add a duration. A sign immediately after an offsetless date-time begins an offset if at least two digits follow it | [LEX-18][lex] |
 | `@2026-07-24T12:00+01:00[Europe/London]` | The same, its offset checked; a written offset stays whole minutes (`±HH:MM`) | [LEX-12][lex], [LEX-19][lex] |
 | `day.year`, `noon.hour`, `getattr_(day, "month")` | A part, an `i64`: `year`, `month`, `day`; `hour`, `minute`, `second`, `microsecond`. Read-only. A `date` has the first three, a `time` or a `zoned_time` the last four, the others all seven | [TYPE-2][types], [IDX-8][idx] |
@@ -20,6 +20,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `let window = convert<rolling_window<f64, 3>>(price)` | A window of the written sizes, by your own `impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min>` | [GEN-8][gen], [TYPE-11][types] |
 | `rolling_window<f64?, 3, 1>`, `rolling_window<set<i64>, 3, 1>` | A price that can be null: a null takes its place and counts. A set, list, dictionary or tuple is held whole | [TYPE-11][types] |
 | `struct Asks { prices: rolling_window<f64?, 3, 1> }` | The same window as a struct's field: `asks.prices` keeps each arrival, a null too | [TYPE-9][types], [TYPE-11][types] |
+| `struct Recent<T> { fills: rolling_window<T, 3, 1> }`, `Recent<list<tuple<i64, i64>>>` | A window of whole lists | [TYPE-9][types], [TYPE-11][types] |
+| `prices: rolling_window<f64, 3, 1>?`, `Quoted(bid: bid)` | A window field, with no value if left out | [TYPE-5][types], [TYPE-14][types] |
 | `fn count_held(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)` | Count the held readings once the window reaches its minimum. An omitted window gives no count | [TYPE-11][types], [TYPE-14][types], [FN-12][fn] |
 | `fn relay<T>(f: fn(T?) -> i64, x: T)`, `fn watch<T>(x: T, change: delta<T?>)` | A generic graph or node that takes a window: `relay(count_held, from_two(price))`, `watch(from_two(price), price)` | [FN-17][fn], [TYPE-14][types], [TYPE-16a][types] |
 | `delta_value(xs).size_modified`, `eval length_change(xs: null)` | Of `xs: list<rolling_window<i64, 2>>?`: the list's new length where this cycle changed it (2 for a list cut from 3 to 2), otherwise null. In a test, a bare `null` leaves the input out, and `[null]` rejects. The same holds of a list of structs that have a window. A `list<i64>?` can publish a null: its delta has just `value`, and it takes `[null]` | [TYPE-14][types], [TYPE-16][types], [TST-5][tst] |
@@ -30,7 +32,9 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `inject out`<br>`when modified(price) { out[name] = price }` | One entry of the result, and the others stay; `out[0] = price` a position of a list, `out.bid = price` a field, `out[name].bid = price` a field of an entry. On hgraph, and an entry of a dictionary or a field of one on hgl-rust | [TIME-7][time] |
 | `out = delta<set<str>>(added: {name,})`<br>`if valid(out) && len(out) > 2 { out = delta<set<str>>(removed: {name,}) }` | A result read between its writes: `len(out)` counts the name just added | [TIME-1][time], [TIME-7][time], [END-5][end] |
 | `out[name] = price`<br>`out["double"] = out[name] * 2.0` | One entry of a dictionary read after its write: `out[name]` is `price` | [TIME-1][time], [TIME-7][time] |
-| `out = price`<br>`if price < 0.0 { invalidate(out) }` | A node's result cleared, after a write or alone.<br>A write after `invalidate(out)` in one evaluation is an error | [TIME-7][time] |
+| `out = price`<br>`if price < 0.0 { invalidate(out) }` | A negative price clears the result. On hgraph a reader wakes only if the result held a price on entry.<br>A write after `invalidate(out)` in one evaluation is an error | [TIME-7][time], [END-4][end] |
+| `out = price`<br>`if out == null { invalidate(out) }` | On hgraph the test sees the price just written. A null normally publishes a value. This handler clears it instead. | [TIME-1][time], [TIME-7][time], [END-4][end], [TYPE-15][types] |
+| `invalidate(out[0])`<br>`out[0] = price` | Writing the same constant dictionary key after clearing it in one handler is an error, including through a delta update | [TIME-7][time] |
 | `out.bid = 1.0`<br>`invalidate(out.ask)` | One field's value cleared, as `invalidate(out[1])` does a position's. The others stay | [END-11][end] |
 | `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time] |
 
@@ -46,7 +50,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 
 | Write | What is missing | Rule |
 | --- | --- | --- |
-| `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
+| `when { return held }` | Returning a whole struct, tuple, list or dictionary that holds a window is **not yet** supported ([2417][i2417]). Use `return delta_value(held)` to publish what changed | [TIME-7][time] |
 | `end_of_month(day)` | **Not yet** ([core 744][c744]) | [TEN-10][ten] |
 
 [crun]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md

@@ -1076,9 +1076,8 @@ impl<'a> Typer<'a> {
         }
         let names = node.iteration_names();
         let sequence = self.loop_iterable(&domain);
-        if !self.modes.graph()
-            && let Some(members) = self.iteration_fields(&sequence, &names)
-        {
+        // CTRL-7, CTRL-15: compose one lexical block per field.
+        if let Some(members) = self.iteration_fields(&sequence, &names) {
             let body = node.iteration_body();
             let statements =
                 self.field_passes((&domain, sequence), &names, members, |typer, mut pass| {
@@ -1090,8 +1089,16 @@ impl<'a> Typer<'a> {
         if let Some(statement) = self.range_loop(node, &domain, &sequence, &names) {
             return statement;
         }
-        let (names, outer, _, generic_fields) =
-            self.bind_iteration(&domain, &sequence, &names, !self.modes.graph());
+        let (names, outer, _, generic_fields) = self.bind_iteration(&domain, &sequence, &names);
+        // CTRL-13, CTRL-15, CTRL-16, GEN-7: only the instance can tell
+        // whether a guard on the first binder selects one field arm or
+        // needs both arms checked for a collection.
+        if self.modes.graph() && open(&sequence.ty) && matches!(names.len(), 1 | 2) {
+            self.results.defer_field_loop();
+            if self.env.inputs.arguments.is_none() && !self.env.signature.generics.is_empty() {
+                self.flow.bind_possible_field_name(names[0]);
+            }
+        }
         let body = self.with_iteration_admission(generic_fields, |typer| {
             typer.loop_body(node.iteration_body().as_ref())
         });
@@ -1124,20 +1131,14 @@ impl<'a> Typer<'a> {
         domain: &SourceUse,
         sequence: &Expr,
         names: &[TokenSite],
-        supports_fields: bool,
     ) -> (Vec<LocalId>, LoopMark, ValueCategory, bool) {
         // CTRL-12, GEN-7: check a category-bound loop without assuming any
         // field type. The instance reads this syntax with its nominal layout.
         let mut field_item = None;
-        // CTRL-15: defer only where the instance expands field passes.
-        // Graph statements still lack that expansion (#373).
-        let generic_fields = supports_fields
-            && matches!(names.len(), 1 | 2)
-            && matches!(
-                sequence.ty,
-                Type::Parameter { .. } | Type::PackMember { .. }
-            )
-            && self.requires_struct(&sequence.ty);
+        let (layout, atomic) = self.iteration_layout(sequence);
+        let generic_fields = matches!(names.len(), 1 | 2)
+            && matches!(layout, Type::Parameter { .. } | Type::PackMember { .. })
+            && self.requires_struct(layout);
         let types = if generic_fields {
             self.results.defer_field_loop();
             // GEN-19b: with one name, `getattr_(q, name)` reads the field,
@@ -1150,10 +1151,13 @@ impl<'a> Typer<'a> {
                 ),
             };
             let at = Location::new(self.env.file, bound.span);
-            field_item = Some((at, shown.clone(), sequence.ty.clone()));
+            field_item = Some((at, shown.clone(), layout.clone()));
+            // EXPR-7: field_types describes the declared field, while
+            // the second binding reads its projection from the receiver.
+            let field = Type::Parameter { name: shown, at };
             vec![
                 Type::Scalar(Scalar::Str),
-                Type::Parameter { name: shown, at },
+                if atomic { Type::atomic(field) } else { field },
             ]
         } else {
             self.loop_bindings(sequence, names.len())
@@ -1179,6 +1183,13 @@ impl<'a> Typer<'a> {
             .collect();
         for (local, category) in names.iter().zip(categories) {
             self.flow.settle_category(*local, category);
+        }
+        // CTRL-15, FN-19: a loop over a pack binds each entry in its turn.
+        if matches!(sequence.kind, ExprKind::DeferredPackRead)
+            && self.connected_pack(domain.view()).is_some()
+        {
+            let bound = names.iter().map(|&name| self.flow.locals()[name].at);
+            self.pack_connections.extend(bound);
         }
         let outer = self.enter_loop(domain, sequence, &names);
         if let Some((at, label, over)) = field_item {
@@ -1384,6 +1395,18 @@ impl<'a> Typer<'a> {
         pass_block(passes, at)
     }
 
+    /// CTRL-15, TYPE-14: the layout and whether its fields project
+    /// atomically. Input omission does not change the published fields.
+    pub(super) fn iteration_layout<'b>(&self, sequence: &'b Expr) -> (&'b Type, bool) {
+        if !self.modes.graph() {
+            return (&sequence.ty, false);
+        }
+        match self.omission_removed(&sequence.ty) {
+            Type::Atomic(payload) => (payload, true),
+            ty => (ty, false),
+        }
+    }
+
     /// CTRL-12, EXPR-17: only a nominal struct with one or two
     /// bindings expands into a pass per field.
     fn iteration_fields(
@@ -1397,7 +1420,7 @@ impl<'a> Typer<'a> {
                 declaration,
                 kind: NamedKind::Struct,
                 ..
-            } = &sequence.ty
+            } = self.iteration_layout(sequence).0
             && let Some(Detail::Struct(layout)) =
                 self.env.program.modules[*module].details.get(*declaration)
         {
@@ -1622,7 +1645,10 @@ impl<'a> Typer<'a> {
     /// such a loop, no other local and no call; the instance selects its
     /// branch.
     fn instance_field_condition(&self, condition: &SourceUse) -> bool {
-        if self.flow.fields().is_empty() || Self::holds_pack_membership(condition) {
+        let possible = self.flow.possible_field_names();
+        if (self.flow.fields().is_empty() && possible.is_empty())
+            || Self::holds_pack_membership(condition)
+        {
             return false;
         }
         let mut pending = false;
@@ -1633,7 +1659,9 @@ impl<'a> Typer<'a> {
                     let Some(local) = self.source_local(&part) else {
                         continue;
                     };
-                    if self.flow.fields().iter().any(|field| field.name == local) {
+                    if possible.contains(&local)
+                        || self.flow.fields().iter().any(|field| field.name == local)
+                    {
                         pending = true;
                     } else if !self
                         .flow
@@ -1715,12 +1743,16 @@ impl<'a> Typer<'a> {
         crate::body::walk::references(written.body(), written.used)
             .filter_map(|name| self.local_use(written.to(name)))
             .all(constant)
-            && [lower, upper].into_iter().all(|bound| {
-                fixed_expression(bound, &|read| {
-                    matches!(read.kind, ExprKind::Local(local) | ExprKind::Narrowed(local)
+            && [(lower, Operand::Lower), (upper, Operand::Upper)]
+                .into_iter()
+                .all(|(bound, slot)| {
+                    fixed_expression(bound, &|read| {
+                        matches!(read.kind, ExprKind::Local(local) | ExprKind::Narrowed(local)
                         if constant(local))
+                    }) || self
+                        .range_bound(node, slot)
+                        .is_some_and(|value| crate::constant::worked_out(&value))
                 })
-            })
     }
 
     /// An iterable has the ordinary collection rules (CTRL-12), or is a
@@ -1903,7 +1935,7 @@ impl<'a> Typer<'a> {
             return self.range_list(node, (&entry, name), values, expected, fit);
         }
         let (bindings, outer, over, generic_fields) =
-            self.bind_iteration(&sequence_node, &sequence, &names, true);
+            self.bind_iteration(&sequence_node, &sequence, &names);
         let sequence_reported = self.results.diagnostics.len() != before_sequence;
         let (element, expected_size) = match not_null(expected) {
             Some(Type::List { element, size }) => (Some(&**element), size.as_ref()),
@@ -2093,12 +2125,7 @@ impl<'a> Typer<'a> {
         over: ValueCategory,
     ) -> Option<Constant> {
         let size = if matches!(sequence.kind, ExprKind::Range { .. }) {
-            let read = |slot| {
-                // GEN-7: a forwarded body is checked again with the
-                // instance's sizes, including those used in range bounds.
-                self.given_constant(&node.operand(slot)?, Some(&Type::Scalar(Scalar::I64)))
-                    .ok()
-            };
+            let read = |slot| self.range_bound(node, slot);
             match (read(Operand::Lower), read(Operand::Upper)) {
                 (Some(lower), Some(upper))
                     if self.bounds_answered_by_core(sequence)

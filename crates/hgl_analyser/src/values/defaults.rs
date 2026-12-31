@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use super::Written;
-use super::candidates::settled_operator_error;
+use super::candidates::{declared_arguments, settled_operator_error};
 use super::constants::{field_initializer, parameter_default_type, shaped};
 use super::fit::{fixed_list_for_parameter, placed};
 use super::operands::{written_default_at, written_generic_default};
@@ -116,16 +116,26 @@ pub(super) fn header_constants<'a>(
         } else {
             None
         };
-        let (value, diagnostics) = read(written, place);
+        let (value, mut diagnostics) = read(written, place);
+        // EXPR-9: the constant reader does not enter each call and `if` of a
+        // computed default, and this reading does.
+        for warning in diagnostics.take_warnings() {
+            sink.defer_warning(warning);
+        }
         let refused = (sink.as_slice().iter()).any(|previous| previous.primary == written.at());
         if diagnostics.has_errors() && !refused && declaration.kind != DeclarationKind::Enum {
             let default = written.retain();
             for report in diagnostics.as_slice() {
-                if settled_operator_error(program, &signature.generics, &default, ty, report)
-                    && !sink.as_slice().iter().any(|previous| {
-                        previous.code == report.code && previous.primary == report.primary
-                    })
-                {
+                if settled_operator_error(
+                    program,
+                    &signature.generics,
+                    &default,
+                    ty,
+                    report,
+                    &|call| declared_arguments(program, call),
+                ) && !sink.as_slice().iter().any(|previous| {
+                    previous.code == report.code && previous.primary == report.primary
+                }) {
                     sink.emit(report.clone());
                 }
             }

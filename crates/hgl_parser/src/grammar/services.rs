@@ -58,9 +58,10 @@ impl Parser<'_> {
         if self.service_name_at(1, top_level) {
             return true;
         }
-        // LEX-5: the target is required after the options.
+        // LEX-5, SVC-20: only a file-level bind requires a continuation
+        // before the options. The target is required after them in either scope.
         self.nth(1) == LBrace
-            && !self.nl_at(1)
+            && (top_level && !self.cut_at(1) || !self.nl_at(1))
             && self
                 .matching_brace(1)
                 .is_some_and(|close| self.nth(close + 1) == Ident && !self.cut_at(close + 1))
@@ -98,7 +99,8 @@ impl Parser<'_> {
         let subscription = self.at_word("subscribe");
         self.bump();
         self.expect_name("an interface's name");
-        self.callable_header(subscription);
+        // SVC-2, SVC-51: no trailing comma after an interface input.
+        self.callable_header(subscription, false);
         self.finish();
     }
 
@@ -283,7 +285,8 @@ impl Parser<'_> {
             let errors = parser.errors;
             parser.name();
             // LEX-27: the `<` touches the name.
-            if parser.at(Lt) && (!parser.adjacent_at(0) || !parser.generic_args_unchecked().closed)
+            if parser.at(Lt)
+                && (!parser.adjacent_at(0) || !parser.generic_args_unchecked(false).closed)
             {
                 return Verdict::No;
             }

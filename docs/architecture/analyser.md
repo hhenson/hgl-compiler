@@ -21,7 +21,7 @@ It is built in passes:
 | Declared types | Struct parents and fields; structs that hold themselves; enum numbering | TYPE-3, TYPE-4, TYPE-6, TYPE-7 | done |
 | Generic kinds | Whether a plain generic parameter is a type or a value; each generic argument against its parameter's kind | GEN-13, GEN-14 | done |
 | Signatures | What a callable's signature must hold once its types are read: a generic value parameter's default, and each constant its `requires` compares one with, is of its type; an option's name is one kind across an operator's candidates | GEN-13, GEN-6, GEN-3 | done |
-| Documentation | The keys of a documentation comment's `Args:` and `Type Args:` sections, against the declaration's parameters and generic parameters; nothing recorded | SDOC-3, SDOC-6 | in part: `Requires:` and `Properties:` keys are not checked |
+| Documentation | Checks structured keys against parameters, generic parameters, the written requirement and operator property names. Fields use their own comments. | SDOC-3, SDOC-6 | done |
 | Value expressions | Types of expressions in value and temporal function bodies and in constant initializers; typed bodies record expression categories and which calls lift in composition | EXPR-2, EXPR-3, EXPR-5, EXPR-7, EXPR-9, NUM-1, FN-3, FN-4, FN-6, FN-7, TYPE-5, TYPE-7, TYPE-14, ERR-6 | in part: see "Value expressions" below |
 | Phases | Composition and runtime classification, temporal shape checks | FN-2 | FN-2 done: each temporal body is classified a graph or a node, and a node's body is held to its shape. What each admits: see "Temporal bodies" below |
 | Generics and operators | Generic resolution, `requires`, candidate selection | GEN-5, GEN-7, GEN-16 | in part: see "Symbols" and "Requirements" below |
@@ -698,7 +698,7 @@ What is rejected there:
 | `alarm` and `scheduler` injected in one node | `inject.alarm_and_scheduler` | TIME-8 |
 | `scheduled()` in `start` or `stop` | `scheduled.lifecycle` | TIME-9 |
 | A wake asked of the scheduler or the alarm with a duration the compiler sees, a literal or a constant, that is not more than zero, but a zero in `start`: `schedule(scheduler, 0s)` in a `when`. `Typer::wake_durations` judges it where the call is finished | `schedule.duration_bounds` | TIME-8 |
-| The run's own key, `"run.output"`, as the key of a `get`, `has` or `put` on the global store, where the text fixes it: written out, or given by a `const` argument or generic value through the calls that reach it. `Typer::store_keys` judges it where the call is finished, in the instance the call makes, and the call that fixes it is the place (GEN-7). `const_inputs` finds the `const` slots of each cycle whose key can differ between its calls, a cycle closed through an operator's candidates included; such a key, and one computed in composition, is left to the target, whose every store operation checks its key | `store.reserved_key` | TIME-12 |
+| The run's own key, `"run.output"`, as the key of a `get`, `has` or `put` on the global store, where the text fixes it: written out, or given by a `const` argument or generic value through the calls that reach it, a `map` that hands it to a named callback among them. `Typer::store_keys` judges it where the call is finished, in the instance the call makes, and the call that fixes it is the place (GEN-7). `const_inputs` finds the `const` slots of each cycle whose key can differ between its calls, a cycle closed through an operator's candidates included; such a key, and one computed in composition, is left to the target, whose every store operation checks its key | `store.reserved_key` | TIME-12 |
 
 `modified([])` subscribes to no input, so only the node's scheduler or
 alarm wakes the handler (TIME-3). It is that selector alone or as a
@@ -940,6 +940,9 @@ Not read yet in a graph: the traversal forms `elements`, `keys`,
 `values` and `items` (CTRL-8).
 
 ## Constants
+
+See the [plan for one evaluator over typed bodies](constant-evaluation.md)
+for the proposed change to signature checking and constant identity.
 
 A constant, `const name: T = expression` (UNIT-13), is a declaration of
 its module. What is read of it:

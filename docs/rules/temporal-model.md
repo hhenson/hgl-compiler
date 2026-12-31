@@ -41,6 +41,9 @@ hgraph: partial
   #2065), and a position known when it runs (#2608). A `CheckedChild` that `all_valid` of its
   parent does not admit, a position past a growing list's end and a dictionary's own entry,
   also one an anonymous function captured (FN-14), still fail with `value.unset_read`.
+- A field `rolling_window<T, N>?` or `atomic<V>?` that was left out is null too where `all_valid`
+  of its struct admits it (TYPE-14, #2871). A window that has a value is read once it holds its
+  minimum. At `rows[i].field` the read is of a nullable, and fails where the field has no value.
 - Left: Whole reads, publications, temporal schemas and deltas outside TYPE-9's families
   are reported. Output reads, narrowed endpoint reads without a supported reader, and
   the projection limits of EXPR-7 remain.
@@ -88,8 +91,9 @@ hgl-rust: partial
 
 - The engine follows a reference within its producer's rank, before its
   readers (TIME-10, ERR-17, #3796).
-- A dictionary map counts even unread arguments for rank before dropping
-  unused ports (item 3, FN-3, #3796). Feedback is left.
+- A dictionary map depends on every argument, also one that no node of a
+  member reads: it counts for rank and keeps its producer (item 3, FN-3,
+  #3796, #4736). Feedback is left.
 
 ## TIME-3
 
@@ -113,6 +117,7 @@ lowering: partial
 
 - Stores wake, validity, publication and remaining condition guards in test order. Validity includes every required input in header order (#3296).
 - Preserves the inputs of a question in written order. In a handler selected by `modified([])`, the same question in its body gives literal true (#3556).
+- A boolean `modified([])` outside that body observes passive fixed lists too (#4864).
 - Stores each executable handler's selector and required inputs in `Lowered::nodes`. Omits a timer-only handler when no timer is injected. A mixed empty and named selector remains a refusal (#3002).
 - Left: the forms the `hgraph` entry lists.
 
@@ -121,6 +126,10 @@ hgraph: partial
 - Runs eligible handlers in source order and stops on return. Filters scheduled and
   modified-input wakes and applies each handler's validity requirements. Ordinary
   block expressions can run in handler conditions.
+- With no temporal inputs, `modified()` is false and `modified([])` true in
+  a scheduled handler. A held input sampled on branch entry or on a whole
+  list switch counts against `modified([])` outside its selected body (#4864).
+  Tests include `demo.wake_sources`, `demo.branch_samples` and `probe.list_whole_selection`.
 - hgraph also evaluates a node for what is no wake: a list with no valid
   position given another size, a branch's input that holds nothing at entry, a
   switch between entries with no value. A node with an `expect` line that reads
@@ -148,12 +157,13 @@ hgraph: partial
 
 hgl-rust: partial
 
+- `when modified(p)` observes the loss of a part when the composite stays valid (END-3, END-4).
 - Runs generated scalar handlers in lowered order. The engine skips passive
   input publications and cycles with no wake. A return skips later handlers.
   The generated records for gated, both and quiet match hgraph's.
 - A node with only `modified([])` and no timer has no active input or runnable
   handler. A resultless node with this selector still retains its inputs.
-- Left: timer wakes, switched inputs and reference and composite endpoint views.
+- Left: timer wakes, switched inputs, reference views and other composite endpoint views.
 
 ## TIME-4
 
@@ -245,6 +255,8 @@ hgl-rust: partial
 
 analyser: partial
 
+- After `invalidate(out[key])`, a direct write or an explicit delta update that supplies the same constant key is `out.write_after_invalidate` (END-4, END-11). An invalidated list entry starts with zero positions. Both write forms track later resizes by key (TYPE-16e).
+  A later dynamic key can replace an update (EXPR-9). The write still rejects if every possible replacement supplies the invalidated place. Otherwise the run checks it, as it does whole dictionary replacements.
 - For list deltas after invalidation, removals preserve the sizes of children known to be unset, even when they have slots. Writes through dictionary keys preserve sibling list sizes, and a reduction that empties the list on every branch gives it a value (TYPE-16e, TYPE-16h).
 - A nonempty fixed list with no valid position is itself unset, so removing it from its parent list preserves the sizes it holds (TIME-9, TYPE-16h).
 - The declared type determines whether a nullable input, child or homogeneous pack entry can pass on (GEN-7q.5, FN-19). An instance supplies list sizes and element types for comparison with the destination and settles which tuple positions overlap (TYPE-10, GEN-10, EXPR-7). An atomic result takes a whole list even when the element type is generic (TYPE-9).
@@ -267,10 +279,14 @@ hgraph: partial
 
 - Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole, `return book`, is refused, as hgraph would give no arrival. Its change, `return delta_value(book)`, is published (#2417).
-- Left: compute one net change for every output shape but a set and a dictionary of single endpoints (END-5, #2026: A2 a scalar, a nullable and an atomic struct; A3 a struct, a tuple, a fixed list and a dictionary's entry that is one; A4 an unsized list, a window and a `ref` result), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
+- Left: compute one net change for the remaining output shapes (END-5, #2026: A3 a struct, a tuple, a fixed list and a dictionary's entry that is one; A4 an unsized list, a window and a `ref` result), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
 - A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written. After `invalidate(out.b)` a write fails where it gives `b` a value, and any other is written.
 - A forwarded child delta passes the same check for the result and its invalidated parts. A child with no update writes nothing (TIME-9a.3, END-11, `given.iteration`, #4412).
-- A scalar `out` read in a `when` sees the latest write in the evaluation or the retained value. A read in `stop` sees the last published value.
+- A scalar, enum, nullable or atomic struct result with multiple writes holds the last value or a clear
+  until the handlers finish, including on failure (END-4, END-5, ERR-8, #4837). An equal write ticks.
+  A published null is a value. A write then a clear on an invalid result stays silent.
+- A scalar or nullable `out` read in a `when` sees the latest write in the evaluation or the retained value.
+  This includes a null test after an assignment (TIME-1, TYPE-15, #4837). A read in `stop` sees the last published value.
 - A set, dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). So is an entry of a dictionary `out`, `out["a"]` or `out["a"]["b"]`, where the nested leaves are one endpoint (#4702): a key that is missing, or removed in the evaluation, fails the same way. Left: a read of an element of a list, `out[0]`, and of an entry that is or holds a struct, a tuple, a list or a window (#2026).
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
 - Writes `out[i] = v` and `out[key] = v`, alone or on a longer path (GEN-20,
@@ -345,9 +361,15 @@ hgl-rust: partial
 - Where the entry is a struct, a tuple or a fixed list, it writes the entry or one part,
   and passes on an input of that type. A part that is not written keeps its value and
   its time. An entry removed and given again in part has lost the others (#4608).
+  A temporary part absent at both cycle and evaluation start reports no loss
+  and leaves its composite unchanged. An equal write or loss of a held part
+  still publishes. A whole write on a later
+  walk preserves that walk’s initial field history. A key recreated on a later
+  walk still reports losses of fields held before the cycle (CTRL-13, #4889).
 - A window exposes the latest arrival during the cycle, including a null.
-  A generated node publishes an arrival to its window result (#4507). Reads of that
-  result remain open.
+  A generated node publishes an arrival to its window result (#4507) and sees
+  the updated list when it reads `out` in the same evaluation. An index that
+  writes `out` still selects from the list read before that write (EXPR-2, #4524).
 - Generated scalar nodes publish whole values on return or assignment to
   `out`. Subsequent reads see the most recent write. Multiple writes in
   one evaluation produce one publication.
@@ -389,7 +411,8 @@ analyser: partial
 - On hgraph a connection declared as a plain abstract struct keeps what it was given through graph calls, bindings, parts and a selection, and a node has the declared fields. A test, a cast or a lifted call that the graph cannot answer fails with `struct.unknown` as it is built (`<hglrt/given.h>`, #3967). A rebound field leaves the struct, and a part that stands for none does not count (TIME-9a.1). What a graph knows of a connection goes with it into a parent's type, a part and a branch. What follows a returning `if` or `switch` knows of a binding only what all the branches that reach it give (CTRL-14, `Shared::settles`, #2429). A binding of a type that only holds a plain abstract struct is reported there. Tests: `fixtures/struct_connections`.
 - A fixed write replaces the source of its part. A moving key or end-relative index keeps both sources possible at each part. A fixed read follows the common concrete fields through nested parts. A dictionary admits a structure-only read of its length when its contents are partly unknown or when the possible sources at one key disagree on a concrete struct, including in a nested field. Where each part has a concrete struct, length waits for complete fields at every depth, including the fields of the current replacement (TIME-9a.3, FN-11). A live read of a common concrete struct carries its fields through branches and member replacement. Only surviving fields affect admission and ticks (FN-6, FN-11, EXPR-15). After admission a gap in a whole list follows TIME-1 at every depth (FN-12). The casts in `moved` and `moved_end` fail with `struct.unknown` at graph build (`given.held`, #4054).
 - Hgraph checks the selected child's validity before reading its size or keys, testing membership, or iterating it (TIME-1, ERR-14, TIME-9a.3). Forwarding the child still publishes only its delta (TIME-7). Tests: `given.checked_children` (#4263).
-- The forms of #4055 remain on hgraph. On hgl-rust, the rest of it (below).
+- What core's `map` gives a child graph has the struct that every entry of the dictionary, or element of the growing list, has. The child reads the fields beyond the declared ones by its own key through captures of the graph around (`<hglrt/given_children.h>`), some nodes for each entry in each child. An entry of the result has the declared struct. An ordinary value of an abstract struct wired as a connection has the value's own (`given_constant`). The code that makes a struct registers it (`emit/struct_constants.rs`), so a library can wire one that only its caller, an application or a test, can name (UNIT-14, TST-1). Tests: `given.mapped`, `given.constants` (#4055).
+- Left on hgraph (#4746): an ordered `reduce` over a list with a plain abstract struct in it; an argument or a result of `capture` declared so; a selection that gives several connections, or a struct, tuple or collection with one in it; a lifted call given such a collection whole; a temporal `Shape?`; a constant of a collection or struct with one in it, or of a concrete struct with an abstract field. On hgl-rust, the rest of it (below).
 - `modified` and `delta_value` of `out` or a place in it, and `removed_value` of a window that is one, are `out.tick_read` in a `when`'s condition, its body and `stop`, and that code alone (END-3). Of a `ref` result only `modified` is: the others are `ref.read` (FN-16). In `start` each is the lifecycle error alone, as one of an input is
 - Left: a child of `out` as an endpoint, `valid(out.bid)`, which the specification proposes (EXPR-18)
 - In a node's hooks the endpoint operations are read as the forms they are, by their name or through an alias of core, `c::valid(a)`, whether core declares them or nothing does yet: `valid`, `all_valid`, `modified` and `scheduled` are bools, `delta_value` the `delta<T>` of the input's type (TYPE-16), or where its place takes a `result` that result (ERR-14), `last_modified` a `datetime?`; each takes a temporal input of the node by its name, or `out` (`endpoint.argument`), and `valid`, `all_valid`, `modified`, `delta_value` and `last_modified` a child of one, `parts[1]`, `quote.bid`, `parts[i]`, alone (END-8); an `atomic<V>`'s field is no child; a selector may stand with no argument or with several inputs, and `valid` and `modified` with `[]`
@@ -590,7 +613,7 @@ hgraph: done
 
 ## TIME-12
 
-analyser: done
+analyser: partial
 
 - A known global store key, including one resolved from a `const` parameter or
   generic value, is used with one exact ordinary type in a program. A
@@ -601,6 +624,11 @@ analyser: done
   conditions of `expect` lines are read as the body is (FN-20). The check
   includes anonymous functions, including those in an application's
   `run` or `eval` arguments (FN-14, RUN-1).
+- A key read from a `str?` is as known as its value (ERR-12), and a constant
+  that `map` hands to a named callback fixes that callback's `const` parameter
+  (MAP-2). Left: a callback with a pack of its own, and a `const` of the
+  enclosing function that a `let`-bound anonymous function hands on (#2305
+  is to reject that `let`).
 - The run's own key `"run.output"` rejects with `store.reserved_key` where the
   text fixes it, at the call that fixes it (GEN-7); keys that can differ
   between calls of a cycle or are computed in composition are left to the

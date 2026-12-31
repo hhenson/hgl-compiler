@@ -21,6 +21,7 @@
 use std::collections::BTreeSet;
 use std::fmt::{Display, Write as _};
 
+use hgl_analyser::hir::Local;
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, Role, Scalar, Signature, Type};
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 use hgl_lower::Lowered;
@@ -43,6 +44,7 @@ use crate::{TARGET, codes};
 
 mod branches;
 mod lifted;
+mod maps;
 mod structs;
 mod test_body;
 
@@ -82,8 +84,13 @@ impl Piece {
 
     /// A piece that is not written at all: `what`, at `at`.
     pub(crate) fn left_out(at: Location, what: impl Display) -> Self {
+        Self::broken(unsupported(at, what))
+    }
+
+    /// A piece that is not written at all, for the reason `report` gives.
+    pub(crate) fn broken(report: Diagnostic) -> Self {
         let reach = Reach {
-            broken: Some(unsupported(at, what)),
+            broken: Some(report),
             ..Reach::default()
         };
         Self {
@@ -106,9 +113,9 @@ pub(crate) fn unsupported(at: Location, what: impl Display) -> Diagnostic {
     diagnostic
 }
 
-/// What lowering does not express, for a message.
-pub(crate) fn refusal(reason: &Reason, detail: Option<&str>) -> String {
-    reason.text.replacen("{}", detail.unwrap_or("unknown"), 1)
+/// The report of what lowering does not express, with the issue it names.
+pub(crate) fn refused(at: Location, reason: &Reason, detail: Option<&str>) -> Diagnostic {
+    reason.report(TARGET, codes::UNSUPPORTED, at, reason.form(detail))
 }
 
 /// The engine’s shared string representation (TYPE-1).
@@ -169,6 +176,9 @@ pub(crate) struct Writer<'a> {
     /// The types of the nodes of lifted calls so far, and how many there are.
     nodes: String,
     node_count: usize,
+    /// How many inputs its `map`s have so far, and how many anonymous functions it has.
+    member_count: usize,
+    anonymous_count: usize,
     /// The types of a test that stand for the names of a dictionary's entries.
     described: String,
     /// Return immediately on construction failure. A failed plan never runs.
@@ -193,6 +203,8 @@ impl<'a> Writer<'a> {
             inputs: Vec::new(),
             nodes: String::new(),
             node_count: 0,
+            member_count: 0,
+            anonymous_count: 0,
             described: String::new(),
             abort: "return;".into(),
             piece: Piece::default(),
@@ -221,22 +233,39 @@ impl<'a> Writer<'a> {
             None => (signature, unit.bodies[declaration].as_ref()),
         };
         if let Some(written) = written {
-            let locals = &graph.body(written).locals;
-            self.locals = names::locals(locals.iter().map(|local| local.name.as_str()));
-            self.vars = locals
-                .iter()
-                .map(|local| local.kind == LocalKind::Var)
-                .collect();
-            self.text_locals = locals
-                .iter()
-                .map(|l| scalar_type(&l.ty) == Some(STR))
-                .collect();
-            self.structs = locals
-                .iter()
-                .map(|local| structs::struct_of(&local.ty).is_some())
-                .collect();
-            self.types = locals.iter().map(|local| local.ty.clone()).collect();
+            self.name_locals(&graph.body(written).locals);
         }
+        let name = self.names.function((self.module, declaration), instance);
+        let name = format!("{}fn {name}", if declared.exported { "pub " } else { "" });
+        self.function(&name, signature, declared.at, graph)
+    }
+
+    /// Gives each of a body's `locals` its Rust name.
+    fn name_locals(&mut self, locals: &[Local]) {
+        self.locals = names::locals(locals.iter().map(|local| local.name.as_str()));
+        self.vars = locals
+            .iter()
+            .map(|local| local.kind == LocalKind::Var)
+            .collect();
+        self.text_locals = locals
+            .iter()
+            .map(|l| scalar_type(&l.ty) == Some(STR))
+            .collect();
+        self.structs = locals
+            .iter()
+            .map(|local| structs::struct_of(&local.ty).is_some())
+            .collect();
+        self.types = locals.iter().map(|local| local.ty.clone()).collect();
+    }
+
+    /// The Rust function of a graph, whose text begins with `name`. Its locals are named.
+    fn function(
+        mut self,
+        name: &str,
+        signature: &Signature,
+        at: Location,
+        graph: &GraphBody,
+    ) -> Piece {
         self.piece.engine.insert("Wiring");
         let mut parameters = String::from("wiring: &mut Wiring");
         for (local, parameter) in signature.parameters.iter().enumerate() {
@@ -249,18 +278,13 @@ impl<'a> Writer<'a> {
         }
         let result = match &signature.result {
             Some(ty) => {
-                self.abort = format!("return {};", self.silent(ty, declared.at));
-                format!(" -> {}", self.wire_type(ty, declared.at))
+                self.abort = format!("return {};", self.silent(ty, at));
+                format!(" -> {}", self.wire_type(ty, at))
             }
             None => String::new(),
         };
         let body = self.statements(&graph.graph.body, 1, signature.result.is_some());
-        self.piece.text = format!(
-            "{}fn {}({parameters}){result} {{\n{}{body}}}\n",
-            if declared.exported { "pub " } else { "" },
-            self.names.function((self.module, declaration), instance),
-            self.nodes,
-        );
+        self.piece.text = format!("{name}({parameters}){result} {{\n{}{body}}}\n", self.nodes,);
         self.piece
     }
 
@@ -272,10 +296,13 @@ impl<'a> Writer<'a> {
 
     /// Declines what lowering does not express.
     fn refuse(&mut self, unwritten: &Unwritten) {
-        self.decline(
-            unwritten.at,
-            refusal(unwritten.reason, unwritten.parameter.as_deref()),
-        );
+        let detail = unwritten.parameter.as_deref();
+        self.broken(refused(unwritten.at, unwritten.reason, detail));
+    }
+
+    /// Keeps `report` where it is the first of the piece.
+    fn broken(&mut self, report: Diagnostic) {
+        self.piece.reach.broken.get_or_insert(report);
     }
 
     /// The Rust of a value's type.
@@ -361,7 +388,7 @@ impl<'a> Writer<'a> {
             Step::Wire(wire) => return self.wire(wire, depth, ends),
             Step::Each(each) => return self.each(each, depth, ends),
             Step::Refused { error, .. } => self.refuse(error),
-            Step::KeyedMap(_) => self.decline(at, "a `map`"),
+            Step::KeyedMap(map) => return self.keyed_map(map, depth, ends),
             Step::Reduction(_) => self.decline(at, "a `reduce`"),
             Step::Selection(selection) => return self.selection(selection, depth, ends),
             Step::Choice(choice) => return self.choice(choice, depth, ends),
@@ -466,8 +493,7 @@ impl<'a> Writer<'a> {
     fn call(&mut self, call: &Call, at: Location) -> String {
         let program = self.lowered.program;
         let Some((module, declaration)) = call.callee.declaration() else {
-            self.decline(at, "a call of an anonymous function");
-            return String::new();
+            return self.anonymous_call(call, at);
         };
         let declared = &program.modules[module].declarations[declaration];
         if declared.kind != DeclarationKind::Function(Role::Temporal) {
@@ -481,6 +507,22 @@ impl<'a> Writer<'a> {
                 .at(position)
                 .expect("a lowered call names a lowered instance")
         });
+        self.piece.reach.uses.insert((
+            module,
+            declaration,
+            instance.map(|instance| instance.suffix.clone()),
+        ));
+        let function = self.names.function((module, declaration), instance);
+        let path = if module == self.module {
+            "crate".to_string()
+        } else {
+            format!("::{}", self.names.crates[module])
+        };
+        self.invoked(&format!("{path}::{function}"), call, at)
+    }
+
+    /// The call of the Rust function `path` with the arguments of `call`.
+    fn invoked(&mut self, path: &str, call: &Call, at: Location) -> String {
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
         if reads || !call.publishes.is_empty() {
             self.decline(at, "a call that reads what its connections hold");
@@ -501,19 +543,8 @@ impl<'a> Writer<'a> {
                 }
             };
         }
-        self.piece.reach.uses.insert((
-            module,
-            declaration,
-            instance.map(|instance| instance.suffix.clone()),
-        ));
-        let function = self.names.function((module, declaration), instance);
-        let path = if module == self.module {
-            "crate".to_string()
-        } else {
-            format!("::{}", self.names.crates[module])
-        };
         arguments.insert(0, "wiring".to_string());
-        let invoke = format!("{path}::{function}({})", arguments.join(", "));
+        let invoke = format!("{path}({})", arguments.join(", "));
         if before.is_empty() {
             invoke
         } else {
@@ -536,10 +567,19 @@ impl<'a> Writer<'a> {
         }
         if let Detail::Callable(signature) = &program.modules[module].details[declaration] {
             let selected = self.lowered.operations.get(module, declaration);
+            if selected.is_some_and(natives::is_length)
+                && let Some(made) = self.window_length(lifted)
+            {
+                return made;
+            }
             if selected.is_some_and(|id| {
                 id.get().form == OperationForm::Candidate || id.get().name == "cmp_outcome_number"
-            }) || natives::boolean_equality(program, module, declaration, call.callee.generics())
-            {
+            }) || natives::native_boolean_equality(
+                self.lowered,
+                (module, declaration),
+                call.callee.generics(),
+                call.instance,
+            ) {
                 return self.native(name, signature, selected, lifted, at);
             }
         }

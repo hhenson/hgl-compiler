@@ -504,13 +504,44 @@ fn test_refusals_name_the_statement() {
     let (_, said) = module(
         "module m
 fn input(const x: i64) {}
-test binding { let x = 1
-    eval input(x) }
+test binding { let x: any = 1
+    eval input(1) }
 test checking { assert true }
 test raising { assert raises(\"numeric.out_of_range\") { assert true } }
 ",
     );
-    assert_eq!(said, ["3: a `let` statement in a test",]);
+    assert_eq!(said, ["3: the local type `any`"]);
+}
+
+/// TST-3, UNIT-12: ordinary statements are written where they stand, by the writer
+/// of value functions, and what follows them reads their locals.
+#[test]
+fn a_test_has_its_ordinary_statements() {
+    let (text, said) = module(
+        "module m
+fn passed(x: i64) -> i64 => x
+fn input(const x: i64) {}
+test ordinary {
+    let input0 = 1
+    var sizes: list<i64> = [1, 2]
+    sizes[0] = input0
+    eval input(input0)
+    for size in sizes { assert eval passed([size]) == [size] }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    for part in [
+        "        test.reach(1);\n        let input0_: i64 = 1_i64;\n",
+        "        let mut sizes: ::std::vec::Vec<i64> = ::std::vec::Vec::<i64>::from([1_i64, 2_i64]);",
+        "sizes.get_mut(temp5)",
+        "crate::input(wiring, input0_);",
+        "        for size in (sizes.clone()) {\n            test.evaluate::<i64>(5, None, ",
+        "cells: &[(0, size)]",
+        "let input0 = wiring.replay::<i64>(vec![(0, size)]);",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
 }
 
 /// EXPR-2: what the arguments wire is wired in the order written, and each
@@ -1203,4 +1234,25 @@ fn a_failed_default_returns_from_construction() {
     assert!(said.is_empty(), "{said:?}");
     let exit = "wiring.fail(fault); return wiring.replay::<i64>(vec![]);";
     assert_eq!(text.matches(exit).count(), 2, "{text}");
+}
+
+/// RED-4: a form that lowering does not write is reported with the issue that
+/// tracks it, as the hgraph target reports it (#4758).
+#[test]
+fn a_refusal_of_lowering_names_its_issue() {
+    let source = "module m
+const fn sum(a: i64, b: i64) -> i64 => a + b
+fn g(xs: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(sum, xs)
+";
+    let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
+    lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice();
+        let refused = reports.iter().find(|report| report.notes == [issue]);
+        assert!(
+            refused.is_some_and(|report| report.message.contains("this form of core's `reduce`")),
+            "{reports:?}"
+        );
+    });
 }

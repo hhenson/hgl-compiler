@@ -1305,7 +1305,7 @@ fn a_provisional_result_does_not_make_an_independent_instance() {
 
     let node = format!(
         "{definitions}\
-         fn with_endpoint<T, U>(value: T, extra: U) -> i64 {{\n\
+         fn with_endpoint<T, U>(value: T, extra: U) -> i64 requires U == tuple<i64, i64> {{\n\
              when all_valid(extra) {{\n\
                  let read = extra\n\
                  let items = items_of(value)\n\
@@ -2306,6 +2306,45 @@ const fn used(n: i64) -> i64 => fixed(a: n)
         [
             ("type/type.mismatch", "xs[k] > 0"),
             ("type/type.mismatch", "pos(xs[k])")
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8a.3, GEN-5 A4, GEN-6d.2: a result-only parameter may stand
+/// for no result until the request gives it a type.
+#[test]
+fn a_candidate_without_a_result_cannot_supply_a_requested_value() {
+    let checked = module(concat!(
+        "operator visit<R>(x: i64) -> R\n",
+        "impl const fn visit(x: i64) {}\n",
+        "operator record<T>(x: T)\n",
+        "impl const fn record(x: i64) {}\n",
+        "instantiate visit<_>, record<i64>\n",
+        "instantiate visit<i64>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:13 operator/operator.no_candidate GEN-8"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8a.3, GEN-8b: any fills a fixed slot or a pack entry for admission.
+#[test]
+fn written_any_requires_an_operator_candidate() {
+    let checked = module(concat!(
+        "operator pick<T>(x: T) -> i64\n",
+        "operator packed<...Ts>(xs: ...Ts) -> i64\n",
+        "instantiate pick<any>, packed<any>, pick<_>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:13 operator/operator.no_candidate GEN-8",
+            "m.hgl:4:24 operator/operator.no_candidate GEN-8",
         ],
         "{}",
         checked.report

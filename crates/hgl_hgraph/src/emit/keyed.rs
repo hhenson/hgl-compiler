@@ -41,19 +41,17 @@ use hgl_analyser::{NamedKind, Program, Scalar, Type};
 use hgl_lower::endpoints::{Root, path};
 use hgl_lower::nodes::When;
 use hgl_lower::types::fields_of;
-use hgl_lower::writes::stages_writes;
 
 use super::Emitter;
 use super::configuration::holds_result;
-use super::endpoints::{capability_type, declared_child, is_id, optional_child, part_of_payload};
+use super::endpoints::{capability_type, checked_reader, declared_child, is_id, part_of_payload};
 use super::forms::Family;
 use super::graphs::WIRING;
 use super::natives::is_native_value;
-use super::nodes::{Kind, OUT, Role};
+use super::nodes::{Kind, Role};
 use super::statements::Scope;
 use super::structs::{abstract_atomic, bundled};
 use super::types::cpp_type;
-use super::values::INDENT;
 use crate::runtime;
 
 /// The family of sets and dictionaries.
@@ -287,37 +285,15 @@ impl Family for Keyed {
         &self,
         emitter: &mut Emitter<'_>,
         ty: &Type,
-        selected: &[When<'_>],
+        _selected: &[When<'_>],
         handlers: &str,
     ) -> Option<String> {
         schema(emitter, ty)?;
-        let context = emitter.temporal.as_ref()?;
-        let out = context.roles.iter().position(|role| *role == Role::Out)?;
-        // An evaluation that can write once publishes at the write.
-        if !staged_shape(ty)
-            || context
-                .signature
-                .as_ref()
-                .is_some_and(|signature| signature.reference)
-            || !stages_writes(
-                selected
-                    .iter()
-                    .map(|handler| (handler.body, handler.conditions.iter().copied())),
-                out,
-            )
-        {
-            return None;
-        }
-        let indent = INDENT.repeat(2);
-        let inner: String = handlers
-            .lines()
-            .map(|line| format!("{INDENT}{line}\n"))
-            .collect();
-        let library = runtime::NAMESPACE;
-        Some(format!(
-            "{indent}::{library}::KeyedEvaluation<decltype({OUT})> keyed_evaluation_{{{OUT}}};\n\
-             {indent}keyed_evaluation_.run([&](auto& {OUT}) {{\n{inner}{indent}}});\n"
-        ))
+        staged_shape(ty).then_some(())?;
+        emitter
+            .temporal
+            .as_ref()?
+            .staged_handlers("Keyed", "keyed", handlers)
     }
 
     // END-3, TYPE-16: a set's delta "with the properties `added` and
@@ -476,11 +452,7 @@ impl Family for Keyed {
                 scope.acted = true;
                 // TIME-9: an optional field or position that is not valid is null.
                 // The library keeps the check of an entry (`Child::entry`).
-                let native = if optional_child(emitter, scope, value) {
-                    "checked_whole<::hglrt::read_as::admitted_value>"
-                } else {
-                    "checked_whole"
-                };
+                let native = checked_reader(emitter, scope, value, true, false);
                 Some(format!("::{library}::{native}({view}, {at})"))
             }
             ExprKind::Index { .. } => {

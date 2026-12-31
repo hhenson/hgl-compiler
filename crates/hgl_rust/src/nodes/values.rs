@@ -8,11 +8,12 @@ use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
-    Append, Block, Call, Change, Constant, Effect, Flow, Hold, Otherwise, Over, Pass, Source,
-    StatementKind, Taken, Target, Tested, Value, ValueKind,
+    Append, Block, Call, Change, Constant, Effect, Flow, Hold, Otherwise, Over, Pass, ResultOp,
+    Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
 };
 use hgl_lower::nodes::Role;
 
+use crate::collections::PATH;
 use crate::composites::Shape;
 use crate::natives::{self, Native};
 use crate::program::place;
@@ -29,6 +30,8 @@ impl Writer<'_> {
     pub(super) fn repr(&self, ty: &Type) -> Option<Repr> {
         let repr = Repr::of(self.lowered.program, ty)?;
         if self.node.is_none()
+            // ERR-14. The error arm is an engine fault, never an ordinary local.
+            || matches!(repr, Repr::Checked(_))
             || matches!(&repr, Repr::Elements(of) if matches!(**of, Repr::Scalar(_)))
         {
             return Some(repr);
@@ -113,18 +116,31 @@ impl Writer<'_> {
                     change: Change::Whole(value),
                 } => {
                     // TIME-7. The whole value is evaluated before it is written.
-                    let expected = self.publishes_parts().then_some(&Repr::Composite);
-                    let written = self.fitted(value, expected, depth);
+                    let expected = if self.publishes_parts() {
+                        Some(Repr::Composite)
+                    } else if let Some(Type::RollingWindow { value, .. }) = self
+                        .node
+                        .and_then(|node| node.output.as_ref())
+                        .map(|out| &out.ty)
+                    {
+                        self.repr(value)
+                    } else {
+                        None
+                    };
+                    let written = self.fitted(value, expected.as_ref(), depth);
                     let value = self.written(value, written);
                     // TYPE-11, END-5. A value given to a window of a tick count
                     // arrives there.
-                    let publish = if self.arrives { "arrive" } else { "write" };
+                    let publish = if self.inline_time {
+                        "update_window(Some(temp2), &mut self.temp6)"
+                    } else if self.arrives {
+                        "arrive(temp2)"
+                    } else {
+                        "write(temp2)"
+                    };
                     // Finish the expression before borrowing the output for
                     // the write. A branch can publish and leave from inside it.
-                    let _ = writeln!(
-                        text,
-                        "{tab}let temp2 = {value};\n{tab}temp0.{publish}(temp2);"
-                    );
+                    let _ = writeln!(text, "{tab}let temp2 = {value};\n{tab}temp0.{publish};");
                 }
                 StatementKind::Leave => {
                     // FN-7. A bare return and a publishing return both leave.
@@ -147,6 +163,11 @@ impl Writer<'_> {
                     let init = match value {
                         Some(v) => format!(" = {}", self.fitted(v, repr.as_ref(), depth)),
                         None if matches!(repr, Some(Repr::Optional(_))) => " = None".to_owned(),
+                        // The analyser finds a read before the first assignment. Rust
+                        // refuses that assignment in the closure of a `raises`.
+                        None if self.testing && !matches!(repr, Some(Repr::Delta(_))) => {
+                            " = ::std::default::Default::default()".to_owned()
+                        }
                         None => String::new(),
                     };
                     let _ = writeln!(text, "{tab}let mut {}: {ty}{init};", self.locals[*local]);
@@ -160,6 +181,16 @@ impl Writer<'_> {
                     let repr = form.and_then(|(repr, _)| repr);
                     let from = self.fitted(value, repr.as_ref(), depth);
                     let _ = writeln!(text, "{tab}{} = {from};", self.name(*local));
+                }
+                StatementKind::SetPart {
+                    local,
+                    path,
+                    value,
+                    updates,
+                } => {
+                    let to = (*local, path.as_slice(), *updates);
+                    let set = self.set_part(to, value, statement.at, depth);
+                    text.push_str(&set);
                 }
                 StatementKind::Do { value, .. } => {
                     let _ = writeln!(text, "{tab}let _ = {};", self.value(value, depth));
@@ -293,14 +324,18 @@ impl Writer<'_> {
                         Otherwise::Covered => "unreachable!()".into(),
                         Otherwise::Unmatched => {
                             let at = place(self.lowered, self.module, statement.at);
+                            let into = if self.testing { ".into()" } else { "" };
                             format!(
-                                "return Err(::hgl_engine::Fault::new(\"switch.unmatched\", {at}));"
+                                "return Err(::hgl_engine::Fault::new(\"switch.unmatched\", {at}){into});"
                             )
                         }
                     };
                     let _ = writeln!(text, "{tab}    _ => {{ {other} }}\n{tab}}}");
                 }
-                StatementKind::Typed(_) => self.decline(statement.at, "a `Typed` statement"),
+                StatementKind::Typed(source) => match self.nested.as_mut() {
+                    Some(nested) => text.push_str(&(**nested)(source, depth)),
+                    None => self.decline(statement.at, "a `Typed` statement"),
+                },
             }
         }
         text
@@ -441,6 +476,35 @@ impl Writer<'_> {
                 format!("{{\n{statements}{tail}{}}}", indent(depth))
             }
             K::Call(call) => self.call(call, value, depth),
+            // END-3, END-9, ERR-14. Only the plain form propagates a
+            // missing change. A result place keeps it for the caller.
+            K::Typed(_) if let Some(op) = value.result_op.as_ref() => match op {
+                // ERR-3. Inspect the tag without raising a stored failure.
+                ResultOp::Test(success, of) => {
+                    let method = if *success { "is_ok" } else { "is_err" };
+                    format!("({}).{method}()", self.value(of, depth))
+                }
+                ResultOp::Arrival(local) | ResultOp::Departure(local) => {
+                    let method = if matches!(op, ResultOp::Arrival(_)) {
+                        "delta_value"
+                    } else {
+                        "removed_value"
+                    };
+                    let checked = matches!(value.ty, Type::Result { .. });
+                    let at = place(self.lowered, self.module, at);
+                    let read = format!("{}.{method}({at}).cloned()", self.view(*local));
+                    if checked { read } else { format!("{read}?") }
+                }
+            },
+            K::Take(Taken::Success, of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
+                format!("({})?", self.value(of, depth))
+            }
+            K::OrNull(of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
+                format!("({}).ok()", self.value(of, depth))
+            }
+            K::Typed(_) if self.updated.as_ref().is_some_and(|part| part.at == at) => {
+                self.updated_part(at)
+            }
             K::Typed(_) if let Some(plan) = &value.format => self.format(plan, at, depth),
             K::Typed(_) if let Some(of) = &value.element => self.element(of, value, depth),
             K::Typed(_)
@@ -562,7 +626,15 @@ impl Writer<'_> {
             return self.membership(call, depth);
         }
         if matches!(call.target, Ok(Target::Function(..)))
-            && !natives::boolean_equality(program, module, declaration, &call.generics)
+            && !natives::native_boolean_equality(
+                self.lowered,
+                (module, declaration),
+                &call.generics,
+                match call.instance {
+                    hgl_lower::code::Instance::Made(position) => Some(position),
+                    _ => None,
+                },
+            )
         {
             return self.invoke(call, (module, declaration), depth);
         }
@@ -596,6 +668,7 @@ impl Writer<'_> {
         if let Source::Default(scope) = &argument.source {
             let locals = scope.locals();
             let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &locals);
+            nested.testing = self.testing;
             nested.piece.text = nested.fitted(&argument.value, Some(repr), depth);
             self.piece.expression(nested.finish())
         } else {
@@ -676,6 +749,15 @@ impl Writer<'_> {
             .map(|index| format!("temp{}", index + 3))
             .collect::<Vec<_>>()
             .join(", ");
+        if natives::boolean_equality(self.lowered.program, id.0, id.1, &call.generics) {
+            let body =
+                super::boolean_equality(self.lowered, self.names, self.module, function, &args);
+            let result = self.piece.expression(body);
+            return format!("{{ {before}{result} }}");
+        }
+        if self.gets(id) && call.order.len() == 3 {
+            return format!("{{ {before}{PATH}::get({args}) }}");
+        }
         let path = self.names.path(self.module, id, instance);
         self.piece
             .reach

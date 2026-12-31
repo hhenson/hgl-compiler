@@ -75,6 +75,30 @@ pub(crate) fn analyse_files_with_selections(
     crate::analyse_with_selections(&test_inputs(sources, files, diagnostics), diagnostics)
 }
 
+/// SVC-17, SVC-48: checking more members of the same channel does not
+/// repeat the walk that finds its call, even when the call comes last.
+#[test]
+fn channel_member_reads_share_the_search_for_calls() {
+    let scans = [1, 64].map(|count| {
+        let reads: String = (0..count)
+            .map(|i| format!("    let s{i} = wire.status\n"))
+            .collect();
+        let body = format!(
+            "feed heard() -> i64\nchannel wire(send: i64) -> i64\n\
+             adaptor listener serves heard {{\n{reads}    heard = wire(1)\n}}\n"
+        );
+        let (diagnostics, walks) = analyse_with_core(
+            &body,
+            || crate::values::CHANNEL_SCANS.set(0),
+            || crate::values::CHANNEL_SCANS.get(),
+        );
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        walks
+    });
+    assert!(scans[0] > 0);
+    assert_eq!(scans[0], scans[1]);
+}
+
 /// TST-13, SDOC-9: restoring one item must produce the complete diagnostics
 /// of a fresh analysis, including examples attached to that declaration.
 #[test]
@@ -886,7 +910,7 @@ fn sequence_warning_in_example_uses_mapped_text() {
         "[\n    >     1, 2\n    > ]"
     );
     assert!(
-        warning.notes[0].contains("let members: set<i64> = [\n          1, 2\n      ]"),
+        warning.notes[0].contains("let members: set<i64> = {\n          1, 2\n      }"),
         "{warning:?}"
     );
 }
@@ -924,7 +948,7 @@ fn sequence_warning_in_grouped_block_tail() {
     };
     let span = warning.primary.span;
     assert_eq!(&source[span.start as usize..span.end as usize], "[1,2]");
-    assert!(warning.notes[0].contains("let members: set<i64> = [1,2]"));
+    assert!(warning.notes[0].contains("let members: set<i64> = {1,2}"));
 }
 
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
@@ -1322,6 +1346,15 @@ pub(crate) fn analyse_with_core<R: Send + 'static>(
     reset: fn(),
     measure: fn() -> R,
 ) -> (Diagnostics, R) {
+    read_with_core(body, reset, move |_, diagnostics| (diagnostics, measure()))
+}
+
+/// [`analyse_with_core`] whose `read` is given the program as well.
+pub(crate) fn read_with_core<R: Send + 'static>(
+    body: &str,
+    reset: fn(),
+    read: impl FnOnce(&Program, Diagnostics) -> R + Send + 'static,
+) -> R {
     let source = format!("module m\n{body}");
     let limits = Limits {
         nesting: 512,
@@ -1366,8 +1399,8 @@ pub(crate) fn analyse_with_core<R: Send + 'static>(
                 })
                 .collect();
             reset();
-            analyse(&parsed, &mut diagnostics);
-            (diagnostics, measure())
+            let program = analyse(&parsed, &mut diagnostics);
+            read(&program, diagnostics)
         })
         .unwrap()
         .join()

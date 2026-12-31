@@ -1,7 +1,8 @@
 //! GEN-5g (R2) in the analyser: pairs in brackets, and empty brackets, that
 //! one candidate takes as a dictionary and another as a list or a set
 //! (EXPR-9, WRITE-7). The choice between a list and a set of values is
-//! tested in `operator_literal_options`.
+//! tested in `operator_literal_options`. The conditions of GEN-5g cited here
+//! are those before hgl_spec#699, and go with the readings (#4064).
 
 use crate::common::{Checked, module, selected};
 
@@ -46,6 +47,8 @@ fn codes(checked: &Checked) -> Vec<String> {
 }
 
 const WARNING: &str = "local:warning/operator.sequence_reading";
+/// EXPR-9: brackets read as a set or a dictionary (#4062).
+const BRACES: &str = "local:warning/sequence.braces_expected";
 const AMBIGUOUS: &str = "operator/operator.ambiguous";
 
 /// ERR-1: a warning is no error, one of the compiler's own included, so
@@ -81,13 +84,17 @@ fn pairs_are_read_as_a_list_before_a_dictionary() {
         "{report}"
     );
     assert!(
-        report.contains(r#"bind `let entries: dict<str, i64> = ["a": 1]` and pass `entries`"#),
+        report.contains(r#"bind `let entries: dict<str, i64> = {"a": 1}` and pass `entries`"#),
         "{report}"
     );
     // Condition 6: a dictionary its type supplies is no choice.
-    for body in ["pick(d)", r#"pick<dict<str, i64>>(["a": 1])"#] {
+    let chosen = "pick(dict<str, i64>)";
+    for (body, expected) in [
+        ("pick(d)", &[chosen][..]),
+        (r#"pick<dict<str, i64>>(["a": 1])"#, &[chosen, BRACES]),
+    ] {
         let (found, report) = call("pick", "<C>(values: C)", candidates, body);
-        assert_eq!(found, ["pick(dict<str, i64>)"], "{report}");
+        assert_eq!(found, expected, "{report}");
     }
     // Braces name their kind (EXPR-9).
     let (found, report) = call("pick", "<C>(values: C)", candidates, r#"pick({"a": 1})"#);
@@ -117,7 +124,7 @@ fn dictionary_readings_are_compared_with_the_others_of_the_call() {
 
     let pairs = ["(values: set<tuple<str, i64>>)", "(values: dict<str, i64>)"];
     let (found, report) = call("pick", "<C>(values: C)", pairs, r#"pick(["a": 1])"#);
-    assert_eq!(found, ["pick(dict<str, i64>)"], "{report}");
+    assert_eq!(found, ["pick(dict<str, i64>)", BRACES], "{report}");
 
     let nested = [
         "(values: list<list<tuple<str, i64>>>)",
@@ -154,7 +161,11 @@ fn empty_brackets_do_not_order_a_set_and_a_dictionary() {
         "(a: set<i64>, b: dict<str, i64>)",
     ];
     let (found, report) = call("both", public, ahead, "both([1], [])");
-    assert_eq!(found, ["both(list<i64>, set<i64>)", WARNING], "{report}");
+    assert_eq!(
+        found,
+        ["both(list<i64>, set<i64>)", WARNING, BRACES],
+        "{report}"
+    );
 
     // A list beside both others: one warning, with each binding.
     let checked = module(&format!(
@@ -174,10 +185,10 @@ fn empty_brackets_do_not_order_a_set_and_a_dictionary() {
         checked
             .report
             .contains("a set or a dictionary reading also fits")
-            && checked.report.contains("`let members: set<i64> = []`")
+            && checked.report.contains("`let members: set<i64> = {,}`")
             && checked
                 .report
-                .contains("`let entries: dict<str, i64> = []`"),
+                .contains("`let entries: dict<str, i64> = {:}`"),
         "{}",
         checked.report
     );

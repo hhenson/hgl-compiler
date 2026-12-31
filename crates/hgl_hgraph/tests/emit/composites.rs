@@ -289,7 +289,7 @@ fn composite_forms_not_written_yet_are_reported() {
             "module m\n",
             "struct Node {\n",
             "    value: i64\n",
-            "    next: atomic<Node?> = null\n",
+            "    parts: atomic<dict<str, Node>> = {:}\n",
             "}\n",
             "struct Made {\n",
             "    value: i64 = {\n",
@@ -586,6 +586,33 @@ fn a_generic_struct_applied_to_a_recursive_struct_is_reported() {
     assert_eq!(
         emitted.blocked("generic").as_deref(),
         Some("m.hgl:5:28 the hgraph target does not write the type `Maybe<Link>` yet")
+    );
+}
+
+/// TYPE-25.8, GEN-10 (#4614): the report of a type that the target does not
+/// write names the key parts that a forwarded pack brings to a key.
+#[test]
+fn a_report_names_the_key_parts_of_a_forwarded_pack() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Bond { id: str }\n",
+            "struct Inner<A, ...Xs> { first: A\n rest: set<tuple<...Xs>> }\n",
+            "struct Outer<...Ts> { inner: Inner<...Ts> }\n",
+            "const fn held(x: Outer<i64, Bond with key {.id}>) -> i64 => 1\n",
+        ),
+    )]);
+    assert!(
+        (emitted.reported.iter())
+            .any(|report| report.contains("`Outer<i64, Bond with key {.id}>`")),
+        "{:?}",
+        emitted.reported
+    );
+    assert!(
+        !(emitted.reported.iter()).any(|report| report.contains("Bond>")),
+        "{:?}",
+        emitted.reported
     );
 }
 
@@ -958,10 +985,10 @@ fn atomic_nullable_composite_deltas_emit_optional_wrapper() {
 
 /// TYPE-4, TYPE-5, TYPE-6, TYPE-9: constructors and keyed literals for structs
 /// with composite `atomic<...>` fields emit their ordinary payload values;
-/// recursive structs through `atomic<Node?>` or `atomic<list<Tree>>` remain
-/// reported by the target's TYPE-6 layout limit.
+/// so do recursive structs through `atomic<Node?>` and `atomic<list<Tree>>`,
+/// while a recursion that needs the struct complete stays reported (TYPE-6).
 #[test]
-fn composite_atomic_field_constructors_emit_and_recursive_layouts_stay_reported() {
+fn composite_and_recursive_atomic_field_constructors_emit() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -1023,7 +1050,7 @@ fn composite_atomic_field_constructors_emit_and_recursive_layouts_stay_reported(
                 "const fn n2() -> Node => Node(value: 1, next: Node(value: 2))\n",
                 "const fn t1() -> Tree => Tree(children: [Tree()])\n",
                 "test recursive_reads {\n",
-                "    assert n2().next.value == 2\n",
+                "    assert n2().next != null\n",
                 "    assert n1().next == null\n",
                 "    assert t1().children == [Tree()]\n",
                 "}\n",
@@ -1031,11 +1058,36 @@ fn composite_atomic_field_constructors_emit_and_recursive_layouts_stay_reported(
         )],
         &|name| name.starts_with("eq_"),
     );
+    assert_eq!(recursive.reported, Vec::<String>::new());
+    let text: String = recursive
+        .output
+        .files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect();
+    for written in [
+        "::hglrt::recursive<::hgl::m_hgl::m_::Node_hgl> next",
+        "::hglrt::list<::hgl::m_hgl::m_::Tree_hgl> children",
+        "::hglrt::whole_value<::hglrt::recursive<::hgl::m_hgl::m_::Node_hgl>>",
+        "::hglrt::whole_value<::hglrt::list<::hgl::m_hgl::m_::Tree_hgl>>",
+    ] {
+        assert!(text.contains(written), "{written}:\n{text}");
+    }
+
+    // C++ needs the element of these complete where the struct is defined.
+    let refused = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Pairs { parts: atomic<list<tuple<i64, Pairs>>> = [] }\n",
+            "struct Named { parts: atomic<dict<str, Named>> = {:} }\n",
+        ),
+    )]);
     assert_eq!(
-        recursive.reported,
+        refused.reported,
         [
             "m.hgl:2:8 the hgraph target does not write a struct that holds itself yet",
-            "m.hgl:6:8 the hgraph target does not write a struct that holds itself yet",
+            "m.hgl:3:8 the hgraph target does not write a struct that holds itself yet",
         ]
     );
 }

@@ -1,9 +1,13 @@
 //! Projects SDOC comments for publication using the parser's shared layout
 //! and fence reader. Each Markdown fragment retains the fences it will display.
 
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use hgl_parser::documentation::{Comment, fenced_lines, markdown_examples};
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use serde::{Serialize, Serializer};
+use unicase::UniCase;
 
 /// A comment's normalized text and SDOC-2, SDOC-3 and SDOC-9 layout.
 #[derive(Serialize)]
@@ -62,6 +66,51 @@ pub(crate) struct Markdown {
     pub text: String,
     /// HGL fences by byte offset within the fragment.
     pub fences: Vec<Fence>,
+    /// The link references of the whole section, where the text is one
+    /// fragment of it. The fragments share one lookup, so `Rc`.
+    pub references: Rc<References>,
+}
+
+/// What a link reference stands for (SDOC-7).
+pub(crate) struct Reference {
+    /// The link's destination.
+    pub destination: String,
+    /// Its title, empty where none is written.
+    pub title: String,
+}
+
+/// A link reference definition and its place in the source.
+struct Definition {
+    place: (u32, usize),
+    label: UniCase<String>,
+    target: Reference,
+}
+
+/// The link references of a section by label. CommonMark compares labels
+/// with their case folded, which `UniCase` does as its parser does.
+#[derive(Default)]
+pub(crate) struct References(HashMap<UniCase<String>, Reference>);
+
+impl References {
+    /// Of two definitions with one label, CommonMark takes the first.
+    fn first_of(mut found: Vec<Definition>) -> Self {
+        found.sort_by_key(|definition| definition.place);
+        let mut references = HashMap::new();
+        for definition in found {
+            references
+                .entry(definition.label)
+                .or_insert(definition.target);
+        }
+        Self(references)
+    }
+
+    /// What a label stands for, when the section defines it.
+    pub fn get(&self, label: &str) -> Option<&Reference> {
+        if self.0.is_empty() {
+            return None;
+        }
+        self.0.get(&UniCase::new(label.to_owned()))
+    }
 }
 
 impl Serialize for Markdown {
@@ -82,7 +131,11 @@ impl Markdown {
                 runnable: example.runnable,
             })
             .collect();
-        Self { text, fences }
+        Self {
+            text,
+            fences,
+            references: Rc::default(),
+        }
     }
 
     fn collect_examples(&self, in_examples: bool, examples: &mut Vec<Example>) {
@@ -115,7 +168,7 @@ pub(crate) struct Fence {
     pub runnable: bool,
 }
 
-pub(super) fn read(text: &str, start: u32, is_struct: bool) -> CommentDocumentation {
+pub(super) fn read(text: &str, start: u32) -> CommentDocumentation {
     let comment = Comment::of_text(text, start);
     let mut summary = Markdown::default();
     let mut sections = Vec::new();
@@ -132,16 +185,30 @@ pub(super) fn read(text: &str, start: u32, is_struct: bool) -> CommentDocumentat
             prose_sections(&text, &mut sections, &mut examples, None);
             continue;
         };
-        let entries: Vec<_> = section
+        let mut entries: Vec<_> = section
             .entries()
-            // SDOC-3 does not give a spelling for struct field keys.
-            .filter(|_| !is_struct || heading != "Args:")
             .map(|entry| Entry {
                 key: entry.name.to_string(),
                 text: Markdown::read(entry.text(), false),
             })
             .collect();
-        let prose = (!entries.is_empty()).then(|| Markdown::read(section.prose(), false));
+        let prose = (!entries.is_empty()).then(|| section.prose());
+        let mut found = Vec::new();
+        if let Some(prose) = &prose {
+            for (entry, read) in section.entries().zip(&entries) {
+                // An entry is one stretch of the file, so its key places it.
+                definitions(&read.text.text, |_| entry.span.start, &mut found);
+            }
+            definitions(&prose.text, |offset| prose.line_start(offset), &mut found);
+        }
+        let references = Rc::new(References::first_of(found));
+        for entry in &mut entries {
+            entry.text.references = Rc::clone(&references);
+        }
+        let prose = prose.map(|prose| Markdown {
+            references,
+            ..Markdown::read(prose.text, false)
+        });
         // SDOC-7: an entry can open a fence immediately after its key.
         // The parser orders those fences with the section's own by source site.
         let text = if entries.is_empty() {
@@ -155,11 +222,11 @@ pub(super) fn read(text: &str, start: u32, is_struct: bool) -> CommentDocumentat
                 position: example.position,
                 runnable: example.runnable,
             }));
-            // The table renders the entry and prose fragments. The full
-            // text is kept for the JSON section.
+            // SDOC-3: HTML uses the entries and prose. JSON also keeps
+            // the complete section text.
             Markdown {
                 text,
-                fences: Vec::new(),
+                ..Markdown::default()
             }
         };
         sections.push(Section {
@@ -175,6 +242,24 @@ pub(super) fn read(text: &str, start: u32, is_struct: bool) -> CommentDocumentat
         summary,
         sections,
         examples,
+    }
+}
+
+/// Adds the link reference definitions of a fragment to `found`, each with
+/// its place: the source position that `source` gives for its offset, then
+/// the offset itself.
+fn definitions(text: &str, source: impl Fn(usize) -> u32, found: &mut Vec<Definition>) {
+    let parser = Parser::new_ext(text, Options::ENABLE_TABLES);
+    for (label, definition) in parser.reference_definitions().iter() {
+        let offset = definition.span.start;
+        found.push(Definition {
+            place: (source(offset), offset),
+            label: UniCase::new(label.to_owned()),
+            target: Reference {
+                destination: definition.dest.to_string(),
+                title: definition.title.as_deref().unwrap_or_default().to_owned(),
+            },
+        });
     }
 }
 
@@ -342,7 +427,33 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::{READS, read};
+
+    #[test]
+    fn contract_entries_preserve_the_written_key_and_skip_fenced_keys() {
+        // SDOC-3, GEN-16h: only the final colon starts the description.
+        let comment = read(
+            r#"/** A contract.
+Requires:
+    pc::accept{label: "a:b"}(T): Check: required.
+Properties:
+    associative:
+    ~~~hgl
+    absent: literal
+    ~~~
+*/"#,
+            0,
+        );
+        let requirements = &comment.sections[0].entries;
+        assert_eq!(requirements.len(), 1);
+        assert_eq!(requirements[0].key, r#"pc::accept{label: "a:b"}(T)"#);
+        assert_eq!(requirements[0].text.text, "Check: required.");
+        let properties = &comment.sections[1];
+        assert_eq!(properties.entries.len(), 1);
+        assert_eq!(properties.entries[0].key, "associative");
+    }
 
     #[test]
     fn examples_fragment_is_read_once() {
@@ -351,10 +462,25 @@ mod tests {
         let comment = read(
             "/** Summary.\nExamples:\n    ~~~hgl\n    assert true\n    ~~~\n*/",
             0,
-            false,
         );
         assert_eq!(READS.take(), 2);
         assert!(comment.sections[0].text.fences[0].runnable);
         assert!(comment.sections[0].prose.is_none());
+    }
+
+    #[test]
+    fn a_sections_fragments_share_one_reference_lookup() {
+        // SDOC-7: the first definition in source order holds.
+        let comment = read(
+            "/** Summary.\nArgs:\n    a: One.\n\n        [r]: /a\n\n    [R]: /prose\n    b: Two.\n\n        [r]: /b\n*/",
+            0,
+        );
+        let section = &comment.sections[0];
+        let prose = &section.prose.as_ref().unwrap().references;
+        assert_eq!(prose.get("r").unwrap().destination, "/a");
+        assert_eq!(section.entries.len(), 2);
+        for entry in &section.entries {
+            assert!(Rc::ptr_eq(prose, &entry.text.references));
+        }
     }
 }

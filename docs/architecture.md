@@ -1,11 +1,16 @@
 # Architecture
 
 Status: the lexer, the parser, the analyser, the documentation stage,
-the test runner and the hgraph transpiler are implemented. The analyser,
-test runner and hgraph transpiler are partial. [rules.md](rules.md) says
+the test runner and two transpilers are implemented. The analyser,
+test runner and both transpilers are partial. [rules.md](rules.md) says
 what each leaves. Everything marked *planned* is
-a plan, not a contract; it changes as stages are built. The target is
+a plan, not a contract; it changes as stages are built. The default target is
 designed in [hgraph-target.md](hgraph-target.md): C++ on hgraph's own layers.
+The experimental one is designed in
+[hgl-rust](design/hgl-rust/README.md): Rust on the engine in `runtime/rust`.
+
+The [gate result survey](architecture/gate-results.md) inventories the C++
+checks and proposes when a landing could reuse a passing result.
 
 ## Pipeline
 
@@ -31,7 +36,11 @@ Rules for every stage:
 - Total: bad input is reported and processing continues. A stage does not
   panic or stop at the first error.
 - Everything carries a span, so any later stage can report against source.
-- No target knowledge before a transpiler.
+- No stage before a transpiler is told which target it works for. Two
+  parameters of lowering come from the target and affect what it gives: the
+  `CallableLimits`, which bound the instances it collects (FN-17), and how
+  many passes of a loop that returns are written (CTRL-5). See
+  [Transpilers](#transpilers) for the commands that name no target.
 
 ## Crates
 
@@ -42,27 +51,28 @@ Rules for every stage:
 | `hgl_lexer` | Source text to tokens and literal text to values. Uses `hgl_value_rules::tenors::Tenor` for the counts decoded under LEX-28 and TYPE-17 | implemented; see [Lexer](architecture/lexer.md) |
 | `hgl_parser` | Tokens to a lossless syntax tree | implemented; see [Parser](architecture/parser.md) |
 | `hgl_program` | The first layers of the analyser: the body tree, the typed tree, the program and its tables, modules, imports and name resolution. `hgl_analyser` runs its passes; no later stage names it | implemented; see [Analyser layers](architecture/analyser-layers.md) |
-| `hgl_analyser` | Syntax trees of a program to the analysed program | modules, declarations, imports, name resolution, written types, and the typed bodies of value functions, nodes, sources, graphs and tests; the monomorphisation pass makes the instances a target writes, under its limits (`monomorphise`): see [Analyser](architecture/analyser.md) |
-| `hgl_value_rules` | The arithmetic of `i64` and `f64` (NUM-1 to NUM-3, NUM-12); `date`, `time`, `datetime`, `civil_datetime` and `duration`, and their arithmetic (OPS-1, OPS-4, OPS-10, OPS-13), but no zone; the text of these, of `i64`, `f64`, `bool` and `str`, with a specifier and with none (FMT-4, FMT-5, OPS-6); `write` (OUT-1, OUT-2). It also defines `tenor`, its arithmetic, order, text and calendar primitives (TYPE-17, TEN-1 to TEN-5, TEN-8, TEN-9), and which struct is held (EXPR-34.8), which `hgl_lower` and the Rust engine ask. It has no dependency. The analyser's constant evaluator calls the arithmetic. `hgl_rust` reads the specifiers of a format string with it. The Rust engine uses the temporal values and scalar text (#2929). `scalar_cases.inc`, `temporal_cases.inc`, `tenor_cases.inc` and `text_cases.inc` in `runtime/hgraph/tests` check it and the hgraph runtime library by the same cases | implemented |
+| `hgl_analyser` | Syntax trees of a program to the analysed program | modules, declarations, imports, name resolution, written types, and the typed bodies of value functions, nodes, sources, graphs and tests. The monomorphisation pass makes the instances a target writes, under its limits (`monomorphise`). See [Analyser](architecture/analyser.md) and the [plan for constant evaluation](architecture/constant-evaluation.md) |
+| `hgl_value_rules` | The arithmetic of `i64` and `f64` (NUM-1 to NUM-3, NUM-12); `date`, `time`, `datetime`, `civil_datetime` and `duration`, and their arithmetic (OPS-1, OPS-4, OPS-10, OPS-13), but no zone; the text of these, of `i64`, `f64`, `bool` and `str`, with a specifier and with none (FMT-4, FMT-5, OPS-6); `write` (OUT-1, OUT-2). It also defines `tenor`, its arithmetic, order, text and calendar primitives (TYPE-17, TEN-1 to TEN-5, TEN-8, TEN-9), and which struct is held (EXPR-34.8), which `hgl_lower` and the Rust engine ask. It has no dependency. The analyser's constant evaluator calls the arithmetic. `hgl_program` uses the temporal text and literal writers for generic arguments. `hgl_rust` reads the specifiers of a format string with it. The Rust engine uses the temporal values and scalar text (#2929). `scalar_cases.inc`, `temporal_cases.inc`, `tenor_cases.inc` and `text_cases.inc` in `runtime/hgraph/tests` check it and the hgraph runtime library by the same cases | implemented |
 | `hgl_doc` | Analysed interfaces and their attached SDOC comments to an HTML reference or JSON API model | [documentation.md](documentation.md) |
-| `hgl_runner` | The cases of a program and the outcome of each | rejection cases (`# expect-error`); executable cases handed to a target to run; see [Test runner](architecture/runner.md). The `hgl_hgraph` tests use it to omit rejection cases before comparing emitted fixtures. |
+| `hgl_runner` | The cases of a program and the outcome of each | rejection cases (`# expect-error`); executable cases handed to a target to run; see [Test runner](architecture/runner.md). The `hgl_hgraph` tests use it to omit rejection cases before comparing emitted fixtures. Its own tests use `hgl_driver` to read core's sources and supply the bundled core, and `hgl_test_paths` to find the pinned core |
 | `hgl_cli` | The `hgl` command | `hgl tokens`, `hgl tree`, `hgl format`, `hgl check`, `hgl doc`, `hgl test`, `hgl emit`, `hgl prepare`, `hgl build`, `hgl run`, `hgl fetch`, `hgl add`, `hgl update`, `hgl libraries`. See [CLI](architecture/cli.md) |
 | `hgl_driver` | Shared source discovery, program preparation, reports, and target interface | [Bundled core](architecture/analyser.md#body-tree) also serves analyser tests. Reports ask `hgl_lower` for the warnings of a program that no target writes; driver tests use it to compare both input paths. See [Target commands](architecture/cli.md#target-commands) |
 | `hgl_targets` | Registers target drivers, their command-line names, and the default target's version text | see [Target commands](architecture/cli.md#target-commands) |
 | `hgl_manifest` | Reads and edits `hgl.toml`, resolves requirements and checks and writes `hgl.lock` (LIB-3, LIB-6 to LIB-10, LIB-12, FND-12). Asks `hgl_lexer` whether a library's name is an identifier (LIB-16). Used by `hgl_fetch` and [CLI project roots](architecture/cli.md#project-roots) | implemented |
 | `hgl_fetch` | Chooses releases for `hgl add` and `hgl update`. All three library commands use `git` to fetch trees into `libraries/NAME/COMMIT/` and write `hgl.lock` (LIB-10 to LIB-14). Also gives the locked libraries to the build commands and `hgl libraries`. See [Fetching libraries](architecture/cli.md#fetching-libraries) | implemented |
 | `hgl_release_notes` | Decodes the Cargo workspace version and checks release files against the merge base | implemented |
+| `hgl_stamp_and_path` | Reads an SDK's `hgl-sdk.txt` and resolves the links of a path. `hgl_hgraph_driver` and `hgl_build_tool` share it. It has no dependency, so that `crates/hgl_build_tool/check-sdk-stamp` can build it with `rustc` alone | implemented |
 | `hgl_test_paths` | Resolves paths for tests and the build tool from the unpacked tree or Cargo | implemented |
 | `hgl_build_tool` | Checks Core case results against the parser inventory via `hgl_driver` and `hgl_runner`, packages releases and Cargo test programs, and runs workspace checks | implemented |
-| `hgl_format` | Syntax tree to source text in one layout, compared with the source before it is given out. It uses `hgl_source`, `hgl_diagnostics`, `hgl_lexer` and `hgl_parser` only, which its test `dependencies` checks | in part: indentation, spaces, blank lines and comments; lines are kept as written. See [Formatting](architecture/cli.md#formatting) |
+| `hgl_format` | Syntax tree to source text in one layout, compared with the source before it is given out. It uses `hgl_source`, `hgl_diagnostics`, `hgl_lexer` and `hgl_parser` only, which its test `dependencies` checks | in part: tables of `eval` are not aligned. See [Formatting](architecture/cli.md#formatting) |
 | optimiser | Typed bodies to target-independent optimisation plans | The first pass plans in-place string appends (`hgl_lower::optimise`) |
 | `hgl_lower` | Lowering and optimisation of the analysed program into one `Lowered` value | see [Lowering](architecture/lowering.md) |
 | `hgl_hgraph` | The hgraph target emits C++ against hgraph's C++ API | in part: core's cases except those its list names; see [hgraph](architecture/hgraph.md) |
 | `hgl_hgraph_driver` | Drives the emitter and owns the SDK, native builds, cleanup, and execution | see [The build driver](architecture/hgraph.md#the-build-driver) |
-| `hgl_rust` | The hgl-rust target emits Rust against `hgl_engine`. It carries the sources of `hgl_engine`, `hgl_test_host` and `hgl_value_rules`, and names the oldest Rust that builds them, that of `rust-toolchain.toml` | a crate for each module, the functions of its graphs (calls, bindings, loops over a range), its tests of bare `eval`s, literal trace comparisons and `assert raises`, and the `main` that runs them, over `i64`, `f64` and `bool`. A node for each call of core's native `+`, `-`, `*`, `/`, `//` and `%` between connections of `i64` and `f64`, with the default policy by zero (FN-6, `natives`). A checked call of `format` is written from lowering's plan, with each specifier a constant that `hgl_value_rules` reads (FMT-2 to FMT-6, `nodes::format`). A node gives and reads rolling windows of a scalar, by count and by duration (TYPE-11, `windows`, `nodes::lists`, #4507). A node reads the parts of a struct, a tuple or a list of a fixed length and gives one whole, with its parts in place (TYPE-5, `composites`, `nodes::parts`, #4543). A dictionary can have such entries, each read and written whole or by a part (`collections`, `nodes::entries`, #4608). A struct connection in a graph keeps its leaf and a wire for each field, and is cast, tested and written as the graph is built (TIME-9a, `graphs::structs`, #3968). An `if` or a `switch` over a connection wires a graph for each branch, with one scalar result or none (CTRL-2, CTRL-13, CTRL-15, `graphs::branches`, #4627). Written scalar nodes take their inputs, wake masks, handler guards, publications and scalar `state` and `cache` cells (TIME-6) from the node IR (`nodes`). Any other form is `target.unsupported` where it stands, and what reaches one is left out with it. It names no `ExprKind::` and no `Callee::`, which a test counts (#2929, slices R2.1 to R2.4 and R2.6) |
+| `hgl_rust` | The hgl-rust target emits Rust against `hgl_engine`. It carries the sources of `hgl_engine`, `hgl_test_host` and `hgl_value_rules`, and names the oldest Rust that builds them, that of `rust-toolchain.toml` | a crate for each module, the functions of its graphs (calls, bindings, loops over a range), its tests of bare `eval`s, literal trace comparisons, `assert raises` and ordinary statements, and the `main` that runs them, over `i64`, `f64` and `bool`. A node for each call of core's native `+`, `-`, `*`, `/`, `//` and `%` between connections of `i64` and `f64`, with the default policy by zero (FN-6, `natives`). A checked call of `format` is written from lowering's plan, with each specifier a constant that `hgl_value_rules` reads (FMT-2 to FMT-6, `nodes::format`). A node gives and reads rolling windows of a scalar, by count and by duration (TYPE-11, `windows`, `nodes::lists`, #4507). A node reads the parts of a struct, a tuple or a list of a fixed length and gives one whole, with its parts in place (TYPE-5, `composites`, `nodes::parts`, #4543). A dictionary can have such entries, each read and written whole or by a part (`collections`, `nodes::entries`, #4608). A struct connection in a graph keeps its leaf and a wire for each field, and is cast, tested and written as the graph is built (TIME-9a, `graphs::structs`, #3968). An `if` or a `switch` over a connection wires a graph for each branch, with one scalar result or none (CTRL-2, CTRL-13, CTRL-15, `graphs::branches`, #4627). A `map` over one or two dictionaries of scalars wires the graph of a member once (MAP-1, MAP-7, `graphs::maps`, #4736). Written scalar nodes take their inputs, wake masks, handler guards, publications and scalar `state` and `cache` cells (TIME-6) from the node IR (`nodes`). Any other form is `target.unsupported` where it stands, and what reaches one is left out with it. It names no `ExprKind::` and no `Callee::`, which a test counts (#2929, slices R2.1 to R2.4 and R2.6) |
 | `hgl_rust_driver` | Writes the generated workspace and its manifests, has Cargo build it with no network, and has `hgl_driver` run the tests | `test` and `emit`, tested on programs with generated scalar nodes, lifted arithmetic and traces, and on one whose nodes are written by hand; the other commands are declined: see [The hgl-rust target](architecture/cli.md#the-hgl-rust-target) |
 | `hgl_test_host` | What the `main` of a generated Rust program's tests calls, in `runtime/rust/test_host`: runs the tests named, and writes the results file as hgraph's host does. It uses `hgl_engine` for runs and `hgl_value_rules` to format times | compares `i64` and `bool` results and checks escaping failures; see [Test runner](architecture/runner.md#the-record-of-a-run) |
-| `hgl_engine` | The engine that a generated Rust program will run on, in `runtime/rust`. It sits outside the compiler stages. Its `types` module uses `hgl_value_rules` for temporal values and scalar text. `hgl_test_host` uses it, and a test does: `hgl_build_tool` compares its record of the [baseline programs](architecture/runner.md#the-baseline-programs) with hgraph's. The one crate of a generated simulation with `unsafe`, in its module `memory` and in what its macro `stored!` writes | a graph of scalars and of `map`s, wired by hand in the calls that generated code will make: `Piece` is what a node implements, `Wiring` makes the `Plan` (used nodes, order, records), and an `Instance` starts, walks what is due and stops. A node with a timer holds a `Scheduler`, an `Alarm` or, as a source, a `Wakes`; one that switches its inputs on and off holds an `Activity`, by which its record runs the body or not; `Sched` keeps the hints of a run and chooses the next cycle; `Run` is one graph with its `Sched`. A run is given its clock, its log and its store (`Given`), which a node has as `cx.clock()`, `cx.logger()` and `cx.global_state()`, and its bounds (`RunConfig`). A failure or a panic ends the one instance (`Instance::end`), so it needs `panic = "unwind"`. A `Link` reads another node's output, and `Flow`, what a node answers, is the engine's own. `Wiring::map` holds a graph for each key of one or two dictionaries: its host starts, walks and stops them in frames of one `Slab`. `Wiring::replay` is a source that publishes the values of a list, each at its time: a trace. `StructWire` is a struct's connection while the graph is wired, and makes no node. A cast that it leaves open is the graph's failure (`Wiring::failure`). `Dict` is the dictionary of the slotted table, with keys of any type that has equality and a hash; a reference names an entry by a key of any such type. A node may name another output or an entry of a `Dict` (`Ref`, `Named`, `Keyed`): `Wiring::follow` and `Wiring::select` wire the one resolver of a reference, whose readers are plain, and a member of a `map` wakes only for the keys that it selects. References are to scalars only. No other nested graphs yet. The [design](design/hgl-rust/DESIGN.md) |
+| `hgl_engine` | The engine that a generated Rust program runs on, in `runtime/rust`. It sits outside the compiler stages. Its `types` module uses `hgl_value_rules` for temporal values and scalar text. `hgl_test_host` uses it, and a test does: `hgl_build_tool` compares its record of the [baseline programs](architecture/runner.md#the-baseline-programs) with hgraph's. The one crate of a generated simulation with `unsafe`, in its module `memory` and in what its macro `stored!` writes | a graph of scalars and of `map`s, wired by hand in the calls that generated code will make: `Piece` is what a node implements, `Wiring` makes the `Plan` (used nodes, order, records), and an `Instance` starts, walks what is due and stops. A node with a timer holds a `Scheduler`, an `Alarm` or, as a source, a `Wakes`; one that switches its inputs on and off holds an `Activity`, by which its record runs the body or not; `Sched` keeps the hints of a run and chooses the next cycle; `Run` is one graph with its `Sched`. A run is given its clock, its log and its store (`Given`), which a node has as `cx.clock()`, `cx.logger()` and `cx.global_state()`, and its bounds (`RunConfig`). A failure or a panic ends the one instance (`Instance::end`), so it needs `panic = "unwind"`. A `Link` reads another node's output, and `Flow`, what a node answers, is the engine's own. `Wiring::map` holds a graph for each key of one or two dictionaries: its host starts, walks and stops them in frames of one `Slab`. `Wiring::replay` is a source that publishes the values of a list, each at its time: a trace. `StructWire` is a struct's connection while the graph is wired, and makes no node. A cast that it leaves open is the graph's failure (`Wiring::failure`). `Dict` is the dictionary of the slotted table, with keys of any type that has equality and a hash; a reference names an entry by a key of any such type. A node may name another output or an entry of a `Dict` (`Ref`, `Named`, `Keyed`): `Wiring::follow` and `Wiring::select` wire the one resolver of a reference, whose readers are plain, and a member of a `map` wakes only for the keys that it selects. References are to scalars only. Other nodes that hold graphs: the branches of `Wiring::if_else`, `if_then` and `switch`, the child of `Wiring::capture`, and the members of joined meshes in `Wiring::mesh`, which is wired by hand alone (#3904, #3905). The [design](design/hgl-rust/DESIGN.md) |
 | `hgl_io` | Real-time loop for a hand-wired `hgl_engine` run (#3578). A simulation links neither this crate nor its dependencies. | One wait, a bounded batch of socket completions, one pass over ready tasks, then at most one cycle. Linux uses `io-uring` for submission, waits and synchronous cancellation. `socket2` creates unconnected sockets and disables linger on admission. `libc` supplies wall timers, flags and error numbers. `mach2` supplies macOS Mach ports for calendar change notifications. Only `kernel.rs` uses unsafe code. If the kernel refuses these facilities, or on other systems, `mio` provides nonblocking sockets and one readiness wait (epoll or kqueue). Run `cargo run -p hgl_io --example loopback` by hand. |
 | `hgl_net` | What two processes that share services do with each message, time and loss, in `runtime/rust/net` (hgl_std#127). It is no stage, only its tests use other crates, and it has no socket, clock or thread of its own. |
 | `hgl_net_tcp` | Nonblocking TCP for the engine loop on Linux and macOS | The [two-process example](design/hgl-rust/tcp-pair.md) wires `hgl_net` sessions to the single wait in `hgl_io` on a hand-built `hgl_engine` graph. The [manual trial](design/hgl-rust/tcp-trial.md) drives `hgl_net` and counts requests with `hgl_alloc_count`. |
@@ -109,7 +119,9 @@ and `import.undeclared_library` (LIB-12), for the
 `generic.choice_limit` (GEN-14),
 `generic.length_limit` (GEN-10), `range.passes` (CTRL-16), those of
 [services and adaptors](architecture/analyser.md#services-and-adaptors)
-(hhenson/hgl_spec#479) and `application.value` (UNIT-14).
+(hhenson/hgl_spec#479), `application.value` (UNIT-14), and two warnings of the
+reading of brackets that ends with #4064, `operator.sequence_reading` (GEN-5g)
+and `sequence.braces_expected` (EXPR-9).
 `generic.choice_limit` bounds overlapping parser alternatives during lowering. `generic.length_limit` bounds the search for lengths of
 the type packs spread in a list of generic arguments: 10,000 failed tries
 for each application. `application.value` marks a module's constant or default that two
@@ -119,9 +131,9 @@ and those in which a list's index is checked, at 1,048,576. The separate
 `reading.limit` (EXPR-5) is catalogued. The commands that check or build
 a program report two of their own for its rejection cases
 (`hgl_driver::checked`): `annotation.invalid` (TST-12, TST-14), and
-`annotation.unmet` (TST-13), in the annotation's category. One more,
-`denied.debug_print`, is reported only where
-[`--deny debug-print`](architecture/cli.md#checks-a-project-can-switch-on) asks for it.
+`annotation.unmet` (TST-13), in the annotation's category. Two more,
+`denied.debug_print` and `denied.missing_docs`, are reported only where
+[`--deny`](architecture/cli.md#checks-a-project-can-switch-on) asks for them.
 An expression that takes its type from its place is read again as
 each candidate's parameter it is tried as, and those readings nest.
 Each statement read where no expression is, each
@@ -148,18 +160,39 @@ names one (LEX-12, LEX-25):
 A transpiler is a crate that depends on the analysed-program crate, the
 lowering crate and the diagnostics crate, and on no other transpiler. `hgl emit --target NAME
 --out DIR` selects one by name and writes what it gives. The front end
-does not change, and no stage before a transpiler knows a target. There
-is one, [`hgraph`](architecture/hgraph.md), which `hgl emit` and `hgl run` use where `--target` names
-none. `--target` takes no other value. `--target unknown` is a usage
-error, `error: invalid value 'unknown'
-for '--target <TARGET>'` with the values it takes, status 2, and nothing
+does not change, and no stage before a transpiler is told which target is
+chosen. There are two:
+
+| `--target` | Writes | State |
+| --- | --- | --- |
+| [`hgraph`](architecture/hgraph.md) | C++ against hgraph | The default of `hgl emit`, `prepare`, `build` and `run` |
+| [`hgl-rust`](architecture/cli.md#the-hgl-rust-target) | Rust against `hgl_engine` | Experimental: `test` and `emit` alone. The help and the list of possible values leave it out |
+
+`hgl test` runs executable cases only where `--target` names a target.
+`--target unknown` is a usage error, `error: invalid value 'unknown'
+for '--target <TARGET>'` with the values that are listed, status 2, and nothing
 is read.
 
 `hgl_lower::lower(program, limits, passes, diagnostics)` makes one `Lowered` from
-the analysed program under the target's callable limits (FN-17), and a
+the analysed program under two parameters of the target, its callable limits
+(FN-17) and its returning passes (CTRL-5), and a
 transpiler takes it in place of the program. A target's driver makes it
 and hands it over; the transpiler does not make instances or readers
 itself.
+
+`hgl check`, and `hgl test` without `--target`, emit no target code, but some
+rules are judged as lowering makes the graphs (ERR-10, SVC-11, MESH-10). Both
+call `hgl_lower::check_program` with the default target's two parameters:
+
+- `hgl check` reports the errors of lowering and its warnings, so it rejects a
+  program with a run that is not admitted.
+- `hgl test` shows the warnings of lowering and drops its errors: it runs no
+  executable case.
+
+Lowering for another target starts from the same two parameters only while all
+targets give the same. The test `every_target_has_the_same_limits` in
+`crates/hgl_targets/src/lib.rs` compares these inputs, and not what the
+commands report.
 
 A transpiler is given a program the analyser accepted. What it cannot
 write is no fault of the source, so it is reported in the category
@@ -179,7 +212,8 @@ nothing the target reported.
 4. Transpiler for C++ on hgraph (in part); `hgl test` and `hgl run`
    on it (done for what the target writes); the forms the rest of
    core's conformance cases need.
-5. Wider language coverage; optimiser passes; a second transpiler.
+5. Wider language coverage; optimiser passes; a second transpiler, for Rust
+   (in part).
 
 ## Specification pin
 
@@ -200,7 +234,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `clap` | `hgl_net_tcp` trial, `hgl_cli`, `hgl_targets`, `hgl_build_tool` | command-line parsing and help text, with `HGL_PROGRESS` read as `--progress` |
 | `serde` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_runner`, `hgl_build_tool`, `hgl_release_notes` | documentation, generated source records, built test records and release metadata |
 | `serde_json` | `hgl_net_tcp` trial, `hgl_cli`, `hgl_driver`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_build_tool` | TCP trial results, test outcomes, check diagnostics, progress events, API documentation, native build records, what Cargo says of a build and release metadata as JSON |
-| `blake3` | `hgl_build_tool`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_cli`'s tests | content fingerprints for native build reuse, cleanup of generated Rust sources and stable filenames for long documentation module names |
+| `blake3` | `hgl_fetch`, `hgl_build_tool`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_doc`, `hgl_cli`'s tests | content fingerprints for locked library trees and native build reuse, cleanup of generated Rust sources and stable filenames for long documentation module names |
 | `regex` | `hgl_build_tool` | release path and binary checks |
 | `sha2` | `hgl_build_tool` | SHA-256 fingerprints for the native release cache |
 | `toml` | `hgl_manifest`, `hgl_build_tool`, `hgl_release_notes`, the tests of `hgl_analyser`, `hgl_rust` and `hgl_rust_driver` | the manifest, source ranges for edits and the lock file, workspace version, pin check paths and Core conformance inventory; the manifests of a generated Rust program; the analyser's layer table ([layers](architecture/analyser-layers.md)) |
@@ -215,17 +249,18 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
 | `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
 | `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
+| `unicase` | `hgl_doc` | compares the labels of link references with their case folded, as `pulldown-cmark` does with it |
 | `shlex` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the run paths of CMake's link flags, and a checked document's `$ hgl ...` line, split into arguments as a POSIX shell splits them |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
 | `tempfile` | `hgl_net_shm` on macOS, `hgl_cli`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_build_tool`, `hgl_fetch`, `hgl_driver`, `hgl_manifest`'s and `hgl_release_notes`'s tests | private unlinked ring storage on macOS, temporary files and atomic staging for JSON results, documentation, builds, releases, fetched library trees, the lock and tests |
-| `walkdir` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s tests | source discovery, SDK and release-tree inspection, checked-document discovery, and the CLI source guard |
+| `walkdir` | `hgl_fetch`, `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s and `hgl_rust_driver`'s tests | library inventories, source discovery, SDK and release-tree inspection, checked-document discovery, the CLI source guard, and the Rust runtime build that tests share |
 | `same-file` | `hgl_driver` on Windows, `hgl_hgraph_driver` outside Unix | compares open test records with host results and checks outputs for aliases of discovered inputs. The hgraph driver uses device and inode numbers on Unix. |
 | `shared_child` | `hgl_driver` | waits for a test executable in one thread while its time limit or the interrupt handler can end it from another. Its timed wait is left out: it needs SIGCHLD unblocked |
 | `dirs` | `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_fetch` | the user's cache directory, where the targets' builds and the fetched library trees are kept |
 | `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
 | `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them; reads the names a provider's object defines |
 | `proc-macro2` | `hgl_analyser`, `hgl_hgraph` and `hgl_rust` tests, `hgl_build_tool` | lexes Rust source for the boundary checks (#1552, #1656, #3097) and supplies source line positions for edited test functions (#4461) |
-| `syn` | `hgl_analyser`'s tests, `hgl_build_tool` | parses Rust source to find items that would hide a `WrittenForm` tag (#1552) and locates test function bodies for Ready (#4461) |
+| `syn` | `hgl_analyser`'s tests, `hgl_build_tool` | parses Rust source to find items that would hide a `WrittenForm` tag (#1552), locates test function bodies for Ready (#4461) and follows test modules across packages (#4900) |
 
 The hgraph target's build driver runs programs, not crates: GCC 15 or
 later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`
@@ -233,7 +268,18 @@ later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`
 see [hgraph](architecture/hgraph.md). The hgl-rust target's runs `cargo`.
 
 The test pack uses Cargo's test artifacts, Git's tracked sources and `tar`
-with XZ compression. On Linux its SDK steps link with the Rust toolchain's
+with gzip compression. By default it includes the workspace and doctests.
+For a pull request, `pack-tests --pull-request` can select list
+checks and changed harnesses from Cargo metadata and Rust module paths.
+Missing bases and uncertain selections keep the full pack. The manifest
+records the kind. Only pull-request checks accept a small pack. The builder
+does not see author-requested names, so a missing program fails its check.
+After the temporary pause, restore `train` on the full producer, list checks
+and kept runtime. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
+to add the pull-request steps to both recipes. Repeat after editing their
+source steps. This copies the limits, filters and commands from the full
+steps and changes the trigger, archive, flags and step references.
+On Linux its SDK steps link with the Rust toolchain's
 lld, which the pack carries. The offline tap test uses `zip` to make a bottle fixture.
 
 The hgraph target's runtime library, `runtime/hgraph`:
