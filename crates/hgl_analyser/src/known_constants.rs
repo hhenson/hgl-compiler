@@ -174,6 +174,60 @@ pub(crate) struct Reader<'a> {
     no_value: bool,
 }
 
+/// FN-18: only a callback with configuration has different template
+/// and declaration slots.
+pub(crate) fn configured_callback<'p>(
+    program: &'p Program,
+    target: &Callee,
+) -> Option<&'p Signature> {
+    let (module, declaration) = target.declaration()?;
+    let Detail::Callable(signature) = program.modules[module].details.get(declaration)? else {
+        return None;
+    };
+    signature
+        .parameters
+        .iter()
+        .any(|parameter| parameter.configuration)
+        .then_some(signature)
+}
+
+/// FN-17, FN-18: place the template's ordinary inputs in declaration
+/// slots, leaving configuration to its defaults or service options.
+pub(crate) fn place_callback_slots(
+    signature: &Signature,
+    callee: &mut Callee,
+    arguments: &mut Vec<Argument>,
+) {
+    let ordinary = signature
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, parameter)| !parameter.configuration);
+    for argument in arguments.iter_mut() {
+        argument.parameter = argument
+            .parameter
+            .and_then(|index| ordinary.clone().nth(index).map(|(slot, _)| slot));
+    }
+    // SVC-3a items 2 and 3: each call of a service given
+    // with options is a call that writes them.
+    arguments.extend(callee.take_service_options(signature));
+}
+
+/// FN-18, FN-20, FN-19a: a constant condition borrows the written
+/// arguments unless the supplied callback needs them placed again.
+pub(crate) fn callback_arguments<'a>(
+    program: &Program,
+    target: &Callee,
+    arguments: &'a [Argument],
+) -> Cow<'a, [Argument]> {
+    let Some(signature) = configured_callback(program, target) else {
+        return Cow::Borrowed(arguments);
+    };
+    let mut placed = arguments.to_vec();
+    place_callback_slots(signature, &mut target.clone(), &mut placed);
+    Cow::Owned(placed)
+}
+
 /// What a call run while a condition is read has that its callee's
 /// declaration alone does not say. The passes above this reader answer it.
 pub(crate) trait ValueCalls {
@@ -182,15 +236,6 @@ pub(crate) trait ValueCalls {
     /// During typing only the declared body is available.
     fn instance(&self, _call: &Expr) -> Option<Arc<Instance>> {
         None
-    }
-    /// FN-17, FN-18: the arguments of a parameter call in the slots of
-    /// the function supplied, whose configuration the template omits.
-    fn callback_arguments<'a>(
-        &self,
-        _target: &Callee,
-        arguments: &'a [Argument],
-    ) -> Cow<'a, [Argument]> {
-        Cow::Borrowed(arguments)
     }
     /// What `callee` gives `parameter`, at `slot`, where the call leaves it
     /// out (UNIT-8): a default its operator owns, and one read for this
@@ -1602,10 +1647,7 @@ impl<'a> Reader<'a> {
                 self.frame = caller;
                 return result;
             }
-            placed_arguments = self
-                .value_calls
-                .ok_or(Unread)?
-                .callback_arguments(target, arguments);
+            placed_arguments = callback_arguments(self.program, target, arguments);
             (
                 supplied.function.as_ref(),
                 target.as_ref(),

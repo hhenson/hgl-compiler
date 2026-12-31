@@ -665,21 +665,55 @@ fn assert_one_arguments(
 }
 
 /// FN-1, FN-19a.3, UNIT-8: the typed guard reads d from the instance
-/// and floor from the omitted parameter's default.
+/// and floor from the omitted parameter's default, including in the
+/// arm chosen by a type query (CTRL-16, TYPE-18).
 #[test]
 fn a_guard_call_uses_its_omitted_default() {
-    for (d, count) in [(1, 1), (0, 0)] {
-        let checked = module(&format!(
-            r#"const fn one(a: i64 = 7) -> i64 => a
+    for guard in [
+        "pos(d)",
+        "(if type(xs[k]) == type(1) { pos(d) } else { false })",
+    ] {
+        for (d, count) in [(1, 1), (0, 0)] {
+            let checked = module(&format!(
+                r#"const fn one(a: i64 = 7) -> i64 => a
 const fn pos(n: i64, floor: i64 = 0) -> bool => n > floor
 const fn g<...Ts>(const d: i64, xs: ...{{Ts}}) -> i64 =>
-    one(...{{for k in arg_keys(Ts): if pos(d) {{ xs[k] }}}})
+    one(...{{for k in arg_keys(Ts): if {guard} {{ xs[k] }}}})
 const fn use_g() -> i64 => g({d}, a: 1)
 "#
+            ));
+            assert!(
+                checked.findings.is_empty(),
+                "{guard}, d = {d}\n{}",
+                checked.report
+            );
+            let instance = instance_with_keys(&checked, "g", &[("a", Type::Scalar(Scalar::I64))]);
+            assert_one_arguments(&checked, &instance, count, guard);
+        }
+    }
+}
+
+/// FN-17, FN-18, UNIT-8, FN-19a: by(5) supplies x and leaves limit
+/// at 10. Swapping the ordinary and configuration slots reverses both outcomes.
+#[test]
+fn a_guard_callback_skips_configuration_slots() {
+    for (argument, count) in [(5, 1), (25, 0)] {
+        let checked = module(&format!(
+            r#"const fn one(a: i64 = 7) -> i64 => a
+const fn below{{limit: i64 = 10}}(x: i64 = 20) -> bool => x < limit
+const fn apply(by: const fn(i64) -> bool) -> bool => by({argument})
+const fn g<...Ts>(xs: ...{{Ts}}) -> i64 =>
+    one(...{{for k in arg_keys(Ts): if apply(below) {{ xs[k] }}}})
+const fn use_g() -> i64 => g(a: 1)
+"#
         ));
-        assert!(checked.findings.is_empty(), "d = {d}\n{}", checked.report);
+        assert!(
+            checked.findings.is_empty(),
+            "by({argument})\n{}",
+            checked.report
+        );
         let instance = instance_with_keys(&checked, "g", &[("a", Type::Scalar(Scalar::I64))]);
-        assert_one_arguments(&checked, &instance, count, &format!("pos({d})"));
+        assert_one_arguments(&checked, &instance, count, "apply(below)");
     }
 }
 
@@ -837,6 +871,11 @@ fn computed_guards_select_or_omit_the_bad_entry() {
         ("d > 0", true),
         ("d < 0", false),
         ("pos(d)", true),
+        // CTRL-16, TYPE-18: the chosen call still checks the bad entry.
+        (
+            "(if type(xs[k]) == type(1) { pos(d) } else { false })",
+            true,
+        ),
         ("[d > 0][0]", true),
     ] {
         let checked = module(&format!(

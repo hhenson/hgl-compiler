@@ -549,11 +549,12 @@ impl<'a> Typer<'a> {
                 // TYPE-18: replay a query to publish its diagnostics. Other
                 // reported guards go through the declaration checks instead.
                 Err((condition, Fault::Reported)) => holds_type_query(&condition),
-                Err((condition, Fault::NotConstant)) => runtime_read.unwrap_or_else(|| {
-                    self.reads_runtime_binding(&condition, &[(binding, &argument)])
-                        || (!self.env.inputs.partial_pack_entries
-                            && !self.guard_waits_for_input(&condition))
-                }),
+                Err((condition, Fault::NotConstant)) => {
+                    runtime_read.unwrap_or_else(|| {
+                        self.reads_runtime_binding(&condition, &[(binding, &argument)])
+                    }) || (!self.env.inputs.partial_pack_entries
+                        && !self.guard_waits_for_input(&condition))
+                }
                 Err(_) => false,
             }
         })
@@ -587,8 +588,22 @@ impl<'a> Typer<'a> {
     /// CTRL-16, TYPE-18: ordinary expression dispatch selects nested branches
     /// before typing their cold operands. Only the chosen arm supplies queries.
     fn queried_pack_guard(&mut self, condition: &SourceUse) -> Result<bool, Fault> {
-        self.read_source(condition, Some(&Type::Scalar(Scalar::Bool)));
-        self.read_pack_condition(condition, None)
+        let before = self.results.diagnostics.len();
+        let guard = self.read_source(condition, Some(&Type::Scalar(Scalar::Bool)));
+        if self.results.diagnostics.as_slice()[before..]
+            .iter()
+            .any(|report| report.severity == hgl_diagnostics::Severity::Error)
+        {
+            return Err(Fault::Reported);
+        }
+        // FN-19a.3: the query may select a call that needs the typed
+        // const inputs. Keep the selected expression and its query facts.
+        match self.read_pack_condition(condition, None) {
+            Err(Fault::NotConstant) if !self.reads_runtime_binding(condition, &[]) => {
+                self.evaluate_pack_guard(&guard)
+            }
+            result => result,
+        }
     }
 
     /// Find the selected expression of an `if` chain, or omit this key.
@@ -632,6 +647,12 @@ impl<'a> Typer<'a> {
             }
             return Err(Fault::NotConstant);
         }
+        self.evaluate_pack_guard(&guard)
+    }
+
+    /// FN-19a, CTRL-16: evaluate the guard after substituting this pass's
+    /// inputs, including the arm selected by a type query.
+    fn evaluate_pack_guard(&self, guard: &Expr) -> Result<bool, Fault> {
         let generics: Vec<_> = self
             .env
             .instance()
@@ -639,7 +660,7 @@ impl<'a> Typer<'a> {
             .map(|(at, value)| (*at, value))
             .collect();
         let program = self.env.program;
-        match condition_value(program, &GuardCalls(program), &guard, &generics, Vec::new()) {
+        match condition_value(program, &GuardCalls(program), guard, &generics, Vec::new()) {
             Evaluated::Value(value) => Ok(value),
             Evaluated::None | Evaluated::Unsupported => Err(Fault::NotConstant),
         }
