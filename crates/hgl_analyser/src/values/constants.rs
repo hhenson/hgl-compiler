@@ -298,37 +298,45 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
         match self.source_constant(node, expected) {
-            Err(Fault::NotConstant) => self.fit_computed(node.view(), expected),
+            Err(Fault::NotConstant) => {
+                let expected = expected.filter(|expected| whole(expected));
+                self.computed_value(node.view(), expected)
+                    .and_then(|read| crate::constant::fit(read, expected, self.env.program))
+            }
             read => read,
         }
     }
 
-    /// GEN-8c.3, UNIT-13: follow value calls only where the rule admits
-    /// them. Written sizes and switch labels keep their ordinary reader.
-    fn fit_computed(
-        &self,
-        node: Written<'_>,
-        expected: Option<&Type>,
-    ) -> Result<ConstantValue, Fault> {
-        let expected = expected.filter(|expected| whole(expected));
-        self.computed_value(node, expected)
-            .and_then(|read| crate::constant::fit(read, expected, self.env.program))
-    }
-
-    /// Optional value checks need an actual result. A call the evaluator
-    /// cannot follow gives an unevaluated placeholder for generic inference.
+    /// GEN-8c.3, UNIT-13: follow calls for value checks. Written sizes
+    /// and switch labels keep their ordinary reader.
     pub(super) fn checked_value(
         &self,
         node: Written<'_>,
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
         match self.read_value(node, expected) {
-            Err(Fault::NotConstant) => match self.fit_computed(node, expected) {
-                Ok(ConstantValue::Unevaluated) => Err(Fault::NotConstant),
-                read => read,
-            },
-            read => read,
+            Err(Fault::NotConstant) => {}
+            read => return read,
         }
+        let expected = expected.filter(|expected| whole(expected));
+        let read = self.computed_value(node, expected)?;
+        // LEX-12: even an argument discarded by the function may contain
+        // a zone lookup. Its evaluation must survive until runtime.
+        if self
+            .constants
+            .reads_left_out(self.env.program, (node.owner, node.used))
+        {
+            return Err(Fault::NotConstant);
+        }
+        // ERR-9: required positions report a failed computation. Optional
+        // checks leave it for runtime, as for ordinary failed expressions.
+        if read.evaluation_failed() {
+            return Ok(ConstantValue::Unevaluated);
+        }
+        if matches!(read.value, ConstantValue::Unevaluated) {
+            return Err(Fault::NotConstant);
+        }
+        crate::constant::fit(read, expected, self.env.program)
     }
 
     /// GEN-2d, GEN-13: [`Self::typed_value`] of `default`, the default of
@@ -1152,7 +1160,7 @@ impl<'a> Typer<'a> {
                     && !self.defer_value_check(&value, node)
                     && report
                 {
-                    self.report_failed_constant(node, INTEGER, index.at, "the index of a tuple");
+                    self.report_failed_computation(node, INTEGER, index.at, "the index of a tuple");
                 }
                 return Type::Unknown;
             }

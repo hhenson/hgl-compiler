@@ -3563,3 +3563,36 @@ fn calls_in_positions_and_slices() {
         &["4 list.index", "6 slice.step"],
     );
 }
+
+/// LEX-12, EXPR-7: even a discarded list argument needs its zone lookup.
+/// A tuple requires a constant position, while the list checks it at runtime.
+#[test]
+fn a_call_cannot_hide_a_nested_zone_lookup() {
+    expect(
+        concat!(
+            "const fn pos(xs: list<zoned_datetime>) -> i64 => 1\n",
+            "const fn pair(t: tuple<i64, i64>) -> i64 => ",
+            "t[pos([@2026-09-03T09:30[Europe/London]])]\n",
+            "const fn single(t: list<i64, 1>) -> i64 => ",
+            "t[pos([@2026-09-03T09:30[Europe/London]])]\n",
+            "const fn explicit(t: list<i64, 1>) -> i64 => ",
+            "t[pos([@2026-09-03T09:30+01:00[Europe/London]])]\n",
+        ),
+        &["3 tuple.index", "5 list.index"],
+    );
+}
+
+/// ERR-9, EXPR-7, EXPR-35: only required positions reject the failed call.
+#[test]
+fn failed_calls_in_required_positions() {
+    expect(
+        concat!(
+            "const fn div(n: i64) -> i64 => 1 // n\n",
+            "const fn at(t: tuple<i64, str>) -> i64 => t[div(0)]\n",
+            "const fn part(t: tuple<i64, str>) -> tuple<i64> => t[:div(0)]\n",
+            "const fn item(xs: list<i64, 1>) -> i64 => xs[div(0)]\n",
+            "const fn step(s: str) -> str => s[::div(0)]\n",
+        ),
+        &["3 constant.failure", "4 constant.failure"],
+    );
+}

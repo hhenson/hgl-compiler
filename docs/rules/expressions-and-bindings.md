@@ -100,7 +100,10 @@ hgl-rust: partial
 
 - Emits immutable scalar and nullable-scalar locals in supported node handlers.
 - A `var` of a node's hook and what assigns it (#4543).
-- Left: place assignments and other value types.
+- An assignment, plain or compound, to an element of a list or an entry of a
+  dictionary, in a local of a value function or a test (#4682).
+- Left: a field, a tuple position or a nested place of a local, a place of a
+  node's local, and other value types.
 
 ## EXPR-4
 
@@ -180,7 +183,7 @@ hgl-rust: partial
 
 analyser: partial
 
-- A direct value call on constants can select a tuple position or expose an out-of-range fixed list index (GEN-8c, GEN-33, #4867).
+- A direct value call on constants can select a tuple position or expose an out-of-range fixed list index (GEN-8c, GEN-33, #4867). A nested argument that needs a zone lookup keeps the index dynamic (LEX-12). A failed call in a required tuple index or slice part gives `constant.failure` (ERR-9).
 - A field of a struct value has its type, the value's generic arguments in place; a list's element by an `i64`, a tuple's by a constant within its length (where a position below zero counts from the end, folded to its non-negative position `0..len` for downstream stages, #2934), read by the one reader (`constant`): a literal, a constant of a module, a field or an entry of one (FN-1), and a constant expression of those. An index that is no constant, or is outside the tuple, is `tuple.index`; one whose evaluation fails, `t[XS[9]]` or `t[1 // 0]`, is `constant.failure` (ERR-9); one that is a connection is `connection.as_constant` (FN-3, #1611)
 - An atomic list, tuple or dictionary is indexed as its payload is: the same index type, tuple bounds and result (TYPE-9, #2067).
   An outer `?` allows omission. A nullable collection held inside an atomic
