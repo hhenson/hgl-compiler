@@ -232,6 +232,31 @@ fn an_inherited_argument_sets_the_list_size() {
     check_sizes(&checked.program, "head_of", [7, 9]);
 }
 
+/// GEN-4, GEN-6a, GEN-6g, UNIT-13: an operator call names the public
+/// input and supplies an option. The other option is inherited by name
+/// or overridden by the application's candidate.
+#[test]
+fn a_configured_operator_sets_the_list_size() {
+    let lib = "module lib
+const seed: i64 = 3
+export operator o{by: i64 = seed, offset: i64 = 0}(x: i64) -> i64
+const base: i64 = o{offset: 1}(x: 2)
+export const fn head_of(xs: list<i64, base>) -> i64 => xs[0]
+";
+    let candidate = |name, default: &str| {
+        application(
+            name,
+            &format!(
+                "use lib::{{o}}\nimpl const fn o{{offset: i64, by: i64{default}}}(v: i64) -> i64 => v * by + offset"
+            ),
+        )
+    };
+    let (p, q) = (candidate("p", ""), candidate("q", " = 4"));
+    let checked = check(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    check_sizes(&checked.program, "head_of", [7, 9]);
+}
+
 /// TYPE-10: inspect the first parameter of each application's signature.
 fn check_sizes(program: &hgl_analyser::Program, name: &str, sizes: [i64; 2]) {
     use hgl_analyser::{ConstantValue, Detail, Type};

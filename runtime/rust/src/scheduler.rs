@@ -47,9 +47,8 @@ impl Scheduler {
     /// panics.
     ///
     /// A time that has passed is dropped, with a warning in the log, and so is the present
-    /// one, but in `start` that is the first evaluation. What is pending then stays. On
-    /// the wall clock nothing is dropped: what is due there already comes as soon as it
-    /// can, and not before the clock's time.
+    /// one, but in `start` that is the first evaluation. What is pending then stays. TIME-8 checks
+    /// evaluation time before applying the wall clock (CAP-4).
     /// A wall-clock wake outside the datetime range fails at `place` before
     /// changing any pending wake (CAP-4, TYPE-2).
     pub fn at(
@@ -61,18 +60,18 @@ impl Scheduler {
         place: Place,
     ) -> Result<(), Fault> {
         cx.may_drop();
+        if !self.wakes.takes(time) {
+            self.drops.add(time, cx);
+            return Ok(());
+        }
         let time = match wall_clock(on_wall_clock, cx) {
             Some(clock) => {
                 let clock = crate::given::datetime(clock, place)?;
-                crate::given::datetime(time.max(clock).max(self.wakes.earliest()), place)?
+                crate::given::datetime(time.max(clock), place)?
             }
             None => time,
         };
-        if self.wakes.takes(time) {
-            self.ask(time, tag);
-        } else {
-            self.drops.add(time, cx);
-        }
+        self.ask(time, tag);
         Ok(())
     }
 

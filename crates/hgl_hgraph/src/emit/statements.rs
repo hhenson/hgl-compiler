@@ -41,6 +41,8 @@ use super::values::INDENT;
 pub(super) struct Scope<'b> {
     /// The body.
     pub(super) body: &'b Body,
+    /// SVC-13: member locals and the sites checked after the adaptor body.
+    pub(super) channel_members: std::collections::BTreeMap<LocalId, String>,
     /// ERR-5. A value lambda shares its enclosing body's failure handler.
     propagation: std::cell::OnceCell<hgl_lower::code::Propagation>,
     /// What its `let`s and loops are bound to (the copy rule).
@@ -176,6 +178,7 @@ impl<'b> Scope<'b> {
         Scope {
             body,
             propagation: Default::default(),
+            channel_members: Default::default(),
             copies,
             window_lists: Default::default(),
             optimisations: Default::default(),

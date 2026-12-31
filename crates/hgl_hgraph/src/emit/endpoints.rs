@@ -193,6 +193,10 @@ impl Emitter<'_> {
         where_: &str,
     ) -> Option<String> {
         let path = endpoints::read_path(endpoint)?;
+        // TYPE-9, TIME-9a: what is held whole has no endpoint of a part.
+        if path.through_nullable() && part_of_payload(self, scope, endpoint) {
+            return None;
+        }
         self.endpoint_steps(scope, path, nulls, captures, where_)
     }
 

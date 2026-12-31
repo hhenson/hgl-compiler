@@ -2105,7 +2105,7 @@ pub(super) fn composed_extent<'a>(
 /// EXPR-17: "Any other ordinary iterable has a count known only when the
 /// graph is built, among them a range with a bound that is no compile-time
 /// constant, a `const` parameter of `list<T>`, `set<T>`, or `dict<K, V>`
-/// and a call of a value function that gives one".
+/// and a call of a value function that gives one but is no compile-time constant".
 /// A constant (UNIT-13) or a generic value parameter is a compile-time
 /// constant (GEN-8c): a count the constant reader cannot prove for one
 /// stays `list.size`. A range's bounds are judged where it is written, and

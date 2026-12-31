@@ -1101,10 +1101,11 @@ concept value_with_parts = native_struct<T> || is_tuple<T>::value;
 /// The `I`-th part of `value`, a struct's field or a tuple's position.
 template <std::size_t I, class T>
 auto& held_part(T& value) {
-    if constexpr (is_tuple<T>::value) {
+    using Value = std::remove_cv_t<T>;
+    if constexpr (is_tuple<Value>::value) {
         return std::get<I>(value);
     } else {
-        return value.*std::get<I>(members_of<T>);
+        return value.*std::get<I>(members_of<Value>);
     }
 }
 

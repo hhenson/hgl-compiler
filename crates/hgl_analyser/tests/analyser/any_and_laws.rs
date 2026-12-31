@@ -274,6 +274,8 @@ fn a_general_candidate_takes_a_function_whose_law_the_body_does_not_state() {
     let generic = "operator red<T>(f: const fn(T, T) -> T, a: T) -> str\n";
     let plain = "operator red(f: const fn(i64, i64) -> i64, a: i64) -> str\n";
     let any = "impl const fn red<T>(f: const fn(T, T) -> T, a: T) -> str => \"any\"\n";
+    // GEN-6b: a candidate of `plain` writes the types that `plain` does.
+    let any_plain = "impl const fn red(f: const fn(i64, i64) -> i64, a: i64) -> str => \"any\"\n";
     let law = |asked: &str| {
         format!(
             "impl const fn red(f: const fn(i64, i64) -> i64, a: i64) -> str requires {asked} => \"law\"\n"
@@ -282,9 +284,13 @@ fn a_general_candidate_takes_a_function_whose_law_the_body_does_not_state() {
     let relay = "const fn relay(f: const fn(i64, i64) -> i64, a: i64) -> str => red(f, a)\n";
     let other =
         "const fn relay<X>(f: const fn(i64, i64) -> i64, a: i64, x: X) -> str => red(f, a)\n";
-    for (operator, body) in [(generic, relay), (generic, other), (plain, relay)] {
+    for (operator, every, body) in [
+        (generic, any, relay),
+        (generic, any, other),
+        (plain, any_plain, relay),
+    ] {
         for asked in ["associative(f)", "!associative(f)", "!(commutative(f))"] {
-            let source = format!("module m\n{operator}{any}{}{body}", law(asked));
+            let source = format!("module m\n{operator}{every}{}{body}", law(asked));
             let accepted = check(&[("m.hgl", &source)]);
             assert!(!accepted.rejected, "{source}: {}", accepted.report);
         }

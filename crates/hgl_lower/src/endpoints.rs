@@ -8,7 +8,7 @@ use hgl_analyser::hir::{Expr, ExprKind, Local, LocalId, Raise, Value};
 use hgl_analyser::{NamedKind, Program, Type};
 use hgl_diagnostics::Location;
 
-use crate::types::has_members;
+use crate::types::{has_members, nullable_children};
 
 /// Where a path starts, before checking a local's role (TIME-1, END-8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,7 +219,8 @@ pub fn constant_path(place: &Expr) -> Option<Vec<usize>> {
 pub enum Declared {
     /// A temporal endpoint with this declared type.
     Endpoint(Type),
-    /// Part of the value read from an atomic or window (TYPE-9, TYPE-11).
+    /// Part of the value read from an atomic, a window or the nullable of an
+    /// abstract struct (TYPE-9, TYPE-11, TIME-9a).
     Payload,
 }
 
@@ -250,6 +251,12 @@ pub fn declared(
     };
     for step in steps {
         ty = match (ty, step.selector) {
+            // TIME-9a: an abstract struct's nullable is held whole.
+            (Type::Nullable(held), Selector::Payload(_))
+                if has_members(&held) && !nullable_children(program, &held) =>
+            {
+                return Some(Declared::Payload);
+            }
             (Type::Nullable(held), Selector::Payload(_)) => *held,
             (Type::Atomic(_) | Type::RollingWindow { .. }, _) => return Some(Declared::Payload),
             (parent, Selector::Field(member)) => program.field_types(&parent)?.get(member)?.clone(),
