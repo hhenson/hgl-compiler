@@ -14,7 +14,8 @@ use super::candidates::{
 };
 use super::modes::Modes;
 use super::requests::{
-    OutputInputs, PlaceBinding, Requested, Unfit, from_place, output_parameter, public_inputs,
+    OutputInputs, PlaceBinding, Requested, Unfit, each_public_input, from_place, output_parameter,
+    public_inputs,
 };
 use crate::program_tables::LiftedPlace;
 pub(super) use crate::program_tables::ReflectedCall;
@@ -2935,12 +2936,15 @@ impl<'a> Typer<'a> {
         // TYPE-10: a candidate can still give a list in it its extent, for
         // which the argument is read again.
         let sized = pattern.any_part(&|part| matches!(part, Type::List { .. }), &|_| false);
-        let fits = agree(&pattern, &argument.value.ty);
+        let agrees = agree(&pattern, &argument.value.ty);
         // GEN-7: a type of the enclosing declaration's parameters that the
         // argument has already is the instance's to settle.
-        if fits && names_parameter(&pattern) {
+        if agrees && names_parameter(&pattern) {
             return;
         }
+        // TYPE-7: the `Box<_>` of `Box(value: .buy)` agrees with any `Box`.
+        // Only a reading in its place says what the member is.
+        let fits = agrees && whole(&argument.value.ty);
         if !fits || sized {
             if !self.may_reread() {
                 return;
@@ -2948,7 +2952,8 @@ impl<'a> Typer<'a> {
             if !fits {
                 let mark = self.mark();
                 let value = self.read_source(argument.source(), Some(&pattern));
-                if !self.take_back(mark, false) || !agree(&pattern, &value.ty) {
+                let clean = self.take_back(mark, false);
+                if !clean || !whole(&value.ty) || !agree(&pattern, &value.ty) {
                     return;
                 }
                 argument.value = value;
@@ -2965,7 +2970,8 @@ impl<'a> Typer<'a> {
     /// `operator typed<const v: T, T>(x: T)`, the `1` of `typed<1>(2.5)` is
     /// an `f64`. It is typed before the candidates are ranked, as one of a
     /// fixed type is. One that is no value of that type keeps its own, and a
-    /// candidate that takes it there is not admitted (GEN-5).
+    /// candidate that takes it there is not admitted (GEN-5). A literal that
+    /// has the type already is held to it by `dependent_values_agree`.
     fn type_dependent_generic_values(
         &mut self,
         public: &Signature,
@@ -2985,7 +2991,8 @@ impl<'a> Typer<'a> {
             return;
         }
         let mut found = known.to_vec();
-        self.infer_operator_inputs(public, &mut found, &public_inputs(public, given));
+        let (inputs, supplied) = each_public_input(public, given, |_, argument| argument.ty());
+        self.infer_operator_inputs(&inputs, &mut found, &supplied);
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
         for argument in given {
             let Some((index, declared)) = dependent(argument) else {

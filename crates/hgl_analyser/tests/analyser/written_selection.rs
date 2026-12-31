@@ -1879,3 +1879,145 @@ const fn dependent() -> i64 => typed<1>(2.5)",
         assert_eq!(selected(&checked, function), [candidate], "{function}");
     }
 }
+
+/// GEN-2e, GEN-8, TYPE-7 (#2924): a field that only its place says is read in
+/// the written type, so an enum that the candidates compete for is the one
+/// written.
+#[test]
+fn a_written_generic_says_which_enum_a_member_is_of() {
+    let checked = accepted(
+        "struct Box<U> { value: U }
+enum Side { buy, sell }
+enum Other { buy, rent }
+operator side<T>(x: T) -> i64
+impl const fn side(x: Box<Side>) -> i64 => 1
+impl const fn side(x: Box<Other>) -> i64 => 2
+operator either<T>(x: T) -> i64
+impl const fn either(x: Box<Side>) -> i64 => 1
+impl const fn either(x: any) -> i64 => 2
+const fn first() -> i64 => side<Box<Side>>(Box(value: .buy))
+const fn second() -> i64 => side<Box<Other>>(Box(value: .buy))
+const fn beside_any() -> i64 => either<Box<Side>>(Box(value: .buy))
+fn graph() -> i64 => side<Box<Other>>(Box(value: .buy))
+fn wired(x: i64) -> i64 => x + side<Box<Other>>(Box(value: .buy))",
+    );
+    for (function, candidate) in [
+        ("first", "side(Box<Side>)"),
+        ("second", "side(Box<Other>)"),
+        ("beside_any", "either(Box<Side>)"),
+        ("graph", "side(Box<Other>)"),
+    ] {
+        assert_eq!(selected(&checked, function), [candidate], "{function}");
+    }
+    assert!(selected(&checked, "wired").contains(&"side(Box<Other>)".to_string()));
+    let checked = module(
+        "struct Box<U> { value: U }
+enum Side { buy, sell }
+operator side<T>(x: T) -> i64
+impl const fn side(x: Box<Side>) -> i64 => 1
+const fn call() -> i64 => side<Box<Side>>(Box(value: .rent))",
+    );
+    assert!(checked.rejected);
+}
+
+/// GEN-2b, GEN-8c, FN-8 (#2924): the entries of a homogeneous pack say what
+/// the type of a generic value is, the first of them first.
+#[test]
+fn a_packs_entries_type_a_generic_value_before_ranking() {
+    let checked = accepted(
+        "operator typed<const v: T, T>(xs: ...T) -> i64
+impl const fn typed<const v: f64>(xs: ...f64) -> i64 => 1
+impl const fn typed(xs: ...any) -> i64 => 2
+operator after<const v: T, T>(name: str, xs: ...T) -> i64
+impl const fn after<const v: f64>(name: str, xs: ...f64) -> i64 => 1
+impl const fn after(name: str, xs: ...any) -> i64 => 2
+const fn one() -> i64 => typed<1>(2.5)
+const fn by_name() -> i64 => typed(2.5, v: 1)
+const fn more() -> i64 => typed<1>(2.5, 3.5)
+const fn beside() -> i64 => after<1>(\"a\", 2.5)
+const fn beside_by_name() -> i64 => after(\"a\", 2.5, v: 1)",
+    );
+    for (function, candidate) in [
+        ("one", "typed(f64)"),
+        ("by_name", "typed(f64)"),
+        ("more", "typed(f64)"),
+        ("beside", "after(str, f64)"),
+        ("beside_by_name", "after(str, f64)"),
+    ] {
+        assert_eq!(selected(&checked, function), [candidate], "{function}");
+    }
+}
+
+/// GEN-2b, GEN-5h, GEN-8c (#2924): a generic value is an `f64` only where its
+/// type is one: not beside an input that the candidate takes as an `i64`. A
+/// candidate that takes the literals of both as an `f64` is still admitted.
+#[test]
+fn a_generic_value_widens_only_with_the_input_that_types_it() {
+    let missing = ["operator/operator.no_candidate"];
+    let none: [&str; 0] = [];
+    for (declared, candidate, calls, expected) in [
+        (
+            "const v: T, T>(x: T)",
+            "const v: f64>(x: i64)",
+            &[
+                "typed<1>(2)",
+                "typed(2, v: 1)",
+                "typed<1>(n)",
+                "typed(n, v: 1)",
+            ][..],
+            &missing[..],
+        ),
+        (
+            "const v: T, T>(x: T)",
+            "const v: f64>(x: f64)",
+            &["typed<1>(2)", "typed(2, v: 1)", "typed<1>(2.5)"][..],
+            &none[..],
+        ),
+        (
+            "const v: T, T>(x: T)",
+            "const v: i64>(x: i64)",
+            &["typed<1>(2)", "typed(2, v: 1)", "typed<1>(n)"][..],
+            &none[..],
+        ),
+        (
+            "const v: list<T>, T>(x: T)",
+            "const v: list<f64>>(x: i64)",
+            &["typed<[1, 2]>(2)", "typed(n, v: [1, 2])"][..],
+            &missing[..],
+        ),
+        (
+            "const v: T, T>(xs: ...T)",
+            "const v: f64>(xs: ...i64)",
+            &["typed<1>(2)", "typed(2, 3, v: 1)"][..],
+            &missing[..],
+        ),
+        (
+            "const v: T, T>(xs: ...T)",
+            "const v: f64>(xs: ...f64)",
+            &["typed<1>(2)", "typed(2, 3, v: 1)"][..],
+            &none[..],
+        ),
+        (
+            "const v: T, T>(x: i64)",
+            "const v: f64>(x: i64)",
+            &["typed<1, f64>(2)"][..],
+            &none[..],
+        ),
+        (
+            "const v: T, T>(x: i64)",
+            "const v: f64>(x: i64)",
+            &["typed<1, i64>(2)"][..],
+            &missing[..],
+        ),
+    ] {
+        for call in calls {
+            let checked = module(&format!(
+                "operator typed<{declared} -> i64
+impl const fn typed<{candidate} -> i64 => 1
+const fn call(n: i64) -> i64 => {call}"
+            ));
+            let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+            assert_eq!(codes, expected, "{candidate} {call}: {}", checked.report);
+        }
+    }
+}

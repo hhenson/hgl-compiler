@@ -129,7 +129,7 @@ use super::inference::{
 use super::lifting::preferred_call_role;
 use super::operators::ReflectedCall;
 use super::read_results::Event;
-use super::requests::{Requested, from_place};
+use super::requests::{Requested, each_public_input, from_place};
 use super::requirement_solver::{AdmissionFrame, Testing, Unjudged};
 use super::requirements::{Condition, GuardFacts, Unvalued, holds, intersect_results};
 pub(super) use super::selection::Settled;
@@ -2555,6 +2555,11 @@ impl<'a> Typer<'a> {
                 return Ok(false);
             }
         }
+        if widening
+            && !self.dependent_values_agree(public, (signature, type_packs), given, bound, wanted)
+        {
+            return Ok(false);
+        }
         let packs_fit = signature
             .parameters
             .iter()
@@ -2602,6 +2607,59 @@ impl<'a> Typer<'a> {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    /// GEN-2b, GEN-5h: an integer literal given to a generic value whose
+    /// declared type names a type parameter is an `f64` for this candidate
+    /// only where that type is one, by what the call writes, its place, or
+    /// the arguments as the candidate takes them. With
+    /// `operator typed<const v: T, T>(x: T)`, `typed<1>(2)` is no call of a
+    /// candidate with `v: f64` and `x: i64`, and one with an `f64` for both
+    /// takes both literals so.
+    fn dependent_values_agree(
+        &self,
+        public: &Signature,
+        (signature, type_packs): (&Signature, &[hir::TypePackArgument]),
+        given: &[Given],
+        bound: &[Place],
+        wanted: &Wanted,
+    ) -> bool {
+        let place_type = |place| {
+            self.tuple_argument_type(signature, type_packs, place)
+                .or_else(|| argument_place_type(signature, type_packs, place).cloned())
+        };
+        let mut widened = (given.iter().zip(bound)).filter_map(|(argument, &place)| {
+            let index = argument.key.generic_parameter(public)?;
+            let GenericKind::Value(declared) = &public.generics[index].kind else {
+                return None;
+            };
+            if place == Place::OperatorGeneric || !names_parameter(declared) {
+                return None;
+            }
+            let ty = place_type(place)?;
+            adapting::floats(argument.ty(), &ty).then_some((declared, ty))
+        });
+        let Some(first) = widened.next() else {
+            return true;
+        };
+        // An input is what it is alone, but where this candidate takes a
+        // literal in it as an `f64`.
+        let taken: Vec<Option<Type>> = (given.iter().zip(bound))
+            .map(|(argument, &place)| {
+                place_type(place).filter(|ty| adapting::floats(argument.ty(), ty))
+            })
+            .collect();
+        let (inputs, supplied) = each_public_input(public, given, |position, argument| {
+            taken[position].as_ref().unwrap_or_else(|| argument.ty())
+        });
+        let mut found = (wanted.said).map_or(vec![None; public.generics.len()], <[_]>::to_vec);
+        from_place(&inputs, wanted.place, &supplied, &mut found);
+        self.infer_operator_inputs(&inputs, &mut found, &supplied);
+        let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+        std::iter::once(first).chain(widened).all(|(declared, ty)| {
+            let public = super::inference::generic_value_place(declared, &own, &found);
+            !adapting::floats(&public, &ty)
+        })
     }
 
     /// True when the candidate `signature`, of an operator whose public

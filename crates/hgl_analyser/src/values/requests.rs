@@ -279,6 +279,39 @@ pub(super) fn public_inputs<'a>(public: &Signature, given: &'a [Given]) -> Vec<O
     inputs
 }
 
+/// The parameters of `public` with a homogeneous pack written out, one for
+/// each entry the call gives it, and what `type_of` says each is given, in
+/// declaration order (GEN-2b, FN-8). The first entry of `xs: ...T` then says
+/// what T is, as an argument of a fixed parameter does.
+pub(super) fn each_public_input<'a>(
+    public: &Signature,
+    given: &'a [Given],
+    type_of: impl Fn(usize, &'a Given) -> &'a Type,
+) -> (Signature, Vec<Option<&'a Type>>) {
+    let mut parameters = Vec::new();
+    let mut supplied = Vec::new();
+    for (index, parameter) in public.parameters.iter().enumerate() {
+        let before = parameters.len();
+        for (position, argument) in given.iter().enumerate() {
+            if argument.key.input_parameter(public) == Some(index) {
+                parameters.push(parameter.clone());
+                supplied.push(Some(type_of(position, argument)));
+            }
+        }
+        if parameters.len() == before {
+            parameters.push(parameter.clone());
+            supplied.push(None);
+        }
+    }
+    let inputs = Signature {
+        generics: public.generics.clone(),
+        parameters,
+        result: public.result.clone(),
+        reference: public.reference,
+    };
+    (inputs, supplied)
+}
+
 /// GEN-8: the same destination can occur directly or as a fallible
 /// success in an output membership requirement.
 pub(super) fn output_parameter(public: &Signature, ty: &Type) -> Option<usize> {

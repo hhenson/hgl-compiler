@@ -281,7 +281,7 @@ fn floats_literal(program: &Program, value: &Expr, alone: &Type, place: &Type) -
 }
 
 /// Whether `alone` has an `i64` where `place` has an `f64`, at any depth.
-fn floats(alone: &Type, place: &Type) -> bool {
+pub(super) fn floats(alone: &Type, place: &Type) -> bool {
     match (alone, place) {
         (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::F64)) => true,
         (Type::Nullable(alone), place) => floats(alone, place),
