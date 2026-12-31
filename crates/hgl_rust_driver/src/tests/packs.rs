@@ -62,30 +62,117 @@ fn run_pack(pack: &str, jobs: NonZeroUsize) -> Vec<(String, CaseOutcome)> {
         .collect()
 }
 
-/// Drop the source location and group backtick-quoted names and types.
+/// Strip a source location, including the build prefix when it introduces one.
+fn without_location(message: &str) -> &str {
+    let located = message.strip_prefix("build: ").unwrap_or(message);
+    let Some((_, coordinates)) = located.split_once(".hgl:") else {
+        return message;
+    };
+    let Some((line, rest)) = coordinates.split_once(':') else {
+        return message;
+    };
+    let Some((column, detail)) = rest.split_once(": ") else {
+        return message;
+    };
+    let decimal = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    if decimal(line) && decimal(column) {
+        detail
+    } else {
+        message
+    }
+}
+
+/// Group backtick-quoted names and types, keeping constructs named in refusals.
 fn reason(message: &str) -> String {
-    let message = message
-        .split_once(": ")
-        .filter(|(place, _)| place.contains(".hgl:"))
-        .map_or(message, |(_, text)| text);
-    message
-        .split('`')
-        .enumerate()
-        .map(|(i, part)| match (i % 2, part) {
-            (0, _) => part,
-            (_, "eval") => "`eval`",
-            _ => "…",
-        })
-        .collect()
+    let mut parts = without_location(message).split('`');
+    let mut plain = parts.next().unwrap();
+    let mut grouped = String::from(plain);
+    while let Some(quoted) = parts.next() {
+        let Some(after) = parts.next() else {
+            // An unmatched backtick is part of the original message.
+            grouped.push('`');
+            grouped.push_str(quoted);
+            break;
+        };
+        if fixed_construct(plain, quoted) {
+            grouped.push('`');
+            grouped.push_str(quoted);
+            grouped.push('`');
+        } else {
+            grouped.push('…');
+        }
+        grouped.push_str(after);
+        plain = after;
+    }
+    grouped
+}
+
+/// Recognise construct spellings in the wording that introduces them.
+fn fixed_construct(before: &str, quoted: &str) -> bool {
+    match quoted {
+        "map" | "reduce" => {
+            before.ends_with("a ") || before.ends_with("core's ") || before == " or "
+        }
+        "capture" | "case" | "for" | "ref" | "return" | "start" | "stop" | "switch" | "while" => {
+            before.ends_with("a ") || before.ends_with("the ")
+        }
+        "any" | "expect" | "if" => before.ends_with("an "),
+        "cache" | "state" => before.ends_with("the "),
+        "eval" => before.ends_with("an ") || before.ends_with("an unrecognized "),
+        "format" => before.ends_with(" in "),
+        "Call.text" => before.ends_with(" with "),
+        "Typed" => before.ends_with("a "),
+        "keys" => before.ends_with(" with "),
+        ".left" => before.ends_with(" join "),
+        "let" | "var" => before.ends_with(" a "),
+        "list<T>" => before.ends_with("unsized "),
+        "null" => before.ends_with("a ") || before.ends_with("supplied as "),
+        _ => false,
+    }
 }
 
 #[test]
 fn reasons_group_names_and_types_across_files() {
     assert_eq!(
         reason("a.hgl:1:2: the node `one` of type `list<i64>`"),
-        reason("b.hgl:3:4: the node `two` of type `list<f64>`")
+        reason("build: one/b.hgl:3:4: the node `two` of type `list<f64>`")
     );
+    assert_eq!(reason("build: one/a.hgl:1:2: unsupported"), "unsupported");
+    assert_eq!(
+        reason("build: one/a.hgl:line:2: unsupported"),
+        "build: one/a.hgl:line:2: unsupported"
+    );
+    assert_eq!(reason("the lifted call of `map`"), "the lifted call of …");
     assert_ne!(reason("the node `one`"), reason("the type `one`"));
+    for detail in [
+        "the hgl-rust target does not write a `map` yet",
+        "the hgl-rust target does not write a `reduce` yet",
+        "the hgl-rust target does not write an unrecognized `eval` argument form yet",
+    ] {
+        assert_eq!(reason(detail), detail);
+    }
+    assert_eq!(
+        reason(
+            "the hgl-rust target does not write a `map` over a connection of `dict<str, i64>` yet"
+        ),
+        "the hgl-rust target does not write a `map` over a connection of … yet"
+    );
+}
+
+/// Read the expected passes and reject duplicate case identities.
+fn passing_cases() -> BTreeSet<String> {
+    let list: toml::Table = LIST.parse().unwrap();
+    let mut expected = BTreeSet::new();
+    for case in list["passing"].as_array().unwrap() {
+        let name = case.as_str().unwrap();
+        assert!(expected.insert(name.to_owned()), "duplicate entry: {name}");
+    }
+    expected
+}
+
+#[test]
+fn the_passing_cases_list_has_unique_names() {
+    assert!(!passing_cases().is_empty(), "passing_cases.toml is empty");
 }
 
 /// TST-15: a failed case always fails the check. For cases not run, only
@@ -181,12 +268,7 @@ fn check_packs(packs: Vec<(&str, Vec<(String, CaseOutcome)>)>) {
         fs::write(path, &table).unwrap();
     }
 
-    let list: toml::Table = LIST.parse().unwrap();
-    let mut expected = BTreeSet::new();
-    for case in list["passing"].as_array().unwrap() {
-        let name = case.as_str().unwrap();
-        assert!(expected.insert(name.to_owned()), "duplicate entry: {name}");
-    }
+    let expected = passing_cases();
     for name in expected.difference(&passed) {
         problems.push(format!("no longer passes: {name}"));
     }

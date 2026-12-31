@@ -291,7 +291,10 @@ const STATIC: &[Check] = &[
     Check {
         krate: "hgl_rust_driver",
         program: Program::Lib,
-        tests: &["tests::the_manifests_name_every_package_and_its_place"],
+        tests: &[
+            "tests::the_manifests_name_every_package_and_its_place",
+            "tests::packs::the_passing_cases_list_has_unique_names",
+        ],
     },
     Check {
         krate: "hgl_targets",
