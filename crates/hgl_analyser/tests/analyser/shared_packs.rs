@@ -2928,3 +2928,83 @@ const fn relay<...Us>(g: const fn(...{Us}) -> i64, args: ...Us) -> bool => sampl
 ",
     );
 }
+
+#[test]
+fn projected_values_prove_only_their_own_callback_inputs() {
+    // GEN-7a.1, EXPR-7: each input comes from the same pack and position.
+    let source = "module m
+const fn many<...Ps>(f: const fn(...{Ps}) -> bool, values: ...Ps) -> bool => true
+const fn relay<...Us{1}, ...Vs{1}>(g: const fn(...{Us}) -> bool, xs: tuple<...Us>, ys: tuple<...Vs>) -> bool => many(g, xs[0])
+";
+    accepts(source);
+    expect(
+        &source.replace("xs[0]", "ys[0]"),
+        &[("type/type.mismatch", "ys[0]")],
+    );
+    let pair = source
+        .replace("Us{1}", "Us{2}")
+        .replace("xs[0]", "xs[0], xs[1]");
+    accepts(&pair);
+    expect(
+        &pair.replace("xs[1]", "xs[0]"),
+        &[("type/type.mismatch", "xs[0]")],
+    );
+}
+
+#[test]
+fn a_rebuilt_tuple_proves_the_forwarded_tail_in_either_order() {
+    // GEN-7a.1, EXPR-7 (#2943): compare the projections in both call paths.
+    for (parameters, arguments, later) in [
+        (
+            "xs: tuple<...Ps>, f: const fn(...{Ps}) -> bool",
+            "(xs[0],), g",
+            "g",
+        ),
+        (
+            "f: const fn(...{Ps}) -> bool, xs: tuple<...Ps>",
+            "g, (xs[0],)",
+            "(xs[0], xs[0])",
+        ),
+    ] {
+        let signature = format!("sample<...Ps>({parameters}) -> bool");
+        let relay = format!(
+            "const fn relay<...Us{{1}}>(xs: tuple<...Us>, g: const fn(...{{Us}}) -> bool) -> bool => sample({arguments})\n"
+        );
+        let pair = relay
+            .replace("Us{1}", "Us{2}")
+            .replace("(xs[0],)", "(xs[0], xs[1])");
+        let wrong = pair.replace("xs[1]", "xs[0]");
+        let function = format!("module m\nconst fn {signature} => true\n");
+        let operator =
+            format!("module m\noperator {signature}\nimpl const fn {signature} => true\n");
+        for declaration in [&function, &operator] {
+            accepts(&format!("{declaration}{relay}"));
+            accepts(&format!("{declaration}{pair}"));
+        }
+        expect(
+            &format!("{function}{wrong}"),
+            &[("type/type.mismatch", later)],
+        );
+        expect(
+            &format!("{operator}{wrong}"),
+            &[("operator/operator.no_candidate", "sample")],
+        );
+    }
+}
+
+#[test]
+fn each_unrelated_callback_needs_its_own_proof() {
+    // GEN-7a.1, FN-17b: no contradictory length supersedes either error.
+    let source = "module m
+const fn sample<...Ps>(xs: tuple<...Ps>, f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> bool => true
+const fn relay<...Us{1}, ...Vs{1}, ...Ws{1}>(xs: tuple<...Us>, g: const fn(...{Vs}) -> bool, h: const fn(...{Ws}) -> bool) -> bool => sample(xs, g, h)
+";
+    expect(
+        source,
+        &[("type/type.mismatch", "g"), ("type/type.mismatch", "h")],
+    );
+    expect(
+        &source.replace("...{Ws}", "...{Us}"),
+        &[("type/type.mismatch", "g")],
+    );
+}

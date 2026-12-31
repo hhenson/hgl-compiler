@@ -634,6 +634,16 @@ const fn relay<...Us{1}>(xs: tuple<...Us>, f: const fn(...{Us}) -> i64) -> bool
 "#;
     let named = source.replace("CONDITION", r#"requires "side" in arg_keys(Us)"#);
     accepts(&named);
+    // GEN-17a: a tuple equality supplies types and keeps the callback's keys.
+    let stated = named
+        .replace(", kwargs: ...{Ks}", "")
+        .replace(", side: xs[0]", "")
+        .replace("=> op_both", "&& tuple<...Us> == tuple<i64> => op_both");
+    accepts(&stated);
+    rejects_with(
+        &stated.replace(r#""side" in arg_keys(Us) && "#, ""),
+        "operator/operator.no_candidate",
+    );
     rejects_with(
         &source.replace("CONDITION", ""),
         "operator/operator.no_candidate",

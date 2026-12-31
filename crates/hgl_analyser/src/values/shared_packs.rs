@@ -13,7 +13,7 @@
 
 use crate::declared::MemberTypes;
 use crate::values::candidates::GivenOperands;
-use crate::values::operands::SourceOperands;
+use crate::values::operands::{DeclarationOperands, SourceOperands};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
@@ -113,6 +113,8 @@ struct Callback<'a> {
     slot: usize,
     /// Where its argument is written.
     at: Location,
+    /// GEN-17a: the naming reflection before a tuple equality adds types.
+    original: &'a TypePackArgument,
     /// What it reflected, when it read as a function.
     reflected: Option<Cow<'a, TypePackArgument>>,
     /// The lengths the pack can have for it, its forwarded pack included.
@@ -166,6 +168,8 @@ struct Shape {
     /// GEN-7a.1: only one bare trailing splice can match a callback.
     /// Record its prefix length and declaration, even for a fixed width.
     tail: Option<(usize, Location)>,
+    /// The caller must prove the width before an operator narrows it.
+    fixed_width: bool,
     open: bool,
 }
 
@@ -178,29 +182,42 @@ impl Shape {
             back: (0..).zip(types.iter().rev().cloned()).collect(),
             range: (count, Some(count)),
             tail: None,
+            fixed_width: true,
             open: false,
         }
     }
 
     /// GEN-7a.1: a shared unknown tail must start at the same input.
     fn same_tail(&self, other: &Shape) -> bool {
-        (!self.open && !other.open) || (self.tail.is_some() && self.tail == other.tail)
+        let (open, closed) = match (self.open, other.open) {
+            (false, false) => return true,
+            (true, true) => return self.tail.is_some() && self.tail == other.tail,
+            (true, false) => (self, other),
+            (false, true) => (other, self),
+        };
+        open.tail_mismatch(closed.front.iter().map(|(_, ty)| Cow::Borrowed(ty)))
+            .is_none()
     }
 
-    /// GEN-7a.1, EXPR-7, GEN-17a: written values can prove an unknown
-    /// callback tail by supplying its own tuple members in order.
-    fn matches_tail_entries<'a>(&self, values: impl Iterator<Item = &'a Type>) -> bool {
+    /// GEN-7a.1, EXPR-7: a written tuple or value list proves a fixed
+    /// tail only by giving its own members in order. Widths were checked
+    /// before comparing entries. Return the first unproved position.
+    fn tail_mismatch<'a>(&self, values: impl Iterator<Item = Cow<'a, Type>>) -> Option<usize> {
         let Some((prefix, source)) = self.tail else {
-            return false;
+            return Some(0);
         };
-        values.skip(prefix).enumerate().all(|(index, ty)| {
-            matches!(ty, Type::PackMember {
+        if !self.fixed_width {
+            return Some(prefix);
+        }
+        values.skip(prefix).enumerate().find_map(|(index, ty)| {
+            let member = matches!(ty.as_ref(), Type::PackMember {
                     pack,
                     key: Constant { value: ConstantValue::Int(position), .. },
                     by_position: true,
                     sequence: None,
                     ..
-                } if *pack == source && usize::try_from(*position) == Ok(index))
+                } if *pack == source && usize::try_from(*position) == Ok(index));
+            (!member).then_some(prefix + index)
         })
     }
 
@@ -623,7 +640,7 @@ impl Typer<'_> {
             .and_then(|(_, value)| value.as_ref());
         let receiver = shared.generics[pack.parameter].at;
         names_pack(shared.patterns.iter().copied(), receiver) == Some(callback.slot)
-            && self.callback_forwards_keys(*source, callback.reflected.as_deref(), given)
+            && self.callback_forwards_keys(*source, callback.original, given)
     }
 
     /// GEN-17a. Passing the caller's naming callback with the same
@@ -631,19 +648,17 @@ impl Typer<'_> {
     fn callback_forwards_keys(
         &self,
         source: Location,
-        reflected: Option<&TypePackArgument>,
+        reflected: &TypePackArgument,
         given: Option<&Expr>,
     ) -> bool {
         let own = &self.env.signature.parameters;
         let Some(named) = names_pack(own.iter().map(|own| &own.ty), source) else {
             return false;
         };
-        let whole = reflected.is_some_and(|reflected| {
-            reflected.types.is_empty()
-                && reflected.forwarded_from == Some(source)
-                && (reflected.reflected.as_ref())
-                    .is_some_and(|inputs| inputs.prefix.len() == inputs.fixed)
-        });
+        let whole = reflected.types.is_empty()
+            && reflected.forwarded_from == Some(source)
+            && (reflected.reflected.as_ref())
+                .is_some_and(|inputs| inputs.prefix.len() == inputs.fixed);
         let passed = given.is_some_and(|value| {
             matches!(&value.kind, ExprKind::StaticCallable(callee)
                 if matches!(**callee, Callee::Parameter { parameter, .. } if parameter == named))
@@ -738,8 +753,8 @@ impl Typer<'_> {
                     .map(|entry| entry.value.at())
                     .collect();
                 self.check_value_pack_count(list, &generic.name, range, &given, computed);
-                // GEN-7a.1: explicit values cannot establish the types of a
-                // forwarded tail. A computed spread waits for GEN-7j.
+                // GEN-7a.1, EXPR-7: inspect the actual projections. A
+                // computed spread waits for GEN-7j.
                 let count = given.len() as u64;
                 if !computed
                     && list.spreads().next().is_none()
@@ -749,11 +764,29 @@ impl Typer<'_> {
                     && let Some(source) = sources.iter().find(|s| s.shape.open)
                     && let Some(callback) = source.at
                 {
+                    let values = shared
+                        .assigned
+                        .iter()
+                        .zip(shared.values)
+                        .filter(|(entry, _)| entry.slot == Some(slot))
+                        .map(|(entry, value)| {
+                            if let Some(value) = value {
+                                return Cow::Borrowed(&value.ty);
+                            }
+                            // Pack arguments can still be waiting for their place.
+                            if takes_its_type(&entry.value) || !self.may_reread() {
+                                return Cow::Owned(Type::Unknown);
+                            }
+                            let mark = self.mark();
+                            let ty = self.read_source(&entry.value, None).ty;
+                            self.take_back(mark, false);
+                            Cow::Owned(ty)
+                        });
+                    let Some(index) = source.shape.tail_mismatch(values) else {
+                        continue;
+                    };
                     let at = if source.order < Some(slot) {
-                        given
-                            .get(source.shape.front.len())
-                            .copied()
-                            .unwrap_or(callback)
+                        given.get(index).copied().unwrap_or(callback)
                     } else {
                         callback
                     };
@@ -1021,10 +1054,12 @@ impl Typer<'_> {
             }
             found
         };
+        let range = self.call_pack_widths(pack);
         Shape {
             front: settled(&mut pack.types.iter()),
             back: settled(&mut pack.types.iter().rev()),
-            range: self.call_pack_widths(pack),
+            range,
+            fixed_width: range.1 == Some(range.0),
             tail: match pack.types.split_last() {
                 Some((ty @ Type::Parameter { at, .. }, prefix))
                     if self.is_pack_marker(ty) && !prefix.iter().any(splice) =>
@@ -1045,6 +1080,48 @@ impl Typer<'_> {
         written.mark_sources(|ty| Some(enclosing[expanded_pack(ty, enclosing)?].at));
         if let Some(packs) = self.env.inputs.type_packs {
             packs.place_forwarded(&mut written);
+        } else if !written.tuple_sources.is_empty()
+            && let Some(condition) = self.env.declaration.written_condition(self.env.program)
+        {
+            // GEN-29a.4: only a positive tuple equality fixes the entries
+            // written out for an expansion. Keep the call's explicit pack
+            // even when the equality supplies no types.
+            let mut equalities = Vec::new();
+            super::requirements::conjoined_terms(
+                &condition,
+                &|term| term.predicate() == Some(crate::body::terms::Predicate::Equal),
+                &mut equalities,
+            );
+            let mut packs = Vec::new();
+            for equality in equalities {
+                let Some((a, b)) = equality.predicate_pair() else {
+                    continue;
+                };
+                for (lhs, rhs) in [(&a, &b), (&b, &a)] {
+                    let Some(Type::Tuple(left)) = self.env.written_of(lhs.owner, lhs.used) else {
+                        continue;
+                    };
+                    let [Type::Parameter { at, .. }] = left.as_slice() else {
+                        continue;
+                    };
+                    if !written.tuple_sources.contains(at) {
+                        continue;
+                    }
+                    let Some(Type::Tuple(types)) = self.env.written_of(rhs.owner, rhs.used) else {
+                        continue;
+                    };
+                    if types
+                        .iter()
+                        .any(|ty| expanded_pack(ty, enclosing).is_some())
+                    {
+                        continue;
+                    }
+                    if let Some(slot) = enclosing.iter().position(|g| g.at == *at) {
+                        packs.push(TypePackArgument::positional(slot, types.clone()));
+                    }
+                }
+            }
+            PackTypes::new(enclosing, &packs).place_forwarded(&mut written);
         }
         written
     }
@@ -1211,7 +1288,8 @@ impl Typer<'_> {
     /// and the lengths that still satisfy the remaining sources.
     fn hold_sources(&mut self, sources: &[Source], name: &str) -> (Vec<Location>, Lengths) {
         let mut lengths = Lengths::default();
-        let mut unshown = None;
+        let mut unshown = Vec::new();
+        let mut incompatible_lengths = false;
         let mut reported: Vec<Location> = Vec::new();
         for (index, later) in sources.iter().enumerate() {
             let mut trial = lengths.clone();
@@ -1227,6 +1305,7 @@ impl Typer<'_> {
                 && sources[..index]
                     .iter()
                     .any(|earlier| !earlier.tuple && earlier.shape.exact());
+            let mut pending = None;
             for earlier in &sources[..index] {
                 // A function completes a tuple that left types open; the
                 // fit reports the element that disagrees.
@@ -1251,7 +1330,12 @@ impl Typer<'_> {
                 let contextual = later.tuple && !earlier.tuple && !later.symbolic;
                 let meets = fits
                     && (contextual || earlier.shape.constrain(&later.shape, Type::eq, &mut trial));
-                if meets && earlier.shape.same_tail(&later.shape) {
+                // A pending source still constrains the common length,
+                // but cannot by itself disprove a later argument's tail.
+                if meets
+                    && (earlier.shape.same_tail(&later.shape)
+                        || unshown.iter().any(|(at, _)| earlier.at == Some(*at)))
+                {
                     continue;
                 }
                 let message = if !fits && index > 1 {
@@ -1274,23 +1358,29 @@ impl Typer<'_> {
                         "the types a forwarded pack holds are not known where it is forwarded",
                     );
                     if earlier.shape.open && later.shape.open {
-                        unshown.get_or_insert((at, report));
+                        pending.get_or_insert(report);
                         continue;
                     }
                 }
+                incompatible_lengths |= !fits;
                 reported.push(at);
                 self.results.diagnostics.emit(report);
                 break;
             }
             if fits && !reported.contains(&at) {
                 lengths = trial;
+                if let Some(report) = pending {
+                    unshown.push((at, report));
+                }
             }
         }
-        if reported.is_empty()
-            && let Some((at, report)) = unshown
-        {
-            reported.push(at);
-            self.results.diagnostics.emit(report);
+        if !incompatible_lengths {
+            for (at, report) in unshown {
+                if !reported.contains(&at) {
+                    reported.push(at);
+                    self.results.diagnostics.emit(report);
+                }
+            }
         }
         (reported, lengths)
     }
@@ -1330,6 +1420,7 @@ impl Typer<'_> {
                 shape.tail = Some((types.len(), source));
             }
             shape.open = true;
+            shape.fixed_width = range.1 == Some(range.0);
             shape.range = range;
         }
         shape
@@ -1385,7 +1476,8 @@ impl Typer<'_> {
                     });
                 let own = admits.unwrap_or((0, None));
                 // Borrow the reflection unless a stated equality supplies entries.
-                let mut reflected = Cow::Borrowed(reflected);
+                let original = reflected;
+                let mut reflected = Cow::Borrowed(original);
                 let range = self.complete_reflection(&mut reflected, own);
                 let fixed = reflected.types.len() as u64;
                 let known_tail =
@@ -1393,6 +1485,7 @@ impl Typer<'_> {
                 Callback {
                     slot,
                     at: shared.assigned[position].value.at(),
+                    original,
                     reflected: read.then_some(reflected),
                     range,
                     known_tail: read && known_tail,
@@ -1495,6 +1588,11 @@ impl Typer<'_> {
                 .named_pack
                 .as_ref()
                 .map_or((0, None), |tail| tail.bounds);
+            // GEN-17a: stated types do not add fixed inputs to the
+            // callback that supplies the names.
+            let forwards_keys = pack.forwarded_from.is_some_and(|source| {
+                self.callback_forwards_keys(source, &pack, Some(&given[callback].value))
+            });
             let mut pack = Cow::Owned(pack);
             let range = self.complete_reflection(&mut pack, own);
             let pack = pack.into_owned();
@@ -1529,8 +1627,11 @@ impl Typer<'_> {
                     if count < shape.range.0
                         || shape.range.1.is_some_and(|high| count > high)
                         || shape.open
-                            && (range != (count, Some(count))
-                                || !shape.matches_tail_entries(values.clone().map(Given::ty)))
+                            && shape
+                                .tail_mismatch(
+                                    values.clone().map(|value| Cow::Borrowed(value.ty())),
+                                )
+                                .is_some()
                     {
                         return Err(PackConflict::Candidate);
                     }
@@ -1573,11 +1674,7 @@ impl Typer<'_> {
                     && names_pack(signature.parameters.iter().map(|p| &p.ty), generic.at)
                         == Some(slot)
                 {
-                    capture.keys_forwarded = self.callback_forwards_keys(
-                        *source,
-                        Some(&pack),
-                        Some(&given[callback].value),
-                    );
+                    capture.keys_forwarded = forwards_keys && pack.forwarded_from == Some(*source);
                 }
                 let tuple_shape = self.tuple_shape(capture);
                 let meets = shape.meets(&tuple_shape, crate::declared::agree);
@@ -1611,7 +1708,13 @@ impl Typer<'_> {
                     }
                 }
             }
-            if !bound && !shape.open {
+            // GEN-17a: keep the symbolic tuple that carries the caller's keys.
+            let named_tuple = type_packs.iter().any(|capture| {
+                capture.parameter == index
+                    && capture.keys_forwarded
+                    && capture.forwarded_from.is_some()
+            });
+            if !bound && !shape.open && !named_tuple {
                 // An empty forwarded tail leaves just the fixed inputs.
                 pack.forwarded_from = None;
                 type_packs.retain(|current| current.parameter != index);

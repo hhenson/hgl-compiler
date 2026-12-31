@@ -60,6 +60,8 @@ function compares two values of any struct field by field.
 - A size that a `const fn` computes from a constant,
   `flat_batch<readings_for(VENUES)>(2.5)` ([GEN-8][generics],
   [FN-1][functions]).
+- A comparison of a constant as a generic argument,
+  `report_label<VENUES<3>()` ([GEN-14][generics]).
 - The helper `start_batch` wraps a first reading in a list whose element type
   is the reading's type ([GEN-7d][generics]).
 - Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
@@ -1146,6 +1148,22 @@ const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..
 test a_batch_size_is_computed_from_the_venues {
     let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
     assert mean(quiet) == 2.5
+}
+```
+
+`report_label` picks its heading from a comparison of the same constant.
+The first `>` closes the argument list, so the `<` after `VENUES` compares,
+with or without spaces ([GEN-14][generics]). A greater-than comparison there
+needs parentheses.
+
+```hgl
+/** Label a desk's report. `single` is settled as the program is compiled. */
+const fn report_label<const single: bool>() -> str =>
+    if single { "one page" } else { "page per venue" }
+
+test a_report_is_labelled_by_its_venue_count {
+    assert report_label<VENUES<3>() == "one page"
+    assert [report_label<VENUES<2>(), "summary"] == ["page per venue", "summary"]
 }
 ```
 

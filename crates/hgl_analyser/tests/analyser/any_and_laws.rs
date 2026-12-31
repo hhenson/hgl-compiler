@@ -3046,6 +3046,16 @@ fn stated_keys_pass_on_only_with_the_function_that_names_them() {
     let (states, denies) = ("\"a\" in arg_keys(Us)", "!(\"a\" in arg_keys(Us))");
     each_is(&[
         (program(has, f, states, "f"), true),
+        // GEN-17a: stating the types does not replace the callback's keys.
+        (
+            program(
+                has,
+                f,
+                &format!("{states} && tuple<...Us> == tuple<i64>"),
+                "f",
+            ),
+            true,
+        ),
         (program(not, f, denies, "f"), true),
         (program(has, two, states, "f"), true),
         (program(has, two, states, "h"), false),
