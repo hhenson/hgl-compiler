@@ -179,6 +179,12 @@ test equal_switch {
         [false, _, true], [{1: 7}], [{1: 7, 2: 4}]) == [_, 1]
 }
 
+# MAP-7, END-10. Even the complete dictionaries can be equal.
+test equal_books {
+    assert eval quotes([_, {1,}, delta<set<i64>>(removed: {1,})],
+        [false, _, true], [{1: 7}], [{1: 5}, {1: 7}]) == [_, 1]
+}
+
 test price_repeat {
     assert eval quotes([_, {1,}, delta<set<i64>>(removed: {1,})],
         [false, _, false], [{1: 7}, _, {1: 7}], [{1: 9}]) == [_, 1]

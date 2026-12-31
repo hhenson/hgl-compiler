@@ -33,7 +33,7 @@ impl<'a> Typer<'a> {
                 } else if let (Some(left), Some(right)) = (left_type, right_type) {
                     // TYPE-14: a parameter's `?` that marks omission is
                     // no part of what it takes.
-                    let (left, right) = (left.omission_removed(), right.omission_removed());
+                    let (left, right) = (self.omission_removed(left), self.omission_removed(right));
                     if matches!(left_place, Place::Generic(_))
                         && matches!(right_place, Place::Generic(_))
                         && let Some(node) = &argument.node
@@ -353,7 +353,7 @@ impl<'a> Typer<'a> {
         expected: &Type,
         widening: bool,
     ) -> Option<bool> {
-        let expected = expected.omission_removed();
+        let expected = self.omission_removed(expected);
         if !whole(expected) {
             return None;
         }
@@ -375,7 +375,7 @@ impl<'a> Typer<'a> {
             || self.lifted_window(expected, true, &argument.value, Takes::Parameters)
             || self.lifted_fixed_list(expected, &argument.value)
         {
-            held = crate::held_type(self.env.program, argument.ty().omission_removed());
+            held = crate::held_type(self.env.program, self.omission_removed(argument.ty()));
             &held
         } else if let Some(alone) = &argument.alone {
             // GEN-5l.2: its fields are compared one by one, apart from it.
@@ -521,7 +521,7 @@ impl<'a> Typer<'a> {
         let actual = if literal && accepts_float(expected) {
             &floated
         } else {
-            actual.omission_removed()
+            self.omission_removed(actual)
         };
         if !whole(actual) {
             return None;
@@ -529,13 +529,15 @@ impl<'a> Typer<'a> {
         // GEN-5, TYPE-10: a fixed-size list at an unsized `list<T>` is an
         // exact match, not a widening; specificity then ranks `list<T, N>`
         // over `list<T>` (GEN-12).
-        if agree(actual, expected) || fixed_list_for_unsized(expected, actual) {
+        if agree(actual, expected) {
             return Some(false);
+        }
+        if let Some(widened) = fixed_list_widening(expected, actual) {
+            return Some(widened);
         }
         (matches!(expected, Type::Scalar(Scalar::Any))
             || (matches!(expected, Type::Nullable(_)) || wider_delta(expected))
                 && self.admits(expected, actual)
-            || fixed_list_for_parameter(expected, actual)
             || self.widens(actual, expected))
         .then_some(true)
     }

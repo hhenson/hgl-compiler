@@ -79,13 +79,29 @@ pub(super) fn may_compete(
 /// entries are read again as its own types, and a constructor there no longer
 /// tells whether it takes its type from its place.
 fn has_placed_sequence(program: &Program, value: &Expr) -> bool {
-    let listed = |ty: &Type| ty.any_part(&|ty| matches!(ty, Type::List { .. }), &|_| false);
-    let mut found = false;
-    value.walk_nodes(&mut |part| {
-        found |= matches!(part, Node::Expression(part) if listed(&part.ty)
-            && (matches!(part.kind, ExprKind::Construct { .. }) || adapts(program, part)));
-    });
-    found
+    #[cfg(test)]
+    super::tests::SEQUENCE_VISITS.with(|count| count.set(count.get() + 1));
+    // GEN-5g, OPS-1: follow only the places collect_placed can reach.
+    // In particular, a selected operator owns its operands, including the
+    // entire prefix on the left of a chain of additions.
+    let placed = |part: &Expr| has_placed_sequence(program, part);
+    match &value.kind {
+        ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => entries.iter().any(placed),
+        ExprKind::Pairs(entries) => entries
+            .iter()
+            .any(|(key, item)| placed(key) || placed(item)),
+        ExprKind::Construct { arguments, .. } | ExprKind::Call { arguments, .. }
+            if matches!(value.kind, ExprKind::Construct { .. }) || adapts(program, value) =>
+        {
+            value
+                .ty
+                .any_part(&|ty| matches!(ty, Type::List { .. }), &|_| false)
+                || arguments.iter().any(|argument| placed(&argument.value))
+        }
+        kind => kind
+            .branch_values()
+            .is_some_and(|values| values.into_iter().any(placed)),
+    }
 }
 
 /// Whether a candidate's parameter, an argument or the requested result has

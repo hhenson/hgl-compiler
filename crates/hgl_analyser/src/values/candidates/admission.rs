@@ -618,7 +618,7 @@ impl<'a> Typer<'a> {
             || (value_candidate
                 || constant && self.category(&given.value) == hir::ValueCategory::Value)
                 && place.parameter().is_some()
-                && (fixed_list_for_parameter(ty, given.ty())
+                && (fixed_list_for_parameter(ty, self.omission_removed(given.ty()))
                     || value_candidate && self.lifted_fixed_list(ty, &given.value))
             // TYPE-11, FN-12: an unsized `list<T>` parameter of a
             // value candidate accepts a window's connection in

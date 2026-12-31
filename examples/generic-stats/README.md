@@ -603,6 +603,24 @@ test quotes_compare_by_their_own_equality_inside_values {
 }
 ```
 
+Two firm offers in tuples also match across venues. The tuples compare
+their `Offer` positions, and the held `FirmOffer` values compare their
+optional quotes by `Quote`'s own equality ([OPS-2][core-scalar], [OPS-14][core-scalar]).
+
+```hgl
+abstract struct Offer { quote: Quote? }
+struct FirmOffer : Offer {}
+
+const fn matching_offers(a: Offer, b: Offer) -> bool => (a, 1) == (b, 1)
+
+test offers_match_across_venues {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = FirmOffer(quote: Quote(venue: "north", price: price))
+    let second = FirmOffer(quote: Quote(venue: "south", price: price))
+    assert matching_offers(first, second)
+}
+```
+
 A lot is a quote and a quantity. `same_lot` wraps each quote in a tuple
 with its quantity and compares the tuples. Which `==` the quote part
 takes is selected in the instance, where `T` is `Quote`, so two lots
