@@ -219,7 +219,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `shlex` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the run paths of CMake's link flags, and a checked document's `$ hgl ...` line, split into arguments as a POSIX shell splits them |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
 | `tempfile` | `hgl_net_shm` on macOS, `hgl_cli`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_build_tool`, `hgl_fetch`, `hgl_driver`, `hgl_manifest`'s and `hgl_release_notes`'s tests | private unlinked ring storage on macOS, temporary files and atomic staging for JSON results, documentation, builds, releases, fetched library trees, the lock and tests |
-| `walkdir` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s tests | source discovery, SDK and release-tree inspection, checked-document discovery, and the CLI source guard |
+| `walkdir` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s and `hgl_rust_driver`'s tests | source discovery, SDK and release-tree inspection, checked-document discovery, the CLI source guard, and the Rust runtime build that tests share |
 | `same-file` | `hgl_driver` on Windows, `hgl_hgraph_driver` outside Unix | compares open test records with host results and checks outputs for aliases of discovered inputs. The hgraph driver uses device and inode numbers on Unix. |
 | `shared_child` | `hgl_driver` | waits for a test executable in one thread while its time limit or the interrupt handler can end it from another. Its timed wait is left out: it needs SIGCHLD unblocked |
 | `dirs` | `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_fetch` | the user's cache directory, where the targets' builds and the fetched library trees are kept |

@@ -288,15 +288,7 @@ fn read_examples(
     ordinal: &mut usize,
     examples: &mut Vec<Example>,
 ) {
-    let mut offset = 0;
-    let starts: Vec<_> = lines
-        .iter()
-        .map(|line| {
-            let start = offset;
-            offset += line.text.len() + 1;
-            start
-        })
-        .collect();
+    let starts: Vec<_> = joined_starts(lines).collect();
     let text = joined(lines, |line| line.text);
     let mut markdown = Parser::new_ext(&text, Options::ENABLE_TABLES).into_offset_iter();
     while let Some((event, fence)) = markdown.next() {
@@ -441,16 +433,10 @@ impl<'a> Section<'a> {
             })
             .collect();
         let lines = trim_blank(&lines);
-        let mut offset = 0;
         Prose {
             text: joined(lines, |line| line.text),
-            starts: lines
-                .iter()
-                .map(|line| {
-                    let start = (offset, line.start);
-                    offset += line.text.len() + 1;
-                    start
-                })
+            starts: joined_starts(lines)
+                .zip(lines.iter().map(|line| line.start))
                 .collect(),
         }
     }
@@ -734,4 +720,14 @@ fn trim_blank<'a, 'text>(lines: &'a [Line<'text>]) -> &'a [Line<'text>] {
 
 fn joined<'text>(lines: &[Line<'text>], text: impl Fn(&Line<'text>) -> &'text str) -> String {
     lines.iter().map(text).collect::<Vec<_>>().join("\n")
+}
+
+/// Where each line starts in the text that [`joined`] makes of the lines'
+/// own text, with one byte for the line feed between two.
+fn joined_starts(lines: &[Line<'_>]) -> impl Iterator<Item = usize> {
+    lines.iter().scan(0, |next, line| {
+        let start = *next;
+        *next += line.text.len() + 1;
+        Some(start)
+    })
 }
