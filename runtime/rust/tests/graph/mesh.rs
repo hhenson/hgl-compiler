@@ -110,7 +110,7 @@ node! {
 node! {
     /// Tells what it finds at a quote that wakes it not, as the clock ticks and
     /// as it stops.
-    Quoted, 15, {}, (quote: i64, clock: i64) -> i64,
+    Quoted, 15, {}, (quote: i64, _clock: i64) -> i64,
     |_own, _out, _cx| {
         say(format!("{} lost {}", i64::whole(quote), quote.lost()));
     }
