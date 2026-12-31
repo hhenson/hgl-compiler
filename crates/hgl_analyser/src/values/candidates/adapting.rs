@@ -9,9 +9,7 @@
 //! (GEN-5d), as a tuple written out is (GEN-5h, GEN-5l).
 
 use super::exact::widening_order;
-use super::{
-    Chosen, GivenOperands, Place, Specific, argument_place_type, constructor_field_places,
-};
+use super::{GivenOperands, Place, Specific, constructor_field_places};
 use crate::body::terms::{Role, Term};
 use crate::declared::{agree, mentions};
 use crate::hir::{self, Callee, Expr, ExprKind, Stmt};
@@ -104,30 +102,6 @@ impl Typer<'_> {
                 || given.node.as_ref().is_none_or(holds_callback))
     }
 
-    /// Of candidates that every step of GEN-5 leaves tied, keep those that take
-    /// each argument with the `i64` it has alone, where another has an
-    /// operator's call in it answer an `f64` instead ([`widened`]): `Box<i64>`
-    /// before `Box<f64>` for a `Box(value: pick(n))` that is a `Box<i64>` alone.
-    /// It is no widening of GEN-5d, so it says nothing at R5 (GEN-5l.3).
-    pub(super) fn prefer_alone(&self, selected: &mut Vec<Chosen<'_>>, given: &[Given]) {
-        let program = self.env.program;
-        let keeps: Vec<bool> = (selected.iter())
-            .map(|chosen| {
-                given.iter().zip(&chosen.bound).all(|(argument, &place)| {
-                    let ty = argument_place_type(&chosen.taken, &chosen.type_packs, place);
-                    let (Some(alone), Some(ty)) = (&argument.alone, ty) else {
-                        return true;
-                    };
-                    !floats(alone, ty) || widened(program, argument, ty)
-                })
-            })
-            .collect();
-        if keeps.contains(&true) {
-            let mut keeps = keeps.into_iter();
-            selected.retain(|_| keeps.next().unwrap_or(true));
-        }
-    }
-
     /// `operand` of an `==` beside one of type `other`. TYPE-14, OPS-2: beside
     /// a `T?` it is read as the T, as a tuple written out is, where it is one
     /// when read so: `Box(value: 1)` beside a `Box<f64>?` is a `Box<f64>`.
@@ -187,6 +161,24 @@ fn floats_literal(program: &Program, value: &Expr, alone: &Type, place: &Type) -
     };
     let payloads = (not_null(Some(alone)), not_null(Some(place)));
     match &value.kind {
+        // EXPR-9: a dictionary written out is read as pairs or as a sequence.
+        ExprKind::Pairs(_) | ExprKind::Sequence(_)
+            if matches!(payloads, (Some(Type::Dict { .. }), Some(Type::Dict { .. }))) =>
+        {
+            if let (
+                Some(Type::Dict { key, value: item }),
+                Some(Type::Dict {
+                    key: place_key,
+                    value: place_item,
+                }),
+            ) = payloads
+            {
+                for (entry_key, entry_item) in hir::dictionary_entries(value) {
+                    add(entry_key, Some(&**key), Some(&**place_key));
+                    add(entry_item, Some(&**item), Some(&**place_item));
+                }
+            }
+        }
         ExprKind::Construct {
             module,
             declaration,

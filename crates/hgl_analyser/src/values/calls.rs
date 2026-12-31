@@ -5037,8 +5037,9 @@ pub(crate) mod tests {
     /// GEN-5h, GEN-5l: `Box(value: pick(n, 0, "a"))` is a `Box<i64>` alone, and
     /// a `Box<f64>` where that is expected, with the `0` an `i64` in both. So
     /// R3 counts no literal, and no place widens it at R5: an `any` does, and
-    /// what another argument prefers stands. Candidates that tie leave it the
-    /// type it has alone. A literal beside the call still counts (#4579).
+    /// what the other arguments prefer stands. Where they prefer neither the
+    /// call is ambiguous, as no other rule orders candidates (GEN-5). So it is
+    /// in a dictionary. A literal beside the call still counts (#4579).
     #[test]
     fn an_operator_call_in_a_constructor_is_no_widened_literal() {
         let header = concat!(
@@ -5047,26 +5048,83 @@ pub(crate) mod tests {
             "operator pick<X, P, R>(x: X, step: i64, tag: P) -> R\n",
             "impl const fn pick<X>(x: X, step: i64, tag: str) -> i64 => step\n",
             "impl const fn pick<X>(x: X, step: i64, tag: str?) -> X => x\n",
-            "operator side<B, C, R>(b: B, c: C) -> R\n",
+            "operator side<B, C, D, R>(b: B, c: C, d: D) -> R\n",
         );
         let boxed = "Box(value: pick(n, 0, \"a\"))";
         let paired = "Pair(first: pick(n, 0, \"a\"), second: 1)";
-        for (argument, first, second) in [
-            (boxed, "b: Box<f64>, c: f64", "b: any, c: f64"),
-            (boxed, "b: Box<i64>, c: f64", "b: Box<f64>, c: f64"),
-            (boxed, "b: Box<f64>, c: f64", "b: Box<i64>, c: any"),
-            (paired, "b: Pair<f64, i64>, c: f64", "b: any, c: f64"),
-            (paired, "b: any, c: f64", "b: Pair<f64, f64>, c: f64"),
+        // Braces name a dictionary; brackets are a list below an `any` (GEN-5g).
+        let keyed = "Box(value: {\"k\": pick(n, 0, \"a\")})";
+        let literal = "Box(value: {\"k\": 1})";
+        // Each argument, the types of the candidate that is selected and of the
+        // other, and whether one is: neither is where the call is ambiguous.
+        for (argument, [b, c, d], [other_b, other_c, other_d], told) in [
+            (
+                boxed,
+                ["Box<f64>", "f64", "f64"],
+                ["any", "f64", "f64"],
+                true,
+            ),
+            (
+                boxed,
+                ["Box<f64>", "f64", "f64"],
+                ["Box<i64>", "any", "f64"],
+                true,
+            ),
+            (
+                boxed,
+                ["Box<i64>", "f64", "f64"],
+                ["Box<f64>", "f64", "f64"],
+                false,
+            ),
+            (
+                boxed,
+                ["Box<i64>", "any", "f64"],
+                ["Box<f64>", "f64", "any"],
+                false,
+            ),
+            (
+                paired,
+                ["Pair<f64, i64>", "f64", "f64"],
+                ["any", "f64", "f64"],
+                true,
+            ),
+            (
+                paired,
+                ["any", "f64", "f64"],
+                ["Pair<f64, f64>", "f64", "f64"],
+                true,
+            ),
+            (
+                keyed,
+                ["Box<dict<str, f64>>", "f64", "f64"],
+                ["any", "f64", "f64"],
+                true,
+            ),
+            (
+                literal,
+                ["any", "f64", "f64"],
+                ["Box<dict<str, f64>>", "f64", "f64"],
+                true,
+            ),
         ] {
-            let taken = format!("impl const fn side({first}) -> str => \"taken\"\n");
-            let other = format!("impl const fn side({second}) -> bool => false\n");
+            let taken = format!("impl const fn side(b: {b}, c: {c}, d: {d}) -> str => \"taken\"\n");
+            let other = format!(
+                "impl const fn side(b: {other_b}, c: {other_c}, d: {other_d}) -> bool => false\n"
+            );
             for candidates in [format!("{taken}{other}"), format!("{other}{taken}")] {
                 let body = format!(
                     "{header}{candidates}const fn g(n: f64) -> str {{\n    \
-                     let held = side({argument}, n)\n    return held\n}}\n"
+                     let held = side({argument}, n, n)\n    return held\n}}\n"
                 );
                 let (diagnostics, ..) = check_with_read_counts(&body);
-                assert!(!diagnostics.has_errors(), "{candidates}: {diagnostics:?}");
+                let ambiguous = diagnostics.as_slice().iter().any(|found| {
+                    found.code
+                        == hgl_diagnostics::Code::Catalogued(crate::codes::OPERATOR_AMBIGUOUS)
+                });
+                assert!(
+                    diagnostics.has_errors() != told && ambiguous != told,
+                    "{argument}, {candidates}: {diagnostics:?}"
+                );
             }
         }
     }
