@@ -709,13 +709,22 @@ impl Check<'_> {
             instances: HashSet::new(),
             // GEN-13: none where the program's instances may never end.
             left: if self.follows { crate::INSTANCES } else { 0 },
-            pending: vec![(value_body(written), given)],
+            pending: vec![(value_body(written), Slots::Given(given))],
+            called: HashSet::new(),
+            waiting: HashMap::new(),
+            released: Vec::new(),
             found: Provider::None,
         };
-        while scan.found != Provider::Asked
-            && let Some((body, bindings)) = scan.pending.pop()
-        {
-            crate::hir::walk_statements(&body.statements, &mut |part| scan.part(part, bindings));
+        while scan.found != Provider::Asked {
+            if let Some(handed) = scan.released.pop() {
+                if let ExprKind::StaticCallable(target) = &handed.value.kind {
+                    scan.call(&handed.value, target, &[], &handed.slots, handed.fixed);
+                }
+            } else if let Some((body, slots)) = scan.pending.pop() {
+                crate::hir::walk_statements(&body.statements, &mut |part| scan.part(part, &slots));
+            } else {
+                break;
+            }
         }
         scan.found
     }
@@ -929,6 +938,33 @@ fn left_to_defaults<'p>(program: &'p Program, made: &Expr) -> Vec<(usize, Defaul
         .collect()
 }
 
+/// A function whose body the walk of [`Check::provider`] reads: its
+/// declaration, and the instance where one is read (GEN-7).
+type Reached = (Declaration, Option<InstanceKey>);
+
+/// Whose parameters a function parameter named in a body is one of (FN-17).
+#[derive(Clone)]
+enum Slots<'a> {
+    /// The callee's whose line is judged, with what the call gives each.
+    /// Only the condition and its nested functions share them.
+    Given(&'a [Given]),
+    /// Those of a function reached from there. What each is given is
+    /// followed once a body of that function calls it. `Rc` shares the key.
+    Of(Rc<Reached>),
+    /// No function's: a constant's value or a default.
+    None,
+}
+
+/// A function given for a parameter, until that parameter is called.
+struct Handed<'a> {
+    /// The [`ExprKind::StaticCallable`] written as the argument.
+    value: Expr,
+    /// Whose parameters it names.
+    slots: Slots<'a>,
+    /// How many ordinary inputs the parameter's template supplies.
+    fixed: usize,
+}
+
 /// The walk of [`Check::provider`]: over what an evaluation can reach by what is
 /// written, a part it skips among them, and no default that a call gives an
 /// argument for nor a function that is named and not called.
@@ -943,13 +979,20 @@ struct Scan<'a> {
     /// How many more instances and such defaults are followed (GEN-13). Past
     /// them the walk does not say.
     left: usize,
-    // FN-17: only the condition and its nested functions share its slots.
-    pending: Vec<(Body, &'a [Given])>,
+    /// The bodies still to walk.
+    pending: Vec<(Body, Slots<'a>)>,
+    /// FN-17: the function parameters that a body walked calls. One that a
+    /// body only hands on is called where its receiver calls it.
+    called: HashSet<(Rc<Reached>, usize)>,
+    /// What is given for each parameter that no body walked calls yet.
+    waiting: HashMap<(Rc<Reached>, usize), Vec<Handed<'a>>>,
+    /// The functions given that are called, still to follow.
+    released: Vec<Handed<'a>>,
     found: Provider,
 }
 
 impl<'a> Scan<'a> {
-    fn part(&mut self, part: &Expr, bindings: &'a [Given]) {
+    fn part(&mut self, part: &Expr, slots: &Slots<'a>) {
         match &part.kind {
             ExprKind::Constant {
                 module,
@@ -959,12 +1002,12 @@ impl<'a> Scan<'a> {
                 if let Some(Some(value)) = value
                     && self.seen.insert(((*module, *declaration), None))
                 {
-                    self.pending.push((value_body(&value.value), &[]));
+                    self.pending.push((value_body(&value.value), Slots::None));
                 }
             }
             ExprKind::Call {
                 callee, arguments, ..
-            } => self.call(part, callee, arguments, bindings, 0),
+            } => self.call(part, callee, arguments, slots, 0),
             // TYPE-5: a field left out is given its default.
             ExprKind::Construct {
                 module,
@@ -988,7 +1031,7 @@ impl<'a> Scan<'a> {
             }
         };
         if new {
-            self.pending.push((value_body(&default), &[]));
+            self.pending.push((value_body(&default), Slots::None));
         }
     }
 
@@ -1013,6 +1056,31 @@ impl<'a> Scan<'a> {
         }
     }
 
+    /// FN-17: a body calls the function parameter at `slot` of `owner`, so
+    /// what is given for it is called.
+    fn calls_parameter(&mut self, owner: &Rc<Reached>, slot: usize) {
+        let place = (Rc::clone(owner), slot);
+        if let Some(given) = self.waiting.remove(&place) {
+            self.released.extend(given);
+        }
+        self.called.insert(place);
+    }
+
+    /// The function parameters that `arguments` hand to a callee whose use
+    /// of them is not followed: it is taken to call each.
+    fn handed_on(&mut self, arguments: &[Argument], slots: &Slots<'a>) {
+        let Slots::Of(owner) = slots else { return };
+        let mut used = Vec::new();
+        for argument in arguments {
+            if matches!(argument.value.kind, ExprKind::StaticCallable(_)) {
+                used_function_parameters(&value_body(&argument.value), &mut used);
+            }
+        }
+        for slot in used {
+            self.calls_parameter(owner, slot);
+        }
+    }
+
     /// `call`, a call of `callee`, or that function where what it is given
     /// to calls it. In the latter case `fixed` counts the ordinary inputs
     /// that the receiving template guarantees, with no expressions here.
@@ -1021,27 +1089,33 @@ impl<'a> Scan<'a> {
         call: &Expr,
         callee: &Callee,
         arguments: &[Argument],
-        bindings: &'a [Given],
+        slots: &Slots<'a>,
         fixed: usize,
     ) {
         let program = self.program;
         if let Callee::Anonymous(function) = callee {
-            self.pending.push((function.body.clone(), bindings));
+            self.handed_on(arguments, slots);
+            self.pending.push((function.body.clone(), slots.clone()));
             return;
         }
         let Some(called) = callee.declaration() else {
-            // What a parameter holds is followed where it is given.
-            if let Callee::Parameter { parameter, .. } = callee {
-                if let Some(Given::Constant(value)) = bindings.get(*parameter)
-                    && let ExprKind::StaticCallable(target) = &value.kind
-                {
-                    // FN-17, UNIT-8: only omitted arguments use defaults.
-                    // Forwarded callbacks still refer to the caller's slots.
-                    let placed = Calls(program).callback_arguments(target, arguments);
-                    self.call(value, target, &placed, bindings, fixed);
+            self.handed_on(arguments, slots);
+            match (callee, slots) {
+                (Callee::Parameter { parameter, .. }, Slots::Given(bindings)) => {
+                    if let Some(Given::Constant(value)) = bindings.get(*parameter)
+                        && let ExprKind::StaticCallable(target) = &value.kind
+                    {
+                        // FN-17, UNIT-8: only omitted arguments use defaults.
+                        // Forwarded callbacks still refer to the caller's slots.
+                        let placed = Calls(program).callback_arguments(target, arguments);
+                        self.call(value, target, &placed, slots, fixed);
+                    }
                 }
-            } else {
-                self.unknown();
+                (Callee::Parameter { parameter, .. }, Slots::Of(owner)) => {
+                    self.calls_parameter(owner, *parameter);
+                }
+                (Callee::Parameter { .. }, Slots::None) => {}
+                _ => self.unknown(),
             }
             return;
         };
@@ -1058,9 +1132,9 @@ impl<'a> Scan<'a> {
             self.found = Provider::Asked;
             return;
         }
-        // The slots of the functions given that the callee calls or hands
-        // on. What core does with one is not read: it is taken to call it.
-        let mut used = None;
+        // The callee whose body says which functions given it calls. What
+        // core does with one is not read: it is taken to call it.
+        let mut receiver = None;
         if core {
             // What core's own calls of a program's is, the requirement that
             // a candidate answers says.
@@ -1079,29 +1153,26 @@ impl<'a> Scan<'a> {
             };
             let lines = lines.map(crate::hir::Expectations::as_body);
             let body = instance.as_deref().map(Instance::body).or(declared);
-            let mut slots = Vec::new();
-            for body in body.into_iter().chain(&lines) {
-                used_function_parameters(body, &mut slots);
-            }
-            used = Some(slots);
             let new = match &instance {
                 Some(instance) => self.instances.insert(instance.key().clone()),
                 None => self.seen.insert((called, None)),
             };
+            let key = instance.as_deref().map(|instance| instance.key().clone());
+            let reached: Rc<Reached> = Rc::new((called, key));
             if new {
                 let mut selects = selected_in_instances(unit, called.1);
                 if instance.is_none() && selects.next().is_some() {
                     self.unknown();
                 }
                 for body in body.cloned().into_iter().chain(lines) {
-                    self.pending.push((body, &[]));
+                    self.pending.push((body, Slots::Of(Rc::clone(&reached))));
                 }
             }
+            receiver = Some(reached);
         }
         for argument in arguments {
-            if let ExprKind::StaticCallable(given) = &argument.value.kind
+            if matches!(argument.value.kind, ExprKind::StaticCallable(_))
                 && let Some(slot) = argument.parameter
-                && used.as_ref().is_none_or(|used| used.contains(&slot))
             {
                 // FN-17b: the helper supplies every fixed input of the
                 // template. Reflected inputs may still have defaults.
@@ -1114,7 +1185,17 @@ impl<'a> Scan<'a> {
                     };
                     Some(template.ordinary_parameters().count())
                 });
-                self.call(&argument.value, given, &[], bindings, inputs.unwrap_or(0));
+                let handed = Handed {
+                    value: argument.value.clone(),
+                    slots: slots.clone(),
+                    fixed: inputs.unwrap_or(0),
+                };
+                match receiver.as_ref().map(|owner| (Rc::clone(owner), slot)) {
+                    Some(place) if !self.called.contains(&place) => {
+                        self.waiting.entry(place).or_default().push(handed);
+                    }
+                    _ => self.released.push(handed),
+                }
             }
         }
         self.omitted(called, callee, arguments, fixed);
@@ -1172,10 +1253,11 @@ impl<'a> Scan<'a> {
             }
             match body {
                 Some(body) if self.seen.insert(((*module, *declaration), None)) => {
-                    self.pending.push((body.clone(), &[]));
+                    let slots = Slots::Of(Rc::new(((*module, *declaration), None)));
+                    self.pending.push((body.clone(), slots.clone()));
                     let lines = unit.expectations.get(*declaration);
                     if let Some(lines) = lines {
-                        self.pending.push((lines.as_body(), &[]));
+                        self.pending.push((lines.as_body(), slots));
                     }
                 }
                 Some(_) => {}
