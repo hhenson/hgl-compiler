@@ -135,6 +135,10 @@ impl Supplied {
     }
 }
 
+/// GEN-2d: the enclosing pass supplies a call's omitted generic arguments
+/// on demand, including in a helper body reached during evaluation.
+pub(crate) type ResolveDefaults<'a> = dyn Fn(&Callee) -> Option<Vec<GenericArgument>> + 'a;
+
 /// One bounded read of a known value.
 pub(crate) struct Reader<'a> {
     program: &'a Program,
@@ -169,6 +173,7 @@ pub(crate) struct Reader<'a> {
     functions: Functions,
     /// What says of the calls such a read runs what only the call decides.
     value_calls: Option<&'a dyn ValueCalls>,
+    defaults: Option<&'a ResolveDefaults<'a>>,
     /// Set where the read stopped at what has no value whoever evaluates it:
     /// a failure (ERR-9), or a literal the run's provider checks (LEX-12).
     /// Unset, it stopped at what this reader does not run.
@@ -303,6 +308,7 @@ pub(crate) fn constant_argument(
     program: &Program,
     calls: &dyn ValueCalls,
     argument: &Expr,
+    defaults: Option<&ResolveDefaults<'_>>,
 ) -> Evaluated<Expr> {
     match written_constant(program, argument) {
         Evaluated::Value(()) => {}
@@ -313,6 +319,7 @@ pub(crate) fn constant_argument(
     reader.read_string_helpers = false;
     reader.frame = Some(Vec::new());
     reader.value_calls = Some(calls);
+    reader.defaults = defaults;
     match reader.read(argument, INPUT_DEPTH, &[]) {
         Ok(value) => Evaluated::Value(value),
         Err(ConstInputFault::Unread) if reader.no_value => Evaluated::None,
@@ -529,6 +536,7 @@ impl<'a> Reader<'a> {
             composed: None,
             frame: None,
             value_calls: None,
+            defaults: None,
             no_value: false,
         }
     }
@@ -1480,6 +1488,7 @@ impl<'a> Reader<'a> {
             composed: None,
             frame: None,
             value_calls: None,
+            defaults: None,
             no_value: false,
         };
         let read = scope.read(expression, depth, &[]);
@@ -1751,6 +1760,26 @@ impl<'a> Reader<'a> {
         if builtin_operation(self.program, expression) {
             return self.operation(expression, depth, generics);
         }
+        // GEN-2d: instance lookup and the frame's generic bindings must
+        // see the same call. Copy only a call whose arguments changed.
+        let mut resolved;
+        let expression = if let Some(resolve) = self.defaults
+            && let ExprKind::Call { callee, .. } = &expression.kind
+            && let Some(arguments) = resolve(callee)
+        {
+            resolved = expression.clone();
+            let ExprKind::Call {
+                callee: Callee::Function { generics, .. } | Callee::Candidate { generics, .. },
+                ..
+            } = &mut resolved.kind
+            else {
+                return Err(Unread);
+            };
+            *generics = arguments;
+            &resolved
+        } else {
+            expression
+        };
         let ExprKind::Call {
             callee, arguments, ..
         } = &expression.kind
@@ -1975,6 +2004,44 @@ impl<'a> Reader<'a> {
                 }
             }
             return Ok("equivalent");
+        }
+        // OPS-2, NUM-6: a native scalar leaf has no HGL body. Use the
+        // same exact scalar ordering as the Boolean comparison shortcut.
+        if let ExprKind::Call {
+            callee:
+                Callee::Candidate {
+                    module,
+                    declaration,
+                    requirements,
+                    ..
+                },
+            arguments,
+            ..
+        } = &comparison.kind
+            && *module == core
+            && requirements.is_empty()
+            && matches!(
+                program.modules[core].declarations[*declaration].kind,
+                crate::DeclarationKind::NativeCandidate(Role::Value, Some(operator))
+                    if operator.module == core
+                        && program.modules[core].declarations[operator.declaration].name == "compare_"
+            )
+            && let [left, right] = arguments.as_slice()
+        {
+            let left = self.scalar(&left.value, depth, generics)?;
+            let right = self.scalar(&right.value, depth, generics)?;
+            let number = |value: &ConstantValue| {
+                matches!(value, ConstantValue::Int(_) | ConstantValue::Float(_))
+            };
+            let nan = |value: &ConstantValue| matches!(value, ConstantValue::Float(value) if value.is_nan());
+            if number(&left) && number(&right) && (nan(&left) || nan(&right)) {
+                return Ok("unordered");
+            }
+            return match crate::constant::ordered(&left, &right).ok_or(Unread)? {
+                std::cmp::Ordering::Less => Ok("less"),
+                std::cmp::Ordering::Equal => Ok("equivalent"),
+                std::cmp::Ordering::Greater => Ok("greater"),
+            };
         }
         let outcome = self.call_value(comparison, depth, generics)?;
         cmp_result_member_name(program, core, &outcome).ok_or(Unread)
@@ -3081,6 +3148,9 @@ const OK: bool = 1.0 == 1
 const fn list_condition() -> bool => [Box(value: 5)] < [Box(value: 2)]
 const fn tuple_condition() -> bool => (Box(value: 5),) < (Box(value: 2),)
 const fn nested_tuple_condition() -> bool => [(Box(value: 5),)] < [(Box(value: 2),)]
+struct EqualBox { value: i64 }
+impl const fn compare_(lhs: EqualBox, rhs: EqualBox) -> CmpResult => .equivalent
+const fn mixed_tuple_condition() -> bool => (EqualBox(value: 5), 1) < (EqualBox(value: 2), 2)
 "#,
             )
             .unwrap();
@@ -3287,6 +3357,7 @@ const fn nested_tuple_condition() -> bool => [(Box(value: 5),)] < [(Box(value: 2
             "list_condition",
             "tuple_condition",
             "nested_tuple_condition",
+            "mixed_tuple_condition",
         ] {
             let function = program.modules[user_module].scope[name][0];
             let body = program.modules[user_module].bodies[function]

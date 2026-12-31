@@ -1326,18 +1326,11 @@ fn fits_part(ty: &Type, expected: &Type) -> bool {
                     .zip(right)
                     .all(|(left, right)| fits_part(left, right))
         }
-        (
-            Type::Named {
-                module,
-                declaration,
-                ..
-            },
-            Type::Named {
-                module: other_module,
-                declaration: other_declaration,
-                ..
-            },
-        ) => (module, declaration) == (other_module, other_declaration),
+        // GEN-6g, GEN-13, TYPE-10: a struct's arguments are invariant.
+        // Only a known difference rules out an open application.
+        (Type::Named { .. }, Type::Named { .. }) => {
+            crate::substitution::same_type(ty, expected) != Some(false)
+        }
         // A generic parameter's type is known once the parameter is
         // given a value: here it is not.
         (Type::Parameter { .. } | Type::PackMember { .. }, _)
@@ -2487,7 +2480,8 @@ fn constant_expression(
 
 /// The type a constant's declaration, or a generic value parameter's,
 /// writes, as far as it can be read before the program's types are:
-/// a scalar, an enum, a plain struct, a parameter, and a nullable, list, set,
+/// a scalar, an enum, a struct with explicit type arguments or none, a parameter,
+/// and a nullable, list, set,
 /// dictionary or tuple of those. `None` for any other. A constant's place is given
 /// such a type; another is read when the types are. `written` is the
 /// written type: its owner, that owner's body and its use there.
@@ -2557,10 +2551,7 @@ pub(crate) fn written_type(
                         value,
                     }
                 });
-            Some(Type::List {
-                element: Box::new(part(at)?),
-                size,
-            })
+            Some(Type::list(part(at)?, size))
         }
         WrittenForm::TupleType => written_inputs(at)
             .into_iter()
@@ -2569,56 +2560,7 @@ pub(crate) fn written_type(
             .map(|element| written_type((owner, body, element.used), program, file, constants))
             .collect::<Option<Vec<Type>>>()
             .map(Type::Tuple),
-        WrittenForm::NamedType => {
-            if !matches!(at.term(), Term::Ref(_)) {
-                return None;
-            }
-            let path = walk::written_path(body, at.used)?;
-            let name = walk::path_name(path)?;
-            // TYPE-18: `Type` is the intrinsic descriptor type in type
-            // positions such as `const Kind: Type` and `const K: Type = ...`.
-            if !path.iter().any(TokenSite::is_qualifier) && &*name.text == "Type" {
-                return Some(Type::TypeValue);
-            }
-            match program.binding_of(owner, at.used)? {
-                Binding::Local {
-                    at,
-                    kind: LocalKind::GenericParameter,
-                } => Some(Type::Parameter {
-                    name: name.text.to_string(),
-                    at: *at,
-                }),
-                Binding::Declarations {
-                    module,
-                    declarations,
-                } => declarations.iter().find_map(|&declaration| {
-                    // GEN-8, EXPR-5: keep the nominal type on both sides of
-                    // a written argument even before signatures are read.
-                    let declared = &program.modules[*module].declarations[declaration];
-                    match declared.kind {
-                        DeclarationKind::Enum => Some(enum_type(program, (*module, declaration))),
-                        DeclarationKind::Struct => {
-                            // A bare application taking defaults still needs
-                            // the full type reader for its arguments.
-                            let body = body_of(program, declared.owner?)?;
-                            if !body.declaration.generics.is_empty() {
-                                return None;
-                            }
-                            Some(Type::Named {
-                                widths: None,
-                                name: declared.name.clone(),
-                                module: *module,
-                                declaration,
-                                arguments: Vec::new(),
-                                kind: NamedKind::Struct,
-                            })
-                        }
-                        _ => None,
-                    }
-                }),
-                Binding::Local { .. } => None,
-            }
-        }
+        WrittenForm::NamedType => parts::named_type(at, program, file, constants),
         _ => None,
     }
 }
@@ -4629,7 +4571,8 @@ fn one_type(left: &ConstantValue, right: &ConstantValue) -> bool {
 
 /// The order of numbers, temporal values, strings and bools
 /// (OPS-2). `None` for two values of any other type.
-fn ordered(left: &ConstantValue, right: &ConstantValue) -> Option<std::cmp::Ordering> {
+/// The order of supported native scalar operands (NUM-2, OPS-2).
+pub(crate) fn ordered(left: &ConstantValue, right: &ConstantValue) -> Option<std::cmp::Ordering> {
     match (left, right) {
         (ConstantValue::Int(left), ConstantValue::Int(right))
         | (ConstantValue::Duration(left), ConstantValue::Duration(right)) => Some(left.cmp(right)),
@@ -5042,30 +4985,7 @@ pub(crate) fn fold_projected_entries(
     value: &ConstantValue,
     program: &Program,
 ) -> Option<ConstantValue> {
-    /// True where a key is a boolean, or holds one or a lookup by one.
-    fn boolean_key(key: &ConstantValue) -> bool {
-        match key {
-            ConstantValue::Bool(_) => true,
-            ConstantValue::Boxed(_, inner, _) => boolean_key(inner),
-            ConstantValue::Tuple(parts) => parts.iter().any(boolean_key),
-            key => has_boolean_index(key),
-        }
-    }
-    fn has_boolean_index(value: &ConstantValue) -> bool {
-        match value {
-            ConstantValue::Entry(base, key, _) => boolean_key(key) || has_boolean_index(base),
-            ConstantValue::Field(base, _, _)
-            | ConstantValue::Boxed(_, base, _)
-            | ConstantValue::BoxRead(_, base)
-            | ConstantValue::Unary(_, base)
-            | ConstantValue::Constructed { from: base, .. } => has_boolean_index(base),
-            ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
-                has_boolean_index(left) || has_boolean_index(right)
-            }
-            _ => false,
-        }
-    }
-    (has_boolean_index(value)
+    (parts::has_boolean_index(value)
         && contains_query(value, &|part| matches!(part, ConstantValue::Named { .. })))
     .then(|| {
         let value = parts::read_out(value, program, &Constants::unscoped(), None);

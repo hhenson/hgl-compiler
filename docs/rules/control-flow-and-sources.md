@@ -499,7 +499,7 @@ hgraph: partial
   change, and an entry, a field or a position that is such a set, or holds nothing else that changed, has no update.
   One that the reader did not hold before has one, also where its delta is empty (`members_moved` in
   `map_entries.cpp`, `held_a_value` in `timing.cpp`; #3021; CTRL-13.1, CTRL-13.3, TIME-10, TYPE-16c). Tests:
-  `review.moved_members`.
+  `review.moved_members`, `branch_parts.hgl` (equal sets, shared by hgraph and Rust).
 - A sample of the set, dictionary or growing list that the reader has already, as where both branches give one
   connection or two replays that are alike, gives what that source changed in the cycle: no member again, each key and
   position that left, and a size only where it changed. hgraph's `resample_current` leaves its link as a first source

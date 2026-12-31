@@ -35,6 +35,7 @@ pub(super) use at_instance::AtInstance;
 pub(crate) use at_instance::in_instance;
 mod binding;
 mod defaults;
+pub(crate) use defaults::instance_default;
 pub(super) use defaults::{
     Implementation, Read, TakenDefault, declared_arguments, reads_open_value, reads_type,
     settled_operator_error,

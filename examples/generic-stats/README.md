@@ -200,6 +200,22 @@ Binding the immutable local `let before = seen` and testing
 ([ERR-12][errors]). The `Summary(...)` constructor infers `T` from its
 field values ([GEN-2][generics]).
 
+For an empty batch, the type of the total selects the default for
+`initial` ([GEN-2d][generics], [GEN-5][generics]). This desk reports money in pounds.
+
+```hgl
+# GEN-2d, GEN-5. The total starts at the zero of its own type.
+operator starting_total<T>() -> T
+impl const fn starting_total() -> i64 => 0
+impl const fn starting_total() -> Money => Money(currency: "GBP", minor: 0)
+const fn empty_total<T, const initial: T = starting_total()>() -> T => initial
+
+test totals_start_at_zero {
+    assert empty_total<i64>() == 0
+    assert empty_total<Money>() == Money(currency: "GBP", minor: 0)
+}
+```
+
 Value tests check `Money`'s operator candidates and `larger` directly
 ([TST-3][tests]):
 
@@ -313,8 +329,13 @@ const fn minor_units<T>(amount: T) -> i64
 ```
 
 ```hgl
+# GEN-8c, GEN-13. A computed currency gives the same type as its literal.
+const fn base_currency() -> str => "GBP"
+const fn in_base_units(amount: Amount<base_currency()>) -> i64 => amount.minor
+
 test amounts_carry_their_currency {
     let pounds = add_amounts(Amount<"GBP">(minor: 150), Amount<"GBP">(minor: 250))
+    assert in_base_units(pounds) == 400
     assert pounds.minor == 400
     assert minor_units(pounds) == 400
     assert minor_units(Money(currency: "GBP", minor: 150)) == 150
@@ -665,6 +686,25 @@ test a_feed_can_report_unknown_sizes {
 }
 ```
 
+Without the outer `?`, the feed must supply the levels field. The first
+bid arrives before any levels. The second arrives with a valid report of
+unknown levels and the third with a list ([TYPE-5][types], [TYPE-9][types],
+[TYPE-14][types]).
+
+```hgl
+struct MarketDepth<T> {
+    bid: T
+    levels: atomic<list<i64>?>
+}
+fn levels_seen(d: MarketDepth<f64>) -> bool { when modified(d) { return valid(d.levels) } }
+fn live_levels(bid: f64, levels: atomic<list<i64>?>) -> bool =>
+    levels_seen(MarketDepth<f64>(bid: bid, levels: levels))
+
+test a_null_report_is_valid {
+    assert eval live_levels(bid: [1.0, 2.0, 3.0], levels: [_, null, [1]]) == [false, true, true]
+}
+```
+
 A feed that always reports every bid can send an empty list to clear the
 book. Each update replaces all levels ([TYPE-9][types], [TYPE-16][types]).
 
@@ -913,10 +953,6 @@ $ hgl update std
 An `eval` application returning `atomic<Summary<Money>>` is left out:
 `hgl run` currently fails reading an `atomic` struct's output
 (hgl-compiler#1346).
-
-A generic default that takes the zero of each type, chosen by its result,
-is left out: `hgl check` accepts one, and no target writes a call that
-takes it yet ([hgl-compiler#4747](https://github.com/hhenson/hgl-compiler/issues/4747)).
 
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
