@@ -507,6 +507,17 @@ bool bundle_only_departures(const E& view) {
         return (parts.take(child<I>(view)) && ...);
     }(std::make_index_sequence<field_count<schema_of<E>>>{}) && parts.some();
 }
+
+/// `names_change` of a struct or a tuple: a part keeps the update, or was lost.
+template <class E>
+bool bundle_names_change(const E& view) {
+    const auto changed = [&](const auto& part, std::size_t index) {
+        return keeps_update(part) || lost(view, part, index);
+    };
+    return [&]<std::size_t... I>(std::index_sequence<I...>) {
+        return (changed(child<I>(view), I) || ...);
+    }(std::make_index_sequence<field_count<schema_of<E>>>{});
+}
 } // namespace detail
 
 /// The endpoint of a struct, `NativeTSB<T>`: hgraph's nominal bundle whose
@@ -603,6 +614,12 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
         return detail::bundle_only_departures(view);
     }
 
+    /// TYPE-16c: whether `delta` has an update or a removal, or a window was sampled.
+    template <class E>
+    static bool names_change(const E& view) {
+        return detail::bundle_names_change(view);
+    }
+
     /// The whole value the struct holds, where it can be read whole, and
     /// none where a part of it is not valid.
     template <class E>
@@ -683,6 +700,12 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
     template <class E>
     static bool only_departures(const E& view) {
         return detail::bundle_only_departures(view);
+    }
+
+    /// TYPE-16c: whether `delta` has an update or a removal, or a window was sampled.
+    template <class E>
+    static bool names_change(const E& view) {
+        return detail::bundle_names_change(view);
     }
 
     /// The whole value the tuple holds, or none where a part is not valid.

@@ -227,6 +227,32 @@ auto delta_taken(const P& child, taking mode) {
     }
 }
 
+/// The update of the position `child`, of the form `C`, in a list the reader was
+/// given (`mode` is not `kept`), or none: the delta of a valid one with a delta
+/// there (`position_has_delta`), but for one that the reader held in the list it
+/// left and whose delta names no change (CTRL-13.1, TYPE-16c). The delta of a list
+/// in it is made once, and says itself whether it names one.
+template <class C, class P>
+auto update_taken(const P& child, taking mode) -> std::optional<typename endpoint_read<C>::delta_type> {
+    if (!fn_valid(child) || !position_has_delta<C>(child, mode)) {
+        return std::nullopt;
+    }
+    if constexpr (requires { endpoint_read<C>::delta(child, mode); }) {
+        auto change = endpoint_read<C>::delta(child, mode);
+        if (!endpoint_read<C>::taken_names_change(change) && child_left_a_value(child)) {
+            return std::nullopt;
+        }
+        return change;
+    } else {
+        if constexpr (requires { endpoint_read<C>::names_change(child); }) {
+            if (!endpoint_read<C>::names_change(child) && child_left_a_value(child)) {
+                return std::nullopt;
+            }
+        }
+        return endpoint_read<C>::delta(child);
+    }
+}
+
 /// A position whose delta can take its last value without clearing it: a list
 /// keeps what each such position held before the cycle (`position_values`).
 template <class S>
@@ -353,7 +379,8 @@ struct endpoint_read<hgraph::TSL<C, N>> {
     /// cycle (TIME-10, TYPE-16e.1, END-3, END-10): a `ref` result, a temporal
     /// `if` or a projection that moves, which a list's reader learns from the
     /// designation it also observes (`fn_delta_value` below). Each position that
-    /// holds a value is updated, a row of a list of lists as a whole. A reader
+    /// holds a value is updated, a row of a list of lists as a whole, but for one
+    /// that names no change to what the reader held (`update_taken`). A reader
     /// that held another list (`switched`) lost each position that it held there
     /// and that has no value here (CTRL-13.2). One that held none (`bound`) lost
     /// nothing. The removals of the list it was given are that list's. A reader
@@ -365,9 +392,8 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         delta_type change;
         if (mode != detail::taking::kept) {
             for (std::size_t index = 0; index < view.size(); ++index) {
-                const auto child = view[index];
-                if (fn_valid(child) && detail::position_has_delta<C>(child, mode)) {
-                    change.updated.emplace(static_cast<i64>(index), detail::delta_taken<C>(child, mode));
+                if (auto update = detail::update_taken<C>(view[index], mode)) {
+                    change.updated.emplace(static_cast<i64>(index), std::move(*update));
                 }
             }
             if constexpr (Shape::growing) {
@@ -392,11 +418,43 @@ struct endpoint_read<hgraph::TSL<C, N>> {
                 change.updated.emplace(static_cast<i64>(index), endpoint_read<C>::delta(child));
             }
         }
+        losses(view, change);
+        return change;
+    }
+
+    /// TYPE-16c: whether `delta` has an update, a removal or a size, or a window was
+    /// sampled.
+    template <class E>
+    static bool names_change(const E& endpoint) {
+        const auto& view = detail::viewed(endpoint);
+        for (const auto& [index, element] : view.modified_items()) {
+            static_cast<void>(element);
+            if (detail::keeps_update(view[index])) {
+                return true;
+            }
+        }
+        delta_type change;
+        losses(view, change);
+        return !change.removed.empty() || change.size_modified.has_value();
+    }
+
+    /// The same of `change`, the delta of a list given to the reader. Each window in
+    /// that is sampled.
+    static bool taken_names_change(const delta_type& change) {
+        return detail::is_window<C>::value || !change.updated.empty() || !change.removed.empty() ||
+               change.size_modified.has_value();
+    }
+
+  private:
+    /// Adds to `change`, the updates of a list that the reader was not told it was
+    /// given, each position that lost its value, and the size where that moved.
+    template <class View>
+    static void losses(const View& view, delta_type& change) {
         // CTRL-2, TYPE-16, END-3: output views have no input link.
         if constexpr (requires { view.base().delta_is_sampled_rebind(); }) {
             if (view.base().delta_is_sampled_rebind()) {
                 sampled(view, change);
-                return change;
+                return;
             }
         }
         for (const std::size_t index : view.removed_positions()) {
@@ -427,10 +485,8 @@ struct endpoint_read<hgraph::TSL<C, N>> {
                 change.size_modified = static_cast<i64>(*size);
             }
         }
-        return change;
     }
 
-  private:
     /// CTRL-2, CTRL-13: adds to `change`, the updates of a list that the reader
     /// samples, what it lost and the size where that is news to it.
     template <class View>

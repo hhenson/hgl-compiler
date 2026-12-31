@@ -9,8 +9,8 @@ The specification is the authority; this project owns no language rule.
 
 [Release 2026.12.8](docs/releases/2026.12.8.md) uses hgraph 0.9.36.
 A project's `hgl.toml` names its sources and libraries. `hgl fetch`,
-`hgl add` and `hgl update` cache the libraries and lock them in
-`hgl.lock`. On hgraph, `is_ok` and `is_err` lift onto a result connection,
+`hgl add` and `hgl update` cache the libraries, with those they use, and
+lock them in `hgl.lock`. `hgl libraries` lists them. On hgraph, `is_ok` and `is_err` lift onto a result connection,
 and value code can hold `any` and `any?`. The parser reads four of the five
 service interface kinds; the checker still reports services as unsupported.
 The [trading desk](examples/trading-desk/README.md) example runs one desk

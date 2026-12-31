@@ -6,24 +6,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Read, Seek};
 use std::num::NonZeroU64;
 use std::ops::RangeInclusive;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syn::visit::{self, Visit};
 
-use super::{
-    HarnessResult, Pack, Program, Report, Result, children, execute_harness, relocate, step_jobs,
-};
+use super::{Harness, Pack, Program, Report, Result, children, relocate, step_jobs};
+
+mod runner;
 
 const LIMIT: Duration = Duration::from_secs(180);
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(120);
@@ -517,152 +515,33 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
     let tree = relocate(root)?;
     children::watch()?;
     let report = Report::default();
-    let execute = |program: &Program, name: &str, threads: usize, record: &mut Vec<u8>| {
+    let report = &report;
+    let launch = |program, name, threads: usize| {
         if Instant::now() >= deadline {
             return Ok(None);
         }
         let threads = threads.to_string();
-        execute_harness(
-            &tree,
-            program,
-            &report,
-            Some(name),
-            |command| {
-                // A case can start threads or builds of its own.
-                command
-                    .env("RUST_TEST_THREADS", &threads)
-                    .env("CARGO_BUILD_JOBS", &threads)
-                    .args(["--exact", "--color=never", "--", name]);
-            },
-            |child| children::wait_until(child, deadline),
-            || record,
-        )
+        let harness = Harness::start(&tree, program, Some(name), |command| {
+            // A case can start threads or builds of its own.
+            command
+                .env("RUST_TEST_THREADS", &threads)
+                .env("CARGO_BUILD_JOBS", &threads)
+                .args(["--exact", "--color=never", "--", name]);
+        })?;
+        Ok(Some(move || {
+            let ended = harness.wait(|child| children::wait_until(child, deadline));
+            move |record: &mut fs::File| ended.record(report, record)
+        }))
     };
-    let (failed, deferred_edits) = run_cases(&plan, pack, jobs, io::stdout(), execute)?;
-    println!("Changed Rust test check took {:.2?}", start.elapsed());
+    let (failed, deferred_edits) = runner::run_cases(&plan, pack, jobs, io::stdout(), launch)?;
+    println!(
+        "Changed Rust test check took {:.2?} with {jobs} jobs",
+        start.elapsed()
+    );
     for line in deferred_edits {
         println!("{line}");
     }
     Ok(u8::from(failed))
-}
-
-/// The deadline checks of the analyser count seconds, so no other case may
-/// take the processor from them (#3220).
-fn runs_alone(program: &Program, name: &str) -> bool {
-    program.label == "tests/analyser/analyser_declarations.rs" && name.starts_with("total::")
-}
-
-/// The records of the cases, written in plan order whichever ends first.
-struct Records<'a, W> {
-    plan: &'a [PlannedCase],
-    programs: &'a [&'a Program],
-    /// The record and exit code of each case that waits for an earlier one.
-    ended: Vec<Option<(Vec<u8>, Option<u8>)>>,
-    written: usize,
-    out: W,
-    failed: bool,
-    deferred_edits: Vec<String>,
-    /// The first error of the runner itself. No case starts after it.
-    error: Option<Box<dyn std::error::Error + Send + Sync>>,
-}
-
-impl<W: Write> Records<'_, W> {
-    fn end(&mut self, index: usize, record: Vec<u8>, result: HarnessResult<Option<u8>>) {
-        let written = match result {
-            Ok(code) => {
-                self.ended[index] = Some((record, code));
-                self.write_ended()
-            }
-            Err(error) => {
-                self.error.get_or_insert(error);
-                self.out.write_all(&record)
-            }
-        };
-        if let Err(error) = written {
-            self.error.get_or_insert(error.into());
-        }
-    }
-
-    /// Write each record that no longer waits for an earlier case.
-    fn write_ended(&mut self) -> io::Result<()> {
-        while let Some((record, code)) = self.ended.get_mut(self.written).and_then(Option::take) {
-            let PlannedCase { name, edited, .. } = &self.plan[self.written];
-            let label = &self.programs[self.written].label;
-            self.written += 1;
-            self.out.write_all(&record)?;
-            if let Some(code) = code {
-                self.failed |= code != 0;
-            } else if *edited {
-                self.deferred_edits
-                    .push(format!("Deferred (edited test): {label} {name}"));
-            } else {
-                writeln!(self.out, "Deferred: {label} {name}")?;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Run the cases with up to `jobs` workers. `execute` gets the threads that
-/// its case may use, and writes the case's record to the buffer.
-fn run_cases<W: Write + Send>(
-    plan: &[PlannedCase],
-    pack: &Pack,
-    jobs: usize,
-    out: W,
-    execute: impl Fn(&Program, &str, usize, &mut Vec<u8>) -> HarnessResult<Option<u8>> + Sync,
-) -> Result<(bool, Vec<String>)> {
-    let programs = plan
-        .iter()
-        .map(|case| pack.programs.get(case.program))
-        .collect::<Option<Vec<_>>>()
-        .ok_or("changed-test plan refers to a missing harness")?;
-    let records = Mutex::new(Records {
-        plan,
-        programs: &programs,
-        ended: plan.iter().map(|_| None).collect(),
-        written: 0,
-        out,
-        failed: false,
-        deferred_edits: Vec::new(),
-        error: None,
-    });
-    // Edited cases start before the others, also where a case runs alone.
-    let (alone, shared): (Vec<_>, Vec<_>) =
-        (0..plan.len()).partition(|&index| runs_alone(programs[index], &plan[index].name));
-    let (first, last): (Vec<_>, Vec<_>) = alone.into_iter().partition(|&index| plan[index].edited);
-    for (cases, workers) in [(first, 1), (shared, jobs), (last, 1)] {
-        let workers = workers.min(cases.len());
-        let next = AtomicUsize::new(0);
-        let work = || {
-            // The counter only hands each worker a different case.
-            while let Some(&index) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
-                if records.lock().unwrap().error.is_some() {
-                    return;
-                }
-                let mut record = Vec::new();
-                let name = &plan[index].name;
-                let result = execute(programs[index], name, jobs / workers, &mut record);
-                records.lock().unwrap().end(index, record, result);
-            }
-        };
-        // The scope returns when each of its workers has ended.
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                scope.spawn(work);
-            }
-        });
-    }
-    let mut records = records.into_inner().unwrap();
-    if let Some(error) = records.error {
-        // Cases that ended after the one with the error have a record too.
-        for (record, _) in records.ended.iter().flatten() {
-            records.out.write_all(record)?;
-        }
-        return Err(error);
-    }
-    records.out.flush()?;
-    Ok((records.failed, records.deferred_edits))
 }
 
 #[cfg(test)]
@@ -819,18 +698,18 @@ mod tests {
         let Plan::Compared { cases, .. } = Plan::read(&tree)? else {
             panic!("expected a compared plan");
         };
-        let finished = Mutex::new(Vec::new());
-        let (failed, deferred_edits) = run_cases(&cases, &pack, 1, io::sink(), |_, name, _, _| {
-            // Model a deadline reached after two cases without depending on wall time.
-            let mut finished = finished.lock().unwrap();
-            if finished.len() == 2 {
-                return Ok(None);
-            }
-            finished.push(name.to_owned());
-            Ok(Some(0))
-        })?;
+        let ran = || |_: &mut fs::File| Ok(Some(0));
+        let mut finished = Vec::new();
+        let (failed, deferred_edits) =
+            runner::run_cases(&cases, &pack, 1, io::sink(), |_, name, _| {
+                // Model a deadline reached after two cases without depending on wall time.
+                Ok((finished.len() < 2).then(|| {
+                    finished.push(name.to_owned());
+                    ran
+                }))
+            })?;
         assert_eq!(
-            finished.into_inner()?,
+            finished,
             [
                 "test_pack::changed::fixture::selected",
                 "test_pack::changed::fixture_second::new_case",
@@ -844,7 +723,9 @@ mod tests {
         };
         assert_eq!(cases.len(), 3);
         let (failed, deferred_edits) =
-            run_cases(&cases, &pack, 1, io::sink(), |_, _, _, _| Ok(None))?;
+            runner::run_cases(&cases, &pack, 1, io::sink(), |_, _, _| {
+                Ok(false.then_some(ran))
+            })?;
         assert!(!failed);
         assert_eq!(
             deferred_edits,
@@ -864,114 +745,6 @@ mod tests {
             .join("changed-test-fixture-output");
         assert_eq!(fs::read_to_string(result)?, "selected");
         Ok(())
-    }
-
-    /// A pack of an ordinary program and the one with the deadline checks.
-    fn two_programs() -> Pack {
-        let program = |label: &str| Program {
-            crate_dir: PathBuf::from("crates/hgl_analyser"),
-            kind: "test".into(),
-            label: label.into(),
-            path: PathBuf::new(),
-        };
-        Pack {
-            programs: vec![
-                program("calls"),
-                program("tests/analyser/analyser_declarations.rs"),
-            ],
-        }
-    }
-
-    fn planned(program: usize, name: &str, edited: bool) -> PlannedCase {
-        PlannedCase {
-            program,
-            name: name.into(),
-            edited,
-        }
-    }
-
-    /// #4635: the first case ends only once the second has run, so the two
-    /// overlap. The log has them in plan order all the same.
-    #[test]
-    fn two_cases_overlap_and_print_in_plan_order() -> Result<()> {
-        let plan = ["first", "second", "third"].map(|name| planned(0, name, name == "first"));
-        let (ran, second) = std::sync::mpsc::channel();
-        let second = Mutex::new(second);
-        let mut log = Vec::new();
-        let execute = |_: &Program, name: &str, threads, record: &mut Vec<u8>| {
-            assert_eq!(threads, 1);
-            writeln!(record, "ran {name}")?;
-            Ok(match name {
-                "first" => {
-                    let second = second.lock().unwrap();
-                    second.recv_timeout(Duration::from_secs(60))?;
-                    Some(0)
-                }
-                "second" => {
-                    ran.send(())?;
-                    Some(101)
-                }
-                _ => None,
-            })
-        };
-        let (failed, deferred_edits) = run_cases(&plan, &two_programs(), 2, &mut log, execute)?;
-        assert!(failed);
-        assert!(deferred_edits.is_empty());
-        assert_eq!(
-            String::from_utf8(log)?,
-            "ran first\nran second\nran third\nDeferred: calls third\n"
-        );
-        Ok(())
-    }
-
-    /// #3220: a deadline check has the step to itself.
-    #[test]
-    fn deadline_checks_run_alone() -> Result<()> {
-        let plan = [
-            planned(0, "a", true),
-            planned(1, "total::edited", true),
-            planned(1, "total::kept", false),
-            planned(1, "declared::b", false),
-            planned(0, "c", false),
-        ];
-        let running = AtomicUsize::new(0);
-        let started = Mutex::new(Vec::new());
-        run_cases(
-            &plan,
-            &two_programs(),
-            3,
-            io::sink(),
-            |_, name, threads, _| {
-                let others = running.fetch_add(1, Ordering::SeqCst);
-                if name.starts_with("total::") {
-                    assert_eq!((others, threads), (0, 3));
-                }
-                started.lock().unwrap().push(name.to_owned());
-                std::thread::sleep(Duration::from_millis(5));
-                running.fetch_sub(1, Ordering::SeqCst);
-                Ok(Some(0))
-            },
-        )?;
-        let started = started.into_inner()?;
-        assert_eq!(started.len(), plan.len());
-        assert_eq!(started[0], "total::edited");
-        assert_eq!(started[4], "total::kept");
-        Ok(())
-    }
-
-    #[test]
-    fn an_error_of_the_runner_starts_no_further_case() {
-        let plan = ["kept", "stopped", "never"].map(|name| planned(0, name, false));
-        let mut log = Vec::new();
-        let result = run_cases(&plan, &two_programs(), 1, &mut log, |_, name, _, record| {
-            writeln!(record, "{name}")?;
-            match name {
-                "stopped" => Err("tests interrupted".into()),
-                _ => Ok(Some(0)),
-            }
-        });
-        assert_eq!(result.unwrap_err().to_string(), "tests interrupted");
-        assert_eq!(log, b"kept\nstopped\n");
     }
 
     #[test]
