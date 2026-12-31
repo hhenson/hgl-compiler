@@ -1181,7 +1181,11 @@ impl InstanceWalk<'_> {
         let read_for_keys = !rechecked && program.leaves_store_payloads(made.callee);
         let mut body_reports = Diagnostics::new();
         let mut instance_calls = Vec::new();
-        let made_instance = if self.reached.bodies.configured.contains(&made.callee) {
+        // UNIT-8, TST-1: the defaults that a body leaves out are judged where
+        // it is declared, and again with the candidates of the tests.
+        let made_instance = if self.reached.bodies.configured.contains(&made.callee)
+            || test_body(program, made.callee, made.test_candidates)
+        {
             values::omitted_defaults::check_instance(
                 program,
                 made.callee,

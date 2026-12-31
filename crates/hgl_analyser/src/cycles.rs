@@ -57,7 +57,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::body::terms::{Aggregate, CoreName, Head, Operand, Primitive, Role as InputRole};
 use crate::body::{OwnerBody, Slot, Term, TermKey, Use, WrittenForm, walk};
-use hgl_diagnostics::{Category, Code, Diagnostics, Location};
+use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_source::Span;
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -96,10 +96,18 @@ pub(crate) fn check(program: &Program, headers: &HeaderConstants, diagnostics: &
             .iter()
             .any(|module| module.defaults.iter().flatten().any(Option::is_some));
     if has_constant || has_default {
-        cycles(program, headers, diagnostics, has_constant, has_default);
-    }
-    if has_default {
-        tests_view::check(program, diagnostics);
+        let callbacks = CallbackUses::of(program);
+        cycles(
+            program,
+            headers,
+            &callbacks,
+            diagnostics,
+            has_constant,
+            has_default,
+        );
+        if has_default {
+            tests_view::check(program, &callbacks, diagnostics);
+        }
     }
     graphs::check(program, diagnostics);
 }
@@ -1245,6 +1253,7 @@ fn parts_of(
 fn cycles(
     program: &Program,
     headers: &HeaderConstants,
+    callbacks: &CallbackUses,
     diagnostics: &mut Diagnostics,
     has_constant: bool,
     has_default: bool,
@@ -1260,12 +1269,11 @@ fn cycles(
         packs.forwarding = forwarding_bodies(program);
     }
     // Each part of each module, with the parts it reads.
-    let callbacks = CallbackUses::of(program);
     let mut parts: Vec<(Part, Vec<Part>)> = Vec::new();
     for index in 0..program.modules.len() {
-        parts_of(program, headers, index, &callbacks, &mut packs, &mut parts);
+        parts_of(program, headers, index, callbacks, &mut packs, &mut parts);
     }
-    packs.add_parts(program, &callbacks, &mut parts);
+    packs.add_parts(program, callbacks, &mut parts);
 
     // A node for each part, made when it is first met: a part nothing
     // was gathered for, a function with no body say, reads nothing.
@@ -1296,15 +1304,45 @@ fn cyclic<N>(graph: &DiGraph<N, ()>, group: &[NodeIndex]) -> bool {
     group.len() > 1 || graph.contains_edge(group[0], group[0])
 }
 
-/// Each declaration on a cycle, in declaration order.
-fn declarations_on(graph: &DiGraph<Part, ()>, group: &[NodeIndex]) -> Vec<Declared> {
-    let mut declarations: Vec<_> = group
-        .iter()
-        .map(|&part| graph[part].declaration())
-        .collect();
-    declarations.sort_unstable();
-    declarations.dedup();
-    declarations
+/// Each cycle among the connected `groups` of `graph`, with the declarations
+/// on it, in declaration order. `declaration` gives that of a node.
+fn cycles_in<'a, N>(
+    graph: &'a DiGraph<N, ()>,
+    groups: Vec<Vec<NodeIndex>>,
+    declaration: impl Fn(&N) -> Declared + 'a,
+) -> impl Iterator<Item = (Vec<NodeIndex>, Vec<Declared>)> + 'a {
+    groups
+        .into_iter()
+        .filter(|group| cyclic(graph, group))
+        .map(move |group| {
+            let mut declarations: Vec<_> = group
+                .iter()
+                .map(|&node| declaration(&graph[node]))
+                .collect();
+            declarations.sort_unstable();
+            declarations.dedup();
+            (group, declarations)
+        })
+}
+
+/// UNIT-8: the default of `name` in the declaration `owner`, which is at `at`,
+/// depends on itself through the others of `declarations`.
+fn default_cycle(
+    program: &Program,
+    owner: Declared,
+    name: &str,
+    at: Location,
+    declarations: &[Declared],
+) -> Diagnostic {
+    let declared = &program.modules[owner.0].declarations[owner.1].name;
+    let subject = format!("the default of `{name}` in `{declared}`");
+    error(
+        Category::Name,
+        codes::DEFAULT_CYCLE,
+        at,
+        cycle_message(program, subject, owner, declarations),
+        "UNIT-8",
+    )
 }
 
 /// Name the other declarations on the path. Give an imported
@@ -1344,11 +1382,7 @@ fn report_constants(program: &Program, graph: &DiGraph<Part, ()>, diagnostics: &
     // graph. The findings are gathered and then given in the order the
     // constants are declared, whatever order the groups are found in.
     let mut findings = Vec::new();
-    for group in kosaraju_scc(graph) {
-        if !cyclic(graph, &group) {
-            continue;
-        }
-        let declarations = declarations_on(graph, &group);
+    for (group, declarations) in cycles_in(graph, kosaraju_scc(graph), |part| part.declaration()) {
         // TYPE-7: when no named constant is involved, report the
         // cyclic number at the member that declares it.
         if !group
@@ -1412,11 +1446,9 @@ fn report_defaults(
         )
     });
     let mut findings = Vec::new();
-    for group in kosaraju_scc(&defaults) {
-        if !cyclic(graph, &group) {
-            continue;
-        }
-        let declarations = declarations_on(graph, &group);
+    for (group, declarations) in
+        cycles_in(graph, kosaraju_scc(&defaults), |part| part.declaration())
+    {
         for part in group {
             let (member, position) = match graph[part] {
                 Part::GenericDefault(member, position) => {
@@ -1430,14 +1462,8 @@ fn report_defaults(
                         continue;
                     };
                     let name = &generics[position].name;
-                    let owner = &module.declarations[member.1].name;
-                    let subject = format!("the default of `{name}` in `{owner}`");
-                    findings.push((
-                        member,
-                        position,
-                        value.at,
-                        cycle_message(program, subject, member, &declarations),
-                    ));
+                    let report = default_cycle(program, member, name, value.at, &declarations);
+                    findings.push((member, position, report));
                     continue;
                 }
                 Part::BoundDefault(member, position, _)
@@ -1465,22 +1491,14 @@ fn report_defaults(
                 _ => None,
             };
             let Some(name) = name else { continue };
-            let owner = &module.declarations[member.1].name;
-            let subject = format!("the default of `{name}` in `{owner}`");
-            let message = cycle_message(program, subject, member, &declarations);
-            findings.push((member, position, default.value.at, message));
+            let report = default_cycle(program, member, name, default.value.at, &declarations);
+            findings.push((member, position, report));
         }
     }
     findings.sort_by_key(|&(member, position, ..)| (member, position));
-    findings.dedup_by_key(|entry| entry.2);
-    for (_, _, at, message) in findings {
-        diagnostics.emit(error(
-            Category::Name,
-            codes::DEFAULT_CYCLE,
-            at,
-            message,
-            "UNIT-8",
-        ));
+    findings.dedup_by_key(|entry| entry.2.primary);
+    for (_, _, report) in findings {
+        diagnostics.emit(report);
     }
 }
 

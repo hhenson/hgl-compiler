@@ -16,60 +16,133 @@
 //! The graph of [`super`] has each default as production reads it, and no
 //! cycle there. This walks what each module's tests reach instead: the
 //! instances their calls make in the tests' view and the defaults those calls
-//! leave out. A call that hands a function on counts for what it calls, and
-//! not for what the function given would.
+//! leave out. A function that a call hands on counts where the body called
+//! invokes it (FN-17), as [`super::callbacks`] finds it.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Code, Diagnostic, Diagnostics, Location};
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 
-use super::{Declared, cycle_message, cyclic};
+use super::callbacks::{CallbackUses, supplied_slots};
+use super::{Declared, callback_slots, cycles_in, default_cycle};
 use crate::call_inputs::{LeftOut, left_out};
+use crate::codes;
 use crate::expected_calls::instance_of;
-use crate::hir::{Argument, Body, Callee, Expr, ExprKind, walk_statements};
-use crate::instance_set::InstanceKey;
-use crate::program::Program;
+use crate::hir::{Callee, Expr, ExprKind, Stmt, walk_statements};
+use crate::instance_set::{Instance, InstanceKey};
+use crate::program::{Module, Program};
 use crate::test_candidates::declares_test_candidates;
 use crate::types::Detail;
-use crate::{codes, error};
 
 /// Reports each default that needs itself in a test's view, at its
 /// expression, unless the ordinary reading has reported it.
-pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics) {
+pub(super) fn check(program: &Program, callbacks: &CallbackUses, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         if !declares_test_candidates(module) {
             continue;
         }
-        let mut reached = Reached::default();
-        for body in module.test_bodies.iter().flatten() {
-            calls_of(body, &mut |call| reached.call(program, None, call));
+        // Most tests reach no cycle, even where every function given counts.
+        // Where one does, only those that a body invokes count (FN-17), and
+        // the bodies are the ones that the tests reach.
+        let every = Reached::of(
+            module,
+            Walk {
+                program,
+                invoked: None,
+            },
+        );
+        if every.cycles().next().is_none() {
+            continue;
         }
-        while let Some((from, calls)) = reached.pending.pop() {
-            // GEN-13: what is past the limit is not told here.
-            if reached.graph.node_count() > crate::INSTANCES {
-                break;
-            }
-            for call in &calls {
-                reached.call(program, Some(from), call);
-            }
-        }
-        reached.report(program, &module.path, diagnostics);
+        let invoked = callbacks.in_instances(program, &every.made);
+        let walk = Walk {
+            program,
+            invoked: Some(&invoked),
+        };
+        Reached::of(module, walk).report(&module.path, diagnostics);
     }
 }
 
-/// Visits each call that evaluating `body` may make, those of a function
-/// written out and called on the spot among them.
-fn calls_of(body: &Body, visit: &mut dyn FnMut(&Expr)) {
-    walk_statements(&body.statements, &mut |value| {
-        if let ExprKind::Call { callee, .. } = &value.kind {
-            match callee {
-                Callee::Anonymous(function) => calls_of(&function.body, visit),
-                _ => visit(value),
+/// A call that evaluating a body makes: itself, or the function given that
+/// it stands for.
+struct Made {
+    /// The call, or the function given.
+    value: Expr,
+    /// The parameters it gives a value.
+    supplied: Vec<usize>,
+}
+
+/// Finds the calls that a body makes.
+#[derive(Clone, Copy)]
+struct Walk<'a> {
+    program: &'a Program,
+    /// The functions given that each body invokes. With none, each counts as
+    /// invoked, with no argument.
+    invoked: Option<&'a CallbackUses>,
+}
+
+impl Walk<'_> {
+    /// Each call in the tests' view that evaluating `statements` may make.
+    fn calls_of(self, statements: &[Stmt]) -> Vec<Made> {
+        let mut found = Vec::new();
+        self.gather(statements, &mut found);
+        found
+    }
+
+    fn gather(self, statements: &[Stmt], found: &mut Vec<Made>) {
+        walk_statements(statements, &mut |value| {
+            let ExprKind::Call {
+                callee, arguments, ..
+            } = &value.kind
+            else {
+                return;
+            };
+            // A function written out and called on the spot.
+            if let Callee::Anonymous(function) = callee {
+                self.gather(&function.body.statements, found);
             }
+            // A call outside the view never comes back into it, except by a
+            // function that it is given.
+            let Some(called) = callee.declaration() else {
+                return;
+            };
+            if callee.test_candidates().is_some() {
+                found.push(Made {
+                    value: value.clone(),
+                    supplied: supplied_slots(arguments),
+                });
+            }
+            if let Some(invoked) = self.invoked {
+                for (target, value, supplied) in invoked.values_of_call(called, arguments) {
+                    self.given(target, value, supplied, found);
+                }
+            } else {
+                for argument in arguments {
+                    if let ExprKind::StaticCallable(target) = &argument.value.kind {
+                        self.given(target, &argument.value, &[], found);
+                    }
+                }
+            }
+        });
+    }
+
+    /// FN-17: the calls that invoking `target`, written as `value`, makes
+    /// where it is given the arguments `supplied`.
+    fn given(self, target: &Callee, value: &Expr, supplied: &[usize], found: &mut Vec<Made>) {
+        if let Callee::Anonymous(function) = target {
+            self.gather(&function.body.statements, found);
+        } else if let Some(declared) = target.declaration()
+            && target.test_candidates().is_some()
+        {
+            found.push(Made {
+                value: value.clone(),
+                supplied: callback_slots(self.program, declared, supplied),
+            });
         }
-    });
+    }
 }
 
 /// What a call evaluates: the body of an instance, or a default.
@@ -81,47 +154,78 @@ struct Evaluated {
 }
 
 /// What the tests of one module reach.
-#[derive(Default)]
-struct Reached {
+struct Reached<'a> {
+    walk: Walk<'a>,
     /// Each thing evaluated, with an edge to each other it evaluates.
     graph: DiGraph<Evaluated, ()>,
     /// The nodes of the instances.
     instances: HashMap<InstanceKey, NodeIndex>,
+    /// The instances, each with its declaration.
+    made: Vec<(Declared, Arc<Instance>)>,
     /// The nodes of the defaults, by place, and written out as a call takes
     /// them: each generic argument may give another.
     defaults: HashMap<(Location, String), NodeIndex>,
     /// The nodes whose calls are not followed yet.
-    pending: Vec<(NodeIndex, Vec<Expr>)>,
+    pending: Vec<(NodeIndex, Vec<Made>)>,
 }
 
-impl Reached {
+impl<'a> Reached<'a> {
+    /// What the tests of `module` reach.
+    fn of(module: &Module, walk: Walk<'a>) -> Self {
+        let mut reached = Self {
+            walk,
+            graph: DiGraph::new(),
+            instances: HashMap::new(),
+            made: Vec::new(),
+            defaults: HashMap::new(),
+            pending: Vec::new(),
+        };
+        for body in module.test_bodies.iter().flatten() {
+            for call in walk.calls_of(&body.statements) {
+                reached.call(None, &call);
+            }
+        }
+        while let Some((from, calls)) = reached.pending.pop() {
+            // GEN-13: what is past the limit is not told here.
+            if reached.graph.node_count() > crate::INSTANCES {
+                break;
+            }
+            for call in &calls {
+                reached.call(Some(from), call);
+            }
+        }
+        reached
+    }
+
+    /// Each cycle that has a default on it, with its declarations.
+    fn cycles(&self) -> impl Iterator<Item = (Vec<NodeIndex>, Vec<Declared>)> + '_ {
+        let groups = kosaraju_scc(&self.graph);
+        cycles_in(&self.graph, groups, |node| node.declaration)
+            .filter(|(group, _)| group.iter().any(|&node| self.graph[node].default.is_some()))
+    }
+
     /// Follows `call`, which `from` makes, or a test's own statements.
-    fn call(&mut self, program: &Program, from: Option<NodeIndex>, call: &Expr) {
-        let ExprKind::Call {
-            callee, arguments, ..
-        } = &call.kind
-        else {
+    fn call(&mut self, from: Option<NodeIndex>, call: &Made) {
+        let program = self.walk.program;
+        let callee = match &call.value.kind {
+            ExprKind::Call { callee, .. } => callee,
+            ExprKind::StaticCallable(callee) => callee.as_ref(),
+            _ => return,
+        };
+        let Some(declaration) = callee.declaration() else {
             return;
         };
-        // A call outside the view never comes back into it.
-        let Some(declaration) = callee
-            .declaration()
-            .filter(|_| callee.test_candidates().is_some())
-        else {
-            return;
-        };
-        if let Some((key, instance)) = instance_of(program, call) {
+        if let Some((key, instance)) = instance_of(program, &call.value) {
             let node = match self.instances.get(&key) {
                 Some(&node) => node,
                 None => {
-                    let mut calls = Vec::new();
-                    let mut add = |call: &Expr| calls.push(call.clone());
-                    calls_of(instance.body(), &mut add);
+                    let mut calls = self.walk.calls_of(&instance.body().statements);
                     if let Some(lines) = instance.expectations() {
-                        calls_of(&lines.as_body(), &mut add);
+                        calls.extend(self.walk.calls_of(&lines.as_body().statements));
                     }
                     let node = self.add(declaration, None, calls);
                     self.instances.insert(key, node);
+                    self.made.push((declaration, instance));
                     node
                 }
             };
@@ -132,15 +236,13 @@ impl Reached {
             return;
         };
         for (slot, parameter) in signature.parameters.iter().enumerate() {
-            let given = |argument: &Argument| argument.parameter == Some(slot);
-            if parameter.pack.is_some() || arguments.iter().any(given) {
+            if parameter.pack.is_some() || call.supplied.contains(&slot) {
                 continue;
             }
             let Some(LeftOut::Default(default)) = left_out(program, callee, slot, parameter) else {
                 continue;
             };
-            let mut calls = Vec::new();
-            calls_of(&default.body(), &mut |call| calls.push(call.clone()));
+            let calls = self.walk.calls_of(&default.body().statements);
             if calls.is_empty() {
                 continue;
             }
@@ -163,7 +265,7 @@ impl Reached {
         &mut self,
         declaration: Declared,
         default: Option<(Location, String)>,
-        calls: Vec<Expr>,
+        calls: Vec<Made>,
     ) -> NodeIndex {
         let node = self.graph.add_node(Evaluated {
             declaration,
@@ -180,43 +282,29 @@ impl Reached {
     }
 
     /// Reports the defaults on a cycle, in the order they are written.
-    fn report(&self, program: &Program, tests: &str, diagnostics: &mut Diagnostics) {
+    fn report(&self, tests: &str, diagnostics: &mut Diagnostics) {
+        let program = self.walk.program;
         let mut findings = Vec::new();
-        for group in kosaraju_scc(&self.graph) {
-            if !cyclic(&self.graph, &group) {
-                continue;
-            }
-            let mut declarations: Vec<_> = group
-                .iter()
-                .map(|&node| self.graph[node].declaration)
-                .collect();
-            declarations.sort_unstable();
-            declarations.dedup();
+        for (group, declarations) in self.cycles() {
             for node in group {
-                let Evaluated {
-                    declaration,
-                    default: Some((at, name)),
-                } = &self.graph[node]
-                else {
-                    continue;
-                };
-                let owner = &program.modules[declaration.0].declarations[declaration.1].name;
-                let subject = format!("the default of `{name}` in `{owner}`");
-                let message = cycle_message(program, subject, *declaration, &declarations);
-                findings.push((*declaration, *at, message));
+                let evaluated = &self.graph[node];
+                if let Some((at, name)) = &evaluated.default {
+                    let owner = evaluated.declaration;
+                    let report = default_cycle(program, owner, name, *at, &declarations);
+                    findings.push((owner, report));
+                }
             }
         }
-        findings.sort_by_key(|(declaration, at, _)| (*declaration, at.span.start));
-        for (_, at, message) in findings {
+        findings.sort_by_key(|(owner, report)| (*owner, report.primary.span.start));
+        for (_, report) in findings {
             let told = |earlier: &Diagnostic| {
-                earlier.code == Code::Catalogued(codes::DEFAULT_CYCLE) && earlier.primary == at
+                earlier.code == Code::Catalogued(codes::DEFAULT_CYCLE)
+                    && earlier.primary == report.primary
             };
             if !diagnostics.as_slice().iter().any(told) {
-                diagnostics.emit(
-                    error(Category::Name, codes::DEFAULT_CYCLE, at, message, "UNIT-8").with_note(
-                        format!("with the candidates that the tests of `{tests}` see"),
-                    ),
-                );
+                diagnostics.emit(report.with_note(format!(
+                    "with the candidates that the tests of `{tests}` see"
+                )));
             }
         }
     }

@@ -2018,6 +2018,17 @@ fn declaring(call: &str) -> String {
 /// Whether the default that `call` leaves its first parameter to calls a
 /// candidate that a test declares, or a function in the tests' view.
 fn takes_a_test_candidate(program: &hgl_analyser::Program, call: &Expr) -> bool {
+    let mut selects = false;
+    first_default(program, call).walk(&mut |value| {
+        if let ExprKind::Call { callee, .. } = &value.kind {
+            selects |= selects_a_test_candidate(program, callee);
+        }
+    });
+    selects
+}
+
+/// The default that `call` leaves its first parameter to.
+fn first_default<'a>(program: &'a hgl_analyser::Program, call: &'a Expr) -> DefaultValue<'a> {
     let ExprKind::Call { callee, .. } = &call.kind else {
         panic!("{call:?}");
     };
@@ -2031,13 +2042,7 @@ fn takes_a_test_candidate(program: &hgl_analyser::Program, call: &Expr) -> bool 
     else {
         panic!("no default: {callee:?}");
     };
-    let mut selects = false;
-    default.walk(&mut |value| {
-        if let ExprKind::Call { callee, .. } = &value.kind {
-            selects |= selects_a_test_candidate(program, callee);
-        }
-    });
-    selects
+    default
 }
 
 /// Whether `callee` is a test's candidate, or a function in the tests' view.
@@ -2138,50 +2143,51 @@ fn a_module_constant_keeps_the_production_candidate() {
     };
     assert!(!selects_a_test_candidate(program, callee));
     let taken = call_of(program, unit.test_bodies[0].as_ref().unwrap(), "taken");
-    let ExprKind::Call { callee, .. } = &taken.kind else {
-        unreachable!();
-    };
-    let (module, declaration) = callee.declaration().unwrap();
-    let Some(hgl_analyser::Detail::Callable(signature)) =
-        program.modules[module].details.get(declaration)
-    else {
-        panic!("{callee:?}");
-    };
-    let left = left_out(program, callee, 0, &signature.parameters[0]);
     assert!(matches!(
-        left,
-        Some(LeftOut::Default(DefaultValue::Declared(default)))
+        first_default(program, &taken),
+        DefaultValue::Declared(default)
             if matches!(default.value.kind, ExprKind::Constant { .. })
     ));
 }
 
 /// TST-1, GEN-6: a default that no longer selects one candidate with those of
-/// the tests is reported where the test leaves it out.
+/// the tests is reported at the test's call: one that leaves it out, or one
+/// that reaches a body or an `expect` line that does (GEN-7, FN-20).
 #[test]
 fn a_default_ambiguous_among_the_tests_candidates_is_reported() {
-    let source = concat!(
-        "operator pair<A, B>(a: A, b: B) -> i64\n",
-        "impl const fn pair<A, B>(a: A, b: B) -> i64 => 0\n",
-        "const fn taken(k: i64 = pair(1, 2)) -> i64 => k\n",
-        "const fn ordinary() -> i64 => taken()\n",
-        "test ties {\n",
-        "    impl const fn pair<A>(a: A, b: i64) -> i64 => 1\n",
-        "    impl const fn pair<B>(a: i64, b: B) -> i64 => 2\n",
-        "    assert taken() == 1\n",
-        "}\n",
-    );
-    let checked = module(source);
-    let summary = checked.summary();
-    let errors: Vec<_> = summary
-        .iter()
-        .filter(|line| !line.contains("warning/"))
-        .collect();
-    assert_eq!(
-        errors,
-        ["m.hgl:9:12 operator/operator.ambiguous GEN-5"],
-        "{}",
-        checked.report
-    );
+    let errors = |helpers: &str, call: &str| {
+        let checked = module(&format!(
+            "operator pair<A, B>(a: A, b: B) -> i64\n\
+             impl const fn pair<A, B>(a: A, b: B) -> i64 => 0\n\
+             const fn taken(k: i64 = pair(1, 2)) -> i64 => k\n\
+             {helpers}test ties {{\n    \
+             impl const fn pair<A>(a: A, b: i64) -> i64 => 1\n    \
+             impl const fn pair<B>(a: i64, b: B) -> i64 => 2\n    \
+             assert {call} == 1\n}}\n"
+        ));
+        let mut errors = checked.summary();
+        errors.retain(|line| !line.contains("warning/"));
+        errors
+    };
+    let outer = "const fn outer() -> i64 => taken()\n";
+    let farther = format!("{outer}const fn farther() -> i64 => outer()\n");
+    let lines =
+        "const fn lined() -> i64\n    expect taken() == 0 raises \"numeric.out_of_range\"\n=> 1\n";
+    for (helpers, call, at) in [
+        (outer, "taken()", "9:12"),
+        (outer, "outer()", "9:12"),
+        (&farther, "farther()", "10:12"),
+        (lines, "lined()", "11:12"),
+    ] {
+        assert_eq!(
+            errors(helpers, call),
+            [format!("m.hgl:{at} operator/operator.ambiguous GEN-5")],
+            "{helpers}{call}"
+        );
+    }
+    // A body that gives the argument leaves nothing out.
+    let given = "const fn outer() -> i64 => taken(1)\n";
+    assert!(errors(given, "outer()").is_empty());
 }
 
 /// UNIT-8, TST-1: a default that needs itself through a test's candidate is
@@ -2189,21 +2195,70 @@ fn a_default_ambiguous_among_the_tests_candidates_is_reported() {
 /// that the candidate gives its argument ends.
 #[test]
 fn a_default_that_needs_itself_through_a_tests_candidate_is_reported() {
-    let source = |body: &str| {
-        format!(
-            "{KIND}const fn taken(k: i64 = kind(7)) -> i64 => k\ntest t {{\n    \
+    let checked = |body: &str| {
+        module(&format!(
+            "{KIND}const fn taken(k: i64 = kind(7)) -> i64 => k\n\
+             const fn relay(f: const fn(i64) -> i64) -> i64 => f(1)\n\
+             const fn farther(f: const fn(i64) -> i64) -> i64 => relay(f)\n\
+             const fn unused(f: const fn(i64) -> i64) -> i64 => 1\n\
+             const fn whole{{k: i64 = kind(7)}}(x: i64) -> i64 => x + k\n\
+             test t {{\n    \
              impl const fn kind(value: i64) -> i64 => {body}\n    assert taken() == 1\n}}\n"
-        )
+        ))
     };
-    let checked = module(&source("taken()"));
+    // FN-17: a function given counts where the body called invokes it.
+    for (body, at) in [
+        ("taken()", "4:25"),
+        ("relay(fn(x) => taken())", "4:25"),
+        ("farther(fn(x) => taken())", "4:25"),
+        ("relay(fn(x) => relay(fn(y) => taken()))", "4:25"),
+        ("(fn(x: i64) -> i64 => taken())(1)", "4:25"),
+        // A named function given leaves out its own configuration.
+        ("relay(whole)", "8:25"),
+    ] {
+        let checked = checked(body);
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:{at} name/default.cycle UNIT-8")],
+            "{body}\n{}",
+            checked.report
+        );
+    }
+    for body in [
+        "taken(1)",
+        "relay(fn(x) => taken(x))",
+        "unused(fn(x) => taken())",
+    ] {
+        let checked = checked(body);
+        assert!(checked.summary().is_empty(), "{body}\n{}", checked.report);
+    }
+}
+
+/// UNIT-8, FN-17, TST-1: whether a body invokes the function it is given is
+/// read with the candidates that the tests see, not the production ones.
+#[test]
+fn a_tests_candidate_decides_whether_a_function_given_is_invoked() {
+    let checked = |production: &str, tests: &str| {
+        module(&format!(
+            "{KIND}operator apply<T>(f: const fn(i64) -> i64, x: T) -> i64\n\
+             impl const fn apply<T>(f: const fn(i64) -> i64, x: T) -> i64 => {production}\n\
+             const fn relay(f: const fn(i64) -> i64) -> i64 => apply(f, 1)\n\
+             const fn taken(k: i64 = kind(7)) -> i64 => k\n\
+             test t {{\n    \
+             impl const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => {tests}\n    \
+             impl const fn kind(value: i64) -> i64 => relay(fn(x) => taken())\n    \
+             assert taken() == 1\n}}\n"
+        ))
+    };
+    let ends = checked("f(1)", "1");
+    assert!(ends.summary().is_empty(), "{}", ends.report);
+    let cycle = checked("1", "f(1)");
     assert_eq!(
-        checked.summary(),
-        ["m.hgl:4:25 name/default.cycle UNIT-8"],
+        cycle.summary(),
+        ["m.hgl:7:25 name/default.cycle UNIT-8"],
         "{}",
-        checked.report
+        cycle.report
     );
-    let checked = module(&source("taken(1)"));
-    assert!(checked.summary().is_empty(), "{}", checked.report);
 }
 
 /// GEN-16, TST-1: a call that the `requires` answers has the answer that the

@@ -11,11 +11,12 @@
 //! body's set by producing another runtime instance.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use hgl_diagnostics::Location;
 
 use crate::hir::{Answer, Argument, Callee, Expr, ExprKind, Stmt, walk_statements};
-use crate::instance_set::GenericArg;
+use crate::instance_set::{GenericArg, Instance};
 use crate::program::{DeclarationKind, Program, Role};
 use crate::types::{Argument as Generic, Detail, Type};
 
@@ -244,6 +245,43 @@ impl CallbackUses {
         }
     }
 
+    /// These uses, with those of each declaration that `instances` are of
+    /// read from the instances instead: a test's view selects other
+    /// candidates than the written body does (TST-1). Requirements are left
+    /// out, since an instance has its answers in place.
+    pub(super) fn in_instances(
+        &self,
+        program: &Program,
+        instances: &[(Declared, Arc<Instance>)],
+    ) -> Self {
+        let mut calls = Self {
+            bodies: self.bodies.clone(),
+            direct: self.direct.clone(),
+            ..Self::default()
+        };
+        for (declaration, _) in instances {
+            calls.bodies.remove(declaration);
+        }
+        // An invocation found in one body can add one to those that call it.
+        loop {
+            let mut changed = false;
+            for (declaration, instance) in instances {
+                let mut gathered = Gathered::default();
+                calls.gather(program, &instance.body().statements, &mut gathered);
+                if let Some(lines) = instance.expectations() {
+                    calls.gather(program, &lines.as_body().statements, &mut gathered);
+                }
+                let known = calls.bodies.entry(*declaration).or_default();
+                let before = known.len();
+                known.extend(gathered.found);
+                changed |= known.len() != before;
+            }
+            if !changed {
+                return calls;
+            }
+        }
+    }
+
     fn record_required(
         &mut self,
         program: &Program,
@@ -327,6 +365,16 @@ impl CallbackUses {
         called: Declared,
         arguments: &'a [Argument],
     ) -> impl Iterator<Item = (&'a Callee, &'a [usize])> + 'a {
+        self.values_of_call(called, arguments)
+            .map(|(target, _, supplied)| (target, supplied))
+    }
+
+    /// Those of [`Self::of_call`], each with the argument it is written as.
+    pub(super) fn values_of_call<'a>(
+        &'a self,
+        called: Declared,
+        arguments: &'a [Argument],
+    ) -> impl Iterator<Item = (&'a Callee, &'a Expr, &'a [usize])> + 'a {
         let uses = self.bodies.get(&called).filter(|uses| !uses.is_empty());
         let targets = match uses {
             Some(_) => {
@@ -337,9 +385,10 @@ impl CallbackUses {
             }
             None => HashMap::new(),
         };
-        uses.into_iter()
-            .flatten()
-            .filter_map(move |used| Some((*targets.get(&used.slot)?, used.supplied.as_slice())))
+        uses.into_iter().flatten().filter_map(move |used| {
+            let &(target, value) = targets.get(&used.slot)?;
+            Some((target, value, used.supplied.as_slice()))
+        })
     }
 
     /// Answers invoked by the body or a selected default, with the slots supplied.
@@ -541,13 +590,15 @@ pub(super) fn supplied_slots(arguments: &[Argument]) -> Vec<usize> {
 
 /// The callable known where it is written that each parameter is given: the
 /// first, where a pack is given several.
-fn supplied_targets(arguments: &[Argument]) -> HashMap<usize, &Callee> {
+fn supplied_targets(arguments: &[Argument]) -> HashMap<usize, (&Callee, &Expr)> {
     let mut targets = HashMap::new();
     for argument in arguments {
         if let ExprKind::StaticCallable(target) = &argument.value.kind
             && let Some(slot) = argument.parameter
         {
-            targets.entry(slot).or_insert(target.as_ref());
+            targets
+                .entry(slot)
+                .or_insert((target.as_ref(), &argument.value));
         }
     }
     targets
