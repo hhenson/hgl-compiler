@@ -280,24 +280,23 @@ phase with no `total`, and `reused` is `null`.
 
 ## Build jobs
 
-`hgl build`, `hgl run` and `hgl test`, the commands that can build C++,
-take `-j N`, or `--jobs N`: N C++ compiles at once at most, where N is a
-whole number from 1. Another value is a command-line error, with status 2.
-`check`, `emit`, `prepare` and the other commands compile no C++ on any
+`hgl build`, `hgl run` and `hgl test`, the commands that can compile
+generated code, take `-j N`, or `--jobs N`: N compiles at once at most, of C++
+or of Rust as the target writes, where N is a whole number from 1. Another
+value is a command-line error, with status 2.
+`check`, `emit`, `prepare` and the other commands compile nothing on any
 target and do not take it. `test` with no `--target` takes it and builds
 nothing.
 
-| The number is that of | |
-| --- | --- |
-| `--jobs N` | where it is given |
-| `CMAKE_BUILD_PARALLEL_LEVEL` | otherwise, where it is set and not empty |
-| the build tool's own choice | otherwise: Ninja takes about one job for each core |
+| Target | Compiles at once without `--jobs` | Test executables at once without `--jobs` |
+| --- | --- | --- |
+| `hgraph` | `CMAKE_BUILD_PARALLEL_LEVEL`, where it is set and not empty. Otherwise Ninja chooses, about one job for each core | The same variable, otherwise one for each core |
+| `hgl-rust` | Cargo chooses, by its own settings. `CMAKE_BUILD_PARALLEL_LEVEL` is not read | One for each core |
 
-- It bounds everything one command builds at once: the runtime library,
-  built once for each toolchain, and then the program's modules, tests
-  and applications.
-- `test` also runs at most N test executables at once; with neither, one
-  for each core.
+- It bounds everything one command builds at once. On hgraph that is the
+  runtime library, built once for each toolchain, and then the program's
+  modules, tests and applications. On hgl-rust it is given to `cargo build`.
+- `test` also runs at most N test executables at once.
 - It is no part of a build's identity: another number builds nothing again.
 - It is not a limit across commands: two commands run at once each take N.
 
@@ -436,11 +435,15 @@ and lists the names there are:
 | Name | What it rejects |
 | --- | --- |
 | `debug-print` | Each call of core's `debug_print`: `denied.debug_print`, at the call |
+| `missing-docs` | Each exported declaration (SDOC-10), and each field, enum member and native property of one, with no documentation comment (SDOC-1): `denied.missing_docs`, at its name |
+
+`missing-docs` is there so that nothing a module offers to others is without a
+word on what it is for.
 
 - The checks are the compiler's and no rule of the language. Without the option
-  nothing changes. `denied.debug_print` is a local code, so no `# expect-error`
-  names it.
-- Every call is reported, and the command rejects the program as for any error:
+  nothing changes. Their codes are local, so no `# expect-error` names one.
+- `--deny debug-print --deny missing-docs` asks for both.
+- Every place is reported, and the command rejects the program as for any error:
   status 1, with nothing written, built or run. `check --json`, or
   `check --format json`, lists each.
 - A call is found by what its name is bound to (UNIT-10): through an alias of
@@ -448,6 +451,10 @@ and lists the names there are:
   function whether or not it is used. A parameter named `debug_print` that holds a function of the
   program's own is another one. No module or test may declare the name
   (UNIT-12, TST-2).
+- `missing-docs` asks for no comment on a private declaration, a test, a
+  candidate (`impl`) or a native implementation part: the comment of the operator
+  or of the native declaration is the interface's (SDOC-4). Nor does it on a new
+  default for an inherited field, which the struct that declares it documents.
 - All sources of the program are asked, those of its libraries too, but not
   the core the compiler supplies. A rejection case is no part of the program
   (TST-13), and is not asked.
@@ -545,8 +552,8 @@ its own: no program, manifest or core is needed.
   them.
 - `--stdin` reads one file from standard input and writes the result to
   standard output. `--name` is its name in diagnostics.
-- `--width` is the only setting: 40 to 400 columns, 120 by default. It has no
-  effect yet, as lines are kept as written.
+- `--width` is the only setting: 40 to 400 columns, 120 by default. Lines are
+  broken and joined to it. The item below a line `# format: off` stays as it is.
 
 The exit status is 1 where a file has a syntax error, or with `--check` would
 change. It is 2 where a file cannot be read, formatted or written. A file with
@@ -557,14 +564,13 @@ links keep the old text, and access control lists and extended attributes are
 not carried over. Just before the replacement the file is read again, and left
 as it is if it has changed. A save after that is lost.
 
-[Formatter](../design/formatter.md) is the design. So far `hgl_format` sets the
-indentation, the spaces between tokens, blank lines, comments and the ends of
-lines; [SDOC-5](../rules/source-documentation.md#sdoc-5) lists what is left.
-Before a file is replaced, the result
-is parsed and compared with the source. A lost or changed token, comment or
-line break, another tree, or an `# expect-error` that names another line
-(TST-12) is a fault of the formatter: the file is left as
-it is.
+[Formatter](../design/formatter.md) is the design;
+[SDOC-5](../rules/source-documentation.md#sdoc-5) lists what is left.
+Before a file is replaced, the result is parsed and compared with the source.
+A comma may be added after the last item of a list. Any other change of a
+token, a changed or moved comment, a line break in another form, another tree,
+or an `# expect-error` that names other tokens (TST-12) is a fault of the
+formatter: the file is left as it is.
 
 ## Fetching libraries
 

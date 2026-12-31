@@ -1118,5 +1118,11 @@ mod tests {
         let denied = denied_key(&roots[0], &[Denied::DebugPrint]);
         assert_ne!(denied, key(&roots[0]));
         assert_eq!(denied, denied_key(&roots[0], &[Denied::DebugPrint; 2]));
+        // Nor is one made with another check.
+        let documented = denied_key(&roots[0], &[Denied::MissingDocs]);
+        assert_ne!(documented, key(&roots[0]));
+        assert_ne!(documented, denied);
+        let both = denied_key(&roots[0], &Denied::ALL);
+        assert!(both != denied && both != documented);
     }
 }

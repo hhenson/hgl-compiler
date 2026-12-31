@@ -471,10 +471,21 @@ pub struct Local {
     /// (EXPR-3: "Initialization fixes a binding's value/connection
     /// category").
     pub category: ValueCategory,
-    /// ERR-14: where the temporal input is declared whose endpoint this
-    /// `let` holds, `let x = a`. A use of the name is a use of that input,
-    /// so no statement declares the local and no expression reads it.
-    pub holds: Option<Location>,
+    /// ERR-14: the endpoint this `let` holds, where it holds one.
+    pub holds: Option<Held>,
+}
+
+/// The endpoint that an inferred `let` of a hook holds (ERR-14). An instance
+/// that reads an operand of a call again finds it here (GEN-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// The whole temporal input declared here, `let x = a`. A use of the name
+    /// is a use of that input, so no statement declares the local and no
+    /// expression reads it.
+    Input(Location),
+    /// A child of an input, `let x = a[0]`. The local's type is the endpoint
+    /// of the child, and an [`ExprKind::BoundChild`] reads it.
+    Child,
 }
 
 /// As the derived form has it, with [`Local::holds`] only where there is one.
@@ -487,8 +498,8 @@ impl std::fmt::Debug for Local {
             .field("kind", &self.kind)
             .field("ty", &self.ty)
             .field("category", &self.category);
-        if let Some(input) = &self.holds {
-            shown.field("holds", input);
+        if let Some(held) = &self.holds {
+            shown.field("holds", held);
         }
         shown.finish()
     }
