@@ -497,30 +497,20 @@ std::string arrival_text(const D& delta) {
         return text_of(delta);
     } else if constexpr (hglrt::detail::is_list_delta<D>::value) {
         using E = typename D::list_type::value_type;
-        std::string updated;
+        std::vector<std::string> updated;
         for (const auto& [position, change] : delta.updated) {
-            updated += (updated.empty() ? "" : ", ") + text_of(position) + ": " +
-                       arrival_text<E, typename D::member_delta>(change);
+            updated.push_back(text_of(position) + ": " + arrival_text<E, typename D::member_delta>(change));
         }
-        std::string removed;
+        std::vector<std::string> removed;
         for (const i64 position : delta.removed) {
-            removed += (removed.empty() ? "" : ", ") + text_of(position);
+            removed.push_back(text_of(position));
         }
-        std::string text = arrival_name<V, D>() + "(updated: [" + updated + "], removed: [" + removed + "]";
-        if (delta.size_modified.has_value()) {
-            text += ", size_modified: " + text_of(*delta.size_modified);
-        }
-        return text + ")";
+        const std::string size =
+            delta.size_modified.has_value() ? text_of(*delta.size_modified) : std::string{};
+        return hglrt::detail::delta_literal(arrival_name<V, D>(), {{"updated", hglrt::detail::dict_literal(updated)},
+                                                                  {"removed", hglrt::detail::set_literal(removed)},
+                                                                  {"size_modified", size}});
     } else if constexpr (is_dict_delta<D>::value) {
-        // In the order of their text, as a dictionary's are written.
-        const auto sorted = [](std::vector<std::string> parts) {
-            std::ranges::sort(parts);
-            std::string joined;
-            for (const std::string& part : parts) {
-                joined += (joined.empty() ? "" : ", ") + part;
-            }
-            return "[" + joined + "]";
-        };
         using W = typename D::dict_type::mapped_type;
         std::vector<std::string> updated;
         for (const auto& [key, change] : delta.updated) {
@@ -530,8 +520,12 @@ std::string arrival_text(const D& delta) {
         for (const auto& key : delta.removed) {
             removed.push_back(text_of(key));
         }
-        return arrival_name<V, D>() + "(updated: " + sorted(std::move(updated)) +
-               ", removed: " + sorted(std::move(removed)) + ")";
+        // In the order of their text, as a dictionary's are written.
+        std::ranges::sort(updated);
+        std::ranges::sort(removed);
+        return hglrt::detail::delta_literal(arrival_name<V, D>(),
+                                            {{"updated", hglrt::detail::dict_literal(updated)},
+                                             {"removed", hglrt::detail::set_literal(removed)}});
     } else if constexpr (struct_delta<V, D>()) {
         // As the struct's delta is written (collections.h, `value_form`):
         // each field that changed, by name.

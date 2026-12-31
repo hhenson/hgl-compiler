@@ -217,13 +217,13 @@ TEST_CASE("CSVC-3, CSVC-20: the plain call publishes each arrival as its change,
     CHECK(shelved<Form::plain>({{{{1, Books{{{1, 1}}, {}}}}, {}},
                                 {{{2, Books{{{1, 2}}, {}}}}, {}},
                                 {{{1, Books{{{2, 3}}, {}}}}, {2}}},
-                               "[1: [1: 1, 2: 3]]") ==
-          Texts{"delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [1: 1], removed: []), "
-                "2: delta<dict<i64, i64>>(updated: [1: 2], removed: [])], removed: [])",
-                "holds [1: [1: 1], 2: [1: 2]]",
-                "delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [2: 3], removed: [])], "
-                "removed: [2])",
-                "holds [1: [1: 1, 2: 3]]"});
+                               "{1: {1: 1, 2: 3}}") ==
+          Texts{"delta<dict<i64, dict<i64, i64>>>(updated: {1: delta<dict<i64, i64>>(updated: {1: 1}), "
+                "2: delta<dict<i64, i64>>(updated: {1: 2})})",
+                "holds {1: {1: 1}, 2: {1: 2}}",
+                "delta<dict<i64, dict<i64, i64>>>(updated: {1: delta<dict<i64, i64>>(updated: {2: 3})}, "
+                "removed: {2,})",
+                "holds {1: {1: 1, 2: 3}}"});
 }
 
 TEST_CASE("CSVC-11, END-5: conflate publishes what its offers come to in one tick") {
@@ -231,10 +231,9 @@ TEST_CASE("CSVC-11, END-5: conflate publishes what its offers come to in one tic
     CHECK(shelved<Form::conflate>({{{{1, Books{{{1, 1}, {2, 2}}, {}}}}, {}},
                                    {{}, {1}},
                                    {{{1, Books{{{3, 3}}, {}}}}, {}}},
-                                  "[1: [3: 3]]") ==
-          Texts{"delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [3: 3], removed: [])], "
-                "removed: [])",
-                "holds [1: [3: 3]]"});
+                                  "{1: {3: 3}}") ==
+          Texts{"delta<dict<i64, dict<i64, i64>>>(updated: {1: delta<dict<i64, i64>>(updated: {3: 3})})",
+                "holds {1: {3: 3}}"});
 }
 
 TEST_CASE("CSVC-3, CSVC-11, END-5: conflate is silent where its offers leave what the result holds") {
@@ -261,16 +260,16 @@ TEST_CASE("CSVC-3, CSVC-11, END-5: conflate is silent where its offers leave wha
     REQUIRE(offered.modified[0].has_value());
     CHECK(offered.modified[1] == offered.modified[0]);
     CHECK(offered.modified[2] > offered.modified[1]);
-    CHECK(saw.texts == Texts{"delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [10: 100], "
-                             "removed: []), 2: delta<dict<i64, i64>>(updated: [], removed: [])], removed: [])",
-                             "holds [1: [10: 100], 2: []]",
-                             "delta<dict<i64, dict<i64, i64>>>(updated: [1: delta<dict<i64, i64>>(updated: [10: 101], "
-                             "removed: [])], removed: [])",
-                             "holds [1: [10: 101], 2: []]"});
+    CHECK(saw.texts == Texts{"delta<dict<i64, dict<i64, i64>>>(updated: {1: "
+                             "delta<dict<i64, i64>>(updated: {10: 100}), 2: delta<dict<i64, i64>>()})",
+                             "holds {1: {10: 100}, 2: {:}}",
+                             "delta<dict<i64, dict<i64, i64>>>(updated: {1: "
+                             "delta<dict<i64, i64>>(updated: {10: 101})})",
+                             "holds {1: {10: 101}, 2: {:}}"});
 }
 
 TEST_CASE("CSVC-11, CSVC-20: a channel bound with its result's form sends a value and takes the deltas") {
-    const Texts both{"delta<dict<i64, i64>>(updated: [1: 1, 2: 2], removed: [])"};
+    const Texts both{"delta<dict<i64, i64>>(updated: {1: 1, 2: 2})"};
     CHECK(counted<Form::plain>() == both);
     CHECK(counted<Form::conflate>() == both);
 }
