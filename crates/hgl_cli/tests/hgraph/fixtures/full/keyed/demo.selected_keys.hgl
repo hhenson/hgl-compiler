@@ -219,9 +219,9 @@ test the_last_of_three_inputs_starts_the_child {
         z: [{other: 1}, _, delta<dict<Option with key {.id}, i64>>(updated: {last: 1})]) == [16.0, _, 18.0]
 }
 
-# TIME-4: the guard names the key alone, as one of the others has no entry.
+# TIME-3: `valid(key)` asks for no other input, as one of the others has no entry.
 fn struck_either(key: Option, x: i64?, y: i64?) -> f64 {
-    when modified(key) && valid(key.strike) { return key.strike }
+    when modified(key) && valid(key) && all_valid(key) { return key.strike }
 }
 fn either(x: dict<Option with key {.id}, i64>, y: dict<Option with key {.id}, i64>) -> f64 =>
     key_strikes(map{join: .outer}(struck_either, x, y))
