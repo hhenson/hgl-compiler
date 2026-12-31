@@ -1108,8 +1108,15 @@ jobs among eight concurrent cases. A case that builds the runtime library itself
 keeps to its share: one compile for each processor takes up to 26 GB. Pass `--gate` after the two counts
 to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt`,
 `--integration` to run the names in the adjacent `integration.txt` one case
-at a time, or `--full` to run all SDK tests. By default the script selects the gate
-for plain builds and the full suite for sanitizer builds. Keep each list in the
+at a time, or `--full` to run the full SDK list. Sanitized full runs omit
+`build_reuse::native_optimisation_levels_preserve_results_and_reuse`, which clears
+the sanitizer flags. The script requires that name in the full harness list and
+in `gate.txt`. Plain nightly and release runs require the serial
+`integration.txt` step and use `--full-parallel` for the parallel cases.
+The script checks that the two lists partition the ignored cases from the
+harness's `--list` and checks the reported passes against the selected names
+in each step. By default the script selects the gate
+for plain builds and the full selection for sanitizer builds. Keep each list in the
 order of `LC_ALL=C sort`: `check-lists` fails where a name is out of order or
 repeated.
 
@@ -1165,11 +1172,12 @@ script checks each exact case against the same inventory it uses for a
 serial run. A retry runs the selected groups in plan order, one case at
 a time.
 
-Pooled full runs, including sanitizer runs, wait for all other work to
+Pooled `full` runs, including sanitizer runs, wait for all other work to
 finish before running the cases in `integration.txt`. Each runs alone
-with the full grant, as in the separate integration step. One-slot full
-runs and `sdk:full` retries run all SDK cases in one serial batch, so
-integration cases can run before ordinary cases.
+with the full grant. One-slot `full` runs and `sdk:full` retries run the
+selected SDK cases in one serial batch, so integration cases can run
+before ordinary cases. The plain `full-parallel` selection leaves those
+cases to the separate integration step.
 
 With object sharing enabled, each passing initial gate run prints a row per
 distinct key and totals for launcher requests, distinct keys and bypasses

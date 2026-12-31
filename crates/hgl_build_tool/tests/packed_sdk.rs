@@ -537,12 +537,15 @@ fn pooled_inventory_matches_one_slot_even_after_a_failure() {
         include_bytes!("../../../scripts/check-hgraph-sdk.sh").as_slice(),
         fs::Permissions::from_mode(0o755),
     );
-    let names = (1..=27)
+    // #5109: the plain gate includes the optimisation matrix that clears
+    // sanitizer flags. Only sanitized full runs omit it.
+    let matrix = "build_reuse::native_optimisation_levels_preserve_results_and_reuse";
+    let names = (1..=26)
         .map(|n| format!("case{n}"))
         .collect::<Vec<_>>()
         .join("\n")
         + "\n";
-    fs::write(harness.join("gate.txt"), names).unwrap();
+    fs::write(harness.join("gate.txt"), format!("{matrix}\n{names}")).unwrap();
     fs::write(harness.join("integration.txt"), "live1\nlive2\n").unwrap();
     fs::write(harness.join("runtime.txt"), "case1\ncase2\n").unwrap();
     script(
@@ -580,11 +583,17 @@ fn pooled_inventory_matches_one_slot_even_after_a_failure() {
         r#"echo 'ran docs'
         printf '%s\n' "$DOC_PASS" > "$6""#,
     );
-    for suite in ["gate", "full"] {
+    for (suite, flags, count) in [
+        ("gate", "", 32),
+        ("full-parallel", "", 32),
+        ("full", "", 34),
+        ("full", "-fsanitize=address", 33),
+    ] {
         let run = |jobs: usize, fail: &str| {
             let output = Command::new(packed_tool())
                 .current_dir(root)
                 .args(["packed-sdk", suite])
+                .env("HGL_CPP_FLAGS", flags)
                 .env("HGL_AI_RETRY_PROGRAMS", "1")
                 .env_remove("HGL_AI_RETRY_PROGRAM_IDS")
                 .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string())
@@ -603,11 +612,7 @@ fn pooled_inventory_matches_one_slot_even_after_a_failure() {
             inventory.sort();
             assert_eq!(
                 inventory.iter().filter(|s| s.starts_with("ran ")).count(),
-                match (suite, fail) {
-                    ("full", "list") => 5,
-                    ("full", _) => 34,
-                    _ => 32,
-                },
+                if fail == "list" { 5 } else { count },
                 "{log}"
             );
             if fail == "list" {
@@ -616,6 +621,14 @@ fn pooled_inventory_matches_one_slot_even_after_a_failure() {
                     "{log}"
                 );
                 assert!(log.contains("hgl-test-programs-complete 6"), "{log}");
+            } else {
+                assert_eq!(
+                    inventory.contains(&format!("ran {matrix}")),
+                    flags.is_empty()
+                );
+                for name in ["live1", "live2"] {
+                    assert_eq!(inventory.contains(&format!("ran {name}")), suite == "full");
+                }
             }
             inventory
         };
