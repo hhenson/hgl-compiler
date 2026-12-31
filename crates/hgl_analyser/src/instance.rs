@@ -380,22 +380,8 @@ impl Program {
             .zip(generics)
             .collect();
         let packs = PackTypes::new(&signature.generics, inputs.type_packs);
-        let project = |ty: &Type| {
-            self.resolve_instance_type(packs.project(ty, &map).unwrap_or(Type::Unknown))
-        };
-        let mut taken = Signature {
-            generics: Vec::new(),
-            parameters: signature
-                .parameters
-                .iter()
-                .map(|parameter| Parameter {
-                    ty: project(&parameter.ty),
-                    ..parameter.clone()
-                })
-                .collect(),
-            result: signature.result_at_call(generics).map(project),
-            reference: signature.reference,
-        };
+        let project = |ty: &Type| packs.project_in_instance(self, ty, &map);
+        let mut taken = packs.signature_in_instance(self, signature, generics, &map);
         let mut body = body.clone();
         let temporal = declared.declarations[declaration].kind.role() == Some(Role::Temporal);
         let (functions, entries) = hidden_captures(self, &inputs, &mut taken, &mut body, temporal);

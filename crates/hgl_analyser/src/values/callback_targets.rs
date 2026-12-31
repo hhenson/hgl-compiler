@@ -15,7 +15,6 @@ use hgl_diagnostics::{Category, Location};
 use super::Typer;
 use crate::hir::{AnonymousFunction, AnonymousSpecialization, Callee, ExprKind, ValueCategory};
 use crate::program::{DeclarationKind, OperatorRef, Phase, Role};
-use crate::substitution::Specialization;
 use crate::types::{FunctionParameter, FunctionType, Type};
 use crate::{Detail, codes, error};
 
@@ -97,8 +96,8 @@ impl<'a> Typer<'a> {
     /// call that passes the parameter on selects by them (GEN-7).
     fn given_function(&self, slot: usize) -> Option<(Callee, FunctionType)> {
         let program = self.env.program;
-        let given = self.env.inputs.pack_functions.iter();
-        let (_, target) = given.clone().find(|(parameter, _)| *parameter == slot)?;
+        let mut given = self.env.inputs.pack_functions.iter();
+        let (_, target) = given.find(|(parameter, _)| *parameter == slot)?;
         if let Callee::Anonymous(function) = target {
             return Some((target.clone(), function.template.clone()));
         }
@@ -112,14 +111,7 @@ impl<'a> Typer<'a> {
             .zip(target.generics())
             .collect();
         let packs = PackTypes::new(&signature.generics, target.type_packs());
-        let project = |ty: &Type| {
-            program.resolve_instance_type(packs.project(ty, &map).unwrap_or(Type::Unknown))
-        };
-        let mut taken = signature.clone();
-        for parameter in &mut taken.parameters {
-            parameter.ty = project(&parameter.ty);
-        }
-        taken.result = signature.result_at_call(target.generics()).map(project);
+        let taken = packs.signature_in_instance(program, signature, target.generics(), &map);
         let value = owner.declarations[declaration].kind.role() == Some(Role::Value);
         let actual = match target {
             Callee::Candidate { operator, .. }

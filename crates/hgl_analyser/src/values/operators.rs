@@ -279,6 +279,10 @@ impl<'a> Typer<'a> {
                 OperatorRead::Source,
             )
         };
+        // Only an instance that is given a function can read the call again.
+        if self.env.inputs.pack_functions.is_empty() || self.modes.given_functions() {
+            return read(self);
+        }
         let mark = self.mark();
         let called = read(self);
         // GEN-7, FN-17: a call that passes on `f: const fn(...{Ps}) -> R` can
@@ -291,11 +295,7 @@ impl<'a> Typer<'a> {
                 ..
             }
         );
-        if !unread
-            || self.modes.given_functions()
-            || self.env.inputs.pack_functions.is_empty()
-            || self.results.diagnostics.len() != mark.results.diagnostics
-        {
+        if !unread || self.results.diagnostics.len() != mark.results.diagnostics {
             return called;
         }
         self.take_back(mark, false);
