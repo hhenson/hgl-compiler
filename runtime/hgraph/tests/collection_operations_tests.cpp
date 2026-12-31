@@ -63,7 +63,20 @@ void check_unstable(F&& call, std::source_location first = std::source_location:
     }
 }
 
+// The runtime representation of a member whose key is its id alone.
+struct ProjectedQuote {
+    i64 id;
+    i64 price;
+
+    bool operator==(const ProjectedQuote& other) const { return id == other.id; }
+};
+
 } // namespace
+
+template <>
+struct hglrt::value_form<ProjectedQuote> {
+    static std::size_t hash(const ProjectedQuote& quote) { return hglrt::hash_of(quote.id); }
+};
 
 TEST_CASE("len counts entries of growing and fixed-size lists (COLL-1, TYPE-10)") {
     const list<i64> empty{};
@@ -240,4 +253,27 @@ TEST_CASE("has and remove find an unstable any at any depth of a key, and take a
     CHECK_FALSE(hglrt::has_dict_K__V__K<f64, i64>(numbers, 1.5));
     hglrt::remove_dict_K__V__K<f64, i64>(numbers, 1.5);
     CHECK(numbers.empty());
+}
+
+TEST_CASE("set insertion keeps the first equal member and earlier snapshots (COLL-8, COLL-11)") {
+    // An atomic list has the ordinary list's value representation.
+    set<list<i64>> values{{1, 2}};
+    const auto snapshot = values;
+    const auto* first = &*values.begin();
+    hglrt::insert_set_member(values, list<i64>{1, 2});
+    CHECK(values.size() == 1);
+    hglrt::insert_set_member(values, list<i64>{3});
+    CHECK(values.size() == 2);
+    CHECK(&*values.find(list<i64>{1, 2}) == first);
+    CHECK((snapshot == set<list<i64>>{{1, 2}}));
+
+    set<ProjectedQuote> quotes{{1, 10}};
+    const auto old_quotes = quotes;
+    hglrt::insert_set_member(quotes, ProjectedQuote{1, 20});
+    hglrt::insert_set_member(quotes, ProjectedQuote{2, 30});
+    REQUIRE(quotes.size() == 2);
+    const auto representative = quotes.find(ProjectedQuote{1, 0});
+    REQUIRE(representative != quotes.end());
+    CHECK(representative->price == 10);
+    CHECK(old_quotes.size() == 1);
 }
