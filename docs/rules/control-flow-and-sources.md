@@ -357,7 +357,7 @@ analyser: done
   and rejects a branch written as `null`.
 - A float arm supplies the type of integer literal tails in nested blocks and
   else-if chains, including when the float arm is nullable. An omitted inner
-  arm keeps its null path (EXPR-5, TYPE-14).
+  arm or an explicit `null` keeps its null path (EXPR-5, TYPE-14).
 
 lowering: partial
 
@@ -559,6 +559,8 @@ hgl-rust: partial
 
 - A branch gives one `var`, or the graph's result. A `var` that each path replaces before a
   read keeps no producer (FN-3).
+- A bare graph return leaves struct fields silent, including nested fields
+  (TIME-9, TST-7, #4830).
 - Left: a selection that gives more than one connection.
 
 ## CTRL-15
@@ -604,9 +606,10 @@ hgl-rust: partial
 
 analyser: partial
 
+- A field-name guard can read a qualified enum member or index a generic constant. The instance checks the selected arm (GEN-7j).
 - When a graph loop's sequence type awaits an instance, a guard on the first name waits too. The instance checks the selected branch for each struct field and both branches for a runtime list element (GEN-7, `graph_settlement`).
 - A computed pack reads only the branch selected in each concrete pack-key pass. A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
-- In a selected type branch, list sizes, collection keys and deltas are checked only in arms and loop bodies reached in that pass. An empty pack contributes no passes (GEN-7j, #5012). Tests: `declared`, `is_tests`.
+- In a selected type branch, list sizes, collection keys and deltas are checked only in arms and loop bodies reached in that pass. The reaching pass supplies the key in a member type such as `Us[k]` and in size expressions. An empty pack contributes no passes (GEN-7j, GEN-17, #5012). Tests: `declared`, `is_tests`.
 - A written struct application in a pack-key arm or loop checks its spread count and `requires` only where an instance selects the arm or supplies a pass. Inside a selected type branch, the inner guard must hold in the same pass. A loop with no keys checks no applications, even concrete ones (GEN-10c, GEN-7a, GEN-7j, #4719).
 - A standalone `for key in arg_keys(Ps)` in a body unrolls into its passes only where the instance supplies the pack's keys, one pass per key in the pack's order. In a pass the key is a constant, a constant condition or membership selects its branch, and the loop is left unread at the declaration (GEN-7, GEN-17).
 - The current pack key can supply a generic value argument (GEN-8, GEN-17).

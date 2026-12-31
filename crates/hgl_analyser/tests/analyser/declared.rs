@@ -2746,6 +2746,65 @@ fn a_shared_fields_place_is_the_first_paths() {
     assert_eq!(read.members[0].at, root.fields[0].at);
 }
 
+/// TYPE-7, NUM-12: a named policy supplies the number before implicit
+/// successors, duplicates and overflow are checked.
+#[test]
+fn named_policies_supply_enum_numbers() {
+    let checked = module(
+        r#"const P: ZeroPolicy = .fail
+enum E { a = 6 //{zero: P} 2, b, c }
+enum Duplicate { a = 6 //{zero: P} 2, b = 3 }
+enum Over { top = 9223372036854775807 //{zero: P} 1, next }
+"#,
+    );
+    assert_eq!(numbering(&checked, "E"), ["a=3", "b=4", "c=5"]);
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|f| f.code.as_str())
+            .collect::<Vec<_>>(),
+        ["type/enum.duplicate_value", "type/enum.overflow"],
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-7, ERR-9, OPS-1, NUM-12: number expressions left to operator
+/// selection still need to give integers and evaluate successfully.
+#[test]
+fn deferred_enum_numbers_are_checked_after_selection() {
+    let checked = module(
+        r#"const P_NAN: ZeroPolicy = .nan
+const P_FAIL: ZeroPolicy = .fail
+const fn bad_str() -> str => "not an integer"
+enum E1 { a = 1 < "x", b }
+enum E2 { a = [1] + [2], b }
+enum E3 { a = 1 + .x, b }
+enum E4 { a = 6 //{zero: P_NAN} 2, b }
+enum E5 { a = 6 //{zero: P_FAIL} 0, b }
+enum E6 { a = 6 //{zero: .bogus} 2, b }
+enum E7 { a = bad_str(), b }
+enum E8 { a = 6 +{bad: 1} 2, b }
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 type/enum.value TYPE-7",
+            "m.hgl:6:19 operator/operator.no_candidate OPS-1",
+            "m.hgl:7:17 operator/operator.no_candidate OPS-1",
+            "m.hgl:8:17 operator/operator.no_candidate OPS-1",
+            "m.hgl:9:15 type/constant.failure TYPE-7",
+            "m.hgl:10:17 operator/operator.no_candidate OPS-1",
+            "m.hgl:11:15 type/enum.value TYPE-7",
+            "m.hgl:12:19 name/argument.unknown EXPR-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// CTRL-16, GEN-10c: count the spread in a field only in a composed arm or pass.
 #[test]
 fn a_written_struct_counts_spreads_only_where_selected() {
@@ -2901,4 +2960,31 @@ const fn empty() -> i64 => check(type(1))
 const fn one() -> i64 => check(type(1), true) #! shape/delta.unsupported_shape TYPE-16
 "#;
     crate::common::marked(&[("m.hgl", source)]);
+}
+
+/// CTRL-16, GEN-7j, GEN-17: a loop inside the selected branch supplies
+/// the key for both a size expression and a pack member type.
+#[test]
+fn branch_annotations_use_the_key_of_the_reaching_pass() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn widths<T, const N: i64, ...Us>(x: T, items: ...Us) -> i64 {
+    if T is i64 {
+        for k in arg_keys(Us) { let xs: list<i64, (N - 2 * k)>? = null }
+    }
+    return 0
+}
+const fn changes<T, ...Us>(x: T, items: ...Us) -> i64 {
+    if T is i64 {
+        for k in arg_keys(Us) { if k == 1 { let d: delta<Us[k]>? = null } }
+    }
+    return 0
+}
+const fn a() -> i64 => widths<i64, 1>(1, true)
+const fn b() -> i64 => widths<i64, 1>(1, true, false) #! type/list.size TYPE-10
+const fn c() -> i64 => changes(1, type(1), 2)
+const fn d() -> i64 => changes(1, 2, type(1)) #! shape/delta.unsupported_shape TYPE-16
+"#,
+    )]);
 }

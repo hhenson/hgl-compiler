@@ -276,15 +276,18 @@ pub(in crate::values) fn check_branch_keys(
         }
     }
     let mut branches = InstanceBranches::of(program, callee, &given, packs, &[]);
-    for (branch, pass) in &branches.selected {
+    for (branch, region, pass) in branches.annotation_passes(program) {
+        let within = branches.written_in_pass(program, branch, region);
         let map = with_pass(&given, pass);
         crate::key_types::written_keys(
             program,
             branch.owner,
-            branches.composed_in_branch(program, *branch, pass),
+            within,
             |ty| packs.project(ty, &map).ok(),
             diagnostics,
         );
+    }
+    for (branch, _) in &branches.selected {
         if !branches.left_out.contains(branch) {
             branches.left_out.push(*branch);
         }
@@ -637,34 +640,54 @@ impl InstanceBranches {
     /// CTRL-16: whether what is written at `at` is composed: no arm or loop
     /// body around it is one that nothing selects or that has no pass.
     pub(in crate::values) fn composes(&self, at: Location) -> bool {
-        self.composes_in(at, &Pass::new())
-    }
-
-    /// [`Self::composes`] in `pass`, that of a branch around `at`.
-    fn composes_in(&self, at: Location, pass: &Pass) -> bool {
         (self.regions.iter())
             .filter(|region| within(region.at, at))
-            .all(|region| {
-                let shared = |own: &Pass| own.starts_with(pass) || pass.starts_with(own);
-                region.passes.iter().chain(&region.open).any(shared)
-            })
+            .all(|region| !region.passes.is_empty() || !region.open.is_empty())
     }
 
-    /// CTRL-16, GEN-7j: the branch owns the term and the same pass
-    /// reaches it through every intervening loop and arm.
-    fn composed_in_branch<'a>(
+    /// CTRL-16, GEN-7j: the innermost arm or loop holding an annotation
+    /// supplies its full pass, including the keys of enclosing loops.
+    /// Outside nested regions the selecting branch supplies the pass.
+    fn annotation_passes<'a>(
+        &'a self,
+        program: &'a Program,
+    ) -> impl Iterator<Item = (Site, Location, &'a Pass)> {
+        self.selected.iter().flat_map(move |(branch, outer)| {
+            let branch = *branch;
+            let root = tables::place(program, branch);
+            let nested = self
+                .regions
+                .iter()
+                .filter(move |region| within(root, region.at))
+                .flat_map(move |region| {
+                    region
+                        .passes
+                        .iter()
+                        .filter(move |pass| pass.starts_with(outer))
+                        .map(move |pass| (branch, region.at, pass))
+                });
+            std::iter::once((branch, root, outer)).chain(nested)
+        })
+    }
+
+    /// CTRL-16: a nested region owns its annotations even when it has
+    /// zero passes. Nested type tests select their own branches separately.
+    fn written_in_pass<'a>(
         &'a self,
         program: &'a Program,
         branch: Site,
-        pass: &'a Pass,
+        scope: Location,
     ) -> impl Fn(TermKey) -> bool + 'a {
         let written = program.written_in_branch(branch);
         move |key| {
-            written(key)
-                && self.composes_in(
-                    tables::place(program, program.body_tree.term_site(key)),
-                    pass,
-                )
+            if !written(key) {
+                return false;
+            }
+            let at = tables::place(program, program.body_tree.term_site(key));
+            within(scope, at)
+                && !self.regions.iter().any(|inner| {
+                    inner.at != scope && within(scope, inner.at) && within(inner.at, at)
+                })
         }
     }
 
@@ -700,10 +723,10 @@ impl InstanceBranches {
     ) -> Diagnostics {
         let unit = &program.modules[module];
         let name = &unit.declarations[declaration].name;
-        for (branch, pass) in &self.selected {
+        for (branch, region, pass) in self.annotation_passes(program) {
+            let within = self.written_in_pass(program, branch, region);
             let map = &with_pass(map, pass)[..];
-            let within = self.composed_in_branch(program, *branch, pass);
-            let written = program.types_in_branch(*branch, &within);
+            let written = program.types_in_branch(branch, &within);
             let mut reports = faults(program, branch.owner, written.each(), within, (map, packs));
             if !reports.has_errors()
                 && let Some(report) = (written.types.iter())
@@ -742,12 +765,11 @@ impl InstanceBranches {
                 applied_in(program, ty, *at, scope, discovered);
             }
         }
-        for (branch, pass) in &self.selected {
+        for (branch, region, pass) in self.annotation_passes(program) {
+            let within = self.written_in_pass(program, branch, region);
             let map = with_pass(map, pass);
-            let within = program.written_in_branch(*branch);
-            for (at, ty) in program.types_in_branch(*branch, &within).each() {
-                if self.composes_in(at, pass)
-                    && let Ok(ty) = packs.project(ty, &map)
+            for (at, ty) in program.types_in_branch(branch, within).each() {
+                if let Ok(ty) = packs.project(ty, &map)
                     && followed(&ty)
                 {
                     applied_in(program, &ty, at, scope, discovered);
