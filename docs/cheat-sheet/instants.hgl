@@ -255,6 +255,15 @@ fn priced(price: f64) -> f64 {
 fn known(price: f64) -> bool { when valid([]) { return valid(price) } }
 fn has_price(price: f64) -> bool => known(priced(price))
 
+# TIME-1, TIME-7, TYPE-15: read the optional before clearing a null.
+fn quoted_price(price: f64?) -> f64? {
+    inject out
+    when {
+        out = price
+        if out == null { invalidate(out) }
+    }
+}
+
 struct Quote {
     bid: f64
     ask: f64
@@ -285,8 +294,10 @@ fn cleared_first(price: f64) -> f64 {
 }
 
 test clears {
+    assert eval quoted_price([null, 1.0, null, 2.0]) == [_, 1.0, _, 2.0]
     assert eval priced(price: [1.0, -1.0, 2.0]) == [1.0, _, 2.0]
-    assert eval has_price(price: [1.0, -1.0, 2.0]) == [true, false, true]
+    # TIME-7, END-4: only the loss of a held price wakes the reader.
+    assert eval has_price(price: [-1.0, 1.0, -1.0, -1.0, 2.0]) == [_, true, false, _, true]
 }
 
 /** Whether a price came before this one. */

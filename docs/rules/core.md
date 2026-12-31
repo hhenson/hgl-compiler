@@ -906,7 +906,7 @@ hgraph: partial
   A keyed map also discards its published copy when the child clears
   the window but keeps its input key (END-5, #2161).
 - `invalidate(out)` clears at once what the output holds, and marks the evaluation. In one that holds its
-  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber (TIME-7, #1812).
+  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber, including for scalars, nullables and atomic structs (TIME-7, #1812, #4837).
 - A connection that reads a held or relayed `result` as a `T?` is cleared when the result is
   (ERR-15, #2155).
 - A write that gives the result a value after an invalidation in one evaluation fails with
@@ -956,7 +956,10 @@ hgraph: partial
   evaluation wakes its readers even when the position stays quiet.
   A write followed by a clear in one evaluation loses a value only if
   the list held one before (END-4).
-- Left: one net change across all writes, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
+- A scalar, enum, nullable or atomic struct result commits at most once, even when a later handler fails.
+  A clear wakes readers only for a value held on entry (TIME-7, END-4, ERR-8, #4837).
+  Tests in `demo.cancelled_whole.hgl` and `structs_nullable_tests.cpp`.
+- Left: one net change across all writes of composite and reference outputs, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
 
 hgl-rust: partial
 
