@@ -626,7 +626,9 @@ fn path_library(dir: &Path, name: &str, tables: &str, source: &str) {
 /// Runs a command that refuses one `use` (LIB-12) and gives what it says.
 fn undeclared(dir: &Path, args: &[&str]) -> String {
     let error = text(&run(dir, args, 1).stderr);
-    let count = error.matches("import.undeclared_library").count();
+    let count = error
+        .matches("error[module/import.undeclared_library]")
+        .count();
     assert_eq!(count, 1, "{args:?}: {error}");
     error
 }
@@ -718,12 +720,12 @@ fn a_projects_own_modules_and_the_prelude_need_no_entry() {
     write(
         dir,
         "src/own.hgl",
-        "module own.part\nexport const fn one() -> i64 => 1\n",
+        "module own.piece\nexport const fn one() -> i64 => 1\n",
     );
     write(
         dir,
         "src/app.hgl",
-        "module app\nuse own.part::{one}\nconst fn two() -> i64 => one() + 1\n",
+        "module app\nuse own.piece::{one}\nconst fn two() -> i64 => one() + 1\n",
     );
     write(
         dir,
