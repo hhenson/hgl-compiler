@@ -15,7 +15,7 @@
 
 use std::any::Any;
 
-use super::{Both, InPlace, Placed, Row};
+use super::{Both, InPlace, Row};
 use crate::collections::{changed, dict_literal, set_literal};
 use crate::memory::{Stamped, Stored};
 use crate::table::endpoint::{Dict, Key};
@@ -114,7 +114,7 @@ impl Edits<'_> {
 
 /// What the parts of a dictionary's entry are to the engine, beside what those of
 /// any composite are. A comparison and a trace need more of the plain value.
-pub trait EntryParts: Placed<Value: Clone + PartialEq + Stored> {
+pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
     /// What happened to each of them.
     type Change: Clone + Default + PartialEq + Stored;
 

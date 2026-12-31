@@ -101,14 +101,26 @@ registered! {
             // also clear the whole through Editing, one leaf at a time.
             let now = out.now();
             let lost = out.was_valid() || out.last == -now;
-            out.inside().0.lose(now, lost);
+            // CTRL-13. Transfer even non-cloneable leaves to a moving reader.
+            // Carry their cycle baselines into the empty replacement.
+            let value = out.inside_saving(|current| {
+                let old = std::mem::take(current);
+                current.0.carry(Some(&old.0), now);
+                old
+            });
+            value.0.lose(now, lost);
         }
     }
 }
 
-// CTRL-13. Editing can change even a whole result in place. Only a moving
-// reader needs a private copy of the leaves and their complete stamp history.
-trait SnapshotParts: Placed {
+// CTRL-13. Whole replacements transfer ownership without copying any leaves.
+impl<P: Placed> crate::mesh::Moving for InPlace<P> {}
+
+/// CTRL-13. Editable parts can preserve their values and full stamp history
+/// for a moving reader before the first in-place change.
+#[doc(hidden)]
+pub trait SnapshotParts: Placed {
+    /// Copy the current leaves without publishing them.
     fn snapshot_parts(&self) -> Self;
 }
 
@@ -137,9 +149,11 @@ impl<P: SnapshotParts, const N: usize> SnapshotParts for Row<P, N> {
     }
 }
 
-impl<P: SnapshotParts> crate::mesh::Moving for InPlace<P> {
-    const SNAPSHOT: Option<fn(&Self, Time) -> Self> =
-        Some(|old, _| InPlace(old.0.snapshot_parts()));
+impl<P: SnapshotParts> Out<'_, InPlace<P>> {
+    /// CTRL-13. Only an edit of a retained result needs the copy.
+    pub(crate) fn editing_parts(&mut self) -> &mut P {
+        &mut self.inside_saving(|old| InPlace(old.0.snapshot_parts())).0
+    }
 }
 
 impl<P: Placed> InPlace<P> {
@@ -244,7 +258,7 @@ impl<P: EntryParts, const N: usize> Editing<'_, '_, P, N> {
             fixed: Some((&mut self.before, self.touched)),
             ..Edits::default()
         };
-        self.output.inside().0.change(change, now, &mut edits);
+        self.output.editing_parts().change(change, now, &mut edits);
         if !edits.valid {
             self.output.lose_value();
         } else if self.touched.0.iter().any(|word| *word != 0) {
