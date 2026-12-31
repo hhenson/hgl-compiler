@@ -127,7 +127,8 @@ fn a_program_cannot_call_the_private_set_lookup() {
 }
 
 /// NATIVE-7, IDX-4, SET-1, COLL-3, COLL-11, CORE-11, TEN-8, FMT-4:
-/// call each provider directly, including membership with a boxed key.
+/// call each provider directly. MAP-4, MAP-11: the callback receives its
+/// `any` key from the dictionary and passes it to the private lookup.
 /// CAP-6, CRUN-8: only the recorder bypasses the runtime key check.
 #[test]
 fn private_calls_bind_the_value_providers() {
@@ -146,6 +147,8 @@ export fn saved(input: i64) -> i64 {
 "#,
         r#"module m
 impl const fn convert(value: Rolling) -> i64 => 99
+const fn held_key(key: any, member: any) -> bool => contains_key({member,}, key)
+
 test providers {
     let book: dict<str, i64?> = {"held": null}
     let fallback: i64? = 7
@@ -154,8 +157,8 @@ test providers {
     assert keys_held(book) == expected
     assert contains_key(expected, "held")
     let key: any = "held"
-    let members: set<any> = {key,}
-    assert contains_key(members, key)
+    let pairs: dict<any, any> = {key: key}
+    assert map(held_key, pairs)[key]
     assert rolling_code(Rolling.preceding) == 2
     debug_print("{:x} {label}", 15, label: "hex")
     assert eval saved(input: [1]) == [1]
