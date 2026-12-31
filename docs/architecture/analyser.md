@@ -100,8 +100,9 @@ exception: `TABLE_READERS` exempts whole files, and the test
 `only_the_builder_reads_the_syntax_tree` allows named tables to the files
 that provide them, such as `lookup.rs`.
 
-For UNIT-11 the driver and analyser tests share a process-local
-`Arc<CoreBase>` (#3221). It holds bundled source, tokens and green parses
+For UNIT-11 the driver, the analyser's tests and those of the stages after
+it share a process-local `Arc<CoreBase>` (#3221), which `core_base` of
+`hgl_analyser` makes (#4675). It holds bundled source, tokens and green parses
 under the default limits. Any front-end report disables it. Explicit core
 bypasses it. Each attachment creates fresh syntax roots.
 
@@ -132,6 +133,8 @@ The import graph, ERR-16 registries, type reading, phase checks, members,
 candidate contracts, typed bodies, warnings and instances remain local to
 each program. This keeps user candidates and inherited structures visible
 to every type-dependent check.
+The [design](../design/checked-once.md) for sharing typed bodies and
+instances too waits for sign-off (#4678).
 
 Debug builds check each user file and all cross-file invariants on each
 build. The first check of each supplied file records its local verification

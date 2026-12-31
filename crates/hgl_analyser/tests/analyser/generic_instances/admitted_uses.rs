@@ -161,8 +161,8 @@ fn an_operator_given_as_a_function_is_settled_by_the_requires() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:12:65 type/type.mismatch FN-17",
-            "m.hgl:13:38 type/type.mismatch FN-17",
+            "m.hgl:12:65 operator/operator.no_candidate FN-17",
+            "m.hgl:13:38 operator/operator.no_candidate FN-17",
         ],
         "{}",
         checked.report

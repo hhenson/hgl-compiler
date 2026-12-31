@@ -68,7 +68,8 @@
 //! declaration of the name, and a name nothing binds is rejected
 //! (UNIT-10, `name.unknown`). In a program given without core's module
 //! no prelude is known, and such a name is not reported: it is listed
-//! in [`Module::prelude_names`].
+//! in [`Module::prelude_names`]. [`CoreBase`] holds core's files parsed, for
+//! every program of a process.
 //!
 //! # Like every stage
 //!
@@ -107,6 +108,7 @@ mod channels;
 mod const_inputs;
 mod constant;
 mod constant_terms;
+pub mod core_base;
 mod cycles;
 mod declared;
 pub mod denied;
@@ -160,6 +162,7 @@ mod written_use;
 pub use channel_sites::ChannelSiteChecks;
 pub use const_inputs::ConstInputs;
 pub use constant::ConstantTypes;
+pub use core_base::CoreBase;
 pub use instance::InstanceDefaults;
 pub use layout_queries::LayoutChecks;
 pub use obligations::Obligations;
@@ -173,6 +176,7 @@ pub use values::dispatch::{
     dispatch_selector,
 };
 pub use values::part_equalities::{EqualityLookup, EqualityPath};
+pub use values::part_orders::{PartOrder, PartOrdering, compared_parent};
 pub use values::{
     ConfigurationDefaults, EndpointShapes, FieldDefaultInstances, InterfaceReads, PartEqualities,
 };

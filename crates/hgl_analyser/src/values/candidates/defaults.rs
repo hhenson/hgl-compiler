@@ -134,7 +134,10 @@ pub(in crate::values) fn settled_operator_error(
     if !matches!(
         report.code,
         hgl_diagnostics::Code::Catalogued(codes::OPERATOR_NO_CANDIDATE | codes::OPERATOR_AMBIGUOUS)
-    ) {
+    )
+        // FN-17: what the default gives as a function is judged with the call.
+        || crate::values::fit::callback_refused(report)
+    {
         return false;
     }
     let operation = default

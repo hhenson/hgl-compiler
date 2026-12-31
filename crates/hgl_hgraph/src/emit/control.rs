@@ -365,7 +365,7 @@ impl Emitter<'_> {
             _ => Otherwise::Covered,
         };
         let cases = choice.arms.iter().filter_map(|arm| match &arm.key {
-            Key::Label(label) => Some((&**label, arm.body.as_slice())),
+            Key::Label(label, _) => Some((&**label, arm.body.as_slice())),
             _ => None,
         });
         self.switch_text(
@@ -662,7 +662,7 @@ impl Emitter<'_> {
         for branch in &selection.branches {
             labels.push(match &branch.key {
                 Key::Condition(value) => Some(value.to_string()),
-                Key::Label(label) => Some(self.expression(scope, label)),
+                Key::Label(label, _) => Some(self.expression(scope, label)),
                 Key::Default | Key::Unmatched => None,
             });
         }
@@ -858,7 +858,7 @@ impl Emitter<'_> {
                 Key::Condition(value) => {
                     format!("The branch selected while the condition is `{value}`.")
                 }
-                Key::Label(case) => {
+                Key::Label(case, _) => {
                     format!(
                         "The branch of the `case` on line {}.",
                         self.line_of(case.at)
@@ -935,7 +935,7 @@ impl Emitter<'_> {
                 // CTRL-6: "Switch labels are typed source constants ...
                 // compared by resolved value": hgraph's `switch_` selects
                 // the first branch whose key equals the selector's value.
-                (Key::Condition(_) | Key::Label(_), Some(case)) => compiled.push(format!(
+                (Key::Condition(_) | Key::Label(..), Some(case)) => compiled.push(format!(
                     "::hgraph::SwitchBranchGraph{{::hgraph::Value{{static_cast<{key_type}>({case})}}, {graph_call}}}"
                 )),
                 (Key::Unmatched, _) => {
