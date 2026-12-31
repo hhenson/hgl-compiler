@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::origin::{TokenRole, TokenSite};
 use super::owner::ComparisonOrder;
-use super::terms::{Input, TermId, Use};
+use super::terms::{Head, Input, TermId, Use};
 use super::{BodyStore, OriginId, OwnerBody, OwnerId, Site, Term, TermKey, sites::SiteIndex, walk};
 use crate::Program;
 
@@ -76,7 +76,20 @@ pub fn select_after(program: &mut Program, prefix: &[Arc<OwnerBody>]) -> Arc<Bod
             if decision.is_none() {
                 unresolved.insert(arms[0].at);
             }
-            if *decision == Some(true) && arms[0].at == at && arms[0].body.at == at {
+            // GEN-14c: the inner name may already have shortened this
+            // application to a call followed by a comparison. Preserve
+            // the constructor key only if that arm is still a call.
+            if *decision == Some(true)
+                && arms[0].at == at
+                && arms[0].body.at == at
+                && matches!(
+                    body.term(arms[0].body.term),
+                    Term::Apply {
+                        head: Head::Callable(_),
+                        ..
+                    }
+                )
+            {
                 // Keep the original application key for GEN-8 and
                 // deferred replay (#1629), exposing only its one arm.
                 if let Term::Select { arms, .. } = &mut body.terms[term.index()] {

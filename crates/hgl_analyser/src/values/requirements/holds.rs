@@ -4,6 +4,7 @@
 //! [`super`].
 
 use super::*;
+use crate::body::Slot;
 
 /// Compares two operands as constants, given what the generic parameters
 /// and the names a quantifier binds stand for (GEN-3, GEN-10).
@@ -98,7 +99,16 @@ fn typed_alike(left: &Type, right: &Type, of: &Condition) -> Option<bool> {
 /// none.
 pub(in crate::values) fn required(
     program: &Program,
+    owner: (usize, usize),
+) -> Option<(&[GenericParameter], SourceUse)> {
+    required_at(program, owner, Slot::Requires)
+}
+
+/// Read the generic parameters and predicate of a particular condition.
+pub(super) fn required_at(
+    program: &Program,
     (module, declaration): (usize, usize),
+    slot: Slot,
 ) -> Option<(&[GenericParameter], SourceUse)> {
     let declared_in = &program.modules[module];
     let parameters: &[GenericParameter] = match declared_in.details.get(declaration)? {
@@ -107,7 +117,12 @@ pub(in crate::values) fn required(
         _ => return None,
     };
     let declared = &declared_in.declarations[declaration];
-    Some((parameters, declared.written_condition(program)?))
+    let condition = if slot == Slot::Requires {
+        declared.written_condition(program)?
+    } else {
+        declared.source_root(program, slot)?
+    };
+    Some((parameters, condition))
 }
 
 /// An option of a candidate, by its name, with its type and the value a

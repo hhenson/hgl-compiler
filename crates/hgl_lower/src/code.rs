@@ -111,7 +111,7 @@ pub struct Statement {
     pub kind: StatementKind,
     /// What a typed statement of a hook does, for a target that reads no typed
     /// tree: a `var`, its assignment or a loop (CTRL-12, EXPR-3), and a write or an
-    /// `invalidate` of a set or a dictionary that is the result (TIME-7, END-11).
+    /// `invalidate` of a collection or part of the result (TIME-7, END-11).
     /// Of a value function or a test, an assignment to a part of a local (EXPR-3).
     /// `None` for one that is lowered, and for a form that has no such plan yet.
     pub plan: Option<Box<StatementKind>>,
@@ -249,16 +249,15 @@ pub struct Place {
     /// None means the implicit result, Some names the explicit out local.
     pub root: Option<LocalId>,
     /// Empty for a whole publication.
-    /// A write of a part is still a typed statement. That of an entry of a
-    /// dictionary, a [`Step::Key`] and then the way to a part of it, has a
-    /// [plan](Statement::plan).
+    /// A write of a part stays typed. Its [plan](Statement::plan)
+    /// names a field, a position or the key of a dictionary entry first.
     pub path: Vec<Step>,
 }
 
 /// What a publication writes (TIME-7).
 #[derive(Debug, Clone)]
 pub enum Change {
-    /// A value for the whole output.
+    /// A value for the addressed place.
     Whole(Value),
 }
 
