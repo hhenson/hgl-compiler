@@ -370,6 +370,18 @@ impl<'a> Typer<'a> {
         category_with_facts(self.env.program, self.flow.locals(), value, facts)
     }
 
+    /// Records whether what is written at `at`, a call that gives a pack or
+    /// a local's name, is a connection whatever the pack holds. A later
+    /// reading of the same place, as of an anonymous function's body with
+    /// other inputs, replaces what an earlier one said.
+    pub(super) fn record_pack_connection(&mut self, at: Location, connects: bool) {
+        if connects {
+            self.pack_connections.insert(at);
+        } else {
+            self.pack_connections.remove(&at);
+        }
+    }
+
     /// FN-3: "Where a constant is required ... a `const` parameter's
     /// argument ... a connection rejects." A connection has no value
     /// while the graph is built. TIME-2: "Composition describes a typed
@@ -845,12 +857,12 @@ fn category_with_facts(
                 Callee::Parameter { temporal: true, .. } | Callee::UnreadWithConnection => {
                     Connection
                 }
-                Callee::DeferredPackCall => join(given, pack_read(value.at)),
+                // A direct anonymous call given a pack is not read either (FN-7).
+                Callee::DeferredPackCall | Callee::Unread => join(given, pack_read(value.at)),
                 // An operation awaiting selection may choose a temporal candidate.
                 Callee::Required { .. }
                 | Callee::DeferredOperator(_)
-                | Callee::UnreadWithoutResult
-                | Callee::Unread => join(given, Unsettled),
+                | Callee::UnreadWithoutResult => join(given, Unsettled),
                 _ => given,
             }
         }

@@ -106,6 +106,36 @@ impl Walk {
             count,
         }
     }
+
+    /// The fewest and the most elements the walk takes of a row whose own
+    /// length is in `row`, with no most where the row has none. Where too
+    /// many lengths would have to be tried, the fewest is 0.
+    pub(super) fn extent(self, row: (u64, Option<u64>)) -> (u64, Option<u64>) {
+        /// The most lengths tried.
+        const TRIED: u64 = 256;
+        let (least, most) = row;
+        let unknown = (0, most);
+        let written = |end: Option<i64>| end.map_or(0, i64::unsigned_abs);
+        // In a row longer than both ends together the begin is before the
+        // end or after it as in every longer one, so what is taken never
+        // falls from there on: that length stands for the longer ones.
+        let settled = (written(self.begin).saturating_add(written(self.end))).saturating_add(1);
+        let last = most.map_or(settled.max(least), |most| most.min(settled.max(least)));
+        if last.checked_sub(least).is_none_or(|more| more >= TRIED) || i64::try_from(last).is_err()
+        {
+            return unknown;
+        }
+        let taken = (least..=last)
+            .filter_map(|length| i64::try_from(length).ok())
+            .map(|length| self.taken(length).count.unsigned_abs());
+        let fewest = taken.clone().min().unwrap_or(0);
+        let greatest = if most == Some(last) {
+            taken.max()
+        } else {
+            most
+        };
+        (fewest, greatest)
+    }
 }
 
 #[cfg(test)]
@@ -169,6 +199,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// FN-19d: the extent holds for every length of the row, those past the
+    /// ones tried among them.
+    #[test]
+    fn an_extent_bounds_each_length() {
+        let ends = || (-4..=4).map(Some).chain([None]);
+        for (least, most) in [(0, None), (2, None), (2, Some(2)), (1, Some(30))] {
+            for begin in ends() {
+                for end in ends() {
+                    for step in [-3, -1, 1, 2] {
+                        let walk = Walk {
+                            begin,
+                            end,
+                            step,
+                            closed: Closed::BRACKETS,
+                        };
+                        let longest = most.unwrap_or(40);
+                        let counts = (least..=longest).map(|length| {
+                            let length = i64::try_from(length).expect("a short row");
+                            walk.taken(length).count.unsigned_abs()
+                        });
+                        let (fewest, greatest) = walk.extent((least, most));
+                        let shown = format!("[{begin:?}:{end:?}:{step}] of {least}..{most:?}");
+                        assert_eq!(counts.clone().min(), Some(fewest), "{shown}");
+                        assert!(
+                            greatest.is_none_or(|greatest| counts.max() <= Some(greatest)),
+                            "{shown}"
+                        );
+                    }
+                }
+            }
+        }
+        let far = Walk {
+            begin: Some(i64::MIN),
+            end: None,
+            step: 1,
+            closed: Closed::BRACKETS,
+        };
+        assert_eq!(far.extent((2, None)), (0, None));
+        assert_eq!(far.extent((2, Some(2))), (2, Some(2)));
     }
 
     /// EXPR-35, condition 3: "any `i64` is an end, and any but 0 a step".

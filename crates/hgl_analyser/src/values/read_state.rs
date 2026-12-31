@@ -621,6 +621,9 @@ pub(super) struct PackSlice {
     /// here, counted from 0. `None` until an instance says how many entries
     /// the pack has.
     pub(super) taken: Option<Vec<usize>>,
+    /// The fewest and the most entries it takes, of a pack of any length its
+    /// declaration admits (GEN-10). The fewest is 0 where that is not known.
+    pub(super) extent: (u64, Option<u64>),
 }
 
 /// The compile-time shape of a pack bound by `let` (FN-19).

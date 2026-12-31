@@ -104,6 +104,8 @@ impl<'a> Typer<'a> {
         if self.results.diagnostics.len() != before {
             return Some((ExprKind::Unread, Type::Unknown));
         }
+        let connects = self.spread_connects(list);
+        self.record_pack_connection(list.at(), connects);
         Some(self.unread_call(list))
     }
 
@@ -175,9 +177,8 @@ impl<'a> Typer<'a> {
             .or(expected)
             .cloned()
             .unwrap_or(Type::Unknown);
-        if self.spread_connects(list) {
-            self.pack_connections.insert(list.at());
-        }
+        let connects = self.spread_connects(list);
+        self.record_pack_connection(list.at(), connects);
         if computed || named_tuple {
             // GEN-7: keep the written arguments, but reread the spread
             // and the call after the enclosing instance supplies its keys.
@@ -224,14 +225,21 @@ impl<'a> Typer<'a> {
 
     /// Whether the call `list` gives a connection whatever entries its
     /// spreads have: a temporal function's result is one (FN-3), and so is
-    /// that of any call given one (FN-6), as a pack that cannot be empty
-    /// gives it (GEN-10). A slice of a pack can be empty (FN-19d).
+    /// that of any call given one (FN-6), by an argument it writes or by a
+    /// pack, or a slice of one, that cannot be empty (GEN-10, FN-19d).
     fn spread_connects(&self, list: &SourceUse) -> bool {
         if !self.in_composition() {
             return false;
         }
-        let named = list
-            .callee()
+        let callee = list.callee();
+        // FN-17: a function parameter's template says what a call of it gives.
+        let template = callee
+            .as_ref()
+            .and_then(|callee| self.source_local(callee))
+            .is_some_and(
+                |local| matches!(&self.flow.locals()[local].ty, Type::Function(of) if !of.value),
+            );
+        let named = callee
             .and_then(|callee| self.named_declarations(&callee))
             // GEN-8: a call that writes generic arguments has its own name.
             .or_else(|| self.named_declarations(list));
@@ -243,14 +251,83 @@ impl<'a> Typer<'a> {
                     .iter()
                     .all(|&index| unit.declarations[index].kind.role() == Some(Role::Temporal))
         });
-        temporal
+        template
+            || temporal
+            || (self.call_entries(list).iter()).any(|(_, _, value)| self.written_connects(value))
             || spread_operands(list).any(|spread| {
-                self.sliced_pack(spread.view()).is_none()
-                    && self.connected_pack(spread.view()).is_some_and(|pack| {
-                        let generics = &self.env.signature.generics;
-                        super::unification::pack_bounds(pack, generics, None).0 > 0
-                    })
+                self.connected_pack(spread.view()).is_some_and(|pack| {
+                    let generics = &self.env.signature.generics;
+                    let (least, _) = self.sliced_pack(spread.view()).map_or_else(
+                        || super::unification::pack_bounds(pack, generics, None),
+                        |slice| slice.extent,
+                    );
+                    least > 0
+                })
             })
+    }
+
+    /// Whether the operand `node` is a connection, as [`Typer::category`]
+    /// says of one that is read. A call that waits for a pack does not keep
+    /// its arguments, so this follows what is written, and reads and reports
+    /// nothing. A form it does not follow, a loop or a `switch` among them,
+    /// is left to the instance.
+    fn written_connects(&self, node: &SourceUse) -> bool {
+        let node = node.ungrouped();
+        let connects = |slot| {
+            node.operand(slot)
+                .is_some_and(|part| self.written_connects(&part))
+        };
+        match node.term() {
+            _ if node.is_name() => self.source_local(&node).is_some_and(|local| {
+                let read = &self.flow.locals()[local];
+                !self.names_pack(local)
+                    && !matches!(read.ty, Type::Function(_))
+                    && match read.category {
+                        ValueCategory::Connection => true,
+                        ValueCategory::Unsettled => self.pack_connections.contains(&read.at),
+                        ValueCategory::Value => false,
+                    }
+            }),
+            Term::Apply {
+                head: Head::Identity(name),
+                ..
+            } => match name {
+                CoreName::GetItem => match node.operand(Operand::Base) {
+                    Some(base) if self.pack_named(base.view()).is_some() => {
+                        self.connected_pack(base.view()).is_some()
+                    }
+                    _ => connects(Operand::Base) || connects(Operand::Key),
+                },
+                CoreName::GetAttr | CoreName::Slice => connects(Operand::Base),
+                CoreName::Binary(_) => connects(Operand::Left) || connects(Operand::Right),
+                CoreName::Unary(_) => connects(Operand::Sole),
+            },
+            Term::Apply {
+                head: Head::Primitive(Primitive::Aggregate(_)),
+                ..
+            } => (node.view().entries()).any(|entry| self.written_connects(&entry.retain())),
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            } => {
+                let called = node.callee().is_some_and(|callee| {
+                    callee.lambda()
+                        || self.named_declarations(&callee).is_some()
+                        || self.source_local(&callee).is_some()
+                }) || self.named_declarations(&node).is_some();
+                called && self.spread_connects(&node)
+            }
+            // CTRL-13. A constant condition can leave either branch out.
+            _ if node.conditional() => {
+                let branch = |yes| {
+                    node.branch(yes)
+                        .and_then(|branch| branch.tail())
+                        .is_some_and(|tail| self.written_connects(&tail))
+                };
+                branch(true) && branch(false)
+            }
+            _ => false,
+        }
     }
 
     /// Check the declaration-time shape and bindings of a pack comprehension.

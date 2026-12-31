@@ -139,8 +139,9 @@ pub(super) struct Typer<'a> {
     pub(super) symbol_tokens: HashMap<Location, Location>,
     /// FN-3, FN-19: where a graph reads a temporal pack, or a local bound to
     /// such a read is declared, before an instance gives the pack's entries:
-    /// what is read there is a connection whatever they are. Source
-    /// structure, so a reading taken back leaves it as it is.
+    /// what is read there is a connection whatever they are. Each reading
+    /// of a place says it anew before it is asked for, so one taken back
+    /// leaves it as it is ([`Typer::record_pack_connection`]).
     pub(super) pack_connections: HashSet<Location>,
     /// GEN-10b: the symbol whose operand probes or replay own the allowance.
     pub(super) scoped_symbol: Option<Location>,

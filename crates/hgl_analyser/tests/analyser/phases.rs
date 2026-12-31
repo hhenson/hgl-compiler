@@ -111,6 +111,71 @@ fn called(a: i64, b: i64) -> i64 => entry(a, b)
     )]);
 }
 
+/// FN-3, FN-6, FN-17: a call that spreads a pack that may be empty gives a
+/// connection all the same where an argument it writes is one, or where the
+/// function parameter it calls composes a graph.
+#[test]
+fn a_call_given_a_connection_beside_a_pack_is_one() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn k(const x: i64) -> i64 => x
+const fn add(x: i64, tail: ...i64) -> i64 => x
+fn name(x: i64, rest: ...i64) -> i64 => k(add(x, ...rest)) #! phase/connection.as_constant FN-3
+fn sum(x: i64, rest: ...i64) -> i64 => k(add(1 + x, ...rest)) #! phase/connection.as_constant FN-3
+fn nested(x: i64, rest: ...i64) -> i64 => k(add(add(x), ...rest)) #! phase/connection.as_constant FN-3
+fn entry(rest: ...i64{1:*}) -> i64 => k(add(rest[0], ...rest[1:])) #! phase/connection.as_constant FN-3
+fn chosen(x: i64, open: bool, rest: ...i64) -> i64 => k(add(if open { x } else { x + 1 }, ...rest)) #! phase/connection.as_constant FN-3
+fn composed(f: fn(i64) -> i64, rest: ...i64) -> i64 => k(f(...rest)) #! phase/connection.as_constant FN-3
+fn fixed(const x: i64, rest: ...i64) -> i64 => k(add(x, ...rest))
+fn left(const x: i64, rest: ...i64) -> i64 => k(add(-x, ...rest))
+"#,
+    )]);
+}
+
+/// FN-19d, GEN-10: a slice that takes an entry of every pack the
+/// declaration admits gives a connection, and one that may be empty is left
+/// to the instance.
+#[test]
+fn a_slice_that_takes_an_entry_gives_a_connection() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn k(const x: i64) -> i64 => x
+const fn count(values: ...i64) -> i64 => 3
+fn turned(rest: ...i64{2}) -> i64 => k(count(...rest[::-1])) #! phase/connection.as_constant FN-3
+fn later(rest: ...i64{2:*}) -> i64 => k(count(...rest[1:])) #! phase/connection.as_constant FN-3
+fn twice(rest: ...i64{3}) -> i64 {
+    let some = rest[1:]
+    return k(count(...some[1:])) #! phase/connection.as_constant FN-3
+}
+fn may_be_empty(rest: ...i64{1:*}) -> i64 => k(count(...rest[1:]))
+fn empty(rest: ...i64{2}) -> i64 => k(count(...rest[2:]))
+"#,
+    )]);
+}
+
+/// CTRL-14: a `var` declared with no value is what it is first assigned.
+#[test]
+fn a_var_first_assigned_a_pack_entry_is_a_connection() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn k(const x: i64) -> i64 => x
+fn assigned(rest: ...i64{2}) -> i64 {
+    var first: i64
+    first = rest[0]
+    return k(first) #! phase/connection.as_constant FN-3
+}
+fn ordinary(rest: ...i64{2}) -> i64 {
+    var first: i64
+    first = 1
+    return k(first)
+}
+"#,
+    )]);
+}
+
 /// FN-1, FN-6: a `const` parameter beside a pack still takes an ordinary
 /// value, and what a value function gives for a pack that may be empty is
 /// left to the call that gives the entries.
