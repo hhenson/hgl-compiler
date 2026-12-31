@@ -301,6 +301,12 @@ operator flag_count<T>(change: T) -> i64
 impl const fn flag_count<T>(change: T) -> i64
     requires T == delta<strip_null(bool?)> => 1
 
+# GEN-3d, TYPE-16a, TYPE-16b. The inner delta gives the whole list.
+const fn list_change<T>(change: T) -> T
+    requires T == delta<delta<strip_null(atomic<list<i64>>?)>> => change
+
+const fn keep_change(change: delta<list<i64>>) -> delta<list<i64>> => list_change(change)
+
 const fn counted(values: ...i64) -> i64 {
     var number = 0
     for value in values { number += 1 }
