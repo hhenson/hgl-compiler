@@ -45,8 +45,8 @@ pub(crate) struct FormatArgs {
     )]
     name: String,
 
-    /// The columns a line may take, from 40 to 400. It has no effect yet:
-    /// lines are kept as written.
+    /// The columns a line may take, from 40 to 400. Lines are broken and
+    /// joined to fit.
     #[arg(
         long,
         value_name = "COLUMNS",

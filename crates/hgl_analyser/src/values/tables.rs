@@ -655,7 +655,7 @@ impl Program {
     pub(crate) fn types_in_branch(
         &self,
         site: Site,
-        judged: impl Fn(TermKey) -> bool,
+        mut judged: impl FnMut(TermKey) -> bool,
     ) -> BranchTypes<'_> {
         let unit = super::required(self.module_of(site.owner));
         let annotations = self
