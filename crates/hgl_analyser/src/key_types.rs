@@ -1058,6 +1058,7 @@ fn reject_key(
     program: &Program,
     (written, ty): (Option<&Type>, &Type),
     (at, dict): (Location, bool),
+    source: Option<TermKey>,
     diagnostics: &mut Diagnostics,
 ) -> bool {
     let problem = match KeyProblem::of(program, written, ty) {
@@ -1075,7 +1076,9 @@ fn reject_key(
     diagnostics.emit(error(
         problem.category(),
         code,
-        at,
+        // GEN-7s.2, GEN-7p: keep the written selector as the body
+        // label when the instance report moves to the making call.
+        source.map_or(at, |key| selector_location(program, key, at, ty, &problem)),
         problem.message(ty, dict),
         rule,
     ));
@@ -1085,11 +1088,16 @@ fn reject_key(
 /// Keep diagnostics in written order even when identity has sorted the
 /// paths. A missing name points at the failed step, a duplicate at its
 /// later occurrence, and an unstable selection at the complete path.
-fn selector_location(program: &Program, input: &KeyTypeInput, problem: &KeyProblem) -> Location {
+fn selector_location(
+    program: &Program,
+    key: TermKey,
+    mut location: Location,
+    projected: &Type,
+    problem: &KeyProblem,
+) -> Location {
     use crate::body::terms::{Literal, Term};
-    let body = program.body_tree.owner(input.key.owner());
-    let root = input.key.term();
-    let mut location = input.at;
+    let body = program.body_tree.owner(key.owner());
+    let root = key.term();
     let mut nodes = crate::body::walk::reached(
         body,
         [crate::body::Use {
@@ -1167,7 +1175,7 @@ fn selector_location(program: &Program, input: &KeyTypeInput, problem: &KeyProbl
         }
         None
     };
-    let mut parts = vec![&input.ty];
+    let mut parts = vec![projected];
     while let Some(ty) = parts.pop() {
         if let Some(span) = visit(ty) {
             location.span = span;
@@ -1186,17 +1194,7 @@ pub(crate) fn subscription_location(
     ty: &Type,
 ) -> Location {
     let problem = form_problem(program, ty).unwrap_or(KeyProblem::Unstable);
-    selector_location(
-        program,
-        &KeyTypeInput {
-            key,
-            at,
-            ty: ty.clone(),
-            generic: false,
-            dict: false,
-        },
-        &problem,
-    )
+    selector_location(program, key, at, ty, &problem)
 }
 
 /// Checks every written `set<E>`, `dict<K, V>`, generic struct application,
@@ -1246,7 +1244,7 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
                 pending.push(error(
                     problem.category(),
                     code,
-                    selector_location(program, input, &problem),
+                    selector_location(program, input.key, input.at, &input.ty, &problem),
                     problem.message(&input.ty, input.dict),
                     rule,
                 ));
@@ -1254,7 +1252,13 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
                 rejected.push(input.at);
                 rejected_inputs.push(input.key);
                 pending.push(key_diagnostic(
-                    selector_location(program, input, &KeyProblem::Unstable),
+                    selector_location(
+                        program,
+                        input.key,
+                        input.at,
+                        &input.ty,
+                        &KeyProblem::Unstable,
+                    ),
                     &input.ty,
                     input.dict,
                 ));
@@ -1410,7 +1414,7 @@ pub(crate) fn check_inferred_key(
         _ => return false,
     };
     // GEN-7: a known component can already disqualify the whole key.
-    !reject_key(program, (None, key), (at, dict), diagnostics) && names_a_parameter(key)
+    !reject_key(program, (None, key), (at, dict), None, diagnostics) && names_a_parameter(key)
 }
 
 /// Checks a call's parameter and result types once its generic arguments and
@@ -1568,7 +1572,13 @@ pub(crate) fn instance_key_types(
                 match &projected {
                     Type::Set(key) | Type::Dict { key, .. } => {
                         let dict = matches!(projected, Type::Dict { .. });
-                        if reject_key(program, (written, key), (expression.at, dict), diagnostics) {
+                        if reject_key(
+                            program,
+                            (written, key),
+                            (expression.at, dict),
+                            None,
+                            diagnostics,
+                        ) {
                             rejected.push(expression.at);
                         }
                     }
@@ -1633,6 +1643,7 @@ pub(crate) fn written_keys(
                 program,
                 (Some(&input.ty), &projected),
                 (input.at, input.dict),
+                Some(input.key),
                 diagnostics,
             )
         {

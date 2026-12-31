@@ -287,7 +287,7 @@ if only.sequence() && only.view().entries().next().is_none());
             let given = arguments.len();
             arguments.retain(|argument| !self.own_tick(read, at, argument));
             if arguments.is_empty() && given != 0 && !none {
-                return (ExprKind::Unread, read.ty());
+                return (ExprKind::Unread, Type::Unknown);
             }
         }
         if matches!(
@@ -421,10 +421,16 @@ if only.sequence() && only.view().entries().next().is_none());
             && inputs.contains(&out)
         {
             match self.modes.hook() {
-                Some(Hook::Start) => self.out_lifecycle(
-                    at,
-                    "`out` is neither read nor written in `start`".to_string(),
-                ),
+                Some(Hook::Start) => {
+                    self.out_lifecycle(
+                        at,
+                        "`out` is neither read nor written in `start`".to_string(),
+                    );
+                    // TIME-7: a rejected tick read has no value to fit.
+                    if operation == EndpointOperation::Modified {
+                        return (ExprKind::Unread, Type::Unknown);
+                    }
+                }
                 Some(Hook::Stop) if writes => {
                     self.out_lifecycle(at, "`out` is read in `stop`, and not written".to_string());
                 }
@@ -442,6 +448,10 @@ if only.sequence() && only.view().entries().next().is_none());
             // TYPE-16). For a scalar it is the value published".
             EndpointOperation::DeltaValue => {
                 let input = inputs.as_ref().and_then(|inputs| inputs.first()).copied();
+                // TIME-5, TIME-7: its lifecycle error is already reported.
+                if input.is_some() && self.modes.hook() == Some(Hook::Start) {
+                    return (ExprKind::Unread, Type::Unknown);
+                }
                 let of = input.map(|input| self.flow.locals()[input].ty.clone());
                 // FN-16: "the endpoint operations take them (TIME-9),
                 // `delta_value` aside ... A read of the value or of the
@@ -457,9 +467,7 @@ if only.sequence() && only.view().entries().next().is_none());
                     // delta requires its admission, including in a result
                     // or nullable place. A delta is not a whole payload
                     // read of every child of a type with children.
-                    if let Some(input) = input.filter(|&input| self.is_temporal_input(input))
-                        && self.modes.hook() != Some(Hook::Start)
-                    {
+                    if let Some(input) = input.filter(|&input| self.is_temporal_input(input)) {
                         self.delta_read(input, at);
                     }
                     delta
@@ -959,7 +967,7 @@ pub(crate) fn node_endpoint_reads(
             return false;
         }
         let source = parameter.ty.omission_removed();
-        let unsettled = matches!(source, Type::Parameter { .. })
+        let unsettled = type_parameter(source).is_some()
             || delta
                 && matches!(source, Type::RollingWindow { maximum, .. }
                     if maximum.value.names_one_of(&parameters));
@@ -976,10 +984,10 @@ pub(crate) fn node_endpoint_reads(
     // GEN-7q.1: a child whose type is a type parameter, `d["a"]` of a
     // `dict<str, T>`. Its shape is the argument the instance gives.
     let child_depends_on_shape = |ty: &Type| {
-        let Type::Parameter { at, .. } = ty else {
+        let Some(at) = type_parameter(ty) else {
             return false;
         };
-        let Some(position) = parameters.iter().position(|parameter| parameter == at) else {
+        let Some(position) = parameters.iter().position(|&parameter| parameter == at) else {
             return false;
         };
         concrete.is_none_or(|(_, arguments)| {
@@ -1007,6 +1015,19 @@ pub(crate) fn node_endpoint_reads(
         }
     });
     pending || reads_child_where(&body.statements, &child_depends_on_shape)
+}
+
+/// Where the type parameter T is written that decides the children of `ty`, a T
+/// or a `T?`, which has T's (GEN-7q.1, TYPE-9); none for any other type.
+fn type_parameter(ty: &Type) -> Option<Location> {
+    let ty: &Type = match ty {
+        Type::Nullable(payload) => payload,
+        _ => ty,
+    };
+    match ty {
+        Type::Parameter { at, .. } => Some(*at),
+        _ => None,
+    }
 }
 
 /// Whether a whole read of a `ty` has an admission or a form that a scalar's

@@ -261,7 +261,8 @@ pub fn child_root(child: &Expr, bound: &[(usize, usize)]) -> Option<usize> {
         ),
         ExprKind::Index { base, .. }
         | ExprKind::Field { base, .. }
-        | ExprKind::NullRead { value: base, .. } => child_root(base, bound),
+        | ExprKind::NullRead { value: base, .. }
+        | ExprKind::PresentChild(base) => child_root(base, bound),
         _ => None,
     }
 }

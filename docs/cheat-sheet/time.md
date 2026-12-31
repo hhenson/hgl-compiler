@@ -42,6 +42,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `out = price`<br>`if out == null { invalidate(out) }` | On hgraph the test sees the price just written. A null normally publishes a value. This handler clears it instead. | [TIME-1][time], [TIME-7][time], [END-4][end], [TYPE-15][types] |
 | `invalidate(out[0])`<br>`out[0] = price` | Writing the same constant dictionary key after clearing it in one handler is an error, including through a delta update | [TIME-7][time] |
 | `out.bid = 1.0`<br>`invalidate(out.ask)` | On both targets a field or fixed position loses its value. The others stay. Clearing an absent field wakes nobody | [END-11][end] |
+| `fn first_only(x: i64) -> Pair? {`<br>&nbsp;&nbsp;`if x > 1 { out = Pair(a: x, b: x) } else { invalidate(out.b) }` | On hgraph only, a field or position of a nullable result loses its value alone. After `Pair(a: 2, b: 2)` it publishes `delta<Pair>(removed: {"b",})` | [END-11][end], [TYPE-9][types] |
 | `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time] |
 
 | Write | Get | In hgraph | Rule |

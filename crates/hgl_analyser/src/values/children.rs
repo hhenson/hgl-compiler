@@ -513,13 +513,9 @@ impl<'a> Typer<'a> {
     /// True where `value` names the node's `out`, whose type has children,
     /// or a place in it that is an endpoint of its own (TIME-9): a field, a
     /// position or an entry, and none of a value an atomic or a window
-    /// holds.
-    pub(super) fn own_place(&self, value: &Expr) -> bool {
+    /// holds. A nullable with children has the places of its V (TYPE-9).
+    fn own_place(&self, value: &Expr) -> bool {
         match &value.kind {
-            // TYPE-9: a `V?` result has the places of its V.
-            ExprKind::NullRead { value: inner, .. } => {
-                collection(&value.ty) && !self.reads_atomic(inner) && self.own_place(inner)
-            }
             ExprKind::Local(local) => {
                 Some(*local) == self.flow.out()
                     && collection(of_nullable(&self.flow.locals()[*local].ty))
@@ -529,6 +525,12 @@ impl<'a> Typer<'a> {
                     && !self.reads_window(base)
                     && !self.reads_atomic(base)
                     && self.own_place(base)
+            }
+            ExprKind::NullRead { value: parent, .. } => {
+                collection(&value.ty)
+                    && !self.reads_window(parent)
+                    && !self.reads_atomic(parent)
+                    && self.own_place(parent)
             }
             _ => false,
         }
@@ -1143,7 +1145,8 @@ impl<'a> Typer<'a> {
         // still supplies the actual HIR projection and checks open paths.
         if dependent_projection(&value) {
             if let Some(Child::Named(path)) = self.child_of(&value) {
-                let whole = requires_whole_admission(self, &self.declaration_child_type(&value));
+                let whole = requires_whole_admission(self, &self.declaration_child_type(&value))
+                    && !self.tested_for_null(node);
                 self.admit_child(path, node, value.at, whole);
             }
             return value;
@@ -1773,6 +1776,10 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, ty);
         };
         self.child_in_start(at, &child);
+        // TIME-5: a rejected read has no delta for TYPE-11 to check.
+        if operation == EndpointOperation::DeltaValue && self.modes.hook() == Some(Hook::Start) {
+            return (ExprKind::Unread, Type::Unknown);
+        }
         // FN-16: a child of a `ref` parameter is an endpoint, and "the
         // endpoint operations take them (TIME-9), `delta_value` aside".
         let reference = self
@@ -1783,13 +1790,7 @@ impl<'a> Typer<'a> {
         {
             let written = given.ungrouped().text().to_string();
             self.ref_read(input, Some(&written), RefRead::Delta, child.at);
-            return (
-                ExprKind::ChildEndpoint {
-                    operation,
-                    child: Box::new(child),
-                },
-                Type::Unknown,
-            );
+            return (ExprKind::Unread, Type::Unknown);
         }
         // TIME-1: "a read of a child's value, or of its `delta_value`,
         // requires that child's admission". One known only when it runs
@@ -1805,7 +1806,6 @@ impl<'a> Typer<'a> {
                 deferred: Some(path),
                 ..
             }) = self.deferred_child_origin(&child)
-                && self.modes.hook() != Some(Hook::Start)
                 && !(sliced && self.admit_sliced_path(input, &path, named, DeferredRead::Delta))
             {
                 self.admit_deferred_path(input, entry.as_ref(), path, named, DeferredRead::Delta);
@@ -2407,14 +2407,6 @@ impl OwnTick {
             Self::Modified => "modified",
             Self::Delta => "delta_value",
             Self::Removed => "removed_value",
-        }
-    }
-
-    /// The type it has where it is rejected.
-    pub(super) fn ty(self) -> Type {
-        match self {
-            Self::Modified => BOOL,
-            Self::Delta | Self::Removed => Type::Unknown,
         }
     }
 }

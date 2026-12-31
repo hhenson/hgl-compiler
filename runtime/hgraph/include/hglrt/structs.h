@@ -1295,7 +1295,7 @@ struct publisher<null_or<S>> {
     static void change(const O& out, const typename endpoint_read<null_or<S>>::delta_type& delta,
                        std::source_location where) {
         if (!delta.value.has_value()) {
-            hglrt::publish(out, std::optional<T>{}, where);
+            whole(out, std::nullopt, where);
             return;
         }
         const bool had = fn_valid(out);

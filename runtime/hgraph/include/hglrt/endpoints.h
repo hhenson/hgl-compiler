@@ -643,8 +643,17 @@ class BoundChild {
         requires (!std::is_same_v<std::remove_cvref_t<Select>, BoundChild>
                   && std::is_invocable_v<const Select&, std::source_location>)
     BoundChild(Select& select, detail::taking mode = detail::taking::kept)
-        : select_(&select), taking_(mode), project_([](const void* binding, std::source_location at) {
-        const auto child = (*static_cast<const Select*>(binding))(at);
+        : select_(&select), taking_(mode), project_([](const void* binding, std::source_location at,
+                                                               [[maybe_unused]] bool reads) {
+        const auto& bound = *static_cast<const Select*>(binding);
+        const auto child = [&] {
+            // A child bound through a nullable is told whether its value is read.
+            if constexpr (std::is_invocable_v<const Select&, std::source_location, bool>) {
+                return bound(at, reads);
+            } else {
+                return bound(at);
+            }
+        }();
         if (!detail::present(child)) {
             return Child<View>{};
         }
@@ -665,14 +674,17 @@ class BoundChild {
     /// Borrow the parent input of a child that the helper binds.
     template <hgraph::fixed_string Name, auto... Policy>
     BoundChild(const hgraph::In<Name, S, Policy...>& input, detail::taking mode = detail::taking::kept)
-        : select_(&input), taking_(mode), project_([](const void* binding, std::source_location) {
+        : select_(&input), taking_(mode), project_([](const void* binding, std::source_location, bool) {
             const auto& view = *static_cast<const hgraph::In<Name, S, Policy...>*>(binding);
             return Child<View>{View{view.base().borrowed_ref()}};
         }) {}
 
-    /// Resolve the selected endpoint at this consuming use.
-    [[nodiscard]] Child<View> operator()(std::source_location at) const {
-        return project_(select_, at);
+    /// Resolve the selected endpoint at this consuming use. Where the use
+    /// `reads` a value, a null held on the way to the child fails it
+    /// (`value.null`); an operation that asks about the endpoint reads none
+    /// (TIME-9, ERR-12).
+    [[nodiscard]] Child<View> operator()(std::source_location at, bool reads = false) const {
+        return project_(select_, at, reads);
     }
 
     /// The capturing reader's standing to the child's list this cycle
@@ -686,7 +698,7 @@ class BoundChild {
   private:
     const void* select_;
     detail::taking taking_ = detail::taking::kept;
-    Child<View> (*project_)(const void*, std::source_location);
+    Child<View> (*project_)(const void*, std::source_location, bool);
 };
 
 /// `all_valid<T>(input: endpoint<T>) -> bool` (END-7, END-9): whether every

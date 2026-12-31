@@ -471,13 +471,11 @@ fn through_nullable(value: &Expr) -> bool {
 
 impl Emitter<'_> {
     /// ERR-12, TIME-9: whether `tested` is a held null, where it is an endpoint
-    /// of a hook whose nullable has children: an input, `out`, or a child of an input. The
-    /// null mark says so, whatever parts of V have a value. `None` for any
-    /// other value, whose own read is tested.
+    /// whose nullable has children: in a hook an input, `out` or a child of an
+    /// input, and in a value helper too a binding of one (ERR-14, FN-14). The
+    /// null mark says so, whatever parts of V have a value. `None` for any other
+    /// value, whose own read is tested.
     pub(super) fn null_mark(&mut self, scope: &mut Scope, tested: &Expr) -> Option<String> {
-        if !matches!(self.kind(), Some(Kind::Hook(_) | Kind::Lifted)) {
-            return None;
-        }
         let (child, admitted) = match &tested.kind {
             ExprKind::CheckedChild {
                 read,
@@ -486,6 +484,11 @@ impl Emitter<'_> {
             } => (&**read, *admitted),
             _ => (tested, true),
         };
+        // FN-14: a value helper asks the endpoint its caller bound.
+        let bound = bound_local(child).is_some();
+        if !bound && !matches!(self.kind(), Some(Kind::Hook(_) | Kind::Lifted)) {
+            return None;
+        }
         let view = if let Some(local) = child.local_read() {
             if !with_parts(self, scope.body.locals[local].ty.omission_removed()) {
                 return None;
@@ -498,8 +501,10 @@ impl Emitter<'_> {
             }
         } else {
             let declared = declared_child(self, scope, child)?;
-            let root = child.place_root().local_read()?;
-            if !with_parts(self, &declared) || self.role(root) != Role::Input {
+            let of_input = |root| self.role(root) == Role::Input;
+            if !with_parts(self, &declared)
+                || !(bound || child.place_root().local_read().is_some_and(of_input))
+            {
                 return None;
             }
             self.read_endpoint_view(scope, child)?

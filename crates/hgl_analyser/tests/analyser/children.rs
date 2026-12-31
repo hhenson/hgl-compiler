@@ -2716,6 +2716,9 @@ fn a_nullable_with_children_is_guarded_as_its_payload() {
         "fn f(q: list<Quote?, 2>) -> bool { when all_valid(q[0]) {\n var held: Quote? = q[0]\n return held == null } }",
         "fn f(x: i64) -> Quote? { inject out\n when { invalidate(out.bid) } }",
         "fn f<T>(q: T?) -> i64 requires T in struct { when all_valid(q) { return 1 } }\nfn used(q: Quote?) -> i64 => f(q)",
+        "fn f<T>(q: T?) -> bool requires T in struct { when { return q == null } }\nfn used(q: Quote?) -> bool => f(q)",
+        "fn f<T>(q: T?) -> bool { when { return q == null } }\nfn used(q: Quote?) -> bool => f(q)",
+        "fn f<T>(q: T?) -> bool { when {\n var held: T? = q\n return held == null } }\nfn used(q: i64?) -> bool => f(q)",
     ] {
         assert_eq!(summary(accepted), NONE, "{accepted}");
     }
@@ -2747,6 +2750,21 @@ fn a_nullable_with_children_is_guarded_as_its_payload() {
         (
             "fn f(q: set<str>?) -> bool { when all_valid(q) { return true } }",
             "endpoint.argument",
+        ),
+        // GEN-7q.4: the `requires` makes `T?` a type with children, so its
+        // declaration is judged.
+        (
+            "fn f<T>(q: T?) -> bool requires T in struct { when {\n var held: T? = q\n return held == null } }",
+            "payload.unguarded",
+        ),
+        // GEN-7q.3: the instance is judged where nothing says what `T` is.
+        (
+            "fn f<T>(q: T?) -> bool { when {\n var held: T? = q\n return held == null } }\nfn used(q: Quote?) -> bool => f(q)",
+            "payload.unguarded",
+        ),
+        (
+            "fn f<T>(q: dict<str, T?>) -> bool { when all_valid(q) {\n var held: T? = q[\"a\"]\n return held == null } }\nfn used(q: dict<str, Quote?>) -> bool => f(q)",
+            "payload.unguarded",
         ),
         // GEN-7q: nothing in the declaration makes `T` a type with children.
         (

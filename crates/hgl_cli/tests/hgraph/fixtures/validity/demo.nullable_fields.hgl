@@ -1,6 +1,6 @@
 module demo.nullable_fields
 
-# eval-run: compiler, 3 tests: emitting a nullable field and a branch of a nullable
+# eval-run: compiler, 5 tests: emitting a nullable field, a binding of one and a branch of a nullable
 # TYPE-9, TIME-9 (#1605): a field of a struct that is a `Quote?` has children of
 # its own, and two structs of the same fields stay two types.
 
@@ -54,4 +54,65 @@ fn chosen_book_ask(active: bool, book: Book) -> i64 => book_ask(chosen_book(acti
 test through_a_branch {
     assert eval chosen_ask(active: [true], quote: [Quote(bid: 1, ask: 3), null, delta<Quote>(ask: 4), delta<Quote>(bid: 2)]) == [3, -1, _, 4]
     assert eval chosen_book_ask(active: [true], book: [Book(name: "a", entry: Quote(bid: 1, ask: 3)), delta<Book>(entry: delta<Quote?>()), delta<Book>(entry: delta<Quote>(ask: 4)), delta<Book>(entry: delta<Quote>(bid: 2))]) == [3, -1, _, 4]
+}
+
+# ERR-12, ERR-14: a binding of the field asks its endpoint, whose parts are
+# children of their own whether or not a test has proved it is not null.
+fn alias_present(book: Book) -> bool {
+    when all_valid(book) {
+        let q = book.entry
+        return q != null
+    }
+}
+fn alias_bid(book: Book) -> i64 {
+    when all_valid(book) {
+        let q = book.entry
+        if q == null { return -1 }
+        if valid(q.bid) { return q.bid }
+        return -2
+    }
+}
+const fn asked(test: const fn() -> bool) -> bool => test()
+fn alias_asked(book: Book) -> bool {
+    when all_valid(book) {
+        let q = book.entry
+        return asked(fn() -> bool => q == null)
+    }
+}
+
+test a_binding_of_a_partial_field {
+    let books = eval relay(book: [delta<Book>(name: "a", entry: delta<Quote>(bid: 1)), delta<Book>(entry: delta<Quote>(ask: 3)), delta<Book>(entry: delta<Quote?>()), delta<Book>(entry: delta<Quote>(ask: 4))])
+    assert eval alias_present(book: books) == [true, true, false, true]
+    assert eval alias_bid(book: books) == [1, 1, -1, -2]
+    assert eval alias_asked(book: books) == [false, false, true, false]
+}
+
+# FN-14, ERR-12: a function that captures a part reads it as the hook does. A
+# null fails the read, and leaves the endpoint invalid where that is asked.
+const fn taken(read: const fn() -> i64) -> i64 => read()
+fn captured_bid(quote: Quote?) -> i64 {
+    when all_valid(quote) {
+        let b = quote.bid
+        return taken(fn() -> i64 => b)
+    }
+}
+fn captured_again(quote: Quote?) -> i64 {
+    when all_valid(quote) {
+        let b = quote.bid
+        return taken(fn() -> i64 => taken(fn() -> i64 => b))
+    }
+}
+fn captured_valid(quote: Quote?) -> bool {
+    when {
+        let b = quote.bid
+        return asked(fn() -> bool => valid(b))
+    }
+}
+
+test a_captured_part_keeps_its_null {
+    assert eval captured_bid(quote: [Quote(bid: 1, ask: 3)]) == [1]
+    assert eval captured_again(quote: [Quote(bid: 1, ask: 3)]) == [1]
+    assert eval captured_valid(quote: [Quote(bid: 1, ask: 3), null, delta<Quote>(ask: 4)]) == [true, false, false]
+    assert raises("value.null") { eval captured_bid(quote: [Quote(bid: 1, ask: 3), null]) }
+    assert raises("value.null") { eval captured_again(quote: [Quote(bid: 1, ask: 3), null]) }
 }

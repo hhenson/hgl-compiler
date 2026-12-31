@@ -413,6 +413,7 @@ hgraph: partial
 
 - A held schema names each applied parent once across shared inheritance paths (TYPE-3, TYPE-4, `shared_held_parents_have_bounded_output`, #4829).
 - A nullable struct field projected from an atomic struct publishes an atomic optional. A null guard projects the present payload as one whole struct endpoint (ERR-12, #3826).
+- An atomic struct's bundle holds a nullable service ID as an optional of its scalar schema. The native channel fixture checks both present and null fields (CSVC-6, TYPE-14, SVC-30, #2867).
 - Writes structural temporal lists, tuples, structs, sets and dictionaries, including
   atomic struct connections, and maps supported children to endpoints. An atomic
   struct's whole value carries a list field, fixed or growing, across hgraph's value
@@ -848,7 +849,7 @@ hgraph: partial
   including behind an atomic field), and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
   `TS` source) are declined, as is a connection of a tuple given where its
-  `T?` is expected (#1605). A value function's `T?` takes either as it is
+  `T?` is expected (#4724). A value function's `T?` takes either as it is
   (FN-11), also from a fixed-size `map` (MAP-2, #1564). A tuple input with an atomic struct position can be
   omitted. Its `?` marks omission, and hgraph still declines a comparison
   of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
@@ -889,9 +890,13 @@ hgraph: partial
 - A graph's comparison of a nullable scalar or tuple connection with null
   publishes a Boolean on each input publication, including a published null
   (#1777), and reads one that loses its value as null (FN-11, #2584).
-- A graph's comparison of two connections of one nullable type publishes a
-  Boolean on each publication of either, two nullables compared whole, as a
-  lifted `eq_<T>` does.
+- A graph's comparison of two connections of one nullable type compares them
+  whole, as a lifted `eq_<T>` does. Of two nullable scalars it publishes a
+  Boolean on each publication of either. Of two `Quote?` it waits until each
+  holds a null or a value in every field (FN-11, #1605).
+- A graph's comparison of a `Quote?` with null publishes on each publication,
+  of a quote with only some fields valid too (ERR-12, #1605). Test:
+  `demo.nullable_children.hgl`.
 - Keeps a published null of a nullable struct, `Quote?`, or of a nullable
   tuple apart from silence: it replays and records a present value, a null,
   and a present value again (#1777).
@@ -902,8 +907,7 @@ hgraph: partial
   payload through hgraph's value adapter (TYPE-14, TIME-7, #3229). The emitter still declines these
   dictionary entries.
 - Left: a nullable of a struct with an optional struct field or a list field
-  (at any depth, including behind an atomic field), a graph's null test of a
-  `Quote?` connection and its comparison of two are declined (#965, #1234).
+  (at any depth, including behind an atomic field) is declined (#965, #1234).
   Unsupported optional field forms follow TYPE-9.
 
 ## TYPE-16

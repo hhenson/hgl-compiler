@@ -673,7 +673,8 @@ fn bundle_field(
         Type::Delta(_) | Type::Error | Type::Result { .. } => cpp_type(program, ty),
         // TYPE-14: an optional struct field holds the struct's own schema,
         // or nothing, as hgraph's `Optional` of it (`std::optional<S>`), and
-        // an optional error or result (ERR-15) the atomic it is.
+        // an optional error or result (ERR-15) the atomic it is. Core IDs
+        // use their scalar schema as the payload (CSVC-6, TYPE-9).
         Type::Nullable(inner)
             if matches!(
                 **inner,
@@ -686,6 +687,7 @@ fn bundle_field(
                         ..
                     }
             ) || enumeration(program, inner)
+                || id(program, inner)
                 || is_native_value(program, inner) =>
         {
             let payload = bundle_field(program, inner, depth, checked)?;

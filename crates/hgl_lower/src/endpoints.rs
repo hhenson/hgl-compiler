@@ -21,7 +21,15 @@ pub enum Root {
 
 /// The bound endpoint from which `value` descends, if any (END-8, FN-14).
 pub fn bound_local(value: &Expr) -> Option<LocalId> {
-    match value.place_root().kind {
+    let mut root = value.place_root();
+    // ERR-12, TYPE-9: a part of a binding proved not null is one of its V.
+    while !std::ptr::eq(root, value)
+        && let ExprKind::PresentChild(inner) = &root.kind
+        && has_members(&root.ty)
+    {
+        root = inner.place_root();
+    }
+    match root.kind {
         ExprKind::BoundChild(local) => Some(local),
         _ => None,
     }
@@ -101,6 +109,9 @@ pub fn path(mut value: &Expr) -> Option<Path<'_>> {
                     at: value.at,
                 });
                 break Root::Local(*local);
+            }
+            ExprKind::PresentChild(base) if !steps.is_empty() && has_members(&value.ty) => {
+                (base, Selector::Payload(None))
             }
             ExprKind::Field { base, member } => (base, Selector::Field(*member)),
             ExprKind::Index { base, index } => (base, Selector::Index(index)),
@@ -418,6 +429,48 @@ fn f(rows: list<Wire, 2>) -> i64 { when all_valid(rows) { return rows[0].number 
         let value = returned(body(&program, "m", "f"));
         assert!(path(value).is_some(), "{value:?}");
         assert!(read_path(value).is_none());
+    }
+
+    /// ERR-12, TIME-9: a part of a binding proved not null is a child of the
+    /// bound endpoint, and not one of a value read whole.
+    #[test]
+    fn a_part_of_a_proved_binding_is_an_endpoint() {
+        let program = program(&[(
+            "m.hgl",
+            r#"module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct Book {
+    entry: Quote?
+    size: i64
+}
+fn f(book: Book) -> bool {
+    when all_valid(book) {
+        let q = book.entry
+        if q == null { return false }
+        return valid(q.bid)
+    }
+}
+"#,
+        )]);
+        let f = body(&program, "m", "f");
+        let value = returned(f);
+        let local = bound_local(value).unwrap();
+        assert_eq!(f.locals[local].name, "q");
+        let path = path(value).unwrap();
+        assert_eq!(path.root, Root::Bound(local));
+        assert!(path.through_nullable());
+        let [payload, field] = path.steps.as_slice() else {
+            panic!("the payload and its field")
+        };
+        assert!(matches!(payload.read(), Some(Read::Payload(None))));
+        assert!(matches!(field.read(), Some(Read::Field(0))));
+        assert_eq!(
+            declared(&program, &f.locals, value, |_| panic!("bound root")),
+            Some(Declared::Endpoint(Type::Scalar(Scalar::I64)))
+        );
     }
 
     /// TIME-9, TYPE-14: only a nullable payload can supply an admitted null.

@@ -112,3 +112,55 @@ fn a_part_of_a_nullable_connection_makes_no_node() {
         assert!(!unit.contains(made), "{made} in\n{unit}");
     }
 }
+
+/// ERR-12, ERR-14, FN-14 (#1605): a binding of a nullable child asks its null
+/// mark, whatever parts have a value, and a function that captures a part of a
+/// nullable says that it reads a value.
+#[test]
+fn a_bound_nullable_child_is_asked_by_its_mark() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct Book {
+    entry: Quote?
+    size: i64
+}
+const fn taken(read: const fn() -> i64) -> i64 => read()
+fn present(book: Book) -> bool {
+    when all_valid(book) {
+        let q = book.entry
+        return q != null
+    }
+}
+fn captured(quote: Quote?) -> i64 {
+    when all_valid(quote) {
+        let b = quote.bid
+        return taken(fn() -> i64 => b)
+    }
+}
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    let unit = emitted.module_cpp("m");
+    let line = |held: &str| {
+        unit.lines()
+            .find(|line| line.contains(held))
+            .unwrap_or_else(|| panic!("no `{held}`:\n{unit}"))
+    };
+    let asked = line("::hglrt::fn_is_null<::hglrt::read_as::admitted_value>(");
+    assert!(!asked.contains("checked_whole"), "{asked}");
+    let bound = line("bool reads_ = false");
+    assert!(
+        bound.contains("::hglrt::used_view<false>(") && bound.contains(", reads_, "),
+        "{bound}"
+    );
+    let read = line("::hglrt::read_bound_child(");
+    assert!(read.contains(", true)"), "{read}");
+}

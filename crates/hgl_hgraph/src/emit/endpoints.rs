@@ -25,8 +25,8 @@
 //! `windows` family's. Any other `all_valid`, and `modified([])` read as a
 //! value elsewhere, are not written yet, and are reported.
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Local, Raise, Stmt};
-use hgl_analyser::{DeclarationKind, Detail, Injectable, Program, Type};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Local, LocalId, Raise, Stmt};
+use hgl_analyser::{DeclarationKind, Detail, Injectable, LocalKind, Program, Type};
 use hgl_lower::endpoints::{self, Declared, Read, Root, Selector, bound_local};
 pub(super) use hgl_lower::endpoints::{constant_path, key_before_parent};
 use hgl_lower::types::is_nullable;
@@ -210,13 +210,11 @@ impl Emitter<'_> {
             return match path.root {
                 Root::Local(local) => self.view(&scope.body.locals, local),
                 // TIME-9: a null on the way to it fails a read of its value.
-                Root::Bound(local)
-                    if matches!(nulls, Nulls::Fail) && scope.null_bound.contains(&local) =>
-                {
+                Root::Bound(local) if matches!(nulls, Nulls::Fail) && takes_reads(scope, local) => {
                     Some(format!("{}({where_}, true)", scope.local(local)))
                 }
                 Root::Bound(local)
-                    if matches!(nulls, Nulls::AsUsed) && scope.null_bound.contains(&local) =>
+                    if matches!(nulls, Nulls::AsUsed) && takes_reads(scope, local) =>
                 {
                     Some(format!("{}({where_}, {READS})", scope.local(local)))
                 }
@@ -307,6 +305,14 @@ fn bound_root(scope: &Scope, local: usize) -> Option<usize> {
         .into_iter()
         .find(|&(held, _)| held == local)
         .map(|(_, root)| root)
+}
+
+/// Whether the selector of the bound child `local` is told that a value is read
+/// (TIME-9): one bound through a nullable, and each that a value helper
+/// captured, which cannot say how its caller bound it (FN-14, `BoundChild`).
+fn takes_reads(scope: &Scope, local: LocalId) -> bool {
+    scope.null_bound.contains(&local)
+        || matches!(scope.body.locals[local].kind, LocalKind::Parameter)
 }
 
 /// Resolve an input or `out` by role before following the declared path (TIME-9).
@@ -590,7 +596,7 @@ impl Family for Endpoints {
             // TIME-9: one of a nullable is asked, or read, where it is used.
             let nullable = endpoints::path(child).is_some_and(|path| {
                 path.through_nullable()
-                    || matches!(path.root, Root::Bound(of) if scope.null_bound.contains(&of))
+                    || matches!(path.root, Root::Bound(of) if takes_reads(scope, of))
             });
             let reads = if nullable {
                 scope.null_bound.insert(*local);
