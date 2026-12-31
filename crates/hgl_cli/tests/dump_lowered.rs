@@ -77,26 +77,12 @@ fn a_rejected_program_is_not_lowered() {
 }
 
 /// A program whose `+` of two `Money` gives another type, so an instance for
-/// `Money` that compares a sum with a `Money` rejects.
-const MONEY: &str = "\
-module m
-struct Money { cents: i64 }
-struct Total { cents: i64 }
-impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)
-";
+/// `Money` that compares a sum with a `Money` rejects. The `==` of its `Held`
+/// is one. The analyser's test of structural comparisons reads it too.
+const HELD: &str = include_str!("fixtures/m.part_equality.hgl");
 
-/// After [`MONEY`], a struct whose field has an `==` of its own, which
-/// rejects for `Money`.
-const PAIR: &str = "\
-struct Held<T> { value: T }
-impl const fn eq_<T>(lhs: Held<T>, rhs: Held<T>) -> bool
-    requires add_(T, T)
-=> {
-    let s = lhs.value + rhs.value == lhs.value
-    true
-}
-struct Pair { held: Held<Money> }
-";
+/// After [`HELD`], a struct that core compares by the `==` of its field.
+const PAIR: &str = "struct Pair { held: Held<Money> }\n";
 
 /// GEN-7, GEN-8, OPS-2: the checks alone reject the instance that an
 /// `instantiate` or a structural `==` asks for, where it is asked for.
@@ -121,11 +107,11 @@ test compares_it {
 "
     );
     for (name, body, at) in [
-        ("requested-instance", requested, "m.hgl:11:13"),
+        ("requested-instance", requested, "m.hgl:18:13"),
         ("compared-instance", compared.as_str(), "m.hgl:15:12"),
     ] {
         let root = scratch(name);
-        write(&root, "m.hgl", &format!("{MONEY}{body}"));
+        write(&root, "m.hgl", &format!("{HELD}{body}"));
         for command in ["check", "dump-typed-bodies"] {
             let checked = hgl(&[command, &argument(&root)]);
             let errors = text(&checked.stderr);
@@ -150,7 +136,7 @@ fn a_program_lowering_rejects_prints_nothing() {
 const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) => a == b
 const fn compares_it(pair: Pair) -> bool => same(pair, pair)
 ";
-    write(&root, "m.hgl", &format!("{MONEY}{PAIR}{entry}"));
+    write(&root, "m.hgl", &format!("{HELD}{PAIR}{entry}"));
     // The analyser accepts it, as `hgl check` and the typed dump do.
     let typed = hgl(&["dump-typed-bodies", &argument(&root)]);
     assert_eq!(text(&typed.stderr), "");

@@ -530,6 +530,64 @@ instantiate bound<GIVEN>
     clean(&bound.replace("GIVEN", "i64"));
 }
 
+/// GEN-2d, GEN-3c, GEN-8a.3: what an admitted candidate's equalities bind
+/// closes the request too, but not a parameter that `_` retains.
+#[test]
+fn instantiate_checks_the_keys_of_arguments_a_candidate_completes() {
+    let source = "\
+operator step<T, const a: i64 = 1, const b: i64, const c: i64, const d: i64>(x: set<T>) -> i64
+    requires b == a + 1 && d == c + 1
+impl const fn step<T, const a: i64, const b: i64, const c: i64, const d: i64>(x: set<T>) -> i64
+    requires c == b + 1
+=> d
+instantiate step<GIVEN>
+";
+    let rejected = module(&source.replace("GIVEN", "f64"));
+    assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+    assert_eq!(rejected.findings[0].code, "type/key.unstable");
+    assert_eq!(rejected.findings[0].at, "m.hgl:7:13");
+    clean(&source.replace("GIVEN", "i64"));
+    clean(&source.replace("GIVEN", "f64, 1, 2, _"));
+}
+
+/// GEN-8a.3, GEN-8b: a function's parameter after a pack is open unless its
+/// `requires` or its default gives it. A named pack is never written.
+#[test]
+fn instantiate_judges_a_function_with_a_parameter_after_its_pack() {
+    let source = "\
+const fn keyed<T, ...Ts, AFTER>(x: set<T>, rest: ...Ts) -> i64 CONDITION => 1
+instantiate keyed<GIVEN, str>
+";
+    let given = |after: &str, condition: &str, given: &str| {
+        let source = source.replace("AFTER", after);
+        source
+            .replace("CONDITION", condition)
+            .replace("GIVEN", given)
+    };
+    for (after, condition) in [
+        ("U", "requires U == i64"),
+        ("const n: i64 = 3", "requires n != 0"),
+    ] {
+        let rejected = module(&given(after, condition, "f64"));
+        assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+        assert_eq!(rejected.findings[0].code, "type/key.unstable");
+        clean(&given(after, condition, "i64"));
+    }
+    let unmet = module(&given("U", "requires U == i64 && T == str", "f64"));
+    assert_eq!(unmet.findings.len(), 1, "{}", unmet.report);
+    assert_eq!(unmet.findings[0].code, "constraint/requires.unmet");
+    clean(&given("U", "requires U in {i64, str}", "f64"));
+
+    let named = "\
+const fn named<T, ...Fs>(x: set<T>, fields: ...{Fs}) -> i64 CONDITION => 1
+instantiate named<f64>
+";
+    clean(&named.replace("CONDITION", "requires any V in types(Fs) { V == i64 }"));
+    let unmet = module(&named.replace("CONDITION", "requires T == str"));
+    assert_eq!(unmet.findings.len(), 1, "{}", unmet.report);
+    assert_eq!(unmet.findings[0].code, "constraint/requires.unmet");
+}
+
 /// GEN-8a.3, GEN-8b: a pack takes every argument that is left, so a
 /// parameter after it stays open however many the request writes.
 #[test]
@@ -682,19 +740,10 @@ instantiate summed<GIVEN>, summed<GIVEN>
 /// declares for a part's type, whose instance is checked at the comparison.
 #[test]
 fn a_structural_comparison_checks_the_equalities_of_its_parts() {
-    let head = "\
-struct Money { cents: i64 }
-struct Total { cents: i64 }
-impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)
-struct Held<T> { value: T }
-impl const fn eq_<T>(lhs: Held<T>, rhs: Held<T>) -> bool
-    requires add_(T, T)
-=> {
-    let s = lhs.value + rhs.value == lhs.value
-    true
-}
-struct Pair<T> { held: Held<T> }
-";
+    // `module` writes the first line of the fixture itself.
+    let held = include_str!("../../../../hgl_cli/tests/fixtures/m.part_equality.hgl");
+    let held = held.strip_prefix("module m\n").expect("the module");
+    let head = format!("{held}struct Pair<T> {{ held: Held<T> }}\n");
     for compared in [
         "a: Pair<Money>, b: Pair<Money>",
         "a: list<Pair<Money>>, b: list<Pair<Money>>",

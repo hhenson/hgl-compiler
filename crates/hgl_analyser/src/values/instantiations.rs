@@ -222,14 +222,17 @@ fn trial_request(
     // trial before any instance-specific body checks. GEN-8a.3: where an
     // argument stays open, a `requires` is not judged and could exclude the
     // request, so its keys are checked only where there is none.
-    let given = judged.closed.or_else(|| {
-        (callee_decl.requirement(program).is_none()).then(|| Closed::written(signature, &arguments))
-    });
-    if let Some(given) = given
-        && !typer.results.diagnostics.as_slice()[before..]
+    let mut closed = judged.closed;
+    if closed.is_empty() && callee_decl.requirement(program).is_none() {
+        closed.push(Closed::written(signature, &arguments));
+    }
+    for given in closed {
+        if typer.results.diagnostics.as_slice()[before..]
             .iter()
             .any(|report| report.severity == Severity::Error)
-    {
+        {
+            break;
+        }
         let mut keys = Diagnostics::new();
         crate::key_types::check_instantiation(
             program,
@@ -249,15 +252,17 @@ fn trial_request(
 /// What one role of a request comes to.
 #[derive(Default)]
 struct Judged {
-    /// The arguments it is judged with. `None` where one stays open, or
-    /// `requires` does not admit it (GEN-8a.3).
-    closed: Option<Closed>,
+    /// The arguments it is judged with: one set, or for an operator one for
+    /// each candidate that binds others. Empty where an argument stays open,
+    /// or `requires` does not admit it (GEN-8a.3).
+    closed: Vec<Closed>,
     /// The instances lowering makes for it.
     requests: Vec<InstantiationRequest>,
 }
 
 /// What a request gives the parameters of its callee: what it writes, and
 /// what it takes for the ones it leaves out (GEN-2d, GEN-3c).
+#[derive(PartialEq)]
 struct Closed {
     /// Each parameter that is no pack, by where it is declared.
     fixed: Vec<(Location, Argument)>,
@@ -392,6 +397,20 @@ fn supports_standalone_instance(signature: &Signature) -> bool {
         .any(|parameter| parameter.pack.is_some() || matches!(parameter.ty, Type::Function(_)))
 }
 
+/// Whether lowering can write the instance of an operator's generic
+/// candidate `target` without a call: it has a body, and no pack.
+fn candidate_stands_alone(
+    program: &Program,
+    target: (usize, usize),
+    signature: &Signature,
+) -> bool {
+    supports_standalone_instance(signature)
+        && !signature.generics.is_empty()
+        && !(signature.generics.iter())
+            .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        && (program.modules[target.0].bodies.get(target.1)).is_some_and(Option::is_some)
+}
+
 /// Judges a direct generic function request when all of its generic
 /// parameters are bound, and materializes it when its `requires` hold and
 /// lowering can write it without a call (GEN-8).
@@ -402,103 +421,81 @@ fn materialize_function(
     signature: &Signature,
     arguments: &[Argument],
 ) -> Judged {
-    let Some((arguments, generics, type_packs)) =
-        admitted_arguments(typer, at, callee, signature, arguments)
+    let Some((closed, generics)) = admitted_arguments(typer, at, callee, signature, arguments)
     else {
         return Judged::default();
     };
     // GEN-8a.3: only after admission do we ask whether lowering can
-    // materialize this request without a call.
+    // materialize this request without a call. It takes one pack, the last.
     let bodies = &typer.env.program.modules[callee.0].bodies;
-    let written = arguments.iter().all(is_concrete_argument)
+    let packs = (signature.generics.iter())
+        .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        .count();
+    let written = (closed.fixed.iter()).all(|(_, argument)| is_concrete_argument(argument))
+        && (closed.type_packs.iter()).all(|pack| pack.types.iter().all(is_concrete_type))
+        && packs == closed.type_packs.len()
+        && (closed.type_packs.iter()).all(|pack| pack.parameter + 1 == generics.len())
         && bodies.get(callee.1).is_some_and(Option::is_some)
         && supports_standalone_instance(signature);
-    let closed = Some(Closed::written(signature, &arguments));
     let requests = if written {
         let requirements = typer.answers(callee.0, callee.1, &generics);
         vec![InstantiationRequest {
             at,
             target: callee,
             generics,
-            type_packs,
+            type_packs: closed.type_packs.clone(),
             requirements,
             test_candidates: typer.env.test_candidates,
         }]
     } else {
         Vec::new()
     };
-    Judged { closed, requests }
+    Judged {
+        closed: vec![closed],
+        requests,
+    }
 }
 
-/// A request's arguments in written order, then as its instance has them:
-/// one for each generic parameter, and its type packs.
-type Admitted = (Vec<Argument>, Vec<Argument>, Vec<hir::TypePackArgument>);
-
 /// The arguments of a request of a function that writes `arguments`, where
-/// they leave none open and its `requires` holds with them. One that does not
-/// hold is reported (GEN-8a.3).
+/// they leave none open and its `requires` holds with them, and the same as
+/// its instance has them, one for each generic parameter. A `requires` that
+/// does not hold is reported (GEN-8a.3).
 fn admitted_arguments(
     typer: &mut Typer<'_>,
     at: Location,
     callee: (usize, usize),
     signature: &Signature,
     arguments: &[Argument],
-) -> Option<Admitted> {
+) -> Option<(Closed, Vec<Argument>)> {
     let program = typer.env.program;
     if signature.generics.is_empty() {
         return None;
     }
-
-    let first_pack = signature
-        .generics
-        .iter()
-        .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
-    let fixed_count = first_pack.unwrap_or(signature.generics.len());
-    let completed;
-    let arguments = if arguments.len() < fixed_count {
-        completed = with_defaults(typer, at, callee, signature, arguments)?;
-        &completed[..]
-    } else {
-        arguments
-    };
-    if !arguments[..fixed_count].iter().all(is_resolved_argument) {
+    let Closed { fixed, type_packs } = Closed::written(signature, arguments);
+    if type_packs.is_empty() && arguments.len() > fixed.len() {
         return None;
     }
-
-    let mut generics = arguments[..fixed_count].to_vec();
-    let mut type_packs = Vec::new();
-    if let Some(pack_index) = first_pack {
-        // Only a single positional pack (for example `tuple<Ts>`) can be
-        // materialized from written generic arguments alone (GEN-8, GEN-10).
-        if pack_index + 1 != signature.generics.len() {
-            return None;
-        }
-        let GenericKind::Pack { minimum, maximum } = signature.generics[pack_index].kind else {
+    let generics = with_defaults(typer, at, callee, signature, (&fixed, &type_packs))?;
+    for pack in &type_packs {
+        let GenericKind::Pack { minimum, maximum } = signature.generics[pack.parameter].kind else {
             return None;
         };
-        let pack_args = &arguments[fixed_count..];
-        if pack_args.is_empty() {
-            // GEN-8: an omitted trailing pack slot stays open rather than
-            // binding to the empty pack, even when its minimum arity is 0.
+        let count = pack.types.len() as u64;
+        // GEN-8: an omitted pack slot stays open rather than
+        // binding to the empty pack, even when its minimum arity is 0.
+        if count == 0
+            || count < minimum
+            || maximum.is_some_and(|max| count > max)
+            || !pack.types.iter().all(whole)
+        {
             return None;
         }
-        let pack_count = pack_args.len() as u64;
-        if pack_count < minimum || maximum.is_some_and(|max| pack_count > max) {
-            return None;
-        }
-        let mut pack_types = Vec::with_capacity(pack_args.len());
-        for argument in pack_args {
-            let Argument::Type(ty) = argument else {
-                return None;
-            };
-            if !whole(ty) {
-                return None;
-            }
-            pack_types.push(ty.clone());
-        }
-        generics.push(Argument::Type(Type::Unknown));
-        type_packs.push(hir::TypePackArgument::positional(pack_index, pack_types));
-    } else if arguments.len() > fixed_count {
+    }
+    let fixed: Vec<_> = (signature.generics.iter().zip(&generics))
+        .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|(generic, given)| (generic.at, given.clone()))
+        .collect();
+    if !fixed.iter().all(|(_, given)| is_resolved_argument(given)) {
         return None;
     }
 
@@ -517,30 +514,45 @@ fn admitted_arguments(
             return None;
         }
     }
-    Some((arguments.to_vec(), generics, type_packs))
+    Some((Closed { fixed, type_packs }, generics))
 }
 
-/// GEN-2d: the arguments of a request of a function, with what a call that
-/// writes the same ones takes for the parameters left out: what `requires`
-/// binds, and then the defaults. `None` where one stays open, or its default
-/// fails or is not of its type here, which is reported.
+/// GEN-2d: what a request of a function that writes `fixed` and `type_packs`
+/// gives each generic parameter, with what a call that writes the same ones
+/// takes for those left out, one after a pack included (GEN-8b): what
+/// `requires` binds, and then the defaults. `None` where one stays open, or
+/// its default fails or is not of its type here, which is reported.
 fn with_defaults(
     typer: &mut Typer<'_>,
     at: Location,
     callee: (usize, usize),
     signature: &Signature,
-    arguments: &[Argument],
+    (fixed, type_packs): (&[(Location, Argument)], &[hir::TypePackArgument]),
 ) -> Option<Vec<Argument>> {
-    let mut found: Vec<_> = arguments.iter().cloned().map(Some).collect();
-    found.resize(signature.generics.len(), None);
-    let reported = typer.results.diagnostics.len();
-    typer.complete_function_bindings(at, callee, signature, (&[], &[]), &mut found, None);
-    if typer.results.diagnostics.len() > reported {
-        return None;
+    let slots = signature.written_generics();
+    let mut left_out = false;
+    let mut found: Vec<_> = (signature.generics.iter().enumerate())
+        .map(|(index, generic)| {
+            if matches!(generic.kind, GenericKind::Pack { .. }) {
+                // The operands of a call give a named pack, which no request
+                // can write (GEN-8b).
+                let given =
+                    !slots.contains(&index) || type_packs.iter().any(|p| p.parameter == index);
+                return given.then_some(Argument::Type(Type::Unknown));
+            }
+            let given = fixed.iter().find(|(own, _)| *own == generic.at);
+            left_out |= given.is_none();
+            given.map(|(_, argument)| argument.clone())
+        })
+        .collect();
+    if left_out {
+        let reported = typer.results.diagnostics.len();
+        let given = (&[][..], type_packs);
+        typer.complete_function_bindings(at, callee, signature, given, &mut found, None);
+        if typer.results.diagnostics.len() > reported {
+            return None;
+        }
     }
-    let first_pack = (signature.generics.iter())
-        .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
-    found.truncate(first_pack.unwrap_or(signature.generics.len()));
     found.into_iter().collect()
 }
 
@@ -637,6 +649,7 @@ fn materialize_operator(
         return Judged::default();
     }
     let mut requests = Vec::new();
+    let mut closed = Vec::new();
     let mut may_admit = false;
     for (cand_module_index, cand_module) in program.modules.iter().enumerate() {
         for (cand_decl_index, candidate) in cand_module.declarations.iter().enumerate() {
@@ -712,18 +725,16 @@ fn materialize_operator(
                 return Judged::default();
             }
             may_admit = true;
-            if matches!(condition, Some((_, None, _)))
-                || !supplied.is_empty()
-                || !supports_standalone_instance(cand_sig)
-                || cand_sig
-                    .generics
-                    .iter()
-                    .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-                || cand_sig.generics.is_empty()
-                || cand_module
-                    .bodies
-                    .get(cand_decl_index)
-                    .is_none_or(Option::is_none)
+            if matches!(condition, Some((_, None, _))) {
+                continue;
+            }
+            let bound_with = request.bound_with(typer, implementation, &bound.public);
+            if let Some(given) = request.closed(public, &fixed, &supplied, &bound_with)
+                && !closed.contains(&given)
+            {
+                closed.push(given);
+            }
+            if !supplied.is_empty() || !candidate_stands_alone(program, candidate_target, cand_sig)
             {
                 continue;
             }
@@ -742,10 +753,10 @@ fn materialize_operator(
     if !may_admit {
         report_no_candidate(typer, at, operator_declaration, complete);
     }
-    Judged {
-        closed: request.closed(public, &fixed, supplied),
-        requests,
+    if closed.is_empty() {
+        closed.extend(request.closed(public, &fixed, &supplied, &[]));
     }
+    Judged { closed, requests }
 }
 
 /// GEN-16d: materializing a candidate needs the same evidence
@@ -986,12 +997,14 @@ impl<'r> Requested<'r> {
     /// What the request gives the operator's parameters, where it leaves none
     /// open (GEN-8a.3). `written` and `supplied` are its written arguments: a
     /// pack takes all that are left, so a parameter after it is written by none
-    /// (GEN-8b). A named pack is never written.
+    /// (GEN-8b). A named pack is never written. `bound_with` is what an admitted
+    /// candidate binds ([`Self::bound_with`]), empty without one.
     fn closed(
         &self,
         public: &Signature,
         written: &[(Location, &Argument)],
-        supplied: Vec<hir::TypePackArgument>,
+        supplied: &[hir::TypePackArgument],
+        bound_with: &[Option<&Argument>],
     ) -> Option<Closed> {
         let slots = public.written_generics();
         let mut fixed = Vec::new();
@@ -1003,17 +1016,53 @@ impl<'r> Requested<'r> {
                 continue;
             }
             // `completed` leaves out a written `any`, which fills its slot.
-            let given = self.completed[index].as_ref().or_else(|| {
+            let written = || {
                 (written.iter())
                     .find(|(at, argument)| *at == generic.at && is_resolved_argument(argument))
                     .map(|(_, argument)| *argument)
-            })?;
+            };
+            let given = (bound_with.get(index).copied().flatten())
+                .or(self.completed[index].as_ref())
+                .or_else(written)?;
             fixed.push((generic.at, given.clone()));
         }
         Some(Closed {
             fixed,
-            type_packs: supplied,
+            type_packs: supplied.to_vec(),
         })
+    }
+
+    /// Those of `arguments`, the operator's with an admitted candidate, that
+    /// the equalities and defaults of the two decide (GEN-2d, GEN-3c). A
+    /// parameter that `_` retains is open, and so is one that only a type the
+    /// candidate fixes would give: the request does not write it (GEN-8a.3).
+    fn bound_with<'b>(
+        &self,
+        typer: &Typer<'_>,
+        ((_, signature), (_, public)): Implementation<'_>,
+        arguments: &'b [Argument],
+    ) -> Vec<Option<&'b Argument>> {
+        // What the candidate's signature gives, in its own parameters.
+        let mut shown = self.found.clone();
+        let supplied: Vec<_> = public
+            .candidate_parameters(signature)
+            .map(|slot| Some(&signature.parameters[slot?].ty))
+            .collect();
+        typer.infer_operator_inputs(public, &mut shown, &supplied);
+        if let (Some(pattern), Some(result)) = (&public.result, &signature.result) {
+            infer(pattern, result, &public.generics, &mut shown);
+        }
+        let own: Vec<_> = (signature.generics.iter())
+            .map(|generic| generic.at)
+            .collect();
+        (public.generics.iter().zip(arguments).enumerate())
+            .map(|(index, (generic, argument))| {
+                let fixed = self.found[index].is_none()
+                    && (shown[index].as_ref()).is_some_and(|given| !mentions_any(given, &own));
+                (!fixed && !self.retains(&generic.name) && is_resolved_argument(argument))
+                    .then_some(argument)
+            })
+            .collect()
     }
 
     /// Whether `_` retains the parameter `name`.

@@ -1163,6 +1163,10 @@ An `eval` application returning `atomic<Summary<Money>>` is left out:
 `hgl run` currently fails reading an `atomic` struct's output
 (hgl-compiler#1346).
 
+A generic default that takes the zero of each type, chosen by its result,
+is left out: `hgl check` accepts one, and no target writes a call that
+takes it yet ([hgl-compiler#4747](https://github.com/hhenson/hgl-compiler/issues/4747)).
+
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md

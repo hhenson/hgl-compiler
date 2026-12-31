@@ -8,7 +8,6 @@
 
 use crate::declared::{MemberTypes, parents_above};
 use easy_ext::ext;
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -26,10 +25,10 @@ use crate::program_tables::FloatUse::{Update, Whole};
 use crate::program_tables::{FloatStorage, FloatUse, StoredFloats};
 use crate::type_facts::symbolic;
 use crate::type_parts::key_parameters;
-use crate::type_values::TypeStorageLimit;
+use crate::type_values::{StorageVisits, Through, TypeStorageLimit, constant_parameters};
 use crate::types::{
-    Argument, ConstantValue, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature,
-    StructType, Type, WrittenType,
+    Argument, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature, StructType, Type,
+    WrittenType,
 };
 use crate::{Program, codes, error};
 
@@ -128,16 +127,6 @@ pub(crate) fn subscription_form(program: &Program, ty: &Type) -> Option<&'static
     form_problem(program, ty).map(|problem| problem.code().0)
 }
 
-/// The value parameters that the constants written in `ty` name.
-fn constant_parameters(ty: &Type) -> HashSet<Location> {
-    let found = RefCell::new(HashSet::new());
-    ty.any_part(&|_| false, &|constant| {
-        found.borrow_mut().extend(key_parameters(&constant.value));
-        false
-    });
-    found.into_inner()
-}
-
 /// What floats a type stores.
 #[ext(StoredFloatReads)]
 impl StoredFloats {
@@ -220,23 +209,6 @@ impl StoredFloats {
     }
 }
 
-/// The structs whose fields lead to a type, the innermost first.
-struct Through {
-    id: (usize, usize),
-    outer: Option<Rc<Through>>,
-}
-
-/// Whether the fields of the struct `id` are among those that lead `through`.
-fn leads_through(mut through: Option<&Through>, id: (usize, usize)) -> bool {
-    while let Some(at) = through {
-        if at.id == id {
-            return true;
-        }
-        through = at.outer.as_deref();
-    }
-    false
-}
-
 /// What floats each struct stores.
 #[ext(FloatStorageReads)]
 impl FloatStorage {
@@ -274,10 +246,8 @@ impl FloatStorage {
     fn holds(&self, program: &Program, ty: &Type) -> Result<bool, TypeStorageLimit> {
         let start: (Type, FloatUse, Option<Rc<Through>>) = (ty.clone(), Whole, None);
         let mut pending = VecDeque::from([start]);
-        let mut seen = HashSet::new();
+        let mut visits = StorageVisits::default();
         let mut projections = HashSet::new();
-        let mut instances = 0;
-        let mut open_instances = 0;
         while let Some((ty, usage, through)) = pending.pop_front() {
             let summary = StoredFloats::of(&ty, usage, program, self);
             if summary.has_float {
@@ -313,71 +283,14 @@ impl FloatStorage {
                     let Detail::Struct(read) = &program.modules[module].details[declaration] else {
                         continue;
                     };
-                    let mut state = arguments.clone();
-                    let mut start = 0;
-                    for (slot, generic) in read.generics.iter().enumerate() {
-                        // GEN-10c: a pack takes any number of the arguments.
-                        let width = read.taken_in(slot, &arguments, widths.as_deref()).len();
-                        let taken = start..start + width;
-                        start = taken.end;
-                        if matches!(generic.kind, GenericKind::Value(_))
-                            && !self.structs[&(module, declaration, usage)]
-                                .keys
-                                .contains(&generic.at)
-                        {
-                            state[taken].fill(Argument::Constant(crate::Constant {
-                                text: "0".to_string(),
-                                value: ConstantValue::Int(0),
-                            }));
-                        }
-                    }
-                    let key = crate::instance_set::bounded_instance_key(
-                        (module, declaration),
-                        &state,
-                        &[],
-                        &[],
-                    );
-                    let state = Type::Named {
-                        widths: widths.clone(),
-                        name,
-                        module,
-                        declaration,
-                        arguments: state,
-                        kind: NamedKind::Struct,
-                    };
-                    // Two open applications can select different members. One
-                    // that its own fields lead back to, and that grows past a
-                    // bound, is left to the instances (GEN-7, TYPE-6).
+                    let keys = &self.structs[&(module, declaration, usage)].keys;
                     let id = (module, declaration);
-                    let recursive =
-                        state.identity().is_none() && leads_through(through.as_deref(), id);
-                    let Some(key) = key else {
-                        if recursive {
-                            continue;
-                        }
-                        return Err(TypeStorageLimit);
-                    };
-                    if !seen.insert((key, usage, widths.clone())) {
-                        continue;
-                    }
-                    if recursive {
-                        open_instances += 1;
-                        if open_instances > crate::INSTANCES {
-                            continue;
-                        }
-                    } else {
-                        instances += 1;
-                        if instances > crate::INSTANCES {
-                            return Err(TypeStorageLimit);
-                        }
-                    }
-                    let inside = Rc::new(Through { id, outer: through });
-                    for projected in program.project_storage(read, &arguments, widths.as_deref()) {
-                        match projected {
-                            Some(ty) => pending.push_back((ty, usage, Some(inside.clone()))),
-                            None if recursive => {}
-                            None => return Err(TypeStorageLimit),
-                        }
+                    let applied = (id, name, arguments, widths);
+                    if let Some((fields, inside)) =
+                        visits.enter(program, read, applied, (keys, usage), through)?
+                    {
+                        let fields = fields.into_iter();
+                        pending.extend(fields.map(|ty| (ty, usage, Some(inside.clone()))));
                     }
                 }
                 _ => stored_parts(&ty, usage, |part, used| {

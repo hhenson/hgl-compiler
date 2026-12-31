@@ -323,7 +323,8 @@ impl InstanceChain<'_> {
         rejects
     }
 
-    /// Checks inherited field agreement (TYPE-4), deltas (TYPE-16) of the
+    /// Checks inherited field agreement (TYPE-4), the pack members that the
+    /// fields select (GEN-17), deltas (TYPE-16) of the
     /// terms that `judged` admits, and other written types in this instance.
     /// Returns true if any check rejects the instance.
     pub(in crate::values) fn rejects_types(
@@ -334,19 +335,19 @@ impl InstanceChain<'_> {
         diagnostics: &mut Diagnostics,
     ) -> bool {
         let callee = self.made.callee;
-        if let Detail::Struct(read) = &program.modules[callee.0].details[callee.1]
-            && !read.field_agreements.is_empty()
-        {
-            let mut reports = Diagnostics::new();
-            crate::declared::instance_field_agreements(
-                program,
-                read,
-                &self.made.generics,
-                read.pack_widths(&self.made.type_packs).as_deref(),
-                &mut reports,
-            );
-            if self.rejects(program, &reports, diagnostics) {
-                return true;
+        if let Detail::Struct(read) = &program.modules[callee.0].details[callee.1] {
+            let widths = read.pack_widths(&self.made.type_packs);
+            // ERR-9: a field that disagrees with its parent's is told first.
+            for check in [
+                crate::declared::instance_field_agreements,
+                crate::declared::instance_pack_members,
+            ] {
+                let mut reports = Diagnostics::new();
+                let generics = &self.made.generics;
+                check(program, read, generics, widths.as_deref(), &mut reports);
+                if self.rejects(program, &reports, diagnostics) {
+                    return true;
+                }
             }
         }
         let mut deltas = Diagnostics::new();
@@ -409,7 +410,14 @@ impl InstanceChain<'_> {
         diagnostics: &mut Diagnostics,
     ) -> bool {
         if reports.has_errors() {
-            let paths = self.paths(program, self.from);
+            let mut paths = self.paths(program, self.from);
+            // ERR-9: a construction and the type that it writes start at one
+            // place and make one instance, told there once.
+            let mut direct = HashSet::new();
+            paths.retain(|path| match &path[..] {
+                [call] => direct.insert((call.at.file, call.at.span.start)),
+                _ => true,
+            });
             for report in reports.as_slice() {
                 let untold = |path: &&Vec<_>| !told_on(diagnostics, report, path);
                 let untold: Vec<_> = paths.iter().filter(untold).cloned().collect();
