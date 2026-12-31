@@ -134,35 +134,26 @@ pub fn recursive_struct(program: &Program, payload: &Type) -> bool {
     holds_itself(program, (*module, *declaration))
 }
 
-/// TYPE-3: the direct parent declarations of all structs in the program.
-fn parents(program: &Program) -> impl Iterator<Item = Decl> + '_ {
-    program
-        .modules
-        .iter()
-        .flat_map(|module| &module.details)
-        .filter_map(|detail| match detail {
-            Detail::Struct(read) => Some(&read.parents),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|parent| match parent {
-            Type::Named {
-                module,
-                declaration,
-                ..
-            } => Some((*module, *declaration)),
-            _ => None,
-        })
-}
-
-/// TYPE-3: index the declarations that have descendants for repeated lookups.
+/// TYPE-3, GEN-39f: index all declared abstract structs, including those
+/// whose only descendants may arrive from outside the program.
 pub fn parent_structs(program: &Program) -> HashSet<Decl> {
-    parents(program).collect()
+    let mut parents = HashSet::new();
+    for (module, unit) in program.modules.iter().enumerate() {
+        for (declaration, detail) in unit.details.iter().enumerate() {
+            if matches!(detail, Detail::Struct(_)) && inherited(program, module, declaration) {
+                parents.insert((module, declaration));
+            }
+        }
+    }
+    parents
 }
 
-/// TYPE-3: true where another struct inherits from this declaration.
+/// TYPE-3: whether this declaration is an abstract struct, regardless of
+/// whether the current program declares a child.
 pub fn inherited(program: &Program, module: usize, declaration: usize) -> bool {
-    parents(program).any(|parent| parent == (module, declaration))
+    program.modules[module].declarations[declaration]
+        .owner
+        .is_some_and(|owner| program.body_tree.owner(owner).declaration.abstract_struct)
 }
 
 /// The abstract structs the struct `(module, declaration)` inherits
