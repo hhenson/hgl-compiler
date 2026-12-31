@@ -72,4 +72,5 @@ records::assertions_on_the_sdk
 records::rolling_windows_on_the_sdk
 records::branches_on_the_sdk
 records::fixed_parts_on_the_sdk
+records::entry_parts_on_the_sdk
 changed_endpoint::changed_endpoint_runs_on_the_sdk

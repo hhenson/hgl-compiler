@@ -110,7 +110,7 @@ impl Instance {
             walk: 0,
             completed: false,
             publications: Publications::default(),
-            services: crate::services::Books::new(plan.services.len()),
+            services: crate::services::Books::new(&plan.services),
             begins,
             ended: false,
             #[cfg(test)]

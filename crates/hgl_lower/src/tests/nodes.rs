@@ -250,6 +250,93 @@ fn summed(x: i64) -> i64 {
     assert!(cells[0].initial.is_some());
 }
 
+/// TIME-7, TYPE-16, EXPR-2, CTRL-12: a write of a part of an entry has the way to it,
+/// from its key on. A read of a part of an ordinary value in a local and a struct's
+/// change have plans too, but for a change that names what it removes.
+#[test]
+fn the_parts_of_an_entry_have_plans() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+struct Row {
+    sizes: list<i64, 2>
+    tag: i64
+}
+fn kept(k: str, i: i64, x: i64) -> dict<str, Row> {
+    inject out
+    when { out[k].sizes[i] = x }
+}
+fn tagged(k: str, x: i64) -> dict<str, Row> {
+    when { return delta<dict<str, Row>>(updated: {k: delta<Row>(tag: x)}) }
+}
+fn cut(k: str, x: i64) -> dict<str, Row> {
+    when { return delta<dict<str, Row>>(updated: {k: delta<Row>(tag: x, removed: {\"sizes\",})}) }
+}
+fn total(book: dict<str, Row>) -> i64 {
+    when {
+        var sum = 0
+        for key, row in book { sum = row.tag }
+        return sum
+    }
+}
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let statements = |name: &str| {
+        let id = (module, declaration(&program.modules[module], name));
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        &handlers[0].body.code.statements
+    };
+    let Some(StatementKind::Publish {
+        to,
+        change: Change::Whole(value),
+    }) = statements("kept")[0].plan.as_deref()
+    else {
+        panic!("a write with a plan");
+    };
+    let [Step::Key(key), Step::Member(0), Step::Position(index)] = to.path.as_slice() else {
+        panic!("{to:?}");
+    };
+    assert_eq!(
+        (key.local(), index.local(), value.local()),
+        (Some(0), Some(1), Some(2))
+    );
+
+    // The change of the one entry that the function publishes.
+    let entry = |name: &str| -> &Value {
+        let StatementKind::Publish {
+            change: Change::Whole(value),
+            ..
+        } = &statements(name)[0].kind
+        else {
+            panic!("a publication");
+        };
+        let Some(Collection::Delta(properties)) = value.collection.as_deref() else {
+            panic!("{value:?}");
+        };
+        let [(Changes::Given, updated)] = properties.as_slice() else {
+            panic!("{properties:?}");
+        };
+        match updated.collection.as_deref() {
+            Some(Collection::Dict(entries)) => &entries[0].1,
+            other => panic!("{other:?}"),
+        }
+    };
+    let made = entry("tagged").make.as_ref().unwrap();
+    assert!(matches!(made.parts.as_slice(), [(1, value)] if value.local() == Some(1)));
+    assert!(entry("cut").make.is_none());
+
+    let Some(StatementKind::For { body, .. }) = statements("total")[1].plan.as_deref() else {
+        panic!("a loop with a plan");
+    };
+    let Some(StatementKind::Set { value, .. }) = body.statements[0].plan.as_deref() else {
+        panic!("{body:?}");
+    };
+    let part = value.part.as_ref().unwrap();
+    assert!(matches!(part.path.as_slice(), [Step::Member(1)]));
+}
+
 /// TIME-7, TYPE-16, END-6, END-8, END-11: a write and an `invalidate` of an entry of
 /// `out`, a read and a question of one of an input, a change and what an input published have plans beside the typed
 /// leaves. A property that is read of a change has none yet.
