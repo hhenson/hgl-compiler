@@ -6,6 +6,8 @@
 
 analyser: partial
 
+- In an `expect` condition, whole struct keys include the concrete type arguments even when a parameter names an abstract parent (GEN-2, FN-20, tested in `expected_calls.rs`).
+- In an `expect` condition, inserting an `any` that holds an unstable type into a set or as a dictionary key fails the evaluation of that line. Later lines can still reject the call (FN-20, tested in `expected_calls.rs`).
 - An inferred key that always holds an `f64` rejects at the literal, even when another component is generic (GEN-7).
 - Scalar type identities
 - Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes either side of a result, window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
@@ -269,6 +271,7 @@ hgraph: done
 
 analyser: partial
 
+- When looking up, counting or iterating entries in an `expect` condition, the reader compares boxed keys by payload type and contents, including boxes inside a struct. Projected keys still wait for the run (FN-20, TYPE-25, tested in `expected_calls.rs`).
 - Equality in an `expect` line and native value constraints distinguishes boxed integers from boxed floats, including generic values. A required generic `any` retains a nullable payload’s type even when it holds null. At an `any?` parameter a null optional argument leaves the box absent (FN-20, NATIVE-2, #4477).
 - A box widens no further to a concrete value (EXPR-5). A place expecting
   `any` reads `any?` with `NullRead`, including the result of an `if` with
@@ -717,7 +720,8 @@ analyser: partial
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
 - A hook's value locals, a source's working `let`, `state` and `cache` reject a struct with a window in an own, inherited or nested field outside a `delta` (`type.not_ordinary`). This includes computed lets and instances whose input is a bare `T`. Inferred endpoint aliases keep the input or child, including a field selected through an alias of a homogeneous pack entry before fitting (ERR-14, FN-19, SOURCE-1, #2528, #3062).
 - For a window given as a generic argument, the ordinary field `value: T` holds the list even when another field uses `delta<T>`. The latter keeps the window's arrival type (TYPE-11, TYPE-16, #3062).
-- Written ordinary positions, including value signatures and atomic payloads, reject a named type with a window in an instantiated own, inherited or nested field outside a `delta` argument (#2066). So does what is under the `?` of a local's annotation in a graph or a test, and a type a call writes for a parameter of a value function, `is_present<Recent>(null)` (TYPE-14, FN-1, #4503). Tests: `window_values`, `window_generics`. An annotation whose type an instance supplies is checked at a `state`, a `cache` and a local of a hook, a source or a value function (#4614). Left: one in a graph, a test or inside the initializer of a `state` or a `cache` (#4773), such a call whose type an instance supplies, and a `T?` inside a generic temporal signature.
+- Written ordinary positions, including value signatures and atomic payloads, reject a named type with a window in an instantiated own, inherited or nested field outside a `delta` argument (#2066). So does what is under the `?` of a local's annotation in a graph or a test, and a type a call writes for a parameter of a value function, `is_present<Recent>(null)` (TYPE-14, FN-1, #4503). Tests: `window_values`, `window_generics`. An annotation whose type an instance supplies is checked at a `state`, a `cache` and a local of a hook, a source or a value function (#4614). Left: a nullable annotation in a generic graph, such a call whose type an instance supplies, and a `T?` inside a generic temporal signature.
+- A test local outside the call of an `eval` or `run` rejects a struct with a window even when the annotation names its abstract parent. A graph can alias that connection. A nullable local in a runnable example or a test’s run configuration is checked once as a value (SDOC-9, RUN-6, TST-17). Locals inside `state` and `cache` initializers require ordinary values in each instance (TST-3, GEN-7, #4773). Test: `window_values::test_and_initializer_locals_require_ordinary_values`.
 - Value calls in graphs and hooks check the actual argument, including inferred packs and joins at an abstract parent or `any`. Ordinary hook literals, result payloads, atomic publications and `convert<list<Shape>>` also require whole values. A loop binds a child and checks it where a whole value is needed (TIME-9a). A dictionary, list or list comprehension published by `return` or `out =` writes each entry to its own place, including a constructed struct or a forwarded child (TIME-7). A graph wires struct, tuple, list, comprehension and ordinary-keyed dictionary entries as connections. Sets and dictionaries with connected keys take values whole (TYPE-5, EXPR-8, EXPR-9, EXPR-17, #4282). Tests: `window_values`.
 - A value function's locals, assignments and widened results, and the assignments of `start` and a source, reject a constructed struct with a window at its abstract parent. A `state`, a `cache` and a local of `start`, a source or a value function whose type names a type parameter is checked in each instance (GEN-7, #4614). Tests: `window_values::a_widened_construction_with_a_window_is_no_value`, `window_values::each_generic_value_local_is_checked_in_its_instance`.
 - Left: checking remaining whole-value reads, including conversions and implicit reads deferred to candidate or pack selection.
@@ -849,7 +853,8 @@ hgl-rust: partial
 - The Rust engine preserves null in ordinary values. Its type metadata excludes `T?` as a dictionary key or set element while allowing a nullable part of a key when `T` can be hashed (TYPE-1).
 - Generated scalar handlers use ordinary nullable locals and test their presence.
 - Value code takes, gives, holds and compares a nullable of any ordinary value (#4683).
-- Left: nullable temporal interfaces, `not_null`, temporal widening and collection key checks.
+- Scalar wires and test traces carry nullable payloads, including a published null (#4692).
+- Left: nullable composite interfaces, `not_null`, temporal widening and collection key checks.
 
 ## TYPE-15
 
@@ -941,6 +946,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A test can expect the changed parts of a fixed list, tuple or concrete struct (#4692).
 - A node publishes a written change of a set or a dictionary of scalars, passes on
   the change of an input, and a trace gives and expects one (`collections`, #4599).
   So it does of a dictionary of structs, tuples or fixed lists, whose entries change by

@@ -216,6 +216,15 @@ pub(crate) fn together(parts: impl DoubleEndedIterator<Item = String>) -> String
     })
 }
 
+/// TYPE-14. A nullable scalar is a single wire with a nullable payload.
+pub(crate) fn nullable_scalar(ty: &Type) -> Option<String> {
+    let Type::Nullable(inner) = ty else {
+        return None;
+    };
+    let scalar = scalar_type(inner).filter(|&name| name != CMP)?;
+    Some(format!("::std::option::Option<{scalar}>"))
+}
+
 /// The Rust type of what one connection of `ty` carries: a scalar, a window, a set or
 /// a dictionary of some, a dictionary of composites, or the plain value of an `atomic`
 /// composite (TYPE-9). `None` for a type that is not written, and for a composite,
@@ -223,6 +232,9 @@ pub(crate) fn together(parts: impl DoubleEndedIterator<Item = String>) -> String
 pub(crate) fn port_type(program: &Program, ty: &Type) -> Option<String> {
     if let Some(scalar) = scalar_type(ty) {
         return Some(scalar.to_string());
+    }
+    if let Some(nullable) = nullable_scalar(ty) {
+        return Some(nullable);
     }
     if let Type::Atomic(whole) = ty {
         return Shape::of(program, whole).map(|shape| shape.value());

@@ -550,9 +550,9 @@ hgl-rust: partial
 
 hgraph: partial
 
-- Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); only the abstract-struct candidate is emitted.
+- Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); the abstract-struct candidate is native.
 - A type that such a comparison reaches at any depth, for which the program declares `compare_`, is compared by that candidate, and one with no order by the `==` the program declares for it or its parts (#1436). The analyser selects them (`values/part_orders.rs`) and the target gives them to `compare__S_S` by type. A test's candidate, and a field whose type a test declares, count in the comparison that its module's tests run, which has a view of its own (TST-1); an application's types count in its own comparisons alone, and not in those that a module's own code makes (UNIT-14). A part that candidates take, with no one selected, is reported at each comparison, `operator.ambiguous` for a tie (GEN-5). A list, tuple or concrete struct with a part that has no order counts by its `==`, wherever that part stands. Tests: `emit` `parent_order`, SDK `audit.parent_candidates`, `audit.parent_test_candidates`, `audit.parent_test_types`.
-- Left: the list, tuple, concrete struct, set and dictionary candidates await their core implementations.
+- Core supplies list, tuple, set and dictionary candidates in `collection_order.hgl`. The concrete struct candidate still awaits core (hgl_core#957).
 
 hgl-rust: partial
 
@@ -575,6 +575,19 @@ hgl-rust: partial
 
 - The value helper returns an already contiguous `Vec<u8>` with its existing
   allocation, as checked by the shared cases. Byte storage and emission still wait.
+
+## OPS-17
+
+analyser: partial
+
+- Core supplies the window conversions. Written sizes select the result
+  even in an untyped binding (`written_selection`). Atomic inputs and
+  partially valid composites still need coverage.
+
+hgraph: partial
+
+- The SDK case in `window_values` checks a tick window and its eviction.
+  Duration windows through `convert` still need coverage.
 
 ## LIST-1
 
@@ -838,16 +851,18 @@ hgl-rust: partial
 
 ## TEN-10
 
-hgraph: planned
+hgraph: partial
 
-- `end_of_month`. Core declares none yet (hgl_core#744).
+- Writes core's `end_of_month` for dates, UTC instants and civil datetimes
+  in value code. Lifted calls still need coverage.
 
 ## TEN-11
 
 hgraph: partial
 
 - Writes core's `day_of_week` of a `date`, a `datetime` and a `civil_datetime`, in value code and lifted. Core writes it in HGL.
-- Left: a `zoned_datetime`. Core declares no candidate for it yet (hgl_core#744).
+- Core also supplies the weekday in a `zoned_datetime`'s own zone.
+  Lifted calls for that type still need coverage.
 
 ## TEN-12
 
@@ -1012,7 +1027,7 @@ hgl-rust: partial
 analyser: done
 
 - `all_valid` takes a list, tuple, struct, dictionary or window. A set rejects with `endpoint.argument` (TIME-9).
-- For an input or a child whose type is a type parameter, `all_valid` rejects with `endpoint.argument` where the body is declared, unless the `requires` makes the parameter one of these types (TIME-9, GEN-7q, #1227). A child of a type parameter is judged there in each type that the `requires`, in any arm of a disjunction, lists for the parameter and does not rule out. Where an arm lists none (`T in struct`), the child is judged in the instance too. So is an entry of a type pack.
+- For an input or a child whose type is a type parameter, `all_valid` rejects with `endpoint.argument` where the body is declared, unless the `requires` makes the parameter one of these types (TIME-9, GEN-7q, #1227). A child of a type parameter is judged there in each type that the `requires`, in any arm of a disjunction, lists for the parameter and does not rule out. The analyser checks linked finite lists together and propagates singleton choices before deriving receiver types (GEN-3b.5, #5004). Above the 4,096 combination budget for a trial, it keeps choices that direct checks cannot exclude. Where an arm lists none (`T in struct`), the child is judged in the instance too. So is an entry of a type pack.
 
 hgraph: partial
 
@@ -1446,6 +1461,10 @@ hgraph: done
 
 - Builds timestamped replay entries from literal traces, using the run start, dense
   offsets, and silent cells with no event.
+- Replays the timestamps and deltas from the recording selected by an `if`, including
+  when the branches hold different types with the same delta type. The selected
+  recording is checked against the replay start (CTRL-10, TST-5, #4763).
+  Tests: `demo.delta_results`.
 
 ## CEVAL-3
 
@@ -1759,12 +1778,12 @@ hgraph: partial
   keys. A valid empty source gives a valid empty split (SET-1, TIME-7, #3229).
 - The joined length starts and stops children. A position that returns starts a new child.
 - A stopping child sees the current value of a longer split when the join shrinks (TIME-5). A nested list keeps its positions while all are invalid (TYPE-16). Tests in `demo.map_no_result.hgl` cover both. A dictionary in a split list sends key-only changes through `KeyTicks` (SET-1, `demo.map_boundaries.hgl`).
-- A direct scalar dictionary input in `stop` sees the current entry,
-  including a first arrival before gather. A continuing binding keeps
-  the child's own sample time (MAP-8, TIME-5, END-6, #2151).
+- A direct scalar split in `stop` reads the current dictionary entry or list
+  position, including a first arrival before gather. A continuing binding
+  keeps the child's own sample time (MAP-8, TIME-5, END-6, #2151, #4998).
   A switch to another dictionary in that cycle changes the designation
   even when the price is equal (END-10, `probe.engine_order::equal_switch`).
-- Left: checking first arrivals of composite entries in `stop`, and sampling a list position that first arrives before a failure prevents the map from gathering (#4998).
+- First arrivals of composite entries in `stop` remain unchecked.
 
 hgl-rust: partial
 
@@ -2225,6 +2244,10 @@ hgraph: partial
 - Left: `print_delta` (DBG-4).
 
 ## COLL-1
+
+analyser: partial
+
+- For FN-20, `len` counts characters of a `str`, list entries, distinct set members and dictionary keys (`known_constants.rs`, tested in `expected_calls.rs`). Projected keys and `bytes` remain unsupported.
 
 hgraph: done
 
