@@ -361,6 +361,7 @@ if(BUILD_TESTING)
         tests/failure_tests.cpp
         tests/formatting_tests.cpp
         tests/generator_tests.cpp
+        tests/host_entry.cpp
         tests/host_tests.cpp
         tests/keyed_dictionary_replay_tests.cpp
         tests/keyed_entries_tests.cpp
@@ -421,6 +422,8 @@ if(BUILD_TESTING)
     endif()
     # What Abseil's headers define inline is hidden as its files are.
     set_source_files_properties(tests/abseil_tests.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
+    # A generated test entry needs no C++ standard library headers (#4745).
+    set_source_files_properties(tests/host_entry.cpp PROPERTIES COMPILE_OPTIONS -nostdinc++)
     target_compile_options(hglrt_tests PRIVATE ${HGLRT_WARNINGS})
     add_test(NAME hglrt_tests COMMAND hglrt_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 

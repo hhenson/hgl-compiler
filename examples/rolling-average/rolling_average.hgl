@@ -44,6 +44,41 @@ test a_missing_price_takes_its_place_in_the_window {
     assert eval quoted(price: [1.0, null, 2.0, null]) == [1, 1, 2, 1]
 }
 
+/** The last three values of a feed, each held whole (TYPE-9, TYPE-11). */
+struct Recent<T> { kept: rolling_window<T, 3, 1> }
+
+/** The last three batches of paired readings, indoors and outdoors. */
+fn recent_batches(batch: atomic<list<tuple<f64, f64>>>) -> Recent<list<tuple<f64, f64>>> {
+    inject out
+    when { out.kept = batch }
+}
+
+/** How much warmer it is indoors, over every pair of `batches`. */
+const fn mean_gap(batches: list<list<tuple<f64, f64>>>) -> f64 {
+    var sum = 0.0
+    var count = 0.0
+    for batch in batches {
+        for pair in batch {
+            sum += pair[0] - pair[1]
+            count += 1.0
+        }
+    }
+    return sum / count
+}
+
+fn gap_of(recent: Recent<list<tuple<f64, f64>>>) -> f64 {
+    when all_valid(recent.kept) { return mean_gap(recent.kept) }
+}
+
+/** The mean gap of the last three batches. */
+export fn indoor_gap(batch: atomic<list<tuple<f64, f64>>>) -> f64 => gap_of(recent_batches(batch))
+
+test a_batch_of_pairs_is_one_value_of_the_window {
+    assert eval indoor_gap(batch: [
+        [(20.0, 10.0)], [(21.0, 11.0), (24.0, 8.0)], [(20.0, 16.0)], [(10.0, 10.0), (12.0, 12.0)],
+    ]) == [10.0, 12.0, 10.0, 6.0]
+}
+
 /** The readings of the last five seconds. */
 fn last_5s(reading: f64) -> rolling_window<f64, 5s, 0s> {
     when { return reading }
@@ -139,6 +174,15 @@ fn hall_average(name: str, reading: f64) -> f64 => hall_mean(by_sensor(name, rea
 
 test the_average_waits_for_two_readings {
     assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]
+}
+
+test a_steady_sensor_averages_its_reading {
+    let steady = 2.5
+    var sum = 0.0
+    for reading in [steady, steady] { sum += reading }
+    let mean = sum / 2.0
+    assert mean == steady
+    assert eval moving_average(reading: [steady, steady, steady]) == [_, mean, mean]
 }
 
 test a_full_window_drops_its_oldest {
