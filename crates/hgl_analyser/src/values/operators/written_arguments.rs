@@ -371,7 +371,8 @@ impl<'a> Typer<'a> {
             };
             let expected = expected.as_ref();
             self.remember_type_queries_in(node);
-            let read = self.source_constant(node, expected);
+            // GEN-8c, CTRL-10: a named option can compute its value with an if.
+            let read = self.computed_constant(node, expected);
             if let (Some(ty @ Type::Set(element)), Err(fault)) = (expected, &read)
                 && **element == Type::Scalar(Scalar::Str)
                 && let Some(report) = fault.report(

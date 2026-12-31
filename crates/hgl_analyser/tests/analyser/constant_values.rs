@@ -3914,26 +3914,43 @@ fn generic_set_duplicates_follow_the_lexical_guard() {
         "bag{S: if N > 0 { {M, 1} } else { {M, 2, 3} }}()",
         "bag<(if true { let take = N > 0\nif take { {M, 1} } else { {M, 2, 3} } } else { {4,} })>()",
     ] {
-        let shared = format!(
-            "const fn bag<const S: set<i64>>() -> i64 => len(S)\n\
-             const fn either<const N: i64, const M: i64>() -> i64 => {call}\n"
-        );
-        let first = shared.lines().count() + 2;
-        expect(
-            &format!("{shared}const fn ok_cases() -> i64 => either<1, 3>() + either<0, 1>()\n"),
-            &[],
-        );
-        expect(
-            &format!(
-                "{shared}const fn yes() -> i64 => either<1, 1>()\n\
-                     const fn no() -> i64 => either<0, 3>()\n"
-            ),
-            &[
-                &format!("{first} set.duplicate_member"),
-                &format!("{} set.duplicate_member", first + 1),
-            ],
-        );
+        check_generic_set_arms("const fn bag<const S: set<i64>>() -> i64 => len(S)", call);
     }
+}
+
+/// GEN-8c, CTRL-10, GEN-7l, EXPR-9: operator ranking reads the public
+/// argument again and must follow the same arm as the initial read.
+#[test]
+fn operator_generic_set_duplicates_follow_the_selected_arm() {
+    let bag = "operator bag<const S: set<i64>>(x: i64) -> i64\n\
+               impl const fn bag<const S: set<i64>>(x: i64) -> i64 => x + len(S)";
+    for call in [
+        "bag<(if N > 0 { {M, 1} } else { {M, 2, 3} })>(0)",
+        "bag(0, S: if N > 0 { {M, 1} } else { {M, 2, 3} })",
+        "bag{S: if N > 0 { {M, 1} } else { {M, 2, 3} }}(0)",
+    ] {
+        check_generic_set_arms(bag, call);
+    }
+}
+
+/// EXPR-9: each arm repeats a member for just one of the two values of M.
+fn check_generic_set_arms(bag: &str, call: &str) {
+    let shared = format!("{bag}\nconst fn either<const N: i64, const M: i64>() -> i64 => {call}\n");
+    let first = shared.lines().count() + 2;
+    expect(
+        &format!("{shared}const fn ok_cases() -> i64 => either<1, 3>() + either<0, 1>()\n"),
+        &[],
+    );
+    expect(
+        &format!(
+            "{shared}const fn yes() -> i64 => either<1, 1>()\n\
+                 const fn no() -> i64 => either<0, 3>()\n"
+        ),
+        &[
+            &format!("{first} set.duplicate_member"),
+            &format!("{} set.duplicate_member", first + 1),
+        ],
+    );
 }
 
 /// EXPR-6, EXPR-9, GEN-7l: the enclosing arm runs in both instances.
