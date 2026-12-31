@@ -7,11 +7,13 @@
 
 use super::fields::field_view;
 use super::pack_predicates::quantified_type;
-use super::{Categories, RequirementSource, pack_view};
+use super::{Categories, Requirement, RequirementSource, pack_view};
 use crate::body::terms::{CollectionMode, Predicate};
 use crate::declared::{names_parameter, same_type};
 use crate::program::{Binding, OperatorRef};
 use crate::types::{Argument, Type};
+use crate::values::candidates::{Given, GivenOperands, is_integer_written, typed_by_place};
+use crate::values::fit::whole;
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -30,6 +32,8 @@ pub(in crate::values) struct PartUse<'r> {
     pub(in crate::values) member: bool,
     /// Whether the part is assigned: the call then gives the value too.
     pub(in crate::values) writing: bool,
+    /// The value that an assignment gives, where the identity is declared.
+    pub(in crate::values) value: Option<Given>,
 }
 
 /// What a condition says of a part of the type used.
@@ -118,6 +122,17 @@ impl<'a> Typer<'a> {
                 && matches!(&requirement.operands[..], [of, key, _]
                     if same_type(of, part.of) == Some(true) && key == part.key)
         });
+        requirements.retain(|requirement| {
+            (requirement.operands.last()).is_some_and(|value| self.takes_value(part, value))
+        });
+        // GEN-7b.7: an exact match takes precedence over a contextual fit.
+        let exact = |requirement: &Requirement| {
+            (part.value.as_ref())
+                .is_some_and(|given| requirement.operands.last() == Some(given.ty()))
+        };
+        if requirements.iter().any(exact) {
+            requirements.retain(exact);
+        }
         // GEN-10h: what an `each` states of a pack has no index of its own.
         let own = requirements.iter().map(|requirement| requirement.index);
         self.note_stated(
@@ -131,6 +146,25 @@ impl<'a> Typer<'a> {
             .filter_map(|requirement| requirement.operands.last());
         let first = values.next()?;
         values.all(|value| value == first).then(|| first.clone())
+    }
+
+    /// GEN-7b, condition 4: whether the value that the assignment `part` gives
+    /// is one of `ty`, as an argument of the call is: a value of that type, or
+    /// one written so that its place gives its type (EXPR-5). Nothing is said
+    /// of a value whose type is not known.
+    fn takes_value(&mut self, part: &PartUse<'_>, ty: &Type) -> bool {
+        let Some(given) = &part.value else {
+            return false;
+        };
+        if given.ty() == ty {
+            return true;
+        }
+        match &given.node {
+            Some(node) if typed_by_place(node) || is_integer_written(node) => {
+                self.fits_place(node, ty, true)
+            }
+            _ => !whole(given.ty()),
+        }
     }
 
     /// GEN-3b.5: whether every one of `types` has the part. An empty list, or
@@ -250,6 +284,7 @@ impl<'a> Typer<'a> {
                                 && operands.len() == 2 + usize::from(part.writing)
                                 && same_type(&operands[0], subject) == Some(true)
                                 && operands[1] == *part.key
+                                && (!part.writing || self.takes_value(part, &operands[2]))
                         });
                 return if stated { Said::Has } else { Said::Nothing };
             }

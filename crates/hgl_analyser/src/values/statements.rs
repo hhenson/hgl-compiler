@@ -1364,8 +1364,12 @@ impl<'a> Typer<'a> {
 
     /// GEN-20e: the outer member of a plain assignment needs only a setter.
     fn read_assignment_place(&mut self, place: &SourceUse, plain: bool) -> Expr {
-        let writing = plain.then(|| place.at());
-        self.with_position(Modes::WRITING_MEMBER, writing, |typer| {
+        let position = if plain {
+            Modes::WRITING_MEMBER
+        } else {
+            Modes::CHANGING_MEMBER
+        };
+        self.with_position(position, Some(place.at()), |typer| {
             typer.expression(place, None)
         })
     }

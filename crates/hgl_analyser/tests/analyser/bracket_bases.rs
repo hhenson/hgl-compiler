@@ -162,6 +162,26 @@ fn many_alternatives_are_read_one_by_one() {
     );
 }
 
+/// GEN-7b, GEN-19: the key of an element is read once for each type that the
+/// element is tried as, however deep keys nest. A second reading of a key by
+/// each level would take 2^30 readings here, and the test would not end.
+#[test]
+fn nested_keys_are_read_in_the_time_of_their_number() {
+    let nested = (0..30).fold("0".to_string(), |key, _| format!("v[{key}]"));
+    let in_tuples = (0..30).fold("(0, 1)".to_string(), |key, _| format!("(v[{key}], 1)"));
+    let checked = module(&format!(
+        "const fn stated<T>(v: T) -> i64 requires getitem_(T, i64) -> i64 => {nested}\n\
+         const fn listed<T>(v: T) -> i64 requires T in {{list<i64>, dict<i64, i64>}} => {nested}\n\
+         const fn keyed<T>(v: T) -> i64 requires T in {{dict<tuple<i64, i64>, i64>}} => v[{in_tuples}]\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7b, condition 4: the result that a named requirement states is the type
 /// of the read, and one that writes none says nothing of it. Two that write
 /// different results say nothing either (condition 7).
@@ -191,9 +211,10 @@ fn a_stated_part_has_the_result_that_the_requirement_writes() {
     );
 }
 
-/// GEN-19c, GEN-20a, GEN-20e: an assignment to a
-/// part calls the setter alone. The part that holds the place is read, and so
-/// is the place of a compound assignment.
+/// GEN-19c, GEN-20a, GEN-20e: an assignment to a part calls the setter alone,
+/// with the value that it gives. The part that holds the place is read, and so
+/// is the place of a compound assignment. A part that is only read takes
+/// neither (GEN-20b).
 #[test]
 fn an_assigned_part_asks_for_the_setter() {
     let body = |name: &str, bound: &str, change: &str| {
@@ -237,9 +258,36 @@ fn an_assigned_part_asks_for_the_setter() {
             " requires setitem_(T, str, i64)",
             "kept[0] = 1",
         ),
+        body(
+            "neither_value",
+            " requires setitem_(T, i64, i64) && setitem_(T, i64, str)",
+            "kept[0] = true",
+        ),
+        body(
+            "either_value",
+            " requires setitem_(T, i64, i64) && setitem_(T, i64, str)",
+            "kept[0] = 1\n    kept[0] = \"a\"",
+        ),
+        body(
+            "literal_value",
+            " requires setitem_(T, i64, f64)",
+            "kept[0] = 1",
+        ),
+        body("day", " requires T == date", "kept.month = 2"),
+        body("later_day", " requires T == date", "kept.month += 1"),
+        body("longer_text", " requires T in {str}", "kept[0] += \"a\""),
+        body("native", " requires T in {Symbol}", "kept.text = \"a\""),
+        body(
+            "of_result",
+            " requires T == result<list<i64>, error>",
+            "kept[0] = 1",
+        ),
     ]
     .concat();
-    let declared = format!("module m\nstruct Plain {{ name: str }}\n{bodies}");
+    let declared = format!(
+        "module m\nstruct Plain {{ name: str }}\n{bodies}\
+         native type Symbol {{ text: str }}\n"
+    );
     // The pinned core has no setter identity. Supply them in a core part.
     let identities = "module core part test_part_writes\n\
                       export operator setitem_<C, K, V>(container: C, key: K, value: V)\n\
@@ -259,8 +307,14 @@ fn an_assigned_part_asks_for_the_setter() {
             "m.hgl:10:10 operator/operator.no_candidate GEN-7, GEN-20",
             "m.hgl:19:5 operator/operator.no_candidate GEN-7, GEN-19",
             "m.hgl:22:5 operator/operator.no_candidate GEN-7, GEN-19",
-            "m.hgl:28:15 type/type.mismatch EXPR-5",
+            "m.hgl:28:5 operator/operator.no_candidate GEN-7, GEN-20",
             "m.hgl:34:5 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:37:5 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:47:10 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:50:10 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:53:5 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:56:10 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:59:5 operator/operator.no_candidate GEN-7, GEN-20",
         ],
         "{report}"
     );

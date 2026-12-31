@@ -106,6 +106,10 @@ pub(super) struct Typer<'a> {
     /// The parts being looked for in the types that the `requires` lists, by
     /// the type parameter and where each is written ([`Typer::known_part`]).
     pub(super) proving_parts: Vec<(Type, Location)>,
+    /// What was last known of each element of a type parameter, by where its
+    /// index is written. A key that is read again for a listed type takes the
+    /// answers of its first reading ([`Typer::known_part`]).
+    pub(super) known_elements: HashMap<Location, KnownElement>,
     /// The slices that wait for their place while an operand is read for its
     /// type alone ([`Typer::sliced_operand`]).
     pub(super) placeless: Option<Placeless>,
@@ -281,6 +285,7 @@ impl<'a> Typer<'a> {
             left_to_instance: Vec::new(),
             checking_defaults: Vec::new(),
             proving_parts: Vec::new(),
+            known_elements: HashMap::new(),
             placeless: None,
             nullable_ties: NullableTies::default(),
             readings: Readings::default(),
@@ -720,6 +725,18 @@ pub(super) struct Mark {
     /// All other non-cache state, retained only where debug assertions run.
     #[cfg(debug_assertions)]
     rollback: Box<RollbackState>,
+}
+
+/// What [`Typer::known_part`] answered for an element of a type parameter.
+pub(super) struct KnownElement {
+    /// The type parameter, or the member of a type pack.
+    pub(super) of: Type,
+    /// The type of the index.
+    pub(super) key: Type,
+    /// Whether the element is assigned (GEN-20a).
+    pub(super) writing: bool,
+    /// The type of the element, `None` where nothing states it.
+    pub(super) known: Option<Type>,
 }
 
 /// Every non-cache field whose value a taken-back reading must leave alone,
