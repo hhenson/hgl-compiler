@@ -457,3 +457,11 @@ test a_contract_quote_prices_the_whole_lot {
         ShareQuote(price: 3.0), ContractQuote(price: 4.0, lot: 50.0),
     ]) == [3.0, 200.0]
 }
+
+# GEN-39d–f. The desk has no fee schedules yet.
+abstract struct Fee { venue: str }
+dispatch charge(fee: atomic<Fee>, quantity: i64) -> i64
+
+test no_fees_yet {
+    assert eval charge(fee: [_], quantity: [100]) == []
+}

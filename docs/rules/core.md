@@ -505,6 +505,9 @@ hgl-rust: partial
 - The shared text, byte and temporal cases check that equality agrees with the
   `equivalent` comparison outcome.
   Scalar comparisons use core’s ordered defaults and the concrete comparison operation.
+- Boolean equality in handlers and lifted calls uses Rust equality only when
+  core's native `compare_` answers the requirement. Otherwise the caller
+  evaluates core's specialised equality expression (#4881).
 - A part's own `compare_` or `eq_` decides the `==` of the whole in value code (#4683).
 - Left: the order of composites, and all of these as lifted calls.
 
@@ -880,6 +883,7 @@ hgl-rust: partial
 - The engine dictionary exposes updates and removals on publication, including an empty first delta. Branch sampling remains open.
 - A window lends its arrival even below the minimum. At a sample or an
   exit alone the checked delta read gives `value.unset_read` (#3798).
+  Generated readers can keep this result and test its tag (#4524).
   Propagating window deltas to parents remains open.
 
 ## END-4
@@ -906,7 +910,7 @@ hgraph: partial
   A keyed map also discards its published copy when the child clears
   the window but keeps its input key (END-5, #2161).
 - `invalidate(out)` clears at once what the output holds, and marks the evaluation. In one that holds its
-  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber (TIME-7, #1812).
+  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber, including for scalars, nullables and atomic structs (TIME-7, #1812, #4837).
 - A connection that reads a held or relayed `result` as a `T?` is cleared when the result is
   (ERR-15, #2155).
 - A write that gives the result a value after an invalidation in one evaluation fails with
@@ -956,7 +960,10 @@ hgraph: partial
   evaluation wakes its readers even when the position stays quiet.
   A write followed by a clear in one evaluation loses a value only if
   the list held one before (END-4).
-- Left: one net change across all writes, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
+- A scalar, enum, nullable or atomic struct result commits at most once, even when a later handler fails.
+  A clear wakes readers only for a value held on entry (TIME-7, END-4, ERR-8, #4837).
+  Tests in `demo.cancelled_whole.hgl` and `structs_nullable_tests.cpp`.
+- Left: one net change across all writes of composite and reference outputs, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
 
 hgl-rust: partial
 
@@ -1078,10 +1085,13 @@ hgl-rust: partial
   The plan drops an unread window with its exit wake (#3798).
 - Generated nodes read `valid`, `modified` and `all_valid` of a window, and its held
   values once it is ready. A node's publication is an arrival, one in each
-  evaluation (END-5). A window of a duration is held by the engine's own node
-  beside the one that gives it, which wakes for each exit (#4507).
-- Left: capture, selection through references and composite deltas. Emission of
-  `delta_value` and `removed_value`, and of a node's reads of its own window.
+  evaluation (END-5). A separate engine node handles duration exits (#4507)
+  unless the producer needs the window itself for storage or reads of `out`.
+  An active input losing its value at an exit still wakes the producer (TIME-3, #4524).
+- Generated readers take `delta_value` and `removed_value` as checked scalar
+  results, including simultaneous changes (#4524).
+- A new dictionary member samples the shared window without either change
+  (`join_on_exit`, #4524). Selection through references and composite deltas remain open.
 
 ## END-10
 
@@ -1355,7 +1365,7 @@ hgl-rust: partial
 
 analyser: done
 
-- A call of `make_buffer_pool` whose known settings condition 5 fails is `constant.failure` (UNIT-13, #2825). Tests: `buffer_pools`.
+- The analyser checks known settings of `make_buffer_pool`, including results of value calls, against condition 5. Invalid settings report `constant.failure` in constants, adaptor defaults and binds (UNIT-13, UNIT-8, ERR-9). Tests include `buffer_pools`.
 
 hgraph: done
 
@@ -1394,7 +1404,7 @@ runner: planned
 lowering: partial
 
 - Plans each eval's run once: a core `replay` of each trace, its instance, the inputs held, the target's call over them and core's `record` of its result (`hgl_lower::runs::RunPlan`, #1950). The call takes those inputs as held (`hgl_lower::wire::Held`).
-- Refusals, each defensive: `EVAL_TARGET`, `EVAL_TRACE`, `EVAL_CORE`, `REPLAY_INSTANCE`, `RECORD_INSTANCE`.
+- An eval of a program given without core is refused (`EVAL_CORE`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -1588,7 +1598,7 @@ analyser: done
 lowering: partial
 
 - Gives the inputs an application's run has already evaluated, which its entry call takes as held (`hgl_lower::wire::Held`).
-- Plans core's `record` of the entry's result, an eval's or an application's, and its instance (`hgl_lower::runs::Record`); none for an entry with no result. A missing instance is `RECORD_INSTANCE`, defensive.
+- Plans core's `record` of the entry's result, an eval's or an application's, and its instance (`hgl_lower::runs::Record`); none for an entry with no result.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -1619,7 +1629,7 @@ runner: planned
 lowering: partial
 
 - Turns the selected callback of a map into a child graph for each key or position (`hgl_lower::wire::mapping`). A map of a function that gives no result is a statement (#3149).
-- Gives each child a function passed whole as an argument that is no input of the child, with what it captures as inputs or configuration (FN-14, FN-17, #2720). Left: one given to an anonymous child, or that the checker still defers, is reported (`MAP_FUNCTION`).
+- Gives each child a function passed whole as an argument that is no input of the child, with what it captures as inputs or configuration (FN-14, FN-17, #2720). A child written in place takes none, as only a declared parameter has a function type (FN-17a). Left: a function that the checker still defers is reported (`MAP_DEFERRED`).
 
 hgraph: partial
 
@@ -1661,11 +1671,11 @@ hgraph: partial
 - A fixed-size map gives a whole tuple, struct or fixed list, or an entry of a list of them, to a value function's parameter of `T?`, which waits for its parts as FN-11 says (TYPE-14, #1564). Tests: `demo.map_nullable_wholes.hgl`, `whole_forms::a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened`.
 - A keyed child is given a function whole, with what it captures (FN-14, FN-17, #2720). Test: `demo.given_functions.hgl`.
 - Left: a whole tuple, struct or fixed list, or an entry of a list of them, given by a fixed-size map to a node's or a graph's `T?`, which keeps each part's validity and delta (#1605, #2351).
-- Left: several split growing lists (#370), and a function given to a keyed child that is an anonymous function or that the checker still defers (`MAP_FUNCTION`). Bare operator selection is tracked in #776.
+- Left: several split growing lists (#370), and a function given to a keyed child that the checker still defers (`MAP_DEFERRED`). Bare operator selection is tracked in #776.
 
 hgl-rust: partial
 
-- One or two arguments are split. The others are given whole, as scalar connections, or as the ordinary values of settings (#4736). The callback is named or written in place.
+- One or two arguments are split. The others are given whole, as scalar connections, windows (#4524) or ordinary settings (#4736). The callback is named or written in place.
 - Left: more than two split dictionaries, a split set, and a collection or a struct given whole.
 
 ## MAP-3
@@ -1761,10 +1771,9 @@ analyser: partial
 - A keyed map, or a native map over a growing list, rejects a callback whose selected key parameter is `const`, because the child's key or position is a connection (`connection.as_constant`, FN-1).
 - Over a list the selected parameter is an `i64`, the position: core's candidates require it, and a callback with another type there has none (`operator.no_candidate`).
 
-lowering: partial
+lowering: done
 
 - Gives the callback's slots in parameter order, the key's among them (`hgl_lower::wire::mapping`).
-- Left: a keyed map with a `const` key parameter is reported (`MAP_CONST_KEY`).
 
 hgraph: partial
 
@@ -1853,7 +1862,8 @@ hgl-rust: partial
 
 hgraph: partial
 
-- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2). The tree of a function that takes `V?` still rejects it.
+- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2).
+- The pinned nullable tree forwards an invalid intermediate result even when the next member is valid (#4879). When the core pin fixes this, move [the standalone reproducer](../../crates/hgl_cli/tests/fixtures/demo.nullable_tree.hgl) into the hgraph `fixtures/collections` suite.
 - The nullable growing-list tree groups from the left, starting at position zero, even when it holds a gap. Only an empty list uses the supplied identity. The candidate must preserve the actual collection type through selection to exclude fixed lists (hgl_core#871). Other native trees await #370.
 
 hgl-rust: partial
@@ -1936,9 +1946,10 @@ hgraph: partial
 
 ## RED-9
 
-hgraph: planned
+hgraph: partial
 
-- A step runs after the steps whose result it takes. No test of this stage cites it yet.
+- `child_sinks` checks that two fixed steps reading the same member connection each run their own sink (FN-3). The growing-list case checks print order.
+- Left: check step ranks for growing lists, sets and dictionaries.
 
 ## SET-1
 
@@ -2069,7 +2080,8 @@ hgraph: partial
 - A call that gives `{trigger: beat}` selects Core's trigger candidate, which declares the option with no default (GEN-6): it ticks in each cycle the trigger ticks and in no other, with or without arguments, and not at graph start.
 - A call with no arguments, no trigger and neither `sample` nor `require_valid` is all-scalar (FN-6): its constant text publishes once at graph start (FN-3).
 - A call with no arguments that gives `sample` or `require_valid` selects Core's start candidate. With a `sample` of 1, the default, the node writes once, as the graph starts, with that cycle's `{engine_time}`. With a larger one it writes nothing (FMT-8).
-- Left: `{engine_time}` in an all-scalar call with neither option nor trigger is declined by the C++ target, and the other argument types (#434). The lifted value candidate binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
+- An all-scalar call that requests `{engine_time}` runs once at graph start, even with no options or trigger.
+- Left: the other argument types (#434). The lifted value candidate binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
 
 hgl-rust: partial
 
@@ -2098,7 +2110,8 @@ analyser: partial
 
 - Value calls admit `{wall_time}` and reject `{engine_time}` with `format.argument`. A marked place accepts `Marked<T>`.
 - An argument a call of core's public `format` names `engine_time` or `wall_time` is `format.unused`, at the key, in a value and in a graph call.
-- A native call from a graph admits `{engine_time}` as a reserved datetime place; it consumes no supplied argument and uses datetime's checked specifiers.
+- A native call from a graph admits `{engine_time}` as a reserved datetime place; it consumes no supplied argument and uses datetime's checked specifiers. The checked place lifts the value candidate even without temporal arguments. Escaped braces leave the call scalar.
+- The analyser types a module constant's pattern helpers before graph calls so `{engine_time}` affects candidate selection (GEN-5) and constant arguments (FN-3, UNIT-13).
 - Trace cells and const arguments supplied to an eval remain value code and reject `{engine_time}` (TST-3).
 - Core's private `_format` takes the graph node's injected `Clock`. The private `_format_value` checks forwarded packs like the public value candidate, including in `debug_print` (DBG-3).
 
@@ -2167,7 +2180,7 @@ hgraph: done
 
 hgraph: done
 
-- The lines of one cycle stand in the order their nodes are evaluated, a node after those it reads, and the trace is that of the program without them.
+- The lines of one cycle stand in the order their nodes are evaluated, a node after those it reads, and the trace is that of the program without them. Independent map members print whole lines in either order (MAP-12, `child_sinks`).
 
 ## DBG-8
 
@@ -2200,7 +2213,8 @@ hgl-rust: partial
 
 hgraph: done
 
-- `has` of a dictionary (#1337).
+- `has` of a dictionary (#1337). For abstract children, check the parent and
+  probe the requested entry for validity (TIME-9a.3, #4824).
 
 ## COLL-3
 

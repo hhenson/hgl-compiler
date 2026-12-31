@@ -43,7 +43,7 @@ use crate::code::{
 use crate::copies::Copies;
 use crate::instances::{Instances, core_function, run_result, run_wiring};
 use crate::operations::Operations;
-use crate::reasons::{self, Reason};
+use crate::reasons;
 use crate::selection::Site;
 use crate::statement::{Ordinary, statement_at};
 use crate::wire::{self, Held, Operand, Run, Unwritten, readers::Collector};
@@ -987,10 +987,10 @@ pub enum Mode {
 /// The plan of `value`, an `eval target(...)` of a test at `site`.
 fn eval(site: &Site, value: &Expr) -> Result<RunPlan, Unwritten> {
     let ExprKind::Eval { call, .. } = &value.kind else {
-        return Err(refused(value.at, &reasons::EVAL_TARGET, None));
+        return Err(Unwritten::ruled_out(value.at, "TST-5"));
     };
     let Some(wiring) = run_wiring(site.program, call, &value.ty) else {
-        return Err(refused(call.at, &reasons::EVAL_TARGET, None));
+        return Err(Unwritten::ruled_out(call.at, "TST-5"));
     };
     wired(site, value, wiring)
 }
@@ -1004,7 +1004,7 @@ pub(crate) fn wired(site: &Site, value: &Expr, wiring: Wiring) -> Result<RunPlan
         real_time,
     } = &value.kind
     else {
-        return Err(refused(value.at, &reasons::EVAL_TARGET, None));
+        return Err(Unwritten::ruled_out(value.at, "TST-5"));
     };
     planned(
         site,
@@ -1030,7 +1030,7 @@ pub(crate) fn wired(site: &Site, value: &Expr, wiring: Wiring) -> Result<RunPlan
 /// injected configuration's", and it names none.
 fn application(site: &Site, run: &hgl_analyser::hir::Run) -> Result<RunPlan, Unwritten> {
     if !matches!(run.call.kind, ExprKind::Call { .. }) {
-        return Err(refused(run.call.at, &reasons::APPLICATION_RUN, None));
+        return Err(Unwritten::ruled_out(run.call.at, "RUN-1"));
     }
     let inherited = run
         .locals
@@ -1097,7 +1097,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
         callee, arguments, ..
     } = &call.kind
     else {
-        return Err(refused(call.at, &reasons::EVAL_TARGET, None));
+        return Err(Unwritten::ruled_out(call.at, "TST-5"));
     };
     let signature = callee.declaration().and_then(|(module, declaration)| {
         match program.modules[module].details.get(declaration) {
@@ -1206,7 +1206,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
         }
         note(Work::ReplayPosition);
         let Some((_, ty)) = inputs.next_if(|(given, _)| *given == position) else {
-            return Err(refused(at, &reasons::EVAL_TRACE, None));
+            return Err(Unwritten::ruled_out(at, "CEVAL-1"));
         };
         let trace = match &argument.value.kind {
             ExprKind::Trace(cells) => Trace::Cells(cells.clone()),
@@ -1313,7 +1313,7 @@ fn bounds(config: &[ConfigEntry], inherited: Option<LocalId>) -> Result<Bounds, 
     for entry in config {
         // The analyser reports a field `RunConfig` does not have.
         let Some(field) = Field::named(&entry.field) else {
-            return Err(refused(entry.value.at, &reasons::RUN_FIELD, None));
+            return Err(Unwritten::ruled_out(entry.value.at, "RUN-6"));
         };
         given.push((
             field,
@@ -1333,12 +1333,10 @@ fn bounds(config: &[ConfigEntry], inherited: Option<LocalId>) -> Result<Bounds, 
 fn core(site: &Site, name: &str, ty: &Type, at: Location) -> Result<CoreCall, Unwritten> {
     let program = site.program;
     let Some(declaration) = core_function(program, name) else {
-        return Err(refused(at, &reasons::EVAL_CORE, Some(name.to_string())));
-    };
-    let reason = if name == "replay" {
-        &reasons::REPLAY_INSTANCE
-    } else {
-        &reasons::RECORD_INSTANCE
+        return Err(Unwritten {
+            parameter: Some(name.to_string()),
+            ..Unwritten::new(at, &reasons::EVAL_CORE)
+        });
     };
     site.instances
         .find(program, declaration, &[GenericArgument::Type(ty.clone())])
@@ -1346,15 +1344,6 @@ fn core(site: &Site, name: &str, ty: &Type, at: Location) -> Result<CoreCall, Un
             declaration,
             instance: instance.position,
         })
-        .ok_or_else(|| refused(at, reason, Some(ty.to_string())))
-}
-
-/// A refusal of `reason` at `at`, with its one detail.
-fn refused(at: Location, reason: &'static Reason, detail: Option<String>) -> Unwritten {
-    Unwritten {
-        at,
-        reason,
-        parameter: detail,
-        instance: None,
-    }
+        // CEVAL-1: monomorphisation asks for both with the run's own types.
+        .ok_or_else(|| Unwritten::ruled_out(at, "CEVAL-1"))
 }
