@@ -502,10 +502,11 @@ analyser: partial
 
 ## GEN-14
 
-parser: done
+parser: partial
 
 - `<` after a name read as generic arguments or comparison. When both parse, retain both subtrees through the enclosing operators and comma list (EXPR-1, EXPR-2). A nested comma can end an arrow (FN-10) or distinguish a set from a block (EXPR-9, CTRL-10). Delta labels and additive-only operands constrain the trial (TYPE-16, EXPR-16, GEN-3).
-- A spaced `<` after a name can compare inside a generic argument (LEX-27). A bare `>` closes the current list, and parentheses admit a greater-than comparison (GEN-14c). An attached `<` compares there too where an application would take the `>` of the list around it: `flagged<limit<3>()` is `flagged<limit < 3>()` (#2252). The parser does not know the names, so an argument that also holds an application, `flagged<count<i64>(3) + limit<3>()`, still needs a space or parentheses. So does a list of more than 16 arguments. Each angle list isolates its runs from restrictions outside the list. Comparison trials distinguish a comma list from a single expression at the same source range.
+- A spaced `<` after a name can compare inside a generic argument (LEX-27). A bare `>` closes the current list, and parentheses admit a greater-than comparison (GEN-14c). An attached `<` compares there too where an application would leave the list around it without its `>`, or a call without its `(`: `flagged<limit<3>()` is `flagged<limit < 3>()`, also as one element of several and beside a call, `flagged<count<i64>(3) + limit<3>()` (#2252). Each angle list isolates its runs from restrictions outside the list. Comparison trials distinguish a comma list from a single expression at the same source range.
+- Left: the parser does not know which names are generic. Where either of two names could be the value, it takes the first in a list of expressions: `[right<call<4>(3), limit<3>()]` needs a space or parentheses. So do more than 16 such comparisons in one list.
 
 analyser: partial
 

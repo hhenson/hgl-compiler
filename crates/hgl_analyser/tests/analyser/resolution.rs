@@ -1275,6 +1275,15 @@ fn an_attached_comparison_leaves_the_closer_to_the_argument_list() {
         "const fn typed(f: F<limit<3>) -> i64 => f.v\n",
         "instantiate flagged<limit<3>\n",
         "const fn used() -> bool => generic<1>()\n",
+        // Another element after the call.
+        "const fn listed_calls() -> list<bool> => [flagged<limit<3>(), true]\n",
+        "const fn two_calls() -> list<bool> => [flagged<limit<3>(), flagged<limit<4>()]\n",
+        "const fn many<const on: bool, const a: i64, const b: i64, const c: i64, const d: i64, \
+         const e: i64, const f: i64, const g: i64, const h: i64, const i: i64, const j: i64, \
+         const k: i64, const l: i64, const m: i64, const n: i64, const o: i64, const p: i64>\
+         () -> i64 => p\n",
+        "const fn seventeen() -> i64 => \
+         many<limit<3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16>()\n",
         // A name that is no generic one compares, whatever follows it.
         "const fn value(a: i64, b: i64, c: i64) -> bool => a<b && b<c\n",
         "const fn call<const k: i64>(n: i64) -> i64 => n + k\n",
@@ -1282,6 +1291,28 @@ fn an_attached_comparison_leaves_the_closer_to_the_argument_list() {
         "const fn listed(a: i64) -> list<bool> => [a<limit, a<call<limit>(3)]\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // A generic call beside the comparison, or inside it, is still one. The
+    // value of such a call is not worked out here, however it is written
+    // (GEN-8), and nothing else is reported.
+    for argument in [
+        "count<i64>(3) + limit<3",
+        "(count<i64>(3) + limit < 3)",
+        "limit<count<i64>(3)",
+        "(limit < count<i64>(3))",
+    ] {
+        let checked = module(&format!(
+            "const limit: i64 = 2\n\
+             const fn flagged<const on: bool>() -> bool => on\n\
+             const fn count<T>(n: i64) -> i64 => n\n\
+             const fn a() -> bool => flagged<{argument}>()\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:5:33 type/generic.argument_constant GEN-8"],
+            "{argument}\n{}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-14: attached comparisons before an attached call in one list keep
@@ -1336,6 +1367,18 @@ fn an_invalid_application_reports_no_comparison() {
             checked.report
         );
     }
+    // A construction is a value: comparing it is no application.
+    let checked = module(concat!(
+        "struct Box<T> { value: T }\n",
+        "const fn a() -> bool => Box<i64>(value: 1) < 3\n",
+    ));
+    let codes: Vec<&str> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
     // What the operands report themselves is kept.
     let checked = module(concat!(
         "const fn count<T>(n: i64) -> i64 => n\n",

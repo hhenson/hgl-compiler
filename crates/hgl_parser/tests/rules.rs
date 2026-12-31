@@ -2717,6 +2717,21 @@ fn a_less_than_that_would_take_the_outer_closer_compares() {
         ("f<l::n<3>()", "f<l::n < 3>()"),
         ("h(f<n<3>())", "h(f<n < 3>())"),
         ("f<n<3>{by: 2}(1)", "f<n < 3>{by: 2}(1)"),
+        // An element or an argument after the call.
+        ("[f<n<3>(), true]", "[f<n < 3>(), true]"),
+        ("[f<n<3>(), a > b]", "[f<n < 3>(), a > b]"),
+        ("h(f<n<3>(), f<m<4>())", "h(f<n < 3>(), f<m < 4>())"),
+        ("f<n<3>() == g<m<4>()", "f<n < 3>() == g<m < 4>()"),
+        // A call beside it, or inside it, is still one.
+        ("f<g<i64>(3) + n<3>()", "f<g<i64>(3) + n < 3>()"),
+        ("f<n<g<i64>(3)>()", "f<n < g<i64>(3)>()"),
+        ("f<g<4>(3), n<3>()", "f<g<4>(3), n < 3>()"),
+        ("f<n<3, g<i64>(3), 4>()", "f<n < 3, g<i64>(3), 4>()"),
+        // GEN-14 sets no length.
+        (
+            "f<n<3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16>()",
+            "f<n < 3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16>()",
+        ),
     ] {
         // `F < n<3>(v: 1)` is a comparison too, and the spaced form is none.
         let tree = statements(attached).replace("Undecided", "Typed");
@@ -2756,15 +2771,26 @@ fn an_attached_comparison_before_an_attached_run_keeps_both_readings() {
     ] {
         let outcome = run(Entry::Statements, source);
         assert_eq!(outcome.findings, [], "{source}");
-        let first = outcome
+        // The first run is the whole of it: `a` read as a generic name.
+        let run = outcome
             .tree
             .descendants()
-            .find(|node| node.text().to_string().starts_with("a<"))
-            .expect("the first entry");
+            .find(|node| node.kind() == SyntaxKind::UndecidedConstructor)
+            .expect("an undecided run");
+        assert!(run.text().to_string().starts_with("a<"), "{source}");
+        // Read as a value, `a` is compared, and the later run stands.
+        let fork = outcome.comparisons.fork(&run).expect("a comparison");
+        let compared = fork
+            .comparison
+            .descendants()
+            .find(|node| node.kind() == SyntaxKind::BinaryExpr)
+            .expect("a comparison of `a`");
+        assert!(compared.text().to_string().starts_with("a<b"), "{source}");
         assert!(
-            first
-                .descendants()
-                .any(|n| n.kind() == SyntaxKind::UndecidedConstructor),
+            fork.comparison.descendants().any(|node| {
+                node.kind() == SyntaxKind::UndecidedConstructor
+                    && !node.text().to_string().starts_with("a<")
+            }),
             "{source}"
         );
     }
@@ -2781,6 +2807,28 @@ fn an_attached_comparison_before_an_attached_run_keeps_both_readings() {
         .filter(|node| node.kind() == SyntaxKind::BinaryExpr)
         .count();
     assert!(compared >= 19_980, "{compared}");
+}
+
+#[test]
+fn many_calls_with_an_attached_comparison_read_alike() {
+    // GEN-14c: each call of a long list closes at its own `>`.
+    for call in ["f<n<3>()", "f<g<i64>(3) + n<3>()", "f<n<3, 4>()"] {
+        let list = |call: &str| format!("[{}]", vec![call; 600].join(", "));
+        let spaced = call.replace("n<3", "n < 3");
+        let attached = statements(&list(call)).replace("Undecided", "Typed");
+        let expected = statements(&list(&spaced)).replace("Undecided", "Typed");
+        assert!(attached == expected, "{call}");
+    }
+    // The bound on such readings is none on lists nested as written.
+    for depth in [15, 20, 45, 90] {
+        for argument in ["A<i64, ", "A<1, ", "A<list<i64>, i64, "] {
+            let nested = format!("{}i64{}", argument.repeat(depth), ">".repeat(depth));
+            for source in [format!("var x: {nested}"), format!("let x = {nested}(1)")] {
+                let outcome = run(Entry::Statements, &source);
+                assert_eq!(outcome.findings, [], "{source}");
+            }
+        }
+    }
 }
 
 // ---- GEN-15, GEN-16 ----

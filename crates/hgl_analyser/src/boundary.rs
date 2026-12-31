@@ -119,7 +119,6 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("src/values/expectations.rs", 1),
     ("src/values/operands.rs", 1),
     ("src/values/results.rs", 1),
-    ("src/values/symbols.rs", 1),
     ("src/values/written.rs", 3),
 ];
 

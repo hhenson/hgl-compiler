@@ -589,7 +589,7 @@ impl Parser<'_> {
             }
             LBrace => match self.braced_collection_ahead() {
                 Verdict::Yes => self.braced_collection(),
-                Verdict::No | Verdict::Compares => self.block(),
+                Verdict::No => self.block(),
                 // EXPR-9, CTRL-10: a sole expression may expose a
                 // comma only when its guard selects comparisons.
                 Verdict::Both => {
@@ -798,7 +798,7 @@ impl Parser<'_> {
         let generic = self.nth(after) == Lt && !self.nl_at(after);
         if generic {
             self.name();
-            self.generic_args();
+            self.called_generic_args();
         } else {
             self.start(NameExpr);
             self.name();
@@ -840,7 +840,7 @@ impl Parser<'_> {
         let after = if qualified { 3 } else { 1 };
         // GEN-14c: where an application would take the `>` of the list
         // around it, the `<` compares.
-        let applies = self.no_generic_at != Some(self.position) && !self.context.angle_compares;
+        let applies = self.no_generic_at != Some(self.position) && !self.compares_at(self.position);
         if self.nth(after) == Lt && !self.nl_at(after) && applies {
             let verdict = self.choose(Choice::Constructor, |parser| parser.probe_constructor());
             if verdict != Verdict::No {
@@ -876,7 +876,7 @@ impl Parser<'_> {
     fn probe_reference_only(&mut self) -> Verdict {
         let errors = self.errors;
         self.name();
-        let shape = self.generic_args_unchecked();
+        let shape = self.generic_args_unchecked(false);
         if !shape.closed || self.errors != errors {
             return Verdict::No;
         }
@@ -944,7 +944,7 @@ impl Parser<'_> {
         if self.context.no_gt && !attached {
             return Verdict::No;
         }
-        let shape = self.generic_args_unchecked();
+        let shape = self.generic_args_unchecked(true);
         if self.errors != errors || !shape.closed {
             return Verdict::No;
         }
@@ -1022,7 +1022,8 @@ impl Parser<'_> {
         let start = self.position;
         let mark = self.mark();
         self.name();
-        self.generic_args();
+        self.called_generic_args();
+        self.note_application(start);
         let kind = if verdict == Verdict::Both {
             UndecidedConstructor
         } else {
@@ -1082,7 +1083,7 @@ impl Parser<'_> {
         let verdict = self.choose(Choice::FunctionReference, |parser| {
             let errors = parser.errors;
             parser.name();
-            let shape = parser.generic_args_unchecked();
+            let shape = parser.generic_args_unchecked(false);
             if shape.closed
                 && parser.errors == errors
                 && (parser.current() == close || parser.at(Comma))

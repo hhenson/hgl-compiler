@@ -61,10 +61,13 @@ pub(crate) struct Context {
     pub(crate) place_slice: bool,
     /// A default can end before a keyword used as the next field's name.
     pub(crate) field_default: bool,
-    /// GEN-14c: directly inside an angle list whose `>` the attached
-    /// applications of an argument would take (`flagged<limit<3>()`), a
-    /// `<` compares.
-    pub(crate) angle_compares: bool,
+    /// The token position of the `<` of the argument list that this is
+    /// directly inside. It is no part of a decision's key: it says where
+    /// an application is noted, not how one reads.
+    pub(crate) angle: Option<usize>,
+    /// GEN-14c: the names directly inside that list whose `<` compares,
+    /// as an index into [`Parser::comparing`].
+    pub(crate) compares: Option<usize>,
 }
 
 impl Context {
@@ -77,7 +80,8 @@ impl Context {
         slice: false,
         place_slice: false,
         field_default: false,
-        angle_compares: false,
+        angle: None,
+        compares: None,
     };
     /// Comma-separated expressions: parentheses, sequence brackets,
     /// ordinary call arguments.
@@ -89,7 +93,8 @@ impl Context {
         slice: false,
         place_slice: false,
         field_default: false,
-        angle_compares: false,
+        angle: None,
+        compares: None,
     };
     /// Delimiters whose commas, if any, do not separate expressions:
     /// import sets, constraint sets, property lists, pack types.
@@ -101,7 +106,8 @@ impl Context {
         slice: false,
         place_slice: false,
         field_default: false,
-        angle_compares: false,
+        angle: None,
+        compares: None,
     };
     /// The brackets of an index or a slice. Any delimiter inside them
     /// replaces this context, so what it says of `a::b` holds only
@@ -125,7 +131,8 @@ impl Context {
         slice: false,
         place_slice: false,
         field_default: false,
-        angle_compares: false,
+        angle: None,
+        compares: None,
     };
 
     /// This context where what is read must end before the brackets of a
@@ -148,8 +155,23 @@ impl Context {
             | u8::from(self.slice) << 4
             | u8::from(self.place_slice) << 5
             | u8::from(self.field_default) << 6
-            | u8::from(self.angle_compares) << 7
     }
+}
+
+/// A name as it is written, after the alias that qualifies it, if any.
+pub(crate) type WrittenName<'a> = (Option<&'a str>, &'a str);
+
+/// What a decision depends on beside its place: [`Context::bits`], and the
+/// names from there on that compare.
+type ContextKey = (u8, Option<usize>);
+
+/// An answer kept for later. Where the bound on pending lists had a part in
+/// it, also in how many of them it was found. It holds in as many or more:
+/// with fewer around it, more can be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Kept<T> {
+    pub(crate) answer: T,
+    limited_at: Option<usize>,
 }
 
 /// The answer of a probe.
@@ -162,9 +184,6 @@ pub(crate) enum Verdict {
     /// It holds and so does the other reading. Only the constructor probe
     /// gives this answer (GEN-14).
     Both,
-    /// It does not, and each `<` directly in the other reading compares.
-    /// Only the generic argument probe gives this answer (GEN-14c).
-    Compares,
 }
 
 /// The questions a probe answers. Each names its "yes" reading.
@@ -254,6 +273,7 @@ pub(crate) struct Snapshot {
 }
 
 /// The shape of an angle-bracketed list that was just parsed.
+#[derive(Default)]
 pub(crate) struct AngleList {
     /// Number of entries.
     pub(crate) count: usize,
@@ -261,16 +281,19 @@ pub(crate) struct AngleList {
     pub(crate) commas: Vec<usize>,
     /// True when the closing `>` was found.
     pub(crate) closed: bool,
-    /// True when an entry's `<` compares only because an application would
-    /// have taken this list's `>` (GEN-14c).
-    pub(crate) compares: bool,
+    /// Token position at which each entry started.
+    pub(crate) starts: Vec<usize>,
 }
 
-/// The longest list that a probe reads with such an entry. In
-/// `[a<b, c<d, ..., y<z<3>(w)]` every `<` could open a list to the last
-/// `>`, and each such list holds all the later ones: longer ones are read
-/// as the comparisons they look like, which `a < b` with spaces always is.
-const COMPARING_ENTRIES: usize = 16;
+/// GEN-14c: a name in an argument list whose `<` compares, and those after
+/// it. A list of such names is kept as its first one and the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Comparing {
+    /// Token position of the name.
+    pub(crate) name: usize,
+    /// Index of the rest in [`Parser::comparing`].
+    pub(crate) rest: Option<usize>,
+}
 
 /// The state of one parse.
 ///
@@ -291,7 +314,7 @@ pub(crate) struct Parser<'a> {
     /// before and after a piece to learn whether the piece was clean.
     pub(crate) errors: usize,
     /// Token position of the last error reported.
-    last_error_at: Option<usize>,
+    pub(crate) last_error_at: Option<usize>,
     /// What the enclosing construct allows.
     pub(crate) context: Context,
     /// Set when `>=` has been taken as the `>` that closes a generic
@@ -317,17 +340,42 @@ pub(crate) struct Parser<'a> {
     /// Answers already worked out, so that probes nested in probes do not
     /// repeat work. The key is the question, the token position and the
     /// context.
-    decisions: HashMap<(Choice, usize, u8), Verdict>,
+    decisions: HashMap<(Choice, usize, ContextKey), Kept<Verdict>>,
+    /// The lists of names that [`Context::compares`] refers to.
+    pub(crate) comparing: Vec<Comparing>,
+    /// The index of each entry of `comparing`, so that equal lists share one.
+    pub(crate) comparing_index: HashMap<Comparing, usize>,
+    /// GEN-14c: for each argument list read so far, which names in it
+    /// compare. The key is the position of its `<`, whether a call has to
+    /// follow it, and whether a comma may follow that call.
+    pub(crate) argument_lists: HashMap<(usize, bool, bool), Kept<Option<usize>>>,
+    /// The applications read directly inside the argument lists in
+    /// progress: the `<` of the list, and the name that is applied.
+    pub(crate) applications: Vec<(usize, usize)>,
     /// Number of probes in progress: more than one when a probe meets a
     /// question of its own.
-    probing: usize,
+    pub(crate) probing: usize,
     /// Token positions at which an entry of a generic argument list has
     /// started, in a list that then never reached its `>`. Any list with
     /// an entry starting at one of these reads the same tokens to the same
-    /// end, so a probe that comes to one need not read on.
-    unclosed_from: HashSet<usize>,
+    /// end, so a probe that comes to one need not read on. Where a name
+    /// stands beside the position, that holds for the lists that follow
+    /// that name alone ([`Parser::argument_list`]).
+    pub(crate) unclosed_from: HashSet<(usize, Option<WrittenName<'a>>)>,
     /// Current nesting depth.
     depth: usize,
+    /// The argument lists in progress in a later entry of another one,
+    /// each read only to find where that one ends.
+    pub(crate) pending_lists: usize,
+    /// For each token, whether a `>` stands after it inside the same
+    /// brackets. Where none does, no angle list closes.
+    angle_ahead: Vec<bool>,
+    /// For each token, whether it is an attached `<` that has a `>` of its
+    /// own, where every attached `<` inside the same brackets takes one.
+    paired: Vec<bool>,
+    /// How often the bound on pending lists has stopped a reading. An
+    /// answer that it had a part in counts again where it is used.
+    pub(crate) limited: usize,
     /// The depth past which nesting is reported, not read:
     /// [`crate::Limits::nesting`].
     max_depth: usize,
@@ -360,12 +408,20 @@ impl<'a> Parser<'a> {
             entry_start: None,
             no_generic_at: None,
             decisions: HashMap::new(),
+            comparing: Vec::new(),
+            comparing_index: HashMap::new(),
+            argument_lists: HashMap::new(),
+            applications: Vec::new(),
             comparison_end: None,
             type_test_end: None,
             comparisons: Default::default(),
             probing: 0,
             unclosed_from: HashSet::new(),
             depth: 0,
+            limited: 0,
+            pending_lists: 0,
+            angle_ahead: angles_ahead(input),
+            paired: paired_angles(input),
             max_depth,
             aliases,
         }
@@ -509,6 +565,32 @@ impl<'a> Parser<'a> {
     /// True when the token under the cursor is of `kind`.
     pub(crate) fn at(&self, kind: SyntaxKind) -> bool {
         self.current() == kind
+    }
+
+    /// The name that starts at the token `name`, with the alias that
+    /// qualifies it, if any.
+    pub(crate) fn name_at(&self, name: usize) -> WrittenName<'a> {
+        let last = self.name_end(name) - 1;
+        let alias = (last != name).then(|| self.input.text(name));
+        (alias, self.input.text(last))
+    }
+
+    /// The token position just after the name that starts at `name`.
+    pub(crate) fn name_end(&self, name: usize) -> usize {
+        let qualified = self.input.kind(name + 1) == SyntaxKind::ColonColon;
+        name + if qualified { 3 } else { 1 }
+    }
+
+    /// The token position at which the name before the token `end` starts.
+    pub(crate) fn name_start(&self, end: usize) -> usize {
+        let qualified = end >= 3 && self.input.kind(end - 2) == SyntaxKind::ColonColon;
+        end.saturating_sub(if qualified { 3 } else { 1 })
+    }
+
+    /// True when the `<` under the cursor has a `>` of its own
+    /// ([`Parser::paired`]).
+    pub(crate) fn at_paired_angle(&self) -> bool {
+        self.paired.get(self.position).copied().unwrap_or(false)
     }
 
     /// Text of the token `n` places after the cursor.
@@ -830,7 +912,7 @@ impl<'a> Parser<'a> {
 
     /// Records an error at the cursor. A second error at the same token is
     /// counted and not recorded: one token, one report.
-    fn report(
+    pub(crate) fn report(
         &mut self,
         span: Span,
         code: Code,
@@ -1007,13 +1089,18 @@ impl<'a> Parser<'a> {
         choice: Choice,
         probe: impl FnOnce(&mut Self) -> Verdict,
     ) -> Verdict {
-        let key = (choice, self.position, self.context.bits());
+        let compares = self.comparing_from_here();
+        let key = (choice, self.position, (self.context.bits(), compares));
         // While a name at this very token is being read as a plain name,
         // answers here are not the usual ones, so they are not shared.
         let shared = self.no_generic_at != Some(self.position);
-        if shared && let Some(verdict) = self.decisions.get(&key) {
-            return *verdict;
+        if shared
+            && let Some(&kept) = self.decisions.get(&key)
+            && let Some(verdict) = self.still_holds(kept)
+        {
+            return verdict;
         }
+        let limited = self.limited;
         let snapshot = self.snapshot();
         let no_generic_at = self.no_generic_at;
         let comparison_end = self.comparison_end;
@@ -1029,9 +1116,30 @@ impl<'a> Parser<'a> {
         self.comparison_end = comparison_end;
         self.type_test_end = type_test_end;
         if shared {
-            self.decisions.insert(key, verdict);
+            let kept = self.keep(verdict, limited);
+            self.decisions.insert(key, kept);
         }
         verdict
+    }
+
+    /// `answer`, to be kept for later, where `limited` is what
+    /// [`Parser::limited`] was before it was worked out.
+    pub(crate) fn keep<T>(&self, answer: T, limited: usize) -> Kept<T> {
+        Kept {
+            answer,
+            limited_at: (self.limited != limited).then_some(self.pending_lists),
+        }
+    }
+
+    /// The answer of `kept` where it holds in the present pending lists.
+    pub(crate) fn still_holds<T>(&mut self, kept: Kept<T>) -> Option<T> {
+        if let Some(pending) = kept.limited_at {
+            if self.pending_lists < pending {
+                return None;
+            }
+            self.limited += 1;
+        }
+        Some(kept.answer)
     }
 
     /// As [`Parser::choose`], for a probe that reads at another depth
@@ -1054,10 +1162,12 @@ impl<'a> Parser<'a> {
         // in its place; assigning the saved one back drops the probe's.
         let decisions = std::mem::take(&mut self.decisions);
         let unclosed_from = std::mem::take(&mut self.unclosed_from);
+        let argument_lists = std::mem::take(&mut self.argument_lists);
         let comparisons = std::mem::take(&mut self.comparisons);
         let verdict = self.choose(choice, probe);
         self.decisions = decisions;
         self.unclosed_from = unclosed_from;
+        self.argument_lists = argument_lists;
         self.comparisons = comparisons;
         verdict
     }
@@ -1193,10 +1303,9 @@ impl<'a> Parser<'a> {
 
     /// Parses `< entry {, entry} [,] >` with the cursor on the `<`.
     ///
-    /// `entry` parses one entry and says whether GEN-14c made its `<`
-    /// compare ([`AngleList::compares`]). Nothing is
-    /// skipped on an error: the tokens after a `<` that turns out not to
-    /// open a list belong to whatever follows.
+    /// `entry` parses one entry. Nothing is skipped on an error: the tokens
+    /// after a `<` that turns out not to open a list belong to whatever
+    /// follows.
     ///
     /// `arguments` says the list is one of generic arguments, the kind a
     /// probe may read only to find that `<` was a comparison. In
@@ -1204,28 +1313,43 @@ impl<'a> Parser<'a> {
     /// would run to the `)` before failing, which for a long list is a
     /// great deal of reading. So where an unclosed list's entries started
     /// is remembered, and a probe that reaches one of those places stops
-    /// there: the list it is reading cannot close either.
+    /// there: the list it is reading cannot close either. The caller
+    /// remembers them, once it has tried every reading of the list.
+    ///
+    /// `compares` gives the names in the list whose `<` compares
+    /// ([`Context::compares`]).
     pub(crate) fn angle_list(
         &mut self,
         what: &str,
         trailing: bool,
         arguments: bool,
-        mut entry: impl FnMut(&mut Self) -> bool,
+        compares: Option<usize>,
+        mut entry: impl FnMut(&mut Self),
     ) -> AngleList {
         let mut shape = AngleList {
             count: 0,
             commas: Vec::new(),
             closed: false,
-            compares: false,
+            starts: Vec::new(),
         };
-        // True when the list is given up for its length.
-        let mut cut = false;
-        // Where each entry of this list started.
-        let mut starts: Vec<usize> = Vec::new();
+        let context = Context {
+            angle: arguments.then_some(self.position),
+            compares,
+            ..Context::ANGLE
+        };
+        // A list with names that compare is known to reach its `>`.
+        let stops = arguments && self.probing > 0 && compares.is_none();
+        let own = self.name_at(self.name_start(self.position));
+        let hopeless = stops
+            && !self
+                .angle_ahead
+                .get(self.position)
+                .copied()
+                .unwrap_or(false);
         self.bump();
         // GEN-14: restrictions on an enclosing range or constraint
         // stop at the angle delimiter, just as at parentheses.
-        self.nested(Context::ANGLE, |parser| {
+        self.nested(context, |parser| {
             loop {
                 let at_close =
                     |parser: &Self| parser.at(SyntaxKind::Gt) || parser.at(SyntaxKind::GtEq);
@@ -1236,16 +1360,29 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 let start = parser.position;
-                if arguments {
-                    if parser.probing > 0 && parser.unclosed_from.contains(&start) {
-                        // No `>` is reached from here. Outside a probe the
-                        // list is read on all the same, for its diagnostics.
-                        break;
-                    }
-                    starts.push(start);
+                if hopeless {
+                    break;
                 }
+                if stops
+                    && (parser.unclosed_from.contains(&(start, None))
+                        || parser.unclosed_from.contains(&(start, Some(own))))
+                {
+                    // No `>` is reached from here. Outside a probe the
+                    // list is read on all the same, for its diagnostics.
+                    break;
+                }
+                shape.starts.push(start);
+                let limited = parser.limited;
+                let pending = parser.pending_lists;
+                parser.pending_lists += usize::from(arguments && shape.count > 0);
                 let errors = parser.errors;
-                let compares = entry(parser);
+                entry(parser);
+                parser.pending_lists = pending;
+                if stops && parser.limited != limited {
+                    // What this entry is cannot be told from here, so
+                    // neither can where the list ends.
+                    break;
+                }
                 if parser.position == start {
                     if parser.errors == errors {
                         parser.expected(what);
@@ -1253,15 +1390,6 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 shape.count += 1;
-                shape.compares |= compares;
-                if arguments
-                    && parser.probing > 0
-                    && shape.compares
-                    && shape.count > COMPARING_ENTRIES
-                {
-                    cut = true;
-                    break;
-                }
                 if !parser.at(SyntaxKind::Comma) {
                     break;
                 }
@@ -1275,16 +1403,7 @@ impl<'a> Parser<'a> {
                 }
             }
         });
-        if cut {
-            // Its entries may still belong to a shorter list, so they are
-            // not among those that reach no `>`.
-            self.expected("`>`");
-            return shape;
-        }
         shape.closed = self.close_angle();
-        if !shape.closed {
-            self.unclosed_from.extend(starts);
-        }
         shape
     }
 
@@ -1549,6 +1668,56 @@ pub(crate) fn describe(kind: SyntaxKind) -> String {
     }
 }
 
+/// See [`Parser::paired`].
+fn paired_angles(input: &Input<'_>) -> Vec<bool> {
+    let mut paired = Vec::new();
+    // The `<` still open inside the brackets being read, and those around.
+    let mut outer = Vec::new();
+    let mut open = Vec::new();
+    for at in 0.. {
+        let kind = input.kind(at);
+        paired.push(false);
+        if kind == SyntaxKind::Eof {
+            break;
+        } else if is_opener(kind) {
+            outer.push(std::mem::take(&mut open));
+        } else if is_closer(kind) {
+            open = outer.pop().unwrap_or_default();
+        } else if kind == SyntaxKind::Lt && input.adjacent(at) {
+            open.push(at);
+        } else if kind == SyntaxKind::Gt
+            && let Some(at) = open.pop()
+        {
+            paired[at] = true;
+        }
+    }
+    paired
+}
+
+/// See [`Parser::angle_ahead`].
+fn angles_ahead(input: &Input<'_>) -> Vec<bool> {
+    let count = (0..)
+        .take_while(|&at| input.kind(at) != SyntaxKind::Eof)
+        .count();
+    let mut ahead = vec![false; count];
+    // From the end: what the brackets around those being read hold after
+    // them, and what these hold.
+    let mut outer = Vec::new();
+    let mut found = false;
+    for at in (0..count).rev() {
+        let kind = input.kind(at);
+        if is_closer(kind) {
+            outer.push(found);
+            found = false;
+        } else if is_opener(kind) {
+            found = outer.pop().unwrap_or(false);
+        }
+        ahead[at] = found;
+        found |= matches!(kind, SyntaxKind::Gt | SyntaxKind::GtEq);
+    }
+    ahead
+}
+
 /// True for `(`, `[` and `{`.
 fn is_opener(kind: SyntaxKind) -> bool {
     matches!(
@@ -1577,11 +1746,10 @@ fn angle_list_keeps_entry_runs_local() {
     let mut parser = Parser::new(&input, file, crate::Limits::DEFAULT.nesting, HashSet::new());
     // Exercise the delimiter boundary independently of the grammar's
     // verdict on a bare greater-than at this nesting level (GEN-14c).
-    let shape = parser.angle_list("an argument", true, true, |entry| {
+    let shape = parser.angle_list("an argument", true, true, None, |entry| {
         let start = entry.position;
         entry.expression();
         entry.undecided(start);
-        false
     });
     assert!(shape.closed);
     assert!(parser.runs.is_empty());
@@ -1604,28 +1772,32 @@ mod tests {
         let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
         let input = Input::new(sources.file(file), &tokens);
         let mut parser = Parser::new(&input, file, 8, HashSet::new());
+        let kept = |answer| Kept {
+            answer,
+            limited_at: None,
+        };
         parser
             .decisions
-            .insert((Choice::Constructor, 1, 0), Verdict::No);
-        parser.unclosed_from.insert(1);
+            .insert((Choice::Constructor, 1, (0, None)), kept(Verdict::No));
+        parser.unclosed_from.insert((1, None));
         let verdict = parser.choose_apart(Choice::ExpectClause, |parser| {
             assert!(parser.decisions.is_empty());
             assert!(parser.unclosed_from.is_empty());
             assert!(parser.comparisons.is_empty());
             parser
                 .decisions
-                .insert((Choice::Constructor, 2, 0), Verdict::Yes);
-            parser.unclosed_from.insert(2);
+                .insert((Choice::Constructor, 2, (0, None)), kept(Verdict::Yes));
+            parser.unclosed_from.insert((2, None));
             Verdict::Yes
         });
         assert_eq!(verdict, Verdict::Yes);
         assert_eq!(
             parser.decisions.keys().copied().collect::<Vec<_>>(),
-            [(Choice::Constructor, 1, 0)]
+            [(Choice::Constructor, 1, (0, None))]
         );
         assert_eq!(
             parser.unclosed_from.iter().copied().collect::<Vec<_>>(),
-            [1]
+            [(1, None)]
         );
     }
 }
