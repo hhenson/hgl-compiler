@@ -276,6 +276,7 @@ results_writers = 1
 "typed_dump" = 16
 "written" = 16
 # 17 Entry
+"core_base" = 17
 "pipeline" = 17
 
 # Each dependency of a unit on a unit in a higher layer, with its uses. A row
