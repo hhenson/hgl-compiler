@@ -381,6 +381,9 @@ mod tests {
 
     type Book = Dict<i64, i64>;
 
+    /// What one evaluation does.
+    type Acts<'a, T> = &'a dyn Fn(&mut Out<'_, T>) -> Result<(), Fault>;
+
     /// Runs one evaluation of a dictionary at `now`, and gives the text of what its
     /// readers find.
     fn cycle(
@@ -499,7 +502,7 @@ mod tests {
     #[test]
     fn a_set_publishes_what_changed() {
         let mut place = Stamped::never(Set::<Str>::default());
-        let mut cycle = |now, acts: &dyn Fn(&mut Out<'_, Set<Str>>) -> Result<(), Fault>| {
+        let mut cycle = |now, acts: Acts<'_, Set<Str>>| {
             acts(&mut Evaluation::new(&mut place, now)).unwrap();
             let seen = Set::observe(In::new(&place, now));
             seen.map_or_else(|| "_".to_owned(), |seen| seen.to_text())

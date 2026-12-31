@@ -49,13 +49,16 @@ impl<T: Stored + Clone> Publishes<T> for T {
     }
 }
 
+/// Stands for the type of the output and that of a cell, and holds neither.
+type Of<T, C> = fn((T, C)) -> (T, C);
+
 /// A source that wakes itself for each of its [`Cells`] in turn. With none it
 /// never wakes. `C` is what a cell holds.
 pub(crate) struct Replay<T, C = T> {
     /// The cell that it wakes for.
     next: usize,
     wakes: Wakes,
-    of: PhantomData<fn((T, C)) -> (T, C)>,
+    of: PhantomData<Of<T, C>>,
 }
 
 registered! {
