@@ -6,7 +6,7 @@
 //! In a body these are GEN-7's I11 and I10. A signature and a struct's
 //! declaration are held to the rules themselves, by the types an instance
 //! gives them. Part of the typing pass ([`super`]); the instance walk
-//! (`values/requirements/instances`) asks for the reports and moves each
+//! (`values/instance_walk`) asks for the reports and moves each
 //! to the call, or the written application, that makes the instance
 //! (GEN-7p).
 //!

@@ -199,9 +199,9 @@ The application makes a payment each second. The third needs 525 cents, and
 
 ```console
 $ hgl run . --optimise full
-1970-01-01T00:00:01.000004Z  delta<dict<str, str>>(updated: ["EUR": "reserved 325, 675 left"], removed: [])
-1970-01-01T00:00:02.000004Z  delta<dict<str, str>>(updated: ["CHF": "reserved 225, 450 left"], removed: [])
-1970-01-01T00:00:03.000004Z  delta<dict<str, str>>(updated: ["USD": "not paid: treasury.short"], removed: [])
+1970-01-01T00:00:01.000004Z  delta<dict<str, str>>(updated: {"EUR": "reserved 325, 675 left"})
+1970-01-01T00:00:02.000004Z  delta<dict<str, str>>(updated: {"CHF": "reserved 225, 450 left"})
+1970-01-01T00:00:03.000004Z  delta<dict<str, str>>(updated: {"USD": "not paid: treasury.short"})
 ran examples.payments_desk.backtest on hgraph: 3 publications
 ```
 

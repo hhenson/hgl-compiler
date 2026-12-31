@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use toml::Value;
 
 use crate::error::{Error, Reader, Warning};
-use crate::manifest::{Entries, Manifest, Requirement, check_address, check_commit, entries};
+use crate::manifest::{
+    Entries, Manifest, Requirement, Wanted, check_address, check_commit, entries,
+};
 use crate::release::Release;
 
 /// How a locked library is named, and what fixes it.
@@ -36,7 +38,8 @@ pub enum Source {
     /// A tree on the machine, read where it lies. Its own `[dependencies]` as
     /// resolved are kept, since the tree is live (LIB-10).
     Path {
-        /// The path as the project's manifest writes it.
+        /// The path from the project's directory, as the project's manifest or
+        /// the `path` library that names it gives it.
         path: PathBuf,
         /// That library's `[dependencies]`.
         dependencies: Entries,
@@ -358,22 +361,29 @@ pub enum OutOfStep {
         /// The library's name.
         name: String,
     },
-    /// A library the project names has no `[[library]]` in the lock.
+    /// A library that a manifest names has no `[[library]]` in the lock.
     NoLibrary {
         /// The library's name.
         name: String,
     },
-    /// The lock has a `[[library]]` that no manifest of the build names. Until
-    /// libraries may use libraries, only the project's own entries do.
+    /// The lock has a `[[library]]` that no manifest of the build names.
     Orphan {
         /// The library's name.
         name: String,
     },
-    /// A library has multiple rows, or its `[[library]]` is not what the project's entry
-    /// resolves to: another kind, release, `rev`, address or `path`, or a
+    /// A library has multiple rows, or its `[[library]]` is not what an entry
+    /// for it resolves to: another kind, release, `rev`, address or `path`, or a
     /// wrong `test` mark.
     Library {
         /// The library's name.
+        name: String,
+    },
+    /// A library of the lock names the project's own library, which
+    /// [`resolve`](crate::resolve) refuses.
+    OwnLibrary {
+        /// The library that names it.
+        library: String,
+        /// The project's own name.
         name: String,
     },
     /// The caller gave no manifest for a `path` library of the lock.
@@ -407,7 +417,13 @@ impl fmt::Display for OutOfStep {
             OutOfStep::Library { name } => {
                 write!(
                     f,
-                    "the `[[library]]` of `{name}` is not what its entry resolves to"
+                    "the `[[library]]` of `{name}` is not what the entries for it resolve to"
+                )
+            }
+            OutOfStep::OwnLibrary { library, name } => {
+                write!(
+                    f,
+                    "the library `{library}` names `{name}`, which is the project's own library"
                 )
             }
             OutOfStep::PathManifestMissing { name } => {
@@ -427,83 +443,216 @@ impl fmt::Display for OutOfStep {
 /// Whether the lock is in step with the manifests as they are now (LIB-10).
 ///
 /// It is when its `[project]` tables have the same entries as `project` has,
-/// compared as values; each library the project names has exactly one `[[library]]`
-/// that its entry resolves to, and the lock has no other (until libraries may
-/// use libraries); and each `path` library's `dependencies` are
-/// the same as that library's manifest has. `paths` holds the manifest of each
-/// `path` library, by name. Nothing is read: a release is fixed by its tag and
-/// a `rev` by its commit, so no other manifest counts. A missing lock is in
+/// compared as values; each library that a manifest of the build names has
+/// exactly one `[[library]]`, which every entry for it resolves to; the lock
+/// has no other, and marks as `test` those that only `[test-dependencies]`
+/// reach; and each `path` library's `dependencies` are the same as that
+/// library's manifest has.
+///
+/// `manifests` holds libraries' own manifests, by name: that of each `path`
+/// library, and those of fetched ones the caller has. A fetched tree is fixed
+/// by its commit. What only a manifest that is not given would show is not
+/// refused: [`LockGraph::unread`] says which those are. A missing lock is in
 /// step with a manifest that names no library.
 pub fn check_in_step(
     lock: Option<&Lock>,
     project: &Manifest,
-    paths: &BTreeMap<String, Manifest>,
+    manifests: &BTreeMap<String, Manifest>,
 ) -> Result<(), OutOfStep> {
-    let Some(lock) = lock else {
-        return if project.dependencies.is_empty() && project.test_dependencies.is_empty() {
-            Ok(())
-        } else {
-            Err(OutOfStep::NoLock)
-        };
-    };
-    for (table, held, now) in [
-        ("dependencies", &lock.dependencies, &project.dependencies),
-        (
-            "test-dependencies",
-            &lock.test_dependencies,
-            &project.test_dependencies,
-        ),
-    ] {
-        if let Some(name) = differing_entry(held, now) {
-            return Err(OutOfStep::Entry { table, name });
+    match lock {
+        Some(lock) => LockGraph::new(lock, project)?
+            .unread(manifests, true)
+            .map(drop),
+        None if project.dependencies.is_empty() && project.test_dependencies.is_empty() => Ok(()),
+        None => Err(OutOfStep::NoLock),
+    }
+}
+
+/// A lock held to the project's own tables, and its rows by name: what stays
+/// the same while the manifests of its libraries are read.
+pub struct LockGraph<'a> {
+    lock: &'a Lock,
+    project: &'a Manifest,
+    /// The project's own entries.
+    requirements: BTreeMap<String, Wanted>,
+    /// The lock's libraries, by name.
+    rows: BTreeMap<&'a str, &'a Library>,
+}
+
+/// The libraries that one of the project's tables reaches.
+struct Reach {
+    names: BTreeSet<String>,
+    /// Those of them whose manifest was not given. Where there is none, the
+    /// table reaches no others.
+    unread: BTreeSet<String>,
+}
+
+impl<'a> LockGraph<'a> {
+    /// Checks what [`check_in_step`] can with no library's manifest: the
+    /// lock's `[project]` tables, and a row for each entry in them.
+    pub fn new(lock: &'a Lock, project: &'a Manifest) -> Result<Self, OutOfStep> {
+        for (table, held, now) in [
+            ("dependencies", &lock.dependencies, &project.dependencies),
+            (
+                "test-dependencies",
+                &lock.test_dependencies,
+                &project.test_dependencies,
+            ),
+        ] {
+            if let Some(name) = differing_entry(held, now) {
+                return Err(OutOfStep::Entry { table, name });
+            }
         }
-    }
-    let requirements = project.requirements();
-    for (name, wanted) in &requirements {
-        let Some(row) = lock.libraries.iter().find(|row| &row.name == name) else {
-            return Err(OutOfStep::NoLibrary { name: name.clone() });
-        };
-        if row.test != wanted.test_only || !resolves_to(name, &wanted.requirement, &row.source) {
-            return Err(OutOfStep::Library { name: name.clone() });
-        }
-    }
-    if let Some(row) = lock
-        .libraries
-        .iter()
-        .find(|row| !requirements.contains_key(&row.name))
-    {
-        return Err(OutOfStep::Orphan {
-            name: row.name.clone(),
-        });
-    }
-    // LIB-10: with missing and orphan rows ruled out, only a duplicate
-    // can leave extra rows. A lock built in memory can bypass the reader.
-    if lock.libraries.len() > requirements.len() {
-        let mut seen = BTreeSet::new();
+        // A lock built in memory can bypass the reader, which refuses this.
+        let mut rows = BTreeMap::new();
         for row in &lock.libraries {
-            if !seen.insert(&row.name) {
+            if rows.insert(row.name.as_str(), row).is_some() {
                 return Err(OutOfStep::Library {
                     name: row.name.clone(),
                 });
             }
         }
-    }
-    for library in &lock.libraries {
-        let Source::Path { dependencies, .. } = &library.source else {
-            continue;
-        };
-        let Some(manifest) = paths.get(&library.name) else {
-            return Err(OutOfStep::PathManifestMissing {
-                name: library.name.clone(),
-            });
-        };
-        if *dependencies != manifest.dependencies {
-            return Err(OutOfStep::PathDependencies {
-                name: library.name.clone(),
-            });
+        let requirements = project.requirements();
+        for (name, wanted) in &requirements {
+            let Some(row) = rows.get(name.as_str()) else {
+                return Err(OutOfStep::NoLibrary { name: name.clone() });
+            };
+            // One that only `[test-dependencies]` name may still be reached
+            // through an ordinary library; `unread` sees that.
+            let marked = row.test && !wanted.test_only;
+            if marked || !resolves_to(name, &wanted.requirement, &row.source) {
+                return Err(OutOfStep::Library { name: name.clone() });
+            }
         }
+        Ok(LockGraph {
+            lock,
+            project,
+            requirements,
+            rows,
+        })
     }
-    Ok(())
+
+    /// Checks the rest of what [`check_in_step`] does, and gives the libraries
+    /// whose manifests it still needs: those that the project reaches through
+    /// the `manifests` given, in the lock's order. With `test` false, those
+    /// that only `[test-dependencies]` reach are left out.
+    ///
+    /// A caller reads these and asks again until there are none. So it reads,
+    /// and fetches, only what a manifest it has checked names, and a row that
+    /// no manifest accounts for is refused unread.
+    pub fn unread(
+        &self,
+        manifests: &BTreeMap<String, Manifest>,
+        test: bool,
+    ) -> Result<Vec<&'a Library>, OutOfStep> {
+        for library in &self.lock.libraries {
+            let Source::Path { dependencies, .. } = &library.source else {
+                continue;
+            };
+            let Some(manifest) = manifests.get(&library.name) else {
+                return Err(OutOfStep::PathManifestMissing {
+                    name: library.name.clone(),
+                });
+            };
+            if *dependencies != manifest.dependencies {
+                return Err(OutOfStep::PathDependencies {
+                    name: library.name.clone(),
+                });
+            }
+        }
+        let ordinary = self.reach(&self.project.dependencies, manifests)?;
+        let tests = self.reach(&self.project.test_dependencies, manifests)?;
+        let whole = ordinary.unread.is_empty();
+        for row in &self.lock.libraries {
+            let name = row.name.clone();
+            if ordinary.names.contains(&row.name) {
+                if row.test {
+                    return Err(OutOfStep::Library { name });
+                }
+            } else if whole && tests.names.contains(&row.name) {
+                if !row.test {
+                    return Err(OutOfStep::Library { name });
+                }
+            } else if whole && (tests.unread.is_empty() || !row.test) {
+                return Err(OutOfStep::Orphan { name });
+            }
+        }
+        let unread = |row: &&Library| {
+            ordinary.unread.contains(&row.name) || (test && tests.unread.contains(&row.name))
+        };
+        Ok(self.lock.libraries.iter().filter(unread).collect())
+    }
+
+    /// The libraries `entries` of the project reach, each held to every
+    /// entry that names it on the way (LIB-3, LIB-9).
+    fn reach(
+        &self,
+        entries: &Entries,
+        manifests: &BTreeMap<String, Manifest>,
+    ) -> Result<Reach, OutOfStep> {
+        let mut reach = Reach {
+            names: BTreeSet::new(),
+            unread: BTreeSet::new(),
+        };
+        let mut next: Vec<&String> = entries.keys().collect();
+        while let Some(name) = next.pop() {
+            if !reach.names.insert(name.clone()) {
+                continue;
+            }
+            let Some(row) = self.rows.get(name.as_str()) else {
+                return Err(OutOfStep::NoLibrary { name: name.clone() });
+            };
+            let Some(manifest) = manifests.get(name) else {
+                reach.unread.insert(name.clone());
+                continue;
+            };
+            for (dependency, entry) in &manifest.dependencies {
+                if self.project.is_library(dependency) {
+                    return Err(OutOfStep::OwnLibrary {
+                        library: name.clone(),
+                        name: dependency.clone(),
+                    });
+                }
+                let Some(locked) = self.rows.get(dependency.as_str()) else {
+                    return Err(OutOfStep::NoLibrary {
+                        name: dependency.clone(),
+                    });
+                };
+                let decided = self
+                    .requirements
+                    .get(dependency)
+                    .is_some_and(Wanted::decides);
+                let entry = match &row.source {
+                    Source::Path { path, .. } => entry.rebased(path),
+                    _ => entry.clone(),
+                };
+                if !decided && !self.serves(dependency, &entry, &locked.source) {
+                    return Err(OutOfStep::Library {
+                        name: dependency.clone(),
+                    });
+                }
+                next.push(dependency);
+            }
+        }
+        Ok(reach)
+    }
+
+    /// Whether the locked `source` serves a library's `entry` for `name`. The
+    /// lock spells a directory as one of the entries does.
+    fn serves(&self, name: &str, entry: &Requirement, source: &Source) -> bool {
+        let locked = match source {
+            Source::Release { release, git, .. } => Requirement::Release {
+                git: Some(git.clone()),
+                release: *release,
+            },
+            Source::Rev { rev, git, .. } => Requirement::Rev {
+                git: git.clone(),
+                rev: rev.clone(),
+            },
+            Source::Path { path, .. } => Requirement::Path { path: path.clone() },
+        };
+        locked.release() >= entry.release() && locked.agrees(entry, name, self.project.directory())
+    }
 }
 
 /// Whether the locked `source` is what the project's entry for `name` gives.

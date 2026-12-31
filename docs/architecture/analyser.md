@@ -970,7 +970,7 @@ is the text a target keys an instance by, one for each constant.
 | --- | --- | --- |
 | A type's identity | `declared::agree`: known to be the same | Not the same; `Unknown` agrees with any (ERR-9) |
 | A field's conflict, a parent's argument | `declared::may_be_one`: not known to differ | No conflict |
-| `requires` | `holds`: `equals` of the option's value and each operand | Not told for a generic parameter the call passes on: told for each instance a call that gives every argument makes (`requirements::instances_hold`). Not told for a constant not worked out: `requires.unmet` |
+| `requires` | `holds`: `equals` of the option's value and each operand | Not told for a generic parameter the call passes on: told for each instance a call that gives every argument makes (`instance_walk::instances_hold`). Not told for a constant not worked out: `requires.unmet` |
 | A call's generic value argument | GEN-8 | `constant.failure`: its evaluation fails. `generic.argument_constant`: what is no constant, and one not worked out |
 | A `switch` label | CTRL-6: `equals` of two labels | No constant: `switch.label_constant`. One not worked out is a label whose repeat is not judged |
 | A delta's key, a tuple's index | TYPE-16: `equals` of two keys; EXPR-7 | No overlap, and the element's type not known |
@@ -1420,7 +1420,7 @@ A function and a struct with no generic parameter are held to a
 `requires` they state too. What cannot be told where a generic body
 passes on a parameter of its own is told once the typed program is
 whole, for each instance a call that gives every argument makes, at any
-depth (`requirements::instances_hold`), and reported at that call: of a
+depth (`instance_walk::instances_hold`), and reported at that call: of a
 struct a type in a generic declaration applies, and a generic argument
 worked out from the body's own generic parameters, rejected
 (`constant.failure`) where its evaluation fails there. A call
@@ -1477,7 +1477,7 @@ check reads (FN-1), what answers each requirement (GEN-16) and the test
 scope (TST-1). A type in the key is its canonical text (`canonical`)
 until types compare structurally (hgl-compiler#1041). Each entry keeps
 what reading its body reported (`Faults`), so the instance walk
-(`requirements::instances_hold`), the operator-default and
+(`instance_walk::instances_hold`), the operator-default and
 forwarded-pack walks and lowering read one reading of each instance
 and its reports; none reads an instance's body a second time. Entries
 are kept in the order first asked for. Analysis marks the table's end
