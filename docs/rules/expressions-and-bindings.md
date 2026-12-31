@@ -57,7 +57,7 @@ hgl-rust: partial
 
 analyser: partial
 
-- A function, operator, type, constant or generic parameter used as an assignment root reports `binding.immutable`. The value and the rest of the body are still checked.
+- A function, mesh, operator, type, constant or generic parameter used as an assignment root reports `binding.immutable`. The value and the rest of the body are still checked.
 - A local has the type written or its first value's; only a `var` is assigned, with a value of its type; a `var` is read only once assigned, through `if`, `switch` and loops (CTRL-11)
 - In a graph a local is a connection or an ordinary value by its first value
 - A `var` of a graph declared with no value takes the category of its first assignment
@@ -490,7 +490,7 @@ parser: planned
 analyser: partial
 
 - A compound assignment to a place that is never written rejects: a module `const` (`binding.immutable`, EXPR-3) and `out` of a `ref` result (`binding.immutable`, FN-16); one outside a `when` reports what a write of `out` does (`out.lifecycle`, TIME-7).
-- A keyed right operand takes its schema as it does after a binary symbol (EXPR-10). An atomic `out` is updated as its payload and publishes the whole value (TYPE-9). A local in value code is checked for definite assignment after the right operand.
+- A keyed right operand takes its schema as it does after a binary symbol (EXPR-10). An atomic `out` is updated as its payload and publishes the whole value (TYPE-9). A local holding a value is checked for definite assignment after the right operand. A connection must already be assigned before it, even when the operand first assigns it (EXPR-3, tests in `graphs.rs`).
 - Left: compound assignment operator identity binding and `var` endpoint calls (`#1051`).
 
 lowering: partial

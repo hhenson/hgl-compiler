@@ -1482,6 +1482,7 @@ fn check_view(
     program: &Program,
     view: View,
     body: Option<&Body>,
+    reported: &mut HashSet<Location>,
     diagnostics: &mut Diagnostics,
 ) -> Vec<DispatchTable> {
     let module = &program.modules[view.0];
@@ -1569,6 +1570,10 @@ fn check_view(
                 }
             }
             for site in std::mem::take(&mut cover.recursive) {
+                // ERR-9: several program views can reach the same bad call.
+                if !reported.insert(site) {
+                    continue;
+                }
                 diagnostics.emit(error(
                     Category::Operator,
                     codes::DISPATCH_RECURSIVE,
@@ -1597,9 +1602,16 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) -> Vec<Dis
         return Vec::new();
     }
     let mut tables = Vec::new();
+    let mut reported = HashSet::new();
     for (m, module) in program.modules.iter().enumerate() {
         if module.run_body.is_some() {
-            tables.extend(check_view(program, (m, None), None, diagnostics));
+            tables.extend(check_view(
+                program,
+                (m, None),
+                None,
+                &mut reported,
+                diagnostics,
+            ));
         }
         for (test, body) in module.test_bodies.iter().enumerate() {
             if let Some(body) = body {
@@ -1607,6 +1619,7 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) -> Vec<Dis
                     program,
                     (m, Some(test)),
                     Some(body),
+                    &mut reported,
                     diagnostics,
                 ));
             }

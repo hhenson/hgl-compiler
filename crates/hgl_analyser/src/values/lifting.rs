@@ -1040,6 +1040,45 @@ pub(crate) fn record(program: &Program, body: &mut Body, composition: bool) {
     record_with(program, body, composition, None, None);
 }
 
+/// FN-14, ERR-7: placement can visit a closure before the enclosing
+/// graph knows whether a captured local is a connection. Revisit only
+/// bodies whose ordinary lexical captures have just settled.
+fn settle_captures(program: &Program, locals: &[Local], value: &mut Expr) {
+    // Inspect shared references before making a private copy for placement.
+    let Some(Callee::Anonymous(function)) = crate::instance_set::called_or_referenced(value) else {
+        return;
+    };
+    if function.given || function.template.value || function.captures.is_empty() {
+        return;
+    }
+    let start = function.template.parameters.len();
+    let mut settled = Vec::new();
+    for (offset, &outer) in function.captures.iter().enumerate() {
+        let slot = start + offset;
+        if function.body.locals[slot].category == ValueCategory::Unsettled
+            && function.capture_pack_key(offset).is_none()
+            && locals[outer].category != ValueCategory::Unsettled
+        {
+            settled.push((slot, locals[outer].category));
+        }
+    }
+    if settled.is_empty() {
+        return;
+    }
+    let target = match &mut value.kind {
+        ExprKind::Call { callee, .. } => callee,
+        ExprKind::StaticCallable(target) => std::sync::Arc::make_mut(target),
+        _ => unreachable!(),
+    };
+    let Callee::Anonymous(function) = target else {
+        unreachable!()
+    };
+    for (slot, category) in settled {
+        function.body.locals[slot].category = category;
+    }
+    record(program, &mut function.body, true);
+}
+
 /// True for a construction with fields still to read again (GEN-2b).
 fn pending_fields(kind: &ExprKind) -> bool {
     matches!(kind, ExprKind::Construct { pending, .. } if !pending.contextual.is_empty())
@@ -1319,6 +1358,9 @@ pub(super) fn record_with(
         }
     }
     walk_statements_mut(statements, &mut |value| {
+        if composition {
+            settle_captures(program, locals, value);
+        }
         recorded(program, locals, composition, value);
     });
 }

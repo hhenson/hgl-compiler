@@ -160,7 +160,7 @@ parser: done
 
 lexer: done
 
-- A malformed numeric, duration or temporal run is one rejected token. A sign immediately after an offsetless date-time starts an offset if at least two digits follow it. Use whitespace before that sign to write arithmetic instead.
+- A malformed numeric, duration or temporal run is one rejected token. A sign immediately after an offsetless date-time starts an offset if at least two digits follow it. Use whitespace before that sign to write arithmetic instead. A colon after a complete offset can separate a dictionary key from its value (EXPR-9, test `a_dictionary_separator_can_follow_a_complete_offset`).
 
 ## LEX-19
 

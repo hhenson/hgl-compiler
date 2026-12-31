@@ -854,25 +854,30 @@ impl<'a> Typer<'a> {
         unread
     }
 
+    /// EXPR-3: report a read on a path without an assignment.
+    pub(super) fn report_unassigned(&mut self, local: LocalId, at: Location) {
+        self.results.diagnostics.emit(
+            error(
+                Category::Name,
+                codes::BINDING_UNASSIGNED,
+                at,
+                format!(
+                    "`{}` is read before it is given a value",
+                    self.flow.locals()[local].name
+                ),
+                "EXPR-3",
+            )
+            .with_related(self.flow.locals()[local].at, "declared here"),
+        );
+    }
+
     /// A read of the local `local`, written at `node`. EXPR-3: "every
     /// path reaching a read must assign it."
     pub(super) fn read_local(&mut self, local: LocalId, node: &SourceUse) -> Expr {
         let at = node.at();
         // TYPE-18 obtains a declared type without evaluating the local.
         if !self.modes.type_query() && !self.flow.assigned()[local] {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Name,
-                    codes::BINDING_UNASSIGNED,
-                    at,
-                    format!(
-                        "`{}` is read before it is given a value",
-                        self.flow.locals()[local].name
-                    ),
-                    "EXPR-3",
-                )
-                .with_related(self.flow.locals()[local].at, "declared here"),
-            );
+            self.report_unassigned(local, at);
             // One report for one `var`.
             self.flow.assign(local);
         }

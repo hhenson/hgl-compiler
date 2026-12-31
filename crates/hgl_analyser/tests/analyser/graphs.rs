@@ -1547,3 +1547,40 @@ fn ordinary(const row: Row) -> str {
         ]
     );
 }
+
+/// EXPR-3, MESH-1, EXPR-18. A mesh is immutable. A connection is read
+/// before the right operand, even when that operand first assigns it.
+#[test]
+fn mesh_writes_and_unassigned_connection_reads_are_rejected() {
+    let checked = module(
+        r#"mesh quotes(sym: str) -> result<i64, error> => ok(1)
+const fn write() -> i64 {
+    quotes = 2
+    quotes += 3
+    return 0
+}
+fn live(input: i64) -> i64 {
+    var count: i64
+    count += { count = input
+        2 }
+    return count
+}
+fn ordinary() -> i64 {
+    var count: i64
+    count += { count = 1
+        2 }
+    return count
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:5 name/binding.immutable EXPR-3",
+            "m.hgl:5:5 name/binding.immutable EXPR-3",
+            "m.hgl:10:5 name/binding.unassigned EXPR-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
