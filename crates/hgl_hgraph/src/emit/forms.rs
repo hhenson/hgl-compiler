@@ -333,10 +333,11 @@ impl Emitter<'_> {
         }
     }
 
-    /// The connection of what is left out (UNIT-8, TYPE-5): `value`, the
-    /// default, of type `held`, as a constant of `ty`. A default of null
-    /// that no literal shows, a function's result among them, is known when
-    /// the graph is built, and gives a connection that is never valid.
+    /// The connection of an optional input or field left out (UNIT-8, TYPE-5):
+    /// `value`, the default, of the nullable type `held`, as a constant of
+    /// `ty`. A default of null that no literal shows, a function's result among
+    /// them, is known when the graph is built, and gives a connection that is
+    /// never valid.
     pub(super) fn default_constant(
         &mut self,
         ty: &Type,
@@ -344,17 +345,19 @@ impl Emitter<'_> {
         value: &str,
         at: Location,
     ) -> String {
-        if !matches!(held, Type::Nullable(_)) {
-            return self.temporal_constant(ty, value, at);
-        }
         let (Some(schema), Some(written)) =
             (self.temporal_schema(ty, at), self.written_type(held, at))
         else {
             return "0".into();
         };
         let known = names::temporary("default", self.temporary());
-        // TYPE-14: that of an `atomic<V>?` is held to the V.
-        let given = if matches!(ty, Type::Nullable(_)) {
+        // TYPE-14: that of an `atomic<V>?` is held to the V, and that of an
+        // `atomic<V?>` to the `V?`.
+        let nullable = match ty {
+            Type::Atomic(payload) => payload,
+            _ => ty,
+        };
+        let given = if matches!(nullable, Type::Nullable(_)) {
             known.clone()
         } else {
             format!("*{known}")

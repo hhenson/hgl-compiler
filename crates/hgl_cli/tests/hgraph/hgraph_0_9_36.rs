@@ -731,7 +731,8 @@ fn tree_contents(directory: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8
 const MAP_BOUNDARIES: &str = include_str!("fixtures/map_children/demo.map_boundaries.hgl");
 
 /// MAP-7, MAP-8, MAP-10, TYPE-16c: a pass-through needs a writer if
-/// the child can survive the loss of its input value.
+/// the child can survive the loss of its input value. FN-3, FN-9: the child
+/// is wired once, as the map is, and hgraph takes that graph.
 #[cfg(feature = "nightly")]
 #[test]
 fn map_child_forwarding_depends_on_the_split() {
@@ -750,10 +751,11 @@ fn map_child_forwarding_depends_on_the_split() {
         let start = format!("namespace n_::{graph}_hgl");
         let (_, body) = cpp.split_once(&start).unwrap();
         let (body, _) = body.split_once("}  // namespace n_::").unwrap();
-        assert!(body.contains("::hgraph::compiled::map_("), "{body}");
+        let (_, map) = body.split_once("::hgraph::compiled::map_(").expect(body);
+        let (map, _) = map.split_once('\n').unwrap();
         assert!(
-            body.contains(&format!("boundary_.preserve_terminal = {};", !forwarded)),
-            "{body}"
+            map.contains("::hglrt::compile_child<keyed_map_00_>("),
+            "{map}"
         );
         assert!(
             body.contains(&format!("::hglrt::keyed_map_child_result<{forwarded}>(")),
