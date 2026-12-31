@@ -1801,3 +1801,75 @@ fn libraries_lists_a_path_and_refuses_a_stale_lock() {
     assert_eq!(library["commit"], serde_json::Value::Null);
     assert_eq!(library["state"], "path");
 }
+
+/// A pinned library with a source file consumed by the project.
+fn pricing_project(setup: impl FnOnce(&Path)) -> (World, String, &'static str) {
+    let world = World::new();
+    let manifest = library("pricing");
+    let (repo, _) = world.repository("pricing", &manifest);
+    fs::create_dir(repo.join("hgl")).unwrap();
+    let source = "module pricing\nexport const fn answer() -> i64 => 42\n";
+    fs::write(repo.join("hgl/answer.hgl"), source).unwrap();
+    setup(&repo);
+    let commit = world.commit(&repo, &manifest);
+    world.manifest(&format!(
+        "source = ['src']\n[dependencies]\npricing = {{ git = {}, rev = '{commit}' }}\n",
+        literal(&repo)
+    ));
+    fs::create_dir(world.project().join("src")).unwrap();
+    fs::write(
+        world.project().join("src/app.hgl"),
+        "module app\nuse pricing::{answer}\ntest first { assert answer() == 42 }\n",
+    )
+    .unwrap();
+    (world, commit, source)
+}
+
+/// LIB-11: a dangling sibling is inventoried by its spelling. The source
+/// walker still reports it when the cached checkout is used offline.
+#[cfg(unix)]
+#[test]
+fn a_dangling_source_link_survives_fetch_and_offline_reuse() {
+    let (world, commit, _) = pricing_project(|repo| {
+        std::os::unix::fs::symlink("missing.hgl", repo.join("hgl/old.hgl")).unwrap();
+    });
+    assert_status(&world.fetch(&[]), 0);
+    assert_status(&world.fetch(&["--offline"]), 0);
+    let output = world.run("check", &["--offline"]);
+    assert_status(&output, 0);
+    assert!(
+        stderr(&output).contains("old.hgl: its link has no target"),
+        "{}",
+        stderr(&output)
+    );
+    let link = world
+        .cache()
+        .join("pricing")
+        .join(commit)
+        .join("hgl/old.hgl");
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("another.hgl", link).unwrap();
+    assert_status(&world.fetch(&["--offline"]), 2);
+}
+
+/// LIB-10, LIB-11: a good manifest alone cannot vouch for the locked source.
+#[test]
+fn a_changed_cached_module_is_refused_offline_and_restored_online() {
+    let (world, commit, source) = pricing_project(|_| {});
+    assert_status(&world.fetch(&[]), 0);
+    assert_status(&world.run("check", &["--offline"]), 0);
+    let cached = world
+        .cache()
+        .join("pricing")
+        .join(&commit)
+        .join("hgl/answer.hgl");
+    fs::write(&cached, source.replace("42", "41")).unwrap();
+    assert_status(&world.fetch(&["--offline"]), 2);
+    assert_status(&world.run("check", &["--offline"]), 2);
+    assert_status(&world.fetch(&[]), 0);
+    assert_eq!(fs::read_to_string(&cached).unwrap(), source);
+    fs::write(&cached, source.replace("42", "41")).unwrap();
+    assert_status(&world.run("check", &[]), 0);
+    assert_eq!(fs::read_to_string(&cached).unwrap(), source);
+    assert_eq!(locked_commit(&world.lock(), "pricing"), commit);
+}

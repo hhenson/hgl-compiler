@@ -1732,6 +1732,17 @@ pub(super) fn delta_payload(ty: &Type) -> Option<Type> {
     }
 }
 
+/// The type that something written out at `place` is read as: a `?` around it
+/// left out, and the payload of a delta that takes what is written (TYPE-14,
+/// TYPE-16). GEN-5h.2 counts a literal at any depth, so also under such a
+/// delta.
+pub(super) fn written_place(place: &Type) -> Type {
+    match place {
+        Type::Nullable(inner) => written_place(inner),
+        _ => delta_payload(place).map_or_else(|| place.clone(), |payload| written_place(&payload)),
+    }
+}
+
 /// The tuple's delta that a tuple of the type `ty` is widened to where
 /// `expected` is, the delta of that tuple or of its nullable, under a `?` or
 /// not (TYPE-16d, GEN-5d).

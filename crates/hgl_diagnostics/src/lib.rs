@@ -318,6 +318,7 @@ impl Diagnostics {
     /// Removes and returns the warnings deferred so far, for a stage that
     /// reads into a sink of its own and keeps the reading.
     pub fn take_warnings(&mut self) -> Vec<Diagnostic> {
+        self.pending_keys.clear();
         std::mem::take(&mut self.pending_warnings)
     }
 
@@ -490,8 +491,12 @@ mod tests {
         assert_eq!(diagnostics.as_slice()[0], unused(0));
         assert_eq!(diagnostics.as_slice()[mark], other);
         diagnostics.defer_warning(unused(0));
+        assert_eq!(diagnostics.take_warnings(), [unused(0)]);
+        assert_eq!(diagnostics.warning_mark(), 0);
+        diagnostics.defer_warning(unused(0));
         diagnostics.publish_warnings();
         assert_eq!(diagnostics.len(), mark + 2);
+        assert_eq!(diagnostics.as_slice()[mark + 1], unused(0));
     }
 
     #[test]
