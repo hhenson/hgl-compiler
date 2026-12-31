@@ -1,6 +1,6 @@
 module demo.omitted_fields
 
-# eval-run: compiler, 7 tests: the bundle schema and the publication of a field whose `?` says only that it may be left out, and of an atomic collection (#2871)
+# eval-run: compiler, 9 tests: the bundle schema and the publication of a field whose `?` says only that it may be left out, and of an atomic collection (TYPE-5, TYPE-14, #2871)
 # TYPE-5, TYPE-14: null leaves such a field out, and a connected null is a value.
 
 struct Depth {
@@ -161,4 +161,55 @@ fn sizes(n: i64, name: str) -> i64 {
 test entries {
     assert eval lots(n: [1, 2], name: ["a", "b"]) == [1, 2]
     assert eval sizes(n: [1, 2], name: ["a", "b"]) == [-1, 1]
+}
+
+# TIME-9: `all_valid` of an entry, or of a list's element, admits a field left out as null.
+struct Row {
+    tag: i64
+    xs: atomic<list<i64>>?
+}
+fn rows(n: i64) -> dict<str, Row> {
+    when {
+        if n == 0 { return {"a": Row(tag: n)} }
+        return {"a": Row(tag: n, xs: [n, n])}
+    }
+}
+fn lacks(book: dict<str, Row>) -> bool { when all_valid(book["a"]) { return book["a"].xs == null } }
+fn held_count(book: dict<str, Row>) -> i64 {
+    when all_valid(book["a"]) {
+        let xs = book["a"].xs
+        if xs == null { return -1 }
+        return len(xs)
+    }
+}
+fn in_list(book: list<Row>) -> bool { when all_valid(book[0]) { return book[0].xs == null } }
+fn listed(n: i64) -> list<Row> { when { return [Row(tag: n)] } }
+fn entry_lacks(n: i64) -> bool => lacks(rows(n))
+fn entry_count(n: i64) -> i64 => held_count(rows(n))
+fn element_lacks(n: i64) -> bool => in_list(listed(n))
+test below_a_dictionary {
+    assert eval entry_lacks([0]) == [true]
+    assert eval entry_lacks([4]) == [false]
+    assert eval entry_count([0, 4]) == [-1, 2]
+    assert eval element_lacks([0]) == [true]
+}
+
+# TYPE-11: each sample of an optional window is held whole too.
+struct Fills {
+    bid: f64
+    prices: rolling_window<list<tuple<i64, i64>>, 3, 1>?
+}
+fn keep_fills(fill: atomic<list<tuple<i64, i64>>>) -> rolling_window<list<tuple<i64, i64>>, 3, 1> { when { return fill } }
+fn fills(bid: f64, fill: atomic<list<tuple<i64, i64>>>) -> Fills => Fills(bid: bid, prices: keep_fills(fill))
+fn has_fills(fills: Fills) -> bool { when modified(fills) { return valid(fills.prices) } }
+fn last_fill(fills: Fills) -> atomic<list<tuple<i64, i64>>> { when modified(fills.prices) { return delta_value(fills.prices) } }
+fn no_fills(bid: f64) -> bool => has_fills(Fills(bid: bid))
+fn null_fills(bid: f64) -> bool => has_fills(Fills(bid: bid, prices: null))
+fn some_fills(bid: f64, fill: atomic<list<tuple<i64, i64>>>) -> bool => has_fills(fills(bid, fill))
+fn arrived_fills(bid: f64, fill: atomic<list<tuple<i64, i64>>>) -> atomic<list<tuple<i64, i64>>> => last_fill(fills(bid, fill))
+test windows_of_lists_of_tuples {
+    assert eval no_fills([1.0]) == [false]
+    assert eval null_fills([1.0]) == [false]
+    assert eval some_fills(bid: [1.0, 2.0], fill: [_, [(1, 2)]]) == [false, true]
+    assert eval arrived_fills(bid: [1.0, 2.0, 3.0], fill: [_, [(1, 2)], [(3, 4), (5, 6)]]) == [_, [(1, 2)], [(3, 4), (5, 6)]]
 }

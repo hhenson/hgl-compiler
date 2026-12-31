@@ -64,7 +64,7 @@ use hgl_lower::types::{fields_of, fixed_list_size, inherited};
 
 use super::Emitter;
 use super::composites::indirect_payload;
-use super::endpoints::{declared_child, optional_child};
+use super::endpoints::{checked_reader, declared_child, optional_child};
 use super::forms::Family;
 use super::graphs::{Printer, WIRING};
 use super::keyed::{id, keyable, keyed_by_set};
@@ -959,8 +959,17 @@ impl Family for Structs {
             Form::Struct(written) => {
                 let program = emitter.program;
                 let fields = fields_of(program, ty)?;
+                let alone = matches!(ty, Type::Named { module, declaration, .. }
+                    if stands_alone(program, *module, *declaration));
                 if fields.iter().any(|(member, field)| {
-                    held_in_template(program, ty, field) || held_apart(&member.ty, field)
+                    // TYPE-14: a window that may be left out is held as the
+                    // window under its `?` (`member_field`).
+                    let declared = if alone {
+                        member.ty.omission_removed()
+                    } else {
+                        &member.ty
+                    };
+                    held_in_template(program, ty, field) || held_apart(declared, field)
                 }) {
                     return None;
                 }
@@ -1184,13 +1193,7 @@ impl Family for Structs {
                     let view = emitter.read_endpoint_view(scope, value)?;
                     scope.read = true;
                     scope.acted = true;
-                    let native = if omitted_atomic(emitter, scope, value) {
-                        "optional_whole"
-                    } else if optional_child(emitter, scope, value) {
-                        "checked_whole<::hglrt::read_as::admitted_value>"
-                    } else {
-                        "checked_whole"
-                    };
+                    let native = checked_reader(emitter, scope, value, true, false);
                     return Some(format!("::{}::{native}({view})", runtime::NAMESPACE));
                 };
                 if out {
@@ -1198,16 +1201,10 @@ impl Family for Structs {
                 }
                 scope.read = true;
                 scope.acted = true;
-                // TYPE-14: the value of an `atomic<V>?` is a `V?`.
-                if omitted_atomic(emitter, scope, value) {
-                    return Some(format!("::{}::optional_whole({view})", runtime::NAMESPACE));
-                }
                 // TIME-9: an optional child that is not valid is null.
                 if optional_child(emitter, scope, value) {
-                    return Some(format!(
-                        "::{}::checked_whole<::hglrt::read_as::admitted_value>({view})",
-                        runtime::NAMESPACE
-                    ));
+                    let native = checked_reader(emitter, scope, value, true, false);
+                    return Some(format!("::{}::{native}({view})", runtime::NAMESPACE));
                 }
                 let ty = child_type(emitter, scope, value);
                 Some(emitter.temporal_read(&ty, &view, value.at))
@@ -1418,15 +1415,6 @@ pub(super) fn child_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Type
         }
         _ => value.ty.clone(),
     }
-}
-
-/// True where the child `value` is a field declared `atomic<V>?`, V no nullable:
-/// its endpoint holds a V, and its value is a `V?` (TYPE-14).
-fn omitted_atomic(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
-    declared_child(emitter, scope, value).is_some_and(|declared| {
-        matches!(&declared, Type::Nullable(inner)
-            if matches!(&**inner, Type::Atomic(held) if !matches!(**held, Type::Nullable(_))))
-    })
 }
 
 /// The operation `operation` on the child of view `view`, of type `ty`, read

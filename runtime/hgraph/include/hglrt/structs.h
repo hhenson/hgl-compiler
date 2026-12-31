@@ -1747,6 +1747,11 @@ class StructWriter {
     struct written<I, std::optional<M>> {
         using type = Writer<M, property_t<I>>;
     };
+    template <std::size_t I, class M>
+        requires left_out_payload<I>
+    struct written<I, recursive<M>> {
+        using type = Writer<M, property_t<I>>;
+    };
 
     /// What is kept of a field that publishes whole: whether it has a value.
     struct Given {
@@ -2623,9 +2628,12 @@ template <class V>
 inline constexpr bool native_field_matches<::hglrt::list<V>, ::hglrt::sample_list<V>> = true;
 template <class V>
 inline constexpr bool native_field_matches<V, ::hglrt::whole_value<V>> = true;
-/// TYPE-5: a field that may be left out is an optional of what its schema holds.
+/// TYPE-5: a field that may be left out is an optional of what its schema holds,
+/// or a `recursive` of a struct that holds itself (TYPE-6).
 template <class V, class S>
 inline constexpr bool native_field_matches<std::optional<V>, ::hglrt::omitted_value<S>> = true;
+template <class V, class S>
+inline constexpr bool native_field_matches<::hglrt::recursive<V>, ::hglrt::omitted_value<S>> = true;
 
 // hgraph matches a `native_bundle` member to its declared field by one
 // canonical spelling of each side (`canonical_scalar_schema`, hgraph 0.9.36):
@@ -2693,6 +2701,12 @@ struct native_ts_field<std::optional<V>, ::hglrt::omitted_value<::hglrt::whole_v
 };
 template <class V, class S>
 struct native_ts_field<std::optional<V>, ::hglrt::omitted_value<S>> : native_ts_field<V, S> {};
+template <class V>
+struct native_ts_field<::hglrt::recursive<V>, ::hglrt::omitted_value<::hglrt::whole_value<::hglrt::recursive<V>>>> {
+    using type = TS<::hglrt::recursive<V>>;
+};
+template <class V, class S>
+struct native_ts_field<::hglrt::recursive<V>, ::hglrt::omitted_value<S>> : native_ts_field<V, S> {};
 
 /// A list field's temporal form: the `lists` family's `TSL` of the element's
 /// own form.
@@ -2781,13 +2795,13 @@ struct field_access<V, ::hglrt::whole_value<V>> {
 };
 
 /// TYPE-5: a field that may be left out has no value in the bundle where it is
-/// null, and is packed as its schema `S` otherwise.
-template <class V, class S>
-struct field_access<std::optional<V>, ::hglrt::omitted_value<S>> {
-    static constexpr bool whole_optional = std::is_same_v<S, ::hglrt::whole_value<std::optional<V>>>;
-    using Held = field_access<std::conditional_t<whole_optional, std::optional<V>, V>, S>;
+/// null, and is packed as its schema `S` otherwise. `N` is the member's nullable.
+template <class N, class S>
+struct omitted_access {
+    static constexpr bool whole_optional = std::is_same_v<S, ::hglrt::whole_value<N>>;
+    using Held = field_access<std::conditional_t<whole_optional, N, typename N::value_type>, S>;
 
-    static void pack(BundleBuilder& builder, std::size_t index, const std::optional<V>& value) {
+    static void pack(BundleBuilder& builder, std::size_t index, const N& value) {
         if (!value.has_value()) {
             return;
         }
@@ -2798,13 +2812,18 @@ struct field_access<std::optional<V>, ::hglrt::omitted_value<S>> {
         }
     }
 
-    static std::optional<V> unbox(const ValueView& value) {
+    static N unbox(const ValueView& value) {
         if (!value.has_value()) {
             return std::nullopt;
         }
         return Held::unbox(value);
     }
 };
+template <class V, class S>
+struct field_access<std::optional<V>, ::hglrt::omitted_value<S>> : omitted_access<std::optional<V>, S> {};
+/// TYPE-6: the member of an `atomic<Node>?` whose `Node` holds itself.
+template <class V, class S>
+struct field_access<::hglrt::recursive<V>, ::hglrt::omitted_value<S>> : omitted_access<::hglrt::recursive<V>, S> {};
 
 /// A keyed field across the whole-value boundary. The authored C++
 /// containers are converted by member, using the bundle field's schema.

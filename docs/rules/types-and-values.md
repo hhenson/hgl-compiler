@@ -215,7 +215,8 @@ hgraph: partial
 - Writes an `atomic<Node?>`, an `atomic<Node>?` and an `atomic<list<Node>>` field
   of `Node`, the list as a `std::vector` of the incomplete struct. As a
   connection the first and the last are one endpoint of the whole value, opaque in
-  the bundle, and an atomic tuple takes a position `Link?` (#1357).
+  the bundle, and an atomic tuple takes a position `Link?` (#1357). Another struct
+  takes an `atomic<Node>?` or an `atomic<Node?>?` field of such a `Node`.
   Fixture `demo.recursive_atomics`.
 - Left: Reports uses of the missing delta or bundle, a connection or a trace
   of a struct with an `atomic<Node>?` field of its own kind, and layouts that

@@ -1,6 +1,6 @@
 module demo.recursive_atomics
 
-# eval-run: compiler, 6 tests: the layout and endpoints of a struct that holds itself in an atomic, and of an atomic tuple with a recursive nullable (#1357)
+# eval-run: compiler, 8 tests: the layout and endpoints of a struct that holds itself in an atomic, alone and as another struct's field, and of an atomic tuple with a recursive nullable (TYPE-6, TYPE-9, #1357)
 
 struct Node {
     value: i64
@@ -113,4 +113,70 @@ fn firsts(n: i64) -> str => first(named(n))
 test tree_connections {
     assert eval widths([1]) == [2]
     assert eval firsts([1]) == ["d"]
+}
+
+# ERR-12: an input that a test has proved is not null is read as its payload.
+fn proved(node: atomic<Node?>) -> i64 {
+    when {
+        if node == null { return -1 }
+        return node.value
+    }
+}
+test a_narrowed_input {
+    assert eval proved([null, Node(value: 3), Node(value: 4, next: Node(value: 5))]) == [-1, 3, 4]
+}
+
+# TYPE-5, TYPE-6: another struct holds a `Node` that may be left out.
+struct Holder {
+    tag: i64
+    head: atomic<Node>?
+    last: atomic<Node?>?
+}
+fn holder(n: i64) -> Holder {
+    when {
+        if n == 0 { return Holder(tag: n) }
+        return Holder(tag: n, head: Node(value: n, next: Node(value: n + 1)), last: Node(value: n + 2))
+    }
+}
+fn head_value(holder: Holder) -> i64 {
+    when all_valid(holder) {
+        let head = holder.head
+        if head == null { return -1 }
+        return head.value
+    }
+}
+fn last_value(holder: Holder) -> i64 {
+    when all_valid(holder) {
+        let last = holder.last
+        if last == null { return -1 }
+        return last.value
+    }
+}
+fn head_of(holder: Holder) -> atomic<Node> { when modified(holder.head) { return delta_value(holder.head) } }
+fn heads(n: i64) -> i64 => head_value(holder(n))
+fn lasts(n: i64) -> i64 => last_value(holder(n))
+fn whole_heads(n: i64) -> atomic<Node> => head_of(holder(n))
+fn wired(tag: i64, head: atomic<Node>) -> i64 => head_value(Holder(tag: tag, head: head))
+fn unwired(tag: i64) -> i64 => head_value(Holder(tag: tag, head: null))
+fn kept(n: i64) -> atomic<Holder> {
+    when { return Holder(tag: n, head: Node(value: n, next: Node(value: n + 1))) }
+}
+fn kept_next(holder: atomic<Holder>) -> i64 {
+    when {
+        let head = holder.head
+        if head == null || holder.last != null { return -1 }
+        let next = head.next
+        if next == null { return -2 }
+        return next.value
+    }
+}
+fn kept_nexts(n: i64) -> i64 => kept_next(kept(n))
+test held_by_another_struct {
+    assert eval heads([0, 4, 0]) == [-1, 4, -1]
+    assert eval lasts([0, 4]) == [-1, 6]
+    assert eval whole_heads([0, 4]) == [_, Node(value: 4, next: Node(value: 5))]
+    assert eval wired(tag: [1, 2], head: [_, Node(value: 7)]) == [-1, 7]
+    assert eval unwired([1]) == [-1]
+    assert eval kept_nexts([4]) == [5]
+    assert eval holder([0, 4]) == [Holder(tag: 0), Holder(tag: 4, head: Node(value: 4, next: Node(value: 5)), last: Node(value: 6))]
 }

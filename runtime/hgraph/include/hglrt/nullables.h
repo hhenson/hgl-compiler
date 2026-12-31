@@ -111,7 +111,8 @@ struct ProjectNullablePayload {
 template <class E>
 auto nullable_payload(const E& input, std::source_location where = std::source_location::current()) ->
     typename endpoint_delta_t<E>::payload_type {
-    std::optional<typename endpoint_delta_t<E>::payload_type> held = checked_whole(input, where);
+    // TYPE-6: the nullable itself, a `recursive` of a struct that holds itself.
+    auto held = checked_whole(input, where);
     if (!held.has_value()) {
         fail_uncoded("a null is read where a test proved a value", where);
     }

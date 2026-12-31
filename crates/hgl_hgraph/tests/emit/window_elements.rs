@@ -154,6 +154,64 @@ fn seen(depth: Depth) -> i64 {
     ]);
 }
 
+/// TYPE-5, TYPE-11, TYPE-14: a window that may be left out holds each list of
+/// tuples whole, as the window under its `?` does.
+#[test]
+fn an_optional_window_field_holds_each_sample_whole() {
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+struct Book { prices: rolling_window<list<tuple<i64, i64>>, 3, 1>? }
+fn seen(book: Book) -> i64 {
+    when modified(book) { return 1 }
+}
+",
+    )]);
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    emitted.writes(&["::hglrt::omitted_value<::hglrt::window_value<"]);
+}
+
+/// TIME-9, TYPE-14: each path to an `atomic<V>?` child reads it as a `V?`, by
+/// a field, an entry, an element or a binding.
+#[test]
+fn a_field_left_out_reads_as_null_on_each_path() {
+    for (row, path) in [
+        ("Row", "row"),
+        ("dict<str, Row>", "row[\"a\"]"),
+        ("list<Row>", "row[0]"),
+    ] {
+        for (read, reader) in [
+            (
+                format!("return {path}.xs == null"),
+                "::hglrt::optional_whole(",
+            ),
+            (
+                format!("let xs = {path}.xs\n        return xs == null"),
+                "::hglrt::optional_whole<::hglrt::read_as::result>(",
+            ),
+        ] {
+            let emitted = emit(&[(
+                "m.hgl",
+                &format!(
+                    "module m
+struct Row {{
+    tag: i64
+    xs: atomic<list<i64>>?
+}}
+fn lacks(row: {row}) -> bool {{
+    when all_valid({path}) {{
+        {read}
+    }}
+}}
+"
+                ),
+            )]);
+            assert_eq!(emitted.reported, [] as [&str; 0], "{read}");
+            emitted.writes(&[reader]);
+        }
+    }
+}
+
 /// TYPE-9 (#2732): hgraph projects a held form of a tuple from its `Tuple`.
 #[test]
 fn a_tuple_field_of_an_applied_atomic_is_a_fixed_tuple() {

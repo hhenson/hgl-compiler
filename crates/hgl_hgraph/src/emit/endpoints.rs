@@ -284,11 +284,7 @@ impl Family for Endpoints {
                 scope.acted = true;
                 // TIME-9: this read is admitted, as one at a selector known
                 // when it runs is a `CheckedChild` below (ERR-14).
-                let native = if optional_child(emitter, scope, value) {
-                    "checked_whole<::hglrt::read_as::admitted_result>"
-                } else {
-                    "checked_whole<::hglrt::read_as::result>"
-                };
+                let native = checked_reader(emitter, scope, value, true, true);
                 Some(format!(
                     "::{lib}::read_bound_child(::{lib}::{native}({view}), {at})"
                 ))
@@ -802,10 +798,10 @@ pub(super) fn part_of_payload(emitter: &Emitter, scope: &Scope, value: &Expr) ->
     matches!(declared(emitter, scope, value), Some(Declared::Payload))
 }
 
-/// The library's reader of a child whose read is checked when it runs
-/// (ERR-14), in the form of a `result` or as the value. TIME-9: where
-/// `all_valid` of its parent admits it, an optional child that is not valid
-/// is null.
+/// The library's reader of a child, in the form of a `result` or as the value
+/// (ERR-14). TIME-9: where `all_valid` of its parent admits it, or a guard of
+/// its own does (`admitted`), an optional child that is not valid is null.
+/// Every family chooses the reader of a child here.
 pub(super) fn checked_reader(
     emitter: &Emitter,
     scope: &Scope,
@@ -813,7 +809,16 @@ pub(super) fn checked_reader(
     admitted: bool,
     result: bool,
 ) -> &'static str {
-    match (admitted && optional_child(emitter, scope, read), result) {
+    let declared = declared_child(emitter, scope, read);
+    if admitted && declared.as_ref().is_some_and(endpoints::omitted_atomic) {
+        return if result {
+            "optional_whole<::hglrt::read_as::result>"
+        } else {
+            "optional_whole"
+        };
+    }
+    let optional = declared.as_ref().is_some_and(endpoints::optional_child);
+    match (admitted && optional, result) {
         (true, true) => "checked_whole<::hglrt::read_as::admitted_result>",
         (true, false) => "checked_whole<::hglrt::read_as::admitted_value>",
         (false, true) => "checked_whole<::hglrt::read_as::result>",

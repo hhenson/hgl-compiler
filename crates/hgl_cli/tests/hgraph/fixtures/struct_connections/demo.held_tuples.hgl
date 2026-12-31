@@ -1,6 +1,6 @@
 module demo.held_tuples
 
-# eval-run: compiler, 3 tests: hgraph's held form of a struct projected through the tuple of a field (#2732)
+# eval-run: compiler, 3 tests: hgraph's held form of a struct projected through the tuple of a field (TYPE-9, #2732)
 
 struct Order {
     id: str

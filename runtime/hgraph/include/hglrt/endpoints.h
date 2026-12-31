@@ -518,14 +518,21 @@ auto checked_whole(const E& endpoint, std::source_location where = std::source_l
 }
 
 /// Read whole a field declared `atomic<V>?`, whose endpoint is the V's and whose
-/// value is a `V?` (TYPE-14): null where it is not valid (TIME-9).
-template <class E>
+/// value is a `V?` (TYPE-14, TYPE-6): null where it is not valid and its parent
+/// holds it (TIME-9). `As` is `value` or `result`, as its place takes it (ERR-14).
+template <read_as As = read_as::value, class E>
 auto optional_whole(const E& endpoint, std::source_location where = std::source_location::current()) {
-    using T = schema_value_t<schema_of<E>>;
-    if (detail::present(endpoint) && !endpoint.valid()) {
-        return std::optional<T>{};
+    using N = typename nullable_of<schema_value_t<schema_of<E>>>::type;
+    using R = std::conditional_t<As == read_as::result, result<N>, N>;
+    if (detail::present(endpoint) && !detail::entry(endpoint) && !endpoint.valid()) {
+        return R{N{}};
     }
-    return std::optional<T>{checked_whole(endpoint, where)};
+    if constexpr (As == read_as::result) {
+        auto read = checked_whole<As>(endpoint, where);
+        return read.has_value() ? R{N{*std::move(read)}} : R{std::unexpected(std::move(read).error())};
+    } else {
+        return R{checked_whole(endpoint, where)};
+    }
 }
 
 namespace detail {
