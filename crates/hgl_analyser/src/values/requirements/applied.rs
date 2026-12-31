@@ -114,7 +114,7 @@ pub(super) fn arguments_by_slot<'g>(
 }
 
 /// Struct identity, flat arguments and inferred pack boundaries.
-type StructApplication = (
+pub(super) type StructApplication = (
     (usize, usize),
     Vec<Argument>,
     Option<crate::types::StructWidths>,

@@ -89,6 +89,7 @@ pub(crate) fn instance_types(
     program: &Program,
     callee: (usize, usize),
     (given, packs_given): (&[Argument], &[TypePackArgument]),
+    composes: impl Fn(Location) -> bool,
     project: impl Fn(&Type) -> Option<Type>,
     diagnostics: &mut Diagnostics,
 ) {
@@ -115,7 +116,10 @@ pub(crate) fn instance_types(
         _ => return,
     };
     let signals = SignalInputs::new(program, signature, given, packs_given);
-    let written = written_types(program, callee, signature).into_iter();
+    // CTRL-16, GEN-10c: only count spreads in arms and passes this instance composes.
+    let written = written_types(program, callee, signature)
+        .into_iter()
+        .filter(|written| composes(written.at));
     types_stand(program, written, &signals, project, diagnostics);
 }
 
@@ -730,6 +734,7 @@ fn a_signal_in_a_named_pack_requires_a_temporal_function_type() {
             &program,
             (0, declaration),
             (&[], &[pack]),
+            |_| true,
             |_| None,
             &mut diagnostics,
         );
