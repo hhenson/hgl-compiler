@@ -10,7 +10,7 @@ mod keys;
 mod structs;
 
 pub use deltas::{DeltaOmission, DeltaProperty, DeltaSlot, DeltaValue, delta_properties};
-pub use keys::{KeyBy, has_key_parts, key_by};
+pub use keys::{KeyBy, has_key_parts, key_by, plain_arguments};
 pub use structs::{
     ancestors, holds_itself, inherited, inherits, parent_structs, recursive_struct, structs_in,
     visit_applied_structs, visit_structs,

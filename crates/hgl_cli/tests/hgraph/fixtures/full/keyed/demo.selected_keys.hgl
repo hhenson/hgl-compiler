@@ -56,6 +56,19 @@ test collections_are_equal_by_their_keys {
     assert counted(low, 1) != counted(high, 2)
 }
 
+# TYPE-25.7: a generic function compares and lists the plain values.
+const fn differ<T>(held: set<T>, other: T) -> bool {
+    for value in held { return value != other }
+    return false
+}
+
+test a_type_parameter_is_the_plain_struct_outside_a_key {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    assert differ(one(low), high)
+    assert !differ(one(low), low)
+}
+
 # TYPE-25.9: the parts follow a struct through what a key holds.
 const fn tuples(a: Option, b: Option?) -> i64 {
     let found: set<tuple<str, Option? with key {.id}>> = {("x", a), ("x", b)}
@@ -206,8 +219,9 @@ test the_last_of_three_inputs_starts_the_child {
         z: [{other: 1}, _, delta<dict<Option with key {.id}, i64>>(updated: {last: 1})]) == [16.0, _, 18.0]
 }
 
+# TIME-4: the guard names the key alone, as one of the others has no entry.
 fn struck_either(key: Option, x: i64?, y: i64?) -> f64 {
-    when modified(key) && all_valid(key) { return key.strike }
+    when modified(key) && valid(key.strike) { return key.strike }
 }
 fn either(x: dict<Option with key {.id}, i64>, y: dict<Option with key {.id}, i64>) -> f64 =>
     key_strikes(map{join: .outer}(struck_either, x, y))
@@ -259,9 +273,9 @@ test an_indexed_write_keeps_the_key {
 
 # TYPE-25.4: two literals, and two configurations, of one key are two.
 fn two_literals(x: f64) -> f64 {
-    let one: dict<Option with key {.id}, f64> = {Option(id: "a", strike: 1.0): x}
-    let two: dict<Option with key {.id}, f64> = {Option(id: "a", strike: 2.0): x}
-    return key_strikes(one) + 10.0 * key_strikes(two)
+    let first: dict<Option with key {.id}, f64> = {Option(id: "a", strike: 1.0): x}
+    let second: dict<Option with key {.id}, f64> = {Option(id: "a", strike: 2.0): x}
+    return key_strikes(first) + 10.0 * key_strikes(second)
 }
 struct Watched {
     items: set<Option with key {.id}>
@@ -329,4 +343,4 @@ test entries_published_by_parts_keep_the_same_keys {
     assert eval relisted_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
 }
 
-# eval-run: compiler, 14 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)
+# eval-run: compiler, 15 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)

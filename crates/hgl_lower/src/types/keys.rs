@@ -3,7 +3,8 @@
 //! every target.
 
 use hgl_analyser::canonical::key_path;
-use hgl_analyser::{LayoutChecks, Program, Type};
+use hgl_analyser::{Argument, LayoutChecks, Program, Signature, Type};
+use hgl_diagnostics::Location;
 
 /// How two values of a key's type are compared (TYPE-25.2, .9). It has the
 /// shape of the type: a target walks both together.
@@ -41,6 +42,50 @@ pub fn has_key_parts(ty: &Type) -> bool {
         | Type::Nullable(inner)
         | Type::Dict { value: inner, .. } => has_key_parts(inner),
         Type::Result { value, error } => has_key_parts(value) || has_key_parts(error),
+        _ => false,
+    }
+}
+
+/// The generic `arguments` of a call of `signature`, a function that is written
+/// once for every instance, each type without the parts of a key where its
+/// parameter stands in no key there (TYPE-25.7): the T of `append<T>(var values:
+/// list<T>, item: T)` is an `Option`, whatever key the caller's T came with.
+pub fn plain_arguments(signature: &Signature, arguments: &[Argument]) -> Vec<Argument> {
+    let mut plain = arguments.to_vec();
+    // GEN-10: the types of a pack are not told apart by their places.
+    if arguments.len() != signature.generics.len() {
+        return plain;
+    }
+    for (generic, argument) in signature.generics.iter().zip(&mut plain) {
+        let types = signature.parameters.iter().map(|parameter| &parameter.ty);
+        if let Argument::Type(ty) = argument
+            && has_key_parts(ty)
+            && !types
+                .chain(&signature.result)
+                .any(|ty| stands_in_key(ty, generic.at, false))
+        {
+            *ty = ty.without_key_parts();
+        }
+    }
+    plain
+}
+
+/// True where `ty`, itself in a key where `in_key`, has the generic parameter
+/// declared at `at` in a key (TYPE-25.9).
+fn stands_in_key(ty: &Type, at: Location, in_key: bool) -> bool {
+    let inside = |ty: &Type| stands_in_key(ty, at, in_key);
+    match ty {
+        Type::Parameter { at: own, .. } => in_key && *own == at,
+        Type::Set(key) => stands_in_key(key, at, true),
+        Type::Dict { key, value } => stands_in_key(key, at, true) || inside(value),
+        Type::Tuple(positions) => positions.iter().any(inside),
+        Type::Result { value, error } => inside(value) || inside(error),
+        Type::List { element: inner, .. }
+        | Type::Nullable(inner)
+        | Type::Atomic(inner)
+        | Type::Delta(inner)
+        | Type::Endpoint(inner)
+        | Type::RollingWindow { value: inner, .. } => inside(inner),
         _ => false,
     }
 }

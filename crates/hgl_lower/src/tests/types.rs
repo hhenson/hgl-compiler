@@ -1,12 +1,12 @@
 //! Canonical identity and the fields and whole-read requirements of types.
 
-use hgl_analyser::{Scalar, Type};
+use hgl_analyser::{Argument, Scalar, Type};
 
 use crate::canonical::{canonical, canonical_argument};
 use crate::types::{
     KeyBy, ancestors, empty_struct, fields_of, has_key_parts, holds_atomic, holds_itself,
-    holds_window, inherited, inherits, key_by, parent_structs, property_type, read_whole_all_valid,
-    recursive_struct, structs_in,
+    holds_window, inherited, inherits, key_by, parent_structs, plain_arguments, property_type,
+    read_whole_all_valid, recursive_struct, structs_in,
 };
 
 use super::{declaration, program, signature};
@@ -333,4 +333,32 @@ const fn read(a: set<Bond with key {.kind, type, .id}>, b: set<Leg with key {.wh
     );
     assert_eq!(by(4), (false, KeyBy::Whole));
     assert_eq!(by(5), (false, KeyBy::Whole));
+}
+
+/// TYPE-25.7: a type parameter has a key's parts where it stands in a key of
+/// the function, and is the plain struct in any other.
+#[test]
+fn an_argument_is_plain_where_its_parameter_is_no_key() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+struct Bond { id: str
+    rate: f64 }
+const fn given(held: set<Bond with key {.id}>) {}
+const fn kept<T>(held: set<T>, item: T) {}
+const fn listed<T>(items: list<T>, item: T) {}
+const fn paired<K, V>(book: dict<tuple<str, K>, V>, value: V) {}
+"#,
+    )]);
+    let Type::Set(keyed) = &signature(&program, "m", "given").parameters[0].ty else {
+        panic!("a set");
+    };
+    let plain = keyed.without_key_parts();
+    let given = Argument::Type((**keyed).clone());
+    let types = |name: &str, count: usize| {
+        plain_arguments(signature(&program, "m", name), &vec![given.clone(); count])
+    };
+    assert_eq!(types("kept", 1), [given.clone()]);
+    assert_eq!(types("listed", 1), [Argument::Type(plain.clone())]);
+    assert_eq!(types("paired", 2), [given.clone(), Argument::Type(plain)]);
 }
