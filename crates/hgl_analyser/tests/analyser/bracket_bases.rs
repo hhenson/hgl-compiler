@@ -138,6 +138,26 @@ fn a_type_bound_to_its_own_wrapper_makes_no_part_known() {
     );
 }
 
+/// GEN-3, GEN-7b.2, GEN-19: denying both exclusions lists two receivers.
+/// A missing member on either one still rejects at declaration.
+#[test]
+fn a_member_must_exist_on_both_remaining_types() {
+    let checked = module(concat!(
+        "struct Depot { code: str }\n",
+        "struct Port { code: str }\n",
+        "struct Other { size: i64 }\n",
+        "const fn route<T>(x: T) -> str requires !(T != Depot && T != Port) => x.code\n",
+        "const fn bad<T>(x: T) -> str requires !(T != Depot && T != Other) => x.code\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert!(
+        checked.findings[0].at.starts_with("m.hgl:6:"),
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+}
+
 /// GEN-7b, condition 2: each side of `||` is asked in turn, so many sides that
 /// each hold for several reasons are read in the time of their number.
 #[test]

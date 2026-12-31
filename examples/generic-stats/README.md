@@ -260,10 +260,22 @@ export const fn add_amounts<const Currency: str>(
 ) -> Amount<Currency> => Amount<Currency>(minor: a.minor + b.minor)
 ```
 
+The sterling report reads minor units from either a `Money` value or an
+`Amount<"GBP">`. The requirement excludes a type that differs from both.
+Each remaining type has a `minor` field ([GEN-7b][generics], [GEN-19][generics]).
+For a `Money` value, check its currency before including it in the report.
+
+```hgl
+const fn minor_units<T>(amount: T) -> i64
+    requires !(T != Money && T != Amount<"GBP">) => amount.minor
+```
+
 ```hgl
 test amounts_carry_their_currency {
     let pounds = add_amounts(Amount<"GBP">(minor: 150), Amount<"GBP">(minor: 250))
     assert pounds.minor == 400
+    assert minor_units(pounds) == 400
+    assert minor_units(Money(currency: "GBP", minor: 150)) == 150
     assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
     assert type(pounds) != type(Amount<"EUR">(minor: 400))
     # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.

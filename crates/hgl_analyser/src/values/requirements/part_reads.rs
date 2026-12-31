@@ -9,7 +9,7 @@ use super::fields::field_view;
 use super::pack_predicates::{PackPredicate, quantified_type};
 use super::solving::{RED_ZONE, STACK_GROWTH};
 use super::{Categories, Requirement, RequirementSource, pack_view};
-use crate::body::terms::{CollectionMode, Operand, Predicate};
+use crate::body::terms::{CollectionMode, Predicate};
 use crate::declared::{names_parameter, same_type};
 use crate::program::{Binding, OperatorRef};
 use crate::types::{Argument, Type};
@@ -124,7 +124,7 @@ impl<'a> Typer<'a> {
         let Some(condition) = self.env.declaration.written_condition(program) else {
             return HasPart::No;
         };
-        let left = self.finite_part_types(part.of, &self.finite_domains());
+        let left = self.finite_part_types(part.of);
         // One that a single condition lists may be ruled out by another: it
         // is, where the types left are known and none of them is read-only.
         let settled = !leave_type_open(&left);
@@ -139,12 +139,36 @@ impl<'a> Typer<'a> {
                 has => typer.listed_says(has, part.of, &condition, &mut read_only),
             };
             said = said.both_say(self.term_says(&condition, part.of, part, &mut listed));
+            if said == Said::Nothing
+                && let Type::Parameter { at, .. } = part.of
+            {
+                said = self.arms_say(*at, part, &mut listed);
+            }
         }
         match said {
             Said::Has | Said::Struct => HasPart::Yes,
             Said::ReadOnly => HasPart::ReadOnly(read_only),
             Said::Lacks | Said::Nothing => HasPart::No,
         }
+    }
+
+    /// GEN-7b.2: a receiver can be fixed through another parameter.
+    /// Each alternative inherits the surrounding conjunctions and the
+    /// equalities established by denying inequalities.
+    fn arms_say(&mut self, at: Location, part: &PartUse<'_>, listed: &mut Listed<'_, 'a>) -> Said {
+        self.requirement_facts()
+            .into_iter()
+            .map(|facts| {
+                let types = facts.listed(part.of, at, &mut Vec::new());
+                let said = self.types_say(types, part, listed);
+                if said == Said::Nothing {
+                    part.of_struct(facts.all_structs_or(at, |_| false))
+                } else {
+                    said
+                }
+            })
+            .reduce(Said::either_says)
+            .unwrap_or(Said::Nothing)
     }
 
     /// What a type listed for `of` says that `has` the part. Of those that
@@ -308,11 +332,13 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-3b: the types left for `of` in the whole requirement or one arm.
-    fn finite_part_types(&self, of: &Type, domains: &super::FiniteDomains) -> Vec<Type> {
+    /// GEN-3b: the types that the whole `requires` leaves for `of`, without
+    /// those that another part of it rules out.
+    fn finite_part_types(&self, of: &Type) -> Vec<Type> {
+        let domains = self.finite_domains();
         let types: Vec<Type> = match of {
             Type::Parameter { at, .. } => {
-                let trials = self.call_trials(domains, &[*at], &[], &[]);
+                let trials = self.call_trials(&domains, &[*at], &[], &[]);
                 if trials.past_limit {
                     return Vec::new();
                 }
@@ -326,7 +352,7 @@ impl<'a> Typer<'a> {
                     .collect()
             }
             _ => self
-                .stated_member_choices(&[of], &[], &[], &[], domains)
+                .stated_member_choices(&[of], &[], &[], &[], &domains)
                 .unwrap_or_default()
                 .into_iter()
                 .flat_map(|(_, types)| types)
@@ -360,45 +386,19 @@ impl<'a> Typer<'a> {
         let names = |node: &SourceUse| {
             written(node).is_some_and(|ty| same_type(&ty, subject) == Some(true))
         };
-        // GEN-3: denying an inequality states the same equality.
-        let equality = |node: &SourceUse| {
-            let (left, right) = node.predicate_pair()?;
-            let other = if names(&left) {
-                right
-            } else {
-                names(&right).then_some(left)?
-            };
-            Some(vec![written(&other)?])
-        };
         let types: Option<Vec<Type>> = match node.predicate() {
             Some(connective @ (Predicate::And | Predicate::Or)) => {
                 let Some((left, right)) = node.predicate_pair() else {
                     return Said::Nothing;
                 };
+                let first = self.term_says(&left, subject, part, listed);
                 let both = connective == Predicate::And;
-                let mut side = |term: &SourceUse| {
-                    let said = self.term_says(term, subject, part, listed);
-                    // GEN-7b.2: one side of || can fix the receiver through
-                    // another parameter (T == U && U == A) even when the
-                    // whole requirement leaves the receiver open.
-                    if !both
-                        && said == Said::Nothing
-                        && matches!(subject, Type::Parameter { .. })
-                        && term.condition_term().predicate() == Some(Predicate::And)
-                    {
-                        let domains = self.domains_in(term, false, None);
-                        let types = self.finite_part_types(subject, &domains);
-                        return self.types_say(types, part, listed);
-                    }
-                    said
-                };
-                let first = side(&left);
                 // A type that is only read decides an assignment wherever it
                 // is listed.
                 if !part.assigned && first == if both { Said::Has } else { Said::Lacks } {
                     return first;
                 }
-                let second = side(&right);
+                let second = self.term_says(&right, subject, part, listed);
                 return if both {
                     first.both_say(second)
                 } else {
@@ -417,12 +417,14 @@ impl<'a> Typer<'a> {
                 }
                 _ => None,
             },
-            Some(Predicate::Equal) => equality(node),
-            Some(Predicate::Not) => node
-                .operand(Operand::Sole)
-                .map(|inner| inner.condition_term())
-                .filter(|inner| inner.predicate() == Some(Predicate::NotEqual))
-                .and_then(|inner| equality(&inner)),
+            Some(Predicate::Equal) => node.predicate_pair().and_then(|(left, right)| {
+                let other = if names(&left) {
+                    right
+                } else {
+                    names(&right).then_some(left)?
+                };
+                Some(vec![written(&other)?])
+            }),
             // GEN-3e: a T that is an S has the fields of S.
             Some(Predicate::Is) => node
                 .predicate_pair()
