@@ -541,6 +541,14 @@ hgraph::Port<S> selected_dictionary(hgraph::Wiring& wiring, hgraph::Port<S> sour
 // ---- The sample of a selected branch (CTRL-13 to CTRL-15) -----------------
 
 namespace detail {
+/// CTRL-13.2, CTRL-13.3: notes on the link of `output`, which forwards, and on each
+/// that follows it, that it had its source before the cycle. Called before a sample
+/// of that source, after which hgraph's record is the one of a first source:
+/// `resample_current` (`target_link.cpp`) clears what the link held. A link that was
+/// given its source in the cycle is left as it is, and so is told apart
+/// (`shown_before`).
+void note_held(const hgraph::TSOutputView& output);
+
 /// The forwarding terminal of a round's window, with erased port types.
 hgraph::WiringPortRef round_window(hgraph::Wiring& wiring, hgraph::WiringPortRef source);
 
