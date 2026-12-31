@@ -343,19 +343,23 @@ fn test(
             }
         }
     };
-    execute_harness(tree, program, report, None, configure, |child| {
-        children::wait(child).map(Some)
+    let wait = |child| children::wait(child).map(Some);
+    execute_harness(tree, program, report, None, configure, wait, || {
+        io::stdout().lock()
     })?
     .ok_or_else(|| "workspace harness did not return a status".into())
 }
 
-fn execute_harness(
+/// Run one harness, then write its record to what `open` returns. A caller
+/// that shares stdout takes its lock there, once the child has ended.
+fn execute_harness<W: Write>(
     tree: &Path,
     program: &Program,
     report: &Report,
     case: Option<&str>,
     configure: impl FnOnce(&mut Command),
     wait: impl FnOnce(Child) -> Result<Option<ExitStatus>>,
+    open: impl FnOnce() -> W,
 ) -> HarnessResult<Option<u8>> {
     let path = tree.join(&program.path);
     let mut command = Command::new(&path);
@@ -382,7 +386,7 @@ fn execute_harness(
         Ok(child) => child,
         Err(error) if children::stopped() => return Err(error.into()),
         Err(error) => {
-            let mut output = io::stdout().lock();
+            let mut output = open();
             writeln!(
                 output,
                 "error: could not start {}{case}: {error}",
@@ -393,7 +397,7 @@ fn execute_harness(
         }
     };
     let status = wait(child);
-    let mut output = io::stdout().lock();
+    let mut output = open();
     writeln!(output, "{header}")?;
     log.rewind()?;
     report.replay(BufReader::new(log), &mut output)?;
@@ -417,16 +421,8 @@ fn execute_harness(
     Ok(Some(exit_code(status)))
 }
 
-fn run_programs(
-    tree: &Path,
-    programs: Vec<&Program>,
-    lists_passed: bool,
-    report: Report,
-) -> Result<u8> {
-    if programs.is_empty() {
-        return Err("no matching test programs".into());
-    }
-    children::watch()?;
+/// The jobs that the step may use: the smaller of the two limits in its environment.
+fn step_jobs() -> Result<usize> {
     let jobs = ["RUST_TEST_THREADS", "CARGO_BUILD_JOBS"]
         .into_iter()
         .filter_map(|key| env::var(key).ok())
@@ -438,6 +434,20 @@ fn run_programs(
     if jobs == 0 {
         return Err("test thread count must be positive".into());
     }
+    Ok(jobs)
+}
+
+fn run_programs(
+    tree: &Path,
+    programs: Vec<&Program>,
+    lists_passed: bool,
+    report: Report,
+) -> Result<u8> {
+    if programs.is_empty() {
+        return Err("no matching test programs".into());
+    }
+    children::watch()?;
+    let jobs = step_jobs()?;
     let run = |program: &Program, threads| test(tree, program, threads, lists_passed, &report);
     let error = |e| e as Box<dyn std::error::Error>;
     report.run(

@@ -262,6 +262,7 @@ fn run_fixtures(
                 }
             },
             |child| children::wait_until(child, deadline),
+            || io::stdout().lock(),
         )
         .map_err(|error| error.to_string())?;
         let Some(code) = code else {
