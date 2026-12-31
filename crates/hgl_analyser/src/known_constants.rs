@@ -124,6 +124,16 @@ struct Supplied {
     lexical: Functions,
 }
 
+impl Supplied {
+    /// `function`, written where no function parameter can be named.
+    fn closed(function: Rc<Expr>) -> Self {
+        Self {
+            function,
+            lexical: Functions::default(),
+        }
+    }
+}
+
 /// One bounded read of a known value.
 pub(crate) struct Reader<'a> {
     program: &'a Program,
@@ -210,10 +220,7 @@ pub(crate) fn condition_value(
         .iter()
         .filter(|(_, value)| matches!(value.kind, ExprKind::StaticCallable(_)))
         .map(|(slot, value)| {
-            let supplied = Supplied {
-                function: Rc::clone(value),
-                lexical: Functions::default(),
-            };
+            let supplied = Supplied::closed(Rc::clone(value));
             (*slot, supplied)
         });
     reader.functions = Rc::new(functions.collect());
@@ -1580,27 +1587,7 @@ impl<'a> Reader<'a> {
                 }
             }
         };
-        // GEN-13: the caller's own generic values, in place.
-        let given = |at: Location| {
-            generics.iter().find_map(|(own, argument)| match argument {
-                GenericArgument::Constant(constant) if *own == at => Some(constant.value.clone()),
-                _ => None,
-            })
-        };
-        let placed: Vec<(Location, GenericArgument)> = signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .zip(callee.generics().iter().map(|argument| match argument {
-                GenericArgument::Constant(constant) => {
-                    GenericArgument::Constant(crate::types::Constant {
-                        text: constant.text.clone(),
-                        value: constant.value.substituted(&given),
-                    })
-                }
-                other => other.clone(),
-            }))
-            .collect();
+        let placed = placed_generics(signature, callee, generics);
         let own: Vec<_> = placed.iter().map(|(at, given)| (*at, given)).collect();
         let (mut frame, mut functions) = self.argument_values(arguments, depth, generics)?;
         for (slot, parameter) in parameters.iter().enumerate() {
@@ -1612,11 +1599,7 @@ impl<'a> Reader<'a> {
                 let value = self.read_declaration(id, Some(slot), &default, depth, &own)?;
                 let value = Rc::new(value);
                 if matches!(value.kind, ExprKind::StaticCallable(_)) {
-                    let supplied = Supplied {
-                        function: Rc::clone(&value),
-                        lexical: Functions::default(),
-                    };
-                    functions.push((slot, supplied));
+                    functions.push((slot, Supplied::closed(Rc::clone(&value))));
                 }
                 frame.push((slot, value));
             }
@@ -1887,6 +1870,35 @@ impl<'a> Reader<'a> {
             expression.at,
         ))
     }
+}
+
+/// GEN-13: the generic arguments that a call of `callee` gives, each with its
+/// parameter's place and with the caller's own values, `generics`, in it.
+fn placed_generics(
+    signature: &Signature,
+    callee: &Callee,
+    generics: &[(Location, &GenericArgument)],
+) -> Vec<(Location, GenericArgument)> {
+    let given = |at: Location| {
+        generics.iter().find_map(|(own, argument)| match argument {
+            GenericArgument::Constant(constant) if *own == at => Some(constant.value.clone()),
+            _ => None,
+        })
+    };
+    signature
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .zip(callee.generics().iter().map(|argument| match argument {
+            GenericArgument::Constant(constant) => {
+                GenericArgument::Constant(crate::types::Constant {
+                    text: constant.text.clone(),
+                    value: constant.value.substituted(&given),
+                })
+            }
+            other => other.clone(),
+        }))
+        .collect()
 }
 
 /// `null` of the type `ty`.
