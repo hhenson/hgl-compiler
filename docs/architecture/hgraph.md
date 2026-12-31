@@ -920,6 +920,7 @@ variant. Compare user plus system CPU time including child processes.
 Ninja's log gives elapsed time per edge. Count compiled objects separately
 from PCH and link steps, including across the full SDK gate.
 
+The [gate result survey](gate-results.md) covers possible reuse across landings.
 The packed SDK gate shares generated objects across programs for one
 invocation (#4228). Full nightly runs leave sharing off. Set
 `HGL_SDK_OBJECTS=0` for a gate without sharing. The packed build tool
@@ -1034,8 +1035,8 @@ without progress. With no progress, Ninja runs as before.
 The driver writes each generated file and `build.ninja` where its
 contents change. Module and type headers include `hglrt/hglrt.h` directly.
 For module units, Ninja adds a forced include only when the toolchain has
-a precompiled header. A test entry uses the light host header
-(`hglrt/host.h`). A full test
+a precompiled header. Units that define tests include `hglrt/testing.h`.
+A test entry uses the light host header (`hglrt/host.h`). A full test
 executable links its entry, its module's definition and test units where
 present, and their transitive dependencies. An application executable links
 its entry and its reachable production units.
@@ -1283,7 +1284,7 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 
 | Header (`include/hglrt/`) | Holds | Rules |
 | --- | --- | --- |
-| `hglrt.h` | The common header generated code includes | |
+| `hglrt.h` | The common header generated code includes. Units that define tests also include `testing.h` | |
 | `bytes.h` | `bytes`: octets in one block or several, which copies share and the last reader gives back; equal, ordered and hashed by the octets alone, and stored as hgraph's `Bytes` is; `+`, `+=` (`append`), which writes on in a last block that is the value's own and takes each full one from the run's pool (`run_pools.h`), `slice`, `each_block`, `octet`, one of them by its position, `one_block`, `is_contiguous`, `in_one_block`, `text`; `constant_value`, which evaluates a constant's expression and puts each `bytes` of the value into one block. Abseil's `Cord` is behind it, in `src/bytes.cpp` alone (#2823, #2824, #2825) | TYPE-1, TYPE-24, OPS-2 |
 | `buffer_pool.h` | `BufferPool`, a value whose copies are one pool: `take`, on any thread, gives an `open_buffer`, which `close` makes a `bytes` of with no copy; `used_bytes`, `kept_bytes`; `pool_settings`, its buffer size, its two marks and how much it takes from the system at once; `fn_make_buffer_pool`. The memory, in `src/buffer_pool.cpp`: up to the low mark kept, up to the high one kept once used, above it mapped in pieces of 1 MiB, each given back as its last buffer returns. A piece that the system does not take back is emptied, counted and used again (#2825) | TIME-13, TYPE-24, core's CAP-9 |
 | `run_pools.h` | `run_pools`, the pools of the run that a thread makes and evaluates: `own`, and `constant`, one for each constant that is a pool; `given_pool`, what an option of the type `BufferPool?` gives. `testing::run` opens it (#2825) | TIME-13 |
@@ -1332,13 +1333,14 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `generator.h` | `generator<T>`, the coroutine type of a source's body: `std::generator<T>`'s shape for a value type (a move-only view whose input iterator resumes the body to its next `co_yield`, and throws again what it lets out), which not every standard library has | SOURCE-1 |
 | `host.h` | What the entry unit of a test executable needs, and no hgraph header: registration and `main`, which holds a test to its time limit | TST-14, TST-15, TST-17 |
 | `traces.h` | Traces, dense and timed, of scalars, nullables, tuples and lists, each cell whole or a delta, a whole one published as its change from what the cells before it left, each position of a list or a tuple followed at any depth (`detail::Publisher`), a list of lists among them; their comparison and where two first differ; replay items and what a `const fn` is given | TST-4 to TST-7, TST-9, TST-16, CEVAL-2 |
-| `testing.h` | The rest of the test host: `check`, `raises`, `expect_same`, a run in simulation or in real time, from no earlier than the earliest start to no later than the latest end (one with no end ends there), its recording, and the values its result held; `stop_run`, with which the provider of a test ends a run in real time by an event | TST-2 to TST-11, TST-17, CRUN-1 to CRUN-8, CEVAL-1 to CEVAL-6 |
+| `run.h` | Execution shared by applications and test evals: run bounds, simulation or real time, access to a stopped run and its recorded output, and `stop_run` for native providers | RUN-4, CRUN-1 to CRUN-8, CEVAL-1 to CEVAL-6 |
+| `testing.h` | Test body support: `check`, `raises`, trace assertions, and evals with their recorded and held values | TST-2 to TST-11, TST-17, CEVAL-1 to CEVAL-6 |
 | `record.h` | The record of a test's runs ([runner.md](runner.md#the-record-of-a-run)): `RunRecord`, the lines of one run, which `evaluate` and `run` give, and `record_cells`, each publication as `published_text` writes it | TST-5, CEVAL-4 |
 | `connector.h` | What a native adaptor's author includes, and no hgraph header: `link`, with which any adaptor sets its status or ends itself; `connector<D>`, a link that also takes offers of the delta `D`; `token`, what may come with an offer and is let go once the program is done with it; `channel_status`, which generated code names for core's, so `hglrt.h` includes this header | CSVC-2, CSVC-9, CSVC-13, CSVC-40 |
 | `channels.h` | A channel that a native adaptor serves, for generated code: `Channel<P>`, one instance with its queue, its settings, its last-sent value and the life of the provider's class `P`; `Adaptors`, those of a run, whose observer gives the wake, the mark of a cycle and its end; and what a call wires, `take`, `live`, `give`, `give_beside`, `status`, `status_error`, `reset`. The state is the instance's, under its lock, and no node's. `Channel<P, Sent, R>` has the form R of a result type whose delta is a type of its own, and `Channel<P>` takes a delta to be its value: `take` does not compile where the two do not agree. `hglrt.h` does not include it: a unit with a channel does | CSVC-1 to CSVC-4, CSVC-9 to CSVC-11, CSVC-13, CSVC-18 to CSVC-20, CSVC-22, CSVC-30, CSVC-31, CSVC-33, CSVC-34, CSVC-39, CSVC-40, CSVC-42 |
 | `arrivals.h` | What waits on a native adaptor's channel, as deltas of the form of its result: `Arrivals`, for the plain call and `burst`, where one joins the last (`Collapsing`); and `Conflated`, for `conflate`, the one arrival and what is held beside a cycle's candidate, each as the deltas to publish in order (`Merging`), which `publish_net` settles into one net change, of a set or a dictionary of the forms `KeyedEvaluation` models. Each holds the tokens of its offers, and hands over those that are due (`give_up`) for the instance to let go. It has no lock, bound or thread, which are the instance's (`channels.h`) | CSVC-2, CSVC-3, CSVC-11, CSVC-20, END-5, TYPE-16e, TYPE-16f |
 | `channel_calls.h` | A call of a channel as generated code writes it, by the name of its instance: `serve`, which has a provider serve one and converts what crosses (`member`, `within`, and `change` for a delta); `receives`, the form of a call, and `CallSites`, those of several of which one is composed; `Call`, and `Beside`, what a call in a child sends from outside it. An adaptor's graph knows the instance by the forms of what it sends and receives, `End<R, S>`, and not by its provider. Where an adaptor of HGL serves the instance, each is that of `service_channels.h`. Only units with a channel include it | SVC-12 to SVC-17, SVC-25, SVC-40, SVC-47, NATIVE-7 |
-| `application.h` | The run of an application: `Store`, what it sets before its run statement; `run<T>`, the test host's run of its entry on a graph given that store, and its output as text, each publication's instant and value | UNIT-14, RUN-1 to RUN-4, CRUN-1 to CRUN-8 |
+| `application.h` | The run of an application: `Store`, what it sets before its run statement; `run<T>`, the shared execution of its entry on a graph given that store, and its output as text, each publication's instant and value | UNIT-14, RUN-1 to RUN-4, CRUN-1 to CRUN-8 |
 | `application_host.h` | What an application's entry unit needs, and no hgraph header: `main`, which runs the run statement once, writes what became of it to a results file, and stops a run when its host asks: down standard input, or by an interrupt | RUN-3, CRUN-6 |
 
 A native is a function named as the emitter names the candidate
@@ -1414,9 +1416,33 @@ last statement the test marked with `statement()`. A test held to a time
 limit (TST-17) is named `NAME@MICROSECONDS`: it runs on a thread of its
 own, and at its limit its runs are asked to stop, as a host stops a run in
 real time, and it has failed; one that has not ended five seconds later
-ends the process, with the status 3. Its entry unit can include `host.h`
-alone, which compiles in 0.06 s where `hglrt.h` through the precompiled
-header takes 0.57 s (GCC 15, `-O0`).
+ends the process, with the status 3.
+
+Each test entry includes only `host.h`. The compiler writes a string
+literal for each test identity (TST-15). The host copies that name into
+its registry. Taking the literal as `const char*` keeps `<string_view>`
+out of every entry, which compiles without a precompiled header.
+`tests/host_entry.cpp` builds with `-nostdinc++` to check this.
+
+For #4745, compiling the 22 files in
+`crates/hgl_hgraph/tests/goldens/*/tests/*.cpp` on Linux took the following
+processor seconds (median of three serial passes, user plus system) and
+peak KiB (largest compiler process across the passes). Each pass rebuilt
+all objects with C++23, `-O0 -ffunction-sections -fdata-sections -MD`.
+The host was busy. These figures cover entry compilation alone.
+
+| Compiler | With `<string_view>`, s | Without, s | Peak KiB before | Peak KiB after |
+| --- | ---: | ---: | ---: | ---: |
+| GCC 15.2 | 2.381 | 0.418 | 45,644 | 20,004 |
+| GCC 15.2 with `-g1` | 2.254 | 0.429 | 46,652 | 19,948 |
+| Clang 21.1 | 3.488 | 0.583 | 64,428 | 48,984 |
+
+One serial GCC pass over the 169 test entries emitted for the 17
+`fixtures::` directories in `gate.txt` took 24.26 CPU seconds before
+and 5.54 after. All 582 emitted C++ sources had distinct text, even
+after discounting include lines and quoted HGL filenames. This sample
+measures neither object reuse across the rest of the gate nor total
+gate time.
 
 Built with CMake, once for each SDK. A build is given:
 

@@ -1,5 +1,5 @@
 module demo.lifted_admission
-# eval-run: compiler, 18 tests: the admission a lifted node is written with (#1608)
+# eval-run: compiler, 20 tests: the admission a lifted node is written with (#1608)
 
 # FN-11, FN-12, core's LIFT-11: a lifted helper is not called while a struct,
 # a tuple, a fixed list or a window in an argument, however deep, is valid and
@@ -156,4 +156,28 @@ test a_hooks_whole_read_still_fails {
     assert raises("value.unset_read") {
         eval hooked(entry: [("a", delta<Quote>(bid: 1.0)), (null, delta<Quote>(ask: 3.0))])
     }
+}
+
+# EXPR-34.1,3,9, TYPE-14: flattening S? must not change the target S.
+const fn matches<S>(x: i64) -> bool => x is S
+const fn hit<S>(x: i64) -> bool => (x as S) != null
+test a_nullable_target_is_not_its_payload {
+    assert !matches<i64?>(7)
+    assert !hit<i64?>(7)
+    assert hit<i64>(7)
+}
+
+# EXPR-34.2,8,9, FN-11, FN-12: wait for incomplete composites, then
+# read even when the answer follows from the input type.
+fn check(xs: list<i64>) -> bool => xs is list<i64>
+fn cast_list(xs: list<i64>) -> atomic<list<i64>?> => xs as list<i64>
+fn check_pair(xs: tuple<i64, i64>) -> bool => xs is tuple<i64, i64>
+test a_lifted_question_reads_the_admitted_input {
+    assert raises("value.unset_read") {
+        eval check(xs: [delta<list<i64>>(updated: {1: 6})])
+    }
+    assert raises("value.unset_read") {
+        eval cast_list(xs: [delta<list<i64>>(updated: {1: 6})])
+    }
+    assert eval check_pair(xs: [(1, null), (null, 2)]) == [_, true]
 }

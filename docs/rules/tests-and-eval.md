@@ -35,9 +35,11 @@ hgraph: partial
   registered state among them. Generic instances retain the
   test candidates that answer their requirements (GEN-16). Calls within a test get separate instance identities so their candidate scope cannot change production.
 - A mixed build's production and test objects share their module declaration
-  header. Test objects include their own applied generic leaf registrations
-  when needed, including those reached through another module. The emitter
-  has defensive reports for a missing test block and a return in a test.
+  header. Units that define test bodies include `hglrt/testing.h` for assertions
+  and statement markers (TST-3). Test objects include their own applied generic
+  leaf registrations when needed, including those reached through another
+  module. The emitter has defensive reports for a missing test block and a
+  return in a test.
 
 ## TST-3
 
@@ -57,7 +59,8 @@ analyser: partial
 
 hgl-rust: partial
 
-- Executes statements in order through the first failure. This includes ordinary assertions. Test bindings remain unsupported.
+- Executes statements in order through the first failure. This includes ordinary assertions, `let`, `var`, assignments, expression statements, `if`, `for`, `while` and `switch`, with assertions and evals inside them (#4682).
+- Left: a `let` of a trace, a `bind`, and locals of a type with no ordinary form there: an `any`, a `result`, an `atomic`, an abstract or a recursive struct, and what holds one.
 
 ## TST-4
 
@@ -74,7 +77,8 @@ lowering: done
 hgraph: done
 
 - Writes wiring-time assertions and intrinsic trace comparisons, reporting the first
-  differing presence, value or position.
+  differing presence, value or position. Two recordings compare their published
+  deltas even when they hold different types (TYPE-16, TST-16).
 
 runner: planned
 
@@ -108,7 +112,7 @@ analyser: partial
 - A typed struct cell, a growing-list cell or a dictionary cell written as pairs
   can supply generic arguments of the target: the declared dictionary gives the
   cell its shape, and its entries say what the member type is (#838).
-- Rejects whole expected cells of types containing a plain abstract struct. Those expectations can use a delta, `_`, or `null` where the type admits it (TIME-9a, #3868).
+- Rejects whole expected cells of types containing a plain abstract struct, including in block tails and conditional arms (CTRL-10). Those expectations can use a delta, `_`, or `null` where the type admits it (TIME-9a, #3868).
 
 lowering: partial
 
@@ -164,7 +168,7 @@ hgl-rust: partial
 
 analyser: done
 
-- A timed trace's keys are all durations or all datetimes; constant duration and datetime keys strictly increase (`trace.key_order`), comparing datetime keys by their UTC instants on inputs and expectations; it has no `_` (`trace.placeholder`); an eval's traces and its expectation share dense or timed notation (`trace.style`), and separate timed traces can use absolute or relative keys
+- A timed trace's keys are all durations or all datetimes; constant duration and datetime keys strictly increase (`trace.key_order`), comparing datetime keys by their UTC instants on inputs and expectations; it has no `_` (`trace.placeholder`); an eval's traces and its expectation share dense or timed notation (`trace.style`), and separate timed traces can use absolute or relative keys. Two independent evals can use different notation.
 
 runner: planned
 
@@ -214,7 +218,7 @@ runner: planned
 
 analyser: done
 
-- `assert raises` takes one string literal whose value is an accepted code of the test's module (`test.raises_code`, ERR-16): an execution code of the catalogue, `value.index_out_of_range` among them, a code of its `errors` block, or one of a module it imports
+- `assert raises` takes one string literal whose value is an accepted code of the test's module (`test.raises_code`, ERR-16). A block yielding a string is no literal. Accepted codes include an execution code of the catalogue, `value.index_out_of_range` among them, a code of its `errors` block, or one of a module it imports
 
 lowering: done
 
@@ -231,7 +235,8 @@ runner: planned
 
 hgl-rust: partial
 
-- Runs a block once and accepts only a matching execution code after successful cleanup. A fault inside an ordinary assertion can match. Test bindings remain unsupported.
+- Runs a block once and accepts only a matching execution code after successful cleanup. A fault inside an ordinary statement or assertion of the block can match.
+- Left: the statements and types that TST-3 names.
 
 ## TST-11
 
@@ -246,7 +251,8 @@ runner: planned
 
 hgl-rust: partial
 
-- Rejects nested assertion failures, panics and failed cleanup as matches. Ordinary lexical bindings remain unsupported.
+- Rejects nested assertion failures, panics and failed cleanup as matches, also inside the ordinary statements of the block (#4682).
+- Left: the statements and types that TST-3 names.
 
 ## TST-12
 

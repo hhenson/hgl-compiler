@@ -287,6 +287,10 @@ impl Printer<'_> {
                     let _ = write!(out, "set #{local} ");
                     self.site(out, value, indent + 2, values);
                 }
+                StatementKind::SetPart { local, value, .. } => {
+                    let _ = write!(out, "set part of #{local} ");
+                    self.site(out, value, indent + 2, values);
+                }
                 StatementKind::Do { effect, value } => {
                     let _ = write!(out, "do {effect:?} ");
                     self.site(out, value, indent + 2, values);

@@ -962,7 +962,7 @@ impl Emitter<'_> {
                 Some(identity) => format!(
                     "::hglrt::type_value{{{}, {}}}",
                     names::string(&identity),
-                    names::string(&ty.canonical_spelling()),
+                    names::string(&ty.reflected_spelling(self.program)),
                 ),
                 None => self.missing_reason(at, &reasons::UNRESOLVED_TYPE_VALUE),
             },

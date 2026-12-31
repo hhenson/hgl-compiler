@@ -1517,8 +1517,50 @@ fn a_hook_that_gives_a_value_fails() {
     assert_eq!(check::nodes(&[node]), Err((0, "a hook gives a value")));
 }
 
+/// ERR-12, TYPE-9, TYPE-14: both comparisons test the input, even
+/// when the second operand has already been proved present.
+#[test]
+fn repeated_atomic_null_tests_keep_the_binding() {
+    use crate::code::{Tested, ValueKind as K};
+
+    for ty in ["atomic<Leg?>", "atomic<Leg?>?"] {
+        let mut node = checked_node(
+            &format!(
+                "module m
+struct Leg {{ id: str }}
+fn seen(leg: {ty}) -> bool {{
+    when {{ return leg != null && leg == null }}
+}}
+"
+            ),
+            "seen",
+        );
+        let K::And(left, right) = &hook_value(&mut node, 0).kind else {
+            panic!("expected two tests for {ty}")
+        };
+        assert!(matches!(
+            left.kind,
+            K::TestNull(_, false, Tested::Binding(0))
+        ));
+        let K::TestNull(read, true, Tested::Binding(0)) = &right.kind else {
+            panic!("expected a repeated binding test for {ty}")
+        };
+        assert!(matches!(read.kind, K::Proved(0)));
+        assert_eq!(read.ty.to_string(), "Leg");
+        breaks(&node, 0, "invalid proved read", |value| {
+            let K::And(_, right) = &mut value.kind else {
+                unreachable!()
+            };
+            let K::TestNull(read, ..) = &mut right.kind else {
+                unreachable!()
+            };
+            read.ty = hgl_analyser::Type::Scalar(hgl_analyser::Scalar::Bool);
+        });
+    }
+}
+
 /// GEN-7, TYPE-14, ERR-12: a generic hook tests the value held by
-/// the input. Only an ordinary nullable binding tests its declared '?'.
+/// the input. A nullable payload is tested through its binding.
 #[test]
 fn a_generic_null_test_distinguishes_omission_from_a_nullable_value() {
     use crate::code::{Tested, ValueKind as K};
@@ -1528,7 +1570,7 @@ fn a_generic_null_test_distinguishes_omission_from_a_nullable_value() {
         ("tuple<rolling_window<i64, 3, 2>, i64>", Tested::Present),
         ("atomic<list<i64>>", Tested::Present),
         ("tuple<atomic<list<i64>>, i64>", Tested::Present),
-        ("atomic<list<i64>?>", Tested::Optional),
+        ("atomic<list<i64>?>", Tested::Binding(0)),
         ("list<i64>", Tested::Binding(0)),
     ] {
         let source = format!(

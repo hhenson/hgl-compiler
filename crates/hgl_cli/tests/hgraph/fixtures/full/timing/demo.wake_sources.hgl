@@ -197,4 +197,23 @@ test passive_checks_wait_for_the_alarm {
         eval checked_alarm(passive: [1, null, _, _])
     }
 }
-# eval-run: compiler, 14 tests: Hgraph sampled window links and generated timer guards for branch entry, active inputs, passive inputs and failure watches #1307 #1308
+
+# TIME-3, TIME-11. An alarm wakes the node without a temporal input.
+fn check_tick() -> bool {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when scheduled() { return modified() }
+}
+
+fn check_idle() -> bool {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when scheduled() { return modified([]) }
+}
+
+test empty_inputs {
+    assert eval check_tick() == [_, false]
+    assert eval check_idle() == [_, true]
+}
+
+# eval-run: compiler, 15 tests: Hgraph sampled window links and generated timer guards for branch entry, active inputs, passive inputs and failure watches #1307 #1308
