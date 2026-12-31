@@ -566,7 +566,7 @@ impl Emitter<'_> {
                         && base
                             .local_read()
                             .is_some_and(|local| scope.window_lists.contains(&local));
-                    let mut base = self.expression(scope, base);
+                    let mut base = self.index_operand(scope, base);
                     let held = if snapshot {
                         base = format!("::{}::list_operand_snapshot({base})", runtime::NAMESPACE);
                         "const auto&"
@@ -587,7 +587,7 @@ impl Emitter<'_> {
                         return "0".to_string();
                     }
                     let site = self.index_location(index);
-                    let base = self.expression(scope, base);
+                    let base = self.index_operand(scope, base);
                     let index = self.expression(scope, index);
                     scope.acted = true;
                     format!("{}({base}, {index}{site})", element_read(of))

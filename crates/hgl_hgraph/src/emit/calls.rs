@@ -306,6 +306,25 @@ impl Emitter<'_> {
         }
     }
 
+    /// COLL-2, TIME-9a.3: only core's dictionary membership operation
+    /// can use a checked dictionary view in place of its first argument.
+    fn structural_book(&mut self, scope: &mut Scope, call: &Call) -> Option<String> {
+        let (module, index) = call.declaration?;
+        let book = &call.arguments.get(*call.order.first()?)?.value;
+        if !matches!(book.ty, Type::Dict { .. })
+            || Some(module) != self.program.core()
+            || names::provider(self.program, self.operations, module, index)?.0
+                != "has_dict_K__V__K"
+        {
+            return None;
+        }
+        if let Some(local) = book.local() {
+            self.structure_read_view(scope, &super::given::local_leaf(book, local))
+        } else {
+            self.structure_read_view(scope, book.expression()?)
+        }
+    }
+
     /// The call of `called` with the arguments of `call`, in the order that
     /// lowering gives (EXPR-2). `statement` is true where the call is the
     /// whole of one: FN-15, a call that assigns places is written with what
@@ -322,6 +341,12 @@ impl Emitter<'_> {
             return self.missing_reason(at, &reasons::ASSIGNING_CALL_EXPRESSION);
         }
         let mut borrowed = self.borrowed_arguments(scope, call);
+        let called = if let Some(view) = self.structural_book(scope, call) {
+            borrowed.insert(0, view);
+            "::hglrt::structural_has"
+        } else {
+            called
+        };
         let mut copied = vec![false; call.arguments.len()];
         let mut written = Vec::new();
         let bound = call
@@ -329,10 +354,10 @@ impl Emitter<'_> {
             .as_ref()
             .map_or(call.arguments.len(), |stop| stop.0);
         for (argument, copied) in call.arguments[..bound].iter().zip(&mut copied) {
-            if let Some(samples) = borrowed.remove(&argument.parameter) {
+            if let Some(view) = borrowed.remove(&argument.parameter) {
                 scope.read = true;
                 scope.acted = true;
-                written.push(Held::new(samples, "auto"));
+                written.push(Held::new(view, "auto"));
                 continue;
             }
             *copied = self.copies_place(argument);

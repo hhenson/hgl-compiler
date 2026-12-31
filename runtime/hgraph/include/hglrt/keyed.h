@@ -1513,6 +1513,14 @@ const E& checked_structure_view(const E& values, std::source_location where) {
     return values;
 }
 
+/// EXPR-2: a sequenced argument must keep a temporary child alive until
+/// the following key has been evaluated.
+template <class V>
+Child<V> checked_structure_view(Child<V>&& values, std::source_location where) {
+    checked_structure_view(values, where);
+    return std::move(values);
+}
+
 /// What a loop over `values` binds in each pass where the whole has no value to
 /// read (TIME-9a.3): each entry of a dictionary, its key and the child itself,
 /// and each element of a list. "A key whose entry is not valid is left out ...
@@ -1566,6 +1574,15 @@ template <class E>
 bool keyed_entry_valid(const E& book, const keyed_detail::key_of_t<E>& key) {
     const auto entry = keyed_detail::entry_view(book, key);
     return entry.has_value() && fn_valid(*entry);
+}
+
+/// COLL-2, TIME-9a.3: probe only the requested entry of a checked view.
+/// As for an ordinary dictionary, reject unstable keys before lookup (TYPE-1).
+template <class E>
+bool structural_has(const E& book, const keyed_detail::key_of_t<detail::viewed_t<E>>& key,
+                    std::source_location where = std::source_location::current()) {
+    detail::check_stable_key(key, where);
+    return keyed_entry_valid(detail::viewed(book), key);
 }
 
 /// TYPE-11, END-9: a window entry is all valid at its own minimum.
