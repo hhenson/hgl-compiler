@@ -100,8 +100,9 @@ exception: `TABLE_READERS` exempts whole files, and the test
 `only_the_builder_reads_the_syntax_tree` allows named tables to the files
 that provide them, such as `lookup.rs`.
 
-For UNIT-11 the driver and analyser tests share a process-local
-`Arc<CoreBase>` (#3221). It holds bundled source, tokens and green parses
+For UNIT-11 the driver, the analyser's tests and those of the stages after
+it share a process-local `Arc<CoreBase>` (#3221), which `core_base` of
+`hgl_analyser` makes (#4675). It holds bundled source, tokens and green parses
 under the default limits. Any front-end report disables it. Explicit core
 bypasses it. Each attachment creates fresh syntax roots.
 

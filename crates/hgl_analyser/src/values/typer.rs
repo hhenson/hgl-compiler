@@ -144,6 +144,10 @@ pub(super) struct Typer<'a> {
     /// passes of a loop over a pack give two. A reading taken back leaves
     /// it as it is, for it reads the same constant again.
     pub(super) delta_constants: HashMap<Location, Option<ListConstant>>,
+    /// GEN-5: the most specific candidates that the last requirement answered
+    /// admits, where the reader asks for them: with no one of them selected,
+    /// they tell a failed selection from a type with no candidate.
+    pub(super) admitted: Option<Vec<(usize, usize)>>,
 }
 
 /// The pack arguments available while rereading an instance (FN-19).
@@ -261,6 +265,7 @@ impl<'a> Typer<'a> {
             symbol_tokens: HashMap::new(),
             scoped_symbol: None,
             delta_constants: HashMap::new(),
+            admitted: None,
             rereads,
             expressing: 0,
             construct: declaration.at,

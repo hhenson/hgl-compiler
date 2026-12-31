@@ -1972,6 +1972,12 @@ impl<'a> Typer<'a> {
                 comparison = Some(std::rc::Rc::from(report));
             }
         }
+        if let Some(admitted) = &mut self.admitted {
+            let each = selected
+                .iter()
+                .map(|chosen| (chosen.module, chosen.declaration));
+            *admitted = each.collect();
+        }
         if untold {
             return None;
         }
