@@ -228,6 +228,44 @@ mod tests {
         assert_eq!(seen, Some((vec![(7, bid(8))], vec![])));
     }
 
+    /// END-5, CTRL-13, TIME-7. The key was absent at the start of the
+    /// second walk. Its delta must still remove an ask held before the cycle.
+    #[test]
+    fn a_recreated_entry_keeps_the_cycle_loss() {
+        for whole_write in [false, true] {
+            for held in [false, true] {
+                let mut place = Stamped::never(Book::default());
+                cycle(&mut place, 1, |out| {
+                    if held {
+                        whole(out, 7, (1, 3))
+                    } else {
+                        out.change_entry(7, bid(1), AT)
+                    }
+                });
+                let removed = cycle(&mut place, 2, |out| {
+                    out.remove(7);
+                    Ok(())
+                });
+                assert_eq!(removed, Some((vec![], vec![7])));
+                let seen = cycle(&mut place, 2, |out| {
+                    if whole_write {
+                        whole(out, 7, (1, 9))?;
+                    } else {
+                        out.change_entry(7, bid(1), AT)?;
+                        out.change_entry(7, change(Moved::Kept, Moved::Given(9)), AT)?;
+                    }
+                    out.change_entry(7, change(Moved::Kept, Moved::Lost), AT)
+                });
+                let ask = if held { Moved::Lost } else { Moved::Kept };
+                let expected = change(Moved::Given(1), ask);
+                assert_eq!(seen, Some((vec![(7, expected)], vec![])));
+                let parts = In::new(&place, 2).parts(7);
+                assert_eq!(parts.rest.first.lost(), held);
+                assert!(!parts.rest.first.valid());
+            }
+        }
+    }
+
     /// TIME-7, TYPE-16h, END-5: a change that names nothing makes no entry and no tick
     /// of a dictionary that has a value. A part that comes and goes with its entry in
     /// one evaluation has not happened.

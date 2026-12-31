@@ -215,12 +215,16 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
             edits.index += 1;
         }
         if let Some(time) = time {
-            // END-5, TIME-7. No loss is visible for a temporary field.
-            // On the first walk an earlier cycle's absence needs no stamp.
-            *self.history_mut() = match baseline {
-                Some(start) if time < NEVER && start.time() <= NEVER => start,
-                None if time < NEVER && !previous.held_before(now) => Stamp::default(),
-                _ => previous.changed(time),
+            // END-5, CTRL-13. A recreated key starts the walk empty, but
+            // its leaves still carry the cycle history. Only cancel a loss
+            // when neither the cycle nor this walk started with the field.
+            let cancelled = time < NEVER
+                && !previous.held_before(now)
+                && baseline.is_none_or(|start| start.time() <= NEVER);
+            *self.history_mut() = if cancelled {
+                baseline.unwrap_or_default()
+            } else {
+                previous.changed(time)
             };
         }
         // END-5. Include surviving edits of earlier writes, even on a Kept
