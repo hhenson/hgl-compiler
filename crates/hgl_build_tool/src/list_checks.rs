@@ -637,9 +637,18 @@ fn long_steps_need_the_list_checks() {
         long += u32::from(minutes > 20);
     }
     assert!(long > 0, "no long step");
-    for filter in ["on", "paths", "platforms"] {
+    for filter in ["paths", "platforms"] {
         assert!(lists.get(filter).is_none(), "check-lists has `{filter}`");
     }
+    // It runs on each occasion of the test programs, which it needs.
+    let build: toml::Value = toml::from_str(include_str!("../../../recipe.toml")).unwrap();
+    let programs = build["step"].as_array().unwrap().iter();
+    let mut programs = programs.filter(|s| s["name"].as_str() == Some("test-programs"));
+    assert_eq!(
+        lists.get("on"),
+        programs.next().unwrap().get("on"),
+        "check-lists"
+    );
 }
 
 /// #4046: the builder checks the release notes of a pull request that changes any path that
