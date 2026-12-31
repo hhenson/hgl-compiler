@@ -686,9 +686,9 @@ fn a_saved_result_taken_as_a_nullable_is_read_before_its_consumer() {
     use crate::wire::ReadKind;
     let source = "module m
 fn tell(p: i64?) -> i64 { when { return 1 } }
-fn both(p: i64?, n: i64) -> i64 { when { return n } }
+fn both(n: i64, p: i64?) -> i64 { when { return n } }
 fn nullable(r: result<i64, error>) -> i64 => tell(r)
-fn mixed(r: result<i64, error>, n: i64?) -> i64 => both(r, n)
+fn mixed(r: result<i64, error>, n: i64?) -> i64 => both(n, r)
 ";
     let program = program(&[("m.hgl", source)]);
     for (name, variant) in [("nullable", false), ("mixed", true)] {
@@ -711,12 +711,8 @@ fn mixed(r: result<i64, error>, n: i64?) -> i64 => both(r, n)
             "{name}"
         );
         assert_eq!(call.variant.is_some(), variant, "{name}");
-        assert!(call.inputs[0].reads.is_empty(), "{name}");
-        assert_eq!(
-            call.inputs.last().unwrap().reads.is_empty(),
-            !variant,
-            "{name}"
-        );
+        assert_eq!(call.inputs[0].reads.is_empty(), !variant, "{name}");
+        assert!(call.inputs.last().unwrap().reads.is_empty(), "{name}");
     }
 }
 

@@ -128,6 +128,8 @@ mod evals;
 mod traces;
 // An expression, typed: literals, names, tuples and sequences (EXPR-3, EXPR-9).
 mod expressions;
+// The central reader: each form handed to its module, and `capture` (EXPR-5, ERR-7).
+mod expression_reader;
 // What a place expects of a value, and the values that fit it (EXPR-5, TYPE-14).
 mod fit;
 mod format_calls;
@@ -264,7 +266,7 @@ pub(crate) use crate::instance_set::bounded_instance_key;
 pub(crate) use requirements::check_requirement_operands;
 // What a call asks of an operator before a candidate is selected (GEN-5, GEN-8).
 mod requests;
-// The result forms, the parts of a result and of an error, and `capture` (ERR-2 to ERR-7).
+// The result forms, and the parts of a result and of an error (ERR-2 to ERR-7).
 mod results;
 // The sizes a struct application or a call gives a list or a window (TYPE-10, TYPE-11).
 mod sizes;

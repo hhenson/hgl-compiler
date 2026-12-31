@@ -191,6 +191,10 @@ pub struct Diagnostic {
     /// The unwritten form for a local target.unsupported diagnostic, before
     /// it is formatted for display.
     pub unsupported_form: Option<Box<str>>,
+    /// Whether the manifest that lacks an entry for a library is the project's
+    /// own (LIB-12). Advice for the project then applies. It is false where a
+    /// library's manifest lacks one.
+    pub project_lacks_entry: bool,
     /// The specification rule that requires the rejection, for example
     /// `LEX-2`. Shown as a note so a reader can look the rule up.
     pub rule: Option<&'static str>,
@@ -218,6 +222,7 @@ impl Diagnostic {
             primary,
             message: message.into(),
             unsupported_form: None,
+            project_lacks_entry: false,
             rule: None,
             notes: Vec::new(),
             related: Vec::new(),
