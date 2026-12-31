@@ -5,6 +5,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | Write | Get | Rule |
 | --- | --- | --- |
 | `const fn limits_by_rule() -> LimitsByRule => {if: 1, max: 2}` | Construct the expected struct by its field names. A field name may be a reserved word | [TYPE-5][types], [LEX-9][lex] |
+| `x: i64 = 1`<br>`is`<br>`: i64 = 2` | A second field named `is` defaults to 2. One line break may precede its colon | [LEX-5][lex], [LEX-9][lex] |
 | `struct Order { lots: i64 }` | A type of your own; `Quote` has two fields, `bid` and `ask`, a line each | [TYPE-4][types] |
 | `eq_(order, {lots: 3})` | The same comparison as `order == ({lots: 3})`. The first argument gives the literal its `Order` type. | [EXPR-19][expr], [TYPE-5][types] |
 | `abstract struct Shape { area: f64 }`, `struct Round : Shape { radius: f64 }` | A parent, which has no values of its own, and a struct that inherits its fields | [TYPE-3][types] |
@@ -17,8 +18,10 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `limits == Limits(sizes: {"a": 1})`, `newer(limits, Limits(sizes: {"a": 1}))` | A constructor that writes no types takes those of the struct before it, as an operand or as the argument that decided the `T`: for a `limits: Limits<str, f64>` the `1` is an `f64`. Written first, `Limits(sizes: {"a": 1})` is a `Limits<str, i64>` and `==` takes no such pair | [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked. A default can test one too, `round: bool = T is Round` | [CTRL-16][ctrl] |
 | `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is. In a graph it asks a connection. hgl-rust runs that one alone so far ([4056][i4056]) | [EXPR-34][expr] |
-| `shape as Round` | The value as a `Round?`, null for another shape | [EXPR-34][expr] |
+| `shape as Round` | The value as a `Round?`, null for another shape. In a graph a plain `Shape` gives a connection of `Round?`, and an `atomic<Shape>` one of `atomic<Round?>`. On hgraph a plain cast that is returned or given on fails while only some of its fields are valid ([4746][i4746]); one held by a `let` and tested against `null` does not | [EXPR-34][expr] |
 | `fn radius(shape: Shape) -> f64`, `radius(circle)` | A graph keeps the `Round` it is given for a `Shape`: `shape as Round` gives its connection back, known as the graph is built. A node has the fields of `Shape` alone | [TIME-9a][time], [EXPR-34][expr] |
+| `let rounds: dict<str, Shape> = {"left": left, "right": right}`<br>`map(radius, rounds)` | `{"left": 2.0, "right": 1.0}` for two of `Round`: each call has the struct that every entry has | [TIME-9a][time], [CTRL-7][ctrl] |
+| `fn fixed_radius(const shape: Shape) -> f64 => radius(shape)` | `[2.0]` for a `Round` of radius `2.0`: a constant keeps the struct it holds | [TIME-9a][time], [FN-3][fn] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
 | `scaled<3>(2.5)`, `scaled(2.5, by: 3)` | With `operator scaled<const by: T, T>(x: T) -> T`, `7.5`: `2.5` makes `T` an `f64`, and `3` is one | [GEN-8][gen], [GEN-2][gen] |
@@ -40,6 +43,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `passes(filled<i64, str>, (3, "east"))` | An operator as a callback with the types of its pack written. They stand where its input spreads the pack, here `cells: tuple<...Ts>` | [FN-17][fn], [GEN-8][gen], [GEN-10][gen] |
 | `let adjusted = transform(fn(n) => n + 1, lots)` | The body supplies the open result type. A `return null` beside an `i64` return gives `i64?`. A part that still needs a type, such as `[]` in `fn(n) => ([], n)`, is rejected where written | [FN-17c][fn], [CTRL-10][ctrl], [GEN-2b][gen] |
 | `enum Side { buy, sell }` | `Side.buy`, or `.buy` where a `Side` is expected | [TYPE-7][types] |
+| `enum Code { first = 6 //{zero: policy} 2 }` | Integer division defaults to `.fail`. A named `ZeroPolicy` constant equal to `.nan` gives `operator.no_candidate` even when the divisor is nonzero | [TYPE-7][types], [NUM-12][num], [OPS-1][ops] |
 | `native type Symbol { text: str }`, `native const fn symbol_of(text: str) -> Symbol` | A type whose values, `==` and hash are C++; `symbol.text` reads a property | [NATIVE-6][native] |
 | `valid(quote)`, `all_valid(quote)` | It has a value, for a struct in one field; every field has | [TIME-9][time] |
 | `fn all_there<T>(value: T) -> bool requires T in struct` | `all_valid(value)` of a generic input: the `requires` makes `T` a type with children | [TIME-9][time], [GEN-7][gen] |
@@ -56,10 +60,14 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `side.is_buy`, `getattr_(side, "is_buy")` | On an enum value, both spellings can select a program's member candidate | [GEN-19][gen] |
 | `getitem_<list<i64>, i64, i64>(sizes, 0)`, `getattr_<Quote, i64>(quote, "bid")` | The reads `sizes[0]` and `quote.bid` check the types you write. The first type guides inference for literals, constructors and nested calls. The last type names the result of the read | [GEN-8][gen], [GEN-19][gen] |
 | `const fn second<C>(xs: C) -> i64 => getitem_(xs, 1)` | A generic candidate can admit this call. When `C` is a list, the instance reads `xs[1]` even if that candidate would return zero. The same holds in a graph | [GEN-7][gen], [GEN-19][gen] |
+| `const fn first_lot<T>(xs: T) -> i64 requires T in {list<i64>, tuple<i64, str>} => xs[0]`<br>`const fn code_of<T>(x: T) -> str requires T in {Exchange, Depot} => x.code` | A part of a generic value, which each type that the `requires` lists has | [GEN-7b][gen], [GEN-19][gen] |
+| `const fn with_first<T>(xs: T, lot: i64) -> T requires T in {list<i64>, tuple<i64, str>}`<br>`var next = xs`, `next[0] = lot` | A part of a generic value assigned. Each type that the `requires` lists has to take the assignment: with a `str` listed it rejects, as an element of one is read-only | [GEN-7b][gen], [GEN-20][gen] |
 | `word[0]`, `word[-1]`, `data[0]`, `held<GREETING[0]>()` | A character of a `str`, as a `str`, or an octet of a `bytes`, as an `i64`. Read-only. An index outside raises `value.index_out_of_range`. One of a constant may be a generic value argument. There the checker rejects one outside that it can work out, of a `convert<bytes>` of a text and of `+` of such constants too. Of a constant that a function such as `paired()` makes, it raises when the program runs ([1041][i1041]). In a graph the index may be a connection. An unguarded nullable or `result` connection rejects, including when a generic instance determines that it is a connection | [EXPR-7][expr], [GEN-7][gen], [GEN-19][gen] |
 | `data.is_contiguous`<br>`eval single_block(GREETING + GREETING)` | Whether the octets of a `bytes` are in one block. True for a constant and for a constant expression that reads no parameter and supplies a `const` argument, including a default | [TYPE-24][types], [FN-1][fn] |
 | `requires T in {bytes, Packed}`<br>`=> getattr_(x, "is_contiguous")` | The same read by name, where the types listed are `bytes` and structs that have the field | [GEN-19][gen], [TYPE-24][types] |
-| `row[1:]`, `row[::-1]`, `pair[:1]`, `(slice)(pair, 0, 1)` | The tuple of the positions taken ([an audit row's cells](../../examples/generic-stats/README.md)); of a `list<T, N>`, a fixed list where one is expected. The ends and the step are constants; an end outside is cut short, and a step of 0 rejects. In a graph, of a connection, `prices[-2:]` is the connections taken, a `list<T, M>`, and makes no node. A connection of a `result` has no children to select. | [EXPR-1][expr], [EXPR-35][expr], [GEN-19][gen], [GEN-21][gen] |
+| `const fn one() -> i64 => 1`<br>`row[one()]`, `xs[one()]` | For `row: tuple<i64, str>`, the second cell is a `str`. For `xs: list<i64, 1>`, position 1 is out of bounds and gives `list.index` | [EXPR-7][expr], [GEN-33][gen] |
+| `{one(): 7, 1: 9}`, `{1, one()}` | The repeated 1 gives `dict.duplicate_key` in the dictionary and `set.duplicate_member` in the set | [EXPR-9][expr], [GEN-8c][gen] |
+| `row[1:]`, `row[::-1]`, `pair[:one()]`, `(slice)(pair, 0, 1)` | The tuple of the positions taken ([an audit row's cells](../../examples/generic-stats/README.md)); of a `list<T, N>`, a fixed list where one is expected. The ends and the step are constants; an end outside is cut short, and a step of 0 rejects. In a graph, of a connection, `prices[-2:]` is the connections taken, a `list<T, M>`, and makes no node. A connection of a `result` has no children to select. | [EXPR-1][expr], [EXPR-35][expr], [GEN-19][gen], [GEN-21][gen] |
 | `entry: atomic<tuple<i64, str>?>`, `entry[1:]`, `slice(entry, 1)` | In a graph, both slices are `type.mismatch`, as the atomic may hold null. Read the tuple in a node, after a null test. The fields of a plain `tuple<i64, str>?` connection can be sliced | [GEN-21][gen], [EXPR-35][expr] |
 | `word[:2]`, `data[1:3]`, `sizes[-2:]`, `sizes[first::by]` | What Python's slice takes, of a `str`, a `bytes`, a list or a window, in a `const fn` or a node; `null` is an end left out. No end is outside. A constant step of 0 rejects; one known as the program runs raises `numeric.out_of_range` | [EXPR-35][expr], [GEN-19][gen] |
 | `sizes[:count]`, `levels[:depth]` | In a graph, of a connected `list<T>`, or by a connected `count`: a call each time one ticks. Of a connected `levels: list<T, N>` by a `const depth`, it is the connections taken, a `list<T>`, and ticks when one of those does. The call waits for an end and a step that are connections; an end of `i64?` with no value is one left out, and a step of `i64?` rejects. Not of a connection of a `list<T>?` or a `result` | [GEN-21][gen] |
@@ -108,8 +116,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `contiguous(data + data)` | The same `bytes` in one block of memory | none | [OPS-16][ops] |
 | `abs(-3)` | 3 | `abs_` | [NUM-13][num] |
 | `sqrt(9.0)` | 3.0 | none | [NUM-14][num] |
-| `let boxed: any = 3` | An owned value with its exact type. HGraph refuses boxes containing a struct with program-defined equality. | `object` | [TYPE-8][types] |
-| `let kind: Type = type(42)` | A type as a value, as the source gives it | `type_`, of the value held | [TYPE-18][types] |
+| `let boxed: any = 3` | An owned value with its exact type, including window bounds in a list of deltas. HGraph refuses boxes containing a struct with program-defined equality. | `object` | [TYPE-8][types] |
+| `let kind: Type = type(42)` | A type as a value. Its text lists key fields in declaration order and uses value text for dates, times, datetimes and tenors. | `type_`, of the value held | [TYPE-18][types] |
 | `0xFF`, `1_000_000`, `"\u{e9}"` | A number in hexadecimal, `0b11` in binary; one with its digits in groups; a character by its number | as in Python, but `"\u00e9"` | [LEX-22][lex], [LEX-23][lex], [LEX-24][lex] |
 | `const poem: str = """` | A text of several lines, less the indentation of the closing `"""` | `"""` | [LEX-25][lex] |
 | `Marked<i64>(value: 5, ticked: true)` | In value code, what `{*}` writes as `*5` | none | [FMT-9][fmt] |
@@ -143,4 +151,5 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
+[i4746]: https://github.com/hhenson/hgl-compiler/issues/4746
 [i4747]: https://github.com/hhenson/hgl-compiler/issues/4747

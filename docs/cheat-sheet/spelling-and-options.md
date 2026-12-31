@@ -15,9 +15,10 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 
 | Write | Get | Default | Rule |
 | --- | --- | --- | --- |
-| `map{join: .outer}(sum, bids, asks)` | Keys in any; `.left` in the first | `.inner`: in all | [MAP-5][map] |
+| `map{join: .outer}(sum, bids, asks)` | Keys in any. `.left` takes the first. A written join runs once during wiring, even with one split or explicit keys | `.inner`: in all | [MAP-5][map] |
+| `map{join: .left}(echo, bids)` | With one split, all three literal joins use the keys of `bids` | `.inner` | [MAP-5][map] |
 | `map{join: .outer}(first_of, bids, asks)` | `first_of(bid: i64?, ask: i64?)`, a `const fn`, takes null for a key it does not have | | [MAP-2][map], [MAP-8][map] |
-| `map{keys: names}(sum, bids, asks)` | These keys, and no `join` | from `join` | [MAP-5][map] |
+| `map{keys: names}(sum, bids, asks)`, `map{keys: names, join: .left}(sum, bids, asks)` | These keys regardless of the join | from `join` | [MAP-5][map] |
 | `map{key: "name"}(label, bids)`, `map{key: "at"}(placed, items)` | The parameter that takes the key; over a list the position, which is an `i64` | `"key"` | [MAP-9][map] |
 | `reduce{associative: true}(plus, items)`, `reduce(add_, items)` in `added<const N: i64>` | Any grouping for an associative reduction. A generic fixed-size list with `requires N != 0` can be reduced without a start value. For `list<T, 0>`, the result is the start value where given, else no value. Set and dictionary reductions permit any order and require the commutative law, which can come from the callback | the function's, as `add_` has | [RED-2][map], [RED-3][map], [RED-4][map], [GEN-7b][gen] |
 | `reduce(digits, items, 0)` | In order, from a start value. For an exact member type, skip gaps and keep published nulls. Passing gaps as null to a nullable callback on a growing list of nonnullable elements awaits hgl_core#871 | | [RED-2][map], [RED-5][map] |
@@ -38,14 +39,14 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `day +{rolling_rule: Rolling.modified_following} 1M` | `Rolling.following`, `Rolling.preceding`<br>or `Rolling.modified_...` of each | not moved | [TEN-8][ten], [TYPE-7][types] |
 | `format{require_valid: false, not_valid: "-"}("{} {}", a, b)` | A missing value written, as this text | `true`, `"<not valid>"` | [FMT-8][fmt] |
 | `format{ticked: "!"}("{*} {*}", a, b)` | The mark `{*}` puts on what ticked | `"*"` | [FMT-9][fmt] |
-| `format{sample: 2}`, `format{trigger: beat}`, `format{sample: 1}("open {engine_time:%H:%M}")` | Each second line; one as `beat` ticks; with no inputs, one as the graph starts | `1`; when an argument ticks | [FMT-8][fmt] |
+| `format{sample: 2}`, `format{trigger: beat}`, `format("open {engine_time:%H:%M}")` | Each second line; one as `beat` ticks; with no inputs, one as the graph starts | `1`; when an argument ticks | [FMT-6][fmt], [FMT-8][fmt], [FMT-9][fmt] |
 | `format{print_delta: false}("{}", book)` | Whole, not the change; **not yet** ([core 423][c423]) | `true` | [FMT-8][fmt] |
 | `debug_print{trigger: beat, sample: 10, require_valid: true}("a is {}", a)` | As `format`, but it takes no `not_valid` or `ticked`. `hgl check --deny debug-print` [rejects each call](../architecture/cli.md#checks-a-project-can-switch-on) | the same, but `require_valid: false` | [DBG-4][dbg], [DBG-5][dbg] |
 | `price{path: "venue.b"}(symbol)` | That instance of the service | the unnamed one | [SVC-3][svc] |
 | `approve{timeout: 5s}(cost)` | How long to wait for the reply | the declaration's | [SVC-7][svc] |
 | `burst{max_burst: 2}(wire("go"))` | At most so many arrivals in a cycle | all that wait | [SVC-16][svc] |
 | `venue{reset: again(venue.status)}(symbols)` | A tick restarts a failed native adaptor | never | [SVC-47][svc] |
-| `bind{max_pending: 500, max_status_pending: 50} socket{host: "venue.example"}` | How much may wait; native adaptors only | `10_000` ([CSVC-10][csvc]), `100` | [SVC-20][svc], [SVC-44][svc] |
+| `bind{max_pending: 500, max_status_pending: 50} socket{host: "venue.example"}`<br>`bind`<br>`{max_pending: 500, max_status_pending: 50} link::socket{host: "venue.example"}` | Native adaptor queue limits. The target may follow on the next line. At file scope the options may also start one line after `bind`, as in [venue-link](../../examples/venue-link/live.hgl) | `10_000` ([CSVC-10][csvc]), `100` | [SVC-20][svc], [SVC-44][svc] |
 | `eval{length: 2s}`, `run{length: 500ms}`, `inject run_config{length: 3s}` | The run: `start`, `end` or `length`. An application injects | to the last event; `run` from now, until stopped | [CRUN-2][crun], [RUN-6][run] |
 | `n //={zero: .fail} 2` | On an assignment; **not yet** ([core 187][c187]) | the operator's | [ASG-2][asg] |
 | `log{base: 10}(value)` | For the standard library; **not yet** ([std 1][s1]) | | |

@@ -117,6 +117,8 @@ Repeat `--test-path PATH` to select cases in several files or directories.
 A directory includes its subdirectories and sources reached through links
 within it, including when the selector uses an alias for a source root.
 A source reached through several paths contributes its cases once.
+Selection and test inventories share the source loader’s unique names,
+including escaped paths for non-UTF-8 filenames.
 Each path must exist within the source roots. The path and name filters
 combine when both are supplied.
 Declaration- and import-owned cases are independent of the name filter
@@ -156,8 +158,17 @@ documentation comment outside a file-owned case.
 
 For TST-13 the analyser builds the untyped bodies once, including omitted
 items. Each item check restores its import or declaration and the associated
-documentation examples, then runs all semantic passes independently.
+documentation examples, then runs the semantic passes independently.
 Whole-file cases (TST-18) rebuild the tree with the missing file present.
+
+A case is judged by its errors, so the runner asks for those alone
+(`RejectionChecks::check_errors`, `analyse_errors`). That leaves out the
+search for candidates that tie, which can only warn (GEN-6h) and is about
+half the work where core is in the source. The runner reports a case's
+bracket warnings too (EXPR-9), which this check keeps.
+`RejectionChecks::check` gives every diagnostic. The two are compared on a
+sample by the tests of `hgl_runner`, and on core's conformance tree by its
+nightly ones.
 
 ## Case results
 
@@ -185,7 +196,9 @@ not show it: it is for the compiler's own checks. The outcomes, what is
 printed and the exit status are those without it. `FILE` is made, or
 emptied, before anything is read, and written once the outcomes are known: a
 command that ends before then leaves it empty, which is no record. A record
-that cannot be written makes the status 1.
+that cannot be written makes the status 1. The writer takes an exclusive
+lock before clearing the file and holds it through the write. A competing
+writer fails without changing the record.
 
 The driver keeps complete lines from the host's results file after an
 interrupted run. Before clearing old results, it compares the results file

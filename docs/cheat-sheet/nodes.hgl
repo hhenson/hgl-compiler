@@ -75,6 +75,25 @@ fn constrained_bid<T>(q: T) -> i64 requires T == Quote {
     when valid(q.bid) && valid([]) { return q.bid }
 }
 
+# GEN-19b, TIME-9. The written call names the child that the dot reads.
+fn packed_bid<...As>(items: ...{As}) -> i64 {
+    when valid(getattr_(items["q"], "bid")) && valid([]) { return items["q"].bid }
+}
+
+fn quoted_bid(q: Quote) -> i64 => packed_bid(q: q)
+
+# TIME-1. A child at a live index is checked when the program runs.
+fn lot_at<...As>(at: i64, items: ...As) -> i64 {
+    when valid(at) { return items[0][at] }
+}
+
+fn listed_lot(at: i64, lots: list<i64>) -> i64 => lot_at(at, lots)
+
+test reads_a_pack_entrys_child {
+    assert eval quoted_bid(q: [Quote(bid: 1)]) == [1]
+    assert eval listed_lot(at: [1], lots: [[4, 5]]) == [5]
+}
+
 # GEN-8c, GEN-19b, TIME-9. The fitted name selects the guarded child.
 fn named_bid<T, const f: str>(q: T) -> i64 requires T in {Quote} {
     when valid(getattr_(q, f)) && valid([]) { return getattr_(q, f) }
@@ -210,6 +229,17 @@ fn inspected(price: i64) -> bool {
     when { return seen }
 }
 
+# TIME-3, TIME-11. An alarm alone has no input modification.
+fn alarm_only() -> tuple<bool, bool> {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when scheduled() { return (modified(), modified([])) }
+}
+
+test alarm_only_questions {
+    assert eval alarm_only() == [_, (false, true)]
+}
+
 fn switched(enabled: bool, price: i64) -> i64 {
     when {
         if modified(enabled) {
@@ -232,9 +262,29 @@ fn dropped(prices: rolling_window<i64, 2>) -> i64 {
         if is_ok(gone) { return gone.value }
     }
 }
+# END-3, END-9. Arrivals can be read before the minimum.
+fn arrived(prices: rolling_window<i64, 2>) -> i64 {
+    when modified(prices) {
+        let fresh: result<i64, error> = delta_value(prices)
+        if is_ok(fresh) { return fresh.value }
+    }
+}
 fn left(price: i64) -> i64 => dropped(last_two(price))
 
+# TIME-7. Read the updated window and replace this cycle's arrival.
+fn adjusted(price: i64) -> rolling_window<i64, 2, 1> {
+    inject out
+    when {
+        out = price
+        let held: list<i64> = out
+        return held[0] + price
+    }
+}
+
 test leaves_a_window {
+    # TST-16. A window trace shows arrivals.
+    assert eval adjusted([2, 5, 6]) == [4, 9, 15]
+    assert eval arrived([1, _, 3]) == [1, _, 3]
     assert eval left(price: [1, 2, 3]) == [_, _, 1]
 }
 
@@ -403,4 +453,15 @@ fn opened(row: list<f64>, price: f64) -> list<f64> {
 test an_entry_given_another_connection {
     assert eval marked(book: [{"a": 1.0}], symbol: ["a"], price: [9.0]) == [{"a": 9.0}]
     assert eval opened(row: [[1.0, 2.0]], price: [9.0]) == [[9.0, 2.0]]
+}
+
+# TIME-3, EXPR-6. On the first tick the output has no value yet.
+fn ordered(n: i64) -> i64 {
+    inject out
+    when 12 // n > 0 && valid(out) { return 1 }
+    when { return 7 }
+}
+
+test output_guard_order {
+    assert raises("numeric.division_by_zero") { eval ordered([0]) }
 }

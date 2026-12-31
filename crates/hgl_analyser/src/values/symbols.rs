@@ -93,7 +93,7 @@ impl<'a> Typer<'a> {
                 // LEX-7: 2^63 is an integer only as the operand of a
                 // minus, where the two are the least `i64`.
                 if config.is_none()
-                    && crate::constant::is_least_magnitude(operand.body(), operand.used)
+                    && crate::body::walk::is_least_magnitude(operand.body(), operand.used)
                 {
                     return (
                         ExprKind::Literal(Value::Int(i64::MIN)),
@@ -138,12 +138,26 @@ impl<'a> Typer<'a> {
     /// and any configuration.
     fn negation(
         &mut self,
-        (operator, at): (UnaryOperator, Location),
+        operator: (UnaryOperator, Location),
         identity: Option<OperatorRef>,
         only: Given,
+        written: (Vec<Given>, bool, bool),
+        expected: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        self.with_given_entries(|typer| {
+            typer.read_negation(operator, identity, only, written, expected)
+        })
+    }
+
+    fn read_negation(
+        &mut self,
+        (operator, at): (UnaryOperator, Location),
+        identity: Option<OperatorRef>,
+        mut only: Given,
         (mut given, faulty, configured): (Vec<Given>, bool, bool),
         expected: Option<&Type>,
     ) -> (ExprKind, Type) {
+        self.type_pack_operand(&mut only);
         let (rule, unjudged) = match operator {
             UnaryOperator::Not => ("OPS-5", BOOL),
             UnaryOperator::Negate => ("OPS-1", Type::Unknown),
@@ -314,7 +328,8 @@ impl<'a> Typer<'a> {
     }
 
     /// True when the expression at `node` is one that gives a trace:
-    /// an `eval`, a local one is bound to, or a block producing one.
+    /// an `eval`, a local one is bound to, or a block or an `if` producing
+    /// one (CTRL-10).
     fn gives_trace(&mut self, node: &SourceUse) -> bool {
         let node = &ungrouped(node.clone());
         match node.term() {
@@ -326,25 +341,30 @@ impl<'a> Typer<'a> {
                 let Some(tail) = node.tail() else {
                     return false;
                 };
-                if self.gives_trace(&tail) {
-                    return true;
-                }
-                if !self.may_return_trace(node, &mut Vec::new(), &mut HashSet::new())
-                    || !self.may_reread()
-                {
-                    return false;
-                }
                 // The block may declare the local that its tail reads.
-                let mark = self.mark();
-                let value = self.read_source(node, None);
-                self.take_back(mark, false);
-                matches!(value.ty, Type::Trace { .. })
+                self.gives_trace(&tail) || self.reads_as_trace(node)
             }
+            // CTRL-16: a condition on a type leaves one branch, so the `if`
+            // is read whole and not each branch alone.
+            _ if node.conditional() => self.reads_as_trace(node),
             _ if node.is_name() => self
                 .source_local(node)
                 .is_some_and(|local| matches!(self.flow.locals()[local].ty, Type::Trace { .. })),
             _ => false,
         }
+    }
+
+    /// TST-4: whether `node`, read here and taken back, is a trace. It is
+    /// read only where one of its values can be one (EXPR-5).
+    fn reads_as_trace(&mut self, node: &SourceUse) -> bool {
+        if !self.may_return_trace(node, &mut Vec::new(), &mut HashSet::new()) || !self.may_reread()
+        {
+            return false;
+        }
+        let mark = self.mark();
+        let value = self.read_source(node, None);
+        self.take_back(mark, false);
+        matches!(value.ty, Type::Trace { .. })
     }
 
     /// TST-4, EXPR-5: follow block-local aliases to their initializers
@@ -422,7 +442,7 @@ impl<'a> Typer<'a> {
     /// (TST-4). TST-3: a trace is "compared with `==` or `!=` against a
     /// trace written out or another eval". The side that gives a trace
     /// says what the other is: a sequence written out is read as a
-    /// trace of the same cells. TST-7: the two are of one style.
+    /// trace of the same cells and notation (TST-7).
     fn trace_comparison(
         &mut self,
         operator: BinaryOperator,
@@ -472,48 +492,8 @@ impl<'a> Typer<'a> {
             let left = self.fit(left, &expected, "the trace it is compared with");
             (left, right)
         };
-        // TST-5, TIME-9a.3: a test can replay a concrete input through
-        // an abstract parameter, but can only observe the declared delta.
-        for (expected, trace) in [(&left, &right), (&right, &left)] {
-            if let ExprKind::Trace(cells) = &expected.kind
-                // TYPE-16: atomic<S> publishes S itself. Only a distinct
-                // delta cell retains a structural endpoint to inspect.
-                && let Type::Trace { cell, .. } = &trace.ty
-                && let Type::Delta(payload) = cell.as_ref()
-                && super::held::has_abstract_child(self.env.program, payload)
-            {
-                for cell in cells {
-                    if !cell.publication.is_delta()
-                        && let Some(value) = &cell.value
-                        && !matches!(value.kind, ExprKind::Literal(Value::Null))
-                    {
-                        self.results.diagnostics.emit(error(
-                            Category::Type,
-                            codes::TYPE_MISMATCH,
-                            value.at,
-                            format!(
-                                "a trace of `{payload}` has no whole value to compare, use a delta"
-                            ),
-                            "TST-5",
-                        ));
-                    }
-                }
-            }
-        }
-        // TST-7: "Within one eval all inputs and expectation use the
-        // same dense/timed style", reported at the later trace.
-        if let (
-            Type::Trace {
-                style: Some(first), ..
-            },
-            Type::Trace {
-                style: Some(later), ..
-            },
-        ) = (&left.ty, &right.ty)
-            && !first.same_notation(*later)
-        {
-            self.trace_style(right.at, *first, *later);
-        }
+        self.trace_expectation(&left, &right, true);
+        self.trace_expectation(&right, &left, false);
         if let Some(config) = config {
             if self.results.diagnostics.len() == reported
                 && matches!(
@@ -539,6 +519,61 @@ impl<'a> Typer<'a> {
             negated: operator == BinaryOperator::NotEqual,
         };
         (kind, BOOL)
+    }
+
+    /// CTRL-10, TST-5, TST-7: follow only the values a comparison operand
+    /// can yield. A second recording has its own inputs and notation.
+    fn trace_expectation(&mut self, expected: &Expr, trace: &Expr, expected_first: bool) {
+        if let Some(arms) = expected.kind.branch_values() {
+            for arm in arms {
+                self.trace_expectation(arm, trace, expected_first);
+            }
+            return;
+        }
+        let ExprKind::Trace(cells) = &expected.kind else {
+            return;
+        };
+        let Type::Trace { cell, style } = &trace.ty else {
+            return;
+        };
+        // TIME-9a.3, TYPE-16: atomic<S> publishes S itself. Only a
+        // distinct delta cell retains a structural endpoint to inspect.
+        if let Type::Delta(payload) = cell.as_ref()
+            && super::held::has_abstract_child(self.env.program, payload)
+        {
+            for cell in cells {
+                if !cell.publication.is_delta()
+                    && let Some(value) = &cell.value
+                    && !matches!(value.kind, ExprKind::Literal(Value::Null))
+                {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::TYPE_MISMATCH,
+                        value.at,
+                        format!(
+                            "a trace of `{payload}` has no whole value to compare, use a delta"
+                        ),
+                        "TST-5",
+                    ));
+                }
+            }
+        }
+        // TST-7: report at the later trace, in either operand order.
+        if let (
+            Some(run),
+            Type::Trace {
+                style: Some(written),
+                ..
+            },
+        ) = (style, &expected.ty)
+            && !run.same_notation(*written)
+        {
+            if expected_first {
+                self.trace_style(trace.at, *written, *run);
+            } else {
+                self.trace_style(expected.at, *run, *written);
+            }
+        }
     }
 
     /// Reports a trace of one style where the eval it belongs to has
@@ -1380,13 +1415,28 @@ impl<'a> Typer<'a> {
     /// candidate calls."
     pub(super) fn symbol(
         &mut self,
+        operator: (BinaryOperator, Location),
+        identity: Option<OperatorRef>,
+        operands: (Given, Given),
+        written: (Vec<Given>, bool, bool),
+        place: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        self.with_given_entries(|typer| {
+            typer.read_symbol(operator, identity, operands, written, place)
+        })
+    }
+
+    fn read_symbol(
+        &mut self,
         (operator, at): (BinaryOperator, Location),
         identity: Option<OperatorRef>,
-        (left, right): (Given, Given),
+        (mut left, mut right): (Given, Given),
         (entries, faulty, configured): (Vec<Given>, bool, bool),
         place: Option<&Type>,
     ) -> (ExprKind, Type) {
         use BinaryOperator as Op;
+        self.type_pack_operand(&mut left);
+        self.type_pack_operand(&mut right);
         let comparison = matches!(
             operator,
             Op::Equal | Op::NotEqual | Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual
@@ -2591,7 +2641,7 @@ impl<'a> Typer<'a> {
                 operator,
                 &given,
                 (&wanted, None, &operator_generics),
-                &result_sets,
+                (&result_sets, &[]),
                 (symbol.form, written, symbol.at),
                 (untold, provisional),
             );

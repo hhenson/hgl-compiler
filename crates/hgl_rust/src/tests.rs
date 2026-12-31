@@ -280,7 +280,7 @@ fn device_names_are_free_as_modules() {
     }
 }
 
-/// An HGL name stays as it is where Rust and the generated code have no use for
+/// LEX-1, UNIT-12. An HGL name stays as it is where generated Rust has no use for
 /// it, and two of them never become one.
 #[test]
 fn a_name_is_kept_where_it_can_be() {
@@ -303,6 +303,10 @@ fn a_name_is_kept_where_it_can_be() {
         ("None", "None_"),
         ("temp0", "temp0_"),
         ("temp0_", "temp0__"),
+        ("input0", "input0_"),
+        ("positions_0", "positions_0_"),
+        ("member0", "member0_"),
+        ("anonymous0", "anonymous0_"),
         // Another declaration of that name.
         ("a_", "a__"),
     ];
@@ -1234,4 +1238,44 @@ fn a_failed_default_returns_from_construction() {
     assert!(said.is_empty(), "{said:?}");
     let exit = "wiring.fail(fault); return wiring.replay::<i64>(vec![]);";
     assert_eq!(text.matches(exit).count(), 2, "{text}");
+}
+
+/// FN-3, UNIT-11. A refused core instance must explain the omission at its
+/// user call, once even if another graph and a test reach it.
+#[test]
+fn a_reached_core_refusal_is_reported() {
+    let (out, said) = written(&[(
+        "m.hgl",
+        "module m
+export fn keep(xs: set<i64>) { null_sink(xs) }
+fn again(xs: set<i64>) { keep(xs) }
+test t { eval again([{1,}]) }
+",
+    )]);
+    assert_eq!(
+        said,
+        ["2: the type `set<i64>` in an instance of `null_sink`"]
+    );
+    assert!(out.tests[0].blocked.is_some());
+}
+
+/// RED-4: a form that lowering does not write is reported with the issue that
+/// tracks it, as the hgraph target reports it (#4758).
+#[test]
+fn a_refusal_of_lowering_names_its_issue() {
+    let source = "module m
+const fn sum(a: i64, b: i64) -> i64 => a + b
+fn g(xs: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(sum, xs)
+";
+    let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
+    lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice();
+        let refused = reports.iter().find(|report| report.notes == [issue]);
+        assert!(
+            refused.is_some_and(|report| report.message.contains("this form of core's `reduce`")),
+            "{reports:?}"
+        );
+    });
 }

@@ -94,6 +94,11 @@ pub(super) fn header_constants<'a>(
         );
         let mut typer = typer.report_calls(reports, Part::Default);
         let value = typer.expression_use(written, ty);
+        if declaration.kind == DeclarationKind::Enum {
+            // TYPE-7, ERR-9: selection can now resolve calls and configuration
+            // that were unknown when the members were numbered.
+            typer.report_failed_constant(written, &integer, written.at(), "an enum number");
+        }
         (value, diagnostics)
     };
     for (index, written, ty) in numbers.chain(generics) {
@@ -116,9 +121,25 @@ pub(super) fn header_constants<'a>(
         } else {
             None
         };
-        let (value, diagnostics) = read(written, place);
+        let (value, mut diagnostics) = read(written, place);
+        // EXPR-9: the constant reader does not enter each call and `if` of a
+        // computed default, and this reading does.
+        for warning in diagnostics.take_warnings() {
+            sink.defer_warning(warning);
+        }
         let refused = (sink.as_slice().iter()).any(|previous| previous.primary == written.at());
-        if diagnostics.has_errors() && !refused && declaration.kind != DeclarationKind::Enum {
+        if declaration.kind == DeclarationKind::Enum {
+            // ERR-9: keep the original report when numbering already failed.
+            if !super::read_results::has_error_in(sink, written.at()) {
+                if diagnostics.has_errors() {
+                    for report in diagnostics.as_slice() {
+                        sink.emit(report.clone());
+                    }
+                } else if value.ty != integer && value.ty != Type::Unknown {
+                    crate::declared::not_an_integer(written.at(), &format!("`{}`", value.ty), sink);
+                }
+            }
+        } else if diagnostics.has_errors() && !refused {
             let default = written.retain();
             for report in diagnostics.as_slice() {
                 if settled_operator_error(

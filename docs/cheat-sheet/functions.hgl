@@ -14,6 +14,10 @@ const fn use_callback(type: const fn(i64) -> i64) -> i64 => 1
 
 const fn ordinary(type: i64) -> i64 => type
 
+# UNIT-12, FN-15. The parameter hides the constant throughout the body.
+const count: i64 = 7
+const fn bump(var count: i64) { count += 1 }
+
 # FN-17, UNIT-5: written names in one callback signature must be distinct.
 # expect-error(name, "name.duplicate")
 const fn duplicate_labels(f: const fn(x: i64, x: i64) -> i64) -> i64 => f(1, 2)
@@ -93,6 +97,40 @@ fn latest(lots: i64) -> i64 => composed(fn(n: i64) -> i64 {
     when { return n }
 }, lots)
 
+# GEN-13a, GEN-6f: a literal decides the kind of a plain parameter.
+operator count_units<N>(x: f64) -> i64
+impl const fn count_units<N>(x: f64) -> i64 requires type(N) in {i64} => 1
+# FN-17d.5: an operator reference supplies the same value.
+const fn read_units(f: const fn(f64) -> i64) -> i64 => f(1.0)
+test written_value {
+    assert count_units<4>(1.0) == 1
+    assert read_units(count_units<4>) == 1
+}
+
+# GEN-5b, FN-15: the graph lifts only the candidate without var.
+operator advance_count<T>(value: T) -> i64
+impl const fn advance_count(var value: i64) -> i64 {
+    value += 1
+    return value
+}
+impl const fn advance_count<T>(value: T) -> i64 => 0
+fn wired(count: i64) -> i64 => advance_count(count)
+
+# GEN-6j: a temporal callback needs a temporal candidate.
+operator adjust_tick<V>(f: fn(V) -> V, x: V) -> V
+impl const fn adjust_tick(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+impl fn adjust_tick(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
+fn next_tick(x: i64) -> i64 { when { return x + 1 } }
+# expect-error(operator, "operator.no_candidate")
+const fn cannot_adjust(x: i64) -> i64 => adjust_tick(next_tick, x)
+fn same_tick<T>(x: T) -> T => x
+# expect-error(operator, "operator.no_candidate")
+const fn cannot_specialize(x: i64) -> i64 => adjust_tick(same_tick<i64>, x)
+
+# GEN-5d, GEN-16: a text conversion cannot create an optional delta.
+# expect-error(operator, "operator.no_candidate")
+const fn nullable_text(value: str?) -> str => convert<str>(value)
+
 # GEN-6g, EXPR-5, FN-6: the omitted factors become a list<f64>.
 operator calibrated<T, C>(reading: T, factors: C = [1]) -> T
 impl const fn calibrated<U>(reading: U, factors: list<U>) -> U requires mul_(U, U) -> U {
@@ -139,7 +177,7 @@ const fn folded<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f})
     requires associative(f) => f(...args)
 
 const fn relayed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
-    requires associative(f) => folded(f, ...args)
+    requires !(!associative(f)) => folded(f, ...args)
 
 test a_stated_law_goes_on_with_the_pack { assert relayed(add_<i64>, 2, 3) == 5 }
 
@@ -177,6 +215,22 @@ const fn increment_entry<U, const key: str, ...Ps>(
         || each k in arg_keys(Ps) { Ps[k] == i64 }
     => increment<Ps[key]>(value)
 
+# GEN-7b, GEN-10: what an `each` states of every type it states of an entry.
+operator filled_in<T>(cell: T) -> bool
+impl const fn filled_in(cell: str) -> bool => cell != ""
+impl const fn filled_in(cell: i64) -> bool => cell != 0
+
+const fn led_by_a_value<...Ts{1:*}>(row: tuple<...Ts>) -> bool
+    requires each T in types(Ts) { filled_in(T) -> bool } => filled_in(row[0])
+
+const fn first_two<...As>(args: ...As) -> i64
+    requires each A in types(As) { A == i64 } => args[0] + args[1]
+
+test an_operator_on_an_entry {
+    assert led_by_a_value(("east", 0))
+    assert first_two(2, 3, 4) == 5
+}
+
 # GEN-32: the tuple supplies the types, and the unnamed argument supplies key 0.
 operator tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
 impl const fn tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
@@ -190,6 +244,33 @@ abstract struct Shape { name: str }
 abstract struct Flat : Shape { sides: i64 }
 struct Square : Flat {}
 struct Round : Shape {}
+
+# GEN-2b.6, TYPE-10. The list supplies the parent of Round.
+const fn pick<T>(one: T, many: list<T>) -> T => one
+const fn picked(x: Round, xs: list<Shape>) -> str => pick(x, xs).name
+
+# GEN-2b.6, GEN-5. The second occurrence in the pair supplies Shape.
+const fn pick_pair<T>(one: T, pair: tuple<T, list<T>>) -> T => one
+const fn paired_name(x: Round, xs: list<Shape>) -> str => pick_pair(x, (x, xs)).name
+operator pick_many<T>(one: T, many: list<T>) -> i64
+impl const fn pick_many<T>(one: T, many: list<T>) -> i64 => 1
+const fn picked_count(x: Round, xs: list<Shape>) -> i64 => pick_many(x, xs)
+
+# EXPR-9, GEN-2b.6. The key decides K while the value widens T.
+const fn pick_keyed<T, K>(one: T, many: dict<K, T>) -> T => one
+const fn keyed_name(x: Round, y: Shape) -> str => pick_keyed(x, {1: y}).name
+
+# GEN-2d, CTRL-10. Only branches giving a row supply its length.
+const fn cols<const N: i64 = 3>(rows: list<list<i64, N>>) -> i64 => N
+const fn columns(c: bool) -> i64 => cols([if c { [1, 2] } else { [3, 4] }])
+const fn width<const N: i64 = 3>(xs: list<i64, N>) -> i64 => N
+const fn measured_width(c: bool) -> i64 => width(if c { return 0 } else { [1, 2] })
+
+test inferred_dimensions {
+    assert measured_width(true) == 0
+    assert measured_width(false) == 2
+    assert columns(true) == 2 && columns(false) == 2
+}
 
 operator kind<T>(value: T) -> str
 impl const fn kind(value: Shape) -> str => "shape"
@@ -210,6 +291,16 @@ test operator_with_its_pack_written {
     assert passes(filled<i64, str>, (3, "east"))
     assert !passes(filled<i64, str>, (0, "east"))
 }
+
+# GEN-17, GEN-6g: the default reads the forwarded callback input.
+const lots_key: str = "lots"
+const fn is_count<T>(sample: T?) -> bool => T is i64
+operator counts_lots<...Ps>{count: bool = is_count<Ps[lots_key]>(null)}(f: const fn(...{Ps}) -> i64) -> bool
+impl const fn counts_lots<...Qs>{count: bool}(f: const fn(...{Qs}) -> i64) -> bool => count
+const fn check_lots<...Us>(f: const fn(...{Us}) -> i64) -> bool
+    requires lots_key in arg_keys(Us) => counts_lots(f)
+
+test forwarded_lots { assert check_lots(one_more) }
 
 # GEN-7c, GEN-13b. Prove both requirements at the forwarding call.
 const fn labelled<T, Name>(x: T) -> T requires T == i64 && type(Name) == str => x

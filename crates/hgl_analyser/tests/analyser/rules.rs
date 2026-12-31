@@ -378,6 +378,16 @@ fn an_import_after_a_declaration_is_rejected() {
     // It is bound all the same.
     let app = checked.program.module("app").unwrap();
     assert_eq!(app.files[0].imports.len(), 3);
+
+    // UNIT-2: either kind of test alone ends the imports.
+    for first in ["test {}", "test t { assert true }"] {
+        let app = format!("module app\n{first}\nuse lib as dep\n");
+        let checked = check(&[("lib.hgl", "module lib\n"), ("app.hgl", &app)]);
+        assert_eq!(
+            checked.summary(),
+            ["app.hgl:3:1 module/import.misplaced UNIT-2"]
+        );
+    }
 }
 
 /// UNIT-12: a `use` binds no name already bound in its file. UNIT-2:
@@ -1270,6 +1280,36 @@ fn native_parts_match_whether_a_finite_constraint_is_present() {
             "provider.hgl:4:22 name/native.signature NATIVE-2",
             "provider.hgl:5:22 name/native.signature NATIVE-2",
         ]
+    );
+}
+
+/// NATIVE-2, GEN-36: both spellings of inequality match in either
+/// direction, even with operands reversed. Positive equality still differs.
+#[test]
+fn native_parts_match_nonbinding_inequality() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            r#"module probe.inequality
+native const fn direct<T, U>(x: T, y: U) -> i64 requires T != U
+native const fn reverse<T, U>(x: T, y: U) -> i64 requires !(T == U)
+native const fn positive<T, U>(x: T, y: U) -> i64 requires T == U
+"#,
+        ),
+        (
+            "provider.hgl",
+            r#"module probe.inequality part provider
+native const fn direct<T, U>(x: T, y: U) -> i64 requires !(T == U) {}
+native const fn reverse<A, B>(x: A, y: B) -> i64 requires B != A {}
+native const fn positive<T, U>(x: T, y: U) -> i64 requires !(T == U) {}
+"#,
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        ["provider.hgl:4:17 name/native.signature NATIVE-2"],
+        "{}",
+        checked.report
     );
 }
 

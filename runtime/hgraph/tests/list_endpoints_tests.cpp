@@ -526,6 +526,15 @@ struct FixedRefused {
     }
 };
 
+/// TYPE-16e.3, TYPE-16f.3,7, END-3: slot 1 is outside the resulting size.
+struct FixedContradiction {
+    static constexpr auto name = "test::fixed_contradiction";
+
+    static void eval(hgraph::In<"size", hgraph::TS<i64>> size, hgraph::Out<Pair> out_) {
+        hglrt::publish(out_, list_delta<std::array<i64, 2>>{.updated = {{1, 9}}, .size_modified = size.value()});
+    }
+};
+
 /// TYPE-16: a fixed list keeps its size. A size change alone has no code.
 struct FixedResize {
     static constexpr auto name = "test::fixed_resize";
@@ -557,6 +566,14 @@ TEST_CASE("a delta a list cannot take fails its publication (TYPE-16, EXPR-3)") 
                   (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
                       const auto indices = replayed(wiring, Dense<i64>{0, outside});
                       hgraph::wire<Sink<Pair>>(wiring, hgraph::wire<FixedRefused>(wiring, indices));
+                  });
+              }) == "value.index_out_of_range");
+    }
+    for (const i64 written : {i64{1}, i64{-1}, i64{-3}}) {
+        CHECK(code_raised([&] {
+                  (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+                      const auto size = replayed(wiring, Dense<i64>{written});
+                      hgraph::wire<Sink<Pair>>(wiring, hgraph::wire<FixedContradiction>(wiring, size));
                   });
               }) == "value.index_out_of_range");
     }

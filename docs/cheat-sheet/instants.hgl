@@ -18,6 +18,7 @@ test literals {
     assert @1884-01-01T00:00-05:00[America/New_York] - 60d == early_new_york
     assert instant - offset == 4h
     assert elapsed == 90m
+    assert 0.0000000003125d == 27us
     assert day + settles == @2026-10-24
     assert day + 1B == @2026-07-27
     assert day_of_week(day) == DayOfWeek.friday
@@ -29,7 +30,15 @@ const fn hour_known() -> i64 => hour_of<written>()
 # expect-error(type, "generic.argument_constant")
 const fn hour_unknown() -> i64 => hour_of<zoned>()
 
+# EXPR-6, LEX-12: only the second guard reads the time.
+const fn wide<T>(at: T) -> bool => true
+const fn flag<const b: bool>() -> bool => b
+const fn skipped() -> bool => flag<false && !wide(@2026-07-24T12:00[Europe/London])>()
+# expect-error(type, "generic.argument_constant")
+const fn reached() -> bool => flag<true && !wide(@2026-07-24T12:00[Europe/London])>()
+
 test zoned_constants {
+    assert !skipped()
     assert hour_known() == 12
 }
 
@@ -255,6 +264,15 @@ fn priced(price: f64) -> f64 {
 fn known(price: f64) -> bool { when valid([]) { return valid(price) } }
 fn has_price(price: f64) -> bool => known(priced(price))
 
+# TIME-1, TIME-7, TYPE-15: read the optional before clearing a null.
+fn quoted_price(price: f64?) -> f64? {
+    inject out
+    when {
+        out = price
+        if out == null { invalidate(out) }
+    }
+}
+
 struct Quote {
     bid: f64
     ask: f64
@@ -285,8 +303,10 @@ fn cleared_first(price: f64) -> f64 {
 }
 
 test clears {
+    assert eval quoted_price([null, 1.0, null, 2.0]) == [_, 1.0, _, 2.0]
     assert eval priced(price: [1.0, -1.0, 2.0]) == [1.0, _, 2.0]
-    assert eval has_price(price: [1.0, -1.0, 2.0]) == [true, false, true]
+    # TIME-7, END-4: only the loss of a held price wakes the reader.
+    assert eval has_price(price: [-1.0, 1.0, -1.0, -1.0, 2.0]) == [_, true, false, _, true]
 }
 
 /** Whether a price came before this one. */

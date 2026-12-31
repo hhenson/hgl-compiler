@@ -477,11 +477,11 @@ fn removing_a_valid_fixed_list_can_clear_its_child_slots() {
     let result = format!("list<{fixed}>");
     let body = format!(
         "invalidate(out)\n\
-         out = delta<{result}>(updated: [0: delta<{fixed}>(updated: \
-         [0: delta<list<i64>>(size_modified: 2, updated: [0: 3])])])\n\
-         out = delta<{result}>(removed: [0])\n\
-         out = delta<{result}>(updated: [0: delta<{fixed}>(updated: \
-         [0: delta<list<i64>>(size_modified: -1, updated: [0: 7])])])"
+         out = delta<{result}>(updated: {{0: delta<{fixed}>(updated: \
+         {{0: delta<list<i64>>(size_modified: 2, updated: {{0: 3}})}})}})\n\
+         out = delta<{result}>(removed: {{0,}})\n\
+         out = delta<{result}>(updated: {{0: delta<{fixed}>(updated: \
+         {{0: delta<list<i64>>(size_modified: -1, updated: {{0: 7}})}})}})"
     );
     assert_eq!(in_handler("x: i64", &result, &body), [6]);
 }
@@ -1177,6 +1177,24 @@ fn a_part_that_the_program_does_not_show_invalidated_is_left_to_the_run() {
             "if at > 1 { invalidate(out.ask) } else { invalidate(out) }\nout.ask = step"
         ),
         [6]
+    );
+}
+
+/// CTRL-6, TIME-7: check the default itself, but merge only possible exits.
+#[test]
+fn an_unreachable_default_cannot_clear_an_invalidation() {
+    for (other, expected) in [("case false: return", vec![10]), ("", vec![])] {
+        let body =
+            format!("switch b {{\ncase true: invalidate(out)\n{other}\ndefault: {{}}\n}}\nout = 1");
+        assert_eq!(in_handler("b: bool", "i64", &body), expected);
+    }
+    assert_eq!(
+        in_handler(
+            "b: bool",
+            "i64",
+            "switch b {\ncase true: return\ncase false: return\ndefault: invalidate(out)\nout = 1\n}"
+        ),
+        [9]
     );
 }
 

@@ -6,7 +6,7 @@
 
 parser: done
 
-- A documentation comment attaches to the declaration after it; repeated or unattached ones rejected
+- A documentation comment attaches to the declaration after it; repeated or unattached ones rejected. An unclosed comment gets only the lexer error (LEX-2).
 - Native properties follow the attachment rules for struct fields, and the documentation model carries their own sections
 - A code in a module's `errors` block (ERR-16) takes the comment before it
 - A mesh takes a comment on its declaration (MESH-1).
@@ -28,16 +28,17 @@ docs: done
 
 parser: done
 
+- Requirement keys keep clock and offset colons (LEX-11, LEX-12). Markdown reference definitions remain prose (SDOC-7).
 - A fence opening outside the section's four-space margin starts unheaded prose. The parser keeps its body and closing line with that prose (#2302).
 - An outdented fence that ends `Examples:` emits the local warning `doc.example_indent` at its `hgl` opener and at each later one, until a heading or prose at the margin (#2233, #2373, #3701).
 
-analyser: partial
+analyser: done
 
 - A mesh accepts its key and written options in `Args:`.
 - A key of an `Args:` or a `Type Args:` section, a name and a `:` four spaces in once SDOC-2's common indentation is removed, names a parameter or a generic parameter of what the comment documents; a declaration with none has none to name (`doc.unknown_key`). This includes an individual error code's attached documentation and an application's (SDOC-1)
-- Left: `Requires:` and `Properties:` keys, which the chapter does not say how to write; `Args:` of a struct, whose fields are its construction's arguments
+- A struct has no `Args:` keys. Fields have their own comments. `Requires:` matches the written requirement and `Properties:` matches operator property names (GEN-9).
 
-docs: partial
+docs: done
 
 - Recognized headings, including `Options:`, `Rules:` and `Status:`, in JSON and HTML
 - Authored headings with an indented body keep their headings in HTML and remain unrecognized in JSON, including when the body starts after a blank line. A heading starts a root Markdown paragraph, so list items, block quotes and paragraph continuations remain prose
@@ -45,7 +46,7 @@ docs: partial
 - Repeated `Args:` and `Type Args:` sections keep separate JSON entries and ordered prose. HTML combines their descriptions in one row per parameter (#3483).
 - An entry the HTML tables have no row for, such as the `path` of a service (SVC-3) or a key in an application's comment, is listed under its key before the section's prose, with its fences as examples. A link reference definition holds for the whole section, its table rows included, and the first of two in source order wins (SDOC-7, #4484)
 - Fenced Markdown preserves literal text in headings and entries
-- Left: key spelling of Requires, Properties and a struct’s Args
+- JSON includes requirement and property entries. HTML lists them before the section prose, including its displayed examples.
 
 ## SDOC-4
 

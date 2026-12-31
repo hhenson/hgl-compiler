@@ -75,6 +75,30 @@ pub(crate) fn analyse_files_with_selections(
     crate::analyse_with_selections(&test_inputs(sources, files, diagnostics), diagnostics)
 }
 
+/// SVC-17, SVC-48: checking more members of the same channel does not
+/// repeat the walk that finds its call, even when the call comes last.
+#[test]
+fn channel_member_reads_share_the_search_for_calls() {
+    let scans = [1, 64].map(|count| {
+        let reads: String = (0..count)
+            .map(|i| format!("    let s{i} = wire.status\n"))
+            .collect();
+        let body = format!(
+            "feed heard() -> i64\nchannel wire(send: i64) -> i64\n\
+             adaptor listener serves heard {{\n{reads}    heard = wire(1)\n}}\n"
+        );
+        let (diagnostics, walks) = analyse_with_core(
+            &body,
+            || crate::values::CHANNEL_SCANS.set(0),
+            || crate::values::CHANNEL_SCANS.get(),
+        );
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        walks
+    });
+    assert!(scans[0] > 0);
+    assert_eq!(scans[0], scans[1]);
+}
+
 /// TST-13, SDOC-9: restoring one item must produce the complete diagnostics
 /// of a fresh analysis, including examples attached to that declaration.
 #[test]
@@ -886,7 +910,7 @@ fn sequence_warning_in_example_uses_mapped_text() {
         "[\n    >     1, 2\n    > ]"
     );
     assert!(
-        warning.notes[0].contains("let members: set<i64> = [\n          1, 2\n      ]"),
+        warning.notes[0].contains("let members: set<i64> = {\n          1, 2\n      }"),
         "{warning:?}"
     );
 }
@@ -924,7 +948,7 @@ fn sequence_warning_in_grouped_block_tail() {
     };
     let span = warning.primary.span;
     assert_eq!(&source[span.start as usize..span.end as usize], "[1,2]");
-    assert!(warning.notes[0].contains("let members: set<i64> = [1,2]"));
+    assert!(warning.notes[0].contains("let members: set<i64> = {1,2}"));
 }
 
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
@@ -1108,33 +1132,33 @@ mod dependent_indices {
         let program = analyse_module(concat!(
             "module m\n",
             "operator build<T>() -> T\n",
-            "impl const fn build<T>() -> bool requires T == bool => false\n",
+            "impl const fn build<T>() -> list<i64> requires T == list<i64> => [7]\n",
             "const fn make_opt<T>() -> T? => null\n",
             "const fn apply_one(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
-            "const fn close_over<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
-            "const fn passed_arg<T>(src: T?) -> i64 => (fn(p) => p[0])(src)\n",
-            "const fn typed_param<T>(x: T) -> i64 {\n",
+            "const fn close_over<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(i: i64) => src[i])(0)\n",
+            "const fn passed_arg<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(p) => p[0])(src)\n",
+            "const fn typed_param<T>(x: T) -> i64 requires T in {list<i64>} {\n",
             "    let f = fn(p: T?) => p[0]\n",
             "    return 0\n",
             "}\n",
-            "const fn grouped_unused<T>(src: T?) -> i64 {\n",
+            "const fn grouped_unused<T>(src: T?) -> i64 requires T in {list<i64>} {\n",
             "    let f = (fn(i: i64) => src[i])\n",
             "    return 0\n",
             "}\n",
-            "const fn grouped_statement<T>(src: T?) -> i64 {\n",
+            "const fn grouped_statement<T>(src: T?) -> i64 requires T in {list<i64>} {\n",
             "    (fn(i: i64) => src[i])\n",
             "    return 0\n",
             "}\n",
-            "const fn unused_captured<T>(src: T?) -> i64 {\n",
+            "const fn unused_captured<T>(src: T?) -> i64 requires T in {list<i64>} {\n",
             "    let f = fn(i: i64) => src[i]\n",
             "    return 0\n",
             "}\n",
-            "const fn retained_dependent<T>(src: T?) -> i64 => apply_one(fn(i: i64) => src[i], 0)\n",
-            "fn graph_close<T>(src: T?) -> i64 => (fn(i: i64) => src[i])(0)\n",
-            "fn graph_passed<T>(src: T?) -> i64 => (fn(p) => p[0])(src)\n",
-            "fn graph_nested<T>(src: T?) -> i64 => (fn(i: i64) => (fn(j: i64) => src[i + j])(0))(0)\n",
-            "fn call_produced_operator<T>(i: i64) -> i64 requires T == bool => (fn() -> i64 => build<T>()[i])()\n",
-            "const fn call_produced_nullable<T>() -> i64 => (fn() -> i64 => make_opt<T>()[0])()\n",
+            "const fn retained_dependent<T>(src: T?) -> i64 requires T in {list<i64>} => apply_one(fn(i: i64) => src[i], 0)\n",
+            "fn graph_close<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(i: i64) => src[i])(0)\n",
+            "fn graph_passed<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(p) => p[0])(src)\n",
+            "fn graph_nested<T>(src: T?) -> i64 requires T in {list<i64>} => (fn(i: i64) => (fn(j: i64) => src[i + j])(0))(0)\n",
+            "fn call_produced_operator<T>(i: i64) -> i64 requires T == list<i64> => (fn() -> i64 => build<T>()[i])()\n",
+            "const fn call_produced_nullable<T>() -> i64 requires T in {list<i64>} => (fn() -> i64 => make_opt<T>()[0])()\n",
             "const fn unrelated_concrete<T>(x: T, xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
             "fn graph_concrete<T>(x: T, xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
             "const fn concrete_generic_call<T>(x: T) -> i64 => (fn() -> i64 => make_opt<list<i64>>()[0])()\n",

@@ -8,8 +8,35 @@ fn approved_tick(price: i64, open: bool, const adjustment: i64) -> i64 {
 const fn tick_label(price: i64) -> str =>
     if price > 100 { "high" } else { "regular" }
 
+# CTRL-10, EXPR-5, TYPE-14. Closed markets quote no fee.
+const fn fee_bps(open: bool, preferred: bool) -> f64? {
+    let rate = if open && preferred { 1.5 } else if open { 2 } else { null }
+    return rate
+}
+
 test only_open_market_prices_publish {
+    assert fee_bps(false, false) == null
+    assert fee_bps(true, true) == 1.5
+    assert fee_bps(true, false) == 2.0
     assert tick_label(100) == "regular"
     assert eval tick_label([100, 102]) == ["regular", "high"]
     assert eval approved_tick([100, _, 102, _, 104], [_, true, _, false], 1) == [_, _, 103]
+}
+
+# TIME-7, END-4. A rejected tick withdraws the previous quote once.
+fn checked_tick(price: i64, const adjustment: i64) -> i64 {
+    inject out
+    when {
+        out = price + adjustment
+        if out <= 0 { invalidate(out) }
+    }
+}
+
+fn available(price: i64) -> bool {
+    when valid([]) { return valid(price) }
+}
+fn has_quote(price: i64) -> bool => available(checked_tick(price, -1))
+
+test a_rejected_tick_withdraws_a_quote_once {
+    assert eval has_quote([1, 101, 1, 1, 102]) == [_, true, false, _, true]
 }

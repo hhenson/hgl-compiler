@@ -2074,6 +2074,71 @@ test options {
     );
 }
 
+/// TST-4, CTRL-10: an `if` gives the trace that its branches give, on either
+/// side and in a block or not. CTRL-16: a condition on a type leaves one
+/// branch, and the other, a trace, makes no trace of the `if`.
+#[test]
+fn conditional_traces_compare_as_traces() {
+    let checked = common::module(
+        r#"abstract struct Shape { id: i64 }
+struct Round : Shape { radius: i64 }
+fn pass(x: i64) -> i64 => x
+test chosen {
+    let seen = eval pass([1, _])
+    let other = eval pass([2, _])
+    let first = true
+    assert (if first { seen } else { other }) == [1, _]
+    assert [1, _] == (if first { seen } else { other })
+    assert ({ if first { seen } else { other } }) == [1, _]
+    assert (if first {
+        let kept = seen
+        kept
+    } else if !first { other } else { eval pass([3]) }) != [2, _]
+    assert (if Round is Shape { 3 } else { seen }) == 3
+    assert (if first { seen } else { other }) == ["wrong", _]
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:17:51 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-9, TYPE-14: a recorded `atomic<V>` replays at no input that takes no
+/// connection of one, `V?` as V. A recorded V replays at both.
+#[test]
+fn a_recorded_atomic_is_no_trace_of_its_payload() {
+    let checked = common::module(
+        r#"fn whole(x: i64) -> atomic<list<i64>> { when { return [x] } }
+fn parts(x: i64) -> list<i64> { when { return [x] } }
+fn wants(xs: list<i64>) -> i64 { when { return 1 } }
+fn takes(xs: list<i64>?) -> i64 { when { return 1 } }
+fn wants_whole(xs: atomic<list<i64>>) -> i64 { when { return 1 } }
+test recorded {
+    let atomic_trace = eval whole([1])
+    let list_trace = eval parts([1])
+    assert eval wants(atomic_trace) == [1]
+    assert eval takes(atomic_trace) == [1]
+    assert eval wants_whole(atomic_trace) == [1]
+    assert eval wants(list_trace) == [1]
+    assert eval takes(list_trace) == [1]
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:23 type/type.mismatch EXPR-5",
+            "m.hgl:11:23 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// TST-4, EXPR-13: the pending tolerance does not mask errors in the eval
 /// target, option expression, or comparison operand.
 #[test]
@@ -2182,5 +2247,45 @@ test options {
         ],
         "{}",
         checked.report
+    );
+}
+
+/// TST-3, TST-4, TST-7: notation belongs to one run and its written expectation.
+#[test]
+fn independent_runs_can_use_different_trace_styles() {
+    let checked = module(
+        "test styles {
+    assert eval pass([7]) == eval pass([0s: 7])
+    let timed = eval pass([0s: 7])
+    assert timed == { eval pass([7]) }
+    assert eval pass([7]) == { [0s: 7] }
+}",
+    );
+    assert_eq!(checked.summary(), ["m.hgl:35:32 type/trace.style TST-7"]);
+}
+
+/// TST-5, CTRL-10: only the input can give a whole abstract value.
+#[test]
+fn abstract_expectations_check_block_tails_and_both_arms() {
+    let checked = check(&[(
+        "m.hgl",
+        "module m
+abstract struct Shape { x: i64 }
+struct Round : Shape {}
+fn pass(s: Shape) -> Shape => s
+test t {
+    let r = Round(x: 1)
+    assert eval pass([r]) == { [r] }
+    assert eval pass([r]) == if true { [r] } else { [r] }
+    assert eval pass([r]) == { [delta<Shape>(x: 1)] }
+}",
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:33 type/type.mismatch TST-5",
+            "m.hgl:8:41 type/type.mismatch TST-5",
+            "m.hgl:8:54 type/type.mismatch TST-5",
+        ]
     );
 }

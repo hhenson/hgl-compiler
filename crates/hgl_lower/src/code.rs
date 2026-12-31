@@ -19,13 +19,16 @@ pub use call::{
 };
 pub use collection::{Changes, Collection};
 pub use element::Element;
-pub use format::{Format, FormatArgument, FormatPart};
+pub use format::{
+    Format, FormatArgument, FormatConversion, FormatError, FormatFailure, FormatInput,
+    FormatOption, FormatPart,
+};
 pub(crate) use function::locals;
 pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};
 pub use part::{Compare, Make, Member, Part, Step};
 pub use value::{
-    Constant, Flow, Propagation, Selection, Taken, Tested, Value, ValueKind, Values, null_only,
-    question, struct_operand,
+    Constant, Flow, Propagation, ResultOp, Selection, Taken, Tested, Value, ValueKind, Values,
+    null_only, question, struct_operand,
 };
 
 use crate::copies::Copies;
@@ -35,6 +38,15 @@ use crate::wire::Reading;
 use hgl_analyser::hir::{Body, Expr, ExprKind, LocalId, Stmt};
 use hgl_analyser::{LocalKind, Program, Signature, Type};
 use hgl_diagnostics::Location;
+
+/// ERR-12, TYPE-9, TYPE-14. A hook reads the atomic payload. An outer
+/// omission marker does not make that payload nullable.
+pub(crate) fn declared_read(ty: &Type) -> &Type {
+    match ty.omission_removed() {
+        Type::Atomic(inner) => inner,
+        ty => ty,
+    }
+}
 
 /// A run of statements in source order (CTRL-5).
 #[derive(Debug, Clone, Default)]

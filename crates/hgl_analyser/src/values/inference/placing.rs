@@ -8,7 +8,7 @@ use super::{
     needs_argument_place, pack_bounds, reads_by_place, resized_list, unfound,
 };
 use crate::body::TokenSite;
-use crate::declared::{mentions, names_parameter};
+use crate::declared::{mentions, names_parameter, with_open_deltas};
 use crate::hir::{self, Expr, ExprKind};
 use crate::program::{DeclarationKind, Role};
 use crate::substitution::Specialization;
@@ -132,7 +132,19 @@ impl<'a> Typer<'a> {
         } else {
             Vec::new()
         };
+        let forwards = |types: &[Type]| {
+            #[cfg(test)]
+            super::PACK_INSPECTIONS.set(super::PACK_INSPECTIONS.get() + types.len());
+            forwards_caller_pack(types, &self.env.signature.generics)
+        };
         let placing = Placing {
+            written_forwards: places
+                .written_pack
+                .is_some_and(|(_, types)| forwards(types)),
+            bound_forwards: type_packs
+                .iter()
+                .map(|pack| forwards(&pack.types))
+                .collect(),
             places,
             settled,
             assigned: &given.assigned,
@@ -408,11 +420,10 @@ impl<'a> Typer<'a> {
         // under `...Us{2}`. One whose place a pack of unknown
         // length may move is not known; the count is held at the
         // call (`pack.cardinality`).
-        let enclosing = &self.env.signature.generics;
         let program = self.env.program;
-        let at_place = |types: &[Type]| {
+        let at_place = |types: &[Type], forwards: bool| {
             let position = pack.as_ref()?.0;
-            if forwards_caller_pack(types, enclosing) {
+            if forwards {
                 Some(
                     i64::try_from(position)
                         .ok()
@@ -430,13 +441,14 @@ impl<'a> Typer<'a> {
         places
             .written_pack
             .filter(|(written, _)| *written == generic)
-            .and_then(|(_, types)| at_place(types))
+            .and_then(|(_, types)| at_place(types, placing.written_forwards))
             .or_else(|| {
                 placing
                     .type_packs
                     .iter()
-                    .filter(|bound| bound.parameter == generic)
-                    .find_map(|bound| at_place(&bound.types))
+                    .zip(&placing.bound_forwards)
+                    .filter(|(bound, _)| bound.parameter == generic)
+                    .find_map(|(bound, &forwards)| at_place(&bound.types, forwards))
             })
     }
 
@@ -481,15 +493,10 @@ impl<'a> Typer<'a> {
             }
             (None, _) => (resolved_type(pattern), false),
         };
-        // GEN-2b, TYPE-16: a plain value gives a bare delta pattern no
-        // type argument, since several types can publish the same value.
-        let ty = if matches!((&ty, pattern), (Type::Delta(of), Type::Delta(parameter))
-            if **of == Type::Unknown && matches!(**parameter, Type::Parameter { .. }))
-        {
-            Type::Unknown
-        } else {
-            ty
-        };
+        // GEN-2b, TYPE-16: a plain value gives a delta pattern, at any
+        // depth, no type argument, since several types can publish the same
+        // value. The call then reports the parameter it leaves open.
+        let ty = with_open_deltas(ty);
         // UNIT-8, TYPE-9, TST-5: substitute the parameter type first to
         // distinguish ordinary null from omission. A reflected window's
         // trace cell then has only the arrival type (GEN-17b).

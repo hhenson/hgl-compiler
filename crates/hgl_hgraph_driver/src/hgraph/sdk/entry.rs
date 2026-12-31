@@ -17,6 +17,17 @@ pub(super) const TOOLCHAIN_MARKER: &str = ".hgl-toolchain";
 /// What [`TOOLCHAIN_MARKER`] holds. A file with other text is not the driver's.
 const TOOLCHAIN_MARK: &str = "HGL hgraph toolchain cache\n";
 
+/// Both native keys must recognize outputs through aliases of the cache
+/// (#2543). On a cold build the directory may not exist yet.
+pub(super) fn toolchains_root(cache: &Path) -> Result<Option<PathBuf>, String> {
+    let path = cache.join(TOOLCHAINS);
+    match fs::canonicalize(&path) {
+        Ok(root) => Ok(Some(root)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
 /// The entry reserved for the toolchain selected for this build.
 pub(in crate::hgraph) fn toolchain_directory(cache: &Path, key: &str) -> PathBuf {
     cache.join(TOOLCHAINS).join(key)

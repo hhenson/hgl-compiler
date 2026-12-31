@@ -35,9 +35,11 @@ hgraph: partial
   registered state among them. Generic instances retain the
   test candidates that answer their requirements (GEN-16). Calls within a test get separate instance identities so their candidate scope cannot change production.
 - A mixed build's production and test objects share their module declaration
-  header. Test objects include their own applied generic leaf registrations
-  when needed, including those reached through another module. The emitter
-  has defensive reports for a missing test block and a return in a test.
+  header. Units that define test bodies include `hglrt/testing.h` for assertions
+  and statement markers (TST-3). Test objects include their own applied generic
+  leaf registrations when needed, including those reached through another
+  module. The emitter has defensive reports for a missing test block and a
+  return in a test.
 
 ## TST-3
 
@@ -66,16 +68,18 @@ analyser: partial
 
 - An `assert` takes a `bool` (`type.mismatch`) that is no connection (`connection.as_constant`)
 - `==` and `!=` with a trace are the harness's own comparison, a `bool`, selected through no operator. The other side is a trace of the same cells.
-- An option name other than `abs` or `rel` reports `argument.unknown` before candidate selection. Repeating either recognized option reports `argument.duplicate` at the repeated name (EXPR-10). The harness recognizes traces returned from blocks and reads the operands and option values in written order. A valid `abs` or `rel` comparison reports `trace.tolerance_unsupported` while tolerance execution is pending.
+- An option name other than `abs` or `rel` reports `argument.unknown` before candidate selection. Repeating either recognized option reports `argument.duplicate` at the repeated name (EXPR-10). The harness recognizes traces returned from blocks and conditionals (CTRL-10) and reads the operands and option values in written order. A valid `abs` or `rel` comparison reports `trace.tolerance_unsupported` while tolerance execution is pending.
 
 lowering: done
 
 - The test plan gives each boolean assertion its condition as `code::Value`. A direct comparison of trace sides keeps both sides in evaluation order and the choice of equality or inequality.
 
-hgraph: done
+hgraph: partial
 
 - Writes wiring-time assertions and intrinsic trace comparisons, reporting the first
-  differing presence, value or position.
+  differing presence, value or position. Two recordings compare their published
+  deltas even when they hold different types (TYPE-16, TST-16).
+- Left: a side that an `if` gives, in a block or not, is `target.unsupported` (CTRL-10, #4763).
 
 runner: planned
 
@@ -97,7 +101,7 @@ analyser: partial
 - A channel call is restricted to an adaptor's own body (SVC-13), so a test's eval rejects it with the local `channel.call` diagnostic.
 - The call's arguments are bound as any call's are, its generic arguments among them: a `const` parameter takes configuration and every other a trace
 - Each positional or named pack capture takes its own trace (FN-8). A heterogeneous pack infers the types it replays from those traces or takes its written types.
-- Each cell expected to be `any` is boxed independently (TYPE-8). A bound trace of `T` can replay at an input of `T?` (TYPE-14).
+- Each cell expected to be `any` is boxed independently (TYPE-8). A bound trace of `T` can replay at an input of `T?` (TYPE-14), one of an `atomic<T>` that is kept, as of a list, at neither. An `atomic<i64>` is `i64` (TYPE-9).
 - Cells and timed keys must be available before replay starts. A connection in either reports `connection.as_constant`.
 - A parameter whose type is a reflected pack member takes a trace of that member's publication type, determined once the callback supplies the pack (GEN-17).
 - A cell is written as a `return` is: a T whole or a `delta<T>`, each by its type, for a list, a set, a dictionary, a struct and a tuple; a tuple that is a T is the whole tuple, a null position a published null, and one that is no T, `(null, 3)` of a `tuple<i64, i64>`, its delta, a tuple of its positions; a window's cell is the V that arrived, its delta (TYPE-16), a generic target's window once its arguments are known
@@ -109,7 +113,7 @@ analyser: partial
 - A typed struct cell, a growing-list cell or a dictionary cell written as pairs
   can supply generic arguments of the target: the declared dictionary gives the
   cell its shape, and its entries say what the member type is (#838).
-- Rejects whole expected cells of types containing a plain abstract struct. Those expectations can use a delta, `_`, or `null` where the type admits it (TIME-9a, #3868).
+- Rejects whole expected cells of types containing a plain abstract struct, including in block tails and conditional arms (CTRL-10). Those expectations can use a delta, `_`, or `null` where the type admits it (TIME-9a, #3868).
 
 lowering: partial
 
@@ -165,7 +169,8 @@ hgl-rust: partial
 
 analyser: done
 
-- A timed trace's keys are all durations or all datetimes; constant duration and datetime keys strictly increase (`trace.key_order`), comparing datetime keys by their UTC instants on inputs and expectations; it has no `_` (`trace.placeholder`); an eval's traces and its expectation share dense or timed notation (`trace.style`), and separate timed traces can use absolute or relative keys
+- A timed trace uses either durations or datetimes. Constant keys must strictly increase in inputs and expectations (`trace.key_order`). The analyser compares datetimes by UTC instant and evaluates generic value calls and chains of additions.
+- A timed trace has no `_` (`trace.placeholder`). An eval's traces and its expectation share dense or timed notation (`trace.style`). Separate timed traces can use absolute or relative keys. Two independent evals can use different notation.
 
 runner: planned
 
@@ -215,7 +220,7 @@ runner: planned
 
 analyser: done
 
-- `assert raises` takes one string literal whose value is an accepted code of the test's module (`test.raises_code`, ERR-16): an execution code of the catalogue, `value.index_out_of_range` among them, a code of its `errors` block, or one of a module it imports
+- `assert raises` takes one string literal whose value is an accepted code of the test's module (`test.raises_code`, ERR-16). A block yielding a string is no literal. Accepted codes include an execution code of the catalogue, `value.index_out_of_range` among them, a code of its `errors` block, or one of a module it imports
 
 lowering: done
 
@@ -223,7 +228,8 @@ lowering: done
 
 hgraph: done
 
-- Emits an assertion and its `raises` block. A matching escaping failure passes after
+- Emits an assertion and its `raises` block. The whole code must match, including any U+0000 (ERR-16).
+  Assertion messages show a zero byte as `\u{0}` so the rest of the code stays visible. A matching escaping failure passes after
   successful teardown; a node whose `stop` fails after it fails the test, and is named. Assertion statements outside the harness have defensive reports.
 
 runner: planned
@@ -334,6 +340,11 @@ hgraph: partial
 runner: planned
 
 - The recorded trace as that value
+
+hgl-rust: partial
+
+- A count or duration window replays and records scalar arrivals. A departure
+  alone gives no trace cell. Passing a trace to a value function remains open (#4524).
 
 ## TST-17
 

@@ -27,7 +27,12 @@ mod ordinary;
 mod parts;
 mod repr;
 mod values;
-pub(crate) use functions::{Code, constant, expression, function, test_code};
+pub(crate) use functions::{Code, boolean_equality, constant, expression, function, test_code};
+
+/// FN-12. The Rust type a value function expects for an ordinary argument.
+pub(crate) fn ordinary_type(program: &hgl_analyser::Program, ty: &Type) -> Option<String> {
+    repr::Repr::of(program, ty).map(|repr| repr.text())
+}
 
 /// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
 pub(crate) fn write(
@@ -49,8 +54,12 @@ pub(crate) fn write(
         module,
         names,
         bindings: &node.locals,
+        buffers: Default::default(),
+        dictionaries: Default::default(),
+        indexed: Default::default(),
         result: None,
         arrives: false,
+        inline_time: false,
         testing: false,
         nested: None,
         updated: None,
@@ -111,7 +120,15 @@ pub(crate) fn write(
         return writer.piece;
     }
     // FN-3: a sink has a unit output in the engine and roots its inputs.
-    let window = node.output.as_ref().and_then(|out| Window::of(&out.ty));
+    let window = node
+        .output
+        .as_ref()
+        .and_then(|out| Window::of(lowered.program, &out.ty));
+    // TIME-7. An injected output must see writes immediately. Ordinary
+    // collections also need the window itself as storage for their snapshots.
+    let inline_time = window.as_ref().is_some_and(Window::timed)
+        && (node.locals.iter().any(|local| local.role == Role::Out)
+            || matches!(node.output.as_ref().map(|out| &out.ty), Some(Type::RollingWindow {value, ..}) if scalar_type(value).is_none()));
     // What gives the connection of a result that has parts, from its output.
     let mut joined = None;
     let (output, result, sink, end) = match &node.output {
@@ -127,7 +144,7 @@ pub(crate) fn write(
             // END-9. The arrivals of a window of a duration are the output of
             // this node, and the engine's own beside it holds them.
             let output = match &window {
-                Some(window) if window.timed() => window.element.to_owned(),
+                Some(window) if window.timed() && !inline_time => window.element.to_owned(),
                 _ => wire.clone(),
             };
             (output, format!(" -> Wire<{wire}>"), "", "")
@@ -143,10 +160,35 @@ pub(crate) fn write(
         return writer.piece;
     }
 
+    writer.inline_time = inline_time;
     writer.arrives = window.as_ref().is_some_and(|window| !window.timed());
     writer.refuse_interface();
     let body = writer.handlers();
-    let cells = writer.cells();
+    let mut cells = writer.cells();
+    let mut wakes = "";
+    let mut expire = String::new();
+    if inline_time {
+        cells.fields.push_str(" temp6: ::hgl_engine::Wakes,");
+        cells.names.push_str(" temp6: ::hgl_engine::Wakes::new(),");
+        wakes = "        fn wakes(&mut self) -> Option<&mut ::hgl_engine::Wakes> { Some(&mut self.temp6) }\n";
+        // TIME-3, END-9. An exit alone skips the handlers. A simultaneous loss
+        // wakes them even though the withdrawn input no longer reports modified.
+        let active = node
+            .inputs
+            .iter()
+            .filter(|input| input.active)
+            .map(|input| {
+                let view = writer.view(input.local);
+                format!("{}::Seen::changed(&{view})", composites::PATH)
+            })
+            .collect::<Vec<_>>()
+            .join(" || ");
+        let active = if active.is_empty() { "false" } else { &active };
+        let _ = writeln!(
+            expire,
+            "            if self.temp6.delivered() {{ temp0.update_window(None, &mut self.temp6); if !({active}) {{ return Ok(()); }} }}"
+        );
+    }
     if writer.piece.reach.broken.is_some() {
         return writer.piece;
     }
@@ -207,7 +249,7 @@ pub(crate) fn write(
 {set}{first}            Ok(Self {{{names}}})
         }}
 
-        fn run(
+{wakes}        fn run(
             &mut self,
             temp1: &Self::Consts,
             {input_names}: <Self::In as ::hgl_engine::Inputs>::Views<'_>,
@@ -216,12 +258,13 @@ pub(crate) fn write(
         ) -> Result<(), Fault> {{
 "
     );
+    text.push_str(&expire);
     text.push_str(&given);
     text.push_str(&body);
     let mut wired = format!(
         "wiring.written::<{piece_type}, _, _>({const_values}, {input_names}, [{endpoints}], [{setting_bits}])"
     );
-    if let Some(window) = window.filter(Window::timed) {
+    if let Some(window) = window.filter(|w| w.timed() && !inline_time) {
         wired = format!("let temp0 = {wired};\n    {}", window.held("temp0"));
     }
     if let Some(joined) = joined {
@@ -290,6 +333,8 @@ struct Writer<'a> {
     result: Option<&'a Type>,
     /// The output is a window that a published value arrives in.
     arrives: bool,
+    /// TIME-7. The written node manages its own timed output and exit wakes.
+    inline_time: bool,
     /// The text stands in the function of a test, whose failure is no `Fault`.
     testing: bool,
     nested: Option<&'a mut Nested<'a>>,
@@ -300,6 +345,12 @@ struct Writer<'a> {
     module: usize,
     names: &'a ProgramNames,
     locals: Vec<String>,
+    /// Mutable text locals held as growable strings until read.
+    buffers: std::collections::HashSet<LocalId>,
+    /// Ordinary dictionary parameters that cannot change (FN-15).
+    dictionaries: std::collections::HashSet<LocalId>,
+    /// Those for which the body requests an index, in declaration order.
+    indexed: std::collections::BTreeSet<LocalId>,
     piece: Piece,
 }
 

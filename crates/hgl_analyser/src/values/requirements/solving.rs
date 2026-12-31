@@ -18,11 +18,11 @@ use crate::values::requirement_solver::{
 /// How near the end of its stack a thread may be before a requirement's
 /// test is given more ([`Typer::answered`]). A level of the test takes
 /// about 35 KiB in an unoptimised build.
-const RED_ZONE: usize = 256 * 1024;
+pub(super) const RED_ZONE: usize = 256 * 1024;
 
 /// How much more stack a thread is given where it runs low: room for
 /// some dozens of levels.
-const STACK_GROWTH: usize = 4 * 1024 * 1024;
+pub(super) const STACK_GROWTH: usize = 4 * 1024 * 1024;
 
 /// GEN-3c: an open value in a trial is an unevaluated constant,
 /// whereas an open type is unknown.
@@ -47,13 +47,6 @@ pub(in crate::values) fn trial_arguments(
 /// the type it stands in supplies none.
 pub(in crate::values) fn strip_null(ty: Type) -> Option<Type> {
     without_strip_null(ty, false)
-}
-
-/// GEN-3: `ty` with each `strip_null(T)` of a resolved T read, and each
-/// other left as it is written. A requirement as stated and a query of
-/// it are both read so before they are compared (GEN-7).
-pub(in crate::values) fn strip_null_where_resolved(ty: Type) -> Type {
-    without_strip_null(ty.clone(), true).unwrap_or(ty)
 }
 
 /// `argument` with each `strip_null(T)` of a resolved T read (GEN-3d).

@@ -27,7 +27,8 @@ use super::slots::Takes;
 use super::{Fact, Typer, Written};
 use crate::body::{TokenSite, walk};
 use crate::declared::{
-    agree, agree_with_input_pattern, mentions, names_one_of, same_type, substitute_within,
+    agree, agree_with_input_pattern, mentions, names_one_of, nested_delta_refuses, same_type,
+    substitute_within,
 };
 use crate::hir::{
     Argument as Operand, BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr,
@@ -283,11 +284,21 @@ impl<'a> Typer<'a> {
             self.results.defer_type_fit();
             return value;
         }
-        if boxes && matches!(&value.ty, Type::Nullable(t) if **t != any) {
+        // TYPE-8, TYPE-11, TYPE-16b: keep the source type even when a
+        // container holds the delta. At an any? place only a present
+        // nullable payload is boxed (TYPE-14).
+        let optional = optional_box(expected);
+        let nullable = matches!(&value.ty, Type::Nullable(t) if **t != any);
+        if (boxes && nullable) || ((boxes || optional) && value.ty.contains_window_delta()) {
+            let ty = if optional && nullable {
+                expected.clone()
+            } else {
+                any
+            };
             return Expr {
                 at: value.at,
                 kind: ExprKind::Widen(Box::new(value)),
-                ty: any,
+                ty,
                 category: ValueCategory::Unsettled,
                 widened: false,
             };
@@ -576,7 +587,7 @@ impl<'a> Typer<'a> {
                         .flow
                         .stated_structs()
                         .iter()
-                        .any(|(of, _)| Self::stated_subject(of, part, None));
+                        .any(|(of, _)| self.stated_subject(of, part, None));
                     let finite = match part {
                         Type::Parameter { at, .. } if own.contains(at) => {
                             condition.as_ref().is_some_and(|condition| {
@@ -805,6 +816,114 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// EXPR-5, TYPE-14: whether `value`, of the type `actual`, fits
+    /// `expected`. The place types each entry of a tuple written out, so
+    /// `(1, 2)` fits a `tuple<f64, i64?>` that a held `tuple<i64, i64>`
+    /// does not. It types each branch of an `if` too, but for one that
+    /// returns (CTRL-10).
+    pub(super) fn admits_tuple(&self, expected: &Type, value: &Expr, actual: &Type) -> bool {
+        if self.admits(expected, actual)
+            || fits_declared_input_pattern(actual, expected)
+            || is_integer_literal(value) && accepts_float(expected)
+        {
+            return true;
+        }
+        if matches!(value.kind, ExprKind::Block { returns: true, .. }) {
+            return true;
+        }
+        if let Some(branches) = value.kind.branch_values() {
+            return !branches.is_empty()
+                && (branches.into_iter())
+                    .all(|branch| self.admits_tuple(expected, branch, &branch.ty));
+        }
+        match (expected, &value.kind, actual) {
+            (Type::Tuple(places), ExprKind::Tuple(entries), Type::Tuple(types))
+                if places.len() == entries.len() && types.len() == entries.len() =>
+            {
+                places
+                    .iter()
+                    .zip(entries)
+                    .zip(types)
+                    .all(|((place, entry), ty)| self.admits_tuple(place, entry, ty))
+            }
+            _ => false,
+        }
+    }
+
+    /// TYPE-16a, TYPE-16d.6: whether a part of `value`, of the type `actual`,
+    /// fits its open `delta<delta<T>>` in `expected` for no T
+    /// ([`nested_delta_refuses`]). A tuple written out there takes the type
+    /// of the `updated` of a tuple's delta, so it fits for some T. The parts
+    /// of a literal, an `ok` or `err` and a construction that writes no type
+    /// arguments take their places from `expected` too (EXPR-9, ERR-2). So
+    /// does each branch that an `if` has, with an `else` or none, but for one
+    /// that returns (CTRL-10). A held value has the type it has.
+    pub(super) fn open_delta_refuses(&self, expected: &Type, value: &Expr, actual: &Type) -> bool {
+        let refuses =
+            |expected: &Type, part: &Expr| self.open_delta_refuses(expected, part, &part.ty);
+        if matches!(value.kind, ExprKind::Block { returns: true, .. }) {
+            return false;
+        }
+        if let Some(branches) = value.kind.branch_values() {
+            return (branches.into_iter()).any(|branch| refuses(expected, branch));
+        }
+        let place: &Type = match expected {
+            Type::Nullable(inner) => inner,
+            other => other,
+        };
+        match (place, &value.kind) {
+            (_, ExprKind::NullableValue(inner) | ExprKind::NullRead { value: inner, .. }) => {
+                refuses(expected, inner)
+            }
+            (Type::Result { value, error }, ExprKind::Tagged { success, payload }) => {
+                refuses(if *success { value } else { error }, payload)
+            }
+            (Type::Delta(_), ExprKind::Tuple(_)) => false,
+            (Type::Tuple(places), ExprKind::Tuple(entries)) if places.len() == entries.len() => {
+                (places.iter().zip(entries)).any(|(place, entry)| refuses(place, entry))
+            }
+            (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(entries)) => {
+                entries.iter().any(|entry| refuses(element, entry))
+            }
+            (Type::List { element, .. }, ExprKind::ListComprehension { entry, .. }) => {
+                refuses(element, entry)
+            }
+            (Type::Dict { key, value }, ExprKind::Pairs(pairs)) => {
+                (pairs.iter()).any(|(left, right)| refuses(key, left) || refuses(value, right))
+            }
+            (
+                Type::Named {
+                    module,
+                    declaration,
+                    arguments,
+                    widths,
+                    ..
+                },
+                ExprKind::Construct {
+                    module: made_module,
+                    declaration: made,
+                    arguments: fields,
+                    infer_types: true,
+                    ..
+                },
+            ) if (module, declaration) == (made_module, made) => {
+                let program = self.env.program;
+                let Detail::Struct(read) = &program.modules[*module].details[*declaration] else {
+                    return false;
+                };
+                fields.iter().any(|field| {
+                    field
+                        .parameter
+                        .and_then(|index| {
+                            program.specialized_member(read, arguments, widths.as_deref(), index)
+                        })
+                        .is_some_and(|place| refuses(&place, &field.value))
+                })
+            }
+            _ => nested_delta_refuses(expected, actual),
+        }
+    }
+
     /// The one type that the `requires` leaves for a place whose type is a
     /// parameter. `None` where it leaves several, or nothing (GEN-3b.5).
     fn destination_bound(&self, expected: &Type) -> Option<Type> {
@@ -854,17 +973,33 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-7d.1: a written equality can supply a literal's context even
-    /// when the type on its other side still names an open parameter.
-    pub(super) fn symbolic_conversion_type(&self, ty: &Type) -> Option<Type> {
-        let bindings = self.flow.conversion_types();
-        if !bindings.iter().any(|(at, _)| mentions(ty, &[*at])) {
-            return None;
-        }
-        let map: Vec<_> = bindings
-            .iter()
-            .map(|(at, argument)| (*at, argument))
+    /// when the type on its other side still names an open parameter. One
+    /// type for each equality, in the order written; none where `ty` names
+    /// no parameter that one bounds.
+    pub(super) fn symbolic_conversion_types(&self, ty: &Type) -> Vec<Type> {
+        (self.symbolic_readings([ty]).into_iter())
+            .map(|[ty]| ty)
+            .collect()
+    }
+
+    /// `types` under each reading of the equalities that bounds one of them
+    /// (GEN-7d.1), both sides of a conversion under the same reading.
+    fn symbolic_readings<const N: usize>(&self, types: [&Type; N]) -> Vec<[Type; N]> {
+        let mut readings: Vec<[Type; N]> = Vec::new();
+        let Some(equal) = self.flow.equal_types() else {
+            return readings;
+        };
+        let named: Vec<_> = (equal.names())
+            .filter(|at| types.iter().any(|ty| mentions(ty, &[*at])))
             .collect();
-        Some(substitute_within(ty, &map))
+        for reading in equal.readings(&named) {
+            let map: Vec<_> = reading.iter().map(|(at, given)| (*at, given)).collect();
+            let read = types.map(|ty| substitute_within(ty, &map));
+            if !readings.contains(&read) {
+                readings.push(read);
+            }
+        }
+        readings
     }
 
     /// GEN-7d: check each admitted finite trial with the exact type
@@ -877,22 +1012,18 @@ impl<'a> Typer<'a> {
         holds: impl Fn(&Type, &Type) -> bool,
     ) -> bool {
         let [left, right] = types;
-        let projected = types.map(|ty| self.symbolic_conversion_type(ty));
-        let symbolic = projected.iter().any(Option::is_some);
-        let [equated_left, equated_right] =
-            std::array::from_fn(|side| projected[side].as_ref().unwrap_or(types[side]));
+        let readings = self.symbolic_readings(types);
         let mut named = self.env.generic_locations();
         // GEN-10h: a selected field participates like a type parameter.
         named.extend(self.flow.fields().iter().map(|field| field.at));
         named.retain(|at| {
-            [left, right, equated_left, equated_right]
-                .into_iter()
-                .any(|ty| mentions(ty, &[*at]))
+            (types.into_iter().chain(readings.iter().flatten())).any(|ty| mentions(ty, &[*at]))
         });
         let holds_symbolically = |map: &[(Location, &Argument)]| {
-            let left = substitute_within(equated_left, map);
-            let right = substitute_within(equated_right, map);
-            whole(&left) && whole(&right) && holds(&left, &right)
+            readings.iter().any(|reading| {
+                let [left, right] = reading.each_ref().map(|ty| substitute_within(ty, map));
+                whole(&left) && whole(&right) && holds(&left, &right)
+            })
         };
         let proven = match self.flow.stated_trials(&named) {
             Some(trials) => trials.iter().all(|trial| {
@@ -900,9 +1031,9 @@ impl<'a> Typer<'a> {
                 holds(
                     &substitute_within(left, &map),
                     &substitute_within(right, &map),
-                ) || symbolic && holds_symbolically(&map)
+                ) || holds_symbolically(&map)
             }),
-            None => symbolic && holds_symbolically(&[]),
+            None => holds_symbolically(&[]),
         };
         if proven {
             self.results.defer_type_fit();
@@ -1006,14 +1137,15 @@ impl<'a> Typer<'a> {
             matches!(ty, Type::Parameter { at, .. } if *at == field.at).then_some(&field.over)
         });
         self.flow.stated_structs().iter().any(|(of, stated)| {
-            Self::stated_subject(of, ty, over)
+            self.stated_subject(of, ty, over)
                 && is_or_inherits(self.env.program, stated, expected) == Some(true)
         })
     }
 
     /// Match a retained struct fact to its subject, including a pack
-    /// element whose position is guaranteed by the minimum (GEN-10).
-    fn stated_subject(of: &StatedOf, ty: &Type, over: Option<&Type>) -> bool {
+    /// element whose position is guaranteed by the minimum (GEN-10), or
+    /// that the operator being read is given (GEN-17).
+    fn stated_subject(&self, of: &StatedOf, ty: &Type, over: Option<&Type>) -> bool {
         match (of, over, ty) {
             (StatedOf::Type(of), None, Type::Parameter { .. } | Type::PackMember { .. }) => {
                 same_type(of, ty) == Some(true)
@@ -1023,6 +1155,13 @@ impl<'a> Typer<'a> {
                 Some(Type::Parameter { at: over, .. }),
                 Type::Parameter { .. } | Type::PackMember { .. },
             ) => at == over,
+            (
+                StatedOf::PackElements { pack, .. },
+                None,
+                Type::PackMember {
+                    pack: read, key, ..
+                },
+            ) if pack == read && self.env.program.gives_entry(*pack, &key.value) => true,
             (
                 StatedOf::PackElements {
                     pack,
@@ -1710,6 +1849,17 @@ pub(super) fn delta_payload(ty: &Type) -> Option<Type> {
     }
 }
 
+/// The type that something written out at `place` is read as: a `?` around it
+/// left out, and the payload of a delta that takes what is written (TYPE-14,
+/// TYPE-16). GEN-5h.2 counts a literal at any depth, so also under such a
+/// delta.
+pub(super) fn written_place(place: &Type) -> Type {
+    match place {
+        Type::Nullable(inner) => written_place(inner),
+        _ => delta_payload(place).map_or_else(|| place.clone(), |payload| written_place(&payload)),
+    }
+}
+
 /// The tuple's delta that a tuple of the type `ty` is widened to where
 /// `expected` is, the delta of that tuple or of its nullable, under a `?` or
 /// not (TYPE-16d, GEN-5d).
@@ -2298,8 +2448,8 @@ fn fit_float_arms(program: &Program, float: &mut Expr, integer: &mut Expr) -> Op
     Some(ty)
 }
 
-/// EXPR-5: true when every value `branch` gives is an integer literal, so
-/// that it is an `f64` where one is expected.
+/// EXPR-5, TYPE-14: every non-null tail must be an integer literal.
+/// An explicit null keeps the same path as an omitted else.
 ///
 /// It looks at the value tails alone and copies nothing: the returns of an
 /// anonymous function are each compared with the ones before.
@@ -2321,6 +2471,7 @@ pub(super) fn may_be_float(branch: &Expr) -> bool {
                 && (*inference == IfInference::Then
                     || otherwise.as_deref().is_none_or(may_be_float))
         }
+        ExprKind::Literal(Value::Null) => true,
         _ => is_integer_literal(branch),
     }
 }
@@ -2373,6 +2524,7 @@ fn widened_branch(program: &Program, branch: &Expr) -> Expr {
             },
             inference: *inference,
         },
+        ExprKind::Literal(Value::Null) => ExprKind::Literal(Value::Null),
         _ => ExprKind::Widen(Box::new(branch.clone())),
     };
     Expr {

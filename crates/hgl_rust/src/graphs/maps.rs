@@ -17,18 +17,20 @@
 //! what all members share, or the key. An ordinary value is captured as any value of a
 //! closure is.
 //!
-//! The keys, the values, the result and what the members share are scalars.
+//! Keys, split values and results are scalars. Members can share a scalar or a window.
 
 use std::fmt::Write as _;
 
+use hgl_analyser::Program;
 use hgl_diagnostics::Location;
 use hgl_lower::selection::Output;
 use hgl_lower::wire::{Call, Join, KeyedMap, MapSource};
 
-use super::{STR, Writer, indent, refusal, scalar_type};
+use super::{STR, Writer, indent, refused, scalar_type};
 use crate::collections::Keyed;
 use crate::names;
 use crate::program::place;
+use crate::windows::Window;
 
 /// The most dictionaries that the engine splits in one `map`.
 const MOST_SPLITS: usize = 2;
@@ -37,7 +39,7 @@ impl Writer<'_> {
     /// MAP-1, MAP-7: `map`, of which the engine runs a member for each key. `ends` as
     /// for the statements around it.
     pub(super) fn keyed_map(&mut self, map: &KeyedMap, depth: usize, ends: bool) -> String {
-        let (join, key, result) = match written(map) {
+        let (join, key, result) = match written(self.lowered.program, map) {
             Ok(form) => form,
             Err(what) => {
                 self.decline(map.at, what);
@@ -144,7 +146,7 @@ impl Writer<'_> {
         let function = match call.anonymous() {
             Some(Ok(function)) => function,
             Some(Err(unwritten)) => {
-                self.decline(unwritten.at, refusal(unwritten.reason, None));
+                self.broken(refused(unwritten.at, unwritten.reason, None));
                 return String::new();
             }
             None => {
@@ -166,7 +168,10 @@ impl Writer<'_> {
 
 /// The join of `map`, and the Rust types of its keys and of a member's result. Where it
 /// is not written, what that is.
-fn written(map: &KeyedMap) -> Result<(&'static str, &'static str, &'static str), String> {
+fn written(
+    program: &Program,
+    map: &KeyedMap,
+) -> Result<(&'static str, &'static str, &'static str), String> {
     if map.positional {
         return Err("a `map` over a list".into());
     }
@@ -190,6 +195,9 @@ fn written(map: &KeyedMap) -> Result<(&'static str, &'static str, &'static str),
                     return Err(format!("a `map` over a connection of `{ty}`"));
                 }
             }
+            // MAP-2, END-9. A new member samples the held window through wiring.outer.
+            MapSource::Whole(_) | MapSource::Captured(_)
+                if Window::of(program, &input.ty).is_some() => {}
             MapSource::Whole(_) | MapSource::Captured(_) | MapSource::Configured(_)
                 if scalar_type(&input.ty).is_none() =>
             {
@@ -202,6 +210,9 @@ fn written(map: &KeyedMap) -> Result<(&'static str, &'static str, &'static str),
         return Err("a `map` over more than two dictionaries".into());
     }
     let join = match map.known_join() {
+        // MAP-5: all literal joins take the only split's keys. An expression
+        // that needs evaluation at wiring time still needs its own support.
+        Some(_) if splits == 1 => "Inner",
         Some(Join::Inner) => "Inner",
         // MAP-8: a member has an invalid input where a dictionary lacks its key.
         Some(Join::Outer) => "Outer",

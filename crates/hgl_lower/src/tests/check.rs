@@ -1396,6 +1396,41 @@ fn a_broken_hook_value_fails_at_the_changed_operand() {
     });
 }
 
+/// FMT-3, CTRL-10. An unresolved pattern drops the arguments, but a return
+/// in one still determines the flow of the enclosing initializer.
+#[test]
+fn unresolved_format_keeps_argument_returns() {
+    use std::fmt::Write;
+
+    // Double the literal past the pattern reader's 64 KiB limit.
+    let mut source = String::from("module m\nconst p0: str = \"x\"\n");
+    for level in 1..=17 {
+        let prev = level - 1;
+        writeln!(source, "const p{level}: str = p{prev} + p{prev}").unwrap();
+    }
+    source.push_str(
+        r#"const fn show(a: bool, b: bool) -> str {
+    let result = if a { format(p17 + "{}", if b { return "early" } else { 1 }) } else { "" }
+    return result
+}
+"#,
+    );
+    let program = program(&[("m.hgl", &source)]);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let lowered = crate::lower(&program, super::LIMITS, super::PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let module = program.module_index("m").unwrap();
+    let id = (module, super::declaration(&program.modules[module], "show"));
+    let function = lowered.functions.get(id, None).unwrap();
+    assert_eq!(check::functions(std::slice::from_ref(function)), Ok(()));
+    let dump = crate::print::functions(&lowered, Some(module));
+    assert!(
+        dump.lines()
+            .any(|line| line.contains("format Unknown(") && line.ends_with(" exits")),
+        "{dump}"
+    );
+}
+
 /// Break each invariant of a value function separately (FN-1, FN-7, FN-20,
 /// GEN-2).
 #[test]
@@ -1482,8 +1517,50 @@ fn a_hook_that_gives_a_value_fails() {
     assert_eq!(check::nodes(&[node]), Err((0, "a hook gives a value")));
 }
 
+/// ERR-12, TYPE-9, TYPE-14: both comparisons test the input, even
+/// when the second operand has already been proved present.
+#[test]
+fn repeated_atomic_null_tests_keep_the_binding() {
+    use crate::code::{Tested, ValueKind as K};
+
+    for ty in ["atomic<Leg?>", "atomic<Leg?>?"] {
+        let mut node = checked_node(
+            &format!(
+                "module m
+struct Leg {{ id: str }}
+fn seen(leg: {ty}) -> bool {{
+    when {{ return leg != null && leg == null }}
+}}
+"
+            ),
+            "seen",
+        );
+        let K::And(left, right) = &hook_value(&mut node, 0).kind else {
+            panic!("expected two tests for {ty}")
+        };
+        assert!(matches!(
+            left.kind,
+            K::TestNull(_, false, Tested::Binding(0))
+        ));
+        let K::TestNull(read, true, Tested::Binding(0)) = &right.kind else {
+            panic!("expected a repeated binding test for {ty}")
+        };
+        assert!(matches!(read.kind, K::Proved(0)));
+        assert_eq!(read.ty.to_string(), "Leg");
+        breaks(&node, 0, "invalid proved read", |value| {
+            let K::And(_, right) = &mut value.kind else {
+                unreachable!()
+            };
+            let K::TestNull(read, ..) = &mut right.kind else {
+                unreachable!()
+            };
+            read.ty = hgl_analyser::Type::Scalar(hgl_analyser::Scalar::Bool);
+        });
+    }
+}
+
 /// GEN-7, TYPE-14, ERR-12: a generic hook tests the value held by
-/// the input. Only an ordinary nullable binding tests its declared '?'.
+/// the input. A nullable payload is tested through its binding.
 #[test]
 fn a_generic_null_test_distinguishes_omission_from_a_nullable_value() {
     use crate::code::{Tested, ValueKind as K};
@@ -1493,7 +1570,7 @@ fn a_generic_null_test_distinguishes_omission_from_a_nullable_value() {
         ("tuple<rolling_window<i64, 3, 2>, i64>", Tested::Present),
         ("atomic<list<i64>>", Tested::Present),
         ("tuple<atomic<list<i64>>, i64>", Tested::Present),
-        ("atomic<list<i64>?>", Tested::Optional),
+        ("atomic<list<i64>?>", Tested::Binding(0)),
         ("list<i64>", Tested::Binding(0)),
     ] {
         let source = format!(

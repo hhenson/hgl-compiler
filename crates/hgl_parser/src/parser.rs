@@ -62,6 +62,8 @@ pub(crate) struct Context {
     pub(crate) place_slice: bool,
     /// A default can end before a keyword used as the next field's name.
     pub(crate) field_default: bool,
+    /// GEN-3d: nested type arguments may use strip_null as a type.
+    pub(crate) in_requires: bool,
     /// The token position of the `<` of the argument list that this is
     /// directly inside. It is no part of a decision's key: it says where
     /// an application is noted, not how one reads.
@@ -85,6 +87,7 @@ impl Context {
         slice: false,
         place_slice: false,
         field_default: false,
+        in_requires: false,
         angle: None,
         compares: None,
         closes: None,
@@ -99,6 +102,7 @@ impl Context {
         slice: false,
         place_slice: false,
         field_default: false,
+        in_requires: false,
         angle: None,
         compares: None,
         closes: None,
@@ -113,6 +117,7 @@ impl Context {
         slice: false,
         place_slice: false,
         field_default: false,
+        in_requires: false,
         angle: None,
         compares: None,
         closes: None,
@@ -139,6 +144,7 @@ impl Context {
         slice: false,
         place_slice: false,
         field_default: false,
+        in_requires: false,
         angle: None,
         compares: None,
         closes: None,
@@ -164,6 +170,7 @@ impl Context {
             | u8::from(self.slice) << 4
             | u8::from(self.place_slice) << 5
             | u8::from(self.field_default) << 6
+            | u8::from(self.in_requires) << 7
     }
 }
 
@@ -662,7 +669,7 @@ impl<'a> Parser<'a> {
         self.context.field_default
             && self.broken()
             && self.nth_member_name(0)
-            && !self.broken_at(1)
+            && !self.cut_at(1)
             && matches!(self.nth(1), SyntaxKind::Colon | SyntaxKind::Eq)
     }
 
@@ -892,6 +899,9 @@ impl<'a> Parser<'a> {
     /// `impl FnOnce(&mut Self) -> R` is "any function or closure that can
     /// be called once with the parser and gives an `R`".
     pub(crate) fn nested<R>(&mut self, context: Context, parse: impl FnOnce(&mut Self) -> R) -> R {
+        // Delimiters change newline handling but stay inside the requirement.
+        let mut context = context;
+        context.in_requires |= self.context.in_requires;
         let outer = std::mem::replace(&mut self.context, context);
         let runs = self.runs.len();
         let result = parse(self);
@@ -1444,7 +1454,7 @@ impl<'a> Parser<'a> {
         &mut self,
         what: &str,
         rule: &'static str,
-        stop: impl Fn(&Self) -> bool,
+        stop: impl Fn(&mut Self) -> bool,
         mut entry: impl FnMut(&mut Self),
     ) {
         loop {
@@ -1520,6 +1530,8 @@ impl<'a> Parser<'a> {
             }
             if self.input.line_break_before(self.position)
                 && (is_list_recovery_keyword(kind)
+                    // FN-10, LEX-5: leave a named declaration, but allow fn(...).
+                    || kind == SyntaxKind::KwFn && self.nth(1) == SyntaxKind::Ident
                     || close == SyntaxKind::RParen && self.at_interface_word(0, false))
             {
                 break;

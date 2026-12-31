@@ -210,6 +210,14 @@ HGLRT_NO_DANGLING const V& entry_at(const dict<K, V>& book, const std::type_iden
     return found->second;
 }
 
+/// EXPR-7, ERR-6, TIME-7: a temporary book dies before a held right-hand
+/// side is published. Copy just the selected entry, including for const books.
+template <class K, class V>
+V entry_at(const dict<K, V>&& book, const std::type_identity_t<K>& key,
+           std::source_location where = std::source_location::current()) {
+    return entry_at(book, key, where);
+}
+
 /// `book[key]` as a place that a compound assignment reads first, or that is
 /// part of a larger place (EXPR-3, TYPE-1, ERR-1): the key must be stable and
 /// present.
@@ -448,6 +456,9 @@ struct held_value {
     /// (EXPR-34, condition 1). `made`, where given, is a `std::optional` of
     /// that struct, and then holds the struct held as one.
     [[nodiscard]] virtual bool parent_(const std::type_info& wanted, void* made) const = 0;
+    /// The type of the struct held, and where it is (TIME-9a.1).
+    [[nodiscard]] virtual const std::type_info& struct_type_() const = 0;
+    [[nodiscard]] virtual const void* struct_() const = 0;
 };
 
 /// The struct `S` held where a value of the abstract struct whose
@@ -513,6 +524,8 @@ struct held_as : Interface {
             return detail::without_text("a value");
         }
     }
+    [[nodiscard]] const std::type_info& struct_type_() const final { return typeid(S); }
+    [[nodiscard]] const void* struct_() const final { return std::addressof(held_); }
     [[nodiscard]] bool parent_(const std::type_info& wanted, void* made) const final {
         const auto as = [&]<class P>(std::type_identity<P>) {
             if (typeid(P) != wanted) {

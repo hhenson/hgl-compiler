@@ -381,7 +381,13 @@ fn options_supplied(
                     {
                         Some(true)
                     }
-                    // Two lists have one shape whatever they hold.
+                    (Some(own), _, Some(value)) if own.shape == value.shape && !own.whole => {
+                        named_default_fits(
+                            program,
+                            (of, candidate, option.annotation?),
+                            (public, body, default),
+                        )
+                    }
                     (Some(own), _, Some(value)) => {
                         let fits = admits(program, own.shape, value.shape);
                         (!fits || own.whole && value.whole).then_some(fits)
@@ -397,6 +403,76 @@ fn options_supplied(
         }
     }
     all
+}
+
+/// GEN-6g.3, TYPE-3: a named constant already has its declared type.
+/// Where outer shapes agree, compare its elements or type arguments too.
+/// A literal, in contrast, may take its type from the option.
+fn named_default_fits(
+    program: &Program,
+    (owner, candidate, annotation): (OwnerId, &OwnerBody, Use),
+    (public, body, default): (OwnerId, &OwnerBody, Use),
+) -> Option<bool> {
+    let default = walk::ungrouped(body, default);
+    if !matches!(body.term(default.term), Term::Ref(_)) {
+        return None;
+    }
+    let id = declared(program, (public, default), |kind| {
+        kind == DeclarationKind::Constant
+    })?;
+    let of = program.modules[id.0].declarations[id.1].owner?;
+    let constant = program.body_tree.owner(of);
+    let place = closed_type(program, (owner, candidate), annotation)?;
+    let value = closed_type(program, (of, constant), constant_type(constant)?)?;
+    Some(place == value)
+}
+
+/// A closed type in traversal order. Recording each arity distinguishes
+/// nested tuples with the same leaves. Leave sizes, packs, value arguments
+/// and unresolved parameters to the typing pass.
+fn closed_type(
+    program: &Program,
+    (owner, body): (OwnerId, &OwnerBody),
+    root: Use,
+) -> Option<Vec<(Shape, usize)>> {
+    let mut pending = vec![root];
+    let mut parts = Vec::new();
+    while let Some(used) = pending.pop() {
+        let used = walk::own(body, used);
+        let written = written_type(program, (owner, body), used)?;
+        let children = match body.term(used.term) {
+            Term::Ref(_) if written.whole => &[][..],
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(constructor)),
+                inputs,
+            } if matches!(written.shape, Shape::Collection(kind) if kind == *constructor) => {
+                inputs.as_slice()
+            }
+            Term::Apply {
+                head: Head::Primitive(Primitive::Specialize),
+                inputs,
+            } => {
+                let Shape::Declared(id) = written.shape else {
+                    return None;
+                };
+                let of = program.modules[id.0].declarations[id.1].owner?;
+                let generics = &program.body_tree.owner(of).declaration.generics;
+                let arguments = inputs.get(1..)?;
+                if generics.len() != arguments.len()
+                    || generics
+                        .iter()
+                        .any(|binder| binder.policy != Policy::GenericType)
+                {
+                    return None;
+                }
+                arguments
+            }
+            _ => return None,
+        };
+        parts.push((written.shape, children.len()));
+        pending.extend(children.iter().rev().map(|input| input.value));
+    }
+    Some(parts)
 }
 
 /// The one of `binders` that is named `name`, with its position.

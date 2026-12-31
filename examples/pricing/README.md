@@ -413,6 +413,10 @@ fn approved_tick(price: i64, open: bool, const adjustment: i64) -> i64 {
 }
 ```
 
+On hgraph, `checked_tick` in the same file withdraws the quote when the
+adjusted price falls to zero or below. A second rejected tick leaves
+readers asleep ([TIME-7][temporal]).
+
 The same price rule works for a single tick and for every tick in a trace
 ([FN-6][functions]). The test checks both forms on a price at the threshold.
 
@@ -444,6 +448,26 @@ const fn trade_size(mark: Mark) -> i64? {
 
 fn marked_price(mark: atomic<Mark>) -> f64 {
     when { return mark.price }
+}
+```
+
+`notional` takes any mark, and needs the size of a trade. A graph keeps the
+struct that a connection was given ([TIME-9a][temporal]), and `map` gives
+each call one entry of the dictionary ([CTRL-7][sources]). Every entry of
+`marks` is a `Trade`, so the cast gives the trade, and the table holds
+what each venue's last trade was worth:
+
+```hgl
+fn notional(mark: Mark) -> f64 {
+    let trade = mark as Trade
+    if trade == null { return 0.0 }
+    return trade.price * convert<f64>(trade.size)
+}
+
+/** What the last trade of each venue was worth. */
+export fn traded_value(new_york: Trade, london: Trade) -> dict<str, f64> {
+    let marks: dict<str, Mark> = {"XNYS": new_york, "XLON": london}
+    return map(notional, marks)
 }
 ```
 

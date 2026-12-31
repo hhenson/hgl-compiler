@@ -247,38 +247,41 @@ void check_structure_read(const E& state, std::source_location where) {
     }
 }
 
+/// FN-11, FN-12: wait for incomplete inputs, then read even a statically known match.
 /// The node of `struct_test`: `held is S` of each whole value (EXPR-34.8).
 template <class S, class V>
 struct TestStruct {
     static constexpr auto name = "hgl.struct_test";
 
-    static void eval(hgraph::In<"value", V> value, hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
-        if (detail::readable(value)) {
-            out.set(::hglrt::is_struct<S>(detail::value_of(value)));
+    static void eval(hgraph::In<"value", V> value, hgraph::Scalar<"hgl.caller", Caller> caller,
+                     hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        if (fn_admitted(value)) {
+            out.set(::hglrt::is_struct<S>(checked_whole(value, caller.value().where)));
         }
     }
 };
 
 /// The node of `struct_cast`: `held as S`, `R` the `S?` it gives (EXPR-34.9:
 /// "at each tick the value where it is an S, and else null").
-template <class R, class Form, class V>
+template <class S, class R, class Form, class V>
 struct CastStruct {
     static constexpr auto name = "hgl.struct_cast";
 
-    static void eval(hgraph::In<"value", V> value, hgraph::Out<Form> out) {
-        if (detail::readable(value)) {
-            hglrt::publish(out, ::hglrt::as_struct<R>(detail::value_of(value)));
+    static void eval(hgraph::In<"value", V> value, hgraph::Scalar<"hgl.caller", Caller> caller,
+                     hgraph::Out<Form> out) {
+        if (fn_admitted(value)) {
+            hglrt::publish(out, ::hglrt::as_struct<S, R>(checked_whole(value, caller.value().where)));
         }
     }
 };
 
 template <class S, class V>
-auto struct_test(hgraph::Wiring& wiring, const hgraph::Port<V>& value) {
-    return hgraph::wire<TestStruct<S, V>>(wiring, value);
+auto struct_test(hgraph::Wiring& wiring, const hgraph::Port<V>& value, std::source_location where) {
+    return hgraph::wire<TestStruct<S, V>>(wiring, value, Caller{where});
 }
-template <class R, class Form, class V>
-auto struct_cast(hgraph::Wiring& wiring, const hgraph::Port<V>& value) {
-    return hgraph::wire<CastStruct<R, Form, V>>(wiring, value);
+template <class S, class R, class Form, class V>
+auto struct_cast(hgraph::Wiring& wiring, const hgraph::Port<V>& value, std::source_location where) {
+    return hgraph::wire<CastStruct<S, R, Form, V>>(wiring, value, Caller{where});
 }
 
 /// GEN-39e.4: the plan proves the selector's type for this child.
@@ -538,6 +541,17 @@ hgraph::Port<S> selected_dictionary(hgraph::Wiring& wiring, hgraph::Port<S> sour
 // ---- The sample of a selected branch (CTRL-13 to CTRL-15) -----------------
 
 namespace detail {
+/// CTRL-13.2, CTRL-13.3: notes on the link of `output`, which forwards, and on each
+/// that follows it, that it had its source before the cycle. Called before a sample
+/// of that source, after which hgraph's record is the one of a first source:
+/// `resample_current` (`target_link.cpp`) clears what the link held. A link that was
+/// given its source in the cycle is left as it is, and so is told apart
+/// (`shown_before`).
+void note_held(const hgraph::TSOutputView& output);
+
+/// The forwarding terminal of a round's window, with erased port types.
+hgraph::WiringPortRef round_window(hgraph::Wiring& wiring, hgraph::WiringPortRef source);
+
 /// [`selected_result`] without the types of its ports: `result` is the
 /// connection `index` of those that `selection` gives, or a child of it.
 hgraph::WiringPortRef selected_result(hgraph::Wiring& wiring, hgraph::WiringPortRef selector,
@@ -547,6 +561,13 @@ hgraph::WiringPortRef selected_result(hgraph::Wiring& wiring, hgraph::WiringPort
 /// the designation of `result` on.
 bool branch_result(hgraph::Wiring& wiring, const hgraph::WiringPortRef& result, i64 index);
 } // namespace detail
+
+/// GEN-39g, TYPE-11: give a layout its own terminal while keeping the
+/// window's samples and departure schedule at their original endpoint.
+template <class S>
+hgraph::Port<S> round_window(hgraph::Wiring& wiring, const hgraph::Port<S>& source) {
+    return hgraph::Port<S>{wiring, detail::round_window(wiring, source.erased())};
+}
 
 /// CTRL-13: "In that cycle the connection samples a result that holds a value.
 /// It ticks once with the value held and wakes its active readers, whether or

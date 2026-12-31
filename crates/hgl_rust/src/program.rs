@@ -23,7 +23,7 @@ use hgl_lower::instances::Instance;
 use hgl_lower::pieces::{Found, Reach, Used, blocked};
 use hgl_lower::services::BodyId;
 
-use crate::graphs::{Piece, Writer, refusal, uncarried, unsupported};
+use crate::graphs::{Piece, Writer, refused, uncarried, unsupported};
 use crate::names::{Names, ProgramNames};
 use crate::nodes;
 use crate::runtime::{ENGINE, TEST_HOST, VALUE_RULES};
@@ -105,12 +105,15 @@ pub(crate) struct TestPiece {
 /// core's that is not written.
 pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output {
     let program = lowered.program;
-    let core = program.core();
     let names = ProgramNames::of(lowered);
+    let core = names.core;
     let mut written: Vec<Pieces> = (0..program.modules.len())
         .map(|module| pieces(lowered, &names, module))
         .collect();
     decline_cycles(&mut written);
+    if let Some(core) = core {
+        decline_core_calls(&mut written, core);
+    }
     let function = |(module, declaration, suffix): &Used| {
         written[*module].function(*declaration, suffix.as_deref())
     };
@@ -187,6 +190,45 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
         output.crates.push(made);
     }
     output
+}
+
+/// UNIT-11. Attach a core refusal at the user call before propagating it
+/// to other functions and tests. Unused core pieces have no such call.
+fn decline_core_calls(written: &mut [Pieces], core: usize) {
+    let mut found = Found::new();
+    for (module, made) in written.iter().enumerate() {
+        if module == core {
+            continue;
+        }
+        for piece in made.each() {
+            if piece.reach.broken.is_some() {
+                continue;
+            }
+            for (used, _) in &piece.core_calls {
+                if found.contains_key(used) {
+                    continue;
+                }
+                let reach = Reach {
+                    uses: [used.clone()].into(),
+                    ..Reach::default()
+                };
+                let reason = blocked_by(written, &mut found, &reach);
+                found.insert(used.clone(), reason);
+            }
+        }
+    }
+    for (module, made) in written.iter_mut().enumerate() {
+        if module == core {
+            continue;
+        }
+        for piece in made.each_mut().filter(|piece| piece.reach.broken.is_none()) {
+            piece.reach.broken = piece.core_calls.iter().find_map(|(used, at)| {
+                let mut reason = found.get(used)?.clone()?;
+                reason.primary = *at;
+                Some(reason)
+            });
+        }
+    }
 }
 
 /// What is said of a call that would make two crates use each other.
@@ -472,7 +514,7 @@ fn declared(
     });
     match lowered.graphs.body(id) {
         Some(Ok(graph)) => Writer::new(lowered, names, module).graph(declaration, instance, graph),
-        Some(Err(unwritten)) => Piece::left_out(unwritten.at, refusal(unwritten.reason, None)),
+        Some(Err(unwritten)) => Piece::broken(refused(unwritten.at, unwritten.reason, None)),
         None if instance.is_some() => named("graph instance"),
         None => {
             // FN-8, FN-17, FN-19: a pack or a callable can require a separate

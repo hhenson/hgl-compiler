@@ -12,7 +12,7 @@ analyser: done
 
 parser: done
 
-- Parses `feed`, `subscribe`, `request`, `publish` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`).
+- Parses `feed`, `subscribe`, `request`, `publish` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`). A trailing comma after an input reports `syntax.expected_token` at `)`.
 - Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows within one line break. `adaptor` may follow `native` within one line break. In tests the declaration word and name share a line.
 
 analyser: done
@@ -112,6 +112,7 @@ analyser: partial
 
 - SVC-3a, GEN-7. A request passed as a callback rejects a timeout that becomes a connection when an instance selects a temporal implementation (#4264).
 - Items 1 and 4: a call is `response<Req, Resp>`; a `request` declares `timeout: duration` with a default; a call's is fixed when the graph is built (`connection.as_constant`) and more than zero (local `service.timeout`), judged in the instance where a generic argument gives it, a declared default that a call or a reference leaves in place among them, worked out as a constant is (OPS-1).
+- Item 4: checks a declared default even without clients, following value functions the constant reader can evaluate (UNIT-8).
 - Left: a `timeout` only the building of the graph gives, a `const` parameter's, fails the construction (stage 2). One whose value the analyser does not work out, the difference of two instants, is not judged (OPS-1).
 
 hgraph: done
@@ -136,6 +137,7 @@ analyser: done
 hgraph: done
 
 - Gives an adaptor's body `keys` or `requests` as an input, and its instance what the body assigns. The entries of a client that is removed leave.
+- Items 3 and 5: a reply with an outstanding request ID and another client’s ID is dropped without failure.
 - Gives the body what is sent on a channel, and the channel what the body assigns.
 - Gives the body of one that serves a `publish` its dictionary (SVC-52).
 
@@ -218,11 +220,14 @@ analyser: partial
 - Matching, coverage and duplicate checks use a configured label when the reader can evaluate the selected implementation's single return with all arguments supplied (EXPR-13, GEN-5). Other unresolved labels remain possible matches.
 - For an unknown choice the analyser checks each possible branch and carries forward only calls common to all. Choices that depend on adaptor configuration, mutable locals or expressions beyond the reader can leave a second call to graph construction (RUN-4).
 - A site in a loop counts once for each pass where the source writes the number of passes, a literal range or a list of a written size.
+- A `while` counts the first test and, when that is known true, the first pass. Construction counts uncertain or repeated passes (CTRL-15).
 - A loop whose passes a generic argument of the adaptor gives is counted in the instance.
 
 lowering: done
 
 - Item 2: marks a call in a loop, or in a branch over an ordinary value, as counted when the graph is built (`Composed::CountedAtConstruction`).
+- Planning and wiring keep the source or test of a known empty loop and omit its body, including a zero-size comprehension entry (CTRL-15, EXPR-17, SVC-11 item 7). A guard uses the results of nested blocks while retaining their calls (CTRL-10).
+- A required pass guarantees a channel call only if every path through the enclosing choices calls it. When no call is guaranteed, a skipped first site keeps its existing fallback member input without registering a caller, pending clarification (#4862).
 - Item 4: two adaptor graphs that call one instance fail admission (local `admission.channel_callers`).
 
 hgraph: partial
@@ -264,14 +269,14 @@ analyser: partial
 
 lowering: done
 
-- Item 2: a `max_burst` of zero or less that an option of a `bind` decides is the local `channel.receiving`.
+- Item 2: a `max_burst` of zero or less that an option of a `bind` decides is the local `channel.receiving`. A zero-pass loop still checks positivity even if its path is unresolved. A member input or a possible comparison with a written queue limit needs the instance and reports an unresolved path (SVC-3).
 - Item 4: a `max_burst` above the `max_pending` written for its channel fails admission (local `admission.max_burst`). With none written nothing is compared.
 - Two values of which one is known only when the options are evaluated are the target's to compare (`Send::compared_at_start`).
 
 hgraph: done
 
 - Takes one arrival, a `burst` or a `conflate` in a cycle, each published as the deltas it holds. `burst`'s list is one endpoint, `TS<list<D>>` (TYPE-9).
-- Items 2 and 4: a `max_burst` known only as the run starts is judged as its graph is built, wherever the call stands.
+- Items 2 and 4: a `max_burst` known only as the run starts is judged as its graph is built, wherever the call stands. A skipped call checks its limit without setting a receiving form.
 
 ## SVC-17
 
@@ -293,7 +298,7 @@ hgraph: done
 
 hgraph: done
 
-- Delivers channel arrivals in arrival order in cycles starting after they become pending. An arrival of an HGL adaptor is taken in a later cycle than the one it is made in.
+- Delivers channel arrivals in arrival order in cycles starting after they become pending. Native instances share one cycle boundary. An arrival of an HGL adaptor is taken in a later cycle than the one it is made in.
 
 ## SVC-20
 
@@ -412,9 +417,10 @@ hgraph: partial
 - Item 5: `hgl prepare` writes the class a provider implements from the adaptor's options and its channel's types, and a build holds the provider to it, compiles and links it.
 - A run gives each its connector, and converts each struct and enum where it crosses, field by field and member by member.
 - The native channel integration fixture sends an empty list and receives an empty atomic set of an enum with no members (TYPE-7, #2815).
-- The class is given a whole value of scalars, enums, nullables, results, lists, sets, dictionaries, tuples and structs, at any depth, and offers `delta<R>` where that is a type of its own. A module that needs more than format 1 has a header of format 2.
+- The class is given a whole value of scalars, enums, nullables, results, lists, sets, dictionaries, tuples and structs, at any depth, and offers `delta<R>` where that is a type of its own. These structured types need at least format 2.
+- A distinct delta sent or received as a value uses the same change type in either direction (CSVC-20.7, TYPE-16a, format 6).
 - The class is given and offers the id of a client and of a request, so a request's key (CSVC-6), as the library's own types. Such a module has a header of format 3 (#2832).
-- Left: a generic adaptor (#3145); a value with a generic, abstract or recursive struct, a struct or an id as the key of a set or a dictionary, a native type that a module declares, `any` or a window; and the delta of a tuple. These have no class yet (#2106).
+- Left: a generic adaptor (#3145); a value with a generic, abstract or recursive struct, a struct or an id as the key of a set or a dictionary, a native type that a module declares, `any` or a window outside a delta argument, and the delta of a tuple. These have no class yet (#2106).
 
 ## SVC-31
 
@@ -541,7 +547,7 @@ analyser: partial
 
 analyser: done
 
-- No generic parameter, option or binding of the body, those of its blocks and anonymous functions among them, takes a name that `serves` writes, or a channel is called by, alone, or an alias that qualifies one (local `adaptor.hides_served`).
+- No generic parameter, option or binding of the body, those of its blocks and anonymous functions among them, takes a name that `serves` writes, or a channel is called by, alone, or an alias that qualifies one (local `adaptor.hides_served`). An unqualified `burst` or `conflate` call is a receiving form (SVC-16), so it reserves neither name.
 
 ## SVC-44
 
@@ -562,7 +568,7 @@ analyser: done
 hgraph: done
 
 - Each tick of `reset` starts a native adaptor that a terminal `failed` ended, and does nothing at any other time.
-- Item 2: a reset of a channel that an HGL adaptor serves does nothing.
+- Item 2: a reset of a channel that an HGL adaptor serves does nothing. A passive reader keeps its producer running (FN-3 item 4).
 
 ## SVC-48
 
