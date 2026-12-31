@@ -158,8 +158,15 @@ documentation comment outside a file-owned case.
 
 For TST-13 the analyser builds the untyped bodies once, including omitted
 items. Each item check restores its import or declaration and the associated
-documentation examples, then runs all semantic passes independently.
+documentation examples, then runs the semantic passes independently.
 Whole-file cases (TST-18) rebuild the tree with the missing file present.
+
+A case is judged by its errors, so the runner asks for those alone
+(`RejectionChecks::check_errors`, `analyse_errors`). That leaves out the
+search for candidates that tie, which can only warn (GEN-6h) and is about
+half the work where core is in the source. `RejectionChecks::check` gives
+every diagnostic. The two are compared on a sample by the tests of
+`hgl_runner`, and on core's conformance tree by its nightly ones.
 
 ## Case results
 
