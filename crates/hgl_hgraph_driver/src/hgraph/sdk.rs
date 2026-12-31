@@ -763,9 +763,11 @@ impl Toolchain {
         })?;
         // A provider's include path can reach this cache before it is ready.
         mark_toolchain(&directory)?;
+        let clock = super::timing::Timing::start();
         let kept = library::Kept::of(self);
         let installed = directory.join("runtime");
-        let runtime = if kept.as_ref().is_some_and(|kept| kept.take(&installed)) {
+        let taken = kept.as_ref().is_some_and(|kept| kept.take(&installed));
+        let runtime = if taken {
             self.check_runtime_sdk()?;
             installed
         } else {
@@ -781,6 +783,9 @@ impl Toolchain {
             }
             built
         };
+        if let Some(clock) = clock {
+            clock.library(taken);
+        }
         let mut description = self.describe(&cmake, &directory, &runtime, &held, interrupt)?;
         if kept.is_some() {
             library::add_run_paths(&mut description.link, &description.libraries);
@@ -3020,6 +3025,51 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(names, ["key"]);
+    }
+
+    /// #4138: a run takes a whole library from a directory that is marked
+    /// read-only, or that it may only read. It leaves a new or a damaged one
+    /// as it is, and that is no error.
+    #[cfg(unix)]
+    #[test]
+    fn a_store_that_may_only_be_read_is_used_and_not_written() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        for marked in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let built = root.path().join("built");
+            fs::create_dir_all(built.join("lib")).unwrap();
+            fs::write(built.join("lib/libhglrt.so"), "library").unwrap();
+            let store = root.path().join("store");
+            let at = |key: &str| super::library::Kept::at(&store, key);
+            at("whole").keep(&built).unwrap();
+            at("damaged").keep(&built).unwrap();
+            let damaged = store.join("damaged/runtime/lib/libhglrt.so");
+            fs::write(&damaged, "lib").unwrap();
+
+            let writable = fs::metadata(&store).unwrap().permissions();
+            if marked {
+                fs::write(store.join(".read-only"), "").unwrap();
+            } else {
+                fs::set_permissions(&store, fs::Permissions::from_mode(0o500)).unwrap();
+                // Permissions do not hold for root.
+                if fs::write(store.join("probe"), "").is_ok() {
+                    continue;
+                }
+            }
+            let taken = root.path().join("cache/runtime");
+            let whole = at("whole").take(&taken);
+            let refused = [at("damaged").take(&taken), at("new").take(&taken)];
+            let kept = [at("damaged").keep(&built), at("new").keep(&built)];
+            fs::set_permissions(&store, writable).unwrap();
+            assert!(whole, "marked: {marked}");
+            assert_eq!(refused, [false, false], "marked: {marked}");
+            assert_eq!(kept, [Ok(()), Ok(())], "marked: {marked}");
+            assert_eq!(fs::read_to_string(&damaged).unwrap(), "lib");
+            assert!(!store.join("new").exists(), "marked: {marked}");
+            let entries = fs::read_dir(&store).unwrap().count();
+            assert_eq!(entries, 2 + usize::from(marked), "marked: {marked}");
+        }
     }
 
     /// #4136: `written` are link flags as CMake writes them, and `missing`
