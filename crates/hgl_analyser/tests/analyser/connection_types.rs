@@ -168,6 +168,14 @@ fn returned_early(p: i64?) -> i64 {
     if p == null { return 0 }
     return use_price(p)
 }
+fn beside(p: i64?) -> bool => p != null && p > 3
+fn otherwise(p: i64?) -> bool => p == null || doubled(p) > 3
+fn grouped(b: bool, p: i64?) -> bool => (b && !(p == null)) && p > 3
+fn in_a_group(b: bool, p: i64?) -> bool => p != null && (b || p > 3)
+fn through_a_let(p: i64?) -> bool => p != null && ({
+    let price = p
+    price > 3
+})
 fn in_a_handler(p: i64?, r: result<i64, error>) -> i64 {
     when {
         let price: i64 = p

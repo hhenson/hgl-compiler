@@ -388,7 +388,7 @@ analyser: done
   or conditional operand that yields only null needs no inferred payload
   type for that comparison (CTRL-10, TYPE-14, #3813).
 - An ordinary nullable in a place that expects its payload records a possible `value.null` failure and its phase. A written null still needs a nullable type (TYPE-14).
-- In a graph each place of ERR-15 rejects a connection of a `T?` where a T is expected (`type.mismatch`), whether or not anything reads it, and an operator drops the candidate instead (GEN-5c, GEN-5d). A place typed before its value was known to be a connection is checked once the graph or the instance settles. A child selected through the nullable, and a part of an error's `.context`, is no such place (TIME-9, ERR-4, #2157). Tests: `connection_types`.
+- In a graph each place of ERR-15 rejects a connection of a `T?` where a T is expected (`type.mismatch`), whether or not anything reads it, and an operator drops the candidate instead (GEN-5c, GEN-5d). A place typed before its value was known to be a connection is checked once the graph or the instance settles. A connection that one operand of a graph's `&&` or `||` tests against null is its payload in the operands after it, as it is in the branch of an `if` (EXPR-6). A child selected through the nullable, and a part of an error's `.context`, is no such place (TIME-9, ERR-4, #2157). Tests: `connection_types`.
 
 lowering: done
 

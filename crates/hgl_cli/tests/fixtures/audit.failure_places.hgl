@@ -88,12 +88,22 @@ fn outcome(x: i64) -> result<i64, error> {
         return ok(x)
     }
 }
-fn read_outcome(x: i64) -> i64 => outcome(x)  # site result
+fn need_outcome(r: result<i64, error>) -> i64 {
+    when {
+        return r  # site result
+    }
+}
+fn read_outcome(x: i64) -> i64 => need_outcome(outcome(x))
 fn later() -> result<i64, error> {
     let data: result<i64, error> = err(error(message: "source data"))
     yield 1s: data
 }
-fn read_later() -> i64 => later()  # site pending
+fn need_later(r: result<i64, error>) -> i64 {
+    when {
+        return r  # site pending
+    }
+}
+fn read_later() -> i64 => need_later(later())
 fn member(x: i64) -> i64 {
     when {
         if x == 0 { return 1 // x }  # site zero

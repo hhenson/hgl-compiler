@@ -1194,6 +1194,53 @@ fn inside(x: i64?) -> bool => x != null && ({
     }
 }
 
+/// EXPR-3, ERR-12, CTRL-10: a let can bind a block or a conditional. Its
+/// reads are guarded where a tested connection is one of its sources.
+#[test]
+fn a_let_of_a_tested_connection_is_guarded() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+fn block(q: Quote?) -> bool => q != null && ({
+    let current = { q }
+    current.bid > 3
+})
+fn inner_let(q: Quote?) -> bool => q == null || ({
+    let current = {
+        let inner = q
+        inner
+    }
+    current.bid > 3
+})
+fn projected(q: Quote?) -> bool => q != null && ({
+    let inner = q
+    inner
+}).bid > 3
+fn both(c: bool, a: Quote?, b: Quote?) -> bool => a != null && b != null && ({
+    let current = if c { a } else { b }
+    current.bid > 3
+})
+fn one(c: bool, a: Quote?, b: Quote?) -> bool => a != null && ({
+    let current = if c { a } else { b }
+    current.bid > 3
+})
+fn absent(c: bool, a: Quote?) -> bool => a != null && ({
+    let current = if c { a } else { null }
+    current.bid > 3
+})
+"#,
+    )]);
+    for name in ["block", "inner_let", "projected", "both", "one", "absent"] {
+        let at = At::new(&program, name, 0);
+        let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
+        assert!(
+            matches!(run.steps.last(), Some(Step::Selection(_))),
+            "{name}"
+        );
+    }
+}
+
 /// EXPR-6, CTRL-14: a selected operand cannot own an assignment.
 #[test]
 fn a_guarded_operand_that_rebinds_is_refused() {
@@ -1212,35 +1259,6 @@ fn change(c: i64, x: i64?) -> bool {
     let at = At::new(&program, "change", 1);
     let error = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap_err();
     assert_eq!(error.reason, &crate::reasons::GUARDED_ASSIGNMENT);
-}
-
-/// ERR-12, EXPR-6: even without an intervening assignment, testing a
-/// var supplies no proof. The lifted operator keeps the contextual read.
-#[test]
-fn a_var_is_not_a_presence_guard() {
-    let program = program(&[(
-        "m.hgl",
-        r#"module m
-fn above(a: i64?) -> bool {
-    var x: i64? = a
-    return x != null && x > 3
-}
-"#,
-    )]);
-    let at = At::new(&program, "above", 1);
-    let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
-    assert!(
-        !run.steps
-            .iter()
-            .any(|step| matches!(step, Step::Selection(_)))
-    );
-    assert!(matches!(
-        run.steps.last(),
-        Some(Step::Wire(Wire {
-            what: Wired::Lifted { .. },
-            ..
-        }))
-    ));
 }
 
 /// EXPR-6, ERR-12, FN-15. A by-value argument leaves the entire

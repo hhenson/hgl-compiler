@@ -3593,6 +3593,25 @@ pub(super) struct ExplicitGenerics<'a> {
     pub(super) pack: Option<hir::TypePackArgument>,
 }
 
+/// The generic parameters of `signature` that the first `count` arguments a
+/// call writes give (GEN-8, GEN-8b): one for each before the first pack, then
+/// the [`written_pack`], which takes all the rest.
+pub(super) fn given_slots(signature: &Signature, count: usize) -> Vec<usize> {
+    let slots = signature.written_generics();
+    let is_pack =
+        |index: &usize| matches!(signature.generics[*index].kind, GenericKind::Pack { .. });
+    let first_pack = slots.iter().copied().find(is_pack);
+    let mut given: Vec<_> = (slots.into_iter())
+        .take_while(|index| !is_pack(index))
+        .collect();
+    if count > given.len() {
+        given.extend(written_pack(signature, first_pack));
+    } else {
+        given.truncate(count);
+    }
+    given
+}
+
 /// The type pack whose types a call of `signature` writes: a positional
 /// value pack's, or else the first that is no named pack, `first_pack`
 /// (GEN-8b).

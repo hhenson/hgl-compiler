@@ -88,7 +88,7 @@ test nested_check_on_loss {
 }
 
 # A branch outside the capture, and one inside the captured graph.
-fn branched(open: bool, sel: i64, a: i64, permit: i64) -> str {
+fn branched(open: bool, sel: i64, a: i64, permit: i64) -> str? {
     return if open {
         let seen = capture(checked, pick(sel, a), permit)
         seen.error.code

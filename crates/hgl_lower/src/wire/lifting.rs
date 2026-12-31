@@ -591,6 +591,39 @@ fn form_on(form: &Expr, operand: Expr) -> Expr {
     }
 }
 
+/// The null tests that guard a read, by the position of their operand.
+type GuardTests<'a> = BTreeMap<usize, &'a Expr>;
+
+/// EXPR-3, ERR-12: the tests that together prove `local` present. A `let`
+/// needs those of every connection its value can come from, and has none
+/// (`None`) when one of its sources is not tested. `traced` keeps each
+/// answer, so a chain of lets is followed once.
+fn tests_of<'a>(
+    local: LocalId,
+    tests: &HashMap<LocalId, (usize, &'a Expr)>,
+    lets: &HashMap<LocalId, &'a Expr>,
+    traced: &mut HashMap<LocalId, Option<GuardTests<'a>>>,
+) -> Option<GuardTests<'a>> {
+    if let Some(&(position, test)) = tests.get(&local) {
+        return Some(GuardTests::from([(position, test)]));
+    }
+    if let Some(known) = traced.get(&local) {
+        return known.clone();
+    }
+    let value = lets.get(&local)?;
+    let mut found = Some(GuardTests::new());
+    nullable_sources(value, &mut |source| {
+        let part = source.and_then(|source| tests_of(source, tests, lets, traced));
+        // `zip` gives `None` when either side is `None`.
+        found = found.take().zip(part).map(|(mut all, part)| {
+            all.extend(part);
+            all
+        });
+    });
+    traced.insert(local, found.clone());
+    found
+}
+
 /// EXPR-6, ERR-12: wire the continuation of a composed null guard as
 /// a branch (CTRL-2, CTRL-13). The other branch supplies the connective's
 /// short-circuit value.
@@ -606,34 +639,34 @@ pub(super) fn guarded_logic(site: &Site, value: &Expr) -> Result<Option<Expr>, U
     let mut guards = Vec::new();
     let mut assigns = false;
     for (position, &operand) in operands.iter().enumerate() {
-        // Deduplicate repeated reads and preserve the order of the tests.
-        let mut needed = BTreeMap::new();
+        let mut reads: Vec<LocalId> = Vec::new();
+        let mut lets = HashMap::new();
         let mut writes = false;
         operand.walk_nodes(&mut |node| match node {
             Node::Expression(expr) => {
                 // FN-15: a call can write a place through a var parameter.
                 writes |= crate::copies::call_assigns(site.program, site.locals, expr, |_| true);
-                payload_locals(expr, &mut |local| {
-                    if let Some(&(index, test)) = tests.get(&local) {
-                        needed.insert(index, test);
-                    }
-                });
+                payload_locals(expr, &mut |source| reads.extend(source));
             }
-            // EXPR-3, ERR-12: trace a let alias back to the tested connection.
+            // EXPR-3, ERR-12: trace a let back to the tested connections.
             // Local IDs are unique in this body, including nested blocks.
             Node::Statement(Stmt::Declare {
                 local,
                 value: Some(value),
             }) if site.locals[*local].kind == LocalKind::Let => {
-                if let Some(source) = nullable_connection_local(value)
-                    && let Some(&test) = tests.get(&source)
-                {
-                    tests.insert(*local, test);
-                }
+                lets.insert(*local, value);
             }
             Node::Statement(Stmt::Assign { .. } | Stmt::AssignPlace { .. }) => writes = true,
             _ => {}
         });
+        // Resolve the reads after the walk, which visits a projection
+        // before the lets of the block it reads.
+        // Deduplicate repeated reads and preserve the order of the tests.
+        let mut needed = GuardTests::new();
+        let mut traced = HashMap::new();
+        for local in reads {
+            needed.extend(tests_of(local, &tests, &lets, &mut traced).unwrap_or_default());
+        }
         if writes && !needed.is_empty() {
             // CTRL-14: selecting this operand would also select its assignment.
             return Err(Unwritten::new(operand.at, &reasons::GUARDED_ASSIGNMENT));
@@ -792,10 +825,10 @@ fn logic_null_test<'a>(program: &Program, mut expr: &'a Expr) -> Option<(&'a Exp
 }
 
 /// ERR-12: the analyser can record a contextual read or a refined local.
-fn payload_locals(expr: &Expr, visit: &mut impl FnMut(LocalId)) {
+fn payload_locals(expr: &Expr, visit: &mut impl FnMut(Option<LocalId>)) {
     match &expr.kind {
         ExprKind::NullRead { value, .. } => nullable_sources(value, visit),
-        ExprKind::Narrowed(local) if expr.is_connection() => visit(*local),
+        ExprKind::Narrowed(local) if expr.is_connection() => visit(Some(*local)),
         _ => {}
     }
 }
@@ -803,7 +836,9 @@ fn payload_locals(expr: &Expr, visit: &mut impl FnMut(LocalId)) {
 /// CTRL-10, CTRL-13: a projection may read the whole block or conditional.
 /// Only the tail or the selected arm supplies that read. The outer walk
 /// visits statements and selectors for their own reads and writes.
-fn nullable_sources(value: &Expr, visit: &mut impl FnMut(LocalId)) {
+/// `None` is a source that can be null and is no local, such as a missing
+/// `else`. A source of the payload type is never null and is left out.
+fn nullable_sources(value: &Expr, visit: &mut impl FnMut(Option<LocalId>)) {
     match &value.kind {
         ExprKind::Block {
             value: Some(tail), ..
@@ -815,22 +850,34 @@ fn nullable_sources(value: &Expr, visit: &mut impl FnMut(LocalId)) {
             then, otherwise, ..
         } => {
             nullable_sources(then, visit);
-            if let Some(other) = otherwise {
-                nullable_sources(other, visit);
+            match otherwise {
+                Some(other) => nullable_sources(other, visit),
+                None => visit(None),
             }
         }
+        ExprKind::Block { value: None, .. } => visit(None),
         _ => {
-            if let Some(local) = nullable_connection_local(value) {
-                visit(local);
+            let null = matches!(value.kind.placed_literal(), Some(Value::Null));
+            if null || can_be_null(&value.ty) {
+                visit(nullable_connection_local(value));
             }
         }
+    }
+}
+
+/// A `T?`, or an `atomic` that holds one, whose null test proves its payload
+/// (ERR-12, TYPE-9).
+fn can_be_null(ty: &Type) -> bool {
+    match ty {
+        Type::Atomic(held) => matches!(**held, Type::Nullable(_)),
+        ty => matches!(ty, Type::Nullable(_)),
     }
 }
 
 fn nullable_connection_local(value: &Expr) -> Option<LocalId> {
     if let ExprKind::Local(local) | ExprKind::Narrowed(local) = value.kind
         && value.is_connection()
-        && matches!(value.ty, Type::Nullable(_))
+        && can_be_null(&value.ty)
     {
         Some(local)
     } else {

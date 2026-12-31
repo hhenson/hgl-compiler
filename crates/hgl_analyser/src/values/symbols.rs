@@ -1077,15 +1077,8 @@ impl<'a> Typer<'a> {
                 .operations()
                 .any(|part| logical_operator(&part).is_some())
         });
-        let mut given: Vec<_> = self.with_position(Modes::PROBING_LOGIC, true, |typer| {
-            operands
-                .into_iter()
-                .enumerate()
-                .map(|(position, node)| {
-                    let value = typer.read_source(&node, Some(&BOOL));
-                    Given::read(position, node.clone(), value)
-                })
-                .collect()
+        let mut given = self.with_position(Modes::PROBING_LOGIC, true, |typer| {
+            typer.composed_operands(form, operands)
         });
         let scalar = given
             .iter()
@@ -1123,14 +1116,8 @@ impl<'a> Typer<'a> {
             // A temporal outer form still reads scalar subtrees with their
             // own short-circuit facts, without letting those facts guard a
             // separate temporal operand. Unary forms retain their usual read.
-            given = given
-                .into_iter()
-                .enumerate()
-                .map(|(position, given)| {
-                    let value = self.read_source(given.source(), Some(&BOOL));
-                    Given::read(position, given.into_source(), value)
-                })
-                .collect();
+            let sources = given.into_iter().map(Given::into_source).collect();
+            given = self.composed_operands(form, sources);
         }
         if !scalar {
             let written = if matches!(form, Form::Unary(_)) {
@@ -1184,6 +1171,70 @@ impl<'a> Typer<'a> {
             );
         }
         self.call_logic(form, identity, at, given)
+    }
+
+    /// The `operands` of a graph's connective, in source order. ERR-12: a
+    /// connection that one of them tests against null is a T in those after
+    /// it, which lowering wires in the branch of that test (EXPR-6, CTRL-2).
+    fn composed_operands(&mut self, form: Form, operands: Vec<SourceUse>) -> Vec<Given> {
+        let frame = self.flow.present().len();
+        let given = operands
+            .into_iter()
+            .enumerate()
+            .map(|(position, node)| {
+                let value = self.read_source(&node, Some(&BOOL));
+                if let Form::Binary(operator) = form
+                    && self.in_composition()
+                {
+                    let facts = self.composed_presence(&value, operator);
+                    self.flow.prove(facts);
+                }
+                Given::read(position, node, value)
+            })
+            .collect();
+        self.flow.cut_facts(frame);
+        given
+    }
+
+    /// ERR-12, EXPR-6: the connections that `operand` of a graph's `operator`
+    /// proves present for the operands after it: by a null test of its own,
+    /// under any `!`, or by those of a group of the same connective. These
+    /// are the tests that lowering makes a branch of
+    /// (`wire::lifting::guarded_logic`). An ordinary value's test guards no
+    /// separate operand.
+    fn composed_presence(&self, operand: &Expr, operator: BinaryOperator) -> Vec<super::Fact> {
+        let core_call = |value: &Expr| match &value.kind {
+            ExprKind::Call {
+                callee: Callee::Candidate { module, .. },
+                form,
+                braced,
+                ..
+            } if Some(*module) == self.env.program.core() && braced.is_empty() => Some(*form),
+            _ => None,
+        };
+        let mut tested = operand;
+        let mut holds = operator == BinaryOperator::And;
+        while core_call(tested) == Some(Form::Unary(UnaryOperator::Not))
+            && let ExprKind::Call { arguments, .. } = &tested.kind
+            && let [argument] = arguments.as_slice()
+        {
+            tested = &argument.value;
+            holds = !holds;
+        }
+        if core_call(operand) == Some(Form::Binary(operator))
+            && let ExprKind::Call { arguments, .. } = &operand.kind
+        {
+            return (arguments.iter())
+                .flat_map(|argument| self.composed_presence(&argument.value, operator))
+                .collect();
+        }
+        let (when_true, when_false) = self.null_tests(tested);
+        let mut facts = if holds { when_true } else { when_false };
+        facts.retain(|fact| {
+            matches!(fact, super::Fact::Present(local)
+                if self.flow.locals()[*local].category == ValueCategory::Connection)
+        });
+        facts
     }
 
     /// EXPR-6: a new presence fact can affect an operand only if it
