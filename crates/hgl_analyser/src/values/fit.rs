@@ -1010,18 +1010,9 @@ impl<'a> Typer<'a> {
             }
         }
         let proven = match self.flow.stated_trials(&named) {
-            Some(trials) => {
+            Some(mut pending) => {
                 // One projection may settle several trials. Only keep the
                 // maps for those that still need a different equality.
-                let mut pending: Vec<Vec<_>> = trials
-                    .iter()
-                    .map(|trial| {
-                        trial
-                            .iter()
-                            .map(|(at, given)| (*at, given.as_ref()))
-                            .collect()
-                    })
-                    .collect();
                 pending.retain(|map| {
                     !holds(
                         &substitute_within(left, map),
