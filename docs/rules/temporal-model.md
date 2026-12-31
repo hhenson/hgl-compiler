@@ -52,7 +52,10 @@ hgl-rust: partial
 - A node reads a part of an input through its own view. One without a value fails
   with `value.unset_read` (#4543).
 - A node reads a set or a dictionary of scalars in place, whole or by key (#4599).
-- Left: a read of a whole struct, tuple or fixed list, or of a part that has parts.
+- A node reads a part of a dictionary's entry through a view of its own, or the entry
+  whole, which fails with `value.unset_read` where a part has no value. So does a loop
+  over the entries (#4608).
+- Left: a read of a whole struct, tuple or fixed list that is an input.
 
 ## TIME-2
 
@@ -342,6 +345,9 @@ hgl-rust: partial
 - A generated node writes one entry of a dictionary, a whole set or dictionary of
   scalars, or a change of one, and invalidates it or an entry. A write after that
   fails (#4599).
+- Where the entry is a struct, a tuple or a fixed list, it writes the entry or one part,
+  and passes on an input of that type. A part that is not written keeps its value and
+  its time. An entry removed and given again in part has lost the others (#4608).
 - A window exposes the latest arrival during the cycle, including a null.
   A generated node publishes an arrival to its window result (#4507). Reads of that
   result remain open.
@@ -349,7 +355,8 @@ hgl-rust: partial
   `out`. Subsequent reads see the most recent write. Multiple writes in
   one evaluation produce one publication.
 - A node gives a struct, a tuple or a fixed list whole. Every part is evaluated
-  before the first is written, and every part ticks (#4543). Writes of one part remain open.
+  before the first is written, and every part ticks (#4543). Writes of one part of
+  such a result remain open.
 - Left: invalidation, partial writes, composite changes and designations.
 
 ## TIME-8
@@ -558,7 +565,8 @@ hgl-rust: partial
   key. Ordinary readers wake once on loss and sample the entry on recovery.
   See `graph::refs` and `graph::selections` (#3860).
 - A generated graph selects an entry of a dictionary of scalars by key, and a tick
-  of another entry wakes no reader of it (#4599).
+  of another entry wakes no reader of it (#4599). Each part of an entry that is a
+  struct, a tuple or a fixed list is followed alone (#4608).
 - General composite references and other generated references remain open.
 
 ## TIME-11

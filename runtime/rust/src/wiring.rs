@@ -19,13 +19,15 @@ use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::slice;
 
-use crate::collections::{Collection, Held};
+use crate::collections::{Collection, EntriesRecord, Held};
+use crate::composite::{Described, EntryParts, InPlace};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Followed, Plan, Record};
 use crate::replay::Of;
 use crate::store::Store;
 use crate::stored::registered;
+use crate::table::endpoint::{Dict, Key};
 
 mod branch;
 mod capture;
@@ -857,6 +859,16 @@ impl Wiring {
         }
     }
 
+    /// The same for a dictionary whose entries have parts, with the names `D` of these.
+    pub fn record_entries<K: Key, P: EntryParts, D: Described>(&mut self, held: Held) {
+        if let Some(input) = self.observed::<Dict<K, InPlace<P>>>() {
+            let held = HeldParts::<D>(held, PhantomData);
+            type Recorder<K, P, D> = RecordResult<Dict<K, InPlace<P>>, HeldParts<D>>;
+            let recorded = self.node::<Recorder<K, P, D>>(held, (input,));
+            self.result(recorded);
+        }
+    }
+
     /// Takes the result, for a node that records it.
     fn observed<T: Stored>(&mut self) -> Option<Wire<T>> {
         let result = self.result.take()?;
@@ -918,6 +930,25 @@ impl<T: Collection> Observes<T> for Held {
 
     fn observe(&self, input: crate::In<'_, T>, now: crate::Time) -> Option<T::Record> {
         T::observe(input, self.at(now))
+    }
+}
+
+/// [`Held`], for a dictionary whose entries have the names `D`.
+struct HeldParts<D>(Held, PhantomData<fn(D) -> D>);
+
+registered! {
+    [D: 'static] HeldParts<D> { Self(held, of) }
+}
+
+impl<K: Key, P: EntryParts, D: Described> Observes<Dict<K, InPlace<P>>> for HeldParts<D> {
+    type Record = EntriesRecord<K, P, D>;
+
+    fn observe(
+        &self,
+        input: crate::In<'_, Dict<K, InPlace<P>>>,
+        now: crate::Time,
+    ) -> Option<Self::Record> {
+        EntriesRecord::observe(input, self.0.at(now))
     }
 }
 
