@@ -21,20 +21,56 @@ const fn first_of(bid: i64?, ask: i64?) -> i64 {
 
 const fn label(name: str, price: i64) -> str => format("{}={}", name, price)
 
+# MAP-5: a single split supplies the same keys for every literal join.
+fn echo(x: i64) -> i64 => x
+fn picked(bids: dict<str, i64>) -> dict<str, i64> => map{join: .left}(echo, bids)
 fn inner(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map(sum, bids, asks)
 fn outer(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(sum, bids, asks)
 fn merged(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(first_of, bids, asks)
 fn left(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .left}(sum, bids, asks)
+# MAP-5, EXPR-2: explicit keys determine membership even with a written join.
+fn chosen_left(bids: dict<str, i64>, asks: dict<str, i64>, names: set<str>) -> dict<str, i64> =>
+    map{keys: names, join: .left}(sum, bids, asks)
 fn chosen(bids: dict<str, i64>, asks: dict<str, i64>, names: set<str>) -> dict<str, i64> => map{keys: names}(sum, bids, asks)
 fn labels(bids: dict<str, i64>) -> dict<str, str> => map{key: "name"}(label, bids)
 const fn placed(at: i64, item: i64) -> i64 => at * 10 + item
 fn places(items: list<i64, 2>) -> list<i64, 2> => map{key: "at"}(placed, items)
 
+# MAP-6, MAP-8: only split lists determine how many positions have children.
+fn paired(bids: list<i64>, asks: list<i64>) -> list<i64> => map(sum, bids, asks)
+fn either_side(bids: list<i64>, asks: list<i64>) -> list<i64> => map{join: .outer}(sum, bids, asks)
+fn bid_side(bids: list<i64>, asks: list<i64>) -> list<i64> => map{join: .left}(sum, ask: asks, bid: bids)
+
+# MAP-7: a returning position starts a new child.
+fn visit(bid: i64, ask: i64) -> i64 {
+    state visits_here: i64 = 0
+    when {
+        visits_here += 1
+        return visits_here
+    }
+}
+fn visits(bids: list<i64>, asks: list<i64>) -> list<i64> => map(visit, bids, asks)
+
+test positional_joins {
+    assert eval paired(bids: [[1, 2], _, _], asks: [[10], [20, 30], [40]]) == [
+        [11], [21, 32], delta<list<i64>>(updated: {0: 41}, removed: {1,}, size_modified: 1),
+    ]
+    assert eval either_side(bids: [[1, 2]], asks: [[10]]) == [[11, 2]]
+    assert eval bid_side(bids: [[1, 2], [3]], asks: [[10], [20, 30]]) == [
+        [11, 2], delta<list<i64>>(updated: {0: 23}, removed: {1,}, size_modified: 1),
+    ]
+    assert eval visits(bids: [[1, 2], _, _], asks: [[10, 20], [30], [40, 50]]) == [
+        [1, 1], delta<list<i64>>(updated: {0: 2}, removed: {1,}, size_modified: 1), [3, 1],
+    ]
+}
+
 test maps {
+    assert eval picked(bids: [{"a": 1}]) == [{"a": 1}]
     assert eval inner(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"b": 7}]
     assert eval outer(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"a": 1, "b": 7, "c": 9}]
     assert eval merged(bids: [{"a": 1}], asks: [{"a": 3, "b": 2}]) == [{"a": 1, "b": 2}]
     assert eval left(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"a": 1, "b": 7}]
+    assert eval chosen_left(bids: [{"a": 1}], asks: [{"c": 9}], names: [{"c",}]) == [{"c": 9}]
     assert eval chosen(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}], names: [{"c",}]) == [{"c": 9}]
     assert eval labels(bids: [{"a": 1}]) == [{"a": "a=1"}]
     assert eval places(items: [[5, 7]]) == [[5, 17]]

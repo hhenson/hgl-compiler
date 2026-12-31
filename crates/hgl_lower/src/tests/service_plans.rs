@@ -214,6 +214,9 @@ fn an_instance_called_and_not_bound_fails() {
 #[test]
 fn an_ordinary_choice_only_requires_the_selected_service() {
     for body in [
+        "if LIVE { return quotes{path: \"a\"}() }\n        return quotes{path: \"b\"}()",
+        "switch ROUTE { case 1: return quotes{path: \"a\"}() }\n        return quotes{path: \"b\"}()",
+        "let chosen = if LIVE { let pick = true\n            pick } else { false }\n        return if chosen { quotes{path: \"a\"}() } else { quotes{path: \"b\"}() }",
         "let chosen = LIVE\n        return if chosen { quotes{path: \"a\"}() } else { quotes{path: \"b\"}() }",
         "let chosen = ROUTE\n        switch chosen { case 1: return quotes{path: \"a\"}()
                          default: return quotes{path: \"b\"}() }",
@@ -494,6 +497,10 @@ fn sum<T>(a: T, b: T) -> T {
 }
 const LIVE: bool = false
 fn optional<const K: i64>(s: str) -> f64 => if LIVE { quotes(s) } else { 1.0 * K }
+fn early<const K: i64>(s: str) -> f64 {
+    if !LIVE { return 1.0 * K }
+    return quotes(s)
+}
 fn times<const K: i64>(s: str) -> f64 => quotes(s) * K
 fn outer<const K: i64>(s: str) -> f64 => times<K>(s)
 fn plain<const K: i64>(s: str) -> f64 => 1.0 * K
@@ -747,6 +754,8 @@ fn a_bound_adaptor_with_no_instance_fails() {
 #[test]
 fn an_unmade_graph_skips_its_dead_service_call() {
     assert!(unmade("", "optional<N + 1>(s)").is_empty());
+    // CTRL-5, SVC-11: the selected return excludes the fallback service.
+    assert!(unmade("", "early<N + 1>(s)").is_empty());
 }
 
 /// GEN-7: a symbol that a declared body leaves to its instances is taken to be
@@ -1837,4 +1846,23 @@ test t {{
         );
         assert_eq!(check("    bind journal\n"), Vec::<String>::new());
     }
+}
+
+/// TST-5, SVC-11, CTRL-1: an entry callback can select an ordinary arm.
+#[test]
+fn an_eval_entry_only_requires_the_selected_service() {
+    let text = r#"module m
+const LIVE: bool = true
+feed quotes() -> i64
+adaptor prices serves quotes { quotes = 7 }
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
+test t {
+    bind prices at "a"
+    let seen = eval apply(fn(v) => if LIVE { quotes{path: "a"}() + v } else { quotes{path: "b"}() + v }, [1])
+}
+"#;
+    let failed = failures(&[("m.hgl", text)]);
+    assert!(failed.is_empty(), "{failed:#?}");
+    let other = text.replace("= true", "= false");
+    assert_eq!(failures(&[("m.hgl", &other)]).len(), 1);
 }

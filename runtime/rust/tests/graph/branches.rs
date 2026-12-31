@@ -813,3 +813,32 @@ fn indexed_cases_keep_their_construction_order() {
     drive::<i64>(w, |_| {}, |_, v| seen.push(*v.value().unwrap())).unwrap();
     assert_eq!(seen, (0..=256).collect::<Vec<_>>());
 }
+
+/// CTRL-5, ERR-17. A nested branch of a later arm can do its own work.
+/// Only the continuation of the outer selection has already failed.
+#[test]
+fn a_nested_branch_stops_at_the_failed_continuation() {
+    let mut w = Wiring::new();
+    let side = w.replay(vec![(0, true)]);
+    let mut visited = false;
+    w.if_else(
+        IF,
+        side,
+        |b| {
+            assert!(b.continues(1));
+            b.fail(Fault::new("after", IF.at));
+            b.replay::<i64>(vec![])
+        },
+        |b| {
+            let inner = b.outer(side);
+            b.if_then(IF, inner, |c| {
+                visited = true;
+                assert!(c.continues(1));
+                assert!(!c.continues(2));
+                c.replay(vec![])
+            })
+        },
+    );
+    assert!(visited);
+    assert_eq!(w.failure().unwrap().code, "after");
+}

@@ -14,7 +14,7 @@ use crate::body::{
 use crate::hir::{Argument, Expr, ExprKind, Node, TypePackArgument};
 use crate::layout_queries::LayoutChecks;
 use crate::program::{OperatorRef, Program};
-use crate::types::{Detail, Scalar, Signature, Type};
+use crate::types::{Scalar, Signature, Type};
 use crate::values::braces::contextual_parts;
 use crate::values::call_terms::{Place, Wanted};
 use crate::values::candidates::GivenOperands;
@@ -79,13 +79,29 @@ pub(super) fn may_compete(
 /// entries are read again as its own types, and a constructor there no longer
 /// tells whether it takes its type from its place.
 fn has_placed_sequence(program: &Program, value: &Expr) -> bool {
-    let listed = |ty: &Type| ty.any_part(&|ty| matches!(ty, Type::List { .. }), &|_| false);
-    let mut found = false;
-    value.walk_nodes(&mut |part| {
-        found |= matches!(part, Node::Expression(part) if listed(&part.ty)
-            && (matches!(part.kind, ExprKind::Construct { .. }) || adapts(program, part)));
-    });
-    found
+    #[cfg(test)]
+    super::tests::SEQUENCE_VISITS.with(|count| count.set(count.get() + 1));
+    // GEN-5g, OPS-1: follow only the places collect_placed can reach.
+    // In particular, a selected operator owns its operands, including the
+    // entire prefix on the left of a chain of additions.
+    let placed = |part: &Expr| has_placed_sequence(program, part);
+    match &value.kind {
+        ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => entries.iter().any(placed),
+        ExprKind::Pairs(entries) => entries
+            .iter()
+            .any(|(key, item)| placed(key) || placed(item)),
+        ExprKind::Construct { arguments, .. } | ExprKind::Call { arguments, .. }
+            if matches!(value.kind, ExprKind::Construct { .. }) || adapts(program, value) =>
+        {
+            value
+                .ty
+                .any_part(&|ty| matches!(ty, Type::List { .. }), &|_| false)
+                || arguments.iter().any(|argument| placed(&argument.value))
+        }
+        kind => kind
+            .branch_values()
+            .is_some_and(|values| values.into_iter().any(placed)),
+    }
 }
 
 /// Whether a candidate's parameter, an argument or the requested result has
@@ -490,10 +506,7 @@ fn compare(left: &[Reading], right: &[Reading]) -> Specific {
     }
 }
 
-/// GEN-5g, condition 1: each literal that a type parameter alone types, and
-/// whether the candidate re-reads it as the fixed-size list another argument
-/// decided, and not as the list its entries make. A literal that the declared
-/// pattern types is neither (condition 4).
+/// GEN-5g.1–4: compare every list site, including declared patterns.
 struct Reread {
     source: SourceUse,
     sized: bool,
@@ -505,27 +518,41 @@ fn rereads(
     chosen: &Chosen<'_>,
     taken: &[Reading],
 ) -> Vec<Reread> {
-    let declared = match program.modules[chosen.module]
-        .details
-        .get(chosen.declaration)
-    {
-        Some(Detail::Callable(signature)) => {
-            let packs = &chosen.type_packs;
-            readings(program, given, &chosen.bound, signature, packs, &[])
+    // GEN-2b: remove only bindings supplied by another argument.
+    // A site still typed without those bindings (including a pack
+    // entry or a type supplied by the result) is no re-reading.
+    let mut independent = Vec::new();
+    for (position, (arg, &place)) in given.iter().zip(&chosen.bound).enumerate() {
+        if !(arg.by_place || arg.alone.is_some()) {
+            continue;
         }
-        _ => return Vec::new(),
-    };
+        let Some(pattern) = parameter_type(chosen.declared, &chosen.type_packs, place) else {
+            continue;
+        };
+        let map: Vec<_> = chosen
+            .declared
+            .generics
+            .iter()
+            .zip(&chosen.generics)
+            .zip(&chosen.decided_by)
+            .filter_map(|((generic, value), source)| {
+                source
+                    .is_none_or(|other| other == position)
+                    .then_some((generic.at, value))
+            })
+            .collect();
+        let ty = super::substitute_within(pattern, &map);
+        supply(program, arg, &ty, taken, &mut independent);
+    }
     taken
         .iter()
-        .filter(|read| {
-            !declared
-                .iter()
-                .any(|own| own.source.site() == read.source.site())
-        })
         .filter_map(|read| match &read.ty {
             Type::List { size, .. } => Some(Reread {
                 source: read.source.clone(),
-                sized: size.is_some(),
+                sized: size.is_some()
+                    && !independent
+                        .iter()
+                        .any(|own| own.source.site() == read.source.site()),
             }),
             _ => None,
         })
@@ -671,7 +698,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let mut list = None;
-            self.fits_literal(&source, None, &any, true, |value| {
+            self.fits_literal(&source, None, &any, true, false, |value| {
                 list = Some(value.ty.clone());
                 true
             });

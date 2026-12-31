@@ -609,7 +609,7 @@ impl Witnesses<'_, '_> {
         for (element, argument) in elements.iter().enumerate() {
             let keys = [(at, argument)];
             let (matches, checked) = if let Some(typer) = self.typer
-                && let Some((index, value)) =
+                && let Some((index, value, _)) =
                     typer.value_equality(self.declaration, self.generics, &body, state, &keys)
             {
                 let Some(value) = value else {
@@ -744,7 +744,7 @@ impl Witnesses<'_, '_> {
     ) {
         let Some(typer) = self.typer else { return };
         for term in terms.iter().filter(|term| term.relation()) {
-            if let Some((slot, Some(value))) =
+            if let Some((slot, Some(value), _)) =
                 typer.value_equality(self.declaration, self.generics, term, state, &[])
                 && state[slot].is_none()
                 && !self.held.contains(&self.generics[slot].at)
@@ -1090,7 +1090,7 @@ pub(super) fn view_elements_with_completeness(
         ));
     }
     let keys: Vec<_> = pack
-        .keys
+        .known_keys()
         .iter()
         .filter_map(|key| {
             let value = match key {
@@ -1103,8 +1103,10 @@ pub(super) fn view_elements_with_completeness(
             }))
         })
         .collect();
-    let complete =
-        keys.len() == pack.keys.len() && !pack.infer_from_arguments && pack.types.iter().all(whole);
+    let complete = !pack.keys_pending()
+        && keys.len() == pack.keys.len()
+        && !pack.infer_from_arguments
+        && pack.types.iter().all(whole);
     Some((keys, complete))
 }
 

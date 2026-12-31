@@ -181,8 +181,9 @@ impl Emitter<'_> {
                 }
             }
             definitions = self.dispatch_key(call, dispatch, plan, &selector_schema)?;
+            let parent = self.written_type(&dispatch.given, at)?;
             body = format!(
-                "        ::hglrt::keep(wiring_, ::hgraph::wire<choice_>(wiring_, {what}));\n"
+                "        using storage_ = ::hgraph::value_schema_descriptor<{parent}>::silent_storage;\n        static_cast<void>(::hgraph::value_schema_descriptor<storage_>::value_meta());\n        ::hglrt::keep(wiring_, ::hgraph::wire<choice_>(wiring_, {what}));\n"
             );
             if result.is_some() {
                 body.push_str(&format!(

@@ -524,6 +524,7 @@ impl Wiring {
     /// candidates and the store shared across the wiring of the run (FN-9).
     pub(super) fn child(&mut self, keys: Option<TypeId>) -> Wiring {
         Wiring {
+            depth: self.depth.clone(),
             storage: self.storage,
             // A branch saves the hosts in each of its members too (CTRL-2).
             kinds: Kinds {

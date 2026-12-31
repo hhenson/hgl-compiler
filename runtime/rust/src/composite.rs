@@ -34,6 +34,14 @@ use crate::wiring::{Edges, PartWires, Sources, Wire};
 mod entries;
 pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names};
 
+/// FN-3, RUN-4. Give a graph temporary heap storage. Build the wires in
+/// this separate frame so an unoptimised caller does not reserve space
+/// for every array it passes to a single call.
+#[inline(never)]
+pub fn stored<T>(make: impl FnOnce() -> T) -> Box<T> {
+    Box::new(make())
+}
+
 /// A part that readers can have: a value with its stamp.
 pub type Leaf<T> = Stamped<T>;
 

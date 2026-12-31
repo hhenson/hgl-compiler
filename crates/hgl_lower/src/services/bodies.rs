@@ -29,7 +29,7 @@ use hgl_analyser::{
 use hgl_diagnostics::Location;
 
 use crate::calls::{keyed_map_call, ordered_list_reduction};
-use crate::graphs::{argument_arms, may_return, nested_return, returning_temporal_if};
+use crate::graphs::{argument_arms, nested_return, returning_temporal_if, switch_returns};
 
 use super::unmade::{Searched, Unmade, Use};
 use crate::work::{Work, note};
@@ -705,7 +705,15 @@ impl<'a> Bodies<'a> {
         bodies: &BTreeMap<BodyId, Sites>,
     ) -> Sites {
         let mut walk = Walk::new(self, table);
-        walk.block(&[], Some(call));
+        // SVC-11, CTRL-1: the entry has no local table of its own.
+        let mut entry = Body {
+            locals: Vec::new(),
+            statements: vec![Stmt::Expr(call.clone())],
+        };
+        super::ordinary::select_for_sites(self.program, &mut entry, &mut |body| {
+            walk.skipped(body, None);
+        });
+        walk.block(&entry.statements, None);
         let mut sites = walk.sites;
         reach(&mut sites, |body| {
             let sites = bodies.get(&body)?;
@@ -854,6 +862,10 @@ impl<'a, 't> Walk<'a, 't> {
             let around = self.returning.take();
             self.nodes(alone, None);
             let found = std::mem::replace(&mut self.returning, around);
+            // CTRL-5, CTRL-6: a selected arm can end the enclosing block.
+            if crate::graphs::always_returns(program, alone) {
+                return;
+            }
             if let Some(child) = found.filter(|_| nested_return(program, alone)) {
                 let outer = self.child.replace(child);
                 self.block(rest, tail);
@@ -907,6 +919,7 @@ impl<'a, 't> Walk<'a, 't> {
                 selector,
                 cases,
                 default,
+                covered,
                 at,
             }) => {
                 self.expression(selector);
@@ -917,8 +930,7 @@ impl<'a, 't> Walk<'a, 't> {
                     walk.block(default.as_deref().unwrap_or_default(), None);
                 };
                 if selector.is_connection() {
-                    let returns = cases.iter().any(|case| may_return(&case.body))
-                        || default.as_deref().is_some_and(may_return);
+                    let returns = switch_returns(cases, default.as_deref(), *covered);
                     let child = self.in_child(ChildKind::Switch, *at, arms);
                     if returns {
                         self.returning.get_or_insert(child);
